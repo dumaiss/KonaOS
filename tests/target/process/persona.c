@@ -1,7 +1,7 @@
 /* KonaOS SYS_PERSONALITY probe (test only, Zephyr-80 Mk2).
  *
- * Builds a 64 KiB space from two objects (seven pages and one), each
- * page tagged with its own fill byte at its first and last 256 bytes,
+ * Builds a 64 KiB space from one 8-unit object, each page tagged with
+ * its own fill byte at its first and last 256 bytes,
  * page 0 starting with `EI; JR $` at the entry 0000h.  Then the refusals,
  * each from an otherwise valid list: a count of 7, a page past its
  * object's end, a nonzero reserved byte, a handle no object has, a freed
@@ -39,31 +39,27 @@ static int persona_page(unsigned int handle, unsigned int offset,
 
 int main(int argc, char **argv)
 {
-	int seven = xalloc(0xE000u, KOS_XMEM_FLAG_NONE);
-	int one = xalloc(0x2000u, KOS_XMEM_FLAG_NONE);
+	int space = xalloc(KOS_PERSONALITY_PAGES, KOS_XMEM_FLAG_UNITS);
 	int spare = xalloc(0x2000u, KOS_XMEM_FLAG_NONE);
 	int result[5];
 	unsigned char n;
 
-	if (seven < 0 || one < 0 || spare < 0) {
+	if (space < 0 || spare < 0) {
 		console_puts("persona: no memory\r\n");
 		return 2;
 	}
 	for (n = 0u; n < KOS_PERSONALITY_PAGES; ++n) {
-		unsigned int handle = n < 7u ? (unsigned int)seven
-					     : (unsigned int)one;
-		unsigned char page = n < 7u ? n : 0u;
-
-		pages[n].handle = handle;
-		pages[n].page = page;
-		if (persona_page(handle, (unsigned int)page << 13, n) < 0) {
+		pages[n].handle = (unsigned int)space;
+		pages[n].page = n;
+		if (persona_page((unsigned int)space, (unsigned int)n << 13,
+				 n) < 0) {
 			console_puts("persona: xwrite failed\r\n");
 			return 2;
 		}
 	}
 
 	result[0] = personality(pages, 7u, 0x0000u);
-	pages[3].page = 7u;
+	pages[3].page = KOS_PERSONALITY_PAGES;
 	result[1] = personality(pages, KOS_PERSONALITY_PAGES, 0x0000u);
 	pages[3].page = 3u;
 	pages[2].reserved = 1u;
@@ -71,11 +67,11 @@ int main(int argc, char **argv)
 	pages[2].reserved = 0u;
 	pages[5].handle = 0x01FFu;
 	result[3] = personality(pages, KOS_PERSONALITY_PAGES, 0x0000u);
-	pages[5].handle = (unsigned int)seven;
+	pages[5].handle = (unsigned int)space;
 	pages[7].handle = (unsigned int)spare;
 	(void)xfree((unsigned int)spare);
 	result[4] = personality(pages, KOS_PERSONALITY_PAGES, 0x0000u);
-	pages[7].handle = (unsigned int)one;
+	pages[7].handle = (unsigned int)space;
 	printf("persona: refused %d %d %d %d %d\r\n", result[0], result[1],
 	       result[2], result[3], result[4]);
 	for (n = 0u; n < 5u; ++n) {

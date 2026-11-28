@@ -61,6 +61,12 @@ $(EXE_RUNTIME): $(KOS_SDK_SRC)/runtime.asm
 	@mkdir -p $(dir $@)
 	$(SDASZ80) $(EXE_ASFLAGS) -o $@ $<
 
+# The view members (xview, vfree; vopen, vclose through the far-window
+# vector) exist on Mk2 only.
+KOS_SDK_VIEW_C_SRC.mk1   :=
+KOS_SDK_VIEW_C_SRC.mk2   := view.c
+KOS_SDK_VIEW_ASM_SRC.mk1 :=
+KOS_SDK_VIEW_ASM_SRC.mk2 := mk2/viewgate.asm
 KOS_SDK_C_SRC := args.c fs.c truncate.c ipc.c exec.c console_io.c console_line.c key.c key_get.c \
     xmem.c personality.c seg.c xload.c event.c rt.c \
     console_proto.c console_render.c console_info.c timer.c mouse.c sound.c serial.c joy.c joy_decode.c idle.c idle_input.c stream.c \
@@ -68,7 +74,8 @@ KOS_SDK_C_SRC := args.c fs.c truncate.c ipc.c exec.c console_io.c console_line.c
     reader.c reader_full.c reader_handle.c reader_stdio.c \
     klibc/strrchr.c klibc/strlcpy.c klibc/strlcat.c \
     klibc/utoa.c klibc/ultoa.c klibc/itoa.c klibc/ltoa.c \
-    klibc/printf.c klibc/sdcc_arith.c klibc/sdcc_arith_signed.c
+    klibc/printf.c klibc/sdcc_arith.c klibc/sdcc_arith_signed.c \
+    $(KOS_SDK_VIEW_C_SRC.$(KOS_BOARD))
 # The SDK's mapping members, per board: the aperture wrapper and the
 # veneer trampoline open the far window the board's way (src/ for Mk1's
 # latch, src/mk2/ for Mk2's far-window vector).  The archive member names
@@ -76,7 +83,7 @@ KOS_SDK_C_SRC := args.c fs.c truncate.c ipc.c exec.c console_io.c console_line.c
 KOS_SDK_MAP_SRC.mk1 := xmemgate.asm vcall.asm
 KOS_SDK_MAP_SRC.mk2 := mk2/xmemgate.asm mk2/vcall.asm
 KOS_SDK_ASM_SRC := gate.asm ipcgate.asm diaggate.asm nsgate.asm \
-    $(KOS_SDK_MAP_SRC.$(KOS_BOARD)) bcall.asm sdcc_calls.asm event_entry.asm sound_out.asm serial_io.asm joy_read.asm idle_halt.asm \
+    $(KOS_SDK_MAP_SRC.$(KOS_BOARD)) $(KOS_SDK_VIEW_ASM_SRC.$(KOS_BOARD)) bcall.asm sdcc_calls.asm event_entry.asm sound_out.asm serial_io.asm joy_read.asm idle_halt.asm \
     klibc/strlen.asm klibc/strcmp.asm klibc/strncmp.asm klibc/strchr.asm \
     klibc/memcpy.asm klibc/memmove.asm klibc/memset.asm klibc/memcmp.asm \
     klibc/divmod.asm klibc/sdcc_arith16.asm klibc/mul.asm \

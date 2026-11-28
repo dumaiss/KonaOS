@@ -379,7 +379,14 @@ int main(int argc, char **argv)
 
 	/* Sizes and rounding. */
 	check("alloc-zero-rejected", xalloc(0u, 0u) == -KOS_EINVAL);
-	check("alloc-flags-rejected", xalloc(64u, 2u) == -KOS_EINVAL);
+	check("alloc-flags-rejected", xalloc(64u, 0x4000u) == -KOS_EINVAL);
+#if defined(KOS_BOARD_MK2)
+	check("alloc-units-rejected",
+	      xalloc(1u, KOS_XMEM_FLAG_UNITS | MAPPABLE) == -KOS_EINVAL);
+#else
+	check("alloc-units-rejected",
+	      xalloc(1u, KOS_XMEM_FLAG_UNITS) == -KOS_EINVAL);
+#endif
 	check("alloc-oversized", xalloc(LARGEST + 1u, 0u) == -KOS_ENOSPC);
 	check("alloc-mappable-oversized",
 	      xalloc(16385u, MAPPABLE) == -KOS_EINVAL);

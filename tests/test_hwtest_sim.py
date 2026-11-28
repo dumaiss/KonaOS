@@ -71,11 +71,11 @@ NOTE_ABSENT = b" (card absent)"
 # The stage programs report their own verdicts through the console the
 # owner watches; the counts are the ones the standalone replays pin (the
 # far program's includes the banked-call checks).
-CONSOLE_EVIDENCE = ("xmem-selftest: 61 checks, 0 failures",
+CONSOLE_EVIDENCE = ("xmem-selftest: 62 checks, 0 failures",
                     "xmem-far: 37 checks, 0 failures",
                     "fs-selftest: 37 checks, 0 failures",
                     "fs-child: PASS")
-CONSOLE_ABSENT_EVIDENCE = ("xmem-selftest: 61 checks, 0 failures",
+CONSOLE_ABSENT_EVIDENCE = ("xmem-selftest: 62 checks, 0 failures",
                            "xmem-far: 37 checks, 0 failures",
                            "fs-selftest: 8 checks, 0 failures",
                            "fs-child: card absent")

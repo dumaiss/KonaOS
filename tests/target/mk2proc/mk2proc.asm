@@ -8,8 +8,9 @@
 ; dispatcher (mk2proc_kernel.c) and one program.  The kernel launcher
 ; runs the program at depth 1; the tests drive every process from the
 ; simulator through the program's fragments: a syscall (p_call), the far
-; window (p_far), a copy through plain pointers (p_copy) and a return from
-; the entry (p_ret).
+; window (p_far), the far-window vector (p_rst), a copy through plain
+; pointers (p_copy), a return from the entry (p_ret) and an event
+; delivery (p_event, the trampoline a test's subscription row names).
 ;
 ; Physical pages (system DAT after boot):
 ;
@@ -79,12 +80,18 @@ p_far::					; HL = a mapping handle
 	call	kos_far_map
 p_far_done::
 	jr	p_far_done
+p_rst::					; HL = the far-window vector's operand
+	rst	0x28
+p_rst_done::
+	jr	p_rst_done
 p_copy::				; HL -> DE, BC bytes, plain pointers
 	ldir
 p_copy_done::
 	jr	p_copy_done
 p_ret::					; at the entry's SP: return from the entry
 	ret
+p_event::				; an event's trampoline: SP = the frame
+	jr	p_event
 p_end::
 
 ; ---- the bootstrap (ROM page 0, 1000h) --------------------------------------

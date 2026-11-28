@@ -2,12 +2,14 @@
  * tests/test_mk2_processes.py).
  *
  * The role of kernel/main.c and kernel/syscall.c for the image: the
- * kernel launcher, a syscall dispatcher for EXIT, EXEC and the
- * extended-memory family, the dispatcher's result and window helpers,
- * and empty hooks for the subsystems the image does not build (the VFS,
- * the real-time interrupt).  The process lifecycle, the page loader, the
- * page allocator and the extended-memory bodies are the kernel's own
- * sources built for Mk2.
+ * kernel launcher, a syscall dispatcher for EXIT, EXEC, EVENT_RETURN and
+ * the extended-memory family, the dispatcher's result and window
+ * helpers, and empty hooks for the subsystems the image does not build
+ * (the VFS, IPC, the real-time interrupt).  The process lifecycle, the
+ * page loader, the page allocator, the extended-memory bodies and the
+ * event syscalls are the kernel's own sources built for Mk2; the tests
+ * write a subscription row into the event table themselves (NOTIFY
+ * needs a driver).
  *
  * EXEC keeps the ABI block {path, length, args, args_length}; the image
  * has one program (mk2proc_program, in ROM), so the path is not read.
@@ -23,6 +25,8 @@
 #include "kernel/syscall/xmem.h"
 #include "kernel/memory/mk2/pages.h"
 #include "kernel/vfs/vfs.h"
+#include "kernel/ipc/ipc.h"
+#include "kernel/event/event.h"
 #include "romfs.h"
 
 extern const struct process_program mk2proc_program;
@@ -148,6 +152,31 @@ void kos_rt_release_process(uint8_t pid)
 	(void)pid;
 }
 
+/* NOTIFY's resolver and driver call (kernel/event/event_syscall.c): no
+ * handle names an endpoint here. */
+int vfs_ns_resolve(uint8_t pid, uint8_t handle, uint8_t *endpoint,
+		   uint8_t *object)
+{
+	(void)pid;
+	(void)handle;
+	(void)endpoint;
+	(void)object;
+	return -KOS_EINVAL;
+}
+
+uint8_t ipc_endpoint_flags(uint8_t number)
+{
+	(void)number;
+	return 0u;
+}
+
+int16_t ipc_nucleus_call(uint8_t handle, struct kos_ipc_frame *frame)
+{
+	(void)handle;
+	(void)frame;
+	return -KOS_EINVAL;
+}
+
 static uint16_t read_le16(uint16_t addr)
 {
 	const uint8_t *p = (const uint8_t *)addr;
@@ -209,8 +238,14 @@ void kernel_syscall_dispatch(void)
 		mk2proc_exec(block);
 		return;
 	}
-	if (kos_syscall_number >= KOS_SYSCALL_XMEM_ALLOC &&
-	    kos_syscall_number <= KOS_SYSCALL_SEG_MAP) {
+	if (kos_syscall_number == KOS_SYSCALL_EVENT_RETURN) {
+		kos_event_return();
+		return;
+	}
+	if ((kos_syscall_number >= KOS_SYSCALL_XMEM_ALLOC &&
+	     kos_syscall_number <= KOS_SYSCALL_SEG_MAP) ||
+	    kos_syscall_number == KOS_SYSCALL_VIEW_PREPARE ||
+	    kos_syscall_number == KOS_SYSCALL_VIEW_RELEASE) {
 		kos_xmem_dispatch(kos_syscall_number, block);
 	}
 }

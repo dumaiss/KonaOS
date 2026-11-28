@@ -114,13 +114,15 @@ part of the ABI:
 | `12h` | `RT_INFO` | `{buffer:u16}` | 8-byte record at `buffer`: region base, size, held (0 free, 1 the caller, 2 another program) |
 | `20h` | `XMEM_ALLOC` | `{size:u16, flags:u16}` | `HL` = object handle |
 | `21h` | `XMEM_FREE` | `{handle:u16}` | `HL` = 0 |
-| `22h` | `XMEM_READ` | `{handle:u16, offset:u16, buffer:u16, length:u16}` | `HL` = bytes moved |
+| `22h` | `XMEM_READ` | `{handle:u16, offset:u16, buffer:u16, length:u16}` (Mk2: plus `offset_high:u8, reserved:u8`) | `HL` = bytes moved |
 | `23h` | `XMEM_WRITE` | as `XMEM_READ` | `HL` = bytes moved |
 | `24h` | `XMEM_INFO` | `{handle:u16, buffer:u16}` | 8-byte record at `buffer` |
 | `25h` | `XMEM_MAP` | `{handle:u16, address:u16 out}` | `HL` = map token |
 | `26h` | `SEG_INFO` | `{segment:u8, reserved:u8, buffer:u16}` | 8-byte record at `buffer` |
 | `27h` | `SEG_MAP` | `{segment:u8, reserved:u8}` | `HL` = map token |
 | `28h`-`2Dh` | `DIAG_*` | section 9 | |
+| `2Eh` | `VIEW_PREPARE` | `{handle:u16, offset:u16, offset_high:u8, zone:u8, length:u16, address:u16 out, span:u16 out}` | Mk2 only (section 8.3): `HL` = view id; `KOS_ENOSYS` on Mk1 |
+| `2Fh` | `VIEW_RELEASE` | `{view:u8, reserved:u8}` | Mk2 only (section 8.3): `HL` = 0; `KOS_ENOSYS` on Mk1 |
 
 Paths in every block are 1..127 bytes with no NUL, in `0100h-DFFFh`,
 resolved against the process's CWD. A zero length, an over-long path, an
@@ -173,7 +175,7 @@ there is no `wait` and no asynchronous spawn.
 | missing file | `KOS_ENOENT` |
 | a directory | `KOS_EISDIR` |
 | no card behind `/fs` | `KOS_ENODEV` |
-| malformed, oversize or wrong-ABI EXE, or not an EXE entry in `/system` | `KOS_EINVAL` |
+| malformed, oversize, wrong-format or wrong-ABI EXE (a bad zone declaration included), or not an EXE entry in `/system` | `KOS_EINVAL` |
 | an EXE built for another CPU board (its header's `board`) | `KOS_EBOARD` |
 | bad block, tail over 125 bytes, tail outside the window | `KOS_EINVAL` |
 | no free slot, bank or auxiliary space | `KOS_ENOSPC` |
@@ -501,36 +503,55 @@ board-conditional parts of `kos/xmem.h`) the family keeps its numbers,
 blocks, records and error rules. An object is a list of 8 KiB pages;
 nothing about them is visible.
 
-- `ALLOC`: the size rounds up to whole 8 KiB units, at most
-  `KOS_XMEM_MAX_OBJECT` (56 KiB); a `MAPPABLE` object is at most 16 KiB,
-  the far window. A zero size, an unknown flag or a mappable size over
-  16 KiB is `-KOS_EINVAL`; a larger size, a full object table (32
-  objects system-wide) or too few free pages is `-KOS_ENOSPC`, and an
-  allocation takes all its pages or none. Contents are undefined.
-- `READ`, `WRITE`: the buffer lies in `0100h-DFFFh` and the range inside
-  the object (`-KOS_EINVAL`, checked before a byte moves). The buffer is
-  resolved through the caller's current mapping, far window included, so
-  it may also straddle the window's edges; the bytes move directly
-  between the caller's pages and the object's.
-- `INFO` reports `allocated` in whole 8 KiB units; `type` is
-  `KOS_XMEM_TYPE_RUNTIME`, or `KOS_XMEM_TYPE_SEGMENT` for a loader
-  segment.
+- `ALLOC`: an object is up to sixteen 8 KiB pages (128 KiB). `size`
+  counts bytes, rounded up to whole 8 KiB units, at most
+  `KOS_XMEM_MAX_OBJECT` (56 KiB); with `KOS_XMEM_FLAG_UNITS` (`0002h`) it
+  counts units instead, 1 to `KOS_XMEM_MAX_UNITS` (16). A `MAPPABLE`
+  object is at most 16 KiB, the far window, and never `UNITS`. A zero
+  size, an unknown flag, `UNITS` with `MAPPABLE` or a mappable size over
+  16 KiB is `-KOS_EINVAL`; a larger size (bytes over 56 KiB, units over
+  16), a full object table (32 objects system-wide) or too few free pages
+  is `-KOS_ENOSPC`, and an allocation takes all its pages or none.
+  Contents are undefined.
+- `READ`, `WRITE`: the block is 10 bytes,
+  `{handle:u16, offset:u16, buffer:u16, length:u16, offset_high:u8,
+  reserved:u8}`, and the object offset is `offset_high << 16 | offset`
+  (24 bits; `reserved` is 0). The buffer lies in `0100h-DFFFh`, so one
+  request moves at most 56,063 bytes, and the range inside the object
+  (`-KOS_EINVAL`, checked in 24 bits before a byte moves; an offset equal
+  to the object's size is valid with length 0). The buffer is resolved
+  through the caller's current mapping, far window included, so it may
+  also straddle the window's edges; the bytes move directly between the
+  caller's pages and the object's.
+- `INFO` reports `allocated` in whole 8 KiB units, or for a `UNITS`
+  object `requested` and `allocated` in units and `flags` with
+  `KOS_XMEM_FLAG_UNITS`; `type` is `KOS_XMEM_TYPE_RUNTIME`, or
+  `KOS_XMEM_TYPE_SEGMENT` for a loader segment.
 - `MAP` returns in `HL` a **mapping handle** and `address` = `8000h`.
   The handle is opaque, nonzero and one byte (`H` = 0), so the SDK keeps
   it in the same `unsigned char` a Mk1 token uses. The far window
   (`8000h-BFFFh`) then shows the object's first 16 KiB, or a one-unit
   object at `8000h` and the program's own memory at `A000h`. A stale,
-  foreign or non-mappable handle is `-KOS_EINVAL`.
+  foreign or non-mappable handle is `-KOS_EINVAL`, and so is any `MAP`
+  while one of the program's zones covers `8000h-BFFFh` (the window's
+  entries are the zone's).
+- `FREE` of an object with an open view is `KOS_EBUSY`, nothing changed
+  (close its views first); otherwise its prepared views are released
+  with it and their ids are stale. Freeing the object the window shows
+  closes the window (handle 0, the program's own pages on return) and
+  keeps every open view.
 - **The far-window vector.** Every program page-0 image carries
   `JP kos_far_map` at `0028h` (`KOS_FAR_VECTOR`), beside the syscall
   vector at `0030h`, so a program opens the window with `RST 28h`:
 
   ```text
-  entry   RST 28h        HL = a mapping handle, or 0 for the program's own memory
+  entry   RST 28h        HL = a mapping handle (H = 0), or 0 for the program's own memory
   return  carry clear:   HL = the handle in force before
           carry set:     nothing changed (a handle that names no live
                          mapping: its object freed, a malformed value)
   ```
+
+  With `H` nonzero the vector is a view operation (below).
 
   Passing the returned handle back closes what the call opened. It
   preserves the caller's interrupt state and clobbers `AF`, `BC`, `DE`.
@@ -554,8 +575,61 @@ nothing about them is visible.
   or the 32 object entries run out), holding the segment from its first
   byte. `SEG_INFO` writes the record of section 8.2. `SEG_MAP` returns a
   far-code segment's mapping handle, which opens the window onto it at
-  `8000h`, where it was linked; a mappable data segment is opened with
+  `8000h`, where it was linked, and is `KOS_EINVAL` while a zone covers
+  `8000h-BFFFh`; a mappable data segment is opened with
   `XMEM_MAP`. `FREE` refuses a segment's handle; exit releases it.
+- **Views of a data zone.** A program declares up to four data zones in
+  its EXE header (`docs/exe-format.md`); each shows the program's own
+  pages until a view of an object is opened in it.
+  - `VIEW_PREPARE` (`2Eh`) checks, once, a range of one of the caller's
+    objects (a runtime object or a segment) against one of its zones:
+    the zone's first page will show the object page holding
+    `offset_high << 16 | offset`, the following zone pages the object
+    pages after it, and a zone page past the object's end the program's
+    own page. It writes `address` (the zone's base plus
+    `offset & 1FFFh`) and `span` (the bytes valid from there: at most
+    `length`, the zone's end and the object's end) and returns the view
+    id in `HL` (one byte, never 0); nothing is mapped. A bad block, a
+    handle that is not one of the caller's live objects, an undeclared
+    zone, an offset outside the object or a zero `length` is
+    `KOS_EINVAL`; a full view pool (16 views system-wide) is
+    `KOS_ENOSPC`.
+  - The far-window vector opens and closes it:
+
+    ```text
+    entry   RST 28h        H = 1 OPEN or 2 CLOSE, L = the view id
+    return  carry clear:   HL = 0
+            carry set:     A = KOS_EINVAL or KOS_EBUSY, nothing changed
+    ```
+
+    OPEN shows the view's pages in exactly its zone's entries; a view
+    already open is `KOS_EBUSY`. The views of a zone stack: CLOSE takes
+    the zone's last opened view off and shows the one opened before it,
+    or the program's own pages. CLOSE of any other open view is
+    `KOS_EBUSY` (views close in reverse order), of a view that is not
+    open `KOS_EINVAL`, and inside an event handler of a view opened
+    outside it `KOS_EINVAL`. A dead, stale or foreign id or any other
+    `H` is `KOS_EINVAL`. Different zones stack independently and show
+    views together. A prepared view opens and closes any number of
+    times. The call preserves the caller's interrupt state and clobbers
+    `AF`, `BC`, `DE`, `HL`. On the simulator OPEN of a two-page zone
+    costs about 920 T-states and CLOSE about 1,060 (to the view below)
+    or 1,170 (to the program's own pages), the `RST` included
+    (`tests/test_mk2_transitions.py`).
+  - `VIEW_RELEASE` (`2Fh`) ends a view. An open view is `KOS_EBUSY`; a
+    dead, stale or foreign id or a nonzero `reserved` byte is
+    `KOS_EINVAL`. Freeing the view's object (`FREE`, above) and the
+    program's exit end it too; a later program never sees its id live.
+  - **Open views are part of the program's context.** A syscall or a
+    file or device call made with views open names its buffers through
+    them: a buffer in a view, across a zone's edge or in a zone with no
+    view open (the program's own page) is the memory the program
+    addresses. An interrupt returns to the exact views, and so does a
+    parent's `EXEC` once the child exits (a child's views are its own:
+    it cannot name the parent's). An event handler runs with the
+    interrupted code's views open; the views it opens are its own, and
+    `EVENT_RETURN` closes those it left open, so the interrupted code
+    resumes with exactly its zones.
 - `EXEC` refuses a program built for the other board (the EXE header's
   `board`, `docs/exe-format.md`) with `KOS_EBOARD`.
 - Handles are owner-tagged and generation-counted; a child inherits no
@@ -577,8 +651,8 @@ list    count records {handle:u16, page:u8, reserved:u8}, in 0100h-DFFFh
 Record `n` names the object page (object offset `page * 2000h`) that
 becomes logical page `n` (`n * 2000h`) of the personality's space, so `count` is
 `KOS_PERSONALITY_PAGES` (8) and the space is any eight pages of any of
-the caller's objects (a 56 KiB object holds seven, so a full space takes
-two objects). No physical page number crosses the ABI.
+the caller's objects (one 8-unit object holds a full space). No physical
+page number crosses the ABI.
 
 - **Checked first.** A block outside the window, a count other than 8, a
   reserved byte that is not 0, a list outside the buffer window, a

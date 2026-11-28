@@ -4,6 +4,9 @@ images.
 
 Coverage:
 
+* data zones: the header's zone bytes, the manifest's declarations and
+  each check Z1-Z4 refused with EXE_EXEC_ERR_ZONE by the packer's mirror
+  of the loader, the Zephyr-80 gate and a stale format version;
 * constant parity: tools/exepack.py format constants, segment constants
   and result codes are value-identical with formats/include/exe.h;
 * one malformed fixture per validation boundary rejects with the exact
@@ -32,6 +35,7 @@ Skipped when the packed modules / images have not been built.
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -43,6 +47,7 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 sys.path.insert(0, os.path.join(ROOT, "tests", "subsys"))
 
+import exemanifest  # noqa: E402
 import exepack  # noqa: E402
 import gen_exe_fixtures as gen_fixtures  # noqa: E402
 import mapcheck  # noqa: E402
@@ -87,6 +92,9 @@ class TestExeConstantParity(unittest.TestCase):
             "EXE_SEG_MAX_FAR_SIZE": exepack.SEG_MAX_FAR_SIZE,
             "EXE_SEG_KIND_FAR_CODE": exepack.KIND_FAR_CODE,
             "EXE_SEG_KIND_DATA": exepack.KIND_DATA,
+            "EXE_ZONES_MAX": exepack.ZONES_MAX,
+            "EXE_ZONE_USE_DATA": exepack.ZONE_USE_DATA,
+            "EXE_ZONE_APERTURE_PAGES": exepack.ZONE_APERTURE_PAGES,
         }
         for name, value in expected.items():
             self.assertEqual(evaluate(self.env[name], self.env), value,
@@ -313,6 +321,360 @@ class TestSyntheticPacking(unittest.TestCase):
             exepack.pack(manifest_path,
                          os.path.join(self.program.tmp, "out.exe"))
         self.assertIn("missing 'bss_size'", str(caught.exception))
+
+
+def zoned(*zones, **overrides):
+    """Header fields of a Mk2 program with the given zone bytes."""
+    fields = exepack.base_fields()
+    fields["board"] = exepack.BOARDS["mk2"]
+    fields["zones"] = tuple(zones) + (0,) * (4 - len(zones))
+    fields.update(overrides)
+    return fields
+
+
+class TestZones(unittest.TestCase):
+    """The header's zone bytes and checks Z1-Z4 (formats/include/exe.h,
+    kernel/process/exec.c); the loader's own refusals run on the Mk2
+    image (tests/test_mk2_programs.py)."""
+
+    FILE = exepack.HEADER_SIZE + 4
+
+    def code(self, fields):
+        return exepack.validate_fields(fields, fields["file_size"])
+
+    def test_a_zone_byte_is_first_count_use(self):
+        self.assertEqual(exepack.zone_byte(2, 3), 0x5A)
+        self.assertEqual(exepack.zone_byte(6, 1), 0x4E)
+        # Pages 1..5: page 6 holds the stack (test_z3).
+        for first in range(1, 6):
+            for count in range(1, 7 - first):
+                fields = zoned(exepack.zone_byte(first, count))
+                self.assertIsNone(self.code(fields), (first, count))
+
+    def test_four_disjoint_zones_and_no_zone_pass(self):
+        self.assertIsNone(self.code(zoned()))
+        fields = zoned(*(exepack.zone_byte(page, 1) for page in (1, 2, 4, 5)))
+        self.assertIsNone(self.code(fields))
+        # Ids may be sparse: a zero byte is no zone.
+        self.assertIsNone(self.code(zoned(0, exepack.zone_byte(1, 5))))
+
+    def test_z1_each_byte_is_a_data_zone_inside_pages_1_to_6(self):
+        for byte in (
+                exepack.zone_byte(1, 1, 0),      # use 00 with a page run
+                exepack.zone_byte(1, 1, 2),      # reserved use
+                exepack.zone_byte(1, 1, 3),
+                exepack.zone_byte(0, 1),         # page 0
+                exepack.zone_byte(7, 1),         # page 7
+                exepack.zone_byte(1, 0),         # no pages
+                exepack.zone_byte(1, 7),         # reaches page 7
+                exepack.zone_byte(6, 2),
+                exepack.zone_byte(4, 4),
+                0x40,                            # DATA, page 0, none
+                0x07, 0x38):                     # no use
+            self.assertEqual(self.code(zoned(byte)), "EXE_EXEC_ERR_ZONE",
+                             hex(byte))
+
+    def test_z2_zones_are_pairwise_disjoint(self):
+        for pair in ((exepack.zone_byte(1, 3), exepack.zone_byte(3, 2)),
+                     (exepack.zone_byte(2, 1), exepack.zone_byte(2, 1)),
+                     (exepack.zone_byte(5, 2), exepack.zone_byte(1, 5))):
+            self.assertEqual(self.code(zoned(*pair)), "EXE_EXEC_ERR_ZONE",
+                             pair)
+        # Touching is not overlapping.
+        self.assertIsNone(self.code(zoned(exepack.zone_byte(1, 2),
+                                          exepack.zone_byte(3, 3))))
+
+    def test_z3_no_zone_page_holds_a_stack_byte(self):
+        # The stack [E000h - size, E000h) reaches page 6 from 2 bytes, page
+        # 5 from 2001h bytes, page 1 from 8001h bytes (BSS and image kept
+        # small, so the geometry itself stays valid).
+        for size, pages, bad in ((2, 6, True), (2, 5, False),
+                                 (0x2000, 6, True), (0x2000, 5, False),
+                                 (0x2001, 5, True), (0x4001, 4, True),
+                                 (0x4000, 4, False), (0xB000, 1, True),
+                                 (0xA000, 1, False)):
+            fields = zoned(exepack.zone_byte(pages, 1), stack_size=size)
+            self.assertEqual(self.code(fields),
+                             "EXE_EXEC_ERR_ZONE" if bad else None,
+                             (size, pages))
+
+    def test_page_6_always_holds_stack_bytes(self):
+        # The stack ends at E000h, so every legal stack reaches page 6:
+        # the byte encodes pages 1..6, a program may use 1..5.
+        for size in (2, 0x100, 0x2000):
+            self.assertEqual(self.code(zoned(exepack.zone_byte(6, 1),
+                                             stack_size=size)),
+                             "EXE_EXEC_ERR_ZONE", size)
+
+    def test_the_checks_come_after_the_geometry_and_before_nothing(self):
+        # A geometry violation is reported before a zone one, as in the
+        # loader (check 17 precedes Z1).
+        fields = zoned(exepack.zone_byte(0, 1), stack_size=0xDF00,
+                       bss_size=0x200)
+        self.assertEqual(self.code(fields), "EXE_EXEC_ERR_COLLISION")
+
+    def test_z4_a_far_or_mappable_row_keeps_pages_4_and_5_free(self):
+        def container(zones, kind, flags=0):
+            fields = zoned(*zones, total_segment_slots=None)
+            return gen_fixtures._container(
+                fields, gen_fixtures._image(4),
+                [gen_fixtures._valid_segment(kind=kind, flags=flags)],
+                [gen_fixtures.SEG_PAYLOAD])
+
+        for zones in ((exepack.zone_byte(4, 1),),
+                      (exepack.zone_byte(5, 1),),
+                      (exepack.zone_byte(1, 5),),
+                      (exepack.zone_byte(3, 2),)):
+            for kind, flags in ((exepack.KIND_FAR_CODE, 0),
+                                (exepack.KIND_DATA,
+                                 exepack.SEG_FLAG_MAPPABLE)):
+                with self.assertRaises(exepack.ExeError) as caught:
+                    exepack.validate_image(container(zones, kind, flags))
+                self.assertEqual(caught.exception.code, "EXE_EXEC_ERR_ZONE",
+                                 (zones, kind))
+        for zones, kind, flags in (
+                ((exepack.zone_byte(1, 3),), exepack.KIND_FAR_CODE, 0),
+                ((exepack.zone_byte(4, 2),), exepack.KIND_DATA, 0),
+                ((exepack.zone_byte(1, 5),), exepack.KIND_DATA, 0)):
+            exepack.validate_image(container(zones, kind, flags))
+
+    def test_zones_are_refused_on_zephyr_80(self):
+        fields = zoned(exepack.zone_byte(1, 1), board=exepack.BOARDS["mk1"])
+        self.assertEqual(self.code(fields), "EXE_EXEC_ERR_ZONE")
+
+    def test_a_stale_format_version_is_refused_by_version(self):
+        fields = zoned(exepack.zone_byte(1, 1),
+                       format_version=exepack.FORMAT_VERSION - 1)
+        self.assertEqual(self.code(fields), "EXE_EXEC_ERR_FORMAT")
+        self.assertEqual(exepack.FORMAT_VERSION, 3)
+
+    def test_the_header_carries_the_bytes_at_20h(self):
+        header = exepack.build_header(zoned(0x5A, 0, 0x4E, 0x49))
+        self.assertEqual(header[0x20:0x24], bytes((0x5A, 0, 0x4E, 0x49)))
+        self.assertEqual(exepack.parse_header(header)["zones"],
+                         (0x5A, 0, 0x4E, 0x49))
+
+
+class TestZonePacking(unittest.TestCase):
+    """The manifest's `zones`: declared, encoded, gated by board."""
+
+    ZONES = [{"id": 1, "name": "story", "first": 2, "pages": 3,
+              "use": "data"},
+             {"id": 2, "name": "work", "first": 5, "pages": 1,
+              "use": "data"}]
+
+    def setUp(self):
+        self.program = SyntheticProgram()
+
+    def pack(self, board="mk2", **kw):
+        manifest = self.program.write_manifest(**kw)
+        out = os.path.join(self.program.tmp, "prog.exe")
+        return out, exepack.pack(manifest, out, board=board)
+
+    def test_declared_zones_become_header_bytes(self):
+        out, result = self.pack(zones=self.ZONES)
+        with open(out, "rb") as fh:
+            data = fh.read()
+        fields, _geo = exepack.validate_image(data)
+        self.assertEqual(data[0x20:0x24], bytes((0x5A, 0x4D, 0, 0)))
+        self.assertEqual(fields["zones"], (0x5A, 0x4D, 0, 0))
+        self.assertEqual(fields["board"], exepack.BOARDS["mk2"])
+        self.assertEqual(result["zones"], self.ZONES)
+        self.assertIn("zones 2+3/data 5+1/data - -", exepack.dump(out))
+
+    def test_no_declaration_is_four_zero_bytes(self):
+        out, _result = self.pack()
+        with open(out, "rb") as fh:
+            self.assertEqual(fh.read()[0x20:0x24], bytes(4))
+
+    def test_the_manifest_refuses_a_zone_for_zephyr_80(self):
+        with self.assertRaises(exepack.ExeError) as caught:
+            self.pack(board="mk1", zones=self.ZONES)
+        self.assertEqual(caught.exception.code, "EXE_EXEC_ERR_ZONE")
+        self.assertFalse(os.path.exists(
+            os.path.join(self.program.tmp, "prog.exe")))
+
+    def test_each_check_refuses_before_a_file_is_written(self):
+        def zone(first, pages, ident=1, **kw):
+            row = {"id": ident, "name": "z%d" % ident, "first": first,
+                   "pages": pages, "use": "data"}
+            row.update(kw)
+            return row
+
+        cases = {
+            "Z1 page 0": [zone(0, 1)],
+            "Z1 past page 6": [zone(5, 3)],
+            "Z1 empty": [zone(1, 0)],
+            "Z1 unencodable": [zone(9, 1)],
+            "Z1 use": [zone(1, 1, use="code")],
+            "five zones": [zone(1, 1, i + 1) for i in range(5)],
+            "Z2": [zone(1, 3), zone(3, 1, 2)],
+        }
+        for label, zones in cases.items():
+            with self.assertRaises(exepack.ExeError, msg=label) as caught:
+                self.pack(zones=zones)
+            self.assertEqual(caught.exception.code, "EXE_EXEC_ERR_ZONE",
+                             label)
+            self.assertFalse(os.path.exists(
+                os.path.join(self.program.tmp, "prog.exe")), label)
+        # Z3: a 24 KiB stack holds page 4.
+        with self.assertRaises(exepack.ExeError) as caught:
+            self.pack(zones=[zone(4, 1)], stack_size=0x6000)
+        self.assertEqual(caught.exception.code, "EXE_EXEC_ERR_ZONE")
+
+    def test_malformed_declarations_are_argument_errors(self):
+        for zones in ("story", [3], [{"id": 2, "name": "a", "first": 1,
+                                       "pages": 1, "use": "data"}],
+                      [{"id": 1, "name": "Story", "first": 1, "pages": 1,
+                        "use": "data"}],
+                      [{"id": 1, "name": "toolongname", "first": 1,
+                        "pages": 1, "use": "data"}],
+                      [{"id": 1, "name": "a", "first": 1, "pages": 1}]):
+            with self.assertRaises(exepack.ExeError) as caught:
+                self.pack(zones=zones)
+            self.assertEqual(caught.exception.code, "EXE_EXEC_ERR_ARG",
+                             zones)
+
+
+class TestZoneLinkRule(unittest.TestCase):
+    """No linked area, linked byte, syscall scratch or stack byte in a
+    zone page: the packer refuses, naming the zone and what lies in it."""
+
+    def setUp(self):
+        self.program = SyntheticProgram()
+
+    def refusal(self, zones, **kw):
+        manifest = self.program.write_manifest(
+            zones=exepack.parse_zones(zones), **kw)
+        out = os.path.join(self.program.tmp, "prog.exe")
+        with self.assertRaises(exepack.ExeError) as caught:
+            exepack.pack(manifest, out, board="mk2")
+        self.assertEqual(caught.exception.code, "EXE_EXEC_ERR_ZONE")
+        self.assertFalse(os.path.exists(out))
+        return str(caught.exception)
+
+    def test_a_linked_area_in_a_zone_is_refused_by_name(self):
+        symbols = dict(self.program.symbols, s__RDATA=0x4010, l__RDATA=0x20)
+        message = self.refusal("story=2+3", symbols=symbols)
+        self.assertIn("zone 1 'story' (pages 2-4, 4000h-9FFFh)", message)
+        self.assertIn("area _RDATA (4010h-402Fh)", message)
+
+    def test_an_empty_area_in_a_zone_is_no_byte(self):
+        symbols = dict(self.program.symbols, s__RDATA=0x4010, l__RDATA=0)
+        manifest = self.program.write_manifest(
+            zones=exepack.parse_zones("story=2+3"), symbols=symbols)
+        out = os.path.join(self.program.tmp, "prog.exe")
+        exepack.pack(manifest, out, board="mk2")
+        with open(out, "rb") as fh:
+            self.assertEqual(fh.read()[0x20], exepack.zone_byte(2, 3))
+
+    def test_a_linked_byte_in_a_zone_is_refused_by_address(self):
+        self.program.image_size = 0x4000
+        mem = dict(self.program.mem)
+        mem[0x4050] = 0x77
+        symbols = dict(self.program.symbols, s__DATA=0x4100, l__DATA=0)
+        message = self.refusal("buf=2+1", mem=mem, symbols=symbols)
+        self.assertIn("zone 1 'buf' (page 2, 4000h-5FFFh)", message)
+        self.assertIn("linked content at 4050h", message)
+
+    def test_the_scratch_in_a_zone_is_refused_by_name(self):
+        symbols = dict(self.program.symbols, kos_runtime_scratch=0x2000)
+        message = self.refusal("low=1+1", symbols=symbols)
+        self.assertIn("zone 1 'low'", message)
+        self.assertIn("scratch kos_runtime_scratch at 2000h", message)
+
+    def test_a_stack_byte_in_a_zone_is_refused(self):
+        message = self.refusal("a=1+1:b=5+1", stack_size=0x4001)
+        self.assertIn("zone 2 'b' (page 5, A000h-BFFFh)", message)
+        self.assertIn("stack bytes (16385-byte stack, 9FFFh-DFFFh)",
+                      message)
+
+    def test_a_segment_area_is_its_own_bank(self):
+        """The packer skips the declared segments' areas (their bytes are
+        the segment's bank, not the program's pages)."""
+        exepack.check_zone_link(
+            exepack.parse_zones("buf=4+1"), {"s__DATA1": 0x8000,
+                                             "l__DATA1": 0x40},
+            {0x8000: [1]}, {"_DATA1"}, [(0x8000, 0x40)], None, 16)
+        with self.assertRaises(exepack.ExeError):
+            exepack.check_zone_link(
+                exepack.parse_zones("buf=4+1"), {"s__ZHOME": 0x8000,
+                                                 "l__ZHOME": 0x40},
+                {0x8000: [1]}, set(), [], None, 16)
+
+
+class TestZonesOption(unittest.TestCase):
+    """The build option ZONES=name=FIRST+COUNT:... and its zones.h."""
+
+    def test_items_become_the_manifest_list_in_order(self):
+        self.assertEqual(exepack.parse_zones("story=2+3:work=5+1"),
+                         TestZonePacking.ZONES)
+        self.assertEqual(exepack.parse_zones(""), [])
+
+    def test_bad_items_are_refused_naming_them(self):
+        cases = {
+            "story=6+1": "page 6",
+            "story=5+2": "page 6",
+            "a=1+1:b=2+1:c=3+1:d=4+1:e=5+1": "at most 4",
+            "Story=1+1": "'Story=1+1'",
+            "toolongname=1+1": "'toolongname=1+1'",
+            "story=2": "'story=2'",
+            "a=1+1:a=2+1": "zone 'a' twice",
+            "a=0+1": "FIRST is a page 1-5",
+            "a=1+0": "COUNT",
+            "a=1+2:b=2+1": "zone 2 'b' (page 2, 4000h-5FFFh) overlaps "
+                           "zone 1 'a' (pages 1-2, 2000h-5FFFh)",
+        }
+        for text, words in cases.items():
+            with self.assertRaises(exepack.ExeError, msg=text) as caught:
+                exepack.parse_zones(text)
+            self.assertEqual(caught.exception.code, "EXE_EXEC_ERR_ZONE")
+            self.assertIn(words, str(caught.exception), text)
+        with self.assertRaises(exepack.ExeError) as caught:
+            exepack.parse_zones("story=6+1")
+        self.assertIn("holds the stack", str(caught.exception))
+
+    def test_the_header_gives_id_base_and_size(self):
+        text = exepack.zones_header(exepack.parse_zones("story=2+3:work=5+1"))
+        defines = dict(re.findall(r"#define (ZONE_\w+)\s+(\S+)", text))
+        self.assertEqual(defines, {
+            "ZONE_STORY": "1u", "ZONE_STORY_BASE": "0x4000u",
+            "ZONE_STORY_SIZE": "0x6000u", "ZONE_WORK": "2u",
+            "ZONE_WORK_BASE": "0xA000u", "ZONE_WORK_SIZE": "0x2000u"})
+
+    def test_the_command_writes_the_header_only_when_it_changes(self):
+        tmp = tempfile.mkdtemp(prefix="koszones-")
+        header = os.path.join(tmp, "zones.h")
+        tool = os.path.join(ROOT, "tools", "exepack.py")
+        subprocess.run([sys.executable, tool, "zones", "buf=3+1", header],
+                       check=True)
+        os.utime(header, (1, 1))
+        subprocess.run([sys.executable, tool, "zones", "buf=3+1", header],
+                       check=True)
+        self.assertEqual(os.stat(header).st_mtime, 1)
+        subprocess.run([sys.executable, tool, "zones", "buf=2+1", header],
+                       check=True)
+        self.assertNotEqual(os.stat(header).st_mtime, 1)
+        with open(header) as fh:
+            self.assertIn("ZONE_BUF_BASE", fh.read())
+        bad = subprocess.run([sys.executable, tool, "zones", "buf=6+1",
+                              header], capture_output=True, text=True)
+        self.assertEqual(bad.returncode, 1)
+        self.assertIn("page 6", bad.stderr)
+
+    def test_the_manifest_tool_declares_the_option(self):
+        program = SyntheticProgram()
+        program.write_manifest(symbols=dict(program.symbols, l__CODE=4))
+        manifest = exemanifest.build_manifest(
+            os.path.join(program.tmp, "prog.map"), "prog.exe", "zt_entry",
+            16, None, zones="buf=3+1")
+        self.assertEqual(manifest["zones"], [
+            {"id": 1, "name": "buf", "first": 3, "pages": 1,
+             "use": "data"}])
+        with self.assertRaises(exemanifest.ManifestError):
+            exemanifest.build_manifest(
+                os.path.join(program.tmp, "prog.map"), "prog.exe",
+                "zt_entry", 16, None, zones="buf=6+1")
 
 
 class TestSegmentPacking(unittest.TestCase):

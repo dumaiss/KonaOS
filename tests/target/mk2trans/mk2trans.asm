@@ -39,7 +39,9 @@
 	.globl	_kos_event_frame, _kos_event_frame_latch, _kos_event_latch
 	.globl	_kos_event_return_frame, _kos_event_pick, _kos_event_enter
 	.globl	_kos_event_unwind
-	.globl	_kos_dat_running
+	.globl	_kos_dat_running, _kos_dat_home, kos_far_map
+	.globl	_process_running_pid, _kos_zone_state
+	.globl	_kos_view_tops, _kos_view_handler
 	.globl	s__COMMON_DATA, l__COMMON_DATA, s__DATA, l__DATA
 
 SYS_SUM		= 1	; HL = w0 + w1 of the block, also stored at +4
@@ -67,6 +69,9 @@ PROCESS_PID	= 1
 	.org	0x0000
 	di
 	jp	boot
+
+	.org	KOS_FAR_VECTOR
+	jp	kos_far_map
 
 	.org	KOS_NMI_ENTRY
 nmi_stub::
@@ -152,6 +157,10 @@ p_far::					; A = page: open the far window
 	ei
 p_far_done::
 	jr	p_far_done
+p_view::				; HL = the view operation and id
+	rst	0x28
+p_view_done::
+	jr	p_view_done
 ; The event trampoline: RETI lands here with BC = handler, HL = count,
 ; DE = missed; SP is the frame.
 p_trampoline::
@@ -366,6 +375,13 @@ t_start::
 	; (KOS_MAP_HOME closes the far window onto it).
 	ld	hl,#t_process_image
 	ld	(_kos_dat_running),hl
+	ld	(_kos_dat_home),hl
+	ld	a,#PROCESS_PID
+	ld	(_process_running_pid),a
+	ld	hl,#_kos_zone_state + 8 * PROCESS_PID + 4
+	ld	(_kos_view_tops),hl
+	ld	hl,#_kos_event_in_handler + PROCESS_PID
+	ld	(_kos_view_handler),hl
 	call	_irq_arch_init
 	di
 	xor	a			; CTC vector base 00h
@@ -460,6 +476,14 @@ t_process_image::
 	.db	0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x7F
 t_other_image::
 	.db	0x60, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x7F
+
+	.area	_DATA
+; The process lifecycle's state the view operations read (kernel/process/
+; process.c, kernel/memory/mk2/view.c): the running pid and the zone rows.
+_process_running_pid::
+	.ds	1
+_kos_zone_state::
+	.ds	8 * 7
 
 	.area	_COMMON_DATA
 t_body_control::

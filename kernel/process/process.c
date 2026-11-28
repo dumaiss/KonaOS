@@ -22,6 +22,7 @@
 #include "kernel/syscall/xmem.h"
 #if defined(KOS_BOARD_MK2)
 #include "kernel/memory/mk2/pages.h"
+#include "kernel/memory/mk2/view.h"
 #endif
 
 /* Common-resident gates (kernel/process/launch.asm). */
@@ -313,6 +314,7 @@ void process_slot_release(uint8_t pid)
 	kos_xmem_release_process(pid);
 	kos_rt_release_process(pid);
 #if defined(KOS_BOARD_MK2)
+	kos_view_release_process(pid);
 	(void)kos_pages_release(pid);
 #endif
 	process_table[pid].state = PROCESS_FREE;
@@ -396,6 +398,9 @@ void process_launch(const struct process_child *child)
 	}
 	process_table[child->pid].state = PROCESS_RUNNING;
 	process_running_pid = child->pid;
+#if defined(KOS_BOARD_MK2)
+	kos_view_home();
+#endif
 
 	req.bank = child->bank;
 	req.entry = child->entry;
@@ -473,10 +478,12 @@ void process_exit(uint16_t status)
 	kos_xmem_release_process(pid);
 	kos_rt_release_process(pid);
 #if defined(KOS_BOARD_MK2)
-	/* Every page the child owned is free again, and the working bank's
+	/* Every view and page the child owned is free again (a later
+	 * process on its pid cannot open its view ids), and the working bank's
 	 * identity is dropped: the child's image row is reused by the next
 	 * child, so a cached copy of it is never trusted.  The parent's far
 	 * window handle and image are the running ones again. */
+	kos_view_release_process(pid);
 	(void)kos_pages_release(pid);
 	kos_dat_cache_drop();
 	if (parent < PROCESS_TABLE_SIZE) {
@@ -495,6 +502,9 @@ void process_exit(uint16_t status)
 		process_table[parent].state = PROCESS_RUNNING;
 		process_running_pid = parent;
 	}
+#if defined(KOS_BOARD_MK2)
+	kos_view_home();
+#endif
 	kos_process_resume(&req);
 	for (;;) {
 		/* kos_process_resume never returns. */

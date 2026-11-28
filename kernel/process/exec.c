@@ -59,6 +59,7 @@
 #include "kernel/vfs/vfs.h"
 #if defined(KOS_BOARD_MK2)
 #include "kernel/memory/mk2/pages.h"
+#include "kernel/memory/mk2/view.h"
 #define EXEC_BOARD EXE_BOARD_MK2
 /* A descriptor-less FILE call (metadata, seek); reads go through
  * exec_payload. */
@@ -91,6 +92,43 @@ _Static_assert(sizeof(exe_pending_segments) <= 256u,
 #endif
 
 /* --- format validation ------------------------------------------------ */
+
+#if defined(KOS_BOARD_MK2)
+/* The logical pages 1..6 the header's zones cover, one bit per page
+ * (bit n = page n), or bit 0 set when the bytes are not a valid zone set:
+ * a nonzero byte is a DATA zone of 1..6 pages inside pages 1..6 (Z1), and
+ * no two zones share a page (Z2).  Page 0 is never a zone, so bit 0 is
+ * free to report the error. */
+static uint8_t exe_zone_pages(const uint8_t *zones)
+{
+	uint8_t used = 0u;
+	uint8_t i;
+
+	for (i = 0u; i < EXE_ZONES_MAX; ++i) {
+		uint8_t byte = zones[i];
+		uint8_t first = EXE_ZONE_FIRST(byte);
+		uint8_t count = EXE_ZONE_COUNT(byte);
+		uint8_t bits = 0u;
+
+		if (byte == 0u) {
+			continue;
+		}
+		if (EXE_ZONE_USE(byte) != EXE_ZONE_USE_DATA || first == 0u ||
+		    count == 0u || (uint8_t)(first + count) > 7u) {
+			return 1u;
+		}
+		while (count-- != 0u) {
+			bits = (uint8_t)((bits << 1) | 1u);
+		}
+		bits = (uint8_t)(bits << first);
+		if ((used & bits) != 0u) {
+			return 1u;
+		}
+		used = (uint8_t)(used | bits);
+	}
+	return used;
+}
+#endif
 
 /* The one up-front feasibility check: every count and size in the header,
  * validated in 32 bits before anything is allocated or written.  Segment
@@ -127,9 +165,13 @@ int exe_validate_header(const struct exe_header *header, uint32_t file_size,
 	if (header->header_size != EXE_HEADER_SIZE) {
 		return EXE_EXEC_ERR_HEADER;
 	}
-	if (header->reserved1 != 0u) {
-		return EXE_EXEC_ERR_RESERVED1;
+#if !defined(KOS_BOARD_MK2)
+	/* No zones on this board. */
+	if ((header->zones[0] | header->zones[1] | header->zones[2] |
+	     header->zones[3]) != 0u) {
+		return EXE_EXEC_ERR_ZONE;
 	}
+#endif
 	if (header->image_size == 0) {
 		return EXE_EXEC_ERR_IMAGE;
 	}
@@ -175,6 +217,19 @@ int exe_validate_header(const struct exe_header *header, uint32_t file_size,
 	if (stack_base < EXE_LOAD_BASE || bss_end > stack_base) {
 		return EXE_EXEC_ERR_COLLISION;
 	}
+#if defined(KOS_BOARD_MK2)
+	/* Z1, Z2: well-formed, disjoint zones; Z3: none reaches the stack
+	 * the loader builds (the pages from the one holding its base up). */
+	{
+		uint8_t pages = exe_zone_pages(header->zones);
+
+		if ((pages & 1u) != 0u ||
+		    (pages & (uint8_t)(0xFFu << (uint8_t)(stack_base >> 13))) !=
+			    0u) {
+			return EXE_EXEC_ERR_ZONE;
+		}
+	}
+#endif
 
 	if (out != (struct exe_geometry *)0) {
 		out->image_size = header->image_size;
@@ -435,6 +490,21 @@ static int exec_read_segments(const struct vfs_handle_entry *file,
 	if (slots != header->total_segment_slots) {
 		return EXE_EXEC_ERR_SEG_SLOTS;
 	}
+#if defined(KOS_BOARD_MK2)
+	/* Z4: the aperture (pages 4 and 5) stays out of every zone when a
+	 * row is far code or mappable data. */
+	if ((exe_zone_pages(header->zones) & EXE_ZONE_APERTURE_PAGES) != 0u) {
+		for (i = 0u; i < header->segment_count; ++i) {
+			const struct exe_segment *segment =
+				&exe_pending_segments[i];
+
+			if (segment->kind == EXE_SEG_KIND_FAR_CODE ||
+			    (segment->flags & EXE_SEG_FLAG_MAPPABLE) != 0u) {
+				return EXE_EXEC_ERR_ZONE;
+			}
+		}
+	}
+#endif
 	return EXE_EXEC_OK;
 }
 
@@ -450,12 +520,14 @@ static const uint8_t exec_nmi_entry[3] = {
 };
 
 /* Every allocating step first (slot, the CWD when `with_cwd`, pages), then
- * the child's page zero (zeroed, the three entry stubs, the startup block);
- * the callers place the image and its BSS.  Nothing else is cleared
- * (architecture 4.8).  The copies cannot fail once the pages are owned.
+ * the child's zone plan (`zones`: the header's four zone bytes, null for a
+ * program with none) and its page zero (zeroed, the three entry stubs, the
+ * startup block); the callers place the image and its BSS.  Nothing else
+ * is cleared (architecture 4.8).  The copies cannot fail once the pages are owned.
  * Returns the pid, or a negative error with nothing held. */
 static int exec_child_pages(uint8_t parent_pid, uint16_t args,
-			    uint16_t args_length, uint8_t with_cwd)
+			    uint16_t args_length, uint8_t with_cwd,
+			    const uint8_t *zones)
 {
 	uint8_t head[2];
 	uint8_t *image;
@@ -493,6 +565,9 @@ static int exec_child_pages(uint8_t parent_pid, uint16_t args,
 		? PROCESS_FLAG_KERNEL_PARENT : 0;
 	process_table[pid].exit_status = 0;
 	process_table[pid].far = 0u;
+	/* Every zone page's default backing is the page the child owns at
+	 * that entry: no other allocation. */
+	kos_zone_plan_set(pid, zones);
 
 	kos_pages_zero(image, 0u, KOS_PAGE_ZERO_END);
 	kos_pages_copy((const uint8_t *)0,
@@ -532,7 +607,8 @@ int process_prepare_program(const struct process_program *program,
 		    (uint32_t)EXE_STACK_TOP - EXE_MIN_STACK_SIZE) {
 		return -KOS_EINVAL;
 	}
-	result = exec_child_pages(parent_pid, args, args_length, 1u);
+	result = exec_child_pages(parent_pid, args, args_length, 1u,
+				 (const uint8_t *)0);
 	if (result < 0) {
 		return result;
 	}
@@ -714,7 +790,8 @@ int process_prepare(const char *path, uint8_t parent_pid, uint16_t args,
 		exec_close(file, vfs_owner_current());
 		return result;
 	}
-	result = exec_child_pages(parent_pid, args, args_length, 1u);
+	result = exec_child_pages(parent_pid, args, args_length, 1u,
+				  exe_pending_header.zones);
 	if (result < 0) {
 		exec_close(file, vfs_owner_current());
 		return result;

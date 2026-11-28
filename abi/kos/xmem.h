@@ -61,10 +61,16 @@
  * (`KOS_BOARD_MK2`, docs/abi.md section 8.3) the family keeps its
  * numbers, blocks and errors with these differences:
  *
- * - An object is any whole number of 8 KiB units up to
- *   `KOS_XMEM_MAX_OBJECT` (56 KiB); a `MAPPABLE` object is at most the
- *   16 KiB far window.  There are no slots and no placement classes; a
- *   loader segment is an object of its own pages.
+ * - An object is any whole number of 8 KiB units: up to
+ *   `KOS_XMEM_MAX_OBJECT` (56 KiB) counted in bytes, or up to
+ *   `KOS_XMEM_MAX_UNITS` (16, 128 KiB) with `KOS_XMEM_FLAG_UNITS`, where
+ *   `size` counts units.  A `MAPPABLE` object is at most the 16 KiB far
+ *   window.  There are no slots and no placement classes; a loader
+ *   segment is an object of its own pages.
+ * - `READ`/`WRITE` take a 10-byte block whose offset is 24 bits
+ *   (`offset_high` extends `offset`), so any byte of a 128 KiB object is
+ *   reachable; one request still moves at most a caller buffer
+ *   (`0100h-DFFFh`).
  * - `SYS_XMEM_MAP` (and `SYS_SEG_MAP`) returns a **mapping handle**, not
  *   a latch value, and `address` is always `KOS_XMEM_APERTURE_BASE`.  The
  *   handle is opaque, nonzero and one byte; the far-window vector every
@@ -75,6 +81,13 @@
  * - Buffer identity: a caller address is resolved through the caller's
  *   current mapping, far window included, so a buffer may also straddle
  *   the window's edges.
+ * - Views: `SYS_VIEW_PREPARE` checks a range of one of the caller's
+ *   objects against one of its declared data zones (docs/exe-format.md)
+ *   and returns a **view id**; the same `RST 28h` vector opens and closes
+ *   the view (H = KOS_VIEW_OP_OPEN / KOS_VIEW_OP_CLOSE, L = the id),
+ *   mapping exactly the zone's pages, and `SYS_VIEW_RELEASE` ends it.  A
+ *   prepared view opens and closes any number of times until it is
+ *   released.  The numbers are unassigned on the Mk1 board (KOS_ENOSYS).
  */
 
 #ifndef KOS_XMEM_H
@@ -98,6 +111,11 @@
  * (at most 16 KiB).  Unknown flag bits are KOS_EINVAL. */
 #define KOS_XMEM_FLAG_MAPPABLE 0x0001u
 #define KOS_XMEM_FLAG_NONE     0x0000u
+/* Mk2: `size` counts 8 KiB units instead of bytes (at most
+ * `KOS_XMEM_MAX_UNITS`); not with `MAPPABLE`.  `SYS_XMEM_INFO` reports
+ * the same bit and counts `requested` and `allocated` in units.  Mk1
+ * refuses the bit like any unknown flag (KOS_EINVAL). */
+#define KOS_XMEM_FLAG_UNITS    0x0002u
 
 /* --- geometry (the slot size is documented; placement is not) ----------- */
 
@@ -109,19 +127,21 @@
 #define KOS_XMEM_APERTURE_SIZE 0x4000u
 /* The largest mappable object (the aperture slice) and the largest object
  * of any kind (Mk1: the four non-aperture data slots of one bank; Mk2:
- * seven 8 KiB units). */
+ * seven 8 KiB units counted in bytes). */
 #define KOS_XMEM_MAX_MAPPABLE  0x4000u
 #if defined(KOS_BOARD_MK2)
 #define KOS_XMEM_MAX_OBJECT    0xE000u
+/* The largest object with `KOS_XMEM_FLAG_UNITS`: sixteen pages. */
+#define KOS_XMEM_MAX_UNITS     16u
 #else
 #define KOS_XMEM_MAX_OBJECT    0x8000u
 #endif
 
 /* SYS_XMEM_ALLOC 20h {size:u16, flags:u16} -> HL = handle (>= 1).
- * A zero size, an unknown flag or a mappable size over 16 KiB is
- * KOS_EINVAL; a size over the largest object, an exhausted object table or
- * a free region without a fitting run is KOS_ENOSPC.  Contents are
- * undefined. */
+ * A zero size, an unknown flag, a mappable size over 16 KiB or `UNITS`
+ * with `MAPPABLE` is KOS_EINVAL; a size over the largest object (in
+ * units with `UNITS`), an exhausted object table or a free region without
+ * a fitting run is KOS_ENOSPC.  Contents are undefined. */
 struct kos_xmem_alloc_args {
 	uint16_t size;
 	uint16_t flags;
@@ -136,23 +156,30 @@ struct kos_xmem_free_args {
 };
 
 /* SYS_XMEM_READ 22h / SYS_XMEM_WRITE 23h
- * {handle:u16, offset:u16, buffer:u16, length:u16} -> HL = bytes moved.
+ * {handle:u16, offset:u16, buffer:u16, length:u16
+ *  [Mk2: offset_high:u8, reserved:u8]} -> HL = bytes moved.
  * The transfer is between the object and the caller's buffer at `buffer`
- * (its bank follows the buffer-identity rule above).  A bad block or
- * handle, an offset/length outside the object or a buffer outside the
- * caller window is KOS_EINVAL; a copy-gate failure is KOS_EFAULT. */
+ * (its bank follows the buffer-identity rule above).  On Mk2 the block is
+ * 10 bytes and the object offset is `offset_high << 16 | offset`.  A bad
+ * block or handle, a nonzero reserved byte, an offset/length outside the
+ * object or a buffer outside the caller window is KOS_EINVAL, refused
+ * before any byte moves; a copy-gate failure is KOS_EFAULT. */
 struct kos_xmem_io_args {
 	uint16_t handle;
 	uint16_t offset;
 	uint16_t buffer;
 	uint16_t length;
+#if defined(KOS_BOARD_MK2)
+	uint8_t  offset_high;
+	uint8_t  reserved;
+#endif
 };
 
 /* SYS_XMEM_INFO 24h {handle:u16, buffer:u16} -> the 8-byte record below at
  * `buffer`, HL = 0.  Never reports a bank or slot. */
 struct kos_xmem_info {
-	uint16_t requested; /* bytes asked for at allocation */
-	uint16_t allocated; /* bytes reserved (whole slots)  */
+	uint16_t requested; /* bytes asked for at allocation (UNITS: units) */
+	uint16_t allocated; /* bytes reserved, whole slots (UNITS: units)   */
 	uint16_t flags;     /* KOS_XMEM_FLAG_*               */
 	uint8_t  type;      /* KOS_XMEM_TYPE_*               */
 	uint8_t  reserved;
@@ -176,6 +203,53 @@ struct kos_xmem_map_args {
 	uint16_t handle;
 	uint16_t address; /* out */
 };
+
+#if defined(KOS_BOARD_MK2)
+#define KOS_SYSCALL_VIEW_PREPARE 0x2Eu
+#define KOS_SYSCALL_VIEW_RELEASE 0x2Fu
+
+/* SYS_VIEW_PREPARE 2Eh -> HL = the view id (H = 0, never 0).
+ * The view shows object offset `offset_high << 16 | offset` in zone
+ * `zone` (1-4): the zone's first page shows the object page holding that
+ * offset and the following zone pages the object pages after it; a zone
+ * page past the object's end keeps the program's own page.  `address`
+ * is where the offset appears (the zone base + offset & 1FFFh) and `span`
+ * how many bytes from there are valid: at most `length`, the end of the
+ * zone and the end of the object.  Nothing is mapped yet.  A bad block, a
+ * handle that is not one of the caller's live objects, a zone the
+ * program did not declare, an offset outside the object or a zero length
+ * is KOS_EINVAL; no free view (KOS_VIEW_MAX system-wide) is KOS_ENOSPC.
+ * Nothing changes on an error. */
+struct kos_view_prepare_args {
+	uint16_t handle;      /* the caller's object */
+	uint16_t offset;      /* object offset, bits 0-15 */
+	uint8_t  offset_high; /* bits 16-23 */
+	uint8_t  zone;        /* 1-4 */
+	uint16_t length;      /* bytes wanted, >= 1 */
+	uint16_t address;     /* out */
+	uint16_t span;        /* out */
+};
+
+/* SYS_VIEW_RELEASE 2Fh {view:u8, reserved:u8} -> HL = 0.  A view id that
+ * is not one of the caller's live views or a nonzero reserved byte is
+ * KOS_EINVAL; an open view is KOS_EBUSY (close it first). */
+struct kos_view_release_args {
+	uint8_t view;
+	uint8_t reserved;
+};
+
+/* The view operations of the `RST 28h` vector (docs/abi.md section 8.3):
+ * H = the operation, L = the view id.  Returns carry clear and HL = 0, or
+ * carry set, nothing changed and A = KOS_EBUSY (OPEN of an open view;
+ * CLOSE of a view that is not its zone's last opened one) or KOS_EINVAL
+ * (a dead, stale or foreign id, another H, CLOSE of a view that is not
+ * open, or inside an event handler of a view opened outside it).  A
+ * zone's views stack: CLOSE shows the view opened before it again, or
+ * the program's own pages.  Clobbers AF, BC, DE, HL; the caller's
+ * interrupt state comes back. */
+#define KOS_VIEW_OP_OPEN  0x01u
+#define KOS_VIEW_OP_CLOSE 0x02u
+#endif
 
 /* SYS_PERSONALITY 0Fh {list:u16, count:u8, reserved:u8, entry:u16} - the
  * Mk2 board's one-way handoff to another machine personality (docs/abi.md
@@ -219,8 +293,15 @@ _Static_assert(sizeof(struct kos_xmem_alloc_args) == 4,
 	       "xmem alloc block must be 4 packed bytes");
 _Static_assert(sizeof(struct kos_xmem_free_args) == 2,
 	       "xmem free block must be 2 packed bytes");
+#if defined(KOS_BOARD_MK2)
+_Static_assert(sizeof(struct kos_xmem_io_args) == 10,
+	       "xmem io block must be 10 packed bytes");
+_Static_assert(__builtin_offsetof(struct kos_xmem_io_args, offset_high) == 8,
+	       "xmem io offset_high follows the length");
+#else
 _Static_assert(sizeof(struct kos_xmem_io_args) == 8,
 	       "xmem io block must be 8 packed bytes");
+#endif
 _Static_assert(sizeof(struct kos_xmem_info) == 8,
 	       "xmem info record must be 8 packed bytes");
 _Static_assert(sizeof(struct kos_xmem_info_args) == 4,
@@ -235,6 +316,16 @@ _Static_assert(__builtin_offsetof(struct kos_xmem_io_args, length) == 6,
 	       "xmem io length is the last word");
 _Static_assert(__builtin_offsetof(struct kos_xmem_map_args, address) == 2,
 	       "xmem map address is the second word");
+#if defined(KOS_BOARD_MK2)
+_Static_assert(sizeof(struct kos_view_prepare_args) == 12,
+	       "view prepare block must be 12 packed bytes");
+_Static_assert(__builtin_offsetof(struct kos_view_prepare_args, zone) == 5,
+	       "view prepare zone follows offset_high");
+_Static_assert(__builtin_offsetof(struct kos_view_prepare_args, span) == 10,
+	       "view prepare span is the last word");
+_Static_assert(sizeof(struct kos_view_release_args) == 2,
+	       "view release block must be 2 packed bytes");
+#endif
 #endif
 
 #endif /* KOS_XMEM_H */

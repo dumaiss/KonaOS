@@ -34,6 +34,10 @@ union kos_syscall_block {
 	struct kos_xmem_io_args    xmem_io;
 	struct kos_xmem_info_args  xmem_info;
 	struct kos_xmem_map_args   xmem_map;
+#if defined(KOS_BOARD_MK2)
+	struct kos_view_prepare_args view_prepare;
+	struct kos_view_release_args view_release;
+#endif
 	struct kos_personality_args personality;
 	struct kos_seg_info_args   seg_info;
 	struct kos_seg_map_args    seg_map;

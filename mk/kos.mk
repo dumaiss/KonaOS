@@ -96,6 +96,17 @@
 #                       declared as plain DATA rows after the `DATAn=`
 #                       rows, in the order given.  `blob(n)` returns the
 #                       n-th handle for `xread`.
+#   ZONES=n=F+C:..      data zones (Zephyr-80 Mk2 only; KOS_BOARD=mk1 is an
+#                       error): at most four `name=FIRST+COUNT` items, each
+#                       COUNT logical pages from page FIRST (pages 1-5; page
+#                       6 holds the stack), ids 1..4 in the order given.
+#                       The rule writes OBJDIR/zones.h, on the program's
+#                       include path: ZONE_<NAME> (the id for xview),
+#                       ZONE_<NAME>_BASE and ZONE_<NAME>_SIZE.  The manifest
+#                       declares the zones; the packer refuses any linked
+#                       area, the scratch or the stack in a zone page,
+#                       naming the zone, and the placer keeps the resident
+#                       zone below the lowest zone.
 #   STAGE=1             copy the packed program into $(KOS_MODULES)
 #                       (default: $(KOS_BUILD)/modules)
 #   INCLUDES=a:b        extra include roots (colon separated), for
@@ -222,8 +233,13 @@ $(1)_OBJDIR := $$(EXE_USER_ROOT)/$(1)
 $(1)_COBJS  := $$(addprefix $$($(1)_OBJDIR)/,$$(patsubst %.c,%.rel,$$(notdir $$($(1)_CSRC))))
 $(1)_AOBJS  := $$(addprefix $$($(1)_OBJDIR)/,$$(patsubst %.asm,%.rel,$$(notdir $$($(1)_ASMSRC))))
 $(1)_OBJS   := $$($(1)_COBJS) $$($(1)_AOBJS)
-$(1)_HEADERS:= $$(EXE_HEADERS) $$(wildcard $(2)/*.h)
 $(1)_OPTS   := $(4) $(5) $(6) $(7) $(8) $(9)
+# The data zones (ZONES=): the generated zones.h is a header of every
+# program object, and the option reaches the placer and the manifest.
+$(1)_ZONES  := $$(patsubst ZONES=%,%,$$(filter ZONES=%,$$($(1)_OPTS)))
+$$(if $$(and $$($(1)_ZONES),$$(filter-out mk2,$$(KOS_BOARD))),$$(error $(1): ZONES= is Zephyr-80 Mk2 only (KOS_BOARD=$$(KOS_BOARD))))
+$(1)_ZONESH := $$(if $$($(1)_ZONES),$$($(1)_OBJDIR)/zones.h,)
+$(1)_HEADERS:= $$(EXE_HEADERS) $$(wildcard $(2)/*.h) $$($(1)_ZONESH)
 $(1)_RESIDENT := $$(foreach s,$$(subst :, ,$$(patsubst RESIDENT=%,%,$$(filter RESIDENT=%,$$($(1)_OPTS)))),$$($(1)_OBJDIR)/$$(patsubst %.c,%.rel,$$(patsubst %.asm,%.rel,$$(notdir $$(s)))))
 $(1)_PINS   := $$(foreach p,$$(subst :, ,$$(patsubst PLACE=%,%,$$(filter PLACE=%,$$($(1)_OPTS)))),$$(if $$(findstring .lib,$$(p)),$$(p),$$($(1)_OBJDIR)/$$(basename $$(word 1,$$(subst =, ,$$(p)))).rel=$$(word 2,$$(subst =, ,$$(p)))))
 $(1)_HEADROOM := $$(if $$(filter HEADROOM=%,$$($(1)_OPTS)),--headroom=$$(patsubst HEADROOM=%,%,$$(filter HEADROOM=%,$$($(1)_OPTS))),)
@@ -282,7 +298,8 @@ $(1)_CODEBASE := $$(if $$(filter CODEBASE=%,$$($(1)_OPTS)),$$(patsubst CODEBASE=
 $(1)_NOCRT0 := $$(if $$(filter NO_CRT0=1,$$($(1)_OPTS)),1,)
 $(1)_STAGE  := $$(if $$(filter STAGE=1,$$($(1)_OPTS)),1,)
 $(1)_INC    := $$(if $$(filter INCLUDES=%,$$($(1)_OPTS)),$$(patsubst INCLUDES=%,%,$$(filter INCLUDES=%,$$($(1)_OPTS))),)
-$(1)_INCFLAGS := $$(patsubst %, -I%,$$(subst :, ,$$($(1)_INC)))
+$(1)_INCFLAGS := $$(patsubst %, -I%,$$(subst :, ,$$($(1)_INC))) \
+	$$(if $$($(1)_ZONES), -I$$($(1)_OBJDIR),)
 $(1)_GRID   := $$(patsubst TUI_GRID=%,%,$$(filter TUI_GRID=%,$$($(1)_OPTS)))
 $$(if $$($(1)_GRID),$$(if $$(filter $$($(1)_GRID),$$(KOS_TUI_GRIDS)),,$$(error $(1): TUI_GRID=$$($(1)_GRID) is not one of $$(KOS_TUI_GRIDS))))
 $(1)_LIBS   := $$(if $$(filter LIBS=%,$$($(1)_OPTS)),$$(patsubst LIBS=%,%,$$(filter LIBS=%,$$($(1)_OPTS))),)
@@ -302,6 +319,14 @@ $(1): $$($(1)_EXE)
 
 $$($(1)_OBJDIR):
 	mkdir -p $$@
+
+ifneq ($$($(1)_ZONES),)
+# zones.h is rewritten only when the ZONES= text gives another header, so
+# it runs every time and rebuilds its users only after a change.
+.PHONY: $$($(1)_ZONESH).force
+$$($(1)_ZONESH): $$($(1)_ZONESH).force | $$($(1)_OBJDIR)
+	$(KOS_PYTHON) $$(KOS_TOOLS)/exepack.py zones '$$($(1)_ZONES)' $$@
+endif
 
 $$($(1)_COBJS): $$($(1)_OBJDIR)/%.rel: $(2)/%.c $$($(1)_HEADERS) \
 		| $$($(1)_OBJDIR)
@@ -434,18 +459,22 @@ $$($(1)_OBJDIR)/$(1).lk: $$($(1)_LINKOBJS) $$($(1)_LIBFILES) $$(EXE_LIBKOS) \
 # The placer turns the link script into the one actually run: the same
 # script for a program that fits its bank, else the placed objects, the
 # veneers and the zone bases (tools/exeplace.py).
-$$($(1)_OBJDIR)/$(1).link: $$($(1)_OBJDIR)/$(1).lk $$(KOS_TOOLS)/exeplace.py
+$$($(1)_OBJDIR)/$(1).link: $$($(1)_OBJDIR)/$(1).lk $$(KOS_TOOLS)/exeplace.py \
+		$$($(1)_ZONESH)
 	$(KOS_PYTHON) $$(KOS_TOOLS)/exeplace.py link $$< $$($(1)_OBJDIR)/place \
 	    $$($(1)_STACK) $$($(1)_RESIDENT) $$(foreach p,$$($(1)_PINS),'$$(p)') \
-	    $$(foreach d,$$($(1)_DECLARED),'$$(d)') $$($(1)_HEADROOM)
+	    $$(foreach d,$$($(1)_DECLARED),'$$(d)') $$($(1)_HEADROOM) \
+	    $$(if $$($(1)_ZONES),'--zones=$$($(1)_ZONES)',)
 	$(SDLDZ80) -f $$($(1)_OBJDIR)/place/placed.lk
 	touch $$@
 
-$$($(1)_OBJDIR)/$(1).json: $$($(1)_OBJDIR)/$(1).link $$($(1)_SEGMENTSDEP)
+$$($(1)_OBJDIR)/$(1).json: $$($(1)_OBJDIR)/$(1).link $$($(1)_SEGMENTSDEP) \
+		$$($(1)_ZONESH)
 	$(KOS_PYTHON) $$(KOS_TOOLS)/exemanifest.py $$($(1)_OBJDIR)/$(1).map $$@ \
 	    --name $(1).exe --entry $$($(1)_ENTRY) --stack $$($(1)_STACK) \
 	    $$($(1)_SCRATCHARG) $$($(1)_SEGMENTSARG) \
-	    --placement $$($(1)_OBJDIR)/place/placement.json
+	    --placement $$($(1)_OBJDIR)/place/placement.json \
+	    $$(if $$($(1)_ZONES),--zones '$$($(1)_ZONES)',)
 
 $$($(1)_EXE): $$($(1)_OBJDIR)/$(1).json $$($(1)_BLOBCOPIES) \
 		$$(KOS_TOOLS)/exepack.py

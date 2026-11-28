@@ -725,7 +725,10 @@ caller's image identity, the crossing flag and the gate's own image copy)
 is kept per exec depth with the rest of the gate state: the child starts
 with the parent's crossing closed, and the crossing is open again before
 the parent's `SYS_EXEC` returns, so a nested child's syscalls never
-disturb it. Exit releases the child's objects and pages, drops the cached
+disturb it. The child's zone plan (the EXE's zone bytes, with every zone
+on its default backing) is a row of the fixed-region table
+`kos_zone_state`, indexed by pid like the DAT images
+(`kernel/memory/mk2/view.c`). Exit releases the child's objects, views and pages, drops the cached
 identity and resumes the parent; the parent's gate return reloads its
 exact working bank, far window included. The far-window handle is kept
 per process across a child's run. A Mk2 `exec` costs about 41,000
@@ -785,15 +788,60 @@ EXE format are shared, and the EXE header's board field keeps each
 board's programs on their board. The Mk2 ABI is `docs/abi.md` section
 8.3.
 
+**Zone views.** A program's declared data zones (section 6.7) show its
+own pages until it opens a **view**: `VIEW_PREPARE` checks a range of one
+of its objects against one zone once and fills a record of the fixed
+view pool (`kernel/memory/mk2/view.h`, 16 views system-wide) with the
+pages the zone will show (object pages, then the program's own pages past
+the object's end), returning a one-byte id `(index << 3) | generation`.
+The same `RST 28h` vector opens and closes it (`H` = 1 OPEN, 2 CLOSE):
+`kos_far_map` sends any nonzero `H` to a common stub that masks
+interrupts, moves SP to a small common stack, selects the system bank
+and runs `kos_map_op` in the fixed region, where the pool and the zone
+rows live, so the handle paths (`H` = 0) and the far table stay in common
+at their cost. A zone's open views stack (`top` per zone in the process's
+zone row, `below` per record): CLOSE of the zone's last opened view shows
+the one below it, or the program's own pages; any other order is
+refused, never repaired. OPEN and CLOSE write exactly the zone's working
+entries, mirror first, so an NMI at any instruction finds the mirrors
+consistent. The working bank's image identity is the running image only
+while no zone shows a view and the window shows the program's own pages;
+otherwise the next syscall snapshots the exact bank. A prepared view
+opens and closes any number of times until it is released. The SDK names
+these `xview`, `vopen`, `vclose` and `vfree` (`vopen`/`vclose` are the
+register-only vector calls), and a program declares its zones with the
+build rule's `ZONES=` option, which gives it `zones.h` (`docs/sdk.md`
+sections 6.5 and 7.1).
+
+Every boundary keeps the open views exact. A syscall or a driver call
+resolves the caller's buffers through the gate's snapshot of the bank, so
+a buffer in an open view, across a zone's edge or on a zone's default
+backing is the memory the program addresses. A syscall body that changes
+its caller's entries edits that snapshot (`kos_caller_patch`, fixed): the
+named entries change, the rest stays, and the gate's return reloads the
+bank. An IRQ never writes working entries. An event is delivered with the
+zones as they are (the far window closes); a view the handler opens is
+marked as the handler's, the handler can close only those, and
+`EVENT_RETURN` closes the ones it left open, last opened first, so the
+interrupted code gets its exact zones back. Freeing an object with an
+open view is refused (`KOS_EBUSY`); otherwise its prepared views are
+released with it, and freeing the object the far window shows puts the
+program's own pages in the window and keeps every view. Exit and a failed
+load's rollback release every view of the pid and empty its zone row, so
+a later process on that pid cannot open the old ids. `XMEM_MAP` and
+`SEG_MAP` are refused while a zone covers the far window's pages.
+
 An extended-memory object is **a list of physical pages** owned by its
-process: up to seven (56 KiB), a `MAPPABLE` one up to the far window's
-two. The Mk1 object classes have no Mk2 meaning and are not carried
+process: up to sixteen (128 KiB; allocated in bytes up to seven pages,
+or in 8 KiB units with `KOS_XMEM_FLAG_UNITS`), a `MAPPABLE` one up to the
+far window's two. The Mk1 object classes have no Mk2 meaning and are not carried
 over: the 32 KiB plain / 16 KiB `MAPPABLE` limits and
 one-mappable-object-per-bank rule, the slow (slots 0–2, mode-10 gate)
 versus window-speed (slots 3, 6) copy paths, and the rule that a bank
 holding an auxiliary slot cannot become a primary bank. `READ` and
 `WRITE` copy between the caller's pages and the object's through the
-copy windows, directly. **Segments** are objects too: the loader gives
+copy windows, directly, at a 24-bit object offset (the 10-byte block),
+starting from the page the offset names. **Segments** are objects too: the loader gives
 each far-code or data segment an object of its own pages, its image from
 the object's first byte, so a far-code or mappable data segment linked
 at `8000h` is in place when the window shows it; `SEG_MAP` and
@@ -805,7 +853,8 @@ by the free pages and the object table, beside the format's own limits
 
 **Machine personalities** (`SYS_PERSONALITY`, `docs/abi.md` section
 8.4): a program that brings its own machine - ColecoGo's ColecoVision -
-builds the whole 64 KiB space in eight of its object pages and hands the
+builds the whole 64 KiB space in eight of its object pages (one 8-unit
+object holds them) and hands the
 CPU over; KonaOS does not come back without a reset. The body
 (`kernel/syscall/personality.c`, cold set 1, beside the object table)
 resolves and checks every record
@@ -1964,7 +2013,14 @@ The values and each call's failure list are in `docs/abi.md`.
 
 An EXE file (`docs/exe-format.md`) holds a header, a primary image that
 loads at `0100h`, a segment table and payloads. The header carries magic
-`KEX2`, format version 2, `abi_version` and every size the loader needs.
+`KEX2`, format version 3, `abi_version` and every size the loader needs.
+A Mk2 header also carries up to four **data zones**: runs of whole pages
+1-6 of the program's own mapping, one header byte each. The loader checks
+them with the rest of the header (well-formed, disjoint, clear of the
+stack, and clear of the aperture pages when the program has far-code or
+mappable segments) before it allocates anything, then records the plan per
+process. A zone's default backing is the page the process already owns at
+that entry, so a zone costs no page.
 
 - **Far-code segments** (ids first, 1..k) are linked at `8000h`, at most
   16 KiB, placed at slot 4 of an auxiliary bank (one per bank) and need no
@@ -2040,6 +2096,12 @@ exception is a library that declares its data private - it never hands
 out a pointer to its own state (libgfx) - whose data travels with its
 code. A library places as one unit, since its members hand each other
 pointers to their own constants.
+
+**Data zones.** On Mk2 a program's data zones (section 6.7) carry no
+linked byte, no syscall scratch and no stack byte; the packer refuses any,
+naming the zone. The resident zone ends below the lowest zone (and below
+`8000h`), and a zone over `8000h-BFFFh` leaves the program no home zone
+and no far segment.
 
 **Function pointers.** The address of code stored in data can be called
 from any zone, so that code is resident, with the functions it calls. The
@@ -2438,7 +2500,26 @@ aperture page otherwise.
 Planned work, in order. None of it changes the contracts above unless it
 says so.
 
-1. **Compatibility personalities**, starting with CP/M.
+1. **Executable zones and veneers (Mk2).** Extend data-zone views to
+   executable zones: the host placer assigns each code group its declared
+   zone's build-time addresses, and veneers open and restore prepared
+   views with per-zone nesting. Generalize far-code placement beyond the
+   `8000h–BFFFh` aperture (section 7), then remove that fixed convention,
+   `MAPPABLE`, the far table and the H = 0 vector operation. Allow stack
+   placement in a permanent page so page 6 can belong to a zone. Validate
+   cross-zone calls, independent code and data views, and the larger
+   layouts that use them. Pages 0 and 7 keep their roles (section 2);
+   the loader performs no relocation.
+2. **Driver code/state residency (Mk2), after zones.** Driver executable
+   code and persistent `io` state become separate residency units: a
+   shared, always-mapped state page, and fixed-address code groups for
+   drivers that call each other (IOC-FAT with IOC first). This relieves the
+   32-KiB hot domain and can free one system DAT entry during file I/O.
+   Lending an arbitrary caller or XMEM page to a driver through that entry
+   is optional, and is built only where a measured workload justifies it.
+   The descriptor copy (section 4.9) and the page-0 lend stay as the
+   general path.
+3. **Compatibility personalities**, starting with CP/M.
 
 Diagnostics and benchmarks are user programs; the nucleus gains a
 diagnostic interface only where a program cannot measure without it.

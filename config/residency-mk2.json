@@ -26,7 +26,7 @@
     "page_copy_mk2", "dat_map_mk2", "cold_call_mk2", "process_launch",
     "sdcc_helpers", "irq_code_end", "early_console", "panic", "event",
     "irq", "irq_sources", "romfs", "name", "vfs_workspace", "ipc",
-    "ipc_asm", "pages_mk2", "syscall", "process", "main"
+    "ipc_asm", "pages_mk2", "view_mk2", "syscall", "process", "main"
   ],
   "cold_sets": [
     ["object", "vfs_router", "vfs_dev", "vfs_fs", "vfs_handles",

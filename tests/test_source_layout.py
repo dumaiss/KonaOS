@@ -76,6 +76,8 @@ OWNER_FILES = (
     "kernel/memory/mk2/cold_call.asm",
     "kernel/memory/mk2/pages.c",
     "kernel/memory/mk2/pages.h",
+    "kernel/memory/mk2/view.c",
+    "kernel/memory/mk2/view.h",
     "kernel/syscall/entry.asm",
     "kernel/syscall/page_zero.asm",
     "kernel/syscall/diag.c",

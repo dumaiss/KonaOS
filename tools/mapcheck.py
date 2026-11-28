@@ -1771,6 +1771,8 @@ MK2_TABLES = (
      "KOS_EXEC_MAX_DEPTH", 12),
     ("_kos_far_table", "_kos_far_table_end", "kernel/syscall/xmem.c",
      "XMEM_MAX_OBJECTS", 3),
+    ("_kos_views", "_kos_views_end", "kernel/memory/mk2/view.h",
+     "KOS_VIEW_MAX", 13),
 )
 
 

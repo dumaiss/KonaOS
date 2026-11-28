@@ -147,24 +147,26 @@ class KonaEditTuiSmoke(unittest.TestCase):
         tstate_start = z.tstates
         origin_start = z.vdp.regs[23]
         z.hid.hid_queue.extend(key)
-        # The program is back in its input wait when, after a step, PC is
-        # tui_getkey in the program's process again having left it: a stop
-        # at getkey at iteration n follows n - 1 earlier post-step
-        # states, each one a departure unless it was itself such a stop.
-        hits = {"n": 0}
+        # An interrupt can return to the entry PC before getkey executes.
+        # Observe this call returning to its caller, then the next input
+        # wait after the key's redraw.  The SP check distinguishes the
+        # return from code at the same address in a nested call.
+        caller = z.rd16(z.sp)
+        caller_sp = (z.sp + 2) & 0xFFFF
+        returned = {"done": False}
 
-        def hook(step):
+        def hook(_step):
             length = self.render_length(replay, z, dispatch)
             if length is not None:
                 renders.append(length)
-            if z.pc == getkey and step >= 1 and \
-                    process_here(replay, z) == app:
-                if step - 1 > hits["n"]:
+            if process_here(replay, z) == app:
+                if z.pc == caller and z.sp == caller_sp:
+                    returned["done"] = True
+                elif z.pc == getkey and returned["done"]:
                     return True
-                hits["n"] += 1
             return None
 
-        if replay.drive(z, 10_000_000, {dispatch, getkey}, hook) \
+        if replay.drive(z, 10_000_000, {dispatch, caller, getkey}, hook) \
                 is not None:
             commands = z.vdp.commands[command_start:]
             cells = sum(
@@ -392,6 +394,25 @@ class KonaEditViewBudgets(KonaEditTuiSmoke):
 
     def status(self, z):
         return self.screen_text(z)[25]
+
+    def test_a_key_waits_for_redraw_after_an_interrupt_at_getkey(self):
+        replay, z = self.make_replay()
+        z.hid.fs2_add("SRC.MOD", SOURCE)
+        shell = shell_process(replay, z)
+        z.hid.hid_queue.extend(b"/system/kedit.exe /fs/SRC.MOD\r")
+        app = self.wait_for_input_loop(replay, z, shell)
+        self.assertTrue(z.iff1)
+        sp = z.sp
+
+        # The IRQ returns to the same getkey entry before its first
+        # instruction executes.  That return is still the original wait.
+        z.assert_int(z.ctc.vector(3))
+        self.press_and_measure(replay, z, app, DOWN)
+
+        self.assertFalse(z.hid.hid_queue)
+        self.assertIn("Ln 2 Col 1 ", self.status(z))
+        self.expect_window(z, LINES, 0, "Down after IRQ")
+        self.assertEqual(z.sp, sp)
 
     def test_keys_meet_their_budgets_anywhere_in_the_file(self):
         replay, z = self.make_replay()

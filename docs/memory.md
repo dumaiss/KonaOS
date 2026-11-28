@@ -155,10 +155,15 @@ Each process has one eight-byte working DAT image in common state. Entries
 0–6 map its seven primary pages; entry 7 maps the common page. The image
 can be restored from the software copy when the working DAT cache does
 not already hold it. A caller's current mapping, including an open far
-window, is captured across syscalls and IPC.
+window, is captured across syscalls and IPC. The fixed region also holds
+one eight-byte zone row per process (`kos_zone_state`: the EXE's four zone
+bytes and the view each zone shows, 0 for the default backing): every
+declared zone page is backed by the process's own page at that entry
+until a view is opened in it (section 5.3).
 
-`exec` checks the executable's board field, takes a process slot and seven
-primary pages, builds its page-zero stubs and startup block, loads the
+`exec` checks the executable's board field and zone bytes, takes a process
+slot and seven primary pages, records the zone plan, builds its page-zero
+stubs and startup block, loads the
 primary image and BSS, then allocates and loads each far/data segment as
 an extended-memory object. The page-zero image contains the syscall and
 NMI stubs and the far-window vector (`JP kos_far_map` at `0028h`). Only
@@ -224,13 +229,45 @@ own pages. `RST 28h` reaches the far-window vector in every process page
 zero; opening the window uses this vector rather than a syscall.
 
 An extended-memory object is a list of physical pages owned by its
-process. An object can use up to seven pages; a mappable object uses at
-most the two pages visible in the far window. Far-code and far/data
+process. An object can use up to sixteen pages (128 KiB; a byte-counted
+allocation up to seven, a `UNITS` one up to sixteen); a mappable object
+uses at most the two pages visible in the far window. Far-code and far/data
 segments are objects too. `SEG_INFO` and `SEG_MAP` describe and map them;
 the format's segment limits and the object table still apply. Freeing an
 object that occupies the active far window closes that window before the
 pages are released. No bank-class, per-bank object limit or aperture-slice
 rule applies to Mk2.
+
+### 5.3 Zone views
+
+A view (`VIEW_PREPARE`) is a 13-byte record of the pool `kos_views`
+(16 records, fixed region): its owner, zone, the zone's first working
+entry and width, and the pages the zone shows. `RST 28h` with `H` = 1
+(OPEN) or 2 (CLOSE) enters `kos_far_map`, which hands the operation to a
+common stub: it masks interrupts, moves SP to the common `kos_map_stack`
+(the program's stack address shows a system page once the system bank is
+selected), selects the system bank and runs `kos_map_op` in the fixed
+region (`kernel/memory/mk2/far.asm`). The body writes exactly the zone's
+working entries, ascending, mirror first, after dropping the cached-image
+identity, and keeps the zone's stack in `kos_zone_state` (`top`) and the
+records (`below`). The identity is the running image again only when no
+zone shows a view and the far window shows the program's own pages;
+`_kos_dat_home` (common) is what the far window's handle 0 names as the
+bank's image, so closing the window while a view shows leaves the
+identity dropped. The handle-0 and mapping-handle paths of `kos_far_map`
+are unchanged.
+
+A syscall body that changes its caller's working entries (`XMEM_FREE` of
+the object the far window shows, `EVENT_RETURN` closing the views a
+handler left open) calls `kos_caller_patch` (fixed, `far.asm`): it copies
+the caller's map into the gate's image copy `kos_gate_image` unless it is
+there, writes the named entries, names the running image instead when the
+copy equals it, and drops the identity, so the gate's return reloads the
+bank with every other entry as the caller had it. Records never outlive
+their object or their process: `XMEM_FREE` refuses an object with an open
+view and releases its prepared ones, and `kos_view_release_process`
+(`kernel/syscall/xmem.c`), beside the object release at exit and in a
+failed load's rollback, frees the pid's records and empties its zone row.
 
 ## 6. Map and residency checks
 
@@ -248,8 +285,8 @@ validates the linked image and its residency map. It checks:
   remaps on the caller's stack (`driver_call_remaps`, with `--drivers`
   and the driver plan);
 - external references into cold-set data are rejected;
-- DAT image rows, gate state and far-table sizing match process/object
-  limits; and
+- DAT image rows, gate state, far-table and view-pool sizing match
+  process, object and view limits; and
 - the packed common run stays within the 3,072-byte ceiling.
 
 `tools/pack_image.py --board mk2` checks the 512 KiB image, the ROMFS

@@ -25,6 +25,37 @@ int xfree(unsigned int handle)
 	return kos_ipc_raw(KOS_SYSCALL_XMEM_FREE, &kos_scratch.xmem_free);
 }
 
+#if defined(KOS_BOARD_MK2)
+static int zxmem_io(unsigned char number, unsigned int handle,
+		    unsigned long offset, const void *buffer,
+		    unsigned int length)
+{
+	if ((unsigned char)(offset >> 24) != 0u) {
+		return -KOS_EINVAL;
+	}
+	kos_scratch.xmem_io.handle = handle;
+	kos_scratch.xmem_io.offset = (unsigned int)offset;
+	kos_scratch.xmem_io.buffer = (unsigned int)buffer;
+	kos_scratch.xmem_io.length = length;
+	kos_scratch.xmem_io.offset_high = (unsigned char)(offset >> 16);
+	kos_scratch.xmem_io.reserved = 0u;
+	return kos_ipc_raw(number, &kos_scratch.xmem_io);
+}
+
+int xread(unsigned int handle, unsigned long offset, void *buffer,
+		  unsigned int length)
+{
+	return zxmem_io(KOS_SYSCALL_XMEM_READ, handle, offset, buffer,
+			length);
+}
+
+int xwrite(unsigned int handle, unsigned long offset,
+		   const void *buffer, unsigned int length)
+{
+	return zxmem_io(KOS_SYSCALL_XMEM_WRITE, handle, offset, buffer,
+			length);
+}
+#else
 static int zxmem_io(unsigned char number, unsigned int handle,
 		    unsigned int offset, const void *buffer,
 		    unsigned int length)
@@ -49,6 +80,7 @@ int xwrite(unsigned int handle, unsigned int offset,
 	return zxmem_io(KOS_SYSCALL_XMEM_WRITE, handle, offset, buffer,
 			length);
 }
+#endif
 
 int xinfo(unsigned int handle, struct kos_xmem_info *out)
 {

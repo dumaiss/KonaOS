@@ -48,6 +48,19 @@ ALLOC, FREE, READ, WRITE, INFO, MAP_ = 0x20, 0x21, 0x22, 0x23, 0x24, 0x25
 SEG_INFO = 0x26
 MAPPABLE = 0x0001
 EINVAL, EBUSY, ENOSPC, ENOSYS, EFAULT = 0x02, 0x04, 0x06, 0x01, 0x0C
+PREPARE, RELEASE = 0x2E, 0x2F
+EVENT_RETURN = 0x0E
+CTC3_VECTOR = 0x06                    # IM 2 vector byte of CTC channel 3
+OPEN, CLOSE = 0x01, 0x02             # RST 28h: H = the view operation
+UNITS = 0x0002
+# The program's zones (formats/include/exe.h): zone 1 pages 1-2 (working
+# entries 9-10), zone 2 page 3 (entry 11); clear of page 0 (the program
+# and its blocks), the far window (pages 4-5) and the stack (page 6).
+ZONE1 = 0x40 | (2 << 3) | 1
+ZONE2 = 0x40 | (1 << 3) | 3
+VIEW_SIZE, VIEW_MAX = 13, 16
+UNKNOWN_FLAG = 0x0004
+HIGH = bytes(2)                       # offset_high, reserved: the 10-byte block
 
 REGS = ("b", "c", "d", "e", "ix", "iy", "alt_a", "alt_f", "alt_b",
         "alt_c", "alt_d", "alt_e", "alt_h", "alt_l")
@@ -199,12 +212,12 @@ class Mk2ProcCase(unittest.TestCase):
     def write(self, z, handle, offset, buffer, data):
         self.put(z, buffer, data)
         moved = self.ok(z, WRITE, le16(handle) + le16(offset) +
-                        le16(buffer) + le16(len(data)))
+                        le16(buffer) + le16(len(data)) + HIGH)
         self.assertEqual(moved, len(data))
 
     def read(self, z, handle, offset, buffer, length):
         moved = self.ok(z, READ, le16(handle) + le16(offset) +
-                        le16(buffer) + le16(length))
+                        le16(buffer) + le16(length) + HIGH)
         self.assertEqual(moved, length)
         return self.get(z, buffer, length)
 
@@ -313,6 +326,19 @@ class TestExec(Mk2ProcCase):
         self.assertEqual(self.state(z), state)
         self.assertEqual(self.owners(z), owners)
         self.assert_program_context(z, 0)
+
+    def test_a_child_without_zones_gets_an_empty_zone_row(self):
+        """Every exec writes the child's zone row (the program loader's
+        EXE zone bytes, none here), whatever the slot held before."""
+        z = self.boot()
+        row = kphys(self.sym("_kos_zone_state"))
+        z.phys[row:row + 56] = bytes([0xFF]) * 56
+        self.exec_child(z)
+        child = self.running(z)
+        self.assertEqual(bytes(z.phys[row + 8 * child:row + 8 * child + 8]),
+                         bytes(8))
+        # The parent's row is not the child's to touch.
+        self.assertEqual(bytes(z.phys[row:row + 8]), bytes([0xFF]) * 8)
 
     def test_a_child_that_returns_from_its_entry_exits_with_efault(self):
         z = self.boot()
@@ -509,7 +535,7 @@ class TestObjects(Mk2ProcCase):
             with self.subTest(handle=handle):
                 self.fails(z, FREE, le16(handle), EINVAL)
                 self.fails(z, READ, le16(handle) + le16(0) + le16(0x1000)
-                           + le16(1), EINVAL)
+                           + le16(1) + HIGH, EINVAL)
         self.fails(z, MAP_, le16(a) + le16(0), EINVAL)     # not mappable
         io = le16(a)
         for offset, buffer, length in ((0, 0x1000, 0x2001),
@@ -521,11 +547,11 @@ class TestObjects(Mk2ProcCase):
                                        (0, 0xFFF0, 0x20)):
             with self.subTest(offset=offset, buffer=buffer, length=length):
                 self.fails(z, READ, io + le16(offset) + le16(buffer) +
-                           le16(length), EINVAL)
+                           le16(length) + HIGH, EINVAL)
                 self.fails(z, WRITE, io + le16(offset) + le16(buffer) +
-                           le16(length), EINVAL)
+                           le16(length) + HIGH, EINVAL)
         self.fails(z, INFO, le16(a) + le16(0xDFFC), EINVAL)
-        for size, flags, error in ((0, 0, EINVAL), (0x100, 2, EINVAL),
+        for size, flags, error in ((0, 0, EINVAL), (0x100, UNKNOWN_FLAG, EINVAL),
                                    (0x4001, MAPPABLE, EINVAL),
                                    (0xE001, 0, ENOSPC)):
             with self.subTest(size=size, flags=flags):
@@ -535,18 +561,24 @@ class TestObjects(Mk2ProcCase):
         self.ok(z, FREE, le16(m))
         self.fails(z, MAP_, le16(m) + le16(0), EINVAL)
         bank = hardware(z)
-        # One-byte handles (row << 3) | generation: a high byte, and the
-        # row with generation 0.
+        # One-byte handles (row << 3) | generation: the row with
+        # generation 0.  A high byte is a view operation, and this low
+        # byte names no view.
         self.assertTrue(mapping < 0x100 and mapping & 0xF8)
-        for handle in (mapping, 0x0100 | mapping, mapping & 0xF8):
+        for handle in (mapping, mapping & 0xF8):
             with self.subTest(mapping=handle):
                 carry, hl = self.far(z, handle)
                 self.assertEqual((carry, hl), (1, handle))
                 self.assertEqual(hardware(z), bank)
+        for op in (1, 2, 3):
+            with self.subTest(op=op):
+                carry, hl = self.far(z, op << 8 | mapping)
+                self.assertEqual((carry, z.a, hl), (1, EINVAL, 0))
+                self.assertEqual(hardware(z), bank)
         # A foreign handle: the parent's object is not the child's.
         self.exec_child(z)
         self.fails(z, FREE, le16(a), EINVAL)
-        self.fails(z, READ, le16(a) + le16(0) + le16(0x1000) + le16(1),
+        self.fails(z, READ, le16(a) + le16(0) + le16(0x1000) + le16(1) + HIGH,
                    EINVAL)
         self.exit(z, 0)
         self.ok(z, FREE, le16(a))
@@ -613,7 +645,7 @@ class TestMappingRules(Mk2ProcCase):
              lambda z: z.pc == far_done),
             ("read through both windows", ) + self.start_call(
                 READ, le16(b) + le16(0x1F00) + le16(0x2F00) +
-                le16(0x200), "p_return"),
+                le16(0x200) + HIGH, "p_return"),
             ("exec", ) + self.start_call(EXEC, exec_block, "p_idle"),
             ("exit", ) + self.start_call(EXIT, le16(7), "p_return"),
             ("far window close", far_start(0),
@@ -663,6 +695,536 @@ class TestMappingRules(Mk2ProcCase):
         self.assertGreater(z.nmi_count - before, 50)
         self.assertEqual(mirror(z), hardware(z))
         self.assertEqual(self.kword(z, "t_rt_count"), z.nmi_count)
+
+
+class ViewCase(Mk2ProcCase):
+    """Zones and views from the program's side."""
+
+    def plan(self, z, pid, zones=(ZONE1, ZONE2, 0, 0)):
+        """Give `pid` a zone plan (the loader's row, written here)."""
+        row = kphys(self.sym("_kos_zone_state") + 8 * pid)
+        z.phys[row:row + 4] = bytes(zones)
+
+    def zoned(self):
+        z = self.boot()
+        self.plan(z, 0)
+        return z
+
+    def prepare_block(self, handle, offset, zone, length):
+        return (le16(handle) + le16(offset & 0xFFFF) +
+                bytes([offset >> 16, zone]) + le16(length) + bytes(4))
+
+    def prepare(self, z, handle, offset, zone, length):
+        """(view id, address, span)."""
+        view = self.ok(z, PREPARE,
+                       self.prepare_block(handle, offset, zone, length))
+        out = self.get(z, ARGS + 8, 4)
+        self.assertTrue(0 < view < 0x80)
+        return view, out[0] | out[1] << 8, out[2] | out[3] << 8
+
+    def pool(self, z):
+        return self.kbytes(z, "_kos_views", VIEW_SIZE * VIEW_MAX)
+
+    def record(self, z, view):
+        return self.kbytes(z, "_kos_views", VIEW_SIZE, VIEW_SIZE * (view >> 3))
+
+    def vector(self, z, op, view):
+        """RST 28h with H = op, L = view: (carry, A, HL)."""
+        z.h, z.l = op, view
+        z.pc = self.sym("p_rst")
+        z.iff1 = z.iff2 = True
+        self.run_to(z, ("p_rst_done",))
+        self.assertTrue(z.iff1)
+        return z.f & 1, z.a, z.h << 8 | z.l
+
+    def shows(self, z, op, view, entries):
+        """The operation succeeds and changes only `entries`."""
+        before = hardware(z)
+        self.assertEqual(self.vector(z, op, view)[::2], (0, 0))
+        changed = {r for r in range(17) if hardware(z)[r] != before[r]}
+        self.assertTrue(changed <= set(entries), changed)
+        self.assertEqual(mirror(z), hardware(z))
+
+    def refused(self, z, op, view, error):
+        state = (hardware(z), mirror(z), cached(z), self.pool(z))
+        self.assertEqual(self.vector(z, op, view), (1, error, 0))
+        self.assertEqual((hardware(z), mirror(z), cached(z), self.pool(z)),
+                         state)
+
+    def write_at(self, z, handle, offset, buffer, data):
+        self.put(z, buffer, data)
+        self.ok(z, WRITE, le16(handle) + le16(offset & 0xFFFF) +
+                le16(buffer) + le16(len(data)) + bytes([offset >> 16, 0]))
+
+
+class TestViews(ViewCase):
+    """VIEW_PREPARE / VIEW_RELEASE and the vector's OPEN / CLOSE: the
+    syscalls check once, the vector writes exactly the zone's entries."""
+
+    def test_open_and_close_write_exactly_the_zone_entries(self):
+        z = self.zoned()
+        a = self.alloc(z, 0x8000)                       # four pages
+        for page in range(4):
+            self.write(z, a, page * PAGE + 0x100, 0x1000,
+                       pattern(page, 0x100))
+        own = hardware(z)
+        view, address, span = self.prepare(z, a, 0x2100, 1, 0x5000)
+        self.assertEqual((address, span), (0x2100, 0x3F00))
+        self.assertEqual(hardware(z)[8:], own[8:])              # nothing mapped
+        self.shows(z, OPEN, view, (9, 10))
+        self.assertEqual(hardware(z)[9:11], tuple(self.record(z, view)[7:9]))
+        self.assertEqual(self.get(z, 0x2100, 0x100), pattern(1, 0x100))
+        self.assertEqual(self.get(z, 0x4100, 0x100), pattern(2, 0x100))
+        self.assertEqual(cached(z) >> 8, 0)
+        self.shows(z, CLOSE, view, (9, 10))
+        self.assertEqual(hardware(z)[8:], own[8:])
+        self.assertEqual(cached(z), self.image_addr(0))
+        self.assertEqual(self.kword(z, "_kos_dat_home"), self.image_addr(0))
+
+    def test_views_stack_per_zone_and_two_zones_show_together(self):
+        z = self.zoned()
+        own = hardware(z)
+        a = self.alloc(z, 0x8000)
+        b = self.alloc(z, 0x4000)
+        for page in range(4):
+            self.write(z, a, page * PAGE, 0x1000, pattern(page, 0x40))
+        self.write(z, b, PAGE, 0x1000, pattern(9, 0x40))
+        v1 = self.prepare(z, a, 0, 1, 0x4000)[0]
+        v2, _, span = self.prepare(z, b, PAGE, 1, 0x4000)
+        self.assertEqual(span, PAGE)                    # the object ends
+        v3 = self.prepare(z, a, 3 * PAGE, 2, 1)[0]
+        self.shows(z, OPEN, v1, (9, 10))
+        self.shows(z, OPEN, v3, (11,))
+        self.assertEqual(self.get(z, 0x2000, 0x40), pattern(0, 0x40))
+        self.assertEqual(self.get(z, 0x4000, 0x40), pattern(1, 0x40))
+        self.assertEqual(self.get(z, 0x6000, 0x40), pattern(3, 0x40))
+        self.shows(z, OPEN, v2, (9, 10))
+        self.assertEqual(self.get(z, 0x2000, 0x40), pattern(9, 0x40))
+        self.assertEqual(hardware(z)[10], own[10])      # past b's end
+        self.refused(z, CLOSE, v1, EBUSY)               # out of order
+        self.refused(z, OPEN, v1, EBUSY)                # already open
+        self.shows(z, CLOSE, v3, (11,))                 # its own stack
+        self.assertEqual(hardware(z)[11], own[11])
+        self.shows(z, CLOSE, v2, (9, 10))
+        self.assertEqual(self.get(z, 0x2000, 0x40), pattern(0, 0x40))
+        self.assertEqual(cached(z) >> 8, 0)
+        self.shows(z, CLOSE, v1, (9, 10))
+        self.assertEqual(hardware(z)[8:], own[8:])
+        self.assertEqual(cached(z), self.image_addr(0))
+        self.refused(z, CLOSE, v1, EINVAL)              # not open
+
+    def test_a_prepared_view_opens_and_closes_repeatedly(self):
+        z = self.zoned()
+        own = hardware(z)
+        a = self.alloc(z, 0x2000)
+        self.write(z, a, 0x80, 0x1000, pattern(5, 0x80))
+        view = self.prepare(z, a, 0x80, 2, 0x80)[0]
+        pool = self.pool(z)
+        for _ in range(5):
+            self.shows(z, OPEN, view, (11,))
+            self.assertEqual(self.get(z, 0x6080, 0x80), pattern(5, 0x80))
+            self.shows(z, CLOSE, view, (11,))
+            self.assertEqual(hardware(z)[8:], own[8:])
+        self.assertEqual(self.pool(z), pool)
+        self.ok(z, RELEASE, bytes([view, 0]))
+        self.refused(z, OPEN, view, EINVAL)
+
+    def test_unaligned_offsets_and_spans(self):
+        z = self.zoned()
+        own = hardware(z)
+        one = self.alloc(z, 0x2000)
+        view, address, span = self.prepare(z, one, 0x1F00, 1, 0x400)
+        self.assertEqual((address, span), (0x3F00, 0x100))
+        self.shows(z, OPEN, view, (9, 10))
+        self.assertEqual(hardware(z)[10], own[10])      # default backing
+        self.shows(z, CLOSE, view, (9, 10))
+        # A 96 KiB object past 64 KiB, at an unaligned offset.
+        big = self.alloc(z, 12, UNITS)
+        self.write_at(z, big, 0x10123, 0x1000, pattern(7, 0x40))
+        self.write_at(z, big, 0x12000, 0x1000, pattern(8, 0x40))
+        view, address, span = self.prepare(z, big, 0x10123, 1, 0xFFFF)
+        self.assertEqual((address, span), (0x2123, 0x4000 - 0x123))
+        self.shows(z, OPEN, view, (9, 10))
+        self.assertEqual(self.get(z, 0x2123, 0x40), pattern(7, 0x40))
+        self.assertEqual(self.get(z, 0x4000, 0x40), pattern(8, 0x40))
+        self.shows(z, CLOSE, view, (9, 10))
+        # The object's last byte: one byte of span.
+        view, address, span = self.prepare(z, big, 12 * PAGE - 1, 2, 5)
+        self.assertEqual((address, span), (0x7FFF, 1))
+
+    def test_prepare_and_release_refuse_before_anything_changes(self):
+        z = self.zoned()
+        a = self.alloc(z, 0x8000)
+        stale = self.alloc(z, 0x2000)
+        self.ok(z, FREE, le16(stale))
+        pool = self.pool(z)
+        for handle, offset, zone, length in (
+                (a, 0, 0, 1), (a, 0, 5, 1), (a, 0, 3, 1),   # zones
+                (a, 0x8000, 1, 1), (a, 0x40000, 1, 1),        # offsets
+                (a, 0, 1, 0), (stale, 0, 1, 1), (0, 0, 1, 1)):
+            with self.subTest(handle=handle, offset=offset, zone=zone,
+                              length=length):
+                self.fails(z, PREPARE,
+                           self.prepare_block(handle, offset, zone, length),
+                           EINVAL)
+                self.assertEqual(self.pool(z), pool)
+        views = [self.prepare(z, a, 0, 1, 1)[0] for _ in range(VIEW_MAX)]
+        self.assertEqual(len(set(views)), VIEW_MAX)
+        pool = self.pool(z)
+        self.fails(z, PREPARE, self.prepare_block(a, 0, 1, 1), ENOSPC)
+        self.assertEqual(self.pool(z), pool)
+        self.shows(z, OPEN, views[0], (9, 10))
+        opened = self.pool(z)
+        self.fails(z, RELEASE, bytes([views[0], 0]), EBUSY)
+        self.fails(z, RELEASE, bytes([views[1], 1]), EINVAL)
+        self.assertEqual(self.pool(z), opened)
+        self.shows(z, CLOSE, views[0], (9, 10))
+        for view in views:
+            self.ok(z, RELEASE, bytes([view, 0]))
+        self.fails(z, RELEASE, bytes([views[0], 0]), EINVAL)
+        # A released record comes back with another generation.
+        again = self.prepare(z, a, 0, 1, 1)[0]
+        self.assertEqual(again >> 3, views[0] >> 3)
+        self.assertNotEqual(again, views[0])
+        self.refused(z, OPEN, views[0], EINVAL)
+        # A child cannot use, release or prepare against the parent's.
+        self.exec_child(z)
+        self.refused(z, OPEN, again, EINVAL)
+        self.fails(z, RELEASE, bytes([again, 0]), EINVAL)
+        self.fails(z, PREPARE, self.prepare_block(a, 0, 1, 1), EINVAL)
+
+    def test_the_far_window_beside_a_view(self):
+        """The window (H = 0) and a zone view: the identity is the
+        running image only when neither shows anything."""
+        z = self.zoned()
+        a = self.alloc(z, 0x2000)
+        view = self.prepare(z, a, 0, 2, 1)[0]
+        m = self.alloc(z, 0x4000, MAPPABLE)
+        mapping = self.map_(z, m)
+        self.shows(z, OPEN, view, (11,))
+        self.assertEqual(self.far(z, mapping), (0, 0))
+        self.assertEqual(self.far(z, 0), (0, mapping))
+        self.assertEqual(cached(z) >> 8, 0)             # the view shows
+        self.assertEqual(hardware(z)[11], self.record(z, view)[7])
+        self.assertEqual(self.far(z, mapping), (0, 0))
+        self.shows(z, CLOSE, view, (11,))
+        self.assertEqual(cached(z) >> 8, 0)             # the window shows
+        self.assertEqual(self.far(z, 0), (0, mapping))
+        self.assertEqual(cached(z), self.image_addr(0))
+        self.assert_program_context(z, 0)
+
+
+class TestViewBoundaries(ViewCase):
+    """Views across the paths that save, restore or edit a mapping
+    (spec: syscalls, IRQs and events, exec, exit, rollback, free): the
+    caller's exact map comes back, a body edits only the entries it
+    names, and no record outlives its object or its process.  The RT
+    clock ticks densely through every test."""
+
+    def boot(self):
+        z = super().boot()
+        z.rt_hz = 40000
+        return z
+
+    def tops(self, z, pid):
+        return self.kbytes(z, "_kos_zone_state", 4, 8 * pid + 4)
+
+    def live(self, z, pid):
+        """The live records of `pid`: {index: generation and flags}."""
+        pool = self.pool(z)
+        return {i: pool[i * VIEW_SIZE] for i in range(VIEW_MAX)
+                if pool[i * VIEW_SIZE] & 7 and
+                pool[i * VIEW_SIZE + 1] == pid}
+
+    def bank(self, z):
+        """The working bank as the program sees it, and its mirrors."""
+        return hardware(z)[8:17], mirror(z)[8:17]
+
+    def take_irq(self, z):
+        """CTC3's interrupt while the program idles."""
+        z.pc = self.sym("p_idle")
+        z.iff1 = z.iff2 = True
+        z.assert_int(CTC3_VECTOR)
+        for _ in range(4):
+            z.step()
+            if not z.int_pending:
+                return
+        self.fail("the interrupt was not accepted")
+
+    def arm_event(self, z, pid):
+        """One pending event for `pid` (a subscription row as NOTIFY
+        leaves it) delivered to p_event."""
+        row = kphys(self.sym("_kos_event_table"))
+        t = self.sym("p_event")
+        z.phys[row:row + 12] = bytes([pid, self.image(z, pid)[0], 1, 0, 0, 0,
+                                      t & 0xFF, t >> 8, 0, 0, 0, 0])
+        z.phys[kphys(self.sym("_kos_event_maybe"))] = 1
+
+    def event_return(self, z, stops):
+        z.a = EVENT_RETURN
+        z.pc = self.sym("p_call")
+        z.iff1 = z.iff2 = True
+        return self.run_to(z, stops)
+
+    def test_a_syscall_resolves_buffers_through_open_views(self):
+        """XMEM_READ and XMEM_WRITE with the caller's buffer in an open
+        view, across the zone's edges and on a zone's default backing:
+        each byte is the one the program addresses."""
+        z = self.zoned()
+        a = self.alloc(z, 0x8000)
+        b = self.alloc(z, 0x2000)
+        c = self.alloc(z, 0x2000)
+        src = pattern(11, 0x400)
+        self.write(z, b, 0, 0x1000, src)
+        own = self.get(z, 0x1000, 0x7000)          # pages 0 (part) to 3
+        view = self.prepare(z, a, PAGE, 1, 0x4000)[0]
+        self.shows(z, OPEN, view, (9, 10))
+        shown = self.get(z, 0x2000, 0x4000)         # a's pages 1 and 2
+        # In the zone, straddling page 0 and the zone, straddling the two
+        # zones (zone 2 on its default backing), and on that backing.
+        reads = ((0x3000, 0, 0x100), (0x1F80, 0x100, 0x100),
+                 (0x5F80, 0x200, 0x100), (0x6100, 0x300, 0x100))
+        for buffer, offset, length in reads:
+            with self.subTest(buffer=buffer):
+                self.assertEqual(self.read(z, b, offset, buffer, length),
+                                 src[offset:offset + length])
+        # The other direction: the bytes the program sees there.
+        span = self.get(z, 0x5F00, 0x200)
+        self.write(z, c, 0, 0x5F00, span)
+        self.assertEqual(self.read(z, c, 0, 0x0800, 0x200), span)
+        # A view above it: the caller's map is the top view.
+        upper = self.prepare(z, c, 0, 1, 1)[0]
+        self.shows(z, OPEN, upper, (9, 10))
+        self.assertEqual(self.read(z, b, 0, 0x2000, 0x80), src[:0x80])
+        self.shows(z, CLOSE, upper, (9, 10))
+        self.assertEqual(self.read(z, c, 0, 0x0800, 0x80), src[:0x80])
+        self.shows(z, CLOSE, view, (9, 10))
+        self.assertEqual(cached(z), self.image_addr(0))
+        # Where each byte went: a's pages, the program's own pages.
+        expect = bytearray(shown)
+        expect[0x1000:0x1100] = src[:0x100]
+        expect[0x0000:0x0080] = src[0x180:0x200]
+        expect[0x3F80:0x4000] = src[0x200:0x280]
+        self.assertEqual(self.read(z, a, PAGE, 0x0800, 0x400),
+                         bytes(expect[:0x400]))
+        self.assertEqual(self.read(z, a, PAGE + 0x1000, 0x0800, 0x100),
+                         bytes(expect[0x1000:0x1100]))
+        self.assertEqual(self.read(z, a, 3 * PAGE - 0x80, 0x0800, 0x80),
+                         bytes(expect[0x3F80:0x4000]))
+        mine = bytearray(own)
+        mine[0x0F80:0x1000] = src[0x100:0x180]      # 1F80h-1FFFh
+        mine[0x5000:0x5080] = src[0x280:0x300]      # 6000h-607Fh
+        mine[0x5100:0x5200] = src[0x300:0x400]      # 6100h-61FFh
+        got = self.get(z, 0x1000, 0x7000)
+        mine[0:0x0F80] = got[0:0x0F80]              # page 0: the blocks
+        self.assertEqual(got, bytes(mine))
+
+    def test_an_event_inside_views_gets_its_views_back(self):
+        """An IRQ and then an event delivered while the interrupted code
+        has a view open: the handler opens, stacks and closes its own
+        views, cannot close the interrupted one, and leaves two open;
+        EVENT_RETURN closes those, a second delivery through the same
+        frame sees the interrupted views, and the interrupted code gets
+        its exact bank, registers and views back."""
+        z = self.boot()
+        self.exec_child(z)
+        pid = self.running(z)
+        self.plan(z, pid)
+        a = self.alloc(z, 0x4000)
+        b = self.alloc(z, 0x4000)
+        c = self.alloc(z, 0x2000)
+        for handle, seed in ((a, 1), (b, 2), (c, 3)):
+            self.write(z, handle, 0, 0x1000, pattern(seed, 0x40))
+        ours = self.prepare(z, a, 0, 1, 1)[0]
+        stacked = self.prepare(z, b, 0, 1, 1)[0]
+        other = self.prepare(z, c, 0, 2, 1)[0]
+        left = self.prepare(z, b, 0, 2, 1)[0]
+        self.shows(z, OPEN, ours, (9, 10))
+        # An IRQ with nothing to deliver.
+        bank, tops = self.bank(z), self.tops(z, pid)
+        self.set_regs(z, 7)
+        self.take_irq(z)
+        self.run_to(z, ("p_idle",))
+        self.assertEqual((self.bank(z), self.tops(z, pid)), (bank, tops))
+        # The event.
+        self.arm_event(z, pid)
+        self.set_regs(z, 8)
+        regs = {name: getattr(z, name) for name in REGS + ("sp",)}
+        self.take_irq(z)
+        self.run_to(z, ("p_event",))
+        frame = z.sp
+        self.assertEqual(self.get(z, 0x2000, 0x40), pattern(1, 0x40))
+        self.shows(z, OPEN, stacked, (9, 10))
+        self.shows(z, OPEN, other, (11,))
+        self.refused(z, CLOSE, ours, EINVAL)        # not the handler's
+        self.refused(z, OPEN, ours, EBUSY)
+        self.shows(z, CLOSE, other, (11,))
+        self.shows(z, OPEN, left, (11,))
+        self.assertEqual(self.get(z, 0x2000, 0x40), pattern(2, 0x40))
+        self.assertEqual(self.get(z, 0x6000, 0x40), pattern(2, 0x40))
+        flags = self.live(z, pid)
+        self.assertEqual({flags[v >> 3] & 0xC0 for v in (stacked, left)},
+                         {0xC0})
+        self.assertEqual(flags[ours >> 3] & 0xC0, 0x80)
+        self.assertEqual(z.sp, frame)
+        # A second event is pending: the return delivers it through the
+        # same frame, with the handler's views closed.
+        self.arm_event(z, pid)
+        self.assertEqual(self.event_return(z, ("p_event", "p_idle")),
+                         self.sym("p_event"))
+        self.assertEqual(z.sp, frame)
+        self.assertEqual(self.bank(z), bank)
+        self.assertEqual(self.get(z, 0x2000, 0x40), pattern(1, 0x40))
+        self.shows(z, OPEN, left, (11,))
+        self.assertEqual(self.event_return(z, ("p_event", "p_idle")),
+                         self.sym("p_idle"))
+        self.assert_preserved(z, regs)
+        self.assertEqual((self.bank(z), self.tops(z, pid)), (bank, tops))
+        flags = self.live(z, pid)
+        self.assertEqual(flags[ours >> 3] & 0xC0, 0x80)
+        for view in (stacked, other, left):
+            self.assertEqual(flags[view >> 3] & 0xC0, 0, view)
+        self.assertEqual(self.kbytes(z, "_kos_event_in_handler", 1, pid)[0],
+                         0)
+        self.assertEqual(self.kword(z, "_kos_dat_home"), 0)
+        self.shows(z, CLOSE, ours, (9, 10))
+        self.assertEqual(self.kword(z, "_kos_dat_home"),
+                         self.image_addr(pid))
+        self.assertEqual(cached(z), self.image_addr(pid))
+        self.assertGreater(z.nmi_count, 10)
+        self.assertEqual(self.kword(z, "t_rt_count"), z.nmi_count)
+
+    def test_nested_exec_keeps_the_parents_views(self):
+        """The parent has a view and the far window open across EXEC; the
+        child opens views of its own and exits with them open: the
+        parent's exact bank comes back and the child's records are free.
+        A later child on the same pid cannot open or release them."""
+        z = self.zoned()
+        a = self.alloc(z, 0x4000)
+        self.write(z, a, 0, 0x1000, pattern(4, 0x40))
+        m = self.alloc(z, 0x4000, MAPPABLE)
+        view = self.prepare(z, a, 0, 1, 1)[0]
+        self.shows(z, OPEN, view, (9, 10))
+        mapping = self.map_(z, m)
+        self.assertEqual(self.far(z, mapping), (0, 0))
+        bank, tops = self.bank(z), self.tops(z, 0)
+        pool = self.pool(z)
+        before = self.exec_child(z)
+        child = self.running(z)
+        self.assertEqual(self.kbytes(z, "_kos_zone_state", 8, 8 * child),
+                         bytes(8))
+        self.plan(z, child)
+        c = self.alloc(z, 0x2000)
+        ids = [self.prepare(z, c, 0, zone, 1)[0] for zone in (1, 2, 2)]
+        self.shows(z, OPEN, ids[0], (9, 10))
+        self.shows(z, OPEN, ids[1], (11,))
+        self.refused(z, OPEN, view, EINVAL)         # the parent's
+        self.assertEqual(len(self.live(z, child)), 3)
+        self.exit(z, 0x5151)
+        self.assert_preserved(z, before)
+        self.assertEqual(z.h << 8 | z.l, 0x5151)
+        self.assertEqual((self.bank(z), self.tops(z, 0)), (bank, tops))
+        self.assertEqual(self.live(z, child), {})
+        self.assertEqual(self.kbytes(z, "_kos_zone_state", 8, 8 * child),
+                         bytes(8))
+        self.assertEqual(self.kword(z, "_kos_far_current"), mapping)
+        self.assertEqual(self.get(z, 0x2000, 0x40), pattern(4, 0x40))
+        self.assertEqual(self.kword(z, "_kos_dat_home"), 0)
+        # The parent's records are as they were; the child's are free.
+        pool_now = self.pool(z)
+        for i in range(VIEW_MAX):
+            record = pool[i * VIEW_SIZE:(i + 1) * VIEW_SIZE]
+            if record[1] == 0 and record[0] & 7:
+                self.assertEqual(pool_now[i * VIEW_SIZE:(i + 1) * VIEW_SIZE],
+                                 record)
+        # The next child on that pid: the old ids are dead.
+        self.exec_child(z)
+        self.assertEqual(self.running(z), child)
+        self.plan(z, child)
+        for old in ids:
+            with self.subTest(view=old):
+                self.refused(z, OPEN, old, EINVAL)
+                self.fails(z, RELEASE, bytes([old, 0]), EINVAL)
+        self.exit(z, 0)
+        self.shows(z, CLOSE, view, (9, 10))
+        self.assertEqual(self.far(z, 0), (0, mapping))
+        self.assertEqual(cached(z), self.image_addr(0))
+        self.assert_program_context(z, 0)
+
+    def test_free_refuses_an_open_view_and_releases_prepared_ones(self):
+        z = self.zoned()
+        a = self.alloc(z, 0x4000)
+        b = self.alloc(z, 0x2000)
+        shown = self.prepare(z, a, 0, 1, 1)[0]
+        spare = self.prepare(z, a, PAGE, 2, 1)[0]
+        keep = self.prepare(z, b, 0, 2, 1)[0]
+        self.shows(z, OPEN, shown, (9, 10))
+        pool = self.pool(z)
+        self.fails(z, FREE, le16(a), EBUSY)
+        self.assertEqual(self.pool(z), pool)
+        self.shows(z, CLOSE, shown, (9, 10))
+        self.ok(z, FREE, le16(a))
+        self.assertEqual(set(self.live(z, 0)), {keep >> 3})
+        for stale in (shown, spare):
+            with self.subTest(view=stale):
+                self.refused(z, OPEN, stale, EINVAL)
+                self.fails(z, RELEASE, bytes([stale, 0]), EINVAL)
+        self.shows(z, OPEN, keep, (11,))
+        self.shows(z, CLOSE, keep, (11,))
+
+    def test_freeing_the_windows_object_keeps_an_open_view(self):
+        """FREE of the object the far window shows, with a view open:
+        the window shows the program's own pages on return, the view's
+        entries are untouched; with both closed the identity is back."""
+        z = self.zoned()
+        own = hardware(z)
+        a = self.alloc(z, 0x2000)
+        view = self.prepare(z, a, 0, 2, 1)[0]
+        self.shows(z, OPEN, view, (11,))
+        m = self.alloc(z, 0x4000, MAPPABLE)
+        self.assertEqual(self.far(z, self.map_(z, m)), (0, 0))
+        shown = hardware(z)
+        self.ok(z, FREE, le16(m))
+        self.assertEqual(hardware(z)[12:14], own[12:14])
+        self.assertEqual(hardware(z)[8:12], shown[8:12])
+        self.assertEqual(hardware(z)[11], self.record(z, view)[7])
+        self.assertEqual(mirror(z), hardware(z))
+        self.assertEqual(self.kword(z, "_kos_far_current"), 0)
+        self.assertEqual(cached(z), self.sym("kos_gate_image"))
+        self.shows(z, CLOSE, view, (11,))
+        self.assertEqual(hardware(z)[8:], own[8:])
+        self.assertEqual(cached(z), self.image_addr(0))
+
+    def test_the_far_window_is_refused_over_a_zone(self):
+        z = self.boot()
+        m = self.alloc(z, 0x4000, MAPPABLE)
+        for zone, refused in ((0x40 | (1 << 3) | 5, True),
+                              (0x40 | (2 << 3) | 3, True),
+                              (0x40 | (3 << 3) | 1, False),
+                              (0x40 | (1 << 3) | 6, False)):
+            with self.subTest(zone=zone):
+                self.plan(z, 0, (0, zone, 0, 0))
+                if refused:
+                    self.fails(z, MAP_, le16(m) + le16(0), EINVAL)
+                else:
+                    self.map_(z, m)
+
+    def test_rollback_releases_the_slots_views(self):
+        """A failed EXEC rolls the child's slot back: views left on that
+        pid's records and its zone row are released with it."""
+        z = self.boot()
+        while self.free_pages(z) >= 7:
+            self.alloc(z, 0xE000)
+        pid = 1
+        record = bytes([0x83, pid, 1, 0, 0, 9, 2, 0x50, 0x51, 0, 0, 0, 0])
+        at = kphys(self.sym("_kos_views"))
+        z.phys[at:at + VIEW_SIZE] = record
+        self.plan(z, pid)
+        self.fails(z, EXEC, le16(0x0600) + le16(1) + le16(0) + le16(0),
+                   ENOSPC)
+        self.assertEqual(self.live(z, pid), {})
+        self.assertEqual(self.kbytes(z, "_kos_zone_state", 8, 8 * pid),
+                         bytes(8))
 
 
 if __name__ == "__main__":

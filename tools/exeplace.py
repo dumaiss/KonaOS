@@ -27,7 +27,13 @@ Usage:
     exeplace.py plan LINKSCRIPT [RESIDENT.rel ...] [MODULE=ZONE ...]
                 [--declared=MODULE ...] [--headroom=BYTES]
     exeplace.py link LINKSCRIPT OUTDIR STACK [RESIDENT.rel ...] [MODULE=ZONE ...]
-                [--declared=MODULE ...] [--headroom=BYTES]
+                [--declared=MODULE ...] [--headroom=BYTES] [--zones=SPEC]
+
+A program with data zones (--zones=, its ZONES= option) keeps its
+resident zone below the lowest zone (and below 8000h); a zone over
+8000h-BFFFh leaves it no home zone and no far segment, so a pin there or a
+unit that only fits there is an error naming the zone.  The resident high
+data (C000h up to the stack) never meets a zone: page 6 holds the stack.
 
 Code whose address is stored in data (a function pointer in a data or
 constant area) is resident with its closure: a pointer may be called from
@@ -56,6 +62,9 @@ import re
 import subprocess
 import sys
 from collections import OrderedDict
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import exepack  # noqa: E402  (parse_zones, zone_hit, zone_label)
 
 R_BYTE = 0x01
 R_SYM = 0x02
@@ -327,12 +336,18 @@ SDK_LOW = 0x005D       # _KOS_SDK_DATA before _CODE
 
 
 class Plan(object):
-    """Each unit's zone: a unit is (module origin, "code" | "data")."""
+    """Each unit's zone: a unit is (module origin, "code" | "data").
 
-    def __init__(self):
+    `limit` is where the resident zone ends: 8000h, or the base of the
+    program's lowest data zone below it.  `high` says whether resident
+    data may fill C000h up to the stack (no data zone there)."""
+
+    def __init__(self, limit=APERTURE, high=True):
         self.zone = OrderedDict()
         self.size = OrderedDict()
         self.why = OrderedDict()
+        self.limit = limit
+        self.high = high
 
     def used(self, zone, kind=None):
         return sum(self.size[u] for u, z in self.zone.items()
@@ -409,7 +424,7 @@ def data_split(plan, stack):
     """The resident data units: (high, low).  The largest units fill C000h
     up to the stack (high); the rest follows the resident code below 8000h
     (low)."""
-    high_room = STACK_TOP - stack - HIGH_BASE
+    high_room = STACK_TOP - stack - HIGH_BASE if plan.high else 0
     high, low = [], []
     resident_data = sorted((u for u in plan.size if u[1] == "data" and
                             plan.zone.get(u) == "resident" and plan.size[u]),
@@ -449,14 +464,26 @@ def resident_veneers(plan, edges):
     return len(symbols)
 
 
+def zone_geometry(zones):
+    """(resident limit, the zone over 8000h-BFFFh or None, the zone over
+    C000h-DFFFh or None) for a program's data zones (exepack.parse_zones):
+    the resident run ends below the lowest zone; a zone over the window
+    leaves no home zone and no far segment."""
+    limit = min([APERTURE] + [zone["first"] * exepack.SEG_SLOT_SIZE
+                              for zone in zones or ()])
+    return (limit, exepack.zone_hit(zones, APERTURE, HIGH_BASE),
+            exepack.zone_hit(zones, HIGH_BASE, STACK_TOP))
+
+
 def place(modules, stack, resident_sources, pins, declared=(),
-          headroom=HEADROOM):
+          headroom=HEADROOM, zones=()):
     """Assign every unit a zone: "resident", "home" or "farN".
 
     resident_sources: program object paths that are resident roots;
     pins: {module origin: zone}; declared: library members the SDK declares
     reached through function pointers; headroom: the resident bytes the
-    optional fill leaves unused.
+    optional fill leaves unused; zones: the program's data zones
+    (exepack.parse_zones), which the resident zone stays below.
 
     The fill counts the veneers each unit it takes creates.  The calls
     between the other zones are known only once the zones are chosen, so a
@@ -466,10 +493,10 @@ def place(modules, stack, resident_sources, pins, declared=(),
     reserve = 0
     for _attempt in range(8):
         plan, edges = place_once(modules, stack, resident_sources, pins,
-                                 declared, headroom, reserve)
+                                 declared, headroom, reserve, zones)
         need, _bad = veneers(plan, edges)
         end = resident_ends(plan, stack, len(need))[2]
-        room = APERTURE - end
+        room = plan.limit - end
         filled = [u for u, why in plan.why.items() if why == "room"]
         if room >= headroom or not filled:
             break
@@ -477,11 +504,12 @@ def place(modules, stack, resident_sources, pins, declared=(),
         unseen = VENEER_BYTES * (len(need) - resident_veneers(plan, edges))
         reserve = max(unseen, reserve + 1)
     if room < 0:
-        raise PlaceError(overflow(plan, edges, stack, resident_sources, pins))
+        raise PlaceError(overflow(plan, edges, stack, resident_sources, pins,
+                                  zones))
     return plan, edges
 
 
-def overflow(plan, edges, stack, resident_sources, pins):
+def overflow(plan, edges, stack, resident_sources, pins, zones=()):
     need, _bad = veneers(plan, edges)
     code_end, const_end, end = resident_ends(plan, stack, len(need))
     _high, low = data_split(plan, stack)
@@ -489,10 +517,13 @@ def overflow(plan, edges, stack, resident_sources, pins):
             plan.zone.get(u) == "resident" and
             (pins.get(u[0]) == "resident" or u[0] in resident_sources)]
     lines = ["the resident zone is %d bytes over: code %d, veneers %d (%d), "
-             "constants %d, data below 8000h %d" %
-             (end - APERTURE, plan.used("resident", "code"), len(need),
+             "constants %d, data below %04Xh %d" %
+             (end - plan.limit, plan.used("resident", "code"), len(need),
               VENEER_BYTES * len(need), plan.used("resident", "const"),
-              sum(plan.size[u] for u in low))]
+              plan.limit, sum(plan.size[u] for u in low))]
+    if plan.limit < APERTURE:
+        lines.append("it ends below %s" % exepack.zone_label(
+            exepack.zone_hit(zones, plan.limit, plan.limit + 1)))
     if kept:
         lines.append("pinned or handler code, all resident: " + ", ".join(
             "%s (%d)" % (u[0], plan.size[u]) for u in kept))
@@ -501,8 +532,9 @@ def overflow(plan, edges, stack, resident_sources, pins):
 
 
 def place_once(modules, stack, resident_sources, pins, declared, headroom,
-               reserve):
-    plan = Plan()
+               reserve, zones=()):
+    limit, window_zone, high_zone = zone_geometry(zones)
+    plan = Plan(limit, high_zone is None)
     edges = unit_edges(modules)
     pointed = pointed_units(modules, edges, declared)
     for unit, why in pointed.items():
@@ -560,8 +592,16 @@ def place_once(modules, stack, resident_sources, pins, declared, headroom,
     for unit, size in plan.size.items():
         if unit[1] == "code" and size == 0:
             plan.zone.setdefault(unit, "resident")
-    # Pins.
+    # Pins.  A data zone over 8000h-BFFFh leaves no home zone and no far
+    # segment: everything is resident.
     for unit in plan.size:
+        if (unit[1] == "code" and unit not in plan.zone and
+                unit[0] in pins and pins[unit[0]] != "resident" and
+                window_zone is not None):
+            raise PlaceError("%s: pinned to %s, but %s holds 8000h-BFFFh, "
+                             "so the program has no home zone and no far "
+                             "segment" % (unit[0], pins[unit[0]],
+                                          exepack.zone_label(window_zone)))
         if unit[1] == "code" and unit not in plan.zone and unit[0] in pins:
             plan.zone[unit] = pins[unit[0]]
             plan.why[unit] = "pin"
@@ -577,7 +617,7 @@ def place_once(modules, stack, resident_sources, pins, declared, headroom,
         """The room left below 8000h, the veneers of the resident code
         counted."""
         nveneers = resident_veneers(plan, edges)
-        return APERTURE - resident_ends(plan, stack, nveneers)[2]
+        return plan.limit - resident_ends(plan, stack, nveneers)[2]
     for unit in sorted(free, key=lambda u: (-callers.get(u, 0), u[0])):
         plan.zone[unit] = "resident"
         if resident_room() >= headroom + reserve:
@@ -637,10 +677,11 @@ def place_once(modules, stack, resident_sources, pins, declared, headroom,
         for u in merged:
             group[u] = merged
     groups = sorted(set(group.values()), key=lambda g: (-gsize(g), g))
-    zones = ["home"] + ["far%d" % n for n in range(1, FAR_MAX + 1)]
+    choices = ([] if window_zone is not None else
+               ["home"] + ["far%d" % n for n in range(1, FAR_MAX + 1)])
     for g in groups:
         chosen, score = None, None
-        for zone in zones:
+        for zone in choices:
             if plan.used(zone) + gsize(g) > ZONE_SIZE:
                 continue
             affinity = sum(w for (a, b), w in weight.items()
@@ -648,6 +689,12 @@ def place_once(modules, stack, resident_sources, pins, declared, headroom,
                            (b in g and plan.zone.get(a) == zone))
             if score is None or affinity > score:
                 chosen, score = zone, affinity
+        if chosen is None and window_zone is not None:
+            raise PlaceError("a group of %d bytes (%s) does not fit the "
+                             "resident zone below %04Xh, and %s leaves no "
+                             "home zone or far segment"
+                             % (gsize(g), g[0][0], plan.limit,
+                                exepack.zone_label(window_zone)))
         if chosen is None:
             raise PlaceError("a group of %d bytes (%s) fits no zone" %
                              (gsize(g), g[0][0]))
@@ -662,7 +709,7 @@ def place_once(modules, stack, resident_sources, pins, declared, headroom,
     # zone is over.
     def final_room():
         need, _bad = veneers(plan, edges)
-        return APERTURE - resident_ends(plan, stack, len(need))[2]
+        return plan.limit - resident_ends(plan, stack, len(need))[2]
     if final_room() < 0:
         users = {}
         for source, targets in edges.items():
@@ -716,7 +763,8 @@ def report(plan, edges, stack):
                                                 plan.why[u]))
     need, bad = veneers(plan, edges)
     end = resident_ends(plan, stack, len(need))[2]
-    out.append("resident ends at %05Xh, room %d" % (end, APERTURE - end))
+    out.append("resident ends at %05Xh, room %d below %04Xh"
+               % (end, plan.limit - end, plan.limit))
     out.append("veneers: %d" % len(need))
     for symbol, zone in need.items():
         out.append("  %s -> %s" % (symbol, zone))
@@ -752,10 +800,15 @@ def zone_id(zone):
     return 0 if zone == "home" else int(zone[3:])
 
 
-def fits_bank(modules, stack):
+def fits_bank(modules, stack, zones=()):
+    """Whether the program links as one run from 0100h: up to the stack,
+    or below its lowest data zone."""
     total = sum(m.code_size() + m.data_size() + m.const_size()
                 for m in modules)
-    return LOW_BASE + SDK_LOW + total <= STACK_TOP - stack
+    end = STACK_TOP - stack
+    if zones:
+        end = min(end, zone_geometry(zones)[0])
+    return LOW_BASE + SDK_LOW + total <= end
 
 
 def rewrite(module, zone_code, zone_data, renames):
@@ -796,7 +849,7 @@ def assemble(source, workdir):
 
 
 def placed_link(script, outdir, stack, resident_sources, pins, pointers=(),
-                headroom=HEADROOM):
+                headroom=HEADROOM, zones=()):
     objects, libraries, bases = parse_link_script(script)
     modules, _undefined = resolve(objects, libraries)
     os.makedirs(outdir, exist_ok=True)
@@ -805,7 +858,7 @@ def placed_link(script, outdir, stack, resident_sources, pins, pointers=(),
     # layout; the placer handles programs written as one bank.
     declared = any(re.match(r"^_(FAR|DATA)\d", area[0]) and area[1]
                    for module in modules for area in module.areas)
-    if declared or (fits_bank(modules, stack) and not resident_sources
+    if declared or (fits_bank(modules, stack, zones) and not resident_sources
                     and not pins):
         with open(script) as src, open(lk, "w") as dst:
             dst.write(src.read())
@@ -817,13 +870,13 @@ def placed_link(script, outdir, stack, resident_sources, pins, pointers=(),
     # placement that needs no veneer links without them.
     with_vcall, _undefined = resolve(objects, libraries, ("kos_vcall",))
     plan, edges = place(with_vcall, stack, resident_sources, pins, pointers,
-                        headroom)
+                        headroom, zones)
     need, bad = veneers(plan, edges)
     modules = with_vcall
     if not need:
         alone, _undefined = resolve(objects, libraries)
         plan_alone, edges_alone = place(alone, stack, resident_sources, pins,
-                                        pointers, headroom)
+                                        pointers, headroom, zones)
         need_alone, bad_alone = veneers(plan_alone, edges_alone)
         if not need_alone:
             modules, plan, edges, need, bad = (alone, plan_alone,
@@ -836,9 +889,9 @@ def placed_link(script, outdir, stack, resident_sources, pins, pointers=(),
     # rest follows the resident code below 8000h.
     high, low = data_split(plan, stack)
     code_end, const_end, low_end = resident_ends(plan, stack, len(need))
-    if low_end > APERTURE:
-        raise PlaceError("the resident zone below 8000h ends at %05Xh"
-                         % low_end)
+    if low_end > plan.limit:
+        raise PlaceError("the resident zone below %04Xh ends at %05Xh"
+                         % (plan.limit, low_end))
     # The zones at 8000h in the order their record streams must come out
     # of the link (exepack takes the home zone's first, then the far
     # segments by id).
@@ -974,6 +1027,13 @@ def verify(paths):
     return problems
 
 
+def zone_args(args):
+    """(the data zones of a --zones=SPEC argument, the other arguments)."""
+    specs = [a[len("--zones="):] for a in args if a.startswith("--zones=")]
+    rest = [a for a in args if not a.startswith("--zones=")]
+    return (exepack.parse_zones(specs[-1]) if specs else []), rest
+
+
 def split_args(args):
     """(resident sources, pins, declared members, headroom) from the
     trailing arguments: PATH, MODULE=ZONE, --declared=MODULE and
@@ -994,11 +1054,12 @@ def main(argv):
         analyze(argv[2])
         return 0
     if len(argv) >= 5 and argv[1] == "link":
-        resident, pins, pointers, headroom = split_args(argv[5:])
         try:
+            zones, rest = zone_args(argv[5:])
+            resident, pins, pointers, headroom = split_args(rest)
             placed_link(argv[2], argv[3], int(argv[4], 0), resident, pins,
-                        pointers, headroom)
-        except PlaceError as exc:
+                        pointers, headroom, zones)
+        except (PlaceError, exepack.ExeError) as exc:
             sys.stderr.write("exeplace: %s\n" % exc)
             return 1
         return 0

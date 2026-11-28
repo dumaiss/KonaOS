@@ -27,6 +27,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 
+import exepack  # noqa: E402
 import exeplace  # noqa: E402
 from test_hwtest_sim import HwtestReplay  # noqa: E402
 
@@ -373,6 +374,81 @@ class TestResidentFill(unittest.TestCase):
                      "b.rel": "home"})
         self.assertEqual(plan.zone[("a.rel", "code")], "far1")
         self.assertEqual(plan.zone[("b.rel", "code")], "home")
+
+
+class TestZones(unittest.TestCase):
+    """A program with data zones (--zones=): the resident zone ends below
+    the lowest zone, and a zone over 8000h-BFFFh leaves no home zone and
+    no far segment."""
+
+    def program(self):
+        return [leaf("main", 0x3000), leaf("big", 0x1800)]
+
+    def test_the_resident_zone_ends_below_the_lowest_zone(self):
+        pins = {"main.rel": "resident"}
+        plan = fill(self.program(), pins)
+        self.assertEqual(plan.zone[("big.rel", "code")], "resident")
+        plan, edges = exeplace.place(self.program(), 256, set(), pins,
+                                     zones=exepack.parse_zones("buf=2+1"))
+        plan_edges[id(plan)] = edges
+        self.assertEqual(plan.limit, 0x4000)
+        self.assertEqual(plan.zone[("big.rel", "code")], "home")
+        end, _filled = end_of(plan)
+        self.assertLessEqual(end, 0x4000 - exeplace.HEADROOM)
+        self.assertIn("below 4000h", exeplace.report(plan, edges, 256))
+
+    def test_the_lowest_zone_sets_the_limit(self):
+        zones = exepack.parse_zones("hi=3+1:lo=1+1")
+        self.assertEqual(exeplace.zone_geometry(zones), (0x2000, None, None))
+        limit, window, high = exeplace.zone_geometry(
+            exepack.parse_zones("w=4+2"))
+        self.assertEqual((limit, window["name"], high), (0x8000, "w", None))
+
+    def test_resident_pins_over_the_zone_are_an_error_naming_it(self):
+        with self.assertRaises(exeplace.PlaceError) as caught:
+            exeplace.place([leaf("main", 0x4000)], 256, set(),
+                           {"main.rel": "resident"},
+                           zones=exepack.parse_zones("buf=2+1"))
+        self.assertIn("bytes over", str(caught.exception))
+        self.assertIn("below zone 1 'buf' (page 2, 4000h-5FFFh)",
+                      str(caught.exception))
+
+    def test_a_zone_over_the_window_refuses_a_pin_there(self):
+        with self.assertRaises(exeplace.PlaceError) as caught:
+            exeplace.place(self.program(), 256, set(),
+                           {"main.rel": "resident", "big.rel": "home"},
+                           zones=exepack.parse_zones("win=5+1"))
+        self.assertIn("big.rel: pinned to home", str(caught.exception))
+        self.assertIn("zone 1 'win' (page 5, A000h-BFFFh)",
+                      str(caught.exception))
+
+    def test_a_zone_over_the_window_keeps_everything_resident(self):
+        zones = exepack.parse_zones("win=4+1")
+        plan, _edges = exeplace.place(self.program(), 256, set(),
+                                      {"main.rel": "resident"}, zones=zones)
+        self.assertEqual(plan.zone[("big.rel", "code")], "resident")
+        with self.assertRaises(exeplace.PlaceError) as caught:
+            exeplace.place([leaf("main", 0x3000), leaf("big", 0x6000)],
+                           256, set(), {"main.rel": "resident"},
+                           zones=zones)
+        self.assertIn("leaves no home zone or far segment",
+                      str(caught.exception))
+        self.assertIn("zone 1 'win'", str(caught.exception))
+
+    def test_a_program_fits_its_bank_only_below_its_lowest_zone(self):
+        mods = [leaf("main", 0x3000)]
+        self.assertTrue(exeplace.fits_bank(mods, 256))
+        self.assertTrue(exeplace.fits_bank(
+            mods, 256, exepack.parse_zones("buf=2+1")))
+        self.assertFalse(exeplace.fits_bank(
+            mods, 256, exepack.parse_zones("buf=1+1")))
+
+    def test_the_zones_option_reaches_the_placer(self):
+        zones, rest = exeplace.zone_args(["a.rel", "--zones=buf=2+1",
+                                          "b.rel=home"])
+        self.assertEqual(rest, ["a.rel", "b.rel=home"])
+        self.assertEqual(zones, exepack.parse_zones("buf=2+1"))
+        self.assertEqual(exeplace.zone_args(["a.rel"]), ([], ["a.rel"]))
 
 
 KOS_MK = os.path.join(ROOT, "mk", "kos.mk")

@@ -748,7 +748,10 @@ class Runner:
             for length in (1, 128, 512, 4096):
                 put(z, address, PATTERN[:length])
                 for number, name in ((0x23, 'write'), (0x22, 'read')):
-                    result = self.raw(number, struct.pack('<HHHH', xmem_object, 0, address, length))
+                    block = struct.pack('<HHHH', xmem_object, 0, address, length)
+                    if self.board == 'mk2':
+                        block += bytes(2)       # offset_high, reserved
+                    result = self.raw(number, block)
                     assert result['status'] == length and not result['carry'], result
                     assert get(z, address, length) == PATTERN[:length]
                     self.add('raw.xmem.%s.%d.%s' % (name, length, location), result, buffer=location,

@@ -52,7 +52,7 @@ import romfspack  # noqa: E402
 # with every relink of the monitor or of the libkos members it links.
 MONITOR_SIZE = 6322
 MONITOR_SHA256 = (
-    "2981de27a2e35bca1f657eeda4898fdaae825128c1075048d108b793b282950f")
+    "f10997e7bc378a0fe92996dad8a488f2c86a71d6cde962fb4c995c1d9c74b949")
 
 # The monitor's visible rows, decoded from the V9958 trace.
 PROMPT = "Z80> "

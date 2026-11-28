@@ -90,6 +90,11 @@
 ; DAT operations:
 ;
 ;   KOS_DAT_SELECT         A = control byte: install it.  BC.  8 bytes, 35 T.
+;   KOS_DAT_CONTROL_BC     BC = the control register's port, for
+;                          KOS_DAT_SELECT_BC.  3 bytes, 10 T.
+;   KOS_DAT_SELECT_BC      A = control byte, BC = the control register's
+;                          port (KOS_DAT_CONTROL_BC): install it.  5 bytes,
+;                          25 T.
 ;   KOS_DAT_SET n          A = page, n = entry 0-15 (constant): write
 ;                          one entry, mirror first.  The image identity
 ;                          is the caller's (kos_dat_load_working).
@@ -101,7 +106,7 @@
 ;   KOS_DAT_SET_AT         A = page, C = system entry 0-7 (a register): write
 ;                          it, mirror first, OUT (C),A with B = A.  F, B,
 ;                          HL.  9 bytes, 52 T.
-;   KOS_DAT_SET_NEXT       (DE) = page, C = system entry 0-7 (a register),
+;   KOS_DAT_SET_NEXT       (DE) = page, C = entry 0-15 (a register),
 ;                          HL = its mirror: write it, mirror first, OUT
 ;                          (C),A with B = A, then step DE, HL and C to the
 ;                          next entry (the mirrors share one high byte).
@@ -175,6 +180,15 @@ KOS_MAP_DAT = 1
 	.macro	KOS_DAT_SELECT
 	ld	(KOS_DAT_CONTROL),a
 	ld	bc,#KOS_DAT_CONTROL_PORT
+	out	(c),a
+	.endm
+
+	.macro	KOS_DAT_CONTROL_BC
+	ld	bc,#KOS_DAT_CONTROL_PORT
+	.endm
+
+	.macro	KOS_DAT_SELECT_BC
+	ld	(KOS_DAT_CONTROL),a
 	out	(c),a
 	.endm
 

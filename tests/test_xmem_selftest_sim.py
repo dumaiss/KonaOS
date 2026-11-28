@@ -107,7 +107,8 @@ CHILD_LINES = [
 OUTCOMES = [
     "startup-version", "startup-tail", "console-write",
     "anchor-alloc", "anchor-info",
-    "alloc-zero-rejected", "alloc-flags-rejected", "alloc-oversized",
+    "alloc-zero-rejected", "alloc-flags-rejected",
+    "alloc-units-rejected", "alloc-oversized",
     "alloc-mappable-oversized",
     "size-1", "size-8191", "size-8192", "size-8193",
     "boundary-first", "boundary-last", "boundary-slot", "whole-object",

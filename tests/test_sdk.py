@@ -25,7 +25,9 @@ Skipped when the SDK artifacts have not been built.
 import json
 import os
 import re
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -149,8 +151,8 @@ def _rule_sources(variable, board="mk1"):
     """The source list of one ``:=`` assignment in user/sdk/exe.mk, a
     per-board list (``$(NAME.$(KOS_BOARD))``) expanded for `board` (the
     tree's build/ is the Zephyr-80 build)."""
-    match = re.search(r"^%s\s*:=\s*((?:.*\\\n)*.*)" % re.escape(variable),
-                      _read(EXE_MK), re.M)
+    match = re.search(r"^%s[ \t]*:=[ \t]*((?:.*\\\n)*.*)"
+                      % re.escape(variable), _read(EXE_MK), re.M)
     assert match is not None, "exe.mk defines no %s" % variable
     sources = []
     for word in match.group(1).replace("\\\n", " ").split():
@@ -264,12 +266,18 @@ class TestSdkLibrary(unittest.TestCase):
         # One member per source file, so an unused helper is never linked.
         self.assertEqual(len(self.members), len(set(self.members)))
         # The archive is rebuilt from those sources alone; crt0 and the
-        # shared runtime object are linked explicitly, not archived.
+        # shared runtime object are linked explicitly, not archived.  A
+        # source that is not one of this board's is the other board's.
         standalone = {"crt0.asm", "runtime.asm"}
+        boards = set(sources)
+        for board in ("mk1", "mk2"):
+            boards.update(_rule_sources("KOS_SDK_C_SRC", board)
+                          + _rule_sources("KOS_SDK_ASM_SRC", board))
         self.assertEqual(
-            sorted(set(os.path.basename(path) for path in _sdk_sources())
+            sorted(set(os.path.relpath(path, os.path.join(ROOT, SDK_SRC))
+                       .replace(os.sep, "/") for path in _sdk_sources())
                    - standalone),
-            sorted(os.path.basename(source) for source in sources))
+            sorted(boards))
 
     def test_library_is_named_libkos_and_lives_under_the_sdk_build(self):
         self.assertTrue(LIBKOS.startswith(os.path.join("build", "user")))
@@ -435,7 +443,10 @@ class TestSdkBoundary(unittest.TestCase):
         # game-controller outcome program (`tests/test_joy.py`); `serial`
         # is the serial-hold card program (`tests/test_serial.py`);
         # `persona` is the Mk2 personality probe
-        # (`tests/test_mk2_personality.py`).
+        # (`tests/test_mk2_personality.py`); `xobject` the Mk2
+        # large-object probe, `xzone` the Mk2 data-zone probe and `zview`
+        # the placed one; `zaccept` combines different zone widths and a
+        # large object (`tests/test_mk2_programs.py`).
         self.assertEqual(sorted(name for name, _d, _s, _o in programs),
                          ["banks", "beat", "devtest", "events",
                           "exe2big", "exe2probe", "exe2seg", "exetest",
@@ -458,7 +469,8 @@ class TestSdkBoundary(unittest.TestCase):
                           "vblank",
                           "xmem_child",
                           "xmem_far",
-                          "xmem_selftest", "ztrkres"])
+                          "xmem_selftest", "xobject", "xzone", "zaccept",
+                          "ztrkres", "zview"])
         for name, directory, _sources, _options in programs:
             count = sum(_read(path).count("exe_program,%s," % name)
                         for path in ("Makefile",
@@ -481,6 +493,9 @@ class TestSdkBoundary(unittest.TestCase):
     def test_every_quoted_include_resolves_inside_the_sdk_boundary(self):
         for name, directory, sources, options in _declared_programs():
             extra = _program_include_roots(options)
+            # ZONES= puts the generated zones.h on the program's path.
+            generated = {"zones.h"} if _program_options(options,
+                                                        "ZONES") else set()
             roots = [os.path.join(ROOT, directory)]
             roots += [os.path.join(ROOT, r) for r in PROGRAM_INCLUDE_ROOTS]
             roots += [os.path.join(ROOT, r) for r in extra]
@@ -492,6 +507,8 @@ class TestSdkBoundary(unittest.TestCase):
                     sources = sources + [source]
             for path in _program_files(directory, sources, extra):
                 for include in _quoted_includes(os.path.join(ROOT, path)):
+                    if include in generated:
+                        continue
                     found = [r for r in roots
                              if os.path.exists(os.path.join(r, include))]
                     self.assertTrue(
@@ -608,6 +625,43 @@ class TestSdkBoundary(unittest.TestCase):
         for name in ("console.h", "fs.h", "process.h", "diag.h"):
             self.assertTrue(os.path.isfile(
                 os.path.join(ROOT, SDK_INCLUDE, "kos", name)))
+
+
+class TestZonesRule(unittest.TestCase):
+    """The program rule's ZONES= option (mk/kos.mk): Mk2 only, and it
+    hands the zones to the header, the placer and the manifest."""
+
+    def make(self, board):
+        tmp = tempfile.mkdtemp(prefix="koszonesrule-")
+        with open(os.path.join(tmp, "Makefile"), "w") as handle:
+            handle.write("KOS_SDK_ROOT := %s\nKOS_BOARD := %s\n"
+                         "KOS_RULES := %s\nKOS_TOOLS := %s\n"
+                         "include $(KOS_RULES)\n"
+                         "$(eval $(call exe_program,zp,.,zp.c,"
+                         "ZONES=story=2+3:work=5+1))\n"
+                         % (tmp, board, os.path.join(ROOT, RULE_MK),
+                            os.path.join(ROOT, "tools")))
+        os.mkdir(os.path.join(tmp, "lib"))
+        for name in ("zp.c", "lib/crt0.rel", "lib/libkos.lib"):
+            open(os.path.join(tmp, name), "w").close()
+        return subprocess.run(["make", "-n", "-C", tmp, "zp"],
+                              capture_output=True, text=True)
+
+    def test_zones_is_an_error_on_mk1(self):
+        result = self.make("mk1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("zp: ZONES= is Zephyr-80 Mk2 only (KOS_BOARD=mk1)",
+                      result.stderr)
+
+    def test_zones_reaches_the_header_the_placer_and_the_manifest(self):
+        result = self.make("mk2")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = result.stdout
+        self.assertIn("exepack.py zones 'story=2+3:work=5+1' "
+                      "build/user/zp/zones.h", out)
+        self.assertIn("-Ibuild/user/zp", out)
+        self.assertIn("'--zones=story=2+3:work=5+1'", out)
+        self.assertIn("--zones 'story=2+3:work=5+1'", out)
 
 
 class TestSdkSplitterInSimulator(unittest.TestCase):

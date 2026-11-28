@@ -14,11 +14,14 @@ SDK defaults.  The output JSON uses the exact key set tools/exepack.py
 accepts.  `--segments FILE` merges a JSON list of auxiliary segment
 declarations (id/kind/input or area/bss_size; the packer resolves a DATA
 payload against the same objdir and reads a FAR_CODE segment out of the
-program's own linked IHX far area).
+program's own linked IHX far area).  `--zones SPEC` is the program's
+`ZONES=` option (exepack.parse_zones): its data zones become the
+manifest's `zones` list.
 
 Usage:
     exemanifest.py MAP OUT --name NAME [--entry SYM] [--stack N]
                    [--scratch SYM:SIZE] [--input FILE] [--segments FILE]
+                   [--placement FILE] [--zones SPEC]
 
 Reads the map, writes the manifest.  Exit 1 on a geometry error.
 """
@@ -30,6 +33,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import exepack  # noqa: E402
 import ihx  # noqa: E402
 
 LOAD_BASE = 0x0100
@@ -41,7 +45,7 @@ class ManifestError(Exception):
 
 
 def build_manifest(map_path, name, entry, stack_size, scratch, input_name=None,
-                   segments_path=None, placement_path=None):
+                   segments_path=None, placement_path=None, zones=None):
     text = Path(map_path).read_text()
     symbols = ihx.parse_map_symbols(text)
     for key in ("s__DATA", "l__DATA", "l__CODE"):
@@ -123,6 +127,11 @@ def build_manifest(map_path, name, entry, stack_size, scratch, input_name=None,
                 "home_area": placement["home_area"] if placement["home"]
                 else None,
                 "objects": placement["objects"]}
+    if zones:
+        try:
+            manifest["zones"] = exepack.parse_zones(zones)
+        except exepack.ExeError as exc:
+            raise ManifestError(str(exc))
     return manifest
 
 
@@ -137,11 +146,13 @@ def main(argv):
     parser.add_argument("--input", default=None)
     parser.add_argument("--segments", default=None)
     parser.add_argument("--placement", default=None)
+    parser.add_argument("--zones", default=None)
     args = parser.parse_args(argv)
     try:
         manifest = build_manifest(args.map, args.name, args.entry,
                                   args.stack, args.scratch, args.input,
-                                  args.segments, args.placement)
+                                  args.segments, args.placement,
+                                  args.zones)
     except (ManifestError, OSError, ValueError) as exc:
         print("exemanifest: %s" % exc, file=sys.stderr)
         return 1

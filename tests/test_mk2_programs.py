@@ -25,6 +25,12 @@ docs/exe-format.md):
   byte for byte, released at the end;
 * the store's exerciser (hwtest) and the SDK's far-code example with
   their Mk2 expectations;
+* data zones: a zoned program runs on the pages it was given (its zone
+  plan in the nucleus, every zone page the program's own, the page count
+  of an unzoned run), and each zone check Z1-Z4 refuses with
+  EXE_EXEC_ERR_ZONE before a slot or a page is taken; a placed program
+  built with ZONES= keeps its resident zone below the zone and runs the
+  SDK view API;
 * an EXE built for one board is refused on the other;
 * a card file too short for its header is refused with the header's
   error code, and the refusal leaves no page or slot held.
@@ -45,8 +51,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(ROOT, "tools"))
+sys.path.insert(0, os.path.join(HERE, "subsys"))
 
 import exepack  # noqa: E402
+import gen_exe_fixtures as fixtures  # noqa: E402
 import pcmconv  # noqa: E402
 from replay import STEP_LIMIT  # noqa: E402
 from test_mk2_shell import (CARD_PROMPT, MK2_DIR, MK2_IMAGE,  # noqa: E402
@@ -215,6 +223,429 @@ class TestPrograms(Mk2ProgramCase):
                              if z.phys[owner + i] == 0), free)
 
 
+XOBJECT_CHECKS = (
+    "units-alloc", "units-info", "whole-fill", "whole-verify", "at-64k",
+    "across-64k", "across-page", "across-pages", "to-the-end",
+    "whole-again", "empty-at-end", "past-end-one", "straddle-end",
+    "straddle-end-wide", "far-past-end", "empty-past-end",
+    "offset-high-byte", "offset-over-24-bits", "untouched",
+    "units-info-after", "units-free", "units-stale", "units-16",
+    "units-16-last-byte", "units-16-past-end", "units-17", "units-0",
+    "units-mappable", "flag-unknown", "units-1", "bytes-56k",
+    "bytes-56k-end", "bytes-over-56k", "mappable-16k",
+    "mappable-over-16k")
+
+
+@unittest.skipUnless(built("xobject"), "make BOARD=mk2 builds the programs")
+class TestLargeObjects(Mk2ProgramCase):
+    def test_a_96k_object_moves_bytes_past_64k_and_refuses_overruns(self):
+        """A 12-unit object: INFO in units, a whole fill and read back
+        at 24-bit offsets, the 64 KiB line and page edges, every
+        out-of-range request refused before a byte moves; the unit limits
+        and the byte-counted forms keep their rules."""
+        z = self.boot({"XOBJECT.EXE": program("xobject")})
+        free = len(self.dirty_free_pages(z))
+        fresh = self.run_line(z, "/fs/xobject.exe", limit=BUDGET)
+        self.assertNotIn("FAIL", fresh)
+        for label in XOBJECT_CHECKS:
+            self.assertIn("xobject: %s OK\r\n" % label,
+                          fresh.replace("\n", "\r\n").replace("\r\r", "\r"),
+                          label)
+        self.assertIn("xobject: PASS", fresh)
+        self.assertEqual(self.status(fresh), 0, fresh)
+        # Exit releases the image's and every object's pages.
+        self.idle(z)
+        owner = self.nucleus(self.syms["_kos_page_owner"])
+        self.assertEqual(sum(1 for i in range(SRAM_PAGES)
+                             if z.phys[owner + i] == 0), free)
+
+
+ZONE_ERR = 0x43                 # EXE_EXEC_ERR_ZONE, negated
+HELLO_ZONES = (exepack.zone_byte(1, 2), 0, exepack.zone_byte(4, 2),
+               exepack.zone_byte(3, 1))
+
+
+def zoned_hello(zones):
+    """The Mk2 `hello` with `zones` in its header (the loader reads the
+    bytes; the program does not look at them)."""
+    data = bytearray(program("hello"))
+    data[0x20:0x24] = bytes(zones)
+    return bytes(data)
+
+
+def zone_container(zones, segments=(), **fields):
+    """A well-formed Mk2 container (a 4-byte image, never run) with
+    `zones` and `segments`."""
+    header = fixtures._fields(board=exepack.BOARDS["mk2"], zones=zones,
+                              **fields)
+    return fixtures._container(header, fixtures._image(4), list(segments),
+                               [fixtures.SEG_PAYLOAD] * len(segments))
+
+
+# One container per zone check, each valid in every other respect.
+ZONE_REFUSALS = {
+    "Z1": zone_container((exepack.zone_byte(1, 1, 2), 0, 0, 0)),
+    "Z2": zone_container((exepack.zone_byte(1, 3), exepack.zone_byte(3, 1),
+                          0, 0)),
+    "Z3": zone_container((0, 0, exepack.zone_byte(5, 1), 0),
+                         stack_size=0x2001),
+    "Z4": zone_container((0, exepack.zone_byte(5, 1), 0, 0),
+                         [fixtures._valid_segment(
+                             kind=exepack.KIND_FAR_CODE)]),
+}
+
+
+# xzone's zones (tests/target/process/xzone.c): pages 2-3 and page 5.
+XZONE_ZONES = (exepack.zone_byte(2, 2), exepack.zone_byte(5, 1), 0, 0)
+XZONE_CHECKS = (
+    "prepare", "open", "view-shows", "read-edge-below", "read-across-pages",
+    "read-edge-above", "read-default-backing", "seen-in-view", "write-edge",
+    "close", "own-pages", "object-pages", "written")
+
+# zview's checks (tests/target/process/zview.c).
+ZVIEW_CHECKS = (
+    "zone-constants", "bulk", "object", "xview", "xview-clipped",
+    "xview-refusals", "vopen", "vopen-again", "resident-reads",
+    "home-reads", "vclose", "vclose-again", "own-page", "written", "reopen",
+    "vfree")
+
+
+@unittest.skipUnless(built("hello"), "make BOARD=mk2 builds the programs")
+class TestZones(Mk2ProgramCase):
+    """Data zones in the EXE header (docs/exe-format.md): the loader's
+    checks and the plan it records."""
+
+    def pages_owned(self, z, pid):
+        owner = self.nucleus(self.syms["_kos_page_owner"])
+        return [SRAM_FIRST + i for i in range(SRAM_PAGES)
+                if z.phys[owner + i] == pid + 1]
+
+    def at_launch(self, z, line):
+        """Type `line`; stop where the loaded child is about to be
+        entered.  Returns the child's pid."""
+        since = len(z.glyphs)
+        z.hid.hid_queue.extend(line.encode("ascii") + b"\r")
+        launch = self.syms["_kos_process_launch"]
+        step = self.drive(z, STEP_LIMIT, watch={launch},
+                          hook=lambda _step: True)
+        self.assertIsNotNone(step, self.trace(z, since))
+        return self.kword(z, "_process_running_pid") & 0xFF, since
+
+    def test_a_zoned_program_runs_on_its_own_default_pages(self):
+        z = self.boot({"PLAIN.EXE": program("hello"),
+                       "ZONED.EXE": zoned_hello(HELLO_ZONES)})
+        free = self.free_pages(z)
+        pid, since = self.at_launch(z, "/fs/plain.exe")
+        plain = self.pages_owned(z, pid)
+        row = self.nucleus(self.syms["_kos_zone_state"]) + 8 * pid
+        self.assertEqual(bytes(z.phys[row:row + 8]), bytes(8))
+        self.run_to_pattern(z, r"\n/> $", since=since)
+        self.assertIn("Hello, KonaOS!", self.trace(z, since))
+        self.assertEqual(self.free_pages(z), free)
+
+        pid, since = self.at_launch(z, "/fs/zoned.exe")
+        row = self.nucleus(self.syms["_kos_zone_state"]) + 8 * pid
+        # The plan is the header's four bytes; every zone is on its
+        # default backing.
+        self.assertEqual(bytes(z.phys[row:row + 8]),
+                         bytes(HELLO_ZONES) + bytes(4))
+        # No page beyond the unzoned program's seven: every page of every
+        # zone is one of the process's own, at the entry it names.
+        owned = self.pages_owned(z, pid)
+        self.assertEqual(len(owned), len(plain))
+        images = common(self.syms["_kos_dat_images"]) + 8 * pid
+        working = list(z.phys[images:images + 8])
+        self.assertEqual(working[:7], owned)
+        for byte in HELLO_ZONES:
+            for page in range(byte & 7, (byte & 7) + ((byte >> 3) & 7)):
+                self.assertIn(working[page], owned)
+        self.run_to_pattern(z, r"\n/> $", since=since)
+        self.assertIn("Hello, KonaOS!", self.trace(z, since))
+        self.assertEqual(self.free_pages(z), free)
+
+    def test_a_plan_is_replaced_by_the_next_program(self):
+        z = self.boot({"ZONED.EXE": zoned_hello(HELLO_ZONES),
+                       "PLAIN.EXE": program("hello")})
+        pid, since = self.at_launch(z, "/fs/zoned.exe")
+        self.run_to_pattern(z, r"\n/> $", since=since)
+        again, since = self.at_launch(z, "/fs/plain.exe")
+        self.assertEqual(again, pid)
+        row = self.nucleus(self.syms["_kos_zone_state"]) + 8 * pid
+        self.assertEqual(bytes(z.phys[row:row + 8]), bytes(8))
+
+    def test_every_check_refuses_before_a_slot_or_a_page_is_taken(self):
+        files = {"%s.EXE" % name: data
+                 for name, data in ZONE_REFUSALS.items()}
+        files["HELLO.EXE"] = program("hello")
+        z = self.boot(files)
+        free = self.free_pages(z)
+        row = self.nucleus(self.syms["_kos_zone_state"])
+        plans = bytes(z.phys[row:row + 56])
+        for name in ZONE_REFUSALS:
+            fresh = self.run_line(z, "/fs/%s.exe" % name.lower())
+            self.assertIn("invalid argument", fresh, name)
+            self.assertEqual(self.free_pages(z), free, name)
+            self.assertEqual(bytes(z.phys[row:row + 56]), plans, name)
+        self.assertIn("Hello, KonaOS!", self.run_line(z, "/fs/hello.exe"))
+
+    def refusal(self, name):
+        """The code the boot launcher reports for the card file `name`."""
+        self.assertEqual(self.image.count(BOOT_PATH + b"\0"), 1)
+        at = self.image.index(BOOT_PATH + b"\0")
+        path = b"/fs/ZT.EXE"
+        image = bytearray(self.image)
+        image[at:at + len(BOOT_PATH) + 1] = path.ljust(len(BOOT_PATH) + 1,
+                                                       b"\0")
+        self.image = bytes(image)
+        z = self.make_cpu(True, {"ZT.EXE": ZONE_REFUSALS[name]})
+        self.run_to_pattern(z, r"boot: /fs/ZT\.EXE failed \d+\n")
+        return self.trace(z)
+
+    def test_z1_a_zone_byte_must_describe_a_data_zone(self):
+        self.assertIn("boot: /fs/ZT.EXE failed %d\n" % ZONE_ERR,
+                      self.refusal("Z1"))
+
+    def test_z2_zones_must_not_share_a_page(self):
+        self.assertIn("boot: /fs/ZT.EXE failed %d\n" % ZONE_ERR,
+                      self.refusal("Z2"))
+
+    def test_z3_a_zone_must_not_reach_the_stack(self):
+        self.assertIn("boot: /fs/ZT.EXE failed %d\n" % ZONE_ERR,
+                      self.refusal("Z3"))
+
+    def test_z4_the_aperture_stays_out_of_every_zone(self):
+        self.assertIn("boot: /fs/ZT.EXE failed %d\n" % ZONE_ERR,
+                      self.refusal("Z4"))
+
+    @unittest.skipUnless(built("xzone"), "make BOARD=mk2 builds xzone")
+    def test_file_io_resolves_buffers_through_an_open_view(self):
+        """xzone: with a view open on zone 1, card reads and a card write
+        (driver IPC) move the bytes the program addresses - in the view,
+        across its edges, on zone 2's default backing; exit frees the
+        view record and the zone row."""
+        data = bytearray(program("xzone"))
+        data[0x20:0x24] = bytes(XZONE_ZONES)
+        z = self.boot({"XZONE.EXE": bytes(data),
+                       "ZDATA.BIN": bytes((i * 7 + (i >> 8) + 1) & 0xFF
+                                          for i in range(0x800))})
+        free = self.free_pages(z)
+        fresh = self.run_line(z, "/fs/xzone.exe", limit=BUDGET)
+        self.assertNotIn("FAIL", fresh)
+        for label in XZONE_CHECKS:
+            self.assertIn("xzone: %s OK" % label, fresh, label)
+        self.assertIn("xzone: PASS", fresh)
+        self.assertEqual(self.status(fresh), 0, fresh)
+        self.assertEqual(self.free_pages(z), free)
+        pool = self.nucleus(self.syms["_kos_views"])
+        self.assertEqual([z.phys[pool + 13 * i] & 7 for i in range(16)],
+                         [0] * 16)
+        rows = self.nucleus(self.syms["_kos_zone_state"])
+        self.assertNotIn(bytes(XZONE_ZONES),
+                         bytes(z.phys[rows:rows + 56]))
+
+    @unittest.skipUnless(built("zview"), "make BOARD=mk2 builds zview")
+    def test_a_placed_program_with_a_zone_links_and_runs(self):
+        """zview (ZONES=buf=2+1, placed): the resident zone ends below the
+        zone though the program's code would not fit there, the rest is
+        in the home zone at 8000h, and the SDK view API (xview, vopen,
+        vclose, vfree) shows an object in the zone to resident and home
+        code."""
+        syms = read_symbols(os.path.join(USER, "zview", "zview.map"))
+        resident_end = max(syms["s_" + area] + syms["l_" + area]
+                           for area in ("_CODE", "_RCONST", "_RDATA"))
+        self.assertLessEqual(resident_end, 0x4000)
+        self.assertEqual(syms["s__ZHOME"], 0x8000)
+        self.assertGreater(resident_end + syms["l__ZHOME"], 0x4000)
+        self.assertGreaterEqual(syms["s__DATA"], 0xC000)
+        data = program("zview")
+        self.assertEqual(data[0x20:0x24],
+                         bytes((exepack.zone_byte(2, 1), 0, 0, 0)))
+        z = self.boot({"ZVIEW.EXE": data})
+        free = self.free_pages(z)
+        fresh = self.run_line(z, "/fs/zview.exe", limit=BUDGET)
+        self.assertNotIn("FAIL", fresh)
+        for label in ZVIEW_CHECKS:
+            self.assertIn("zview: %s OK" % label, fresh, label)
+        self.assertIn("zview: PASS", fresh)
+        self.assertEqual(self.status(fresh), 0, fresh)
+        self.assertEqual(self.free_pages(z), free)
+        pool = self.nucleus(self.syms["_kos_views"])
+        self.assertEqual([z.phys[pool + 13 * i] & 7 for i in range(16)],
+                         [0] * 16)
+
+    @unittest.skipUnless(built("zview"), "make BOARD=mk2 builds zview")
+    def test_vopen_and_vclose_are_register_only_vector_calls(self):
+        """The SDK's vopen and vclose reach RST 28h with H = the operation
+        and L = the view id, and return without any syscall (RST 30h)."""
+        syms = read_symbols(os.path.join(USER, "zview", "zview.map"))
+        z = self.boot({"ZVIEW.EXE": program("zview")})
+        self.idle(z)
+        shell_page0 = z.mapper.entries[8]
+
+        def mine():
+            return (z.mapper.dat_bank == 1 and
+                    z.mapper.entries[8] != shell_page0)
+
+        since = len(z.glyphs)
+        z.hid.hid_queue.extend(b"/fs/zview.exe\r")
+        ids = []
+        for entry, op in (("_vopen", 1), ("_vclose", 2)):
+            self.assertIsNotNone(self.drive(
+                z, BUDGET, watch={syms[entry]},
+                hook=lambda _s: True if mine() else None), entry)
+            back = z.rd(z.sp) | (z.rd(z.sp + 1) << 8)
+            seen = []
+
+            def at(_step):
+                if not mine():
+                    return None
+                seen.append((z.pc, z.hl))
+                return True if z.pc == back else None
+
+            self.assertIsNotNone(self.drive(
+                z, 100_000, watch={FAR_VECTOR, 0x0030, back}, hook=at), entry)
+            self.assertEqual([pc for pc, _hl in seen], [FAR_VECTOR, back],
+                             entry)
+            hl = seen[0][1]
+            self.assertEqual(hl >> 8, op, entry)
+            self.assertNotEqual(hl & 0xFF, 0, entry)
+            ids.append(hl & 0xFF)
+            self.assertEqual(z.de, 0, entry)
+        self.assertEqual(ids[0], ids[1])
+        self.run_to_pattern(z, r"\n/> $", limit=BUDGET, since=since)
+        self.assertIn("zview: PASS", self.trace(z, since))
+
+    def test_a_far_segment_beside_zones_below_the_aperture_loads(self):
+        far = fixtures._valid_segment(kind=exepack.KIND_FAR_CODE)
+        data = zone_container((exepack.zone_byte(1, 3), 0, 0, 0), [far])
+        # Z4 passes: the loader places the segment and enters the program,
+        # whose entry is a raw RET (the launcher's exit with EFAULT).
+        z = self.boot({"OK.EXE": data})
+        fresh = self.run_line(z, "/fs/ok.exe")
+        self.assertNotIn("invalid argument", fresh)
+        self.assertIn("[exit 12]", fresh)     # the raw RET: it ran
+
+
+@unittest.skipUnless(built("zaccept"), "make BOARD=mk2 builds zaccept")
+class TestZoneWorkload(Mk2ProgramCase):
+    def test_two_widths_share_a_96k_object_and_restore_nested_views(self):
+        """Two SDK-declared zones, direct accesses, nested views and file
+        IPC on a 96 KiB object; each vector restores exactly its zone."""
+        data = program("zaccept")
+        self.assertEqual(data[0x20:0x24], bytes((
+            exepack.zone_byte(2, 2), exepack.zone_byte(5, 1), 0, 0)))
+        z = self.boot({"ZACCEPT.EXE": data,
+                       "ZDATA.BIN": bytes((i * 7 + 1) & 255
+                                          for i in range(0x200))})
+        free = self.free_pages(z)
+        self.idle(z)
+        shell_page = z.mapper.entries[8]
+        syms = read_symbols(os.path.join(USER, "zaccept", "zaccept.map"))
+        pool = self.nucleus(self.syms["_kos_views"])
+        rows = self.nucleus(self.syms["_kos_zone_state"])
+        entries = {syms[name]: name for name in
+                   ("_xview", "_vopen", "_vclose", "_xinfo")}
+        base_watch = set(entries) | {FAR_VECTOR, 0x0030}
+        sdk, vector, gate, costs, operations = {}, {}, {}, {}, []
+        since = len(z.glyphs)
+        z.hid.hid_queue.extend(b"/fs/zaccept.exe\r")
+
+        def mine():
+            return (z.mapper.dat_bank == 1 and
+                    z.mapper.entries[8] != shell_page)
+
+        def hook(_step):
+            if not mine():
+                return None
+            if sdk and z.pc == sdk["back"] and z.sp == sdk["sp"]:
+                label = sdk["label"]
+                if label == "vclose" and z.de != 0:
+                    label += "-refused"
+                costs.setdefault(label, z.tstates - sdk["start"])
+                sdk.clear()
+            if gate and z.pc == gate["back"] and z.sp == gate["sp"]:
+                costs.setdefault("syscall-views-open",
+                                 z.tstates - gate["start"] + 11)
+                gate.clear()
+            if vector and z.pc == vector["back"] and z.sp == vector["sp"]:
+                self.assertEqual(z.f & 1, vector["carry"])
+                self.assertEqual(list(z.mapper.entries[8:16]),
+                                 vector["want"])
+                operations.append(vector["op"])
+                # Entry at 0028h follows the 11-T RST instruction.
+                if not vector["carry"]:
+                    costs.setdefault("rst-" + vector["op"],
+                                     z.tstates - vector["start"] + 11)
+                vector.clear()
+            if z.pc in entries and not sdk:
+                name = entries[z.pc][1:]
+                pid = self.kword(z, "_process_running_pid") & 255
+                if name == "xinfo" and any(z.phys[rows + 8 * pid + 4:
+                                                       rows + 8 * pid + 8]):
+                    name += "-views-open"
+                # SDCC xview pops its nine stack-argument bytes; the
+                # other measured SDK calls take register arguments.
+                popped = 9 if name == "xview" else 0
+                sdk.update(label=name, back=z.rd16(z.sp),
+                           sp=(z.sp + 2 + popped) & 0xFFFF,
+                           start=z.tstates)
+            if (z.pc == 0x0030 and sdk and
+                    sdk["label"] == "xinfo-views-open"):
+                gate.update(back=z.rd16(z.sp), sp=(z.sp + 2) & 0xFFFF,
+                            start=z.tstates)
+            if z.pc == FAR_VECTOR and not vector:
+                view, op = z.hl & 255, z.hl >> 8
+                at = pool + 13 * (view >> 3)
+                zone, below = z.phys[at + 2], z.phys[at + 3]
+                first, count = z.phys[at + 5], z.phys[at + 6]
+                pid = self.kword(z, "_process_running_pid") & 255
+                top = z.phys[rows + 8 * pid + 3 + zone]
+                carry = int(op == 2 and top != view)
+                want = list(z.mapper.entries[8:16])
+                if not carry:
+                    if op == 1:
+                        pages = z.phys[at + 7:at + 7 + count]
+                    elif below:
+                        a = pool + 13 * (below >> 3) + 7
+                        pages = z.phys[a:a + count]
+                    else:
+                        pages = self.running_image(z)[first - 8:
+                                                      first - 8 + count]
+                    want[first - 8:first - 8 + count] = pages
+                vector.update(back=z.rd16(z.sp), sp=(z.sp + 2) & 0xFFFF,
+                              start=z.tstates, want=want, carry=carry,
+                              op="open" if op == 1 else "close")
+            watch = base_watch | {f["back"] for f in (sdk, vector, gate) if f}
+            if len(operations) == 11:
+                return True
+            return watch
+
+        self.assertIsNotNone(self.drive(z, BUDGET, watch=base_watch,
+                                        hook=hook))
+        self.run_to_pattern(z, r"\n/> $", limit=BUDGET, since=since)
+        fresh = self.trace(z, since)
+        self.assertNotIn("FAIL", fresh)
+        labels = (
+            "zones", "96k", "object-seed", "prepare-wide", "prepare-narrow",
+            "prepare-nested", "prepare-tail", "open-wide", "open-narrow",
+            "syscall-open", "direct-access", "file-into-view", "file-visible",
+            "nested-open", "independent", "lifo", "nested-close", "tail-open",
+            "tail-close", "close-wide", "close-narrow", "file-in-object",
+            "nested-in-object", "tail-in-object", "reusable", "release")
+        for label in labels:
+            self.assertIn("zaccept: %s OK" % label, fresh)
+        self.assertIn("zaccept: PASS", fresh)
+        self.assertEqual(self.status(fresh), 0)
+        self.assertEqual(self.free_pages(z), free)
+        self.assertEqual([z.phys[pool + 13 * i] & 7 for i in range(16)],
+                         [0] * 16)
+        for key in ("xview", "vopen", "vclose", "xinfo-views-open",
+                    "rst-open", "rst-close", "syscall-views-open"):
+            self.assertIn(key, costs)
+        sys.stderr.write("\nzone workload (T): %s\n" % ", ".join(
+            "%s %d" % item for item in sorted(costs.items())))
+
+
 class TestExerciser(Mk2ProgramCase):
     def test_hwtest_passes_with_mk2_expectations(self):
         """The store's exerciser at the shell, with a card: every stage
@@ -223,7 +654,7 @@ class TestExerciser(Mk2ProgramCase):
         the card keeps no trace of the files stage."""
         z = self.boot({})
         fresh = self.run_line(z, "hwtest", limit=BUDGET)
-        for line in ("xmem-selftest: 60 checks, 0 failures",
+        for line in ("xmem-selftest: 61 checks, 0 failures",
                      "xmem-far: 37 checks, 0 failures",
                      "xmem-child: window 00", "hwtest: xmem+far PASS",
                      "hwtest: files PASS", "hwtest: timer PASS",
@@ -349,6 +780,49 @@ class TestPlacedProgram(Mk2ProgramCase):
                      "handler while far1 runs"):
             self.assertIn("place: %s ok" % name, transcript)
         self.assertIn("placetest PASS", transcript)
+
+
+    def test_seg_map_is_refused_over_a_zone_on_the_window(self):
+        """SEG_MAP of a far-code segment while the program's plan has a
+        zone on the far window's pages (as the loader's Z4 never lets a
+        program with far code have): KOS_EINVAL, no handle."""
+        z = self.boot({"PLACE.EXE": program("placetest")})
+        self.idle(z)
+        shell_page0 = z.mapper.entries[8]
+        main = self.place["_main"]
+
+        def at_main(_step):
+            if z.mapper.dat_bank == 1 and z.mapper.entries[8] != shell_page0:
+                return True
+            return None
+
+        z.hid.hid_queue.extend(b"/fs/place.exe\r")
+        self.assertIsNotNone(self.drive(z, BUDGET, watch={main},
+                                        hook=at_main))
+        pid = self.kword(z, "_process_running_pid") & 0xFF
+        row = self.nucleus(self.syms["_kos_zone_state"]) + 8 * pid
+        block = 0x0100                    # the program's syscall scratch
+        saved = (z.a, z.f, z.bc, z.de, z.hl, z.sp)
+
+        def seg_map(segment):
+            at = z.mapper.entries[8] * PAGE + block
+            z.phys[at:at + 2] = bytes([segment, 0])
+            z.push16(main)
+            z.a, z.hl, z.pc = 0x27, block, 0x0030   # SEG_MAP
+            self.assertIsNotNone(self.drive(z, 200_000, watch={main},
+                                            hook=lambda _s: True))
+            return z.f & 1, z.a, z.hl
+
+        carry, _a, handle = seg_map(1)
+        self.assertEqual(carry, 0)
+        self.assertTrue(0 < handle < 0x100)
+        for zone in (exepack.zone_byte(5, 1), exepack.zone_byte(3, 2)):
+            with self.subTest(zone=zone):
+                z.phys[row:row + 4] = bytes([0, zone, 0, 0])
+                self.assertEqual(seg_map(1), (1, 0x02, 0))   # KOS_EINVAL
+        z.phys[row:row + 4] = bytes(4)
+        self.assertEqual(seg_map(1)[::2], (0, handle))
+        z.a, z.f, z.bc, z.de, z.hl, z.sp = saved
 
 
 @unittest.skipUnless(os.path.isfile(SDK_TARBALL) and
@@ -508,15 +982,36 @@ class TestBoardCheck(unittest.TestCase):
         self.assertIn("/fs/hello.exe: built for another board", fresh)
         self.assertNotIn("Hello", fresh)
 
+    def test_view_syscalls_are_unassigned_on_mk1(self):
+        if not os.path.isfile(os.path.join(ROOT, "build", "konaos.bin")):
+            self.skipTest("make builds the Mk1 image")
+        replay = Mk1ShellReplay.open("build", "konaos.bin")
+        z = replay.make_cpu()
+        z.hid = z.ioc_peer = IocCommandPeer(fs2_media=True)
+        replay.start_kernel(z)
+        replay.run_to(z, CARD_PROMPT)
+        replay.idle(z)
+        for number in (0x2E, 0x2F):
+            with self.subTest(number=number):
+                _, carry, _ = replay.syscall(z, number, 0x0100)
+                self.assertEqual((carry, z.a), (1, 1))  # KOS_ENOSYS
+
     def test_a_mk2_program_is_refused_on_mk1(self):
+        self.mk2_program_on_mk1(lambda: program("hello"))
+
+    def test_a_zoned_mk2_program_is_refused_on_mk1(self):
+        self.mk2_program_on_mk1(lambda: zoned_hello(HELLO_ZONES))
+
+    def mk2_program_on_mk1(self, make):
         if not (os.path.isfile(os.path.join(ROOT, "build", "konaos.bin")) and
                 built("hello")):
             self.skipTest("make and make BOARD=mk2 build the image and "
                           "the program")
+        data = make()
         replay = Mk1ShellReplay.open("build", "konaos.bin")
         z = replay.make_cpu()
         z.hid = z.ioc_peer = IocCommandPeer(
-            fs2_media=True, fs2_files={"HELLO.EXE": program("hello")})
+            fs2_media=True, fs2_files={"HELLO.EXE": data})
         replay.start_kernel(z)
         replay.run_to(z, CARD_PROMPT)
         since = len(z.glyphs)

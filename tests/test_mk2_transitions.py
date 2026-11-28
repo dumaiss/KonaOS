@@ -44,6 +44,7 @@ LIMIT = 4000000
 PAGE = 0x2000
 COMMON = 0x7F * PAGE                  # physical base of the common page
 PROCESS_PAGE0 = 0x50
+PROCESS_PID = 1                       # mk2trans.asm PROCESS_PID
 SYSTEM_PAGE0 = 0x40
 PROCESS_IMAGE = [0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x7F]
 SYSTEM_IMAGE = [0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x7F]
@@ -54,6 +55,18 @@ ARGS = 0x0100                         # the argument block, process page 0
 P_TALLY = 0x0180
 CTC3_VECTOR = 0x06
 NMI_STUB = bytes([0xC3, 0x08, 0xEF])  # JP KOS_RT_VECTOR
+
+KERNEL_DATA_PAGE = 0x42              # _DATA at 4000h, system entry 2
+# Views (kernel/memory/mk2/view.h): zone 1 of the process is pages 4-5
+# (working entries 12-13), clear of its code (page 3) and stack (page 2).
+ZONE_PLAN = 0x40 | (2 << 3) | 4
+ZONE_ENTRY = 12
+VIEW_SIZE = 13
+VIEW_A, VIEW_B = (2 << 3) | 3, (5 << 3) | 1
+PAGES_A, PAGES_B = (0x60, 0x61), (0x62, 0x63)
+OP_OPEN, OP_CLOSE = 1, 2
+EINVAL, EBUSY = 0x02, 0x04
+VIEW_OPEN = 0x80
 
 SYS_SUM, SYS_FAIL, SYS_LOAD, SYS_EVENT_RETURN = 1, 2, 3, 4
 SYS_SPIN, SYS_REMAP, SYS_POST, SYS_NOP = 5, 6, 7, 8
@@ -161,6 +174,39 @@ class Mk2Case(unittest.TestCase):
             if not z.int_pending:
                 return
         self.fail("the interrupt was not accepted")
+
+    # ---- views ---------------------------------------------------------
+    def kdata(self, name, offset=0):
+        """The physical address of a kernel _DATA symbol."""
+        addr = self.sym(name) + offset
+        self.assertEqual(addr >> 13, 2)
+        return KERNEL_DATA_PAGE * PAGE | (addr & 0x1FFF)
+
+    def view_state(self, z):
+        """The process's zone row, the view pool and the home image."""
+        row = self.kdata("_kos_zone_state", 8 * PROCESS_PID)
+        pool = self.kdata("_kos_views")
+        return (bytes(z.phys[row:row + 8]),
+                bytes(z.phys[pool:pool + 16 * VIEW_SIZE]),
+                self.cell(z, "_kos_dat_home", 2))
+
+    def arm_views(self, z):
+        """Zone 1 declared, two prepared views of it: A and B."""
+        row = self.kdata("_kos_zone_state", 8 * PROCESS_PID)
+        z.phys[row:row + 8] = bytes([ZONE_PLAN, 0, 0, 0, 0, 0, 0, 0])
+        for view, pages in ((VIEW_A, PAGES_A), (VIEW_B, PAGES_B)):
+            at = self.kdata("_kos_views", (view >> 3) * VIEW_SIZE)
+            z.phys[at:at + VIEW_SIZE] = (
+                bytes([view & 7, PROCESS_PID, 1, 0, 0, ZONE_ENTRY, 2]) +
+                bytes(pages) + bytes(4))
+
+    def view_op(self, z, op, view, iff=True):
+        """RST 28h with H = op, L = view: (carry, A, HL)."""
+        z.h, z.l = op, view
+        z.pc = self.sym("p_view")
+        z.iff1 = z.iff2 = iff
+        self.run_to(z, "p_view_done")
+        return z.f & 1, z.a, z.hl
 
     def arm_event(self, z):
         """Row 0 of the event table: process 1, its page 0, the process's
@@ -370,6 +416,114 @@ class TestRtClock(Mk2Case):
         self.assertGreater(z.ctc.delivered[3], 10)
 
 
+class TestViews(Mk2Case):
+    """RST 28h's view operations (H = 1 OPEN, 2 CLOSE) on records the
+    tests write: the zone's two entries and nothing else change, mirror
+    and hardware agree, the caller's context comes back."""
+
+    def zone(self, z):
+        return hardware(z)[ZONE_ENTRY:ZONE_ENTRY + 2]
+
+    def test_open_and_close_change_only_the_zone_entries(self):
+        z = self.boot()
+        self.arm_views(z)
+        own = self.zone(z)
+        for op, view, shown in ((OP_OPEN, VIEW_A, PAGES_A),
+                                (OP_OPEN, VIEW_B, PAGES_B),
+                                (OP_CLOSE, VIEW_B, PAGES_A),
+                                (OP_CLOSE, VIEW_A, own)):
+            with self.subTest(op=op, view=view):
+                before = hardware(z)
+                self.set_regs(z, op + view)
+                kept = {name: getattr(z, name)
+                        for name in ("ix", "iy", "sp") + REGS[4:]}
+                for iff in (True, False):
+                    if iff is False:
+                        # The masked caller repeats the operation's
+                        # inverse first, then the operation itself.
+                        self.view_op(z, OP_CLOSE if op == OP_OPEN
+                                     else OP_OPEN, view)
+                        self.assertEqual(hardware(z), before)
+                    carry, _, hl = self.view_op(z, op, view, iff)
+                    self.assertEqual((carry, hl), (0, 0))
+                    self.assertEqual(z.iff1, iff)
+                    self.assertEqual(self.zone(z), tuple(shown))
+                    changed = [r for r in range(17)
+                               if hardware(z)[r] != before[r]]
+                    self.assertTrue(set(changed) <=
+                                    {ZONE_ENTRY, ZONE_ENTRY + 1})
+                    self.assertEqual(mirror(z), hardware(z))
+                    self.assert_preserved(z, kept)
+        # Nothing shows: the identity is the running image again.
+        self.assertEqual(cached(z), self.sym("t_process_image"))
+        self.assertEqual(self.cell(z, "_kos_dat_home", 2),
+                         self.sym("t_process_image"))
+
+    def test_a_shown_view_drops_the_identity(self):
+        """A one-page zone 2 at page 1, off the far window: while it
+        shows a view, closing the far window (handle 0) leaves the
+        identity dropped."""
+        z = self.boot()
+        self.arm_views(z)
+        row = self.kdata("_kos_zone_state", 8 * PROCESS_PID)
+        z.phys[row + 1] = 0x40 | (1 << 3) | 1
+        view = (7 << 3) | 2
+        at = self.kdata("_kos_views", 7 * VIEW_SIZE)
+        z.phys[at:at + VIEW_SIZE] = (bytes([2, PROCESS_PID, 2, 0, 0, 9, 1,
+                                            0x64]) + bytes(5))
+        self.view_op(z, OP_OPEN, view)
+        self.assertEqual(hardware(z)[9], 0x64)
+        self.assertEqual(cached(z) >> 8, 0)
+        self.assertEqual(self.cell(z, "_kos_dat_home", 2), 0)
+        z.hl = 0
+        z.pc = self.sym("p_view")
+        self.run_to(z, "p_view_done")
+        self.assertEqual((z.f & 1, z.hl), (0, 0))
+        self.assertEqual(cached(z) >> 8, 0)
+        self.assertEqual(hardware(z)[9], 0x64)
+        self.view_op(z, OP_CLOSE, view)
+        self.assertEqual(hardware(z)[9], PROCESS_IMAGE[1])
+        self.assertEqual(cached(z), self.sym("t_process_image"))
+
+    def test_refusals_change_nothing(self):
+        z = self.boot()
+        self.arm_views(z)
+        self.view_op(z, OP_OPEN, VIEW_A)
+        self.view_op(z, OP_OPEN, VIEW_B)
+        stale = (VIEW_A & 0xF8) | ((VIEW_A + 1) & 7)
+        for op, view, error in ((OP_OPEN, VIEW_A, EBUSY),
+                                (OP_CLOSE, VIEW_A, EBUSY),
+                                (OP_OPEN, stale, EINVAL),
+                                (OP_CLOSE, VIEW_A & 0xF8, EINVAL),
+                                (OP_OPEN, 0x80 | VIEW_A, EINVAL),
+                                (3, VIEW_B, EINVAL)):
+            with self.subTest(op=op, view=view):
+                state = (hardware(z), mirror(z), cached(z),
+                         self.view_state(z))
+                carry, a, hl = self.view_op(z, op, view)
+                self.assertEqual((carry, a, hl), (1, error, 0))
+                self.assertTrue(z.iff1)
+                self.assertEqual((hardware(z), mirror(z), cached(z),
+                                  self.view_state(z)), state)
+
+    def test_view_operation_cost(self):
+        """Informational: the T-states of OPEN and CLOSE of a two-page
+        zone, the RST included (the target is 800 each)."""
+        z = self.boot()
+        self.arm_views(z)
+        costs = {}
+        for name, op, view in (("open", OP_OPEN, VIEW_A),
+                               ("open over a view", OP_OPEN, VIEW_B),
+                               ("close to a view", OP_CLOSE, VIEW_B),
+                               ("close to own pages", OP_CLOSE, VIEW_A)):
+            start = z.tstates
+            carry, _, _ = self.view_op(z, op, view)
+            self.assertEqual(carry, 0)
+            costs[name] = z.tstates - start
+        sys.stderr.write("\nview operations (T): %s\n" % ", ".join(
+            "%s %d" % item for item in costs.items()))
+
+
 class TestNmiInjection(Mk2Case):
     """An NMI after every instruction of each switch sequence."""
 
@@ -414,13 +568,31 @@ class TestNmiInjection(Mk2Case):
         return lambda z: (z.pc == idle and not z.int_pending and
                           z.rd(P_TALLY) == 1)
 
+    def seq_view(self, z, opened, op, view):
+        self.arm_views(z)
+        for first in opened:
+            self.view_op(z, OP_OPEN, first)
+        self.set_regs(z, 10)
+        z.h, z.l = op, view
+        z.pc = self.sym("p_view")
+        z.iff1 = z.iff2 = True
+        end = self.sym("p_view_done")
+        return lambda z: z.pc == end
+
     def sequences(self):
         return (("gate in and out", lambda z: self.seq_gate(z, SYS_SUM)),
                 ("gate out reloading a remapped bank", self.seq_far_load),
                 ("system remap", self.seq_remap),
                 ("working remap", self.seq_working_remap),
                 ("irq in and out", self.seq_irq),
-                ("event delivery and return", self.seq_event))
+                ("event delivery and return", self.seq_event),
+                ("view open", lambda z: self.seq_view(z, (), OP_OPEN,
+                                                      VIEW_A)),
+                ("view close to the view below",
+                 lambda z: self.seq_view(z, (VIEW_A, VIEW_B), OP_CLOSE,
+                                         VIEW_B)),
+                ("view close to the own pages",
+                 lambda z: self.seq_view(z, (VIEW_A,), OP_CLOSE, VIEW_A)))
 
     def reference(self, prepare):
         z = self.boot()
@@ -434,7 +606,8 @@ class TestNmiInjection(Mk2Case):
 
     def final(self, z):
         return (snapshot(z), z.rd(P_TALLY),
-                bytes(z.phys[self.page0(ARGS):self.page0(ARGS) + 6]))
+                bytes(z.phys[self.page0(ARGS):self.page0(ARGS) + 6]),
+                self.view_state(z))
 
     def assert_ordering(self, name, trace):
         """Mirror before OUT: at every boundary a mirror differs from the

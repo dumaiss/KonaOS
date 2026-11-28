@@ -431,6 +431,14 @@ void kernel_syscall_dispatch(void)
 		kos_xmem_dispatch(kos_syscall_number, kos_syscall_args);
 		return;
 	}
+#if defined(KOS_BOARD_MK2)
+	/* The view calls (2Eh-2Fh) are the family's too on Mk2. */
+	if (kos_syscall_number == KOS_SYSCALL_VIEW_PREPARE ||
+	    kos_syscall_number == KOS_SYSCALL_VIEW_RELEASE) {
+		kos_xmem_dispatch(kos_syscall_number, kos_syscall_args);
+		return;
+	}
+#endif
 
 	switch (kos_syscall_number) {
 	case KOS_SYSCALL_EXIT:

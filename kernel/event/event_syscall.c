@@ -29,6 +29,9 @@
 #include "kernel/irq/irq_private.h"
 #include "kernel/syscall/diag.h"
 #include "kernel/vfs/vfs.h"
+#if defined(KOS_BOARD_MK2)
+#include "kernel/memory/mk2/view.h"
+#endif
 
 #include "mod.h"
 #include "platform.h"
@@ -166,6 +169,11 @@ void kos_event_return(void)
 	 * and the unwind would hand the program the nucleus's mapping.  The
 	 * enter and the unwind both leave with EI, so nothing restores this. */
 	(void)irq_arch_lock();
+#if defined(KOS_BOARD_MK2)
+	/* The views the handler left open close; the interrupted code gets
+	 * its exact zones back with the frame. */
+	kos_view_handler_close(pid);
+#endif
 	kos_event_in_handler[pid] = 0u;
 	frame = kos_event_return_frame();
 	kos_event_frame[pid] = frame;

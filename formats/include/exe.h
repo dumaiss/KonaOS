@@ -9,7 +9,7 @@
  * segment table and the segment payloads:
  *
  *   00 magic[4]                "KEX2"
- *   04 format_version          2
+ *   04 format_version          3
  *   05 abi_version             1
  *   06 flags                   0
  *   07 board                   EXE_BOARD_* (the CPU board it runs on)
@@ -23,7 +23,7 @@
  *   14 segment_table_offset    u32 file offset of the segment table
  *   18 primary_payload_offset  u32 file offset of the primary payload
  *   1C file_size               u32 total container size
- *   20 reserved1               u32, 0
+ *   20 zones[4]                one byte per data zone id 1..4 (0: none)
  *
  * Segment table row (16 bytes):
  *
@@ -61,7 +61,7 @@
 #define EXE_MAGIC_2 'X' /* 0x58 */
 #define EXE_MAGIC_3 '2' /* 0x32 */
 
-#define EXE_FORMAT_VERSION 2u
+#define EXE_FORMAT_VERSION 3u
 #define EXE_ABI_VERSION    1u
 #define EXE_FLAG_NONE      0u
 
@@ -79,6 +79,27 @@
 #define EXE_LOAD_BASE   0x0100u /* logical load address           */
 #define EXE_STACK_TOP   0xE000u /* initial SP; stack grows down   */
 #define EXE_MIN_STACK_SIZE 0x0002u
+
+/* Data zones (header offset 20h, Mk2 only; architecture 2.7.6): up to four
+ * named runs of consecutive logical pages 1..6 of the program's own
+ * mapping, in which the program shows pieces of its extended-memory
+ * objects.  The id (1..4) is the byte's index plus one; the build files
+ * name the zone and fix its address, the header carries only the page
+ * run.  One byte per zone:
+ *
+ *   bits 0-2  first logical page, 1..6
+ *   bits 3-5  page count, 1..6 (first + count <= 7)
+ *   bits 6-7  use: EXE_ZONE_USE_DATA; 0 only in an all-zero byte (no zone)
+ *
+ * Zones are pairwise disjoint and lie below the stack; a program with a
+ * far-code or mappable segment keeps pages 4 and 5 (the aperture) out of
+ * every zone.  A board without zones (Zephyr-80) takes four zero bytes. */
+#define EXE_ZONES_MAX      4u
+#define EXE_ZONE_FIRST(b)  ((uint8_t)((b) & 7u))
+#define EXE_ZONE_COUNT(b)  ((uint8_t)(((b) >> 3) & 7u))
+#define EXE_ZONE_USE(b)    ((uint8_t)((b) >> 6))
+#define EXE_ZONE_USE_DATA  1u
+#define EXE_ZONE_APERTURE_PAGES 0x30u /* pages 4 and 5, one bit per page */
 
 /* Segment kinds.  `DATA` segments become extended-memory objects owned by
  * the process (architecture 4.8/6.7); `FAR_CODE` segments are linked
@@ -128,7 +149,7 @@ struct exe_header {
 	uint32_t segment_table_offset;
 	uint32_t primary_payload_offset;
 	uint32_t file_size;
-	uint32_t reserved1;
+	uint8_t  zones[4];
 };
 
 /* One segment-table row, little-endian, packed. */
@@ -180,8 +201,10 @@ _Static_assert(__builtin_offsetof(struct exe_header,
 	       "EXE primary_payload_offset offset");
 _Static_assert(__builtin_offsetof(struct exe_header, file_size) == 0x1C,
 	       "EXE file_size offset");
-_Static_assert(__builtin_offsetof(struct exe_header, reserved1) == 0x20,
-	       "EXE reserved1 offset");
+_Static_assert(__builtin_offsetof(struct exe_header, zones) == 0x20,
+	       "EXE zones offset");
+_Static_assert(sizeof(((struct exe_header *)0)->zones) == EXE_ZONES_MAX,
+	       "EXE zones holds one byte per zone id");
 _Static_assert(__builtin_offsetof(struct exe_segment, id) == 0x00,
 	       "EXE segment id offset");
 _Static_assert(__builtin_offsetof(struct exe_segment, kind) == 0x01,
@@ -216,7 +239,6 @@ _Static_assert(__builtin_offsetof(struct exe_segment, payload_offset) == 0x08,
 #define EXE_EXEC_ERR_FLAGS     (-0x34) /* flags field                  */
 #define EXE_EXEC_ERR_BOARD     (-0x35) /* built for another board      */
 #define EXE_EXEC_ERR_HEADER    (-0x36) /* header_size field            */
-#define EXE_EXEC_ERR_RESERVED1 (-0x37)
 #define EXE_EXEC_ERR_IMAGE     (-0x38) /* zero image                   */
 #define EXE_EXEC_ERR_FILESIZE  (-0x39) /* file_size field mismatch     */
 #define EXE_EXEC_ERR_ENTRY     (-0x3A) /* entry outside the image      */
@@ -228,6 +250,7 @@ _Static_assert(__builtin_offsetof(struct exe_segment, payload_offset) == 0x08,
 #define EXE_EXEC_ERR_SEG_TABLE (-0x40) /* table outside the file       */
 #define EXE_EXEC_ERR_SEGMENT   (-0x41) /* invalid segment row          */
 #define EXE_EXEC_ERR_SEG_KIND  (-0x42) /* unknown/unsupported kind     */
+#define EXE_EXEC_ERR_ZONE      (-0x43) /* zone bytes (Z1-Z4), or any on Zephyr-80 */
 
 /* Validated primary geometry of one EXE file (absolute logical
  * addresses). */

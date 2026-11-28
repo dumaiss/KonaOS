@@ -46,6 +46,9 @@ user/sdk/
   src/mk2/xmemgate.asm    the aperture helpers (Zephyr-80 Mk2: the
                           far-window vector)
   src/mk2/vcall.asm       the veneer trampoline (Zephyr-80 Mk2)
+  src/mk2/viewgate.asm    vopen, vclose: views through the far-window
+                          vector (Zephyr-80 Mk2)
+  src/view.c              xview, vfree (Zephyr-80 Mk2)
   src/sdcc_calls.asm      SDCC's indirect-call trampolines
   src/bcall.asm           ___sdcc_bcall_ehl, the banked-call trampoline
   src/args.c              startup(), splitargs()
@@ -172,6 +175,7 @@ build in parallel. Each declaration also defines a `NAME` target.
 | `DATA1=SRC:SRC` … `DATA4=SRC:SRC` | none | far-data sources of data segment n, linked at `8000h` (section 12) |
 | `BLOBS=a.bin:b.bin` | none | binary payloads bundled as plain data segments (at most 32 KiB each) |
 | `SEGMENTS=FILE` | none | a hand-written JSON segment table, instead of the generated one |
+| `ZONES=n=F+C:…` | none | Zephyr-80 Mk2 data zones (section 7.1): at most four `name=FIRST+COUNT` items, ids 1-4 in order; `KOS_BOARD=mk1` is a build error |
 
 The TUI libraries are optional SDK archives: `LIBS=tui` links the core
 `libtui`, and `LIBS=tui_widgets:tui` links the procedural widget archive
@@ -416,6 +420,18 @@ and symbol of a violation. A program with hand-declared segments keeps
 its primary image and BSS below `8000h` and its stack base at or above
 `C000h`. Either way the packer refuses a far area over 16 KiB or not
 based at `8000h`.
+
+**Data zones.** A program built with `ZONES=` (section 7.1) keeps every
+linked byte off its zone pages: the packer refuses an area with a size
+(code, constants, data, BSS, a placed program's home zone), a linked byte
+outside the segments, the syscall scratch or a stack byte in a zone page,
+naming the zone and the area, address or stack. The placer ends the
+resident zone below the lowest zone (and below `8000h`); code that does
+not fit there goes to the home zone and the far segments. A zone over
+`8000h-BFFFh` leaves no home zone and no far segment, so everything is
+resident below the lowest zone, and a pin or a unit that needs more is an
+error naming the zone. A program that fits below its lowest zone links
+unplaced.
 
 The rule file is a prerequisite of the archive and of every link script,
 so editing it rebuilds `libkos` from scratch and relinks every program.
@@ -715,9 +731,9 @@ polls, and `idle_input_ready` when input arrives. `getchar` (and with it
 ```c
 int xalloc(unsigned int size, unsigned int flags);
 int xfree(unsigned int handle);
-int xread(unsigned int handle, unsigned int offset, void *buffer,
-          unsigned int length);
-int xwrite(unsigned int handle, unsigned int offset,
+int xread(unsigned int handle, unsigned long offset, void *buffer,
+          unsigned int length);   /* Mk1: unsigned int offset */
+int xwrite(unsigned int handle, unsigned long offset,
            const void *buffer, unsigned int length);
 int xinfo(unsigned int handle, struct kos_xmem_info *out);
 int xmap(unsigned int handle, unsigned int *address);
@@ -727,11 +743,60 @@ int personality(const struct kos_personality_page *pages, unsigned char count,
                 unsigned int entry);              /* Mk2; returns only on a refusal */
 ```
 
+On Zephyr-80 Mk2 `xalloc(units, KOS_XMEM_FLAG_UNITS)` reserves an object
+of 1 to `KOS_XMEM_MAX_UNITS` (16) 8 KiB units, up to 128 KiB (a size in
+bytes stays at 56 KiB); `xinfo` then reports units. `xread` and `xwrite`
+take a 24-bit `unsigned long` offset there, so every byte of such an
+object is reachable, and an offset or range outside the object is
+`-KOS_EINVAL` before any byte moves. Mk1 refuses `KOS_XMEM_FLAG_UNITS`
+(`-KOS_EINVAL`) and keeps the 16-bit offset.
+
 `aperture_open` and `aperture_close` are register-only: no syscall.  The
 token is the board's: on Zephyr-80 the latch value they write to the
 memory-control port, on Zephyr-80 Mk2 a one-byte mapping handle they
 hand to the far-window vector (`RST 28h`, `docs/abi.md` section 8.3).
 Both keep `DE` and `HL`.
+
+On Zephyr-80 Mk2 a **view** shows a range of an object in one of the
+program's data zones (section 7.1):
+
+```c
+struct kview { unsigned char id; unsigned char zone; void *ptr; unsigned int length; };
+int xview(unsigned int handle, unsigned long offset, unsigned int length,
+          unsigned char zone, struct kview *v);   /* prepares v: 0 or -errno */
+int vopen(const struct kview *v);                 /* 0 or -errno */
+int vclose(const struct kview *v);                /* 0 or -errno */
+int vfree(struct kview *v);                       /* 0 or -errno; clears v->id */
+```
+
+`xview` checks the object range once (`SYS_VIEW_PREPARE`, `docs/abi.md`
+section 8.3) and fills `v`: `ptr` is where `offset` appears (the zone base
+plus `offset % 8 KiB`) and `length` the bytes valid from there, at most
+the request, the zone's end and the object's end. A bad handle, an
+undeclared zone, an offset outside the object or a zero length is
+`-KOS_EINVAL`, and `-KOS_ENOSPC` means every view of the system
+(`KOS_VIEW_MAX`) is taken. Nothing is mapped yet. `vopen` shows the view
+in its zone and `vclose` restores what the zone showed before: a zone's
+views stack, so the last one opened is the one closed (`-KOS_EBUSY`
+otherwise, and for opening an open view); `-KOS_EINVAL` is a view that is
+not prepared or not open. Both are register-only: `RST 28h` with
+`H = 1` (open) or `2` (close) and `L = v->id`, no syscall. `v->ptr` and
+`v->length` hold while `v` is the last view opened on its zone, and a
+syscall buffer inside an open view is the object's bytes. A prepared view
+opens and closes any number of times until `vfree` releases it
+(`-KOS_EBUSY` while it is open), its object is freed or the program exits.
+Zones are independent: views on different zones may be open together.
+Loading a file into a large object is one pass through a view:
+
+```c
+#include "zones.h"                    /* ZONES=story=2+3 */
+struct kview v;
+int h = xalloc(3, KOS_XMEM_FLAG_UNITS);   /* 24 KiB */
+xview(h, 0, 0x6000, ZONE_STORY, &v);
+vopen(&v);
+read(fd, v.ptr, v.length);
+vclose(&v);
+```
 
 `personality` hands the Zephyr-80 Mk2 to another machine (`docs/abi.md`
 section 8.4): `pages[n]` names the object page (`handle`, `page`, the
@@ -1252,6 +1317,36 @@ A program linked with `NO_CRT0=1` still gets the low-data area. The IPC
 acceptance probe sets `LOWBASE=0x0300 CODEBASE=0x0344` to leave
 `0100h-02FFh` as a plain 512-byte buffer.
 
+### 7.1 Data zones (Zephyr-80 Mk2)
+
+`ZONES=story=2+3:work=5+1` declares up to four data zones: each a run of
+`COUNT` logical pages (8 KiB each) from page `FIRST`, inside pages 1-5
+(page 0 holds the syscall window, page 6 the stack, which always ends at
+`E000h`), no two sharing a page; ids 1-4 follow the list order, names are
+lower-case C identifiers of at most 8 characters. The rule writes
+`build/user/NAME/zones.h`, on the program's include path:
+
+```c
+#define ZONE_STORY      1u        /* the id xview takes */
+#define ZONE_STORY_BASE 0x4000u   /* FIRST * 2000h */
+#define ZONE_STORY_SIZE 0x6000u   /* COUNT * 2000h */
+```
+
+and the EXE header carries the zones (`docs/exe-format.md`). Until a view
+is open a zone page shows the program's own page, whose contents are
+undefined; the program's image, BSS and stack never lie there (the packer
+refuses it, section 3). A zone on page 4 or 5 is refused beside far code
+or a far-data segment, which keep `8000h-BFFFh` for the aperture.
+
+```text
+ZONES=buf=2+1, placed:
+0100h-3FFFh     resident: low data, crt0, the runtime, resident modules
+4000h-5FFFh     zone 1: the program's own page, or the view open on it
+6000h-7FFFh     unused by the link
+8000h-BFFFh     home
+C000h-DFFFh     resident statics, then the stack
+```
+
 ## 8. What links what
 
 `libkos` is an archive: a member is linked only when a symbol it defines is
@@ -1274,6 +1369,8 @@ needed.
 | `key_pending`, `key_poll`, `key_reset` | `key`, `console_proto` |
 | `key_get` | `key_get`, `key`, `idle_input` |
 | `xalloc` and friends | `xmem`, `kos_xmemgate` |
+| `xview`, `vfree` (Mk2) | `view`, `ipc`, `kos_ipcgate` |
+| `vopen`, `vclose` (Mk2) | `kos_viewgate` |
 | `personality` | `personality` |
 | `seginfo`, `segmap`, `farcall`, `farmap`, `blob` | `seg` |
 | `xload` | `xload` |

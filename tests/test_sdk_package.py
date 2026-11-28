@@ -377,8 +377,9 @@ class TestSdkPackage(unittest.TestCase):
                         raise AssertionError("%s was not packed" % exe)
                     fields, _geo = exepack.validate_image(
                         Path(exe).read_bytes())
-                    if fields["format_version"] != 2:
-                        raise AssertionError("%s is not a EXE v2" % exe)
+                    if fields["format_version"] != exepack.FORMAT_VERSION:
+                        raise AssertionError("%s is not the current EXE "
+                                             "format" % exe)
                     outputs[name] = exe
         except Exception as exc:
             cls.build_error = exc

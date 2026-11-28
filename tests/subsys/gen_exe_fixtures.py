@@ -10,7 +10,7 @@ formats/include/exe.h plus two well-formed control files:
     exe-bad-flags.exe          EXE_EXEC_ERR_FLAGS
     exe-bad-board.exe          EXE_EXEC_ERR_BOARD       (no such board)
     exe-bad-header-size.exe    EXE_EXEC_ERR_HEADER
-    exe-bad-reserved1.exe      EXE_EXEC_ERR_RESERVED1
+    exe-bad-zone.exe           EXE_EXEC_ERR_ZONE        (zone byte on Zephyr-80)
     exe-zero-image.exe         EXE_EXEC_ERR_IMAGE
     exe-truncated.exe          EXE_EXEC_ERR_FILESIZE
     exe-padded.exe             EXE_EXEC_ERR_FILESIZE
@@ -138,7 +138,8 @@ def build_fixtures():
         ("exe-bad-magic.exe",
          _container(_fields(magic=b"EXEX"), _image(4)), "EXE_EXEC_ERR_MAGIC"),
         ("exe-bad-format.exe",
-         _container(_fields(format_version=3), _image(4)),
+         _container(_fields(format_version=exepack.FORMAT_VERSION - 1),
+                    _image(4)),
          "EXE_EXEC_ERR_FORMAT"),
         ("exe-bad-abi.exe",
          _container(_fields(abi_version=2), _image(4)), "EXE_EXEC_ERR_ABI"),
@@ -150,9 +151,10 @@ def build_fixtures():
         ("exe-bad-header-size.exe",
          _container(_fields(header_size=34), _image(4)),
          "EXE_EXEC_ERR_HEADER"),
-        ("exe-bad-reserved1.exe",
-         _container(_fields(reserved1=1), _image(4)),
-         "EXE_EXEC_ERR_RESERVED1"),
+        ("exe-bad-zone.exe",
+         _container(_fields(zones=(0, exepack.zone_byte(1, 1), 0, 0)),
+                    _image(4)),
+         "EXE_EXEC_ERR_ZONE"),
         ("exe-zero-image.exe",
          _container(_fields(image_size=0), b""), "EXE_EXEC_ERR_IMAGE"),
         ("exe-truncated.exe", truncated, "EXE_EXEC_ERR_FILESIZE"),

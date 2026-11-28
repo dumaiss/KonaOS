@@ -1067,6 +1067,21 @@ $(eval $(call exe_program,exe2probe,tests/target/process,\
 $(eval $(call exe_program,persona,tests/target/process,\
 	persona.c,STACK=256))
 
+$(eval $(call exe_program,xobject,tests/target/process,\
+	xobject.c,STACK=384))
+
+$(eval $(call exe_program,xzone,tests/target/process,\
+	xzone.c,STACK=384))
+
+# The placed data-zone probe: ZONES= is a Zephyr-80 Mk2 option.
+ifeq ($(BOARD),mk2)
+$(eval $(call exe_program,zview,tests/target/process,\
+	zview.c zview_home.c zview_bulk.asm,STACK=384,ZONES=buf=2+1,\
+	PLACE=zview_home.c=home))
+$(eval $(call exe_program,zaccept,tests/target/process,\
+	zaccept.c,STACK=384,ZONES=wide=2+2:narrow=5+1))
+endif
+
 $(eval $(call exe_program,exe2seg,tests/target/process,\
 	exe2seg.c,STACK=256,STAGE=1,\
 	INCLUDES=tests/target/include,\
@@ -2084,9 +2099,10 @@ MK2PROC_ASM := tests/target/mk2proc/mk2proc.asm \
 	kernel/process/launch.asm \
 	kernel/memory/mk2/page_copy.asm kernel/runtime/sdcc_helpers.asm
 MK2PROC_C := tests/target/mk2proc/mk2proc_kernel.c \
-	kernel/memory/mk2/pages.c kernel/process/process.c \
-	kernel/process/exec.c kernel/syscall/xmem.c
-MK2PROC_H := $(wildcard abi/kos/*.h kernel/include/*.h \
+	kernel/memory/mk2/pages.c kernel/memory/mk2/view.c \
+	kernel/process/process.c kernel/process/exec.c kernel/syscall/xmem.c \
+	kernel/event/event_syscall.c
+MK2PROC_H := $(wildcard abi/kos/*.h kernel/include/*.h kernel/event/*.h \
 	kernel/memory/mk2/*.h kernel/syscall/*.h formats/include/*.h \
 	platform/zephyr80mk2/*/*.h)
 MK2PROC_REL = $(MK2PROC_DIR)/$(subst /,_,$(basename $(1))).rel
@@ -2164,6 +2180,7 @@ MK2_C_SRCS := main:kernel/main.c syscall:kernel/syscall.c \
 	vfs_router:kernel/vfs/router.c vfs_dev:kernel/vfs/dev.c \
 	vfs_fs:kernel/vfs/fs.c vfs_system:kernel/vfs/system.c \
 	object:kernel/syscall/object.c pages_mk2:kernel/memory/mk2/pages.c \
+	view_mk2:kernel/memory/mk2/view.c \
 	personality:kernel/syscall/personality.c
 # Compiled into the common page, as on Mk1.
 MK2_COMMON_C_SRCS := early_console:kernel/early_console.c \
@@ -2192,12 +2209,13 @@ MK2_LINK := -b _CODE=0x2000 -b _WINDOW=0x6000 -b _COLD1=0x16000 \
 
 # The image and the Mk2 builds of the programs tests/test_mk2_programs.py
 # and tests/test_mk2_personality.py run from the card (the SDK demo, the
-# process and EXE v2 outcome programs, the placement probe and the
-# personality probe).  The target always builds for Mk2:
-# `make mk2` is `make BOARD=mk2`.
+# process and EXE v2 outcome programs, the placement probe, the
+# personality probe, the large-object probe and the data-zone probes).
+# The target always builds for Mk2: `make mk2` is `make BOARD=mk2`.
 ifeq ($(BOARD),mk2)
 MK2_PROGRAMS := $(addprefix $(EXE_USER_ROOT)/,hello.exe exetest.exe \
-	exe2probe.exe exe2seg.exe exe2big.exe placetest.exe persona.exe)
+	exe2probe.exe exe2seg.exe exe2big.exe placetest.exe persona.exe \
+	xobject.exe xzone.exe zview.exe zaccept.exe)
 
 mk2: $(MK2_IMAGE) $(MK2_PROGRAMS) $(SIM_CORE_LIB)
 	@echo "mk2 image: $(MK2_IMAGE)"

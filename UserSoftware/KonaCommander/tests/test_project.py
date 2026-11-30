@@ -20,12 +20,18 @@ class ProjectTests(unittest.TestCase):
     def test_the_mouse_member_stays_resident(self):
         # tui_shutdown and the widgets reach libtui's mouse member
         # through a pointer the placer cannot follow: it must be
-        # resident, below 8000h, from wherever they run.
+        # resident, below 8000h (Zephyr-80 Mk2: permanent, outside the
+        # CODE zone at 8000h-BFFFh), from wherever they run.
         listing = (ROOT / "build/user/kc/kc.map").read_text()
         address = re.search(r"^\s+([0-9A-F]{8})\s+_tui_mouse_enable\s",
                             listing, re.M)
         self.assertIsNotNone(address)
-        self.assertLess(int(address.group(1), 16), 0x8000)
+        at = int(address.group(1), 16)
+        board = (ROOT / "build/.board").read_text().strip()
+        if board == "mk2":
+            self.assertFalse(0x8000 <= at < 0xC000, hex(at))
+        else:
+            self.assertLess(at, 0x8000)
 
     def test_local_and_remote_panes_and_fast_navigation_are_present(self):
         source = (ROOT / "src/kc_ui.c").read_text()

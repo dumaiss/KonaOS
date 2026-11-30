@@ -13,32 +13,40 @@
 ; The state below is read from driver-interrupt context too (event_post),
 ; where the window shows bank 6 and the bank-7 data area is unmapped.
 ;
-; The frame is 24 bytes on the program's own stack, from the new SP upward:
+; The frame is on the program's own stack, from the new SP upward.  On
+; Mk1 it is 24 bytes:
 ;
-;   +0   latch, 0        the exact latch the interruption saved (page too);
-;                       on Mk2 the far-window handle in force instead
+;   +0   latch, 0        the exact latch the interruption saved (page too)
 ;   +2   HL', DE', BC', AF'     the alternate set
 ;   +10  IY, IX, HL, DE, BC, AF the main set
 ;   +22  PC                     the resume address
 ;
-; so the unwind pops it in reverse - the (latch, 0) pair, the three alternate
-; pairs, AF', then the main set - and returns to the PC the frame holds.  SP
-; is exactly what the interrupted code had: the frame was built *below* it.
+; On Mk2 (KOS_MAP_DAT) it is 22 bytes, the same without the first word:
+;
+;   +0   HL', DE', BC', AF'     the alternate set
+;   +8   IY, IX, HL, DE, BC, AF the main set
+;   +20  PC                     the resume address
+;
+; so the unwind pops it in reverse - on Mk1 the (latch, 0) pair first -
+; the three alternate pairs, AF', then the main set, and returns to the PC
+; the frame holds.  SP is exactly what the interrupted code had: the frame
+; was built *below* it.
 ;
 ; The frame must never be written where the application's own latch does not
 ; show it: the program stack is a mode-10 address, so it may not sit in the
 ; 8000h-BFFFh aperture (docs/sdk.md; the SDK's stack reservation and the far
-; link rule keep it below it).
+; link rule keep it below it).  On Mk2 the stack is permanent pages, which
+; no zone covers.
 ;
 ; On Mk2 the latch is the mapping value (architecture 2.7.6): the owner
 ; check (the program's page 0) and the restore go through the mapping
-; operations, which the build selects per board.  The mapping value names
-; no far window, so the frame's first word holds the far-window handle in
-; force (kernel/memory/mk2/far.asm): the handler runs with the window
-; closed (KOS_MAP_HOME) and the unwind opens the frame's handle again, so
-; the interrupted code gets its exact window back whatever the handler
-; mapped.
-;
+; operations, which the build selects per board.  The handler runs in the
+; interrupted context exactly: every zone keeps the view or activation it
+; showed (the handler is permanent code), and SYS_EVENT_RETURN closes the
+; views the handler opened before the frame is unwound or used again
+; (kernel/syscall/xmem.c kos_view_handler_close), so the interrupted code
+; gets its exact zones back with its registers.
+
 ; Three entry points:
 ;
 ;   kos_event_irq_exit()      IRQ exit, after the interrupted latch is
@@ -78,9 +86,6 @@
 	.globl irq_saved_sp, irq_common_sp, irq_saved_latch
 	.globl kos_gate_saved_sp, kos_gate_saved_latch, kos_gate_saved_iff
 	.globl kos_gate_result_a, kos_gate_result_c, kos_gate_result_hl
-	.ifdef	KOS_MAP_DAT
-	.globl _kos_far_current
-	.endif
 
 ; Table shape, byte for byte: kernel/event/event.h owns the C view and
 ; tests/test_events.py pins the two together.
@@ -92,7 +97,14 @@ EVENT_OFF_PENDING = 2
 EVENT_OFF_TRAMPOLINE = 6
 EVENT_OFF_HANDLER = 8
 
+; The frame (above): the 18 saved register bytes, AF and PC, and on Mk1
+; the latch word.
+EVENT_SAVED_REGS = 18
+	.ifdef	KOS_MAP_DAT
+EVENT_FRAME_SIZE = 22
+	.else
 EVENT_FRAME_SIZE = 24
+	.endif
 
 	.area _COMMON
 
@@ -191,9 +203,10 @@ event_pick_none:
 ; the interrupted code; kos_event_frame[owner] = the frame already built.
 ;
 ; Marks the handler active, snapshots and clears both counters, selects the
-; application latch with the page field cleared - on Mk2 the far window
-; closed - (the trampoline is program image code, so it runs in the
-; primary mapping), moves SP to the frame and
+; application latch - on Mk1 with the page field cleared (the trampoline is
+; program image code, so it runs in the primary mapping), on Mk2 exactly
+; (the trampoline and the handler are permanent code) - moves SP to the
+; frame and
 ; RETIs to the trampoline with BC = handler, HL = count, DE = missed.  The
 ; trampoline's return address lands directly below the frame.
 ; Clobbers: everything (the frame is the application's state now).
@@ -210,7 +223,11 @@ _kos_event_enter::
 	ld	a,(_kos_event_latch)	; the exact latch, for EVENT_RETURN
 	ld	(hl),a
 	ld	a,(_kos_event_latch)
+	.ifdef	KOS_MAP_DAT
+	KOS_MAP_RESTORE
+	.else
 	KOS_MAP_HOME
+	.endif
 	sla	e			; the frame array is one word per process
 	rl	d
 	ld	hl,#_kos_event_frame
@@ -243,19 +260,14 @@ _kos_event_enter::
 ; Entry: HL = the frame; kos_event_latch = the exact latch it was built
 ; under (mode, bank and page).  Restore that latch (the program stack is
 ; visible again), pop the frame in reverse and return to the interrupted PC
-; with interrupts enabled.  On Mk2 the frame's first word opens the far
-; window the interrupted code had (a handle the handler freed is refused
-; and the window stays closed).
+; with interrupts enabled.
 ; ---------------------------------------------------------------------------
 _kos_event_unwind::
 	ld	a,(_kos_event_latch)
 	KOS_MAP_RESTORE
 	ld	sp,hl
-	pop	hl			; the (latch, 0) pair; Mk2: the handle
-	.ifdef	KOS_MAP_DAT
-	ld	a,h
-	or	l
-	call	nz,kos_far_map		; below the frame, on the program stack
+	.ifndef	KOS_MAP_DAT
+	pop	hl			; the (latch, 0) pair
 	.endif
 	exx
 	pop	hl			; HL'
@@ -338,22 +350,17 @@ _kos_event_irq_exit::
 	; Build the frame below the interrupted stack.
 	ld	hl,(irq_saved_sp)
 	ld	de,#-(EVENT_FRAME_SIZE - 4)
-	add	hl,de			; HL = irq_saved_sp - 20
-	.ifdef	KOS_MAP_DAT
-	ld	de,(_kos_far_current)
-	ld	(hl),e			; +0: the far-window handle
-	inc	hl
-	ld	(hl),d			; +1
-	.else
+	add	hl,de			; HL = the frame
+	.ifndef	KOS_MAP_DAT
 	ld	a,(_kos_event_latch)
 	ld	(hl),a			; +0: the latch
 	inc	hl
 	ld	(hl),#0			; +1
-	.endif
 	inc	hl			; HL = the copy target, frame + 2
+	.endif
 	ex	de,hl
 	ld	hl,(irq_common_sp)	; the saved registers, HL' first
-	ld	bc,#(EVENT_FRAME_SIZE - 6)
+	ld	bc,#EVENT_SAVED_REGS
 	ldir
 	; Record the frame for its owner, then enter.
 	ld	hl,(irq_saved_sp)
@@ -399,10 +406,10 @@ _kos_event_syscall_exit::
 	or	l
 	ret	z
 	; Build the frame by pushing downward from the caller's SP; the RST
-	; return address is already at the top of it (frame + 22).  This call's
-	; own return address goes first: the frame starts 22 bytes below the
-	; caller's SP, so that the RST return address is exactly frame + 22 and
-	; the unwind leaves SP at the caller's SP (as the IRQ path does).
+	; return address is already at the top of it (the frame's PC).  This
+	; call's own return address goes first, so that the RST return
+	; address is exactly the frame's PC and the unwind leaves SP at the
+	; caller's SP (as the IRQ path does).  Offsets: Mk1's (Mk2: 2 less).
 	pop	hl
 	ld	a,(kos_gate_result_c)
 	rra				; the result flag -> carry
@@ -422,10 +429,7 @@ _kos_event_syscall_exit::
 	push	de			; +4
 	push	hl			; +2
 	exx
-	.ifdef	KOS_MAP_DAT
-	ld	hl,(_kos_far_current)
-	push	hl			; +0: the far-window handle
-	.else
+	.ifndef	KOS_MAP_DAT
 	ld	a,(_kos_event_latch)
 	ld	l,a
 	ld	h,#0

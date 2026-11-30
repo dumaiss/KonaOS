@@ -60,12 +60,12 @@ ITEMS = (
       "test_mk2_nucleus.TestBoot.test_handoff_state",
       "test_mk2_nucleus.TestRomfs")),
     (7, "Syscall and driver IPC entry/return preserve caller buffers, "
-        "current mapping and SP, including from a mapped far window.",
+        "current mapping and SP, including with code and data views open.",
      ("test_mk2_transitions.TestGate",
-      "test_mk2_processes.TestObjects.test_data_survives_and_is_correct_through_read_write_and_map",
+      "test_mk2_processes.TestObjects.test_data_survives_and_is_correct_through_read_and_write",
       "test_mk2_shell.TestPrograms.test_a_card_program_streams_through_the_driver",
       "test_mk2_shell.TestIpcCost",
-      "test_mk2_programs.TestPlacedProgram",
+      "test_exec_zones.TestExecZones",
       "test_mk2_programs.TestStandaloneSdk.test_fardata_maps_its_data_segment_and_calls_far_code")),
     (8, "IM2, NMI and nested kernel/driver execution return to the exact "
         "interrupted context and stack.",
@@ -75,9 +75,10 @@ ITEMS = (
       "test_mk2_transitions.TestNmiInjection",
       "test_mk2_nucleus.TestBoot.test_a_ctc_tick_is_taken_and_counted",
       "test_mk2_shell.TestIrqTrampoline",
-      "test_mk2_programs.TestPlacedProgram",
+      "test_mk2_transitions.TestExecEventInjection",
+      "test_exec_zones.TestExecZones",
       "test_mk2_programs.TestStandaloneSdk.test_pcmplay_plays_on_the_rt_interrupt")),
-    (9, "Process exec/exit, DAT-image invalidation, far windows and "
+    (9, "Process exec/exit, DAT-image invalidation, views and "
         "allocation pass the corresponding KonaOS acceptance tests.",
      ("test_mk2_processes.TestPages",
       "test_mk2_processes.TestExec",
@@ -169,7 +170,7 @@ class TestPortSequence(unittest.TestCase):
     def test_item_08_interrupts_return_to_the_exact_context(self):
         self.prove(8)
 
-    def test_item_09_processes_far_windows_and_allocation(self):
+    def test_item_09_processes_views_and_allocation(self):
         self.prove(9)
 
     def test_item_10_reset_and_reboot_reach_the_rom_view(self):

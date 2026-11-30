@@ -43,10 +43,13 @@ user/sdk/
   src/xmemgate.asm        the aperture helpers (Zephyr-80: the latch)
   src/vcall.asm           kos_vcall, the placed programs' veneer
                           trampoline (Zephyr-80)
-  src/mk2/xmemgate.asm    the aperture helpers (Zephyr-80 Mk2: the
-                          far-window vector)
-  src/mk2/vcall.asm       the veneer trampoline (Zephyr-80 Mk2)
-  src/mk2/viewgate.asm    vopen, vclose: views through the far-window
+  src/mk2/crt0.asm        crt0 with the segment start hook (Zephyr-80 Mk2)
+  src/mk2/segstart.asm    kos_seg_start for a program without CODE
+                          segments (Zephyr-80 Mk2)
+  src/mk2/vcall.asm       kos_vcall, the veneer engine: CODE-view
+                          activations, and kos_vcall_init (Zephyr-80 Mk2)
+  src/mk2/bcall.asm       the banked-call adapter (Zephyr-80 Mk2)
+  src/mk2/viewgate.asm    vopen, vclose, vreplace: views through the view
                           vector (Zephyr-80 Mk2)
   src/view.c              xview, vfree (Zephyr-80 Mk2)
   src/sdcc_calls.asm      SDCC's indirect-call trampolines
@@ -58,7 +61,7 @@ user/sdk/
   src/exec.c              run()
   src/xmem.c              xalloc and friends
   src/personality.c       personality (Mk2)
-  src/seg.c               seginfo, segmap, farcall, farmap, blob
+  src/seg.c               seginfo, blob (Mk1: segmap, farcall, farmap)
   src/xload.c             xload()
   src/console_proto.c     the CONSOLE protocol client
   src/console_io.c        console_puts, getchar, console_readline
@@ -168,14 +171,26 @@ build in parallel. Each declaration also defines a `NAME` target.
 | `INCLUDES=a:b` | empty | extra include roots, for program-owned headers |
 | `LIBS=a:b` | empty | optional SDK libraries in link order; each resolves to `lib/lib<name>.lib` (or the corresponding in-tree archive) |
 | `TUI_GRID=CxR` | `85x26` | the libtui capacity: `tui` in `LIBS` links `lib/libtui_<C>x<R>.lib` (`128x35`), or `libtui.lib` for `85x26`; any other grid is a build error |
-| `RESIDENT=SRC:SRC` | none | sources that stay resident: event handlers and anything else that must run while a far segment is mapped (architecture 7.2) |
-| `PLACE=MOD=ZONE:…` | none | placement pins, colon separated: a program source (`view.c=far1`) or a library member (`libgfx.lib(gfx_text.rel)=home`) pinned to `resident`, `home` or `farN`. The member form is written as shown, parentheses included, with no shell quotes: the rule quotes each pin. A library built for another grid is named by its archive (`libtui_128x35.lib(tui_mouse.rel)`) |
-| `HEADROOM=N` | `64` | the resident bytes a placed program's fill leaves unused (section 3) |
-| `FAR1=SRC:SRC` … `FAR4=SRC:SRC` | none | hand-declared far-code sources of segment n, linked at `8000h` (section 6.6); such a program is not placed |
-| `DATA1=SRC:SRC` … `DATA4=SRC:SRC` | none | far-data sources of data segment n, linked at `8000h` (section 12) |
+| `RESIDENT=SRC:SRC` | none | Zephyr-80: sources that stay resident: event handlers and anything else that must run while a far segment is mapped (architecture 7.2) |
+| `PLACE=MOD=ZONE:…` | none | placement pins, colon separated: a program source (`view.c=far1`) or a library member (`libgfx.lib(gfx_text.rel)=home`) pinned to `resident`, `home` or `farN` on Zephyr-80, to `permanent` or a declared segment's name on Zephyr-80 Mk2. The member form is written as shown, parentheses included, with no shell quotes: the rule quotes each pin. A library built for another grid is named by its archive (`libtui_128x35.lib(tui_mouse.rel)`) |
+| `HEADROOM=N` | `64` | the resident (Mk2: permanent) bytes a placed program's fill leaves unused (section 3) |
+| `FAR1=SRC:SRC` … `FAR4=SRC:SRC` | none | Zephyr-80: hand-declared far-code sources of segment n, linked at `8000h` (section 6.6); such a program is not placed |
+| `DATA1=SRC:SRC` … `DATA4=SRC:SRC` | none | Zephyr-80: far-data sources of data segment n, linked at `8000h` (section 12) |
 | `BLOBS=a.bin:b.bin` | none | binary payloads bundled as plain data segments (at most 32 KiB each) |
 | `SEGMENTS=FILE` | none | a hand-written JSON segment table, instead of the generated one |
-| `ZONES=n=F+C:…` | none | Zephyr-80 Mk2 data zones (section 7.1): at most four `name=FIRST+COUNT` items, ids 1-4 in order; `KOS_BOARD=mk1` is a build error |
+| `ZONES=n=F+C[/code\|/data]:…` | none | Zephyr-80 Mk2 zones (section 7.1): at most four `name=FIRST+COUNT` items, DATA unless `/code`, ids 1-4 in order |
+| `OVERLAYS=name@zone:…` | none | Zephyr-80 Mk2 CODE segments, each in a declared CODE zone |
+| `DATASEGS=name@zone:…` | none | Zephyr-80 Mk2 bound DATA segments, each in a declared DATA zone; their sources hold `const` tables and zeroed objects |
+| `PERMANENT=SRC:SRC` | none | Zephyr-80 Mk2: sources that stay permanent with their call closure (event handlers) |
+| `STACK_TOP=ADDR` | `0xE000` | Zephyr-80 Mk2: the stack's exclusive top, in a permanent page; the primary image and BSS lie below the stack |
+
+`ZONES=`, `OVERLAYS=`, `DATASEGS=`, `PERMANENT=` and `STACK_TOP=` are
+build errors with `KOS_BOARD=mk1`. With `KOS_BOARD=mk2`, `FARn=`, `DATAn=`
+and `RESIDENT=` are build errors naming their Mk2 spelling (`FAR1=` is
+`ZONES=exec=4+2/code OVERLAYS=far1@exec PLACE=<source>=far1`, `DATAn=` a
+DATA zone, `DATASEGS=` and `PLACE=`, `RESIDENT=` is `PERMANENT=`), and so
+are the pins `resident`, `home` and `farN` to no declared segment of that
+name.
 
 The TUI libraries are optional SDK archives: `LIBS=tui` links the core
 `libtui`, and `LIBS=tui_widgets:tui` links the procedural widget archive
@@ -382,8 +397,9 @@ order). `FARn=` and `DATAn=` options are numbered from 1 without gaps. With
 first, because a far segment's id is the number its `__banked` definitions
 name.
 
-**Placement.** A program that fits its bank links as it always has. One
-that does not is placed automatically (architecture 7.2): every program
+**Placement on Zephyr-80.** A program that fits its bank links as it
+always has. One that does not is placed automatically (architecture 7.2):
+every program
 object and linked library member gets a zone - resident (`0100h-7FFFh`
 and `C000h-DFFFh`), home (`8000h-BFFFh` of its own bank) or a far
 segment - and every call that crosses zones goes through a generated
@@ -421,17 +437,42 @@ its primary image and BSS below `8000h` and its stack base at or above
 `C000h`. Either way the packer refuses a far area over 16 KiB or not
 based at `8000h`.
 
+**Placement on Zephyr-80 Mk2.** Every module is permanent or in a
+declared segment (architecture 7.2.1):
+
+```make
+$(eval $(call exe_program,game,src,$(SOURCES),STACK=768,STACK_TOP=0x8000,ZONES=exec=4+2/code:story=6+1/data,OVERLAYS=vm@exec:ui@exec,PERMANENT=events.c,PLACE=vm.c=vm:menu.c=ui))
+```
+
+The permanent runs are the pages below the stack base that no zone
+covers, and permanent code, constants and data use all of them. The
+runtime, the `PERMANENT=` sources, the `permanent` pins and every module
+whose code address is a value (a function pointer in data or constants,
+an SDK-declared pointer member, an address another module's code loads,
+or a program source loading its own label's address) are permanent with
+their static call closure; a pin of one to a segment is refused with the
+chain that made it permanent. The rest stays permanent while it fits with
+the veneers it creates and `HEADROOM=`, the most-called first, and is
+then grouped along the call graph into the declared CODE segments. A
+plain program that fits one run links as written; one that does not, with
+nothing declared, gets the plan `ZONES=exec=4+2/code` with overlays
+`ovl1`, `ovl2`, ... as needed, and `placement.txt` starts with that
+complete declaration. A program that declares its layout never gains a
+zone or a segment. A call or jump into another CODE segment goes through
+a generated permanent veneer; code reads a DATA segment's symbols
+directly while its view is open. Refused, with the module, area, symbol,
+segments and zone: a relative branch into another segment, the address
+of segment code, a constant or data address into a segment, a segment
+over its zone, a `DATASEGS=` source with code, a stack on a zone page,
+an undefined symbol and more than eight rows. A `__banked` function in a
+CODE segment gets the segment's id as its bank ordinal (`b_<fn>`), and
+the placement records the ordinal-to-segment table.
+
 **Data zones.** A program built with `ZONES=` (section 7.1) keeps every
-linked byte off its zone pages: the packer refuses an area with a size
-(code, constants, data, BSS, a placed program's home zone), a linked byte
-outside the segments, the syscall scratch or a stack byte in a zone page,
-naming the zone and the area, address or stack. The placer ends the
-resident zone below the lowest zone (and below `8000h`); code that does
-not fit there goes to the home zone and the far segments. A zone over
-`8000h-BFFFh` leaves no home zone and no far segment, so everything is
-resident below the lowest zone, and a pin or a unit that needs more is an
-error naming the zone. A program that fits below its lowest zone links
-unplaced.
+primary byte off its zone pages: the packer refuses an area with a size
+(code, constants, data, BSS), a linked byte outside the segments, the
+syscall scratch or a stack byte in a zone page, naming the zone and the
+area, address or stack.
 
 The rule file is a prerequisite of the archive and of every link script,
 so editing it rebuilds `libkos` from scratch and relinks every program.
@@ -444,11 +485,14 @@ The kernel enters the program at `kos_entry` (crt0, linked first) with
 1. crt0 stores `HL` for `startup()`;
 2. it checks `version == 1` and `tail_length <= 125`; anything else is
    treated as an empty command line;
-3. it copies the tail into the SDK's own 127-byte buffer and runs
+3. on Zephyr-80 Mk2 it calls `kos_seg_start`: in a program with CODE
+   segments this fills the veneer engine's view cache (section 6.6), in
+   any other program it returns at once;
+4. it copies the tail into the SDK's own 127-byte buffer and runs
    `splitargs(tail, argv, KOS_ARGV_MAX)` over the copy, in place, so
    `argv` points into program data and survives later syscalls;
-4. it calls `main(argc, argv)` with `argc` clamped to `KOS_ARGV_MAX` (16);
-5. it calls `exit` with `main`'s return value, and halts if that returns.
+5. it calls `main(argc, argv)` with `argc` clamped to `KOS_ARGV_MAX` (16);
+6. it calls `exit` with `main`'s return value, and halts if that returns.
 
 `argv` holds the tail's words only: the kernel passes no program name, so
 `argv[0]` is the first argument and a program run with no arguments sees
@@ -736,9 +780,9 @@ int xread(unsigned int handle, unsigned long offset, void *buffer,
 int xwrite(unsigned int handle, unsigned long offset,
            const void *buffer, unsigned int length);
 int xinfo(unsigned int handle, struct kos_xmem_info *out);
-int xmap(unsigned int handle, unsigned int *address);
-unsigned char aperture_open(unsigned char token);   /* returns the previous token */
-void aperture_close(unsigned char previous);
+int xmap(unsigned int handle, unsigned int *address);         /* Mk1 */
+unsigned char aperture_open(unsigned char token);             /* Mk1 */
+void aperture_close(unsigned char previous);                  /* Mk1 */
 int personality(const struct kos_personality_page *pages, unsigned char count,
                 unsigned int entry);              /* Mk2; returns only on a refusal */
 ```
@@ -751,11 +795,14 @@ object is reachable, and an offset or range outside the object is
 `-KOS_EINVAL` before any byte moves. Mk1 refuses `KOS_XMEM_FLAG_UNITS`
 (`-KOS_EINVAL`) and keeps the 16-bit offset.
 
-`aperture_open` and `aperture_close` are register-only: no syscall.  The
-token is the board's: on Zephyr-80 the latch value they write to the
-memory-control port, on Zephyr-80 Mk2 a one-byte mapping handle they
-hand to the far-window vector (`RST 28h`, `docs/abi.md` section 8.3).
-Both keep `DE` and `HL`.
+On Zephyr-80 (Mk1) a mappable object (`KOS_XMEM_FLAG_MAPPABLE`) is
+opened in the far aperture at 8000h: `xmap` returns its token and
+address, and `aperture_open`/`aperture_close`, register-only, write the
+latch value to the memory-control port and restore it; both keep `DE`
+and `HL`. Zephyr-80 Mk2 has no aperture: `xmap`, `aperture_open`,
+`aperture_close` and `KOS_XMEM_FLAG_MAPPABLE` are not in its SDK (the bit
+is an unknown flag, `-KOS_EINVAL`), and a program shows an object through
+views.
 
 On Zephyr-80 Mk2 a **view** shows a range of an object in one of the
 program's data zones (section 7.1):
@@ -766,6 +813,7 @@ int xview(unsigned int handle, unsigned long offset, unsigned int length,
           unsigned char zone, struct kview *v);   /* prepares v: 0 or -errno */
 int vopen(const struct kview *v);                 /* 0 or -errno */
 int vclose(const struct kview *v);                /* 0 or -errno */
+int vreplace(const struct kview *top, const struct kview *v);   /* 0 or -errno */
 int vfree(struct kview *v);                       /* 0 or -errno; clears v->id */
 ```
 
@@ -779,8 +827,15 @@ undeclared zone, an offset outside the object or a zero length is
 in its zone and `vclose` restores what the zone showed before: a zone's
 views stack, so the last one opened is the one closed (`-KOS_EBUSY`
 otherwise, and for opening an open view); `-KOS_EINVAL` is a view that is
-not prepared or not open. Both are register-only: `RST 28h` with
-`H = 1` (open) or `2` (close) and `L = v->id`, no syscall. `v->ptr` and
+not prepared or not open. `vreplace(top, v)` shows `v` in the place of
+`top`, the last view opened on their zone, in one operation: the zone's
+entries are written once, `top` is closed and the view below it stays
+(`v` is checked as `vopen` checks it; `-KOS_EBUSY` when `top` is not the
+zone's last opened view, `-KOS_EINVAL` when the zone shows none or `v`
+is in another zone). A program paging through an object swaps one view
+for the next this way. All three are register-only: `RST 28h` with
+`H = 1` (open), `2` (close) or `5` (replace, `E = top->id`) and
+`L = v->id`, no syscall. `v->ptr` and
 `v->length` hold while `v` is the last view opened on its zone, and a
 syscall buffer inside an open view is the object's bytes. A prepared view
 opens and closes any number of times until `vfree` releases it
@@ -813,38 +868,58 @@ machine before the call, and nothing draws on the console after that.
 
 ```c
 int  seginfo(unsigned int segment, struct kos_seg_info *out);
+int  blob(unsigned int n);
+int  xload(const char *path, unsigned int flags);
+/* Zephyr-80 (Mk1) only: */
 int  segmap(unsigned int segment);
 typedef int (*kos_far_fn)(int, int);
 int  farcall(unsigned int segment, kos_far_fn entry, int a, int b);
 void *farmap(unsigned int n, unsigned char *prev);
 void farunmap(unsigned char prev);
-int  blob(unsigned int n);
-int  xload(const char *path, unsigned int flags);
 #define KOS_RT_EFARMAP 0x30
 ```
 
-**Banked calls.** A function defined `__banked` in a `FARn=` source is
-called as plain C:
+**Zephyr-80 Mk2.** A program's CODE segments (`OVERLAYS=`, section 3)
+run in their CODE zones. A call into one from another segment is either
+a placer veneer (any plain C call the placer routes, section 3) or a
+`__banked` call:
 
 ```c
-extern int far_main(int a, int b) __banked;   /* defined in a FAR1= source */
+extern int far_main(int a, int b) __banked;   /* in a PLACE=src=seg source */
 result = far_main(a, b);
 ```
 
 SDCC emits `ld e,#b_<fn>` / `ld hl,#_<fn>` / `call ___sdcc_bcall_ehl`;
-the SDK's trampoline (`src/bcall.asm`) keeps one token per segment (only
-the first call of a segment costs a `SYS_SEG_MAP`), opens the aperture,
-calls, and restores the caller's mapping. Arguments travel on the stack;
-results come back in `A`, `DE` or `DEHL`. Far code may make banked calls of
-its own. A banked call that names no far segment reports `KOS_RT_EFARMAP`
-(an SDK-level code outside the syscall error range) and does not run.
+the placer gives each CODE segment's sources the segment's bank ordinal,
+so `b_<fn>` names the segment, and a `__banked` definition in permanent
+code has ordinal 0, a plain call. Both kinds of call activate the CODE
+view the loader prepared for the segment (`RST 28h` ENTER, `docs/abi.md`
+section 8.3), run the target with the caller's registers and stack
+arguments, and end the activation (LEAVE) before the caller resumes:
+results come back in `A`, `DE` or `DEHL` with the flags. crt0 fills the
+SDK's view cache before `main` (one `SYS_SEG_INFO` per CODE segment,
+`kos_vcall_init` through crt0's `kos_seg_start` hook), so a call makes
+no syscall. Calls nest up to 16 deep, across zones and back into the
+same zone (A -> B -> A). A refused activation or a 17th nested call
+cannot return a value of the callee's type: the program ends with
+`KOS_EFAULT`, no target run. Segment code may call permanent code
+directly and make syscalls; a buffer in a zone is what the zone shows.
+`seginfo` gives each segment's object handle, zone, base and, for CODE,
+its view. A bound DATA segment (`DATASEGS=`) is shown in its zone by a
+view of its handle (`xview`, section 6.5); `blob(n)` is the n-th
+`BLOBS` file's handle.
 
-**`farcall`** is the primitive under it: it maps a segment, calls a far
-entry by its linked address and restores the caller's mapping. Far code may call
+**Zephyr-80 (Mk1).** A function defined `__banked` in a `FARn=` source is
+called as plain C; the SDK's trampoline (`src/bcall.asm`) keeps one token
+per segment (only the first call of a segment costs a `SYS_SEG_MAP`),
+opens the aperture, calls, and restores the caller's mapping. A banked
+call that names no far segment reports `KOS_RT_EFARMAP` (an SDK-level
+code outside the syscall error range) and does not run. **`farcall`** is
+the primitive under it: it maps a segment, calls a far entry by its
+linked address and restores the caller's mapping. Far code may call
 primary code directly and make syscalls, whose buffers follow the
-buffer-identity rule while the aperture is open.
-
-`farmap`, `farunmap`, `blob` and `xload` are section 12.
+buffer-identity rule while the aperture is open. `farmap`, `farunmap`,
+`blob` and `xload` are section 12.
 
 ### 6.7 Diagnostics (`kos/diag.h`)
 
@@ -896,7 +971,7 @@ and it runs *instead of* the interrupted code: what it leaves on the
 stack stays there when the interrupted code resumes. It may call the
 SDK - that is what a handler's own console write or clock read is - but
 each call and each delivery is one more frame below the 24-byte delivery
-frame, so the stack reservation (`EXE_STACK` bytes, 384 by default) has
+frame (22 bytes on Mk2), so the stack reservation (`EXE_STACK` bytes, 384 by default) has
 to carry the program's own depth plus the handler's. It must not return
 through a setjmp-style escape or long-jump out: the nucleus restores the
 state it suspended when the handler returns normally, and a handler that
@@ -1283,7 +1358,7 @@ rt_close();
 0100h+image     BSS: crt0's tail copy and argv, then the program's statics
 ...             free memory
 E000h-STACK     the stack, growing down from E000h; a delivered device
-                event suspends the program 24 bytes below SP with the
+                event suspends the program 24 bytes (Mk2: 22) below SP with the
                 handler running below that
 0100h-1FFFh     the syscall argument window: every gate-visible block is here
 8000h-BFFFh     with the aperture open: a far segment or a mapped object
@@ -1317,34 +1392,43 @@ A program linked with `NO_CRT0=1` still gets the low-data area. The IPC
 acceptance probe sets `LOWBASE=0x0300 CODEBASE=0x0344` to leave
 `0100h-02FFh` as a plain 512-byte buffer.
 
-### 7.1 Data zones (Zephyr-80 Mk2)
+### 7.1 Zones (Zephyr-80 Mk2)
 
-`ZONES=story=2+3:work=5+1` declares up to four data zones: each a run of
-`COUNT` logical pages (8 KiB each) from page `FIRST`, inside pages 1-5
-(page 0 holds the syscall window, page 6 the stack, which always ends at
-`E000h`), no two sharing a page; ids 1-4 follow the list order, names are
-lower-case C identifiers of at most 8 characters. The rule writes
+`ZONES=story=2+3:work=5+1` declares up to four zones: each a run of
+`COUNT` logical pages (8 KiB each) from page `FIRST`, inside pages 1-6
+(page 0 holds the syscall window, page 7 is common), no two sharing a
+page; an item is a DATA zone, or a CODE zone written `name=F+C/code`
+(`/data` spells the default). Ids 1-4 follow the list order, names are
+lower-case C identifiers of at most 8 characters. The stack
+(`STACK_TOP=`, `E000h` by default) lies on no zone page, so a zone on
+page 6 needs a lower stack top. The rule writes
 `build/user/NAME/zones.h`, on the program's include path:
 
 ```c
-#define ZONE_STORY      1u        /* the id xview takes */
-#define ZONE_STORY_BASE 0x4000u   /* FIRST * 2000h */
-#define ZONE_STORY_SIZE 0x6000u   /* COUNT * 2000h */
+#define ZONE_STORY      1u              /* the id xview takes */
+#define ZONE_STORY_BASE 0x4000u         /* FIRST * 2000h */
+#define ZONE_STORY_SIZE 0x6000u         /* COUNT * 2000h */
+#define ZONE_STORY_USE  ZONE_USE_DATA   /* or ZONE_USE_CODE */
+#define SEG_LEVELS      2u              /* DATASEGS=levels@story: its id */
 ```
 
 and the EXE header carries the zones (`docs/exe-format.md`). Until a view
 is open a zone page shows the program's own page, whose contents are
 undefined; the program's image, BSS and stack never lie there (the packer
-refuses it, section 3). A zone on page 4 or 5 is refused beside far code
-or a far-data segment, which keep `8000h-BFFFh` for the aperture.
+refuses it, section 3).
 
 ```text
-ZONES=buf=2+1, placed:
-0100h-3FFFh     resident: low data, crt0, the runtime, resident modules
-4000h-5FFFh     zone 1: the program's own page, or the view open on it
-6000h-7FFFh     unused by the link
-8000h-BFFFh     home
-C000h-DFFFh     resident statics, then the stack
+ZONES=exec=4+2/code, STACK_TOP=0xE000:
+0100h-7FFFh     permanent run 0: low data, crt0, the runtime, permanent
+                modules, their constants and data (zeros in the image)
+8000h-BFFFh     zone 1: the program's own pages, or the CODE segment
+                entered there (zeros in the image)
+C000h-...       permanent run 1, ending with the BSS
+...-DFFFh       the stack
+
+ZONES=story=2+5/data, STACK_TOP=0x4000 (16 KiB permanent, 40 KiB data):
+0100h-3FFFh     permanent: low data, the program, its BSS, then the stack
+4000h-DFFFh     zone 1: 40 KiB of views
 ```
 
 ## 8. What links what
@@ -1368,13 +1452,14 @@ needed.
 | `mouse_open`, `mouse_read`, `mouse_init`, `mouse_track` | `mouse`, `ipc`, `kos_ipcgate`, `nsgate`, `memcpy` |
 | `key_pending`, `key_poll`, `key_reset` | `key`, `console_proto` |
 | `key_get` | `key_get`, `key`, `idle_input` |
-| `xalloc` and friends | `xmem`, `kos_xmemgate` |
+| `xalloc` and friends | `xmem` (Mk1: `kos_xmemgate` for the aperture) |
 | `xview`, `vfree` (Mk2) | `view`, `ipc`, `kos_ipcgate` |
-| `vopen`, `vclose` (Mk2) | `kos_viewgate` |
+| `vopen`, `vclose`, `vreplace` (Mk2) | `kos_viewgate` |
 | `personality` | `personality` |
-| `seginfo`, `segmap`, `farcall`, `farmap`, `blob` | `seg` |
+| `seginfo`, `blob` (Mk1: `segmap`, `farcall`, `farmap`) | `seg` |
 | `xload` | `xload` |
-| a `__banked` call | `kos_bcall` |
+| a `__banked` call | `kos_bcall`, and on Mk2 `kos_vcall` (its view cache) |
+| a placer veneer (Mk2) | `kos_vcall`; with CODE segments the veneer module's `kos_seg_start`, else `kos_segstart` |
 | an indirect call SDCC cannot bind at link time | `kos_sdcc_calls` |
 | `diag_*` | `kos_diaggate` |
 | `printf` | `printf`, `strlen`, `utoa`, `ultoa`, `itoa`, `ltoa` |
@@ -1536,10 +1621,10 @@ make sdk BOARD=mk2   # build-mk2/sys/kos-sdk-<version>-mk2/ and its .tar.gz
 ```
 
 **One SDK per board.** A program runs only on the CPU board it was built
-for: the SDK's mapping members open the far aperture the board's way
+for: the SDK's mapping members map code the board's way
 (`src/xmemgate.asm` and `src/vcall.asm` write the Zephyr-80 latch,
-`src/mk2/` hands a mapping handle to the Zephyr-80 Mk2 far-window
-vector), and the loader refuses a program packed for the other board
+`src/mk2/vcall.asm` and `src/mk2/bcall.asm` enter and leave the Zephyr-80
+Mk2 CODE views through the view vector), and the loader refuses a program packed for the other board
 (`docs/exe-format.md`, the header's `board`).  `make sdk BOARD=mk2`
 builds the Mk2 SDK: its libraries carry the Mk2 members and are
 compiled with `-DKOS_BOARD_MK2`, and its `mk/board.mk` sets `KOS_BOARD :=
@@ -1667,7 +1752,14 @@ acceptance cases (`Code/MODERN/Emulator/tests`, `sdk-run`).
 
 ## 12. Far data
 
-Data that does not fit in the program's 56 KiB. Four ways in:
+Data that does not fit in the program's 56 KiB. On Zephyr-80 Mk2 there is
+no window to share: a program shows an object, a bound DATA segment
+(`DATASEGS=`) or a loaded file's object in one of its data zones through
+views (section 6.5), with its CODE segments running in their own zones at
+the same time; `blob(n)` and `xload(path, KOS_XMEM_FLAG_NONE)` give
+handles as below.  The rest of this section is Zephyr-80's.
+
+Four ways in on Zephyr-80:
 
 | kind | declared | reached | costs |
 |---|---|---|---|

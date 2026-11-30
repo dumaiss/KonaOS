@@ -36,7 +36,13 @@ else
 include $(KOS_SDK_ROOT)/mk/kos.mk
 
 $(eval $(call exe_program,sntrack,.,sntracker.c,STACK=1024,LIBS=snd))
+# sntview's tick handler and libgfx's mode member stay in the program's
+# bank (Zephyr-80 RESIDENT=, resident; Zephyr-80 Mk2 PERMANENT=, permanent).
+ifeq ($(KOS_BOARD),mk2)
+$(eval $(call exe_program,sntview,.,sntview.c sntview_tick.c ztrdoc.c view.c,STACK=1024,LIBS=snd:gfx,PERMANENT=sntview_tick.c,PLACE=libgfx.lib(gfx_mode.rel)=permanent))
+else
 $(eval $(call exe_program,sntview,.,sntview.c sntview_tick.c ztrdoc.c view.c,STACK=1024,LIBS=snd:gfx,RESIDENT=sntview_tick.c,PLACE=libgfx.lib(gfx_mode.rel)=resident))
+endif
 
 .PHONY: all clean test
 .DEFAULT_GOAL := all

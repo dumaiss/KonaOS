@@ -15,13 +15,21 @@ accepts.  `--segments FILE` merges a JSON list of auxiliary segment
 declarations (id/kind/input or area/bss_size; the packer resolves a DATA
 payload against the same objdir and reads a FAR_CODE segment out of the
 program's own linked IHX far area).  `--zones SPEC` is the program's
-`ZONES=` option (exepack.parse_zones): its data zones become the
-manifest's `zones` list.
+`ZONES=` option (exepack.parse_zones): its zones become the manifest's
+`zones` list.
+
+On Zephyr-80 Mk2 (`--stack-top N`, the program's STACK_TOP=) the manifest
+carries `stack_top`; a Mk2 placement (tools/exeplace.py, board mk2)
+supplies the zones, the stack top and the CODE and bound DATA rows (id,
+kind, name, zone, area, bss_area) and its placed objects and permanent
+runs; `--blobs a.bin:b.bin` appends one plain DATA row per payload after
+them.
 
 Usage:
     exemanifest.py MAP OUT --name NAME [--entry SYM] [--stack N]
                    [--scratch SYM:SIZE] [--input FILE] [--segments FILE]
-                   [--placement FILE] [--zones SPEC]
+                   [--placement FILE] [--zones SPEC] [--stack-top N]
+                   [--blobs FILE:FILE]
 
 Reads the map, writes the manifest.  Exit 1 on a geometry error.
 """
@@ -45,7 +53,8 @@ class ManifestError(Exception):
 
 
 def build_manifest(map_path, name, entry, stack_size, scratch, input_name=None,
-                   segments_path=None, placement_path=None, zones=None):
+                   segments_path=None, placement_path=None, zones=None,
+                   stack_top=None, blobs=None):
     text = Path(map_path).read_text()
     symbols = ihx.parse_map_symbols(text)
     for key in ("s__DATA", "l__DATA", "l__CODE"):
@@ -68,8 +77,14 @@ def build_manifest(map_path, name, entry, stack_size, scratch, input_name=None,
             "entry %s at %04Xh is outside the image" % (entry, symbols[entry]))
     if bss_size < 0:
         raise ManifestError("bss_size must be non-negative")
-    if LOAD_BASE + image_size + bss_size > STACK_TOP:
+    if stack_top is None and LOAD_BASE + image_size + bss_size > STACK_TOP:
         raise ManifestError("image + BSS collide with the stack top")
+    if stack_top is not None and \
+            LOAD_BASE + image_size + bss_size > stack_top - int(stack_size):
+        raise ManifestError("image + BSS (%04Xh-%04Xh) collide with the "
+                            "%d-byte stack below %04Xh"
+                            % (LOAD_BASE, LOAD_BASE + image_size + bss_size
+                               - 1, int(stack_size), stack_top))
 
     manifest = {
         "format": "exe-v2",
@@ -82,6 +97,8 @@ def build_manifest(map_path, name, entry, stack_size, scratch, input_name=None,
         "bss_size": bss_size,
         "stack_size": int(stack_size),
     }
+    if stack_top is not None:
+        manifest["stack_top"] = stack_top
     if scratch is not None:
         if ":" not in scratch:
             raise ManifestError("scratch must be SYMBOL:SIZE")
@@ -116,7 +133,20 @@ def build_manifest(map_path, name, entry, stack_size, scratch, input_name=None,
             placement = json.loads(Path(placement_path).read_text())
         except (OSError, ValueError) as exc:
             raise ManifestError("cannot read placement: %s" % exc)
-        if placement is not None:
+        if placement is not None and placement.get("board") == "mk2":
+            if segments_path is not None:
+                raise ManifestError("a placed program declares no segments "
+                                    "of its own")
+            manifest["segments"] = [
+                {"id": s["id"], "kind": s["kind"], "name": s["name"],
+                 "zone": s["zone"], "area": s["area"],
+                 "bss_area": s["bss_area"]} for s in placement["segments"]]
+            manifest["placement"] = {"objects": placement["objects"],
+                                     "runs": placement["runs"]}
+            manifest["zones"] = placement["zones"]
+            manifest["stack_top"] = placement["stack_top"]
+            zones = None
+        elif placement is not None:
             if segments_path is not None:
                 raise ManifestError("a placed program declares no segments "
                                     "of its own")
@@ -132,6 +162,13 @@ def build_manifest(map_path, name, entry, stack_size, scratch, input_name=None,
             manifest["zones"] = exepack.parse_zones(zones)
         except exepack.ExeError as exc:
             raise ManifestError(str(exc))
+    # BLOBS= payloads: plain DATA rows after every declared segment.
+    for blob in [b for b in (blobs or "").split(":") if b]:
+        rows = manifest.setdefault("segments", [])
+        rows.append({"id": len(rows) + 1, "kind": "DATA", "input": blob,
+                     "bss_size": 0})
+    if not manifest.get("segments"):
+        manifest.pop("segments", None)
     return manifest
 
 
@@ -147,12 +184,15 @@ def main(argv):
     parser.add_argument("--segments", default=None)
     parser.add_argument("--placement", default=None)
     parser.add_argument("--zones", default=None)
+    parser.add_argument("--stack-top", default=None,
+                        type=lambda text: int(text, 0))
+    parser.add_argument("--blobs", default=None)
     args = parser.parse_args(argv)
     try:
         manifest = build_manifest(args.map, args.name, args.entry,
                                   args.stack, args.scratch, args.input,
                                   args.segments, args.placement,
-                                  args.zones)
+                                  args.zones, args.stack_top, args.blobs)
     except (ManifestError, OSError, ValueError) as exc:
         print("exemanifest: %s" % exc, file=sys.stderr)
         return 1

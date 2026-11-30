@@ -1008,7 +1008,13 @@ $(BUILD)/process_test.rel: tests/target/process/process_test.c \
 include user/sdk/exe.mk
 
 # Explicit simulator probe; omitted from production targets and stores.
+ifeq ($(BOARD),mk2)
+# On Zephyr-80 Mk2 the probe's object rows use views in the zone `view`.
+$(eval $(call exe_program,perf_probe,tests/perf,probe.c,STACK=512,\
+	ZONES=view=4+2))
+else
 $(eval $(call exe_program,perf_probe,tests/perf,probe.c,STACK=512))
+endif
 $(eval $(call exe_program,perf_printf,tests/perf,printf.c,STACK=512))
 .PHONY: perf-probe
 perf-probe: $(EXE_USER_ROOT)/perf_probe.exe $(EXE_USER_ROOT)/perf_printf.exe
@@ -1073,13 +1079,26 @@ $(eval $(call exe_program,xobject,tests/target/process,\
 $(eval $(call exe_program,xzone,tests/target/process,\
 	xzone.c,STACK=384))
 
-# The placed data-zone probe: ZONES= is a Zephyr-80 Mk2 option.
+# The placed data-zone probe: ZONES= is a Zephyr-80 Mk2 option.  Its
+# helpers run in a CODE segment at 8000h, beside the data zone.
 ifeq ($(BOARD),mk2)
 $(eval $(call exe_program,zview,tests/target/process,\
-	zview.c zview_home.c zview_bulk.asm,STACK=384,ZONES=buf=2+1,\
+	zview.c zview_home.c zview_bulk.asm,STACK=384,\
+	ZONES=buf=2+1:exec=4+2/code,OVERLAYS=home@exec,\
 	PLACE=zview_home.c=home))
 $(eval $(call exe_program,zaccept,tests/target/process,\
 	zaccept.c,STACK=384,ZONES=wide=2+2:narrow=5+1))
+# The executable-zone acceptance programs (tests/test_exec_zones.py): a
+# data zone and two CODE zones with three segments; and the low-stack
+# 16/40/8 layout.
+$(eval $(call exe_program,ezaccept,tests/target/process,\
+	ezaccept.c ezaccept_ev.c ezaccept_a.c ezaccept_b.c ezaccept_c.c,\
+	STACK=512,PERMANENT=ezaccept_ev.c,\
+	ZONES=dat=1+2:exb=3+1/code:exa=4+2/code,\
+	OVERLAYS=ova@exa:ovb@exa:ovc@exb,\
+	PLACE=ezaccept_a.c=ova:ezaccept_b.c=ovb:ezaccept_c.c=ovc))
+$(eval $(call exe_program,ezlow,tests/target/process,\
+	ezlow.c,STACK=512,STACK_TOP=0x4000,ZONES=story=2+5))
 endif
 
 $(eval $(call exe_program,exe2seg,tests/target/process,\
@@ -1214,13 +1233,15 @@ $(eval $(call exe_program,gfxtest,tests/gfx,\
 	gfxtest.c,STACK=384,LIBS=gfx))
 
 # The placement probe (tests/test_exeplace.py): sources pinned to every
-# zone, so each kind of crossing goes through a veneer.
+# zone, so each kind of crossing goes through a veneer.  Zephyr-80 only:
+# the Mk2 placement probes are the ezaccept programs.
+ifeq ($(BOARD),mk1)
 $(eval $(call exe_program,placetest,tests/place,\
 	place_main.c place_res.c place_far1.c place_far2.c,STACK=512,\
 	RESIDENT=place_res.c,\
 	PLACE=place_main.c=home:place_far1.c=far1:place_far2.c=far2))
-
 all: $(EXE_USER_ROOT)/placetest.exe
+endif
 
 all: $(EXE_USER_ROOT)/gfxtest.exe
 
@@ -1271,12 +1292,21 @@ $(eval $(call exe_program,tui_mprobe,tests/tui,\
 # libtui mouse member resident with the parentheses written as they are;
 # tui_mdeclared pins only its own source, so the SDK's declaration of the
 # member is what keeps it resident.
+ifeq ($(BOARD),mk2)
+$(eval $(call exe_program,tui_mplaced,tests/tui,\
+	tui_mprobe.c,STACK=256,LIBS=tui_widgets:tui,\
+	PLACE=libtui.lib(tui_mouse.rel)=permanent))
+$(eval $(call exe_program,tui_mdeclared,tests/tui,\
+	tui_mprobe.c,STACK=256,LIBS=tui_widgets:tui,\
+	ZONES=exec=4+2/code,OVERLAYS=probe@exec,PLACE=tui_mprobe.c=probe))
+else
 $(eval $(call exe_program,tui_mplaced,tests/tui,\
 	tui_mprobe.c,STACK=256,LIBS=tui_widgets:tui,\
 	PLACE=libtui.lib(tui_mouse.rel)=resident))
 $(eval $(call exe_program,tui_mdeclared,tests/tui,\
 	tui_mprobe.c,STACK=256,LIBS=tui_widgets:tui,\
 	PLACE=tui_mprobe.c=home))
+endif
 
 all: $(EXE_USER_ROOT)/tui_test.exe $(EXE_USER_ROOT)/tui_core_probe.exe \
 	$(EXE_USER_ROOT)/tui_widget_probe.exe $(EXE_USER_ROOT)/tui_wide.exe \
@@ -1358,17 +1388,32 @@ $(eval $(call exe_program,beat,tests/beat,\
 # _FAR1/_FAR2 areas at 8000h (FAR1=/FAR2=: one far segment per bank,
 # ids 1 and 2) and its container declares the two FAR_CODE
 # segments (SEGMENTS=).
+ifeq ($(BOARD),mk2)
+# On Zephyr-80 Mk2 the window rows are views in the data zone `win`.
+$(eval $(call exe_program,xmem_selftest,tests/xmem,\
+	xmem_selftest.c,STACK=512,STAGE=1,ZONES=win=4+2))
+else
 $(eval $(call exe_program,xmem_selftest,tests/xmem,\
 	xmem_selftest.c,STACK=512,STAGE=1))
+endif
 
 $(eval $(call exe_program,xmem_child,tests/xmem,\
 	xmem_child.c,STACK=256,STAGE=1))
 
+ifeq ($(BOARD),mk2)
+# On Zephyr-80 Mk2 the two far halves are CODE segments 1 and 2 of one
+# CODE zone at 8000h.
+$(eval $(call exe_program,xmem_far,tests/xmem,\
+	xmem_far.c xmem_far_code.c xmem_far_code2.c,STACK=384,STAGE=1,\
+	ZONES=exec=4+2/code,OVERLAYS=far1@exec:far2@exec,\
+	PLACE=xmem_far_code.c=far1:xmem_far_code2.c=far2))
+else
 $(eval $(call exe_program,xmem_far,tests/xmem,\
 	xmem_far.c,STACK=384,STAGE=1,\
 	FAR1=xmem_far_code.c,\
 	FAR2=xmem_far_code2.c,\
 	SEGMENTS=tests/xmem/xmem_far.segments.json))
+endif
 
 # Far-data outcome program: the filesystem image's
 # `/system/far_data.exe` runner, an ordinary SDK program that maps its own
@@ -1378,7 +1423,9 @@ $(eval $(call exe_program,xmem_far,tests/xmem,\
 # `const` table in `_DATA1`, a zeroed array in `_DATA1B`) and its FAR1
 # half are the rule's own three rows; `banks.exe` is the hand-written
 # six-row container that cannot fit in a bank budget, and both the program
-# and the `known.bin` DATA file it reads are store files.
+# and the `known.bin` DATA file it reads are store files.  Both are
+# Zephyr-80 programs: the window and the bank budget are its own.
+ifeq ($(BOARD),mk1)
 $(eval $(call exe_program,far_data,tests/fardata,\
 	far_data.c,STACK=512,STAGE=1,\
 	DATA1=far_data_levels.c,\
@@ -1390,6 +1437,7 @@ $(eval $(call exe_program,banks,tests/fardata,\
 	FAR1=banks_far.c,\
 	BLOBS=far_data_blob.bin,\
 	SEGMENTS=tests/fardata/banks.segments.json))
+endif
 
 $(MODULES)/known.bin: tests/fardata/known.bin | $(MODULES)
 	cp $< $@
@@ -2020,7 +2068,7 @@ $(MK2BOOT_DIR)/mk2boot.bin: tests/target/mk2boot/mk2boot.asm \
 # Zephyr-80 Mk2 transitions image (test-only, BOARD=mk2): the kernel's
 # transition sources assembled for Mk2 - the syscall gate, page zero, the
 # IRQ executive, its vectors, init and code end, the event core, the
-# Mk2 mapping state and the far window - around a bootstrap, stub
+# Mk2 mapping state and the view operations - around a bootstrap, stub
 # dispatchers and a process in the working bank
 # (tests/test_mk2_transitions.py).  The image is the whole 512 KiB
 # flash.  mk1gate is the Mk1 gate on the same harness: the same kernel
@@ -2034,7 +2082,7 @@ MK2TRANS_INC := $(wildcard platform/zephyr80mk2/*/*.inc) \
 MK2TRANS_KERNEL := kernel/syscall/page_zero.asm kernel/syscall/entry.asm \
 	kernel/irq/entry.asm kernel/irq/vectors.asm kernel/irq/init.asm \
 	kernel/event/event_common.asm kernel/memory/mk2/banking.asm \
-	kernel/memory/mk2/far.asm kernel/irq/code_end.asm
+	kernel/memory/mk2/view_ops.asm kernel/irq/code_end.asm
 MK2TRANS_RELS := $(MK2TRANS_DIR)/mk2trans.rel \
 	$(foreach src,$(MK2TRANS_KERNEL),$(MK2TRANS_DIR)/$(subst /,_,$(basename $(src))).rel)
 MK1GATE_KERNEL := kernel/syscall/page_zero.asm kernel/syscall/entry.asm \
@@ -2046,7 +2094,7 @@ MK2TRANS_LINK := -b _CODE=0x2000 -b _DATA=0x4000 -b _PROC=0x6000 \
 	-b _COMMON=0xE000
 
 mk2trans: $(MK2TRANS_DIR)/mk2trans.bin $(MK2TRANS_DIR)/mk1gate.ihx \
-		$(SIM_CORE_LIB)
+		$(MK2TRANS_DIR)/exec/proof.json $(SIM_CORE_LIB)
 	@echo "mk2trans image: $(MK2TRANS_DIR)/mk2trans.bin"
 
 $(MK2TRANS_DIR)/mk2trans.rel: tests/target/mk2trans/mk2trans.asm \
@@ -2084,7 +2132,7 @@ $(MK2TRANS_DIR)/mk1gate.ihx: $(MK1GATE_RELS)
 		-b _PROC=0x0100 -b _COMMON=0xE000 $(MK1GATE_RELS)
 
 # Zephyr-80 Mk2 processes image (test-only, BOARD=mk2): the nucleus's
-# page allocator, page copy, far window, launch gate, process lifecycle,
+# page allocator, page copy, view operations, launch gate, process lifecycle,
 # page loader and extended-memory family built for Mk2 (C with
 # -DKOS_BOARD_MK2 over the Mk2 platform roots), with the transitions
 # image's kernel sources, around a bootstrap, a C syscall dispatcher and
@@ -2133,6 +2181,84 @@ $(MK2PROC_DIR)/mk2proc.bin: $(MK2PROC_RELS)
 		$(MK2PROC_RELS)
 	makebin -s 524288 $(MK2PROC_DIR)/mk2proc.ihx $@
 
+# The transitions image's executable-zone pair (test-only, BOARD=mk2,
+# built by `make mk2trans`): the transitions image's kernel sources, the
+# event core and the production view and activation operations
+# (kernel/memory/mk2/view_ops.asm) included, and zone state
+# (kernel/memory/mk2/view.c), around a bootstrap and a stub dispatcher
+# (tests/target/mk2trans/exec/xp_kernel.asm), and a separately linked program
+# with the SDK's Mk2 veneer engine and banked-call adapter
+# (user/sdk/src/mk2/vcall.asm, bcall.asm): its permanent code at 0100h, its
+# data at 1800h, and three CODE overlays linked at their zone bases in
+# their own record streams (tagged 1xxxxh-3xxxxh; tests/test_mk2_transitions.py
+# places them in SRAM).  SDCC takes a __banked definition's bank (b_<fn>)
+# from the trailing digits of its code segment's name, so segment n's area
+# is _XSEG<n>.  proof.py writes build-mk2trans/exec/proof.json: the
+# measurements, the byte ledger and the source hashes.
+
+MK2EXEC_DIR := $(MK2TRANS_DIR)/exec
+MK2EXEC_SRC := tests/target/mk2trans/exec
+MK2EXEC_KASM := $(MK2EXEC_SRC)/xp_kernel.asm \
+	$(MK2TRANS_KERNEL) \
+	kernel/runtime/sdcc_helpers.asm
+MK2EXEC_KC := kernel/memory/mk2/view.c
+MK2EXEC_PASM := $(MK2EXEC_SRC)/xp_prog.asm $(MK2EXEC_SRC)/xp_veneers.asm \
+	user/sdk/src/mk2/vcall.asm user/sdk/src/mk2/bcall.asm
+MK2EXEC_PC := $(MK2EXEC_SRC)/xp_main.c $(MK2EXEC_SRC)/xp_ova.c \
+	$(MK2EXEC_SRC)/xp_ovb.c $(MK2EXEC_SRC)/xp_ovc.c
+MK2EXEC_CFLAGS := -mz80 -c --nostdinc --Werror -I $(MK2EXEC_SRC)
+MK2EXEC_SEG.xp_ova := --codeseg XSEG1
+MK2EXEC_SEG.xp_ovb := --codeseg XSEG2
+MK2EXEC_SEG.xp_ovc := --codeseg XSEG3
+MK2EXEC_REL = $(MK2EXEC_DIR)/$(1)/$(subst /,_,$(basename $(2))).rel
+MK2EXEC_KRELS := $(foreach src,$(filter-out kernel/irq/code_end.asm,$(MK2EXEC_KASM)) \
+	$(MK2EXEC_KC) kernel/irq/code_end.asm,$(call MK2EXEC_REL,kernel,$(src)))
+MK2EXEC_PRELS := $(foreach src,$(MK2EXEC_PASM) $(MK2EXEC_PC),$(call MK2EXEC_REL,prog,$(src)))
+MK2EXEC_KLINK := -b _CODE=0x2000 -b _DATA=0x4000 -b _COMMON=0xE000
+MK2EXEC_PLINK := -b _CODE=0x0100 -b _DATA=0x1800 -b _XSEG1=0x18000 \
+	-b _XSEG2=0x28000 -b _XSEG3=0x36000
+
+$(MK2EXEC_DIR)/proof.json: $(MK2EXEC_DIR)/xp_kernel.bin \
+		$(MK2EXEC_DIR)/xp_prog.ihx $(MK2EXEC_SRC)/proof.py \
+		$(MK2EXEC_SRC)/xpsim.py $(SIM_CORE_LIB)
+	$(PYTHON) $(MK2EXEC_SRC)/proof.py $(MK2EXEC_DIR)
+
+define MK2EXEC_KASM_RULE
+$(call MK2EXEC_REL,kernel,$(1)): $(1) $(MK2TRANS_INC) kernel/runtime/fastcopy.inc
+	@mkdir -p $(MK2EXEC_DIR)/kernel
+	$(SDASZ80) -plosgff $(MK2TRANS_ASFLAGS) -o $$@ $$<
+endef
+$(foreach src,$(MK2EXEC_KASM),$(eval $(call MK2EXEC_KASM_RULE,$(src))))
+
+define MK2EXEC_KC_RULE
+$(call MK2EXEC_REL,kernel,$(1)): $(1) $(MK2PROC_H)
+	@mkdir -p $(MK2EXEC_DIR)/kernel
+	$(SDCC) $(MK2PROC_CFLAGS) -o $$@ $$<
+endef
+$(foreach src,$(MK2EXEC_KC),$(eval $(call MK2EXEC_KC_RULE,$(src))))
+
+define MK2EXEC_PASM_RULE
+$(call MK2EXEC_REL,prog,$(1)): $(1)
+	@mkdir -p $(MK2EXEC_DIR)/prog
+	$(SDASZ80) -plosgff -Iabi -o $$@ $$<
+endef
+$(foreach src,$(MK2EXEC_PASM),$(eval $(call MK2EXEC_PASM_RULE,$(src))))
+
+define MK2EXEC_PC_RULE
+$(call MK2EXEC_REL,prog,$(1)): $(1) $(MK2EXEC_SRC)/xp.h
+	@mkdir -p $(MK2EXEC_DIR)/prog
+	$(SDCC) $(MK2EXEC_CFLAGS) $(MK2EXEC_SEG.$(notdir $(basename $(1)))) -o $$@ $$<
+endef
+$(foreach src,$(MK2EXEC_PC),$(eval $(call MK2EXEC_PC_RULE,$(src))))
+
+$(MK2EXEC_DIR)/xp_kernel.bin: $(MK2EXEC_KRELS)
+	$(SDLDZ80) -m -w -u -i $(MK2EXEC_DIR)/xp_kernel.ihx $(MK2EXEC_KLINK) \
+		$(MK2EXEC_KRELS)
+	makebin -s 524288 $(MK2EXEC_DIR)/xp_kernel.ihx $@
+
+$(MK2EXEC_DIR)/xp_prog.ihx: $(MK2EXEC_PRELS)
+	$(SDLDZ80) -m -w -u -i $@ $(MK2EXEC_PLINK) $(MK2EXEC_PRELS)
+
 # Zephyr-80 Mk2 production image (BOARD=mk2): the whole nucleus built for
 # Mk2 and laid out in the pages the system DAT maps (architecture 2.7.6,
 # config/residency-mk2.json): the fixed objects at 2000h-5CFFh (system
@@ -2161,7 +2287,7 @@ MK2_ASM_SRCS := start_mk2:boot/mk2/start.asm \
 	platform_irq:kernel/irq/init.asm \
 	event_common:kernel/event/event_common.asm \
 	banking_mk2:kernel/memory/mk2/banking.asm \
-	far_mk2:kernel/memory/mk2/far.asm \
+	view_ops_mk2:kernel/memory/mk2/view_ops.asm \
 	page_copy_mk2:kernel/memory/mk2/page_copy.asm \
 	dat_map_mk2:kernel/memory/mk2/dat_map.asm \
 	cold_call_mk2:kernel/memory/mk2/cold_call.asm \
@@ -2214,8 +2340,8 @@ MK2_LINK := -b _CODE=0x2000 -b _WINDOW=0x6000 -b _COLD1=0x16000 \
 # The target always builds for Mk2: `make mk2` is `make BOARD=mk2`.
 ifeq ($(BOARD),mk2)
 MK2_PROGRAMS := $(addprefix $(EXE_USER_ROOT)/,hello.exe exetest.exe \
-	exe2probe.exe exe2seg.exe exe2big.exe placetest.exe persona.exe \
-	xobject.exe xzone.exe zview.exe zaccept.exe)
+	exe2probe.exe exe2seg.exe exe2big.exe persona.exe \
+	xobject.exe xzone.exe zview.exe zaccept.exe ezaccept.exe ezlow.exe)
 
 mk2: $(MK2_IMAGE) $(MK2_PROGRAMS) $(SIM_CORE_LIB)
 	@echo "mk2 image: $(MK2_IMAGE)"

@@ -10,8 +10,9 @@
 ; Each process has one 8-byte DAT image (_kos_dat_images, indexed by pid):
 ; entry 0 is its page-0 page, entries 1-6 its other pages, entry 7 the
 ; common page.  _kos_dat_running names the running process's image; the
-; working bank holds it unless the program opened its far window
-; (kernel/memory/mk2/far.asm) or a syscall body loaded another image.
+; working bank holds it unless a zone of the program shows a view or an
+; activation (kernel/memory/mk2/view_ops.asm) or a syscall body loaded
+; another image.
 ; -----------------------------------------------------------------------------
 
 	.module banking_mk2
@@ -253,7 +254,7 @@ kos_gate_dat::
 kos_gate_saved_page0::		; system entry 0 before the call
 	.ds	1
 kos_gate_saved_image::		; the caller's working image: its current
-_kos_gate_saved_image::		; mapping, far window included
+_kos_gate_saved_image::		; mapping, views and activations included
 	.ds	2
 kos_gate_open::			; 1 while a crossing is open (0 at boot:
 	.db	0			; the common page is copied from ROM)

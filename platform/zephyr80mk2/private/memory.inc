@@ -14,9 +14,9 @@
 ; The low entry stubs every page-0 image carries (0000h-00FFh).
 KOS_PAGE_ZERO_END       = 0x0100
 KOS_NMI_ENTRY           = 0x0066
-; The far-window vector (RST 28h): JP kos_far_map in every program
-; page-0 image (kernel/memory/mk2/far.asm).
-KOS_FAR_VECTOR          = 0x0028
+; The view vector (RST 28h): JP kos_view_entry in every program
+; page-0 image (kernel/memory/mk2/view_ops.asm).
+KOS_VIEW_VECTOR         = 0x0028
 
 ; The system DAT after the boot (architecture 2.7.6): entry 0 the system
 ; page-0 image (a caller's page 0 for a syscall crossing), entries 1-4 the
@@ -113,7 +113,3 @@ KOS_DAT_COPY_SRC_ENTRY  = 5
 KOS_DAT_COPY_SRC_BASE   = 0xA000
 KOS_DAT_COPY_DST_ENTRY  = 6
 KOS_DAT_COPY_DST_BASE   = 0xC000
-
-; The far window (logical 8000h-BFFFh): working entries 12-13.
-KOS_DAT_FAR_ENTRY       = 12
-KOS_DAT_FAR_BASE        = 0x8000

@@ -11,12 +11,24 @@
  * write a subscription row into the event table themselves (NOTIFY
  * needs a driver).
  *
- * EXEC keeps the ABI block {path, length, args, args_length}; the image
- * has one program (mk2proc_program, in ROM), so the path is not read.
+ * EXEC keeps the ABI block {path, length, args, args_length}; the path is
+ * not read.  The image has one program (mk2proc_program, in ROM), which
+ * process_prepare_program() loads, unless a test has put an EXE container
+ * in the store below: then EXEC runs the container loader,
+ * process_prepare(), whose one FILE is that container.  The store is SRAM
+ * pages the test fills and reserves; the FILE calls (size, seek, read)
+ * stand in for a filesystem driver's FILE (kernel/vfs/vfs.h
+ * vfs_ns_file_call: a read lands straight in the caller's page list), and
+ * a test can make the n-th call fail or return short, refuse the child's
+ * CWD slot, and read back the handles bound and the CWD slots held.  Not
+ * modelled: the namespace (any path names the store), ROMFS EXE entries
+ * and descriptor staging.
  */
 
 #include "kos/syscall.h"
 #include "kos/errno.h"
+#include "kos/object.h"
+#include "kos/protocol.h"
 #include "kos/xmem.h"
 #include "kos/seg.h"
 #include "process.h"
@@ -67,8 +79,8 @@ uint8_t kos_syscall_block_ok(uint16_t addr, uint16_t len)
 }
 
 /* The Mk2 buffer window: 0100h-DFFFh with no wrap.  A buffer is resolved
- * page by page through the caller's mapping, so it may cross the far
- * window's edges. */
+ * page by page through the caller's mapping, so it may cross a zone's
+ * edges. */
 uint8_t kos_syscall_buffer_ok(uint16_t addr, uint16_t len)
 {
 	if (addr < KOS_USER_BUFFER_BASE || addr >= KOS_USER_BUFFER_END) {
@@ -77,9 +89,23 @@ uint8_t kos_syscall_buffer_ok(uint16_t addr, uint16_t len)
 	return len <= (uint16_t)(KOS_USER_BUFFER_END - addr);
 }
 
+/* The container store and the FILE's fault injection (tests). */
+uint8_t mk2proc_store_pages[16];  /* the container's pages, offset >> 13 */
+uint32_t mk2proc_store_size;      /* its bytes; 0: EXEC loads the program */
+uint8_t mk2proc_calls;            /* FILE calls made, counted from 1      */
+uint8_t mk2proc_ops[32];          /* the first calls' KFILE_OP_* values   */
+uint8_t mk2proc_fail_at;          /* the call that fails; 0: none         */
+int16_t mk2proc_fail_result;      /* what it returns                      */
+uint8_t mk2proc_cwd_fail;         /* nonzero: the CWD slot is refused     */
+uint8_t mk2proc_cwd_live;         /* one bit per pid holding a CWD slot   */
+uint8_t mk2proc_bound;            /* handles bound to the store           */
+int16_t mk2proc_exec_result;      /* the last process_prepare() result    */
+static uint32_t mk2proc_pos;
+static struct vfs_handle_entry mk2proc_file;
+
 void vfs_process_exit(uint8_t pid)
 {
-	(void)pid;
+	mk2proc_cwd_live &= (uint8_t)~(uint8_t)(1u << pid);
 }
 
 /* The EXE container loader's VFS and store calls (kernel/process/exec.c):
@@ -98,41 +124,92 @@ int vfs_ns_bind(uint8_t pid, const char *norm, uint16_t flags,
 	(void)pid;
 	(void)norm;
 	(void)flags;
-	(void)type;
-	return -KOS_ENOENT;
+	if (mk2proc_store_size == 0u) {
+		return -KOS_ENOENT;
+	}
+	++mk2proc_bound;
+	mk2proc_file.type = KOS_TYPE_FILE;
+	mk2proc_file.number = 1u;
+	mk2proc_file.endpoint = 0x10u; /* a driver's FILE, not ROMFS */
+	mk2proc_file.object = 1u;
+	mk2proc_pos = 0u;
+	*type = KOS_TYPE_FILE;
+	return 1;
 }
 
 int vfs_ns_unbind(uint8_t pid, uint8_t handle)
 {
 	(void)pid;
 	(void)handle;
-	return -KOS_EINVAL;
+	if (mk2proc_bound == 0u) {
+		return -KOS_EINVAL;
+	}
+	--mk2proc_bound;
+	return 0;
 }
 
 struct vfs_handle_entry *vfs_handle_find(uint8_t pid, uint8_t number)
 {
 	(void)pid;
 	(void)number;
-	return (struct vfs_handle_entry *)0;
+	return (mk2proc_bound != 0u) ? &mk2proc_file
+				     : (struct vfs_handle_entry *)0;
 }
 
+/* KFILE_OP_META (the size at payload 4-7), _SEEK (payload 1-4) and _READ
+ * (up to `length` bytes at the position, straight into `map`/`addr`). */
 int16_t vfs_ns_file_call(uint8_t handle, uint8_t object,
 			 struct kos_ipc_frame *frame, const uint8_t *map,
 			 uint16_t addr, uint16_t length)
 {
+	uint32_t left;
+
 	(void)handle;
 	(void)object;
-	(void)frame;
-	(void)map;
-	(void)addr;
-	(void)length;
-	return -KOS_EINVAL;
+	if (mk2proc_calls < sizeof(mk2proc_ops)) {
+		mk2proc_ops[mk2proc_calls] = frame->op;
+	}
+	if (++mk2proc_calls == mk2proc_fail_at) {
+		return mk2proc_fail_result;
+	}
+	if (frame->op == KFILE_OP_META) {
+		frame->payload[4] = (uint8_t)mk2proc_store_size;
+		frame->payload[5] = (uint8_t)(mk2proc_store_size >> 8);
+		frame->payload[6] = (uint8_t)(mk2proc_store_size >> 16);
+		frame->payload[7] = (uint8_t)(mk2proc_store_size >> 24);
+		return 0;
+	}
+	if (frame->op == KFILE_OP_SEEK) {
+		mk2proc_pos = (uint32_t)frame->payload[1] |
+			      ((uint32_t)frame->payload[2] << 8) |
+			      ((uint32_t)frame->payload[3] << 16) |
+			      ((uint32_t)frame->payload[4] << 24);
+		return 0;
+	}
+	if (frame->op != KFILE_OP_READ) {
+		return -KOS_EINVAL;
+	}
+	left = (mk2proc_pos < mk2proc_store_size)
+		? mk2proc_store_size - mk2proc_pos : 0u;
+	if (length > left) {
+		length = (uint16_t)left;
+	}
+	if (length != 0u) {
+		kos_pages_copy(&mk2proc_store_pages[(uint8_t)(mk2proc_pos >> 13)],
+			       (uint16_t)mk2proc_pos & 0x1FFFu, map, addr,
+			       length);
+	}
+	mk2proc_pos += length;
+	return (int16_t)length;
 }
 
 int vfs_process_start(uint8_t pid, uint8_t parent_pid)
 {
-	(void)pid;
 	(void)parent_pid;
+	if (mk2proc_cwd_fail != 0u) {
+		return -KOS_ENOSPC;
+	}
+	mk2proc_cwd_live |= (uint8_t)(1u << pid);
 	return 0;
 }
 
@@ -213,8 +290,13 @@ static void mk2proc_exec(uint16_t block)
 		kos_syscall_error(KOS_EINVAL);
 		return;
 	}
-	result = process_prepare_program(&mk2proc_program, pid, args,
-					 args_length, &child);
+	if (mk2proc_store_size != 0u) {
+		result = process_prepare("x", pid, args, args_length, &child);
+		mk2proc_exec_result = (int16_t)result;
+	} else {
+		result = process_prepare_program(&mk2proc_program, pid, args,
+						 args_length, &child);
+	}
 	if (result != 0) {
 		kos_syscall_error((uint8_t)(uint16_t)(0u - (uint16_t)result));
 		return;
@@ -243,7 +325,7 @@ void kernel_syscall_dispatch(void)
 		return;
 	}
 	if ((kos_syscall_number >= KOS_SYSCALL_XMEM_ALLOC &&
-	     kos_syscall_number <= KOS_SYSCALL_SEG_MAP) ||
+	     kos_syscall_number <= KOS_SYSCALL_SEG_INFO) ||
 	    kos_syscall_number == KOS_SYSCALL_VIEW_PREPARE ||
 	    kos_syscall_number == KOS_SYSCALL_VIEW_RELEASE) {
 		kos_xmem_dispatch(kos_syscall_number, block);

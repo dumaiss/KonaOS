@@ -15,8 +15,14 @@
 
 $(eval $(call exe_program,hello,user/sdk/examples,hello.c,STACK=256,STAGE=1))
 
-# Far-code demo: fardemo_far.c is compiled into
-# the _FAR1 area and linked at 8000h; the rule declares one FAR_CODE
-# segment for it.
+# Far-code demo: fardemo_far.c is linked at 8000h as segment 1 - on
+# Zephyr-80 the _FAR1 area, one FAR_CODE segment; on Zephyr-80 Mk2 the
+# CODE segment `far` of the CODE zone `exec`.
+ifeq ($(BOARD),mk2)
+$(eval $(call exe_program,fardemo,user/sdk/examples,\
+	fardemo.c fardemo_far.c,STACK=256,STAGE=1,\
+	ZONES=exec=4+2/code,OVERLAYS=far@exec,PLACE=fardemo_far.c=far))
+else
 $(eval $(call exe_program,fardemo,user/sdk/examples,fardemo.c,\
 	FAR1=fardemo_far.c,STACK=256,STAGE=1))
+endif

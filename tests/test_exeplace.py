@@ -18,6 +18,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -27,8 +28,10 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 
+import exemanifest  # noqa: E402
 import exepack  # noqa: E402
 import exeplace  # noqa: E402
+import ihx  # noqa: E402
 from test_hwtest_sim import HwtestReplay  # noqa: E402
 
 BUILD = os.path.join(ROOT, "build", "user")
@@ -376,79 +379,710 @@ class TestResidentFill(unittest.TestCase):
         self.assertEqual(plan.zone[("b.rel", "code")], "home")
 
 
-class TestZones(unittest.TestCase):
-    """A program with data zones (--zones=): the resident zone ends below
-    the lowest zone, and a zone over 8000h-BFFFh leaves no home zone and
-    no far segment."""
+# --- Zephyr-80 Mk2: permanent runs and named segments -----------------------
 
-    def program(self):
-        return [leaf("main", 0x3000), leaf("big", 0x1800)]
+FIXTURES = os.path.join(HERE, "target", "execplace")
+MK2_TOOLS = os.path.join(ROOT, "tools")
+P1 = {"zones": "aux=3+1/code:exec=4+2/code:story=6+1/data",
+      "overlays": "ova@exec:ovb@exec:ovc@aux", "datasegs": "lvl@story",
+      "stack_top": 0x6000,
+      "pins": {"ova.rel": "ova", "ova_asm.rel": "ova", "ovb.rel": "ovb",
+               "ovc.rel": "ovc", "lvl.rel": "lvl"}}
+P1_SOURCES = ("crt0.asm", "bcall.asm", "main.c", "ova.c", "ova_asm.asm",
+              "ovb.c", "ovc.c", "lvl.c")
 
-    def test_the_resident_zone_ends_below_the_lowest_zone(self):
-        pins = {"main.rel": "resident"}
-        plan = fill(self.program(), pins)
-        self.assertEqual(plan.zone[("big.rel", "code")], "resident")
-        plan, edges = exeplace.place(self.program(), 256, set(), pins,
-                                     zones=exepack.parse_zones("buf=2+1"))
-        plan_edges[id(plan)] = edges
-        self.assertEqual(plan.limit, 0x4000)
-        self.assertEqual(plan.zone[("big.rel", "code")], "home")
-        end, _filled = end_of(plan)
-        self.assertLessEqual(end, 0x4000 - exeplace.HEADROOM)
-        self.assertIn("below 4000h", exeplace.report(plan, edges, 256))
 
-    def test_the_lowest_zone_sets_the_limit(self):
-        zones = exepack.parse_zones("hi=3+1:lo=1+1")
-        self.assertEqual(exeplace.zone_geometry(zones), (0x2000, None, None))
-        limit, window, high = exeplace.zone_geometry(
-            exepack.parse_zones("w=4+2"))
-        self.assertEqual((limit, window["name"], high), (0x8000, "w", None))
+class Mk2Program(object):
+    """A fixture program built with the real SDCC, placer, linker, manifest
+    tool and packer: sources from tests/target/execplace or generated text
+    ({name: text}), compiled the way mk/kos.mk compiles a program."""
 
-    def test_resident_pins_over_the_zone_are_an_error_naming_it(self):
-        with self.assertRaises(exeplace.PlaceError) as caught:
-            exeplace.place([leaf("main", 0x4000)], 256, set(),
-                           {"main.rel": "resident"},
-                           zones=exepack.parse_zones("buf=2+1"))
-        self.assertIn("bytes over", str(caught.exception))
-        self.assertIn("below zone 1 'buf' (page 2, 4000h-5FFFh)",
+    def __init__(self, sources=P1_SOURCES, generated=None):
+        self.dir = tempfile.mkdtemp(prefix="kosplace-")
+        self.objects = []
+        for name, text in (generated or {}).items():
+            with open(os.path.join(self.dir, name), "w") as handle:
+                handle.write(text)
+        for name in list(sources) + list(generated or ()):
+            src = (os.path.join(self.dir, name) if name in (generated or {})
+                   else os.path.join(FIXTURES, name))
+            obj = os.path.join(self.dir, os.path.splitext(name)[0] + ".rel")
+            if name.endswith(".asm"):
+                cmd = ["sdasz80", "-o", obj, src]
+            else:
+                cmd = ["sdcc", "-mz80", "-c", "--nostdinc", "--constseg",
+                       "RCONST", "-I", FIXTURES, src, "-o", obj]
+            subprocess.run(cmd, check=True, cwd=self.dir,
+                           stdout=subprocess.DEVNULL)
+            self.objects.append(obj)
+        self.lk = os.path.join(self.dir, "prog.lk")
+        with open(self.lk, "w") as handle:
+            handle.write("\n".join(
+                ["-n", "-m", "-w", "-i %s" % os.path.join(self.dir,
+                                                          "prog.ihx"),
+                 "-b _KOS_SDK_DATA = 0x0100", "-b _CODE = 0x015D"] +
+                self.objects + ["-e"]) + "\n")
+        self.place = os.path.join(self.dir, "place")
+
+    def obj(self, name):
+        return os.path.join(self.dir, name)
+
+    def placed(self, stack=256, zones="", overlays="", datasegs="",
+               stack_top=0xE000, pins=None, permanent=(), declared=()):
+        """exeplace's Mk2 placed link; the placement (or None)."""
+        return exeplace.placed_link_mk2(
+            self.lk, self.place, stack, set(self.obj(p) for p in permanent),
+            {self.obj(k): v for k, v in (pins or {}).items()},
+            set(self.obj(d) for d in declared), exeplace.HEADROOM,
+            exepack.parse_zones(zones), overlays, datasegs, stack_top)
+
+    def build(self, stack=256, **kw):
+        """Place, link, write the manifest and pack: (placement, report)."""
+        placement = self.placed(stack, **kw)
+        subprocess.run(["sdldz80", "-f", os.path.join(self.place,
+                                                      "placed.lk")],
+                       check=True, cwd=self.dir, stdout=subprocess.DEVNULL)
+        manifest = exemanifest.build_manifest(
+            os.path.join(self.dir, "prog.map"), "prog.exe", "kos_entry",
+            stack, "kos_scratch:16", None, None,
+            os.path.join(self.place, "placement.json"),
+            kw.get("zones") or None, kw.get("stack_top", 0xE000))
+        self.manifest = os.path.join(self.dir, "prog.json")
+        with open(self.manifest, "w") as handle:
+            json.dump(manifest, handle)
+        self.exe = os.path.join(self.dir, "prog.exe")
+        report = exepack.pack(self.manifest, self.exe, board="mk2")
+        return placement, report
+
+    def symbols(self):
+        with open(os.path.join(self.dir, "prog.map")) as handle:
+            return ihx.parse_map_symbols(handle.read())
+
+    def payload(self, report, segment_id):
+        with open(self.exe, "rb") as handle:
+            data = handle.read()
+        row = [r for r in report["segments"] if r["id"] == segment_id][0]
+        return data[row["payload_offset"]:
+                    row["payload_offset"] + row["image_size"]]
+
+
+def mk2_program(test, *args, **kw):
+    program = Mk2Program(*args, **kw)
+    test.addCleanup(shutil.rmtree, program.dir)
+    return program
+
+
+class TestMk2Segments(unittest.TestCase):
+    """Two overlays sharing an 8000h CODE zone, a third in a 6000h CODE
+    zone of another width, a bound DATA segment at C000h and the stack low
+    at 6000h, linked with no relocation: each segment at its zone base,
+    every crossing through a veneer."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.program = Mk2Program()
+        cls.placement, cls.report = cls.program.build(**P1)
+        cls.sym = cls.program.symbols()
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.program.dir)
+
+    def test_segments_take_their_declared_ids_zones_and_bases(self):
+        rows = [(s["id"], s["name"], s["kind"], s["zone_name"], s["base"],
+                 s["width"]) for s in self.placement["segments"]]
+        self.assertEqual(rows, [
+            (1, "ova", "CODE", "exec", 0x8000, 0x4000),
+            (2, "ovb", "CODE", "exec", 0x8000, 0x4000),
+            (3, "ovc", "CODE", "aux", 0x6000, 0x2000),
+            (4, "lvl", "DATA", "story", 0xC000, 0x2000)])
+        for segment in self.placement["segments"]:
+            self.assertEqual(self.sym["s_" + segment["area"]],
+                             segment["base"], segment["name"])
+        out = [(r["id"], r["kind"], r["zone"], r["link_base"])
+               for r in self.report["segments"]]
+        self.assertEqual(out, [(1, "CODE", 2, 0x8000), (2, "CODE", 2, 0x8000),
+                               (3, "CODE", 1, 0x6000), (4, "DATA", 3, 0xC000)])
+        self.assertEqual(self.report["header"]["stack_top"], 0x6000)
+        self.assertEqual(self.report["header"]["format_version"], 4)
+        dump = exepack.dump(self.program.exe)
+        self.assertIn("zones 3+1/code 4+2/code 6+1/data -", dump)
+
+    def test_permanent_code_and_the_stack_stay_below_the_zones(self):
+        self.assertEqual([(r["start"], r["end"])
+                          for r in self.placement["runs"]],
+                         [(0x0100, 0x5F00)])
+        stack = self.report["stack"]
+        self.assertEqual((stack["base"], stack["top"]), (0x5F00, 0x6000))
+        end = 0x100 + self.report["image"]["size"] + self.report["bss"]["size"]
+        self.assertLessEqual(end, stack["base"])
+
+    def word(self, payload, base, address):
+        return payload[address - base] | (payload[address - base + 1] << 8)
+
+    def test_every_crossing_takes_a_veneer_and_permanent_calls_are_direct(self):
+        veneers = {v["target"]: v["segment"]
+                   for v in self.placement["veneers"]}
+        self.assertEqual(veneers, {"_a_entry": 1, "_b_entry": 2,
+                                   "_c_entry": 3, "_a_back": 1})
+        a = self.program.payload(self.report, 1)
+        b = self.program.payload(self.report, 2)
+        c = self.program.payload(self.report, 3)
+        calls_a = [self.word(a, 0x8000, 0x8000 + i + 1)
+                   for i in range(len(a) - 2) if a[i] == 0xCD]
+        self.assertIn(self.sym["__vn_b_entry"], calls_a)   # same zone
+        self.assertIn(self.sym["__vn_c_entry"], calls_a)   # other zone
+        self.assertIn(self.sym["_perm_add"], calls_a)      # permanent
+        self.assertNotIn(self.sym["_b_entry"], calls_a)
+        cond = self.sym["_a_cond"] - 0x8000
+        self.assertEqual(a[cond + 1], 0xCC)                # CALL Z
+        self.assertEqual(self.word(a, 0x8000, self.sym["_a_cond"] + 2),
+                         self.sym["__vn_b_entry"])
+        self.assertEqual(a[cond + 4], 0xD2)                # JP NC
+        self.assertEqual(self.word(a, 0x8000, self.sym["_a_cond"] + 5),
+                         self.sym["__vn_b_entry"])
+        self.assertEqual(a[cond + 7], 0xC3)                # tail JP
+        self.assertEqual(self.word(a, 0x8000, self.sym["_a_cond"] + 8),
+                         self.sym["__vn_c_entry"])
+        for payload, base in ((b, 0x8000), (c, 0x6000)):
+            calls = [self.word(payload, base, base + i + 1)
+                     for i in range(len(payload) - 2) if payload[i] in
+                     (0xCD, 0xC3)]
+            self.assertIn(self.sym["__vn_a_back"], calls)
+        for veneer in self.placement["veneers"]:
+            self.assertLess(self.sym[veneer["veneer"]], 0x2000)
+
+    def test_the_veneer_descriptors_are_segment_and_target(self):
+        with open(self.program.exe, "rb") as handle:
+            data = handle.read()
+        image = data[40:40 + self.report["image"]["size"]]
+        for veneer in self.placement["veneers"]:
+            at = self.sym[veneer["veneer"]] - 0x100
+            self.assertEqual(image[at], 0xCD)
+            self.assertEqual(image[at + 1] | (image[at + 2] << 8),
+                             self.sym["kos_vcall"])
+            self.assertEqual(image[at + 3], veneer["segment"])
+            self.assertEqual(image[at + 4] | (image[at + 5] << 8),
+                             self.sym[veneer["target"]])
+        fixed = self.placement["fixed"]
+        # The SDK area, four veneers, the bank table and the segment
+        # start hook (JP kos_vcall_init).
+        self.assertEqual(fixed["run0"], 0x5D + 6 * 4 + 8 + 3)
+        self.assertEqual(self.sym["kos_seg_start"] + 3,
+                         self.sym["_kos_bank_segments"] + 8 + 3)
+
+    def test_banked_entries_take_their_segment_ordinal(self):
+        """The bank symbol b_<fn> of a __banked definition is its CODE
+        segment's ordinal; the table maps each ordinal to its segment id;
+        the banked call names no veneer and roots nothing."""
+        self.assertEqual(self.sym["b_c_banked"], 3)
+        table = self.placement["bank_table"]
+        self.assertEqual(table["ordinal_to_segment"], [1, 2, 3, 0, 0, 0, 0, 0])
+        at = self.sym[table["symbol"]] - 0x100
+        with open(self.program.exe, "rb") as handle:
+            image = handle.read()[40:]
+        self.assertEqual(list(image[at:at + 8]), [1, 2, 3, 0, 0, 0, 0, 0])
+        self.assertNotIn("_c_banked", [v["target"]
+                                       for v in self.placement["veneers"]])
+
+    def test_the_bound_data_segment_carries_its_table_and_zeroed_tail(self):
+        lvl = self.program.payload(self.report, 4)
+        self.assertEqual(lvl[:8], bytes(range(1, 9)))
+        row = self.report["segments"][3]
+        self.assertEqual((row["image_size"], row["bss_size"]), (256, 64))
+
+    def test_the_generated_rule_holds_on_the_placed_objects(self):
+        self.assertEqual(exeplace.verify(self.placement["objects"], "mk2"), [])
+        moved = []
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        for path in self.placement["objects"]:
+            with open(path, "rb") as handle:
+                text = handle.read().decode("latin-1")
+            text = text.replace("S __vn_b_entry Ref", "S _b_entry Ref")
+            target = os.path.join(tmp, os.path.basename(path))
+            with open(target, "wb") as handle:
+                handle.write(text.encode("latin-1"))
+            moved.append(target)
+        problems = exeplace.verify(moved, "mk2")
+        self.assertTrue(any("_b_entry from CODE segment 1 into CODE "
+                            "segment 2" in p for p in problems), problems)
+
+    def test_the_report_and_declaration_name_every_segment(self):
+        with open(os.path.join(self.program.place, "placement.txt")) as h:
+            text = h.read()
+        self.assertIn("declaration: ZONES=aux=3+1/code:exec=4+2/code:"
+                      "story=6+1/data OVERLAYS=ova@exec:ovb@exec:ovc@aux "
+                      "DATASEGS=lvl@story PLACE=ova.rel=ova:ova_asm.rel=ova:"
+                      "ovb.rel=ovb:ovc.rel=ovc:lvl.rel=lvl STACK=256 "
+                      "STACK_TOP=0x6000", text)
+        self.assertIn("segment 2 'ovb' CODE in zone 2 at 8000h", text)
+        self.assertIn("_a_back -> 1 'ova'", text)
+
+
+class TestMk2Streams(unittest.TestCase):
+    """The packer separates the record streams of the areas sharing a zone
+    by the modules that wrote them, not by address."""
+
+    def setUp(self):
+        self.program = mk2_program(self)
+        self.placement, self.report = self.program.build(**P1)
+
+    def relink(self, edit):
+        lk = os.path.join(self.program.place, "placed.lk")
+        with open(lk) as handle:
+            lines = handle.read().splitlines()
+        with open(lk, "w") as handle:
+            handle.write("\n".join(edit(lines)) + "\n")
+        subprocess.run(["sdldz80", "-f", lk], check=True,
+                       cwd=self.program.dir, stdout=subprocess.DEVNULL)
+        return edit
+
+    def test_a_different_link_order_gives_the_same_segment_payloads(self):
+        digests = {s["id"]: s["sha256"] for s in self.report["segments"]}
+        with open(os.path.join(self.program.dir, "prog.ihx")) as handle:
+            before = handle.read()
+
+        def swap(lines):
+            a = [i for i, l in enumerate(lines) if l.endswith("_ovb.rel")][0]
+            b = [i for i, l in enumerate(lines) if l.endswith("_ovc.rel")][0]
+            lines[a], lines[b] = lines[b], lines[a]
+            return lines
+        self.relink(swap)
+        with open(self.program.manifest) as handle:
+            manifest = json.load(handle)
+        manifest["placement"]["objects"] = swap(
+            manifest["placement"]["objects"])
+        with open(self.program.manifest, "w") as handle:
+            json.dump(manifest, handle)
+        with open(os.path.join(self.program.dir, "prog.ihx")) as handle:
+            self.assertNotEqual(handle.read(), before)
+        report = exepack.pack(self.program.manifest, self.program.exe,
+                              board="mk2")
+        self.assertEqual({s["id"]: s["sha256"] for s in report["segments"]},
+                         digests)
+
+    def test_a_missing_stream_byte_is_refused_naming_its_address(self):
+        ihx_path = os.path.join(self.program.dir, "prog.ihx")
+        with open(ihx_path) as handle:
+            records = handle.read().splitlines()
+        kept = [r for r in records if not r.startswith(":") or
+                int(r[3:7], 16) != 0x8000 or records.index(r) !=
+                [i for i, x in enumerate(records)
+                 if x[3:7] == "8000"][-1]]
+        with open(ihx_path, "w") as handle:
+            handle.write("\n".join(kept) + "\n")
+        with self.assertRaises(exepack.ExeError) as caught:
+            exepack.pack(self.program.manifest, self.program.exe, board="mk2")
+        self.assertIn("at 8000h, the placed objects own 2", str(caught.exception))
+
+    def test_without_the_placed_objects_overlapping_areas_are_refused(self):
+        with open(self.program.manifest) as handle:
+            manifest = json.load(handle)
+        del manifest["placement"]
+        with open(self.program.manifest, "w") as handle:
+            json.dump(manifest, handle)
+        with self.assertRaises(exepack.ExeError) as caught:
+            exepack.pack(self.program.manifest, self.program.exe, board="mk2")
+        self.assertIn("overlapping areas need the placed objects",
                       str(caught.exception))
 
-    def test_a_zone_over_the_window_refuses_a_pin_there(self):
+    def test_a_hand_manifest_with_the_same_fields_packs_the_same_file(self):
+        with open(self.program.exe, "rb") as handle:
+            generated = handle.read()
+        sym = self.program.symbols()
+        zones = exepack.parse_zones(P1["zones"])
+        hand = {
+            "format": "exe-v2", "name": "prog.exe", "input": "prog.ihx",
+            "map": "prog.map", "entry": "kos_entry",
+            "entry_offset": sym["kos_entry"] - 0x100,
+            "image_size": sym["s__DATA"] - 0x100,
+            "bss_size": sym["l__DATA"], "stack_size": 256,
+            "stack_top": 0x6000,
+            "scratch": {"symbol": "kos_scratch", "size": 16},
+            "zones": zones,
+            "segments": [
+                {"id": 1, "kind": "CODE", "zone": 2, "area": "_XSEG1",
+                 "bss_area": "_XSEG1B"},
+                {"id": 2, "kind": "CODE", "zone": 2, "area": "_XSEG2",
+                 "bss_area": "_XSEG2B"},
+                {"id": 3, "kind": "CODE", "zone": 1, "area": "_XSEG3",
+                 "bss_area": "_XSEG3B"},
+                {"id": 4, "kind": "DATA", "zone": 3, "area": "_DSEG4",
+                 "bss_area": "_DSEG4B"}],
+            "placement": {"objects": self.placement["objects"]}}
+        path = os.path.join(self.program.dir, "hand.json")
+        with open(path, "w") as handle:
+            json.dump(hand, handle)
+        out = os.path.join(self.program.dir, "hand.exe")
+        exepack.pack(path, out, board="mk2")
+        with open(out, "rb") as handle:
+            self.assertEqual(handle.read(), generated)
+        for row, error in (({"kind": "FAR_CODE"}, "EXE_EXEC_ERR_SEG_KIND"),
+                           ({"zone": 3}, "EXE_EXEC_ERR_ZONE"),
+                           ({"zone": 1}, "EXE_EXEC_ERR_SEGMENT"),
+                           ({"zone": 0}, "EXE_EXEC_ERR_ZONE"),
+                           ({"id": 3}, "EXE_EXEC_ERR_SEGMENT"),
+                           ({"area": "_XSEG2"}, "EXE_EXEC_ERR_ARG"),
+                           ({"bss_size": 4}, "EXE_EXEC_ERR_ARG"),
+                           ({"flags": 1}, "EXE_EXEC_ERR_ARG")):
+            bad = json.loads(json.dumps(hand))
+            bad["segments"][0].update(row)
+            with open(path, "w") as handle:
+                json.dump(bad, handle)
+            with self.assertRaises(exepack.ExeError, msg=row) as caught:
+                exepack.pack(path, out, board="mk2")
+            self.assertEqual(caught.exception.code, error, row)
+
+
+class TestMk2Determinism(unittest.TestCase):
+    def test_a_repeated_build_gives_the_same_container(self):
+        program = mk2_program(self)
+        _placement, first = program.build(**P1)
+        _placement, second = program.build(**P1)
+        self.assertEqual(first, second)
+
+    def test_a_repeated_placement_writes_nothing(self):
+        program = mk2_program(self)
+        first = program.placed(**P1)
+        files = []
+        for root, _dirs, names in os.walk(program.place):
+            files += [os.path.join(root, n) for n in names]
+        for path in files:
+            os.utime(path, (1, 1))
+        second = program.placed(**P1)
+        self.assertEqual(first, second)
+        for path in files:
+            self.assertEqual(os.stat(path).st_mtime, 1, path)
+
+
+def big(name, size, calls=()):
+    """A generated C module whose code is `size` bytes of reserved space
+    plus calls to `calls`."""
+    lines = ["int %s(int x);" % c for c in calls]
+    body = "".join("    x += %s(x);\n" % c for c in calls)
+    lines.append("int %s(int x)\n{\n%s    __asm\n    .ds %d\n    __endasm;\n"
+                 "    return x;\n}\n" % (name, body, size))
+    return "\n".join(lines)
+
+
+class TestMk2Layouts(unittest.TestCase):
+    """Flexible stack and permanent runs."""
+
+    def test_16k_permanent_40k_data_8k_common_with_the_stack_at_4000h(self):
+        program = mk2_program(self, ("crt0.asm",), {
+            "main.c": "extern const unsigned char tab[30000];\n"
+                      "extern unsigned char work[2048];\n"
+                      "int perm(int x);\nint main(void)\n{\n"
+                      "    return tab[1] + work[2] + perm(3);\n}\n",
+            "perm.c": big("perm", 12000) + "unsigned char work[2048];\n",
+            "tab.c": "const unsigned char tab[30000] = { 9, 8, 7 };\n"})
+        placement, report = program.build(
+            stack=768, zones="story=2+5/data", datasegs="tab@story",
+            stack_top=0x4000, pins={"tab.rel": "tab"})
+        self.assertEqual([(r["start"], r["end"]) for r in placement["runs"]],
+                         [(0x0100, 0x3D00)])
+        self.assertEqual(report["header"]["stack_top"], 0x4000)
+        self.assertEqual(list(report["header"]["zones"]), [0x6A, 0, 0, 0])
+        self.assertEqual(report["stack"], {"size": 768, "base": 0x3D00,
+                                           "top": 0x4000})
+        end = 0x100 + report["image"]["size"] + report["bss"]["size"]
+        self.assertGreater(end, 0x3000)
+        self.assertLessEqual(end, 0x3D00)
+        row = report["segments"][0]
+        self.assertEqual((row["kind"], row["link_base"], row["image_size"]),
+                         ("DATA", 0x4000, 30000))
+        self.assertEqual(program.payload(report, 1)[:3], bytes((9, 8, 7)))
+
+    def test_a_low_stack_with_two_code_zones(self):
+        program = mk2_program(self, ("crt0.asm",), {
+            "main.c": "int f1(int x);\nint f2(int x);\nint main(void)\n"
+                      "{\n    return f1(1) + f2(2);\n}\n",
+            "f1.c": big("f1", 9000, ["f2"]), "f2.c": big("f2", 5000)})
+        placement, report = program.build(
+            stack=512, zones="exec=2+2/code:aux=5+1/code:story=6+1/data",
+            overlays="one@exec:two@aux", stack_top=0x4000,
+            pins={"f1.rel": "one", "f2.rel": "two"})
+        self.assertEqual([(r["start"], r["end"]) for r in placement["runs"]],
+                         [(0x0100, 0x3E00)])
+        self.assertEqual([(r["zone"], r["link_base"], r["image_size"] > 9000)
+                          for r in report["segments"]],
+                         [(1, 0x4000, True), (2, 0xA000, False)])
+
+    def test_the_conventional_stack_splits_permanent_around_a_code_zone(self):
+        """Permanent fills 0100h-7FFFh and C000h up to the stack: an
+        internal BSS area is zero payload, the last run ends with the BSS
+        tail."""
+        program = mk2_program(self, ("crt0.asm",), {
+            "main.c": "int f1(int x);\nextern unsigned char low[20000];\n"
+                      "extern unsigned char high[3000];\nint main(void)\n"
+                      "{\n    return f1(low[0] + high[1]);\n}\n",
+            "big.c": big("p1", 9000) + "unsigned char low[20000];\n",
+            "hi.c": big("p2", 5000) + "unsigned char high[3000];\n",
+            "f1.c": big("f1", 4000)})
+        placement, report = program.build(
+            zones="exec=4+2/code", overlays="one@exec",
+            pins={"f1.rel": "one"})
+        runs = [(r["start"], r["end"], r["data_area"])
+                for r in placement["runs"]]
+        self.assertEqual(runs, [(0x0100, 0x8000, "_RDATA"),
+                                (0xC000, 0xDF00, "_DATA")])
+        sym = program.symbols()
+        self.assertGreaterEqual(sym["s__DATA"], 0xC000)
+        self.assertEqual(report["image"]["size"], sym["s__DATA"] - 0x100)
+        self.assertLess(sym["s__RDATA"], 0x8000)
+        with open(program.exe, "rb") as handle:
+            data = handle.read()
+        image = data[40:40 + report["image"]["size"]]
+        self.assertEqual(image[0x8000 - 0x100:0xC000 - 0x100], bytes(0x4000))
+
+    def test_a_plain_program_that_fits_links_as_written(self):
+        program = mk2_program(self, ("crt0.asm",), {
+            "main.c": "int main(void)\n{\n    return 0;\n}\n"})
+        self.assertIsNone(program.placed())
+        with open(program.lk) as a, open(os.path.join(program.place,
+                                                      "placed.lk")) as b:
+            self.assertEqual(a.read(), b.read())
+
+    def test_a_plain_program_with_permanent_banked_code_gets_the_table(self):
+        """Every __banked definition permanent (ordinal 0) and no CODE
+        segment: the program links as written plus an all-zero bank
+        table, which the adapter's archive member reads."""
+        program = mk2_program(self, ("crt0.asm", "bcall.asm"), {
+            "main.c": "int f(int x) __banked;\n"
+                      "int f(int x) __banked\n{\n    return x;\n}\n"
+                      "int main(void)\n{\n    return f(1);\n}\n"})
+        self.assertIsNone(program.placed())
+        with open(program.lk) as a, open(os.path.join(program.place,
+                                                      "placed.lk")) as b:
+            written, placed = a.read().splitlines(), b.read().splitlines()
+        self.assertEqual([line for line in placed
+                          if not line.endswith("banktable.rel")], written)
+        subprocess.run(["sdldz80", "-f", os.path.join(program.place,
+                                                      "placed.lk")],
+                       check=True, cwd=program.dir, stdout=subprocess.DEVNULL)
+        sym = program.symbols()
+        self.assertIn("_kos_bank_segments", sym)
+        self.assertNotIn("kos_seg_start", sym)
+
+    def test_archive_members_of_one_name_are_two_modules(self):
+        members = exeplace.unique_members(
+            [("a.rel", "x"), ("b.rel", "y"), ("a.rel", "z")])
+        self.assertEqual(members, [("a.rel", "x"), ("b.rel", "y"),
+                                   ("a.rel#2", "z")])
+
+    def test_an_oversized_plain_program_gets_a_complete_plan(self):
+        program = mk2_program(self, ("crt0.asm",), {
+            "main.c": "int m1(int x);\nint m2(int x);\nint m3(int x);\n"
+                      "int m4(int x);\nint main(void)\n{\n    return "
+                      "m1(1) + m2(2) + m3(3) + m4(4);\n}\n",
+            "m1.c": big("m1", 15000), "m2.c": big("m2", 15000),
+            "m3.c": big("m3", 15000), "m4.c": big("m4", 15000)})
+        placement, report = program.build()
+        self.assertTrue(placement["auto"])
+        decl = placement["declaration"]
+        self.assertEqual(decl["ZONES"], "exec=4+2/code")
+        self.assertEqual(decl["OVERLAYS"], "ovl1@exec:ovl2@exec")
+        self.assertEqual(len(decl["PLACE"].split(":")), 2)
+        self.assertEqual([r["kind"] for r in report["segments"]],
+                         ["CODE", "CODE"])
+        self.assertEqual(report["zones"], exepack.parse_zones("exec=4+2/code"))
+        where = sorted(w for u, w in placement["units"].items()
+                       if re.search(r"_m\d\.rel$", u))
+        self.assertEqual(where, ["ovl1", "ovl2", "permanent", "permanent"])
+
+    def test_an_explicit_layout_gains_no_implicit_zone(self):
+        program = mk2_program(self, ("crt0.asm",), {
+            "main.c": "int m1(int x);\nint m2(int x);\nint main(void)\n"
+                      "{\n    return m1(1) + m2(2);\n}\n",
+            "m1.c": big("m1", 20000), "m2.c": big("m2", 20000)})
         with self.assertRaises(exeplace.PlaceError) as caught:
-            exeplace.place(self.program(), 256, set(),
-                           {"main.rel": "resident", "big.rel": "home"},
-                           zones=exepack.parse_zones("win=5+1"))
-        self.assertIn("big.rel: pinned to home", str(caught.exception))
-        self.assertIn("zone 1 'win' (page 5, A000h-BFFFh)",
+            program.placed(zones="story=1+3/data")
+        self.assertIn("declares no CODE segment", str(caught.exception))
+        self.assertIn("an explicit layout gains no implicit zone",
                       str(caught.exception))
 
-    def test_a_zone_over_the_window_keeps_everything_resident(self):
-        zones = exepack.parse_zones("win=4+1")
-        plan, _edges = exeplace.place(self.program(), 256, set(),
-                                      {"main.rel": "resident"}, zones=zones)
-        self.assertEqual(plan.zone[("big.rel", "code")], "resident")
-        with self.assertRaises(exeplace.PlaceError) as caught:
-            exeplace.place([leaf("main", 0x3000), leaf("big", 0x6000)],
-                           256, set(), {"main.rel": "resident"},
-                           zones=zones)
-        self.assertIn("leaves no home zone or far segment",
+
+class TestMk2Refusals(unittest.TestCase):
+    """Every unsafe edge and geometry is refused with its module, symbol,
+    segment and zone."""
+
+    def refusal(self, error=exeplace.PlaceError, generated=None, **kw):
+        sources = P1_SOURCES if generated is None else ("crt0.asm",)
+        program = mk2_program(self, sources, generated)
+        args = dict(P1)
+        args.update(kw)
+        with self.assertRaises(error) as caught:
+            program.placed(**args)
+        return str(caught.exception)
+
+    def test_a_static_function_address_keeps_its_module_permanent(self):
+        message = self.refusal(generated={
+            "main.c": "void *hook(void);\nint main(void)\n{\n    return "
+                      "hook() != 0;\n}\n",
+            "ova.c": "static int cb(void)\n{\n    return 1;\n}\n"
+                     "void *hook(void)\n{\n    return (void *)cb;\n}\n"},
+            zones="exec=4+2/code", overlays="ova@exec", datasegs="",
+            stack_top=0xE000, pins={"ova.rel": "ova"})
+        self.assertIn("ova.rel: pinned to segment 'ova', but its code is "
+                      "permanent: its code loads the address of its own "
+                      "label _CODE", message)
+
+    def test_an_address_taken_by_other_code_keeps_the_target_permanent(self):
+        message = self.refusal(generated={
+            "main.c": "int a_back(int x);\nvoid *grab(void)\n{\n    return "
+                      "(void *)a_back;\n}\nint main(void)\n{\n    return "
+                      "grab() != 0;\n}\n",
+            "ova.c": "int a_back(int x)\n{\n    return x;\n}\n"},
+            zones="exec=4+2/code", overlays="ova@exec", datasegs="",
+            stack_top=0xE000, pins={"ova.rel": "ova"})
+        self.assertIn("main.rel takes the address of _a_back", message)
+
+    def test_a_function_pointer_table_keeps_its_target_permanent(self):
+        message = self.refusal(generated={
+            "main.c": "int a_back(int x);\nint (*const tab[1])(int) = "
+                      "{ a_back };\nint main(void)\n{\n    return "
+                      "tab[0](1);\n}\n",
+            "ova.c": "int a_back(int x)\n{\n    return x;\n}\n"},
+            zones="exec=4+2/code", overlays="ova@exec", datasegs="",
+            stack_top=0xE000, pins={"ova.rel": "ova"})
+        self.assertIn("function pointers in the constants of", message)
+        self.assertIn("name _a_back", message)
+
+    def test_a_declared_library_callback_cannot_leave_permanent(self):
+        message = self.refusal(declared=("ovb.rel",))
+        self.assertIn("ovb.rel: pinned to segment 'ovb'", message)
+        self.assertIn("the SDK declares it reached through function "
+                      "pointers", message)
+
+    def test_a_permanent_source_and_its_closure_stay_permanent(self):
+        message = self.refusal(permanent=("main.rel",))
+        self.assertIn("pinned to segment", message)
+        self.assertIn("reached from", message)
+        self.assertIn("main.rel (PERMANENT= source)", message)
+
+    def test_a_constant_pointer_into_a_data_segment_is_refused(self):
+        message = self.refusal(generated={
+            "main.c": "extern const unsigned char lvl_table[256];\n"
+                      "const unsigned char *const where = lvl_table;\n"
+                      "int main(void)\n{\n    return *where;\n}\n",
+            "lvl.c": "const unsigned char lvl_table[256] = { 1 };\n"},
+            zones="story=6+1/data", overlays="", datasegs="lvl@story",
+            stack_top=0xC000, pins={"lvl.rel": "lvl"})
+        self.assertIn("main.rel (const, permanent): addr _lvl_table from "
+                      "permanent into lvl: a data address into segment "
+                      "'lvl'", message)
+
+    def test_a_data_segment_source_holds_no_code(self):
+        message = self.refusal(pins=dict(P1["pins"], **{"ovc.rel": "lvl"}))
+        self.assertIn("ovc.rel: pinned to DATA segment 'lvl', but it holds",
+                      message)
+
+    def test_an_overlay_larger_than_its_zone_is_refused(self):
+        message = self.refusal(generated={
+            "main.c": "int f1(int x);\nint main(void)\n{\n    return "
+                      "f1(1);\n}\n",
+            "f1.c": big("f1", 9000)},
+            zones="aux=3+1/code", overlays="one@aux", datasegs="",
+            stack_top=0xE000, pins={"f1.rel": "one"})
+        self.assertIn("segment 'one' holds 9", message)
+        self.assertIn("over its 8192-byte zone aux", message)
+
+    def test_the_stack_on_a_zone_page_is_refused(self):
+        message = self.refusal(exepack.ExeError, stack_top=0xE000)
+        self.assertIn("zone 3 'story' (page 6, C000h-DFFFh) holds stack "
+                      "bytes (256-byte stack, DF00h-DFFFh)", message)
+        message = self.refusal(exepack.ExeError, stack_top=0xE001)
+        self.assertIn("stack top E001h", message)
+
+    def test_segment_declarations_name_their_zone_and_use(self):
+        for overlays, words in (("ova@story", "a DATA zone"),
+                                ("ova@nowhere", "names no zone"),
+                                ("ova@exec:ova@aux", "twice"),
+                                ("Ova@exec", "is not name@zone")):
+            message = self.refusal(exepack.ExeError, overlays=overlays)
+            self.assertIn(words, message, overlays)
+        message = self.refusal(pins=dict(P1["pins"], **{"ovb.rel": "ovz"}))
+        self.assertIn("ovb.rel=ovz names no declared segment", message)
+
+    def test_more_than_eight_rows_are_refused(self):
+        with self.assertRaises(exepack.ExeError) as caught:
+            exepack.parse_segments(":".join("s%d@exec" % i for i in range(7)),
+                                   "d@story",
+                                   exepack.parse_zones(P1["zones"]), blobs=1)
+        self.assertIn("8 segments and 1 BLOBS rows exceed the 8-row table",
                       str(caught.exception))
-        self.assertIn("zone 1 'win'", str(caught.exception))
 
-    def test_a_program_fits_its_bank_only_below_its_lowest_zone(self):
-        mods = [leaf("main", 0x3000)]
-        self.assertTrue(exeplace.fits_bank(mods, 256))
-        self.assertTrue(exeplace.fits_bank(
-            mods, 256, exepack.parse_zones("buf=2+1")))
-        self.assertFalse(exeplace.fits_bank(
-            mods, 256, exepack.parse_zones("buf=1+1")))
+    def test_the_zephyr_80_layout_names_its_migration(self):
+        message = self.refusal(pins=dict(P1["pins"], **{"ovb.rel": "far1"}))
+        self.assertIn("ovb.rel=far1 is the Zephyr-80 layout", message)
+        self.assertIn("OVERLAYS=far1@exec PLACE=", message)
+        message = self.refusal(pins=dict(P1["pins"], **{"ovb.rel":
+                                                         "resident"}))
+        self.assertIn("PLACE=", message)
+        self.assertIn("=permanent", message)
+        message = self.refusal(generated={
+            "main.c": "int main(void)\n{\n    return 0;\n}\n",
+            "far.asm": "\t.module far\n\t.area _FAR1\n\tret\n"},
+            zones="", overlays="", datasegs="", stack_top=0xE000, pins={})
+        self.assertIn("area _FAR1 is the Zephyr-80 far layout", message)
 
-    def test_the_zones_option_reaches_the_placer(self):
-        zones, rest = exeplace.zone_args(["a.rel", "--zones=buf=2+1",
-                                          "b.rel=home"])
-        self.assertEqual(rest, ["a.rel", "b.rel=home"])
-        self.assertEqual(zones, exepack.parse_zones("buf=2+1"))
-        self.assertEqual(exeplace.zone_args(["a.rel"]), ([], ["a.rel"]))
+    def test_a_relative_branch_into_another_segment_is_refused(self):
+        message = self.refusal(generated={
+            "main.c": "int a_entry(int x);\nint main(void)\n{\n    return "
+                      "a_entry(1);\n}\n",
+            "ova.c": "int a_entry(int x)\n{\n    return x;\n}\n",
+            "ovb.asm": "\t.module ovb\n\t.globl _a_entry\n\t.area _CODE\n"
+                       "_b_hop::\n\tjr _a_entry\n"},
+            zones="exec=4+2/code", overlays="ova@exec:ovb@exec",
+            datasegs="", stack_top=0xE000,
+            pins={"ova.rel": "ova", "ovb.rel": "ovb"})
+        self.assertIn("ovb.rel (code, ovb): relative _a_entry from ovb into "
+                      "ova: a relative branch (JR/DJNZ) cannot go through a "
+                      "veneer", message)
+
+    def test_an_unresolved_reference_is_refused(self):
+        message = self.refusal(generated={
+            "main.c": "int missing(void);\nint main(void)\n{\n    return "
+                      "missing();\n}\n"},
+            zones="", overlays="", datasegs="", stack_top=0xE000, pins={})
+        self.assertIn("unresolved references", message)
+        self.assertIn("_missing", message)
+
+
+class TestMk2Options(unittest.TestCase):
+    def test_the_options_reach_the_placer(self):
+        opts, rest = exeplace.option_args(
+            ["a.rel", "--zones=exec=4+2/code", "--overlays=vm@exec",
+             "--datasegs=", "--stack-top=0x4000", "--board=mk2", "b.rel=vm"])
+        self.assertEqual(rest, ["a.rel", "b.rel=vm"])
+        self.assertEqual(opts, {"zones": "exec=4+2/code", "overlays":
+                                "vm@exec", "datasegs": "", "stack-top":
+                                "0x4000", "board": "mk2"})
+
+    def test_the_permanent_runs_avoid_every_zone_and_the_stack(self):
+        runs = exeplace.permanent_runs
+        self.assertEqual(runs((), 0xDF00), [(0x0100, 0xDF00)])
+        self.assertEqual(runs(exepack.parse_zones("exec=4+2/code"), 0xDF00),
+                         [(0x0100, 0x8000), (0xC000, 0xDF00)])
+        self.assertEqual(runs(exepack.parse_zones("lo=1+1:hi=3+1/code"),
+                              0xA000),
+                         [(0x0100, 0x2000), (0x4000, 0x6000),
+                          (0x8000, 0xA000)])
+        self.assertEqual(runs(exepack.parse_zones("story=2+5"), 0x3D00),
+                         [(0x0100, 0x3D00)])
+
+    def test_zones_h_names_the_segment_ids(self):
+        zones = exepack.parse_zones(P1["zones"])
+        text = exepack.zones_header(zones, exepack.parse_segments(
+            P1["overlays"], P1["datasegs"], zones))
+        defines = dict(re.findall(r"#define (\w+)\s+(\S+)", text))
+        self.assertEqual(defines["ZONE_EXEC_USE"], "ZONE_USE_CODE")
+        self.assertEqual(defines["ZONE_STORY_USE"], "ZONE_USE_DATA")
+        self.assertEqual({k: v for k, v in defines.items()
+                          if k.startswith("SEG_")},
+                         {"SEG_OVA": "1u", "SEG_OVB": "2u", "SEG_OVC": "3u",
+                          "SEG_LVL": "4u"})
 
 
 KOS_MK = os.path.join(ROOT, "mk", "kos.mk")

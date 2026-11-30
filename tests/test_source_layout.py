@@ -70,7 +70,7 @@ OWNER_FILES = (
     "kernel/memory/map_ops.inc",
     "kernel/memory/mk2/map_ops.inc",
     "kernel/memory/mk2/banking.asm",
-    "kernel/memory/mk2/far.asm",
+    "kernel/memory/mk2/view_ops.asm",
     "kernel/memory/mk2/page_copy.asm",
     "kernel/memory/mk2/dat_map.asm",
     "kernel/memory/mk2/cold_call.asm",

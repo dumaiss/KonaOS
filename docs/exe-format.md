@@ -30,7 +30,9 @@ relocation.
 
 ## 2. Header
 
-The header is 36 bytes, little-endian for every field:
+The Zephyr-80 header (format 3) is 36 bytes, little-endian for every
+field; the Mk2 header (format 4, section 2.2) keeps these offsets and adds
+four bytes:
 
 | Offset | Size | Field | Value / meaning |
 | --- | --- | --- | --- |
@@ -56,58 +58,85 @@ exceed 64 KiB.  After the header come, in file order: the primary
 payload, the segment table (`segment_count` rows) and the segment
 payloads (4-byte aligned); the packer emits exactly this layout.
 
-**The board.** A program's SDK opens the far aperture the board's way
-(the latch on Zephyr-80, the far-window vector on Mk2: `docs/abi.md`
-section 8.3), so a program runs only on the board it was built for.  The
+**The board.** A Zephyr-80 program's SDK maps its code the board's way
+(the far aperture's latch on Zephyr-80, the view vector's CODE
+activations on Mk2: `docs/abi.md` section 8.3), so a program runs only on
+the board it was built for.  The
 SDK's program rule passes its board to the packer (`--board`), which
 writes it here; each loader refuses the other board's programs with
 `EXE_EXEC_ERR_BOARD`, which `SYS_EXEC` reports as `KOS_EBOARD` (the shell
-prints "built for another board").  Everything else in the format, the
-far link address `8000h` included, is the same on both boards.
+prints "built for another board").  Each loader checks the format version
+first, so the other board's format is `EXE_EXEC_ERR_FORMAT`; a format-3
+container naming Mk2 is `EXE_EXEC_ERR_BOARD` on Zephyr-80 and
+`EXE_EXEC_ERR_FORMAT` on Mk2, whose loader reads format 4 only.
 
-### 2.1 Data zones
+### 2.1 Zones
 
-A Mk2 program may declare up to four **data zones**: runs of whole 8 KiB
-logical pages of its own mapping, `1..6`, in which it shows pieces of its
-extended-memory objects (architecture 2.7.6). The header carries only
-each zone's page run; the zone's name and addresses live in the build
-files, which fix every address at build time.  Zone id *n* is byte
+A Mk2 program may declare up to four **zones**: runs of whole 8 KiB
+logical pages of its own mapping, `1..6` (architecture 2.7.6).  A DATA
+zone shows pieces of the program's extended-memory objects through
+views; a CODE zone shows its CODE segments through the views the loader
+prepares for them (section 3.1).  The header carries only each zone's
+page run and use; the zone's name and addresses live in the build files,
+which fix every address at build time.  Zone id *n* is byte
 `20h + n - 1`:
 
 | bits | field |
 | --- | --- |
 | 0-2 | first logical page, `1..6` |
 | 3-5 | page count, `1..6` |
-| 6-7 | use: `01` data; `00` only in an all-zero byte (no zone); `10`, `11` reserved |
+| 6-7 | use: `01` DATA, `10` CODE; `00` only in an all-zero byte (no zone); `11` invalid |
 
 The checks, applied by the loader and the packer alike, are:
 
 | Check | Rule |
 | --- | --- |
-| Z1 | every nonzero byte has use `01`, first `1..6`, count `>= 1`, first + count `<= 7` |
+| Z1 | every nonzero byte has use `01` or `10`, first `1..6`, count `>= 1`, first + count `<= 7` |
 | Z2 | zones are pairwise disjoint |
-| Z3 | no zone page holds a byte of the stack `[E000h - stack_size, E000h)` |
-| Z4 | with a `FAR_CODE` row or a mappable `DATA` row, no zone lies on page 4 or 5 (the aperture) |
+| Z3 | no zone page holds a byte of the stack `[stack_top - stack_size, stack_top)` |
+| Z4 | the entry's page is no zone page (`EXE_EXEC_ERR_ENTRY`) |
 
-Page 6 passes Z1 and never passes Z3: the stack always ends at `E000h`, so
-its top bytes are on page 6.  Pages 0 and 7 are never zone pages.  The
-loader does not compare the linked image or BSS with the zones; bytes it
-writes into a zone page land in the page's default backing, which is the
-process's own page at that entry, so a declared zone allocates nothing: a
-zoned program has the seven pages of any program.  The packer additionally
+Pages 0 and 7 are never zone pages; page 6 is one only for a program
+whose stack ends below `C000h`.  The loader does not compare the linked
+image or BSS with the zones; bytes it writes into a zone page land in the
+page's default backing, which is the process's own page at that entry, so
+a declared zone allocates nothing: a zoned program has the seven pages of
+any program.  The packer additionally
 refuses zones on Zephyr-80 (`--board mk1`) and checks the link against
-them: no byte of a primary area with a size (code, constants, data, BSS,
-a placed program's home zone), no linked byte outside the segments, no
-syscall scratch and no stack byte may lie in a zone page, and the refusal
-(`EXE_EXEC_ERR_ZONE`) names the zone and the area, address, scratch or
-stack.  The SDK's `ZONES=` option refuses page 6 itself, naming the
-stack (`docs/sdk.md` section 7.1).  Zephyr-80 has no zones: its
+them: no byte of a primary area with a size (code, constants, data, BSS),
+no linked byte outside the segments, no syscall scratch and no stack byte
+may lie in a zone page, and the refusal (`EXE_EXEC_ERR_ZONE`) names the
+zone and the area, address, scratch or stack.  The SDK's `ZONES=` option
+takes pages 1-6; the placer refuses a stack on a zone page, naming the
+zone (`docs/sdk.md` section 7.1).  Zephyr-80 has no zones: its
 loader refuses any nonzero zone byte with `EXE_EXEC_ERR_ZONE`, and a zoned
 Mk2 program is refused there by its `board`.
 
+### 2.2 The Mk2 header (format 4)
+
+| Offset | Size | Field | Value / meaning |
+| --- | --- | --- | --- |
+| `04h` | 1 | `format_version` | `4` |
+| `05h` | 1 | `abi_version` | `2` |
+| `07h` | 1 | `board` | `1` |
+| `08h` | 2 | `header_size` | `40` |
+| `0Bh` | 1 | `total_segment_pages` | the sum of each segment's whole 8 KiB pages, `<= 128` |
+| `24h` | 2 | `stack_top` | exclusive top of the stack `[stack_top - stack_size, stack_top)`, `<= E000h` |
+| `26h` | 2 | `reserved` | `0` |
+
+Every other field is the format-3 one at the same offset.  The stack lies
+in permanent RAM: above `0100h`, below common and on no zone page, with the
+primary image and its BSS below it.  The launch starts every program with
+`SP = E000h`, so the loader refuses a valid container whose `stack_top` is
+lower with `KOS_ENOTSUP` before it reserves anything.
+
+The header, the primary payload, the segment table and each segment
+payload are disjoint file extents.
+
 ## 3. Segment table
 
-One 16-byte row per segment, in ascending id order from 1:
+One 16-byte row per segment, in ascending id order from 1 (section 3.1:
+the Mk2 row):
 
 | Offset | Size | Field | Value / meaning |
 | --- | --- | --- | --- |
@@ -139,10 +168,38 @@ One 16-byte row per segment, in ascending id order from 1:
   `SYS_SEG_MAP` returns the token that opens it.  A
   far-code segment has no handle: `SYS_SEG_INFO` reports `0`.
 
+### 3.1 The Mk2 row (format 4)
+
+| Offset | Size | Field | Value / meaning |
+| --- | --- | --- | --- |
+| `00h` | 1 | `id` | `1..segment_count`, ascending |
+| `01h` | 1 | `kind` | `3` CODE, `2` DATA |
+| `02h` | 2 | `image_size` | bytes copied into the segment's object, `> 0` |
+| `04h` | 2 | `bss_size` | zero-initialized bytes after the image; `image + bss <= 65535` |
+| `06h` | 1 | `zone` | CODE: a declared CODE zone; DATA: `0` (an unbound blob) or a declared DATA zone |
+| `07h` | 1 | `flags` | `0` |
+| `08h` | 4 | `payload_offset` | file offset of the segment payload |
+| `0Ch` | 2 | `link_base` | a bound segment's zone base (`first * 2000h`); a blob's `0` |
+| `0Eh` | 2 | `reserved` | `0` |
+
+Every segment becomes an extended-memory object of its own pages holding
+the segment from offset 0, read straight into those pages and its BSS
+zeroed; no byte is relocated.  A bound segment is at most its zone's
+width.  After every segment is loaded the loader prepares one view of
+each CODE segment in its zone: the segment's pages, then the process's
+own zone pages past its end.  That view is pinned open until the process
+is released: the DATA view operations and `SYS_VIEW_RELEASE` refuse it,
+`SYS_VIEW_PREPARE` refuses a CODE zone, and nothing else makes an object
+executable.  No CODE segment shows by default: a CODE zone's default
+backing is the process's own pages.  `SYS_SEG_INFO` returns every
+segment's object handle, its zone and zone base and, for CODE, its view
+(`docs/abi.md` section 8.3).  `SYS_XMEM_FREE` refuses a segment's handle.
+
 ## 4. Geometry rules
 
-Validated in this order (first violation wins); the codes are also the
-`process_exec()` result values (`formats/include/exe.h`):
+The Zephyr-80 loader validates in this order (first violation wins; the
+Mk2 order is section 4.1); the codes are also the `process_exec()`
+result values (`formats/include/exe.h`):
 
 | Order | Check | Failure code |
 | --- | --- | --- |
@@ -150,7 +207,7 @@ Validated in this order (first violation wins); the codes are also the
 | 2 | `format_version == 3` | `EXE_EXEC_ERR_FORMAT` |
 | 3 | `abi_version == 1` | `EXE_EXEC_ERR_ABI` |
 | 4 | `flags == 0` | `EXE_EXEC_ERR_FLAGS` |
-| 5 | `board` is the loader's board (the packer: `0` or `1`) | `EXE_EXEC_ERR_BOARD` |
+| 5 | `board` is `0` | `EXE_EXEC_ERR_BOARD` |
 | 6 | `header_size == 36` | `EXE_EXEC_ERR_HEADER` |
 | 7 | Zephyr-80: all four zone bytes zero | `EXE_EXEC_ERR_ZONE` |
 | 8 | `image_size > 0` | `EXE_EXEC_ERR_IMAGE` |
@@ -163,20 +220,60 @@ Validated in this order (first violation wins); the codes are also the
 | 15 | `0100h + image_size <= E000h` | `EXE_EXEC_ERR_IMAGE_END` |
 | 16 | `image_end + bss_size <= E000h` | `EXE_EXEC_ERR_BSS_END` |
 | 17 | `stack_base >= 0100h` and `stack_base >= bss_end` | `EXE_EXEC_ERR_COLLISION` |
-| 17a | Mk2: zone checks Z1, Z2, Z3 (section 2.1) | `EXE_EXEC_ERR_ZONE` |
 | 18 | row kind is `DATA` or `FAR_CODE` | `EXE_EXEC_ERR_SEG_KIND` |
 | 19 | row geometry: non-empty, `image + bss` within its kind's limit (`DATA` 32 KiB, `FAR_CODE` 16 KiB, 16 KiB for a mappable `DATA` row), `flags` only `EXE_SEG_FLAG_MAPPABLE` and only on `DATA`, reserved zero, payload inside the file | `EXE_EXEC_ERR_SEGMENT` |
 | 20 | row ids are `1..segment_count` in order | `EXE_EXEC_ERR_SEGMENT` |
 | 21 | row slot sums equal `total_segment_slots` | `EXE_EXEC_ERR_SEG_SLOTS` |
-| 22 | Mk2: zone check Z4 (section 2.1) | `EXE_EXEC_ERR_ZONE` |
 
 Checks 1-14 and 12-13 are the loader's **one up-front feasibility check**
 from the header alone: every count and size the load needs, read
-before a slot, a bank or a byte changes.  Checks 15-17a are part of that
-same header validation; checks 18-22 are the protective bounds applied to
+before a slot, a bank or a byte changes.  Checks 15-17 are part of that
+same header validation; checks 18-21 are the protective bounds applied to
 the table as it is read, before anything is allocated.  `SYS_EXEC` reports
 every one of these codes as `KOS_EINVAL`, except `EXE_EXEC_ERR_BOARD`
 (`KOS_EBOARD`).
+
+### 4.1 The Mk2 order (format 4)
+
+The Mk2 loader reads the 40-byte header (a shorter file is
+`EXE_EXEC_ERR_FILESIZE`) and checks, first violation winning:
+
+| Order | Check | Failure code |
+| --- | --- | --- |
+| 1 | magic is `KEX2` | `EXE_EXEC_ERR_MAGIC` |
+| 2 | `format_version == 4` | `EXE_EXEC_ERR_FORMAT` |
+| 3 | `abi_version == 2` | `EXE_EXEC_ERR_ABI` |
+| 4 | `flags == 0` | `EXE_EXEC_ERR_FLAGS` |
+| 5 | `board == 1` | `EXE_EXEC_ERR_BOARD` |
+| 6 | `header_size == 40`, `reserved == 0` | `EXE_EXEC_ERR_HEADER` |
+| 7 | `image_size > 0` | `EXE_EXEC_ERR_IMAGE` |
+| 8 | file size == `file_size` | `EXE_EXEC_ERR_FILESIZE` |
+| 9 | `entry_offset < image_size` | `EXE_EXEC_ERR_ENTRY` |
+| 10 | `stack_size >= 2` | `EXE_EXEC_ERR_STACK` |
+| 11 | `segment_count <= 8`, `total_segment_pages <= 128` | `EXE_EXEC_ERR_SEG_SLOTS` |
+| 12 | table inside the file, no 32-bit wrap | `EXE_EXEC_ERR_SEG_TABLE` |
+| 13 | primary payload inside the file, no wrap, not on the header | `EXE_EXEC_ERR_FILESIZE` |
+| 14 | table on neither the header nor the primary payload | `EXE_EXEC_ERR_SEG_TABLE` |
+| 15 | `stack_top <= E000h` | `EXE_EXEC_ERR_STACK` |
+| 16 | `stack_size <= stack_top`, `stack_base >= 0100h` | `EXE_EXEC_ERR_COLLISION` |
+| 17 | `0100h + image_size <= stack_base` | `EXE_EXEC_ERR_IMAGE_END` |
+| 18 | `image_end + bss_size <= stack_base` | `EXE_EXEC_ERR_BSS_END` |
+| 19 | zone checks Z1, Z2, Z3 (section 2.1) | `EXE_EXEC_ERR_ZONE` |
+| 20 | zone check Z4: the entry on no zone page | `EXE_EXEC_ERR_ENTRY` |
+
+then, for each row in order (section 3.1):
+
+| Order | Check | Failure code |
+| --- | --- | --- |
+| 21 | `id` is the row's position | `EXE_EXEC_ERR_SEGMENT` |
+| 22 | `kind` is CODE or DATA | `EXE_EXEC_ERR_SEG_KIND` |
+| 23 | `image_size > 0`, `flags` and `reserved` zero, `image + bss <= 65535`, payload inside the file (no wrap) and on no other extent (header, table, primary payload, an earlier row's payload) | `EXE_EXEC_ERR_SEGMENT` |
+| 24 | `zone == 0`: DATA with `link_base == 0` | `EXE_EXEC_ERR_SEGMENT` |
+| 25 | `zone != 0`: `zone <= 4`, a declared zone of the row's kind | `EXE_EXEC_ERR_ZONE` |
+| 26 | `zone != 0`: `link_base` is the zone's base, `image + bss` within its width | `EXE_EXEC_ERR_SEGMENT` |
+| 27 | the row page sum equals `total_segment_pages` | `EXE_EXEC_ERR_SEG_SLOTS` |
+
+Nothing is reserved before every check has passed.
 
 The slot total is 20 because a `DATA` object is contiguous inside one
 bank and takes at most the four non-aperture slots of its bank, and the
@@ -186,11 +283,11 @@ is the most a container can place.  The same bound covers far code: a
 segment per bank, at most two slots) and the packer sums every row's
 slots into this one field.
 
-On Mk2 these bounds are the format's, checked the same way, but not
-the machine's: a segment is an object of its own pages wherever
-free pages are, so there is no auxiliary bank, no one-far-segment-per-bank
-rule and no aperture slice; what bounds a container at load is the free
-pages and the 32-entry object table (`EXE_EXEC_ERR_NOSPACE`).
+On Mk2 a segment is an object of its own pages wherever free pages are,
+so there is no auxiliary bank and no slot ceiling; what bounds a container
+at load is the free pages and the 32-entry object table
+(`EXE_EXEC_ERR_NOSPACE`) and, for its CODE segments' views, the 16-record
+view pool (`KOS_ENOSPC`).
 
 The loader adds these result codes around the geometry checks:
 `EXE_EXEC_ERR_ARG` (null argument / invalid request),
@@ -271,6 +368,45 @@ BSS then starts at `C000h`.  `tools/exepack.py` checks the rule from the
 link's relocations and rejects any violation, so the generic rule cannot
 pack a program that the kernel would later refuse.
 
+### 5.1 The Mk2 link (format 4)
+
+A Zephyr-80 Mk2 program is linked by the SDK's placer
+(`tools/exeplace.py link --board=mk2`, `docs/sdk.md` section 3) and
+packed with `--board mk2`:
+
+- the primary image runs from `0100h` to `s__DATA`; its linked areas lie
+  in the **permanent runs**, the pages below the stack base that no zone
+  covers.  Run 0 holds `_KOS_SDK_DATA`, `_CODE`, `_RCONST` and `_RDATA`;
+  run *r* holds `_PCODE<r>`, `_PCONST<r>` and `_PDATA<r>`; the last run's
+  data area is `_DATA`, the BSS tail.  A data area of an earlier run is
+  zero payload inside the image, and so is every zone page the image
+  spans: the image carries no linked byte there.  A placed program's
+  manifest lists the runs, and the packer refuses an area with bytes
+  outside them or two areas sharing a byte;
+- a CODE segment *n* is the area pair `_XSEG<n>` (image) and `_XSEG<n>B`
+  (zeroed tail), a bound DATA segment *n* the pair `_DSEG<n>`/`_DSEG<n>B`;
+  the image area is linked at its zone's base, the tail right after it,
+  both inside the zone.  The row is `{id, kind, zone, area, bss_area}`
+  (`kind` `CODE` or `DATA`, `zone` the zone id); a blob is
+  `{id, kind: DATA, input, bss_size}` and has no zone.  Ids are `1..N` in
+  list order: the CODE segments, then the bound DATA segments, then the
+  blobs.  The placer writes the rows; a hand-written manifest with the
+  same fields packs the same file;
+- segments that share a zone overlap in the link, so the linker writes
+  one byte per covering area at those addresses.  The manifest's
+  `placement.objects` lists the placed objects in link order, and the
+  packer gives each written byte to the module that wrote it: a module's
+  offset in an area is the size of that area in the objects before it,
+  and its relocatable records say which bytes it writes (an XL4 byte
+  relocation is four record bytes and one linked byte).  A count that
+  does not match the link is refused, naming the address; without the
+  objects an address under two areas is refused;
+- the manifest's `stack_top` (default `E000h`) is the header's; the
+  stack `[stack_top - stack_size, stack_top)` is checked before anything
+  else.  The rules of section 5 for the entry, `s__DATA`, the BSS size,
+  initialized data and the scratch apply unchanged, and the packer
+  re-checks the placer's link rule on the placed objects.
+
 ## 6. Load sequence
 
 `process_exec(path)` (the boot launcher) and `SYS_EXEC` (`docs/abi.md`
@@ -305,12 +441,15 @@ steps: `process_prepare()` loads, then `process_launch()` enters.
 On Mk2 the same steps build the child on pages: the slot, the CWD and
 seven pages (step 5), the child's zone plan (the header's four zone bytes,
 every zone on its default backing), page zero with its three entry stubs (`0028h` the
-far-window vector, `0030h` the syscall vector, `0066h` the NMI entry) and
+view vector, `0030h` the syscall vector, `0066h` the NMI entry) and
 the startup block, the primary image and its BSS, then each segment in
 table order: an object of its own pages (`EXE_EXEC_ERR_NOSPACE` when the
 pages or the object table run out), its payload from the object's first
-byte - where a far-code or mappable data segment's `8000h` link address
-lies when the far window shows it - and its zeroed BSS.  A `/system`
+byte - a bound segment's zone base - and its zeroed BSS; then the view of
+each CODE segment (`KOS_ENOSPC` when the view pool runs out).  A failure
+at any step releases the child's views, then its objects, then its pages,
+the slot, the CWD slot and the source, with the parent's mapping
+untouched; the launch is never reached.  A `/system`
 program's payloads are copied straight from the store's ROM pages; any
 other FILE's are read straight into the pages, one descriptor through the
 page list per read of up to 4 KiB, with a seek only where a read does not
@@ -434,17 +573,21 @@ python3 tools/exepack.py validate out.exe
 python3 tools/exepack.py dump     out.exe
 ```
 
-`pack --board mk2` packs a Zephyr-80 Mk2 program (the default is `mk1`);
-the SDK's program rule passes the board it is built for, and `dump` shows
-it.  The manifest's optional `zones` list (`{"id": 1, "name": "story",
-"first": 2, "pages": 3, "use": "data"}`, ids `1..N` in list order, names
+`pack --board mk2` packs a Zephyr-80 Mk2 program in format 4 (section
+5.1; the default is `mk1`, format 3); the SDK's program rule passes the
+board it is built for, and `dump` shows it.  The manifest's optional
+`zones` list (`{"id": 1, "name": "story", "first": 2, "pages": 3, "use":
+"data"}`, `use` `data` or `code`, ids `1..N` in list order, names
 lower-case C identifiers of at most 8 characters) becomes the header's zone
 bytes; the packer applies Z1-Z4 and the zone link rule (section 2.1) and
-refuses a zone with `--board mk1`.  `exepack.py zones SPEC zones.h` writes
-a program's `zones.h` from its `ZONES=` option (`ZONE_<NAME>`, `_BASE`,
-`_SIZE`), leaving an unchanged file untouched; `exemanifest.py --zones
-SPEC` declares the same zones in the manifest and `exeplace.py link
---zones=SPEC` keeps the resident zone below the lowest one.
+refuses a zone with `--board mk1`.  `exepack.py zones SPEC zones.h
+[--overlays SPEC] [--datasegs SPEC]` writes a program's `zones.h` from its
+`ZONES=`, `OVERLAYS=` and `DATASEGS=` options (`ZONE_<NAME>`, `_BASE`,
+`_SIZE`, `_USE`, `SEG_<NAME>`), leaving an unchanged file untouched.
+`exemanifest.py --zones SPEC --stack-top N --blobs a.bin:b.bin` declares
+the zones, the stack top and the blob rows; with a Mk2 placement it takes
+the zones, the stack top, the segment rows, the placed objects and the
+runs from the placement.
 
 `tools/exemanifest.py` derives `image_size`, `bss_size` and
 `entry_offset` from the link map, so no size is ever hand-entered, and

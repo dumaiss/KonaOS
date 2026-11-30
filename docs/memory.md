@@ -78,7 +78,7 @@ mapped at system entries 3–4 only while its code runs.
 
 | logical addresses | linked contents |
 |---|---|
-| `0000h–00FFh` | low entry stubs in each page-zero image; process images also carry the far-window vector at `0028h` |
+| `0000h–00FFh` | low entry stubs in each page-zero image; process images also carry the view vector at `0028h` |
 | `0100h–1FFFh` | caller workspace, code/data and syscall argument blocks |
 | `2000h–5CFFh` | fixed nucleus (`_CODE`, `_HOME`, `_INITIALIZER`, `_GSINIT`, `_GSFINAL`, `_DATA`, `_INITIALIZED`) |
 | `5D00h–5EFFh` | 512-byte driver stack |
@@ -166,7 +166,7 @@ slot and seven primary pages, records the zone plan, builds its page-zero
 stubs and startup block, loads the
 primary image and BSS, then allocates and loads each far/data segment as
 an extended-memory object. The page-zero image contains the syscall and
-NMI stubs and the far-window vector (`JP kos_far_map` at `0028h`). Only
+NMI stubs and the view vector (`JP kos_view_entry` at `0028h`). Only
 the BSS and specified startup regions are zeroed.
 
 The ROMFS loader maps ROM source pages through the copy windows. A
@@ -196,7 +196,7 @@ The driver API may call only fixed-region or common code. The Mk2
 residency checker enforces this rule because entries 3–6 hold the driver
 domain while driver code executes.
 
-## 5. Copy windows and far window
+## 5. Copy windows and extended memory
 
 ### 5.1 Copy windows
 
@@ -220,54 +220,57 @@ page-0 buffer at `0105h-1FFFh` is instead lent to the driver through
 system entry 0 (`borrow`, architecture 4.9), which already shows it, so a
 device receive lands in it with no copy.
 
-### 5.2 Far window and extended-memory objects
-
-The SDK far window is the logical range `8000h–BFFFh`, working entries
-12–13. `kos_far_map` maps the selected object's pages there and returns
-the previous one-byte mapping handle. Handle zero selects the program's
-own pages. `RST 28h` reaches the far-window vector in every process page
-zero; opening the window uses this vector rather than a syscall.
+### 5.2 Extended-memory objects
 
 An extended-memory object is a list of physical pages owned by its
 process. An object can use up to sixteen pages (128 KiB; a byte-counted
-allocation up to seven, a `UNITS` one up to sixteen); a mappable object
-uses at most the two pages visible in the far window. Far-code and far/data
-segments are objects too. `SEG_INFO` and `SEG_MAP` describe and map them;
-the format's segment limits and the object table still apply. Freeing an
-object that occupies the active far window closes that window before the
-pages are released. No bank-class, per-bank object limit or aperture-slice
+allocation up to seven, a `UNITS` one up to sixteen); a program reaches
+it by handle or through a zone view. Every segment of a
+format-4 program is an object too, with its kind, container id and zone id
+in its table entry; `SEG_INFO` describes it, and a CODE segment's entry
+backs the one view the loader prepares for it. The object table applies. An
+object with an open view cannot be freed (`KOS_EBUSY`). No bank-class, per-bank object limit or aperture-slice
 rule applies to Mk2.
 
 ### 5.3 Zone views
 
-A view (`VIEW_PREPARE`) is a 13-byte record of the pool `kos_views`
+A view (`VIEW_PREPARE`, or the loader's `kos_xmem_code_view` for a CODE
+segment) is a 13-byte record of the pool `kos_views`
 (16 records, fixed region): its owner, zone, the zone's first working
-entry and width, and the pages the zone shows. `RST 28h` with `H` = 1
-(OPEN) or 2 (CLOSE) enters `kos_far_map`, which hands the operation to a
-common stub: it masks interrupts, moves SP to the common `kos_map_stack`
-(the program's stack address shows a system page once the system bank is
-selected), selects the system bank and runs `kos_map_op` in the fixed
-region (`kernel/memory/mk2/far.asm`). The body writes exactly the zone's
-working entries, ascending, mirror first, after dropping the cached-image
-identity, and keeps the zone's stack in `kos_zone_state` (`top`) and the
-records (`below`). The identity is the running image again only when no
-zone shows a view and the far window shows the program's own pages;
-`_kos_dat_home` (common) is what the far window's handle 0 names as the
-bank's image, so closing the window while a view shows leaves the
-identity dropped. The handle-0 and mapping-handle paths of `kos_far_map`
-are unchanged.
+entry and width, and the pages the zone shows; a CODE segment's record
+keeps `KOS_VIEW_CODE` and `KOS_VIEW_OPEN` set until exit. `RST 28h`
+enters `kos_view_entry` (common, `kernel/memory/mk2/view_ops.asm`): it
+masks interrupts, moves SP to the common 8-byte `kos_map_stack` (the
+program's stack address shows a system page once the system bank is
+selected; the body pushes nothing, so the stack is an NMI's), selects the
+system bank and runs `kos_map_op` in the fixed region with `H` = 1
+(OPEN), 2 (CLOSE) or 5 (REPLACE) of a DATA view, or 3 (ENTER) or 4
+(LEAVE) of a CODE view's activation; any other `H` is refused. The body
+writes exactly the zone's working entries, ascending, mirror first, after
+dropping the cached-image identity, and keeps the zone's stack in
+`kos_zone_state` (`top`, fixed data) and the records (`below`). The
+identity is the running image again only when no zone has a top.
 
-A syscall body that changes its caller's working entries (`XMEM_FREE` of
-the object the far window shows, `EVENT_RETURN` closing the views a
-handler left open) calls `kos_caller_patch` (fixed, `far.asm`): it copies
+An activation (EXEC ENTER) is a 4-byte record of the pool `kos_acts` (16
+records, fixed region, one pool for every process): its generation, its
+owner, the CODE view and the zone's top below it. A CODE zone's top is
+the last activation's cookie, `80h | slot << 3 | generation`, never a
+view id; LEAVE pops it and shows the view of the activation below or
+the zone's own pages. ENTER and LEAVE check the fixed records only: the
+loader validated the view's owner, zone and pages when it prepared it.
+
+A syscall body that changes its caller's working entries (`EVENT_RETURN`
+closing the views a handler left open; a CODE zone's activation stays) calls `kos_caller_patch` (fixed, `view_ops.asm`): it copies
 the caller's map into the gate's image copy `kos_gate_image` unless it is
 there, writes the named entries, names the running image instead when the
 copy equals it, and drops the identity, so the gate's return reloads the
 bank with every other entry as the caller had it. Records never outlive
 their object or their process: `XMEM_FREE` refuses an object with an open
 view and releases its prepared ones, and `kos_view_release_process`
-(`kernel/syscall/xmem.c`), beside the object release at exit and in a
-failed load's rollback, frees the pid's records and empties its zone row.
+(`kernel/syscall/xmem.c`), before the object release at exit and in a
+failed load's rollback, frees the pid's activations
+(`kos_act_release_process`, `kernel/memory/mk2/view.c`, cold set 1), then
+its views, and empties its zone row; a suspended parent's records stay.
 
 ## 6. Map and residency checks
 

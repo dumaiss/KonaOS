@@ -29,6 +29,7 @@ int seginfo(unsigned int segment, struct kos_seg_info *out)
 	return kos_ipc_raw(KOS_SYSCALL_SEG_INFO, &kos_scratch.seg_info);
 }
 
+#if !defined(KOS_BOARD_MK2)
 int segmap(unsigned int segment)
 {
 	if (segment > 0xFFu) {
@@ -68,6 +69,11 @@ static unsigned int farmap_handles[FARMAP_ORDINALS];
  * Returns the handle or -errno; an id past the container's rows ends the
  * scan. */
 static int farmap_scan(unsigned int n, unsigned int mappable)
+#else
+/* Zephyr-80 Mk2 has no far code or mappable segment: `blob` scans the
+ * unbound DATA rows (zone 0). */
+static int farmap_scan(unsigned int n, unsigned int mappable)
+#endif
 {
 	struct kos_seg_info info;
 	unsigned int seen = 0u;
@@ -80,11 +86,18 @@ static int farmap_scan(unsigned int n, unsigned int mappable)
 		if (seginfo(id, &info) != 0) {
 			break;
 		}
+#if !defined(KOS_BOARD_MK2)
 		if (info.kind != KOS_SEG_KIND_DATA || info.handle == 0u ||
 		    ((info.flags & KOS_XMEM_FLAG_MAPPABLE) != 0u) !=
 			    (mappable != 0u)) {
 			continue;
 		}
+#else
+		(void)mappable;
+		if (info.kind != KOS_SEG_KIND_DATA || info.zone != 0u) {
+			continue;
+		}
+#endif
 		if (++seen == n) {
 			return (int)info.handle;
 		}
@@ -92,6 +105,7 @@ static int farmap_scan(unsigned int n, unsigned int mappable)
 	return -KOS_EINVAL;
 }
 
+#if !defined(KOS_BOARD_MK2)
 void *farmap(unsigned int n, unsigned char *prev)
 {
 	unsigned int address = 0u;
@@ -128,6 +142,7 @@ void farunmap(unsigned char prev)
 {
 	aperture_close(prev);
 }
+#endif
 
 int blob(unsigned int n)
 {

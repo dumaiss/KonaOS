@@ -1,4 +1,16 @@
-/* KonaOS SDK: EXE v2 segments.
+/* KonaOS SDK: EXE segments.
+ *
+ * Zephyr-80 Mk2 (KOS_BOARD_MK2): every segment is an object of the
+ * program's own.  A CODE segment (OVERLAYS=) runs in its CODE zone: a call
+ * into it from another segment goes through a permanent veneer the
+ * placer generates, or is a `__banked` call, and both activate the view
+ * the loader prepared for it (kos_vcall, docs/sdk.md 3) - there is no
+ * mapping call to make.  A bound DATA segment (DATASEGS=) is shown in its
+ * DATA zone by a view of its handle (`seginfo`, then `xview`/`vopen`,
+ * kos/xmem.h), and a `BLOBS` file is read by handle (`blob`).  A refused
+ * activation or a veneer frame stack deeper than 16 ends the program
+ * with KOS_EFAULT.  The rest of this header's text is the Zephyr-80
+ * board's.
  *
  * The native calls are the ABI's kos/seg.h (SYS_SEG_INFO, SYS_SEG_MAP).  A EXE
  * v2 `DATA` segment is a loader-created extended-memory object owned by
@@ -63,6 +75,7 @@
  * a bad record pointer). */
 int seginfo(unsigned int segment, struct kos_seg_info *out);
 
+#if !defined(KOS_BOARD_MK2)
 /* The aperture token of `segment`, a FAR_CODE segment of the caller's own
  * container (>= 1); the segment is always at `8000h`.  Returns -errno
  * (KOS_EINVAL for an unknown id, a DATA segment's id or a bad id). */
@@ -87,6 +100,8 @@ typedef int (*kos_far_fn)(int, int);
  * the previous latch exactly.  Returns the far call's result, or -errno
  * when the segment cannot be mapped. */
 int farcall(unsigned int segment, kos_far_fn entry, int a, int b);
+
+#endif
 
 /* --- far data ----------------------------------------
  *
@@ -125,6 +140,7 @@ int farcall(unsigned int segment, kos_far_fn entry, int a, int b);
  * 512-byte buffer.
  */
 
+#if !defined(KOS_BOARD_MK2)
 /* Open the aperture onto the n-th `DATAn` segment (1-based) and return its
  * address, `8000h`, or NULL.  On success `*prev` holds the latch
  * `farunmap` restores; on failure it holds the negated error code as a
@@ -136,6 +152,7 @@ void *farmap(unsigned int n, unsigned char *prev);
 /* Restore the mapping `farmap` saved: pass what it wrote to `*prev`, and
  * only on the success path. */
 void farunmap(unsigned char prev);
+#endif
 
 /* The handle of the n-th `BLOBS` file (1-based), for `xread`/`xwrite`
  * with offsets, or -errno (KOS_EINVAL for no such file). */
@@ -144,8 +161,9 @@ int blob(unsigned int n);
 /* Load the whole file at `path` into a new object and return its handle,
  * or -errno: KOS_EINVAL for a bad flag or an empty/unreadable file,
  * KOS_ENOSPC when the file is over the limit above or no bank has room.
- * `flags` is KOS_XMEM_FLAG_MAPPABLE for an object that can be mapped, or
- * KOS_XMEM_FLAG_NONE.  Nothing is left behind on failure. */
+ * `flags` is KOS_XMEM_FLAG_NONE, or on Zephyr-80 KOS_XMEM_FLAG_MAPPABLE
+ * for an object that can be mapped (Mk2 has no mappable object: a view
+ * shows any object).  Nothing is left behind on failure. */
 int xload(const char *path, unsigned int flags);
 
 #endif /* KOS_SDK_SEG_H */

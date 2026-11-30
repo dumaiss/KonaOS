@@ -709,7 +709,7 @@ class TestCacheDelivery(FileCallHarness):
     """A file block the IOC-FAT cache holds reaches the caller in one
     nucleus copy from the cache's page to the caller's (bulk_copy_out),
     wherever the caller buffer lies; the ring and the cache stay
-    coherent around it.  M.EXE (13 blocks, the last one 178 bytes) fits
+    coherent around it.  M.EXE (13 blocks, the last one short) fits
     the cache; S.EXE does not, so a read of it refills the ring with an
     uncached block, which leaves M's blocks to the cache alone."""
 
@@ -728,7 +728,8 @@ class TestCacheDelivery(FileCallHarness):
         with open(os.path.join(ROOT, self.STORE, "monitor.exe"),
                   "rb") as source:
             self.want = source.read()
-        self.assertEqual(len(self.want), 12 * 512 + 178)
+        self.assertEqual(len(self.want) // 512, 12)
+        self.size = len(self.want)
         domain = self.nucleus(self.syms["_kos_driver_domain"])
         self.domain = bytes(self.z.phys[domain:domain + 8])
         # The extent 1C00h-5FFFh: domain pages 0-2.
@@ -740,7 +741,8 @@ class TestCacheDelivery(FileCallHarness):
     def populate(self):
         """Every block of M through the cache, then the ring on S."""
         self.assertEqual(self.read(self.m, 0, 0x2000, 4096)[0], 4096)
-        self.assertEqual(self.read(self.m, 4096, 0x2000, 2226)[0], 2226)
+        self.assertEqual(self.read(self.m, 4096, 0x2000, self.size - 4096)[0],
+                         self.size - 4096)
         self.assertEqual(self.read(self.s, 0, 0x2000, 512)[0], 512)
 
     def test_a_cache_hit_moves_each_payload_byte_once(self):
@@ -769,16 +771,16 @@ class TestCacheDelivery(FileCallHarness):
         self.assertEqual(sum(moves.values()), 1000)
         # Across the short last block to the end of the file.
         status, reads, moves = self.read(self.m, 6100, 0x1000, 512)
-        self.assertEqual((status, reads), (222, 0))
-        self.assertEqual(self.bytes_at(0x1000, 222), self.want[6100:])
-        self.assertEqual(sum(moves.values()), 222)
+        self.assertEqual((status, reads), (self.size - 6100, 0))
+        self.assertEqual(self.bytes_at(0x1000, self.size - 6100), self.want[6100:])
+        self.assertEqual(sum(moves.values()), self.size - 6100)
         # At the end, and past it: nothing.
-        self.assertEqual(self.read(self.m, 6322, 0x1000, 16)[:2], (0, 0))
+        self.assertEqual(self.read(self.m, self.size, 0x1000, 16)[:2], (0, 0))
         self.assertEqual(self.read(self.m, 7000, 0x1000, 16)[:2], (0, 0))
         # The last byte alone.
-        status, reads, moves = self.read(self.m, 6321, 0x1000, 1)
+        status, reads, moves = self.read(self.m, self.size - 1, 0x1000, 1)
         self.assertEqual((status, reads), (1, 0))
-        self.assertEqual(self.bytes_at(0x1000, 1), self.want[6321:])
+        self.assertEqual(self.bytes_at(0x1000, 1), self.want[self.size - 1:])
 
     def test_a_mixed_read_fills_only_what_the_cache_lacks(self):
         """With blocks 1-2 cached and block 0 not: block 0 comes from the
@@ -823,7 +825,8 @@ class TestCacheDelivery(FileCallHarness):
         want = b"overwritten!" + self.want[12:]
         self.m = self.open_ro("/fs/M.EXE")
         self.assertEqual(self.read(self.m, 0, 0x1000, 4096)[0], 4096)
-        self.assertEqual(self.read(self.m, 4096, 0x1000, 2226)[0], 2226)
+        self.assertEqual(self.read(self.m, 4096, 0x1000, self.size - 4096)[0],
+                         self.size - 4096)
         self.assertEqual(self.read(self.s, 0, 0x1000, 512)[0], 512)
         status, reads, moves = self.read(self.m, 0, 0x1000, 512)
         self.assertEqual((status, reads), (512, 0))
@@ -973,7 +976,8 @@ class TestPage0DirectRead(FileCallHarness):
         with open(os.path.join(ROOT, self.STORE, "shell.exe"),
                   "rb") as source:
             self.want = source.read()
-        self.assertEqual(len(self.want), 39 * 512 + 36)
+        self.assertEqual(len(self.want) // 512, 39)
+        self.tail = len(self.want) - 39 * 512
         self.s = self.open_ro("/fs/S.EXE")
         self.stores = collections.Counter()
         self.watch = self.count_stores
@@ -1071,16 +1075,16 @@ class TestPage0DirectRead(FileCallHarness):
         """The short last block, a read across it and one past the end."""
         last = 39 * 512
         status, reads, moves = self.read(self.s, last, 0x0200, 512)
-        self.assertEqual((status, reads), (36, 1))
+        self.assertEqual((status, reads), (self.tail, 1))
         self.assert_no_payload_moves(moves, reads)
-        self.assertEqual(self.bytes_at(0x0200, 36), self.want[last:])
+        self.assertEqual(self.bytes_at(0x0200, self.tail), self.want[last:])
         self.assertEqual(self.next_read(0x0200, 512), 0)
         # Block 38 in place; block 39, which the read above left in the
         # ring, from the ring.
         status, reads, moves = self.read(self.s, last - 512, 0x0200, 1024)
-        self.assertEqual((status, reads), (548, 1))
-        self.assertEqual(self.into_caller(moves), 36 + 5, moves)
-        self.assertEqual(self.bytes_at(0x0200, 548), self.want[last - 512:])
+        self.assertEqual((status, reads), (512 + self.tail, 1))
+        self.assertEqual(self.into_caller(moves), self.tail + 5, moves)
+        self.assertEqual(self.bytes_at(0x0200, 512 + self.tail), self.want[last - 512:])
         self.assertEqual(self.read(self.s, 40 * 512, 0x0200, 512)[0], 0)
 
     def test_a_page_edge_lends_what_the_page_holds(self):

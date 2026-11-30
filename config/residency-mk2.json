@@ -22,17 +22,17 @@
   },
   "fixed": [
     "start_mk2", "page_zero", "syscall_entry", "irq_entry", "irq_vectors",
-    "platform_irq", "event_common", "banking_mk2", "far_mk2",
+    "platform_irq", "event_common", "banking_mk2", "view_ops_mk2",
     "page_copy_mk2", "dat_map_mk2", "cold_call_mk2", "process_launch",
     "sdcc_helpers", "irq_code_end", "early_console", "panic", "event",
     "irq", "irq_sources", "romfs", "name", "vfs_workspace", "ipc",
-    "ipc_asm", "pages_mk2", "view_mk2", "syscall", "process", "main"
+    "ipc_asm", "pages_mk2", "syscall", "process", "main"
   ],
   "cold_sets": [
     ["object", "vfs_router", "vfs_dev", "vfs_fs", "vfs_handles",
      "vfs_system", "vfs_path", "process_exec"],
     ["diag", "diag_io", "xmem", "personality", "rt", "event_syscall",
-     "driver_loader"]
+     "driver_loader", "view_mk2"]
   ],
   "driver_api": [
     "ipc", "ipc_asm", "event", "event_common", "irq", "irq_entry",

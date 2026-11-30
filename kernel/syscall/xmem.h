@@ -30,13 +30,23 @@ void kos_xmem_dispatch(uint8_t number, uint16_t block);
  * -KOS_EINVAL for a bad request or -KOS_ENOSPC when no region or table
  * entry is free; nothing is registered on failure. */
 #if defined(KOS_BOARD_MK2)
-/* Mk2: the segment is an object of its own pages (any segment, mappable or
- * not, starts at offset 0 of its pages, where a far-code or mappable data
- * segment's 8000h link address lies); the pages are written to `pages`,
- * which must be common or stack memory (the caller is in another cold
- * set).  The same codes; nothing is held on failure. */
+/* Mk2: the segment (`kind` EXE_SEG_KIND_CODE or _DATA, `zone` its row's
+ * zone id, 0 for an unbound blob) is an object of its own pages holding
+ * it from offset 0, a bound segment's zone base; `size` is its image +
+ * BSS.  The pages are written to `pages` (at least eight bytes), which
+ * must be common or stack memory (the caller is in another cold set).
+ * The same codes; nothing is held on failure. */
 int kos_xmem_segment_alloc(uint8_t pid, uint8_t id, uint8_t kind,
-			   uint16_t flags, uint16_t size, uint8_t *pages);
+			   uint8_t zone, uint16_t size, uint8_t *pages);
+
+/* The view of `pid`'s CODE segment `id` (kernel/process/exec.c, once per
+ * CODE row after every segment is loaded): one view record showing the
+ * segment's pages in its CODE zone, the zone's own pages past its end,
+ * pinned open and CODE (kernel/memory/mk2/view.h KOS_VIEW_CODE) until the
+ * process is released.  Returns the view id, -KOS_EINVAL (no such CODE
+ * segment, or it does not fit its CODE zone) or -KOS_ENOSPC (no free
+ * view record); nothing is held on failure. */
+int kos_xmem_code_view(uint8_t pid, uint8_t id);
 #else
 int kos_xmem_segment_alloc(uint8_t pid, uint8_t id, uint8_t kind,
 			   uint16_t flags, uint16_t size, uint16_t *handle,

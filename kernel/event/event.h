@@ -3,7 +3,8 @@
  * A device event is a signal a resident driver raises for an application
  * that subscribed to it: the driver keeps owning its interrupt and calls
  * event_post(), and the nucleus delivers the event to the subscriber - once
- * the subscriber is the process running again - by building a 24-byte frame
+ * the subscriber is the process running again - by building a frame (24
+ * bytes; 22 on Mk2)
  * on the program's own stack and returning to the libkos trampoline.  The
  * rules are architecture 4.5/4.10; the frame layout, the pick/enter/unwind
  * primitives and every cell they read live in kernel/event/event_common.asm

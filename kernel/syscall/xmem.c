@@ -33,21 +33,20 @@
  * The text above is the Mk1 board's.  On Mk2 (KOS_BOARD_MK2, architecture
  * 2.7.6) an object is a list of 8 KiB pages from the page allocator
  * (kernel/memory/mk2/pages.c), owned by the process; there are no slots or
- * classes.  A loader segment is the same object with its container id and
- * kind, its pages holding the segment from offset 0.  READ and WRITE move
+ * classes.  A loader segment is the same object with its container id,
+ * kind and zone, its pages holding the segment from offset 0; the loader
+ * prepares the one view of each CODE segment (kos_xmem_code_view), pinned
+ * open until the process is released.  READ and WRITE move
  * the bytes directly between the object's pages and the caller's, the
- * caller's resolved through its current mapping, far window included.
+ * caller's resolved through its current mapping, zones included.
  * An object holds up to 16 pages: ALLOC counts bytes (at most seven
  * pages) or, with KOS_XMEM_FLAG_UNITS, 8 KiB units, and READ and WRITE
- * address it with a 24-bit offset.
- * MAP (a mappable object) and SEG_MAP (a far-code segment) fill the
- * object's row of the far table and return a one-byte mapping handle,
- * (index << 3) | generation, which the program's far window realizes
- * (kernel/memory/mk2/far.asm).  FREE of the object the caller's window
- * shows closes the window, so no mapping outlives the object's pages.
- * VIEW_PREPARE checks a range of an object against a declared data zone
- * once and fills a view record (kernel/memory/mk2/view.h) the program
- * opens and closes through RST 28h; VIEW_RELEASE frees the record.
+ * address it with a 24-bit offset.  An object is reached by handle or
+ * through a view: VIEW_PREPARE checks a range of an object against a
+ * declared DATA zone once and fills a view record (kernel/memory/mk2/
+ * view.h) the program opens and closes through RST 28h; VIEW_RELEASE
+ * frees the record.  SYS_XMEM_MAP and SYS_SEG_MAP do not exist on this
+ * board (KOS_ENOSYS).
  */
 
 #if defined(KOS_BOARD_MK2)
@@ -64,9 +63,8 @@
 #include "diag.h"
 #include "xmem.h"
 
-#define XMEM_MAX_OBJECTS 32u /* far.asm KOS_FAR_ROWS */
-/* Generations 1..7: the object handle is (index << 4) | generation and
- * its mapping handle (index << 3) | generation, one byte (far.asm). */
+#define XMEM_MAX_OBJECTS 32u
+/* Generations 1..7: the object handle is (index << 4) | generation. */
 #define XMEM_GENERATIONS 8u
 #define XMEM_HANDLE_MAX  ((uint16_t)(XMEM_MAX_OBJECTS * 16u - 1u))
 #define XMEM_MAX_PAGES   KOS_XMEM_MAX_UNITS
@@ -87,29 +85,29 @@ struct xmem_object {
 			      units with KOS_XMEM_FLAG_UNITS */
 	uint8_t  pages[XMEM_MAX_PAGES]; /* object offset >> 13 -> page */
 	uint8_t  seg;      /* SEGMENT: XMEM_SEG(kind, id); 0 otherwise */
+	uint8_t  zone;     /* SEGMENT: its row's zone id; 0 unbound    */
 };
 
 static struct xmem_object xmem_table[XMEM_MAX_OBJECTS];
 
 #if defined(__SDCC)
-_Static_assert(sizeof(struct xmem_object) == 25,
-	       "xmem object entry must be 25 packed bytes");
+_Static_assert(sizeof(struct xmem_object) == 26,
+	       "xmem object entry must be 26 packed bytes");
 _Static_assert(XMEM_MAX_PAGES == 16u,
 	       "an object is at most sixteen pages");
 _Static_assert((KOS_XMEM_MAX_OBJECT >> KOS_DAT_PAGE_SHIFT) == 7u,
 	       "a byte-sized object is at most seven pages");
-_Static_assert(KOS_XMEM_MAX_MAPPABLE == 2u * KOS_DAT_PAGE_SIZE,
-	       "a mappable object fits the far window's two entries");
-_Static_assert(sizeof(struct kos_far_row) == 3,
-	       "far.asm KOS_FAR_ROW_SIZE");
-_Static_assert(EXE_MAX_SEGMENTS <= 15u && EXE_SEG_KIND_DATA <= 15u,
+_Static_assert(EXE_MAX_SEGMENTS <= 15u && EXE_SEG_KIND_CODE <= 15u &&
+	       EXE_SEG_KIND_DATA <= 15u,
 	       "a segment's kind and id fit its seg byte");
-_Static_assert(EXE_SEG_MAX_SIZE <= KOS_XMEM_MAX_OBJECT &&
-	       EXE_SEG_MAX_FAR_SIZE == KOS_XMEM_MAX_MAPPABLE,
-	       "every segment fits an object, a far one the far window");
-_Static_assert(EXE_SEG_KIND_FAR_CODE == KOS_SEG_KIND_FAR_CODE &&
+_Static_assert((EXE_SEG_MAX_BYTES >> KOS_DAT_PAGE_SHIFT) + 1u <=
+	       KOS_DAT_ENTRIES,
+	       "a segment's pages fit the loader's eight-byte page list");
+_Static_assert(EXE_SEG_KIND_CODE == KOS_SEG_KIND_CODE &&
 	       EXE_SEG_KIND_DATA == KOS_SEG_KIND_DATA,
 	       "segment kinds must match the ABI");
+_Static_assert(KOS_VIEW_PAGES == 6u && KOS_ZONES_MAX == EXE_ZONES_MAX,
+	       "a view shows at most a whole zone");
 #endif
 
 static struct xmem_object *xmem_lookup(uint16_t handle, uint8_t pid)
@@ -160,34 +158,15 @@ static int xmem_take(uint8_t index, uint8_t pid, uint8_t count,
 	obj->count = count;
 	obj->requested = requested;
 	obj->seg = 0u;
-	kos_far_table[index].gen = 0u;
 	return 0;
 }
 
-/* The far window's view of entry `index` - its first two pages, or its
- * one page and the owner's own A000h page - goes into its far-table row;
- * returns the mapping handle naming that row. */
-static uint16_t xmem_far_row(uint8_t index)
-{
-	struct xmem_object *obj = &xmem_table[index];
-	struct kos_far_row *row = &kos_far_table[index];
-
-	row->pages[0] = obj->pages[0];
-	row->pages[1] = (obj->count > 1u)
-		? obj->pages[1]
-		: kos_dat_images[obj->pid][KOS_DAT_FAR_ENTRY -
-					   KOS_DAT_ENTRIES + 1u];
-	row->gen = obj->gen;
-	return (uint16_t)((uint16_t)(index << 3) | obj->gen);
-}
-
-/* Release one object: its pages, its far-table row, its entry. */
+/* Release one object: its pages, its entry. */
 static void xmem_drop(uint8_t index)
 {
 	struct xmem_object *obj = &xmem_table[index];
 
 	kos_pages_free(obj->pid, obj->pages, obj->count);
-	kos_far_table[index].gen = 0u;
 	obj->used = 0u;
 }
 
@@ -210,11 +189,7 @@ void kos_xmem_alloc(uint16_t block)
 	size = args->size;
 	flags = args->flags;
 	if (size == 0u ||
-	    (flags & (uint16_t)~(uint16_t)(KOS_XMEM_FLAG_MAPPABLE |
-					   KOS_XMEM_FLAG_UNITS)) != 0u ||
-	    ((flags & KOS_XMEM_FLAG_MAPPABLE) != 0u &&
-	     (size > KOS_XMEM_MAX_MAPPABLE ||
-	      (flags & KOS_XMEM_FLAG_UNITS) != 0u))) {
+	    (flags & (uint16_t)~(uint16_t)KOS_XMEM_FLAG_UNITS) != 0u) {
 		kos_syscall_error(KOS_EINVAL);
 		return;
 	}
@@ -239,25 +214,21 @@ void kos_xmem_alloc(uint16_t block)
 }
 
 /* One loader segment (kernel/process/exec.c), placed before the program
- * runs: an object of type SEGMENT holding the segment from offset 0 -
- * where a far-code segment and a mappable data segment link 8000h, the
- * far window's base.  A mappable DATA row's object is MAPPABLE (XMEM_MAP
- * opens it); a FAR_CODE row's is opened by SEG_MAP.  The pages are copied
- * to `pages` (the loader's buffer: common or stack memory, seen from this
- * cold set).  0, -KOS_EINVAL or -KOS_ENOSPC; nothing is held on failure. */
+ * runs: an object of type SEGMENT holding the segment from offset 0, with
+ * its kind, container id and zone id (kernel/syscall/xmem.h).  The pages
+ * are copied to `pages` (the loader's buffer: common or stack memory,
+ * seen from this cold set). */
 int kos_xmem_segment_alloc(uint8_t pid, uint8_t id, uint8_t kind,
-			   uint16_t flags, uint16_t size, uint8_t *pages)
+			   uint8_t zone, uint16_t size, uint8_t *pages)
 {
 	struct xmem_object *obj;
 	uint8_t index;
 	uint8_t i;
 
 	if (pid >= PROCESS_TABLE_SIZE || id == 0u || id > EXE_MAX_SEGMENTS ||
-	    size == 0u || (flags & ~(uint16_t)EXE_SEG_FLAG_MAPPABLE) != 0u ||
+	    size == 0u || zone > KOS_ZONES_MAX ||
 	    (kind != EXE_SEG_KIND_DATA &&
-	     (kind != EXE_SEG_KIND_FAR_CODE || flags != 0u)) ||
-	    size > ((kind == EXE_SEG_KIND_FAR_CODE || flags != 0u)
-			    ? EXE_SEG_MAX_FAR_SIZE : EXE_SEG_MAX_SIZE)) {
+	     (kind != EXE_SEG_KIND_CODE || zone == 0u))) {
 		return -KOS_EINVAL;
 	}
 	index = xmem_free_index();
@@ -269,10 +240,10 @@ int kos_xmem_segment_alloc(uint8_t pid, uint8_t id, uint8_t kind,
 		return -KOS_ENOSPC;
 	}
 	obj = &xmem_table[index];
-	obj->flags = (flags != 0u) ? KOS_XMEM_FLAG_MAPPABLE
-				   : KOS_XMEM_FLAG_NONE;
+	obj->flags = KOS_XMEM_FLAG_NONE;
 	obj->type = KOS_XMEM_TYPE_SEGMENT;
 	obj->seg = XMEM_SEG(kind, id);
+	obj->zone = zone;
 	for (i = 0u; i < obj->count; ++i) {
 		pages[i] = obj->pages[i];
 	}
@@ -297,6 +268,75 @@ static struct xmem_object *xmem_segment_find(uint8_t pid, uint8_t id,
 	return (struct xmem_object *)0;
 }
 
+/* The first free view record, or KOS_VIEW_MAX. */
+static uint8_t xmem_view_free(void)
+{
+	uint8_t index;
+
+	for (index = 0u; index < KOS_VIEW_MAX; ++index) {
+		if ((kos_views[index].gen & KOS_VIEW_GEN_MASK) == 0u) {
+			break;
+		}
+	}
+	return index;
+}
+
+/* Record `index`'s next generation (1-7, never its last one). */
+static uint8_t xmem_view_gen(uint8_t index)
+{
+	uint8_t gen = (uint8_t)(((kos_views[index].gen >> KOS_VIEW_LAST_SHIFT) &
+				 KOS_VIEW_GEN_MASK) + 1u);
+
+	return (gen > KOS_VIEW_GEN_MASK) ? 1u : gen;
+}
+
+int kos_xmem_code_view(uint8_t pid, uint8_t id)
+{
+	struct xmem_object *obj;
+	struct kos_view *view;
+	const uint8_t *own;
+	uint8_t object = 0u;
+	uint8_t plan;
+	uint8_t first;
+	uint8_t width;
+	uint8_t index;
+	uint8_t gen;
+	uint8_t i;
+
+	obj = (pid < PROCESS_TABLE_SIZE)
+		? xmem_segment_find(pid, id, &object)
+		: (struct xmem_object *)0;
+	if (obj == (struct xmem_object *)0 ||
+	    XMEM_SEG_KIND(obj->seg) != EXE_SEG_KIND_CODE ||
+	    obj->zone == 0u || obj->zone > KOS_ZONES_MAX) {
+		return -KOS_EINVAL;
+	}
+	plan = kos_zone_state[pid].plan[obj->zone - 1u];
+	first = EXE_ZONE_FIRST(plan);
+	width = EXE_ZONE_COUNT(plan);
+	if (EXE_ZONE_USE(plan) != EXE_ZONE_USE_CODE || obj->count > width) {
+		return -KOS_EINVAL;
+	}
+	index = xmem_view_free();
+	if (index == KOS_VIEW_MAX) {
+		return -KOS_ENOSPC;
+	}
+	view = &kos_views[index];
+	own = &kos_dat_images[pid][first];
+	for (i = 0u; i < width; ++i) {
+		view->pages[i] = (i < obj->count) ? obj->pages[i] : own[i];
+	}
+	gen = xmem_view_gen(index);
+	view->gen = (uint8_t)(gen | KOS_VIEW_OPEN | KOS_VIEW_CODE);
+	view->pid = pid;
+	view->zone = obj->zone;
+	view->below = 0u;
+	view->object = object;
+	view->entry = (uint8_t)(KOS_DAT_ENTRIES + first);
+	view->count = width;
+	return (int)(uint8_t)((uint8_t)(index << 3) | gen);
+}
+
 /* The prepared views of object `index` (prepare checks the owner, so
  * they are its owner's).  `release` 0: returns 1 when one of them is
  * open.  `release` 1: frees them all, their ids stale; returns 0. */
@@ -317,26 +357,6 @@ static uint8_t xmem_views_drop(uint8_t index, uint8_t release)
 		} else {
 			view->gen = (uint8_t)((view->gen & KOS_VIEW_GEN_MASK) <<
 					      KOS_VIEW_LAST_SHIFT);
-		}
-	}
-	return 0u;
-}
-
-/* 1 when one of `pid`'s zones covers the far window's pages: the window
- * and the zone would write the same working entries. */
-static uint8_t xmem_zone_on_window(uint8_t pid)
-{
-	const uint8_t *plan = kos_zone_state[pid].plan;
-	uint8_t i;
-
-	for (i = 0u; i < KOS_ZONES_MAX; ++i) {
-		uint8_t first = EXE_ZONE_FIRST(plan[i]);
-
-		if (plan[i] != 0u &&
-		    first <= KOS_DAT_FAR_ENTRY - KOS_DAT_ENTRIES + 1u &&
-		    (uint8_t)(first + EXE_ZONE_COUNT(plan[i])) >
-			    KOS_DAT_FAR_ENTRY - KOS_DAT_ENTRIES) {
-			return 1u;
 		}
 	}
 	return 0u;
@@ -367,15 +387,6 @@ void kos_xmem_free(uint16_t block)
 		return;
 	}
 	(void)xmem_views_drop(index, 1u);
-	/* The caller's far window shows the object: it closes, so no
-	 * mapping keeps the freed pages.  The gate's return shows the
-	 * program's own pages there; the rest of its map is kept. */
-	if (kos_far_current == (uint16_t)((uint16_t)(index << 3) | obj->gen)) {
-		kos_far_current = 0u;
-		kos_caller_patch(KOS_DAT_FAR_ENTRY, 2u,
-				 kos_dat_running + (KOS_DAT_FAR_ENTRY -
-						    KOS_DAT_ENTRIES));
-	}
 	xmem_drop(index);
 	kos_syscall_success(0);
 }
@@ -480,37 +491,18 @@ void kos_xmem_info(uint16_t block)
 	kos_syscall_success(0);
 }
 
-/* SYS_XMEM_MAP: the object's far-window row, and the mapping handle
- * naming it with the window's address. */
-void kos_xmem_map(uint16_t block)
-{
-	struct kos_xmem_map_args *args = (struct kos_xmem_map_args *)block;
-	struct xmem_object *obj;
-
-	if (!kos_syscall_block_ok(block, sizeof(*args))) {
-		kos_syscall_error(KOS_EINVAL);
-		return;
-	}
-	obj = xmem_lookup(args->handle, process_current_pid());
-	if (obj == (struct xmem_object *)0 ||
-	    (obj->flags & KOS_XMEM_FLAG_MAPPABLE) == 0u ||
-	    xmem_zone_on_window(obj->pid) != 0u) {
-		kos_syscall_error(KOS_EINVAL);
-		return;
-	}
-	args->address = KOS_XMEM_APERTURE_BASE;
-	kos_syscall_success(xmem_far_row((uint8_t)(args->handle >> 4)));
-}
-
-/* SYS_SEG_INFO: one of the caller's own segments by container id; a DATA
- * segment reports its object handle, a FAR_CODE segment 0. */
+/* SYS_SEG_INFO: one of the caller's own segments by container id: its
+ * object handle, its zone and base (0 for an unbound blob) and, for a
+ * CODE segment, the view the loader prepared for it. */
 void kos_seg_info(uint16_t block)
 {
 	struct kos_seg_info_args *args = (struct kos_seg_info_args *)block;
 	struct xmem_object *obj;
-	uint8_t record[8];
+	struct kos_view *view = kos_views;
+	uint8_t record[sizeof(struct kos_seg_info)];
+	uint8_t pid = process_current_pid();
 	uint8_t index = 0u;
-	uint16_t handle = 0u;
+	uint8_t i;
 
 	if (!kos_syscall_block_ok(block, sizeof(*args)) ||
 	    !kos_syscall_buffer_ok(args->buffer,
@@ -518,47 +510,37 @@ void kos_seg_info(uint16_t block)
 		kos_syscall_error(KOS_EINVAL);
 		return;
 	}
-	obj = xmem_segment_find(process_current_pid(), args->segment, &index);
+	obj = xmem_segment_find(pid, args->segment, &index);
 	if (obj == (struct xmem_object *)0) {
 		kos_syscall_error(KOS_EINVAL);
 		return;
-	}
-	if (XMEM_SEG_KIND(obj->seg) == EXE_SEG_KIND_DATA) {
-		handle = (uint16_t)(((uint16_t)index << 4) | obj->gen);
 	}
 	record[0] = (uint8_t)obj->requested;
 	record[1] = (uint8_t)(obj->requested >> 8);
 	record[2] = XMEM_SEG_KIND(obj->seg);
 	record[3] = KOS_SEG_STATE_LOADED;
-	record[4] = (uint8_t)handle;
-	record[5] = (uint8_t)(handle >> 8);
-	record[6] = obj->flags;
+	record[4] = (uint8_t)((uint8_t)(index << 4) | obj->gen);
+	record[5] = (uint8_t)(index >> 4);
+	record[6] = obj->zone;
 	record[7] = 0u;
+	record[8] = 0u;
+	record[9] = (obj->zone != 0u)
+		? (uint8_t)(EXE_ZONE_FIRST(kos_zone_state[pid]
+						   .plan[obj->zone - 1u]) << 5)
+		: 0u;
+	record[10] = 0u;
+	record[11] = 0u;
+	for (i = 0u; i < KOS_VIEW_MAX; ++i, ++view) {
+		if ((view->gen & KOS_VIEW_GEN_MASK) != 0u &&
+		    (view->gen & KOS_VIEW_CODE) != 0u && view->pid == pid &&
+		    view->object == index) {
+			record[7] = (uint8_t)((uint8_t)(i << 3) |
+					      (view->gen & KOS_VIEW_GEN_MASK));
+		}
+	}
 	kos_pages_copy((const uint8_t *)0, (uint16_t)record, kos_caller_map(),
 		       args->buffer, (uint16_t)sizeof(record));
 	kos_syscall_success(0);
-}
-
-/* SYS_SEG_MAP: the mapping handle of one of the caller's own far-code
- * segments, always at 8000h. */
-void kos_seg_map(uint16_t block)
-{
-	struct kos_seg_map_args *args = (struct kos_seg_map_args *)block;
-	struct xmem_object *obj;
-	uint8_t index = 0u;
-
-	if (!kos_syscall_block_ok(block, sizeof(*args))) {
-		kos_syscall_error(KOS_EINVAL);
-		return;
-	}
-	obj = xmem_segment_find(process_current_pid(), args->segment, &index);
-	if (obj == (struct xmem_object *)0 ||
-	    XMEM_SEG_KIND(obj->seg) != EXE_SEG_KIND_FAR_CODE ||
-	    xmem_zone_on_window(obj->pid) != 0u) {
-		kos_syscall_error(KOS_EINVAL);
-		return;
-	}
-	kos_syscall_success(xmem_far_row(index));
 }
 
 /* SYS_VIEW_PREPARE: one view record for zone `zone` of the caller
@@ -593,28 +575,29 @@ static void kos_view_prepare(uint16_t block)
 	zone = (uint8_t)(args->zone - 1u);
 	span = args->length;
 	within = args->offset;
-	page = args->offset_high;
 	obj = xmem_lookup(args->handle, pid);
 	plan = (zone < KOS_ZONES_MAX) ? kos_zone_state[pid].plan[zone] : 0u;
-	/* A high byte of 4 or more is past the largest object. */
-	if (page < 4u) {
-		page = (uint8_t)((page << 3) | (within >> KOS_DAT_PAGE_SHIFT));
-	}
-	if (obj == (struct xmem_object *)0 || plan == 0u || span == 0u ||
-	    page >= obj->count) {
+	/* A DATA zone only (a CODE zone shows the loader's views), and an
+	 * offset below 128 KiB, the largest object, before it is narrowed to
+	 * a page index. */
+	if (obj == (struct xmem_object *)0 ||
+	    EXE_ZONE_USE(plan) != EXE_ZONE_USE_DATA || span == 0u ||
+	    args->offset_high >= 2u) {
 		kos_syscall_error(KOS_EINVAL);
 		return;
 	}
-	view = kos_views;
-	for (index = 0u; index < KOS_VIEW_MAX; ++index, ++view) {
-		if ((view->gen & KOS_VIEW_GEN_MASK) == 0u) {
-			break;
-		}
+	page = (uint8_t)((args->offset_high << 3) |
+			 (within >> KOS_DAT_PAGE_SHIFT));
+	if (page >= obj->count) {
+		kos_syscall_error(KOS_EINVAL);
+		return;
 	}
+	index = xmem_view_free();
 	if (index == KOS_VIEW_MAX) {
 		kos_syscall_error(KOS_ENOSPC);
 		return;
 	}
+	view = &kos_views[index];
 	first = EXE_ZONE_FIRST(plan);
 	width = EXE_ZONE_COUNT(plan);
 	within &= KOS_DAT_PAGE_SIZE - 1u;
@@ -631,11 +614,7 @@ static void kos_view_prepare(uint16_t block)
 	if (span > limit) {
 		span = limit;
 	}
-	gen = (uint8_t)(((view->gen >> KOS_VIEW_LAST_SHIFT) &
-			 KOS_VIEW_GEN_MASK) + 1u);
-	if (gen > KOS_VIEW_GEN_MASK) {
-		gen = 1u;
-	}
+	gen = xmem_view_gen(index);
 	view->gen = gen;
 	view->pid = pid;
 	view->zone = (uint8_t)(zone + 1u);
@@ -703,14 +682,8 @@ void kos_xmem_dispatch(uint8_t number, uint16_t block)
 	case KOS_SYSCALL_XMEM_INFO:
 		kos_xmem_info(block);
 		return;
-	case KOS_SYSCALL_XMEM_MAP:
-		kos_xmem_map(block);
-		return;
 	case KOS_SYSCALL_SEG_INFO:
 		kos_seg_info(block);
-		return;
-	case KOS_SYSCALL_SEG_MAP:
-		kos_seg_map(block);
 		return;
 	default:
 		kos_syscall_error(KOS_ENOSYS);
@@ -735,6 +708,7 @@ void kos_view_release_process(uint8_t pid)
 	struct kos_view *view = kos_views;
 	uint8_t i;
 
+	kos_act_release_process(pid);
 	for (i = 0u; i < KOS_VIEW_MAX; ++i, ++view) {
 		if ((view->gen & KOS_VIEW_GEN_MASK) != 0u && view->pid == pid) {
 			view->gen = (uint8_t)((view->gen & KOS_VIEW_GEN_MASK) <<
@@ -746,7 +720,8 @@ void kos_view_release_process(uint8_t pid)
 
 /* The handler's views are the top of each zone's stack: the handler
  * closes only its own, and the interrupted code does not run until the
- * return. */
+ * return.  A CODE zone's top is an activation of the interrupted code
+ * (a handler cannot enter one): it stays. */
 void kos_view_handler_close(uint8_t pid)
 {
 	uint8_t *top = kos_zone_state[pid].top;
@@ -756,7 +731,7 @@ void kos_view_handler_close(uint8_t pid)
 		struct kos_view *view = (struct kos_view *)0;
 		uint8_t id = top[zone];
 
-		while (id != 0u) {
+		while (id != 0u && id < KOS_ACT_COOKIE) {
 			struct kos_view *open = &kos_views[id >> 3];
 
 			if ((open->gen & KOS_VIEW_HANDLER) == 0u) {

@@ -201,6 +201,33 @@ def _declared_programs():
     return programs
 
 
+def _declared_boards():
+    """[(name, boards)]: the boards each declaration builds for - both, or
+    the one an enclosing `ifeq ($(BOARD),mkN)` (or its `else`) names."""
+    out = []
+    for name in ("Makefile", os.path.join("user", "helloworld", "Makefile")):
+        stack = []
+        for line in _read(name).splitlines():
+            m = re.match(r"^ifeq \(\$\(BOARD\),(mk[12])\)", line)
+            if m:
+                stack.append({m.group(1)})
+            elif re.match(r"^if(n?eq|n?def)\b", line):
+                stack.append(None)
+            elif line.startswith("else") and stack:
+                if stack[-1] is not None:
+                    stack[-1] = {"mk1", "mk2"} - stack[-1]
+            elif line.startswith("endif") and stack:
+                stack.pop()
+            m = re.match(r"^\$\(eval \$\(call\s+exe_program,([^,]+),", line)
+            if m:
+                boards = {"mk1", "mk2"}
+                for tag in stack:
+                    if tag is not None:
+                        boards &= tag
+                out.append((m.group(1), boards))
+    return out
+
+
 def _program_options(options, key):
     return [option[len(key) + 1:] for option in options
             if option.startswith(key + "=")]
@@ -268,7 +295,7 @@ class TestSdkLibrary(unittest.TestCase):
         # The archive is rebuilt from those sources alone; crt0 and the
         # shared runtime object are linked explicitly, not archived.  A
         # source that is not one of this board's is the other board's.
-        standalone = {"crt0.asm", "runtime.asm"}
+        standalone = {"crt0.asm", "mk2/crt0.asm", "runtime.asm"}
         boards = set(sources)
         for board in ("mk1", "mk2"):
             boards.update(_rule_sources("KOS_SDK_C_SRC", board)
@@ -446,11 +473,13 @@ class TestSdkBoundary(unittest.TestCase):
         # (`tests/test_mk2_personality.py`); `xobject` the Mk2
         # large-object probe, `xzone` the Mk2 data-zone probe and `zview`
         # the placed one; `zaccept` combines different zone widths and a
-        # large object (`tests/test_mk2_programs.py`).
-        self.assertEqual(sorted(name for name, _d, _s, _o in programs),
+        # large object (`tests/test_mk2_programs.py`); `ezaccept` and
+        # `ezlow` are the executable-zone acceptance programs
+        # (`tests/test_exec_zones.py`).
+        self.assertEqual(sorted(set(name for name, _d, _s, _o in programs)),
                          ["banks", "beat", "devtest", "events",
                           "exe2big", "exe2probe", "exe2seg", "exetest",
-                          "far_data",
+                          "ezaccept", "ezlow", "far_data",
                           "fardemo", "fs_child", "fs_selftest",
                           "gfx_mouse", "gfxtest",
                           "hello",
@@ -471,13 +500,13 @@ class TestSdkBoundary(unittest.TestCase):
                           "xmem_far",
                           "xmem_selftest", "xobject", "xzone", "zaccept",
                           "ztrkres", "zview"])
+        # Once per board: a program with each board's own layout options
+        # is declared in the two branches of `ifeq ($(BOARD),mkN)`.
+        declared = _declared_boards()
+        for board in ("mk1", "mk2"):
+            names = [name for name, boards in declared if board in boards]
+            self.assertEqual(len(names), len(set(names)), board)
         for name, directory, _sources, _options in programs:
-            count = sum(_read(path).count("exe_program,%s," % name)
-                        for path in ("Makefile",
-                                     os.path.join("user", "helloworld",
-                                                  "Makefile")))
-            self.assertEqual(count, 1, "%s is declared %d times"
-                             % (name, count))
             self.assertTrue(
                 os.path.isdir(os.path.join(ROOT, directory)))
 
@@ -491,11 +520,13 @@ class TestSdkBoundary(unittest.TestCase):
                           % (name, sources[0]))
 
     def test_every_quoted_include_resolves_inside_the_sdk_boundary(self):
+        # ZONES= puts the generated zones.h on the program's path (on the
+        # board whose declaration has it).
+        zoned = set(name for name, _d, _s, options in _declared_programs()
+                    if _program_options(options, "ZONES"))
         for name, directory, sources, options in _declared_programs():
             extra = _program_include_roots(options)
-            # ZONES= puts the generated zones.h on the program's path.
-            generated = {"zones.h"} if _program_options(options,
-                                                        "ZONES") else set()
+            generated = {"zones.h"} if name in zoned else set()
             roots = [os.path.join(ROOT, directory)]
             roots += [os.path.join(ROOT, r) for r in PROGRAM_INCLUDE_ROOTS]
             roots += [os.path.join(ROOT, r) for r in extra]
@@ -662,6 +693,82 @@ class TestZonesRule(unittest.TestCase):
         self.assertIn("-Ibuild/user/zp", out)
         self.assertIn("'--zones=story=2+3:work=5+1'", out)
         self.assertIn("--zones 'story=2+3:work=5+1'", out)
+
+
+class TestMk2LayoutRule(unittest.TestCase):
+    """The program rule's Zephyr-80 Mk2 layout options (mk/kos.mk):
+    OVERLAYS=, DATASEGS=, PERMANENT= and STACK_TOP= reach zones.h, the
+    placer and the manifest; the Zephyr-80 far layout is refused on Mk2
+    naming its Mk2 spelling, and the Mk2 options are refused on
+    Zephyr-80."""
+
+    def make(self, board, options):
+        tmp = tempfile.mkdtemp(prefix="koslayoutrule-")
+        with open(os.path.join(tmp, "Makefile"), "w") as handle:
+            handle.write("KOS_SDK_ROOT := %s\nKOS_BOARD := %s\n"
+                         "KOS_RULES := %s\nKOS_TOOLS := %s\n"
+                         "include $(KOS_RULES)\n"
+                         "$(eval $(call exe_program,zp,.,zp.c vm.c,%s))\n"
+                         % (tmp, board, os.path.join(ROOT, RULE_MK),
+                            os.path.join(ROOT, "tools"), options))
+        os.mkdir(os.path.join(tmp, "lib"))
+        for name in ("zp.c", "vm.c", "a.bin", "b.bin", "lib/crt0.rel",
+                     "lib/libkos.lib"):
+            open(os.path.join(tmp, name), "w").close()
+        return subprocess.run(["make", "-n", "-C", tmp, "zp"],
+                              capture_output=True, text=True)
+
+    def test_the_options_reach_the_header_the_placer_and_the_manifest(self):
+        result = self.make("mk2", "ZONES=exec=4+2/code:story=6+1,"
+                           "OVERLAYS=vm@exec,DATASEGS=lv@story,"
+                           "PERMANENT=zp.c,STACK_TOP=0x8000,"
+                           "PLACE=vm.c=vm")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = result.stdout
+        self.assertIn("exepack.py zones 'exec=4+2/code:story=6+1' "
+                      "build/user/zp/zones.h --overlays 'vm@exec' "
+                      "--datasegs 'lv@story'", out)
+        self.assertRegex(out, r"exeplace.py link \S+ build/user/zp/place "
+                         r"256 build/user/zp/zp.rel "
+                         r"'build/user/zp/vm.rel=vm'\s+--board=mk2 "
+                         r"'--zones=exec=4\+2/code:story=6\+1' "
+                         r"'--overlays=vm@exec' '--datasegs=lv@story' "
+                         r"--stack-top=0x8000")
+        self.assertIn("--stack-top 0x8000", out)
+        self.assertIn("--board mk2", out)
+
+    def test_an_unplaced_mk2_program_names_the_conventional_stack_top(self):
+        result = self.make("mk2", "BLOBS=a.bin:b.bin")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--stack-top 0xE000", result.stdout)
+        self.assertIn("--blobs blobs/a.bin:blobs/b.bin", result.stdout)
+        self.assertNotIn("zp.seg.json", result.stdout)
+
+    def test_the_zephyr_80_far_layout_names_its_mk2_spelling(self):
+        cases = {
+            "FAR1=vm.c": "zp: FAR1= is the Zephyr-80 far layout; on "
+                         "Zephyr-80 Mk2 declare a CODE zone and a named "
+                         "overlay: ZONES=exec=4+2/code OVERLAYS=far1@exec "
+                         "PLACE=<source>=far1",
+            "DATA2=vm.c": "zp: DATA2= is the Zephyr-80 far layout; on "
+                          "Zephyr-80 Mk2 declare a DATA zone and a bound "
+                          "DATA segment",
+            "RESIDENT=vm.c": "zp: RESIDENT= is the Zephyr-80 layout; on "
+                             "Zephyr-80 Mk2 write PERMANENT=vm.c",
+        }
+        for option, words in cases.items():
+            result = self.make("mk2", option)
+            self.assertNotEqual(result.returncode, 0, option)
+            self.assertIn(words, result.stderr, option)
+        self.assertEqual(self.make("mk1", "FAR1=vm.c").returncode, 0)
+
+    def test_the_mk2_options_are_refused_on_zephyr_80(self):
+        for option in ("OVERLAYS=vm@exec", "DATASEGS=a@b", "PERMANENT=zp.c",
+                       "STACK_TOP=0x8000"):
+            result = self.make("mk1", option)
+            self.assertNotEqual(result.returncode, 0, option)
+            self.assertIn("zp: %s= is Zephyr-80 Mk2 only (KOS_BOARD=mk1)"
+                          % option.split("=")[0], result.stderr)
 
 
 class TestSdkSplitterInSimulator(unittest.TestCase):

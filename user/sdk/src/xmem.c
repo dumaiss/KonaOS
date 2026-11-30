@@ -3,9 +3,10 @@
  * Every argument block is marshalled through the shared low-window
  * scratch union (kos_internal.h, the 16 bytes exe.mk places at 0100h), so
  * the family needs no gate block of its own; the raw gate stub is the
- * shared one (user/sdk/src/ipcgate.asm).  The aperture helpers are
- * register-only (user/sdk/src/xmemgate.asm) - no syscall is involved in
- * opening or closing the aperture.
+ * shared one (user/sdk/src/ipcgate.asm).  The Zephyr-80 aperture helpers
+ * are register-only (user/sdk/src/xmemgate.asm) - no syscall is involved
+ * in opening or closing the aperture; Zephyr-80 Mk2 has views instead
+ * (view.c, mk2/viewgate.asm).
  */
 
 #include "kos.h"
@@ -92,6 +93,7 @@ int xinfo(unsigned int handle, struct kos_xmem_info *out)
 	return kos_ipc_raw(KOS_SYSCALL_XMEM_INFO, &kos_scratch.xmem_info);
 }
 
+#if !defined(KOS_BOARD_MK2)
 int xmap(unsigned int handle, unsigned int *address)
 {
 	int token;
@@ -108,3 +110,4 @@ int xmap(unsigned int handle, unsigned int *address)
 	*address = kos_scratch.xmem_map.address;
 	return token;
 }
+#endif

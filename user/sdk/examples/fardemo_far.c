@@ -8,7 +8,9 @@
  * While the primary half has the aperture open, this code runs in place
  * at 8000h: the primary's image, BSS and stack stay outside the aperture
  * (the packer checks that rule), so the far code reaches primary
- * functions and its own syscalls normally.
+ * functions and its own syscalls normally.  On Zephyr-80 Mk2 it is the
+ * CODE segment `far` at 8000h, and the token in force is the zone's
+ * first byte: this function's first code byte.
  */
 
 #include "kos.h"
@@ -28,7 +30,12 @@ int fardemo_far_main(int seed, int token) __banked
 	/* The token in force: opening the aperture onto the token it
 	 * shows changes nothing and returns that token (the board has no
 	 * latch to read back on Mk2). */
+#if defined(KOS_BOARD_MK2)
+	(void)token;
+	now = *(volatile const unsigned char *)0x8000u;
+#else
 	now = aperture_open((unsigned char)token);
+#endif
 
 	/* A console syscall from the far segment, its buffer in the
 	 * aperture. */

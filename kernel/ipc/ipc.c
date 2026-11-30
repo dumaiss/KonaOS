@@ -254,7 +254,9 @@ static uint8_t call_depth;
  * acceptance replay can attribute every transfer to a path from the
  * outside.  Free-running 16-bit fixed data. */
 uint16_t ipc_copy_window;
+#if !defined(KOS_BOARD_MK2)
 uint16_t ipc_copy_aperture;
+#endif
 uint16_t ipc_copy_slow;
 
 /* IRQ ownership state: one driver handler per source, the granularity the

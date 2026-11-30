@@ -476,12 +476,12 @@ class TestMapcheck(Mk2NucleusCase):
             self.check(text)
 
     def test_a_table_size_mismatch_fails(self):
-        end = self.syms["_kos_far_table_end"]
-        text = re.sub(r"%08X(\s+_kos_far_table_end)" % end,
-                      lambda m: "%08X%s" % (end + 3, m.group(1)),
+        end = self.syms["_kos_acts_end"]
+        text = re.sub(r"%08X(\s+_kos_acts_end)" % end,
+                      lambda m: "%08X%s" % (end + 4, m.group(1)),
                       self.map_text)
         self.assertNotEqual(text, self.map_text)
-        with self.assertRaisesRegex(mapcheck.MapError, "XMEM_MAX_OBJECTS"):
+        with self.assertRaisesRegex(mapcheck.MapError, "KOS_ACT_MAX"):
             self.check(text)
 
     def test_a_fixed_required_object_cannot_be_in_a_set(self):

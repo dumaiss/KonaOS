@@ -17,15 +17,49 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from replay import board_replay, process_here, shell_process  # noqa: E402
 from z80sim import SoundPeer, read_symbols  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import exepack  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = Path(os.environ.get("WOH_APP", ROOT.parent / "WestOfHouse/app"))
 EXE = APP / "build/target/user/woh.exe"
 MAP = APP / "build/target/user/woh/woh.map"
+PLACEMENT = APP / "build/target/user/woh/place/placement.json"
 ARCHIVE = APP / "build/WestOfHouse/WOH.KPR"
 IMAGE = ROOT / "build-mk2/konaos-mk2.bin"
 PAGE = 0x2000
 LIMIT = 400_000_000
+
+
+def segment_signatures(names, size=8):
+    """{address: bytes} for the functions `names` the placer put in a
+    CODE segment: their first `size` bytes from the segment's payload in
+    the EXE.  Every overlay of a CODE zone is linked at the zone's base,
+    so a PC there names a function only while the zone shows its
+    segment."""
+    data = EXE.read_bytes()
+    header = exepack.parse_header(data)
+    rows = {}
+    table = header["segment_table_offset"]
+    for i in range(header["segment_count"]):
+        row = data[table + 16 * i:table + 16 * (i + 1)]
+        rows[row[0]] = (int.from_bytes(row[8:12], "little"),
+                        int.from_bytes(row[12:14], "little"))
+    placement = json.loads(PLACEMENT.read_text())
+    ids = {seg["name"]: seg["id"] for seg in placement["segments"]}
+    where = {Path(path).name.split("_", 1)[-1][:-4]: segment
+             for path, segment in placement["units"].items()}
+    out = {}
+    for line in MAP.read_text().splitlines():
+        parts = line.split()
+        if len(parts) == 3 and parts[1] in names:
+            address, module = int(parts[0], 16), parts[2]
+            segment = where.get(module, "permanent")
+            if segment != "permanent":
+                offset, base = rows[ids[segment]]
+                at = offset + address - base
+                out[address] = data[at:at + size]
+    return out
 
 
 def digest(path):
@@ -53,12 +87,24 @@ class TestWoH(unittest.TestCase):
                 base = (z.mapper.entries[at >> 13] << 13) | (at & 0x1FFF)
                 return bytes(z.phys[base:base + size])
 
+            measured = ["_game_step", "_key_pending"] + [
+                "_render_" + name for name in
+                ("title", "game_screen", "scene", "panel", "prompt")]
+            signatures = segment_signatures(measured)
+
             def mine():
                 pid = process_here(replay, z)
                 if pid is None or pid == shell:
                     return False
-                # Function symbols may also name code in a far segment.
-                # These boundaries are in the app's own resident/home map.
+                # A measured function in a CODE segment is the PC only
+                # while the zone shows that segment: its own bytes.
+                if z.pc in signatures:
+                    want = signatures[z.pc]
+                    return bytes(z.rd(z.pc + i)
+                                 for i in range(len(want))) == want
+                if 0x8000 <= z.pc < 0xC000:
+                    return True
+                # Elsewhere the PC is the app's own permanent page.
                 at = replay.syms["_kos_dat_images"] + 8 * pid + (z.pc >> 13)
                 physical = 0x7F * PAGE + (at - 0xE000)
                 return z.mapper.entries[8 + (z.pc >> 13)] == z.phys[physical]

@@ -121,12 +121,13 @@ def block(text, label, end="\n; ---"):
 def board_view(text, mk2):
     """The source as one board assembles it: the parts under `.ifdef
     KOS_MAP_DAT` (Mk2's mapping operations define it) kept on Mk2 only,
-    their `.else` parts on Mk1 only."""
+    their `.else` parts on Mk1 only, and `.ifndef KOS_MAP_DAT` the other
+    way round."""
     out, stack = [], []
     for line in text.splitlines(keepends=True):
         word = line.split(";")[0].split()
-        if word[:2] == [".ifdef", "KOS_MAP_DAT"]:
-            stack.append(mk2)
+        if word[:2] in ([".ifdef", "KOS_MAP_DAT"], [".ifndef", "KOS_MAP_DAT"]):
+            stack.append(mk2 if word[0] == ".ifdef" else not mk2)
             continue
         if word[:1] == [".else"] and stack:
             stack[-1] = not stack[-1]
@@ -195,43 +196,46 @@ class TestEventContract(unittest.TestCase):
         self.assertEqual(asm["EVENT_OFF_HANDLER"], 8)
 
     def test_the_frame_is_the_layout_the_unwind_pops(self):
-        asm = asm_constants(EVENT_ASM, ("EVENT_FRAME_SIZE",))
-        self.assertEqual(asm["EVENT_FRAME_SIZE"], 24)
+        # The frame: 24 bytes on Mk1, 22 on Mk2 (no mapping word).
+        for mk2, size in ((False, 24), (True, 22)):
+            sizes = re.findall(r"^EVENT_FRAME_SIZE = (\d+)",
+                               board_view(read(EVENT_ASM), mk2), re.M)
+            self.assertEqual(sizes, [str(size)])
 
-        # Unwind order: the (latch, 0) pair, the alternate set, AF', then
-        # the main set from IY down to AF - so the frame reads latch, HL',
-        # DE', BC', AF', IY, IX, HL, DE, BC, AF, PC from its base upward.
-        # On Mk2 the first word is the far-window handle, opened again
-        # (when it is not 0) before the registers come back.
+        # Unwind order: on Mk1 the (latch, 0) pair, then the alternate
+        # set, AF', then the main set from IY down to AF - so the frame
+        # reads latch, HL', DE', BC', AF', IY, IX, HL, DE, BC, AF, PC from
+        # its base upward.  Mk2 has no first word.
         tail = ["exx", "pop", "pop", "pop", "exx", "ex", "pop", "ex", "pop",
                 "pop", "pop", "pop", "pop", "pop", "ei", "ret"]
-        for mk2, word in ((False, []), (True, ["ld", "or", "call"])):
+        for mk2, word in ((False, ["pop"]), (True, [])):
             with self.subTest(mk2=mk2):
                 self.assertEqual(
                     mnemonics(block(board_view(read(EVENT_ASM), mk2),
                                     "_kos_event_unwind::")),
-                    ["ld", "KOS_MAP_RESTORE", "ld", "pop"] + word + tail)
+                    ["ld", "KOS_MAP_RESTORE", "ld"] + word + tail)
 
         # The syscall path completes that frame with the caller's own
-        # return address: the frame is 22 bytes below the caller's SP, so
+        # return address: the frame ends at the caller's SP, so
         # the check drops its own return address first and pushes the 22
         # bytes the layout needs - AF, BC, DE, the result in HL, IX, IY,
-        # the alternate set, the (latch, 0) pair - then saves the frame
+        # the alternate set, on Mk1 the (latch, 0) pair - then saves the frame
         # pointer across the row lookup.
-        for mk2 in (False, True):
+        for mk2, word in ((False, ["hl"]), (True, [])):
             body = board_view(read(EVENT_ASM), mk2).split(
                 "_kos_event_syscall_exit::", 1)[1]
             self.assertEqual(re.findall(r"^\tpush\t(\w+)", body,
                                         re.MULTILINE),
                              ["af", "bc", "de", "hl", "ix", "iy",
-                              "af", "bc", "de", "hl", "hl", "hl"])
+                              "af", "bc", "de", "hl"] + word + ["hl"])
             self.assertIn("\tpop\thl\n", body)
 
         # The IRQ path instead completes the same layout with the pair the
         # IRQ stub already pushed: frame = irq_saved_sp - 20.
         self.assertIn("#-(EVENT_FRAME_SIZE - 4)", read(EVENT_ASM))
         irq = block(read(EVENT_ASM), "_kos_event_irq_exit::")
-        self.assertIn("ld\tbc,#(EVENT_FRAME_SIZE - 6)", irq)
+        self.assertIn("ld\tbc,#EVENT_SAVED_REGS", irq)
+        self.assertIn("EVENT_SAVED_REGS = 18", read(EVENT_ASM))
         self.assertIn("ldir", irq)
         self.assertIn("call\t_kos_event_irq_exit", read(IRQ_ENTRY))
         self.assertIn("call\t_kos_event_syscall_exit", read(SYS_ENTRY))

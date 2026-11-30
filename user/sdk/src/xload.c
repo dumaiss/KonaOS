@@ -4,12 +4,12 @@
  * can copy from, or map.  The size comes from `stat` (nothing is guessed
  * from reads), the object is one `xalloc`, and the bytes travel once:
  *
- *   - a mappable object is read straight into the open aperture, in
+ *   - a mappable object (Zephyr-80) is read straight into the open aperture, in
  *     reads of at most one descriptor (KOS_IPC_DESC_MAX): the provider
  *     writes the file into the far bank (the buffer-identity rule, 4.9),
  *     so no byte lands in the program's own window;
  *   - a plain object has no address, so it is filled through the 512-byte
- *     SDK buffer and `xwrite`.
+ *     SDK buffer and `xwrite`.  Zephyr-80 Mk2 objects are all plain.
  *
  * The limit is checked before anything is allocated - a file over it is
  * -KOS_ENOSPC, and a program that must have such a file streams it in
@@ -21,11 +21,14 @@
 
 /* The largest file `xload` takes, and the chunk the plain path moves. */
 #define XLOAD_PLAIN_MAX    0x8000u /* 32 KiB: a whole object      */
-#define XLOAD_MAPPABLE_MAX 0x4000u /* 16 KiB: the aperture slice  */
 #define XLOAD_CHUNK        512u
 
 /* Static, not on the stack: a program's default stack is 256 bytes. */
 static unsigned char xload_buffer[XLOAD_CHUNK];
+
+#if !defined(KOS_BOARD_MK2)
+#define XLOAD_MAPPABLE_MAX 0x4000u /* 16 KiB: the aperture slice  */
+#define XLOAD_FLAGS        KOS_XMEM_FLAG_MAPPABLE
 
 static int xload_fill_mappable(int object, int file, unsigned int size)
 {
@@ -62,6 +65,9 @@ static int xload_fill_mappable(int object, int file, unsigned int size)
 	}
 	return 0;
 }
+#else
+#define XLOAD_FLAGS        KOS_XMEM_FLAG_NONE
+#endif
 
 static int xload_fill_plain(int object, int file, unsigned int size)
 {
@@ -97,11 +103,15 @@ int xload(const char *path, unsigned int flags)
 	int object;
 	int result;
 
-	if ((flags & ~KOS_XMEM_FLAG_MAPPABLE) != 0u) {
+	if ((flags & ~XLOAD_FLAGS) != 0u) {
 		return -KOS_EINVAL;
 	}
+#if !defined(KOS_BOARD_MK2)
 	limit = (flags & KOS_XMEM_FLAG_MAPPABLE) != 0u
 		? XLOAD_MAPPABLE_MAX : XLOAD_PLAIN_MAX;
+#else
+	limit = XLOAD_PLAIN_MAX;
+#endif
 	result = stat(path, &info);
 	if (result != 0) {
 		return result;
@@ -121,10 +131,13 @@ int xload(const char *path, unsigned int flags)
 		(void)xfree((unsigned int)object);
 		return file;
 	}
+#if !defined(KOS_BOARD_MK2)
 	if ((flags & KOS_XMEM_FLAG_MAPPABLE) != 0u) {
 		result = xload_fill_mappable(object, file,
 					     (unsigned int)info.size);
-	} else {
+	} else
+#endif
+	{
 		result = xload_fill_plain(object, file,
 					  (unsigned int)info.size);
 	}

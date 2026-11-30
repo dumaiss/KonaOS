@@ -12,6 +12,11 @@
 ;
 ; crt0 is linked first so it lands at 0100h (entry_offset 0) and its BSS
 ; (tail copy, argv) sits at the start of the data area.
+;
+; The Zephyr-80 Mk2 crt0 (mk2/crt0.asm, this source with KOS_SEG_START
+; defined) first calls kos_seg_start: a RET (mk2/segstart.asm) unless the
+; placer linked the program with CODE segments, where it is the veneer
+; engine's kos_vcall_init, so the view cache is filled before main.
 ; -----------------------------------------------------------------------------
 
 	.module kos_crt0
@@ -21,6 +26,9 @@
 	.globl _splitargs
 	.globl _exit
 	.globl _kos_startup_block
+	.ifdef	KOS_SEG_START
+	.globl	kos_seg_start
+	.endif
 
 	.area _CODE
 
@@ -59,6 +67,9 @@ kos_entry::
 	xor	a			; empty command line
 	ld	(de),a
 004$:
+	.ifdef	KOS_SEG_START
+	call	kos_seg_start		; no register is live here
+	.endif
 	ld	hl,#_kos_tail_buffer
 	ld	(_kos_tail),hl
 	; splitargs(tail, argv, KOS_ARGV_MAX): the third argument is a stack

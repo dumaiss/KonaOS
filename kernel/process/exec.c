@@ -40,9 +40,10 @@
  * KOS_IPC_DESC_MAX bytes a read, with a seek only where the reads are not
  * consecutive), and its BSS, then each segment: an extended-memory object
  * of its own pages (kos_xmem_segment_alloc), its payload read the same
- * way and its BSS zeroed.  The header, the segment table and their checks
- * are shared; the bank and slot placement below is
- * the Mk1 board's.
+ * way and its BSS zeroed, then the view of each CODE segment
+ * (kos_xmem_code_view).  The Mk2 container is format 4 and has its own
+ * header and row checks (exe_validate_header, exe_validate_segments);
+ * the bank and slot placement below is the Mk1 board's.
  */
 
 #include "kernel/syscall/rt.h"
@@ -96,8 +97,8 @@ _Static_assert(sizeof(exe_pending_segments) <= 256u,
 #if defined(KOS_BOARD_MK2)
 /* The logical pages 1..6 the header's zones cover, one bit per page
  * (bit n = page n), or bit 0 set when the bytes are not a valid zone set:
- * a nonzero byte is a DATA zone of 1..6 pages inside pages 1..6 (Z1), and
- * no two zones share a page (Z2).  Page 0 is never a zone, so bit 0 is
+ * a nonzero byte is a DATA or CODE zone of 1..6 pages inside pages 1..6,
+ * and no two zones share a page.  Page 0 is never a zone, so bit 0 is
  * free to report the error. */
 static uint8_t exe_zone_pages(const uint8_t *zones)
 {
@@ -108,13 +109,14 @@ static uint8_t exe_zone_pages(const uint8_t *zones)
 		uint8_t byte = zones[i];
 		uint8_t first = EXE_ZONE_FIRST(byte);
 		uint8_t count = EXE_ZONE_COUNT(byte);
+		uint8_t use = EXE_ZONE_USE(byte);
 		uint8_t bits = 0u;
 
 		if (byte == 0u) {
 			continue;
 		}
-		if (EXE_ZONE_USE(byte) != EXE_ZONE_USE_DATA || first == 0u ||
-		    count == 0u || (uint8_t)(first + count) > 7u) {
+		if ((use != EXE_ZONE_USE_DATA && use != EXE_ZONE_USE_CODE) ||
+		    first == 0u || count == 0u || (uint8_t)(first + count) > 7u) {
 			return 1u;
 		}
 		while (count-- != 0u) {
@@ -128,7 +130,226 @@ static uint8_t exe_zone_pages(const uint8_t *zones)
 	}
 	return used;
 }
-#endif
+
+/* 1 when the file extent at `*at` of `size` bytes shares a byte with
+ * one of the container's own: the header, the primary payload, the
+ * segment table and the payloads of the first `rows` rows (an extent is
+ * not compared with itself; every end is inside the file already). */
+static uint8_t exe_clash(const struct exe_header *header, const uint32_t *at,
+			 uint16_t size, uint8_t rows)
+{
+	static const uint32_t header_at = 0u;
+	const uint32_t *other;
+	uint16_t other_size;
+	uint8_t i;
+
+	for (i = 0u; i < (uint8_t)(rows + 3u); ++i) {
+		if (i == 0u) {
+			other = &header_at;
+			other_size = EXE_MK2_HEADER_SIZE;
+		} else if (i == 1u) {
+			other = &header->primary_payload_offset;
+			other_size = header->image_size;
+		} else if (i == 2u) {
+			other = &header->segment_table_offset;
+			other_size = (uint16_t)((uint16_t)header->segment_count *
+						EXE_SEGMENT_ENTRY_SIZE);
+		} else {
+			other = &exe_pending_segments[i - 3u].payload_offset;
+			other_size = exe_pending_segments[i - 3u].image_size;
+		}
+		if (other != at && size != 0u && other_size != 0u &&
+		    *at < *other + other_size && *other < *at + size) {
+			return 1u;
+		}
+	}
+	return 0u;
+}
+
+/* The one up-front feasibility check of a format-4 header: every count,
+ * size and file extent, in 32 bits, before anything is allocated or
+ * written; the rows follow in exe_validate_segments(). */
+int exe_validate_header(const struct exe_header *header, uint32_t file_size,
+			struct exe_geometry *out)
+{
+	uint32_t end;
+	uint16_t stack_base;
+	uint16_t room;
+	uint8_t pages;
+	uint8_t page;
+
+	if (header == (const struct exe_header *)0) {
+		return EXE_EXEC_ERR_ARG;
+	}
+	if (header->magic[0] != EXE_MAGIC_0 ||
+	    header->magic[1] != EXE_MAGIC_1 ||
+	    header->magic[2] != EXE_MAGIC_2 ||
+	    header->magic[3] != EXE_MAGIC_3) {
+		return EXE_EXEC_ERR_MAGIC;
+	}
+	if (header->format_version != EXE_MK2_FORMAT_VERSION) {
+		return EXE_EXEC_ERR_FORMAT;
+	}
+	if (header->abi_version != EXE_MK2_ABI_VERSION) {
+		return EXE_EXEC_ERR_ABI;
+	}
+	if (header->flags != EXE_FLAG_NONE) {
+		return EXE_EXEC_ERR_FLAGS;
+	}
+	if (header->board != EXEC_BOARD) {
+		return EXE_EXEC_ERR_BOARD;
+	}
+	if (header->header_size != EXE_MK2_HEADER_SIZE ||
+	    header->reserved != 0u) {
+		return EXE_EXEC_ERR_HEADER;
+	}
+	if (header->image_size == 0) {
+		return EXE_EXEC_ERR_IMAGE;
+	}
+	if (file_size != header->file_size) {
+		return EXE_EXEC_ERR_FILESIZE;
+	}
+	if (header->entry_offset >= header->image_size) {
+		return EXE_EXEC_ERR_ENTRY;
+	}
+	if (header->stack_size < EXE_MIN_STACK_SIZE) {
+		return EXE_EXEC_ERR_STACK;
+	}
+	if (header->segment_count > EXE_MAX_SEGMENTS ||
+	    header->total_segment_pages > EXE_MAX_SEGMENT_PAGES) {
+		return EXE_EXEC_ERR_SEG_SLOTS;
+	}
+	/* The table, then the primary payload, inside the file (no 32-bit
+	 * wrap); the payload off the header, the table off both. */
+	end = header->segment_table_offset +
+	      (uint16_t)((uint16_t)header->segment_count *
+			 EXE_SEGMENT_ENTRY_SIZE);
+	if (end < header->segment_table_offset || end > file_size) {
+		return EXE_EXEC_ERR_SEG_TABLE;
+	}
+	end = header->primary_payload_offset + header->image_size;
+	if (end < header->primary_payload_offset || end > file_size ||
+	    header->primary_payload_offset < EXE_MK2_HEADER_SIZE) {
+		return EXE_EXEC_ERR_FILESIZE;
+	}
+	if (exe_clash(header, &header->segment_table_offset,
+		      (uint16_t)((uint16_t)header->segment_count *
+				 EXE_SEGMENT_ENTRY_SIZE), 0u) != 0u) {
+		return EXE_EXEC_ERR_SEG_TABLE;
+	}
+	/* The stack [stack_top - stack_size, stack_top) below common and
+	 * above 0100h, the image and its BSS below it. */
+	if (header->stack_top > EXE_STACK_TOP) {
+		return EXE_EXEC_ERR_STACK;
+	}
+	if (header->stack_size > header->stack_top ||
+	    (uint16_t)(header->stack_top - header->stack_size) <
+		    EXE_LOAD_BASE) {
+		return EXE_EXEC_ERR_COLLISION;
+	}
+	stack_base = (uint16_t)(header->stack_top - header->stack_size);
+	room = (uint16_t)(stack_base - EXE_LOAD_BASE);
+	if (header->image_size > room) {
+		return EXE_EXEC_ERR_IMAGE_END;
+	}
+	if (header->bss_size > (uint16_t)(room - header->image_size)) {
+		return EXE_EXEC_ERR_BSS_END;
+	}
+	/* Well-formed, disjoint zones holding no stack byte; the entry is
+	 * permanent code, on no zone page. */
+	pages = exe_zone_pages(header->zones);
+	if ((pages & 1u) != 0u) {
+		return EXE_EXEC_ERR_ZONE;
+	}
+	for (page = (uint8_t)(stack_base >> 13);
+	     page <= (uint8_t)((uint16_t)(header->stack_top - 1u) >> 13);
+	     ++page) {
+		if ((pages & (uint8_t)(1u << page)) != 0u) {
+			return EXE_EXEC_ERR_ZONE;
+		}
+	}
+	if ((pages & (uint8_t)(1u << (uint8_t)((EXE_LOAD_BASE +
+						 header->entry_offset) >>
+						13))) != 0u) {
+		return EXE_EXEC_ERR_ENTRY;
+	}
+
+	if (out != (struct exe_geometry *)0) {
+		out->image_size = header->image_size;
+		out->bss_size = header->bss_size;
+		out->entry = (uint16_t)(EXE_LOAD_BASE + header->entry_offset);
+		out->stack_size = header->stack_size;
+		out->stack_base = stack_base;
+		out->stack_top = header->stack_top;
+	}
+	return EXE_EXEC_OK;
+}
+
+int exe_validate_segments(const struct exe_header *header,
+			  const struct exe_segment *rows)
+{
+	const struct exe_segment *row = rows;
+	uint32_t end;
+	uint16_t size;
+	uint8_t total = 0u;
+	uint8_t byte;
+	uint8_t i;
+
+	for (i = 0u; i < header->segment_count; ++i, ++row) {
+		if (row->id != (uint8_t)(i + 1u)) {
+			return EXE_EXEC_ERR_SEGMENT;
+		}
+		if (row->kind != EXE_SEG_KIND_CODE &&
+		    row->kind != EXE_SEG_KIND_DATA) {
+			return EXE_EXEC_ERR_SEG_KIND;
+		}
+		/* A nonempty image, image + BSS within EXE_SEG_MAX_BYTES, its
+		 * payload inside the file and its own bytes. */
+		end = row->payload_offset + row->image_size;
+		if (row->image_size == 0u || row->flags != 0u ||
+		    row->reserved != 0u ||
+		    row->bss_size > (uint16_t)(EXE_SEG_MAX_BYTES -
+					       row->image_size) ||
+		    end < row->payload_offset || end > header->file_size ||
+		    exe_clash(header, &row->payload_offset, row->image_size,
+			      i) != 0u) {
+			return EXE_EXEC_ERR_SEGMENT;
+		}
+		size = (uint16_t)(row->image_size + row->bss_size);
+		/* An unbound blob is DATA at 0; a bound row lies in a declared
+		 * zone of its kind, linked at the zone's base. */
+		if (row->zone == 0u) {
+			if (row->kind != EXE_SEG_KIND_DATA ||
+			    row->link_base != 0u) {
+				return EXE_EXEC_ERR_SEGMENT;
+			}
+		} else {
+			if (row->zone > EXE_ZONES_MAX) {
+				return EXE_EXEC_ERR_ZONE;
+			}
+			byte = header->zones[row->zone - 1u];
+			if (EXE_ZONE_USE(byte) !=
+			    ((row->kind == EXE_SEG_KIND_CODE)
+			     ? EXE_ZONE_USE_CODE : EXE_ZONE_USE_DATA)) {
+				return EXE_EXEC_ERR_ZONE;
+			}
+			if (row->link_base !=
+				    (uint16_t)((uint16_t)EXE_ZONE_FIRST(byte)
+					       << 13) ||
+			    size > (uint16_t)((uint16_t)EXE_ZONE_COUNT(byte)
+					      << 13)) {
+				return EXE_EXEC_ERR_SEGMENT;
+			}
+		}
+		total = (uint8_t)(total + (uint8_t)(size >> 13) +
+				  (uint8_t)((size & 0x1FFFu) != 0u));
+	}
+	return (total == header->total_segment_pages) ? EXE_EXEC_OK
+						     : EXE_EXEC_ERR_SEG_SLOTS;
+}
+
+#else /* Mk1 */
+
 
 /* The one up-front feasibility check: every count and size in the header,
  * validated in 32 bits before anything is allocated or written.  Segment
@@ -165,13 +386,11 @@ int exe_validate_header(const struct exe_header *header, uint32_t file_size,
 	if (header->header_size != EXE_HEADER_SIZE) {
 		return EXE_EXEC_ERR_HEADER;
 	}
-#if !defined(KOS_BOARD_MK2)
 	/* No zones on this board. */
 	if ((header->zones[0] | header->zones[1] | header->zones[2] |
 	     header->zones[3]) != 0u) {
 		return EXE_EXEC_ERR_ZONE;
 	}
-#endif
 	if (header->image_size == 0) {
 		return EXE_EXEC_ERR_IMAGE;
 	}
@@ -217,19 +436,6 @@ int exe_validate_header(const struct exe_header *header, uint32_t file_size,
 	if (stack_base < EXE_LOAD_BASE || bss_end > stack_base) {
 		return EXE_EXEC_ERR_COLLISION;
 	}
-#if defined(KOS_BOARD_MK2)
-	/* Z1, Z2: well-formed, disjoint zones; Z3: none reaches the stack
-	 * the loader builds (the pages from the one holding its base up). */
-	{
-		uint8_t pages = exe_zone_pages(header->zones);
-
-		if ((pages & 1u) != 0u ||
-		    (pages & (uint8_t)(0xFFu << (uint8_t)(stack_base >> 13))) !=
-			    0u) {
-			return EXE_EXEC_ERR_ZONE;
-		}
-	}
-#endif
 
 	if (out != (struct exe_geometry *)0) {
 		out->image_size = header->image_size;
@@ -240,6 +446,8 @@ int exe_validate_header(const struct exe_header *header, uint32_t file_size,
 	}
 	return EXE_EXEC_OK;
 }
+
+#endif /* Mk1 */
 
 /* One FILE call on the bound executable.  `length` nonzero (Mk1) reads
  * that many bytes into the common staging block and returns the count (the
@@ -321,7 +529,8 @@ static int exec_read_header(const struct vfs_handle_entry *file)
 
 	exec_pos = EXEC_POS_UNKNOWN;
 	result = exec_payload(file, 0u, (const uint8_t *)0,
-			      (uint16_t)&exe_pending_header, EXE_HEADER_SIZE);
+			      (uint16_t)&exe_pending_header,
+			      EXE_MK2_HEADER_SIZE);
 	return (result == EXE_EXEC_ERR_READ) ? EXE_EXEC_ERR_FILESIZE : result;
 }
 #else
@@ -362,6 +571,7 @@ static void exec_close(const struct vfs_handle_entry *file, uint8_t pid)
 	(void)vfs_ns_unbind(pid, file->number);
 }
 
+#if !defined(KOS_BOARD_MK2)
 /* Protective bounds for one segment row, checked before the row is
  * allocated or copied: a known kind, a non-empty image + BSS within its
  * kind's limit (a DATA segment 32 KiB, a FAR_CODE segment or a mappable
@@ -402,6 +612,7 @@ int exe_validate_segment(const struct exe_segment *segment,
 	}
 	return EXE_EXEC_OK;
 }
+#endif
 
 #if defined(KOS_BOARD_MK2)
 /* `length` bytes at `offset` into the loader's own `dst`. */
@@ -450,6 +661,27 @@ static int exec_stream(const struct vfs_handle_entry *file, uint32_t offset,
 }
 #endif
 
+#if defined(KOS_BOARD_MK2)
+/* Read the segment table into the loader's own storage and validate every
+ * row against the header before anything is allocated
+ * (exe_validate_segments). */
+static int exec_read_segments(const struct vfs_handle_entry *file,
+			      const struct exe_header *header)
+{
+	int result;
+
+	if (header->segment_count != 0u) {
+		result = exec_stream(file, header->segment_table_offset,
+				     (uint8_t *)exe_pending_segments,
+				     (uint16_t)((uint16_t)header->segment_count *
+						EXE_SEGMENT_ENTRY_SIZE));
+		if (result != EXE_EXEC_OK) {
+			return result;
+		}
+	}
+	return exe_validate_segments(header, exe_pending_segments);
+}
+#else
 /* Read the segment table into the loader's own storage and validate every
  * row against the header before anything is allocated: the row's bounds,
  * its ascending container id and the slot total the header promised. */
@@ -490,31 +722,17 @@ static int exec_read_segments(const struct vfs_handle_entry *file,
 	if (slots != header->total_segment_slots) {
 		return EXE_EXEC_ERR_SEG_SLOTS;
 	}
-#if defined(KOS_BOARD_MK2)
-	/* Z4: the aperture (pages 4 and 5) stays out of every zone when a
-	 * row is far code or mappable data. */
-	if ((exe_zone_pages(header->zones) & EXE_ZONE_APERTURE_PAGES) != 0u) {
-		for (i = 0u; i < header->segment_count; ++i) {
-			const struct exe_segment *segment =
-				&exe_pending_segments[i];
-
-			if (segment->kind == EXE_SEG_KIND_FAR_CODE ||
-			    (segment->flags & EXE_SEG_FLAG_MAPPABLE) != 0u) {
-				return EXE_EXEC_ERR_ZONE;
-			}
-		}
-	}
-#endif
 	return EXE_EXEC_OK;
 }
+#endif
 
 #if defined(KOS_BOARD_MK2)
 
-/* The 0030h vector (kernel/process/launch.asm), the far-window vector
- * (kernel/memory/mk2/far.asm) and the NMI entry every program page-0 image
- * carries (architecture 2.7.3, 2.7.6, 4.12). */
+/* The 0030h vector (kernel/process/launch.asm), the view vector
+ * (kernel/memory/mk2/view_ops.asm) and the NMI entry every program page-0
+ * image carries (architecture 2.7.3, 2.7.6, 4.12). */
 extern const uint8_t kos_process_page_zero_vector[];
-extern const uint8_t kos_far_vector[];
+extern const uint8_t kos_view_vector[];
 static const uint8_t exec_nmi_entry[3] = {
 	0xC3u, (uint8_t)KOS_RT_VECTOR, (uint8_t)(KOS_RT_VECTOR >> 8)
 };
@@ -564,17 +782,26 @@ static int exec_child_pages(uint8_t parent_pid, uint16_t args,
 	process_table[pid].flags = (parent_pid == PROCESS_KERNEL_PARENT)
 		? PROCESS_FLAG_KERNEL_PARENT : 0;
 	process_table[pid].exit_status = 0;
-	process_table[pid].far = 0u;
 	/* Every zone page's default backing is the page the child owns at
-	 * that entry: no other allocation. */
-	kos_zone_plan_set(pid, zones);
+	 * that entry: no other allocation.  The plan crosses to cold set 1
+	 * as a copy on the stack: `zones` is the header in this set's
+	 * window, which the crossing evicts. */
+	{
+		uint8_t plan[KOS_ZONES_MAX];
+
+		plan[0] = zones[0];
+		plan[1] = zones[1];
+		plan[2] = zones[2];
+		plan[3] = zones[3];
+		kos_zone_plan_set(pid, plan);
+	}
 
 	kos_pages_zero(image, 0u, KOS_PAGE_ZERO_END);
 	kos_pages_copy((const uint8_t *)0,
 		       (uint16_t)kos_process_page_zero_vector, image, 0x0030u,
 		       3u);
-	kos_pages_copy((const uint8_t *)0, (uint16_t)kos_far_vector, image,
-		       KOS_FAR_VECTOR, 3u);
+	kos_pages_copy((const uint8_t *)0, (uint16_t)kos_view_vector, image,
+		       KOS_VIEW_VECTOR, 3u);
 	kos_pages_copy((const uint8_t *)0, (uint16_t)exec_nmi_entry, image,
 		       KOS_NMI_ENTRY, 3u);
 	head[0] = KOS_STARTUP_VERSION;
@@ -625,6 +852,7 @@ int process_prepare_program(const struct process_program *program,
 	child->pid = pid;
 	child->bank = image[0];
 	child->entry = program->entry;
+	child->stack_top = EXE_STACK_TOP;
 	return 0;
 }
 
@@ -695,13 +923,16 @@ static int exec_payload(const struct vfs_handle_entry *file,
 
 /* The primary image and its BSS, then each segment: its object's pages
  * (kos_xmem_segment_alloc, in table order), its payload from offset 0 of
- * the object and its zeroed BSS.  A far-code segment and a mappable data
- * segment are linked at 8000h, where the far window shows the object's
- * first byte.  A failure leaves what was placed for the rollback. */
+ * the object and its zeroed BSS; a bound segment's offset 0 is its zone's
+ * base.  Then the one view of each CODE segment (kos_xmem_code_view): the
+ * object, the zone and the pages it shows are the segment's, so nothing
+ * crosses to the other cold set but the pid and the id.  A failure
+ * leaves what was placed for the rollback. */
 static int exec_load_child(const struct vfs_handle_entry *file,
 			   const struct exe_header *header, uint8_t pid,
 			   uint8_t *image)
 {
+	const struct exe_segment *segment;
 	uint8_t i;
 	int result;
 
@@ -712,12 +943,12 @@ static int exec_load_child(const struct vfs_handle_entry *file,
 	}
 	kos_pages_zero(image, (uint16_t)(EXE_LOAD_BASE + header->image_size),
 		       header->bss_size);
-	for (i = 0u; i < header->segment_count; ++i) {
-		const struct exe_segment *segment = &exe_pending_segments[i];
+	segment = exe_pending_segments;
+	for (i = 0u; i < header->segment_count; ++i, ++segment) {
 		uint8_t pages[KOS_DAT_ENTRIES]; /* the gate stack: common */
 
 		if (kos_xmem_segment_alloc(pid, segment->id, segment->kind,
-					   segment->flags,
+					   segment->zone,
 					   (uint16_t)(segment->image_size +
 						      segment->bss_size),
 					   pages) != 0) {
@@ -730,17 +961,26 @@ static int exec_load_child(const struct vfs_handle_entry *file,
 		}
 		kos_pages_zero(pages, segment->image_size, segment->bss_size);
 	}
+	segment = exe_pending_segments;
+	for (i = 0u; i < header->segment_count; ++i, ++segment) {
+		if (segment->kind == EXE_SEG_KIND_CODE) {
+			result = kos_xmem_code_view(pid, segment->id);
+			if (result < 0) {
+				return result;
+			}
+		}
+	}
 	return EXE_EXEC_OK;
 }
 
 /* The EXE container loader on pages, in process_prepare_program's order:
  * the path binds as a FILE (a `/system` one must be an EXE entry), the
- * header and the segment table are read and validated before anything is
- * allocated, then the slot, the CWD and the pages, page zero and the
- * startup block, the image and its BSS and the segments; the source is
- * unbound before the child is entered.  Every failure after the slot
- * rolls back through process_slot_release(), which releases the
- * segments' objects and pages with the rest. */
+ * format-4 header and the segment table are read and validated before
+ * anything is allocated, then the slot, the CWD and the pages, page zero
+ * and the startup block, the image and its BSS, the segments and the CODE
+ * segments' views; the source is unbound before the child is entered.
+ * Every failure after the slot rolls back through process_slot_release(),
+ * which releases the views, then the segments' objects and the pages. */
 int process_prepare(const char *path, uint8_t parent_pid, uint16_t args,
 		    uint16_t args_length, struct process_child *child)
 {
@@ -808,6 +1048,7 @@ int process_prepare(const char *path, uint8_t parent_pid, uint16_t args,
 	child->pid = pid;
 	child->bank = kos_dat_images[pid][0];
 	child->entry = geo.entry;
+	child->stack_top = geo.stack_top;
 	return 0;
 }
 

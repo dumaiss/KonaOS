@@ -51,11 +51,22 @@ EXE_CFLAGS += --opt-code-size --max-allocs-per-node 50000
 # formatting only printf reaches: they take the far segment.  The serial
 # link (kc_serial.c) stays resident: it polls the port while the PC is
 # sending.  The pins leave the resident zone room for a one-line change.
+# On Zephyr-80 Mk2 resident is permanent and the far segment is the CODE
+# segment `cold` of a CODE zone over pages 4-5, beside `ui`, which takes
+# what the placer moves out of permanent code.
+ifeq ($(KOS_BOARD),mk2)
+KC_PIN_RESIDENT := libtui.lib(tui_mouse.rel)=permanent:libtui.lib(tui_key.rel)=permanent:libkos.lib(key.rel)=permanent
+KC_PIN_FAR := kc_remote.c=cold:kc_protocol.c=cold:libkos.lib(itoa.rel)=cold:libkos.lib(ltoa.rel)=cold:libkos.lib(ultoa.rel)=cold
+KC_ZONES := ZONES=exec=4+2/code
+KC_OVERLAYS := OVERLAYS=ui@exec:cold@exec
+KC_PLACE := PLACE=$(KC_PIN_RESIDENT):$(KC_PIN_FAR)
+else
 KC_PIN_RESIDENT := libtui.lib(tui_mouse.rel)=resident:libtui.lib(tui_key.rel)=resident:libkos.lib(key.rel)=resident
 KC_PIN_FAR := kc_remote.c=far1:kc_protocol.c=far1:libkos.lib(itoa.rel)=far1:libkos.lib(ltoa.rel)=far1:libkos.lib(ultoa.rel)=far1
 KC_PLACE := PLACE=$(KC_PIN_RESIDENT):$(KC_PIN_FAR)
+endif
 
-$(eval $(call exe_program,kc,src,main.c kc_protocol.c kc_serial.c kc_remote.c kc_ui.c,STACK=896,LIBS=tui_widgets:tui,$(KC_PLACE)))
+$(eval $(call exe_program,kc,src,main.c kc_protocol.c kc_serial.c kc_remote.c kc_ui.c,STACK=896,LIBS=tui_widgets:tui,$(KC_PLACE),$(KC_ZONES),$(KC_OVERLAYS)))
 
 .PHONY: all clean test
 .DEFAULT_GOAL := all

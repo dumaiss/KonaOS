@@ -96,17 +96,32 @@
 #                       declared as plain DATA rows after the `DATAn=`
 #                       rows, in the order given.  `blob(n)` returns the
 #                       n-th handle for `xread`.
-#   ZONES=n=F+C:..      data zones (Zephyr-80 Mk2 only; KOS_BOARD=mk1 is an
-#                       error): at most four `name=FIRST+COUNT` items, each
-#                       COUNT logical pages from page FIRST (pages 1-5; page
-#                       6 holds the stack), ids 1..4 in the order given.
-#                       The rule writes OBJDIR/zones.h, on the program's
-#                       include path: ZONE_<NAME> (the id for xview),
-#                       ZONE_<NAME>_BASE and ZONE_<NAME>_SIZE.  The manifest
-#                       declares the zones; the packer refuses any linked
-#                       area, the scratch or the stack in a zone page,
-#                       naming the zone, and the placer keeps the resident
-#                       zone below the lowest zone.
+#   ZONES=n=F+C:..      zones (Zephyr-80 Mk2 only; KOS_BOARD=mk1 is an
+#                       error): at most four `name=FIRST+COUNT[/code|/data]`
+#                       items, each COUNT logical pages from page FIRST
+#                       (pages 1-6), a DATA zone unless `/code`, ids 1..4 in
+#                       the order given.  The rule writes OBJDIR/zones.h,
+#                       on the program's include path: ZONE_<NAME> (the id
+#                       for xview), ZONE_<NAME>_BASE, ZONE_<NAME>_SIZE,
+#                       ZONE_<NAME>_USE and SEG_<NAME> for each segment.
+#                       The manifest declares the zones; the packer refuses
+#                       any primary area, the scratch or the stack in a zone
+#                       page, naming the zone.
+# The Zephyr-80 Mk2 layout (KOS_BOARD=mk1 is an error for each; with
+# KOS_BOARD=mk2 FARn=, DATAn= and RESIDENT= are errors naming these):
+#   OVERLAYS=n@z:..     named CODE segments, each in a declared CODE zone,
+#                       ids 1..k in order; PLACE=SRC=n puts a source there
+#   DATASEGS=n@z:..     named bound DATA segments (const tables and zeroed
+#                       objects), each in a declared DATA zone, ids after
+#                       the CODE segments; BLOBS= rows follow them
+#   PERMANENT=SRC:SRC   sources that stay permanent with their call closure
+#                       (event handlers); PLACE=MOD=permanent pins one
+#   STACK_TOP=ADDR      the stack's exclusive top (0xE000), in a permanent
+#                       page; the image and BSS lie below the stack
+#                       Every module is permanent or in a segment
+#                       (tools/exeplace.py --board=mk2, sdk.md 3); a plain
+#                       program too large for one permanent run gets a
+#                       complete plan (OBJDIR/place/placement.txt).
 #   STAGE=1             copy the packed program into $(KOS_MODULES)
 #                       (default: $(KOS_BUILD)/modules)
 #   INCLUDES=a:b        extra include roots (colon separated), for
@@ -148,6 +163,8 @@
 # -----------------------------------------------------------------------------
 
 KOS_SDK_ROOT ?= ..
+kos_empty :=
+kos_space := $(kos_empty) $(kos_empty)
 # The CPU board the programs are built for: mk1 (Zephyr-80) or mk2
 # (Zephyr-80 Mk2).  The standalone SDK names it in mk/board.mk, next to
 # this file, because its libraries are built for one board; the in-tree
@@ -224,7 +241,7 @@ EXE_ASFLAGS := -I$(EXE_ABI_ROOT)
 # CODEBASE explicitly.
 EXE_DEFAULT_CODEBASE := 0x015D
 
-# $(call exe_program,NAME,DIR,SOURCES,[OPT=VALUE ...])
+# $(call exe_program,NAME,DIR,SOURCES,[OPT=VALUE ...]): at most ten options
 define exe_program
 $(1)_SRC    := $$(addprefix $(2)/,$(3))
 $(1)_CSRC   := $$(filter %.c,$$($(1)_SRC))
@@ -233,14 +250,27 @@ $(1)_OBJDIR := $$(EXE_USER_ROOT)/$(1)
 $(1)_COBJS  := $$(addprefix $$($(1)_OBJDIR)/,$$(patsubst %.c,%.rel,$$(notdir $$($(1)_CSRC))))
 $(1)_AOBJS  := $$(addprefix $$($(1)_OBJDIR)/,$$(patsubst %.asm,%.rel,$$(notdir $$($(1)_ASMSRC))))
 $(1)_OBJS   := $$($(1)_COBJS) $$($(1)_AOBJS)
-$(1)_OPTS   := $(4) $(5) $(6) $(7) $(8) $(9)
+$(1)_OPTS   := $(4) $(5) $(6) $(7) $(8) $(9) $(10) $(11) $(12) $(13)
 # The data zones (ZONES=): the generated zones.h is a header of every
 # program object, and the option reaches the placer and the manifest.
 $(1)_ZONES  := $$(patsubst ZONES=%,%,$$(filter ZONES=%,$$($(1)_OPTS)))
 $$(if $$(and $$($(1)_ZONES),$$(filter-out mk2,$$(KOS_BOARD))),$$(error $(1): ZONES= is Zephyr-80 Mk2 only (KOS_BOARD=$$(KOS_BOARD))))
+# The Zephyr-80 Mk2 layout options: named segments, permanent roots and
+# the stack top.  The Zephyr-80 far layout (FARn=, DATAn=, RESIDENT=) is
+# refused there, naming its Mk2 spelling.
+$(1)_OVERLAYS := $$(patsubst OVERLAYS=%,%,$$(filter OVERLAYS=%,$$($(1)_OPTS)))
+$(1)_DATASEGS := $$(patsubst DATASEGS=%,%,$$(filter DATASEGS=%,$$($(1)_OPTS)))
+$(1)_STACKTOP := $$(patsubst STACK_TOP=%,%,$$(filter STACK_TOP=%,$$($(1)_OPTS)))
+$(1)_MK2OPTS := $$(filter OVERLAYS=% DATASEGS=% PERMANENT=% STACK_TOP=%,$$($(1)_OPTS))
+$$(if $$(and $$($(1)_MK2OPTS),$$(filter-out mk2,$$(KOS_BOARD))),$$(error $(1): $$(word 1,$$(subst =, ,$$(word 1,$$($(1)_MK2OPTS))))= is Zephyr-80 Mk2 only (KOS_BOARD=$$(KOS_BOARD))))
+ifeq ($$(KOS_BOARD),mk2)
+$$(foreach n,1 2 3 4,$$(if $$(filter FAR$$(n)=%,$$($(1)_OPTS)),$$(error $(1): FAR$$(n)= is the Zephyr-80 far layout; on Zephyr-80 Mk2 declare a CODE zone and a named overlay: ZONES=exec=4+2/code OVERLAYS=far$$(n)@exec PLACE=<source>=far$$(n))))
+$$(foreach n,1 2 3 4,$$(if $$(filter DATA$$(n)=%,$$($(1)_OPTS)),$$(error $(1): DATA$$(n)= is the Zephyr-80 far layout; on Zephyr-80 Mk2 declare a DATA zone and a bound DATA segment: ZONES=<zone>=F+C/data DATASEGS=data$$(n)@<zone> PLACE=<source>=data$$(n))))
+$$(if $$(filter RESIDENT=%,$$($(1)_OPTS)),$$(error $(1): RESIDENT= is the Zephyr-80 layout; on Zephyr-80 Mk2 write PERMANENT=$$(patsubst RESIDENT=%,%,$$(filter RESIDENT=%,$$($(1)_OPTS)))))
+endif
 $(1)_ZONESH := $$(if $$($(1)_ZONES),$$($(1)_OBJDIR)/zones.h,)
 $(1)_HEADERS:= $$(EXE_HEADERS) $$(wildcard $(2)/*.h) $$($(1)_ZONESH)
-$(1)_RESIDENT := $$(foreach s,$$(subst :, ,$$(patsubst RESIDENT=%,%,$$(filter RESIDENT=%,$$($(1)_OPTS)))),$$($(1)_OBJDIR)/$$(patsubst %.c,%.rel,$$(patsubst %.asm,%.rel,$$(notdir $$(s)))))
+$(1)_RESIDENT := $$(foreach s,$$(subst :, ,$$(patsubst RESIDENT=%,%,$$(filter RESIDENT=%,$$(patsubst PERMANENT=%,RESIDENT=%,$$($(1)_OPTS))))),$$($(1)_OBJDIR)/$$(patsubst %.c,%.rel,$$(patsubst %.asm,%.rel,$$(notdir $$(s)))))
 $(1)_PINS   := $$(foreach p,$$(subst :, ,$$(patsubst PLACE=%,%,$$(filter PLACE=%,$$($(1)_OPTS)))),$$(if $$(findstring .lib,$$(p)),$$(p),$$($(1)_OBJDIR)/$$(basename $$(word 1,$$(subst =, ,$$(p)))).rel=$$(word 2,$$(subst =, ,$$(p)))))
 $(1)_HEADROOM := $$(if $$(filter HEADROOM=%,$$($(1)_OPTS)),--headroom=$$(patsubst HEADROOM=%,%,$$(filter HEADROOM=%,$$($(1)_OPTS))),)
 $(1)_STACK  := $$(if $$(filter STACK=%,$$($(1)_OPTS)),$$(patsubst STACK=%,%,$$(filter STACK=%,$$($(1)_OPTS))),256)
@@ -284,7 +314,7 @@ $(1)_ORDERASM := $$($(1)_OBJDIR)/kos_order.asm
 $(1)_BLOBSPECS := $$(foreach opt,$$(filter BLOBS=%,$$($(1)_OPTS)),$$(patsubst BLOBS=%,%,$$(opt)))
 $(1)_BLOBRELS := $$(subst :, ,$$($(1)_BLOBSPECS))
 $(1)_BLOBCOPIES := $$(addprefix $$($(1)_OBJDIR)/blobs/,$$($(1)_BLOBRELS))
-$(1)_SEGDECL := $$(if $$(or $$($(1)_FARIDS),$$($(1)_DATAIDS),$$($(1)_BLOBRELS)),$$(if $$($(1)_SEGMENTS),,$$($(1)_OBJDIR)/$(1).seg.json),)
+$(1)_SEGDECL := $$(if $$(filter mk1,$$(KOS_BOARD)),$$(if $$(or $$($(1)_FARIDS),$$($(1)_DATAIDS),$$($(1)_BLOBRELS)),$$(if $$($(1)_SEGMENTS),,$$($(1)_OBJDIR)/$(1).seg.json),),)
 $(1)_SEGARGSRC := $$(if $$($(1)_SEGMENTS),$$($(1)_SEGMENTS),$$($(1)_SEGDECL))
 $(1)_SEGMENTSARG := $$(if $$($(1)_SEGARGSRC), --segments $$($(1)_SEGARGSRC),)
 $(1)_SEGMENTSDEP := $$(if $$($(1)_SEGARGSRC), $$($(1)_SEGARGSRC),)
@@ -325,7 +355,9 @@ ifneq ($$($(1)_ZONES),)
 # it runs every time and rebuilds its users only after a change.
 .PHONY: $$($(1)_ZONESH).force
 $$($(1)_ZONESH): $$($(1)_ZONESH).force | $$($(1)_OBJDIR)
-	$(KOS_PYTHON) $$(KOS_TOOLS)/exepack.py zones '$$($(1)_ZONES)' $$@
+	$(KOS_PYTHON) $$(KOS_TOOLS)/exepack.py zones '$$($(1)_ZONES)' $$@ \
+	    $$(if $$($(1)_OVERLAYS),--overlays '$$($(1)_OVERLAYS)',) \
+	    $$(if $$($(1)_DATASEGS),--datasegs '$$($(1)_DATASEGS)',)
 endif
 
 $$($(1)_COBJS): $$($(1)_OBJDIR)/%.rel: $(2)/%.c $$($(1)_HEADERS) \
@@ -464,7 +496,11 @@ $$($(1)_OBJDIR)/$(1).link: $$($(1)_OBJDIR)/$(1).lk $$(KOS_TOOLS)/exeplace.py \
 	$(KOS_PYTHON) $$(KOS_TOOLS)/exeplace.py link $$< $$($(1)_OBJDIR)/place \
 	    $$($(1)_STACK) $$($(1)_RESIDENT) $$(foreach p,$$($(1)_PINS),'$$(p)') \
 	    $$(foreach d,$$($(1)_DECLARED),'$$(d)') $$($(1)_HEADROOM) \
-	    $$(if $$($(1)_ZONES),'--zones=$$($(1)_ZONES)',)
+	    $$(if $$(filter mk2,$$(KOS_BOARD)),--board=mk2 \
+	    $$(if $$($(1)_ZONES),'--zones=$$($(1)_ZONES)',) \
+	    $$(if $$($(1)_OVERLAYS),'--overlays=$$($(1)_OVERLAYS)',) \
+	    $$(if $$($(1)_DATASEGS),'--datasegs=$$($(1)_DATASEGS)',) \
+	    $$(if $$($(1)_STACKTOP),--stack-top=$$($(1)_STACKTOP),),)
 	$(SDLDZ80) -f $$($(1)_OBJDIR)/place/placed.lk
 	touch $$@
 
@@ -474,7 +510,9 @@ $$($(1)_OBJDIR)/$(1).json: $$($(1)_OBJDIR)/$(1).link $$($(1)_SEGMENTSDEP) \
 	    --name $(1).exe --entry $$($(1)_ENTRY) --stack $$($(1)_STACK) \
 	    $$($(1)_SCRATCHARG) $$($(1)_SEGMENTSARG) \
 	    --placement $$($(1)_OBJDIR)/place/placement.json \
-	    $$(if $$($(1)_ZONES),--zones '$$($(1)_ZONES)',)
+	    $$(if $$($(1)_ZONES),--zones '$$($(1)_ZONES)',) \
+	    $$(if $$(filter mk2,$$(KOS_BOARD)),--stack-top $$(or $$($(1)_STACKTOP),0xE000) \
+	    $$(if $$($(1)_BLOBRELS),--blobs $$(subst $$(kos_space),:,$$(addprefix blobs/,$$($(1)_BLOBRELS)))),)
 
 $$($(1)_EXE): $$($(1)_OBJDIR)/$(1).json $$($(1)_BLOBCOPIES) \
 		$$(KOS_TOOLS)/exepack.py

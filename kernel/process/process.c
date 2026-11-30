@@ -309,12 +309,16 @@ void process_slot_release(uint8_t pid)
 	}
 	/* Failed-load rollback also discards the child's filesystem state
 	 * (descriptors and CWD) and any extended-memory objects already
-	 * allocated for it.  Idempotent. */
+	 * allocated for it.  Idempotent.  On Mk2 its views go first (a
+	 * CODE segment's view names the segment's object), then its objects
+	 * and its pages. */
 	vfs_process_exit(pid);
+#if defined(KOS_BOARD_MK2)
+	kos_view_release_process(pid);
+#endif
 	kos_xmem_release_process(pid);
 	kos_rt_release_process(pid);
 #if defined(KOS_BOARD_MK2)
-	kos_view_release_process(pid);
 	(void)kos_pages_release(pid);
 #endif
 	process_table[pid].state = PROCESS_FREE;
@@ -381,13 +385,10 @@ void process_launch(const struct process_child *child)
 	uint8_t index = (uint8_t)(process_active_count() - 1u);
 
 #if defined(KOS_BOARD_MK2)
-	/* The parent keeps its far window (the gate keeps its exact bank);
-	 * the child runs on its own image with the window on its own pages.
-	 * The launch gate loads the image unless the bank holds it. */
-	if (process_running_pid < PROCESS_TABLE_SIZE) {
-		process_table[process_running_pid].far = kos_far_current;
-	}
-	kos_far_current = 0u;
+	/* The parent keeps its exact mapping, zones included (the gate keeps
+	 * its DAT block per depth); the child runs on its own image with no
+	 * zone shown.  The launch gate loads the image unless the bank holds
+	 * it. */
 	kos_dat_running = kos_dat_images[child->pid];
 #endif
 	/* The launching process (when any) is suspended at this depth; the
@@ -405,6 +406,9 @@ void process_launch(const struct process_child *child)
 	req.bank = child->bank;
 	req.entry = child->entry;
 	req.index = index;
+#if defined(KOS_BOARD_MK2)
+	req.stack_top = child->stack_top;
+#endif
 	/* Suspension point.  Everything the launcher can still need is either
 	 * its own stack frame on the common gate stack (which the gate saves
 	 * per depth) or common state: the child's SYS_EXEC path went through
@@ -475,24 +479,22 @@ void process_exit(uint16_t status)
 	 * extended-memory objects (4.10/4.8: exit frees every object
 	 * after the handles are unbound). */
 	vfs_process_exit(pid);
+#if defined(KOS_BOARD_MK2)
+	/* Every view the child owned is free again before its objects (a
+	 * later process on its pid cannot open its view ids). */
+	kos_view_release_process(pid);
+#endif
 	kos_xmem_release_process(pid);
 	kos_rt_release_process(pid);
 #if defined(KOS_BOARD_MK2)
-	/* Every view and page the child owned is free again (a later
-	 * process on its pid cannot open its view ids), and the working bank's
-	 * identity is dropped: the child's image row is reused by the next
-	 * child, so a cached copy of it is never trusted.  The parent's far
-	 * window handle and image are the running ones again. */
-	kos_view_release_process(pid);
+	/* Its pages are free and the working bank's identity is dropped:
+	 * the child's image row is reused by the next child, so a cached
+	 * copy of it is never trusted.  The parent's image is the running
+	 * one again. */
 	(void)kos_pages_release(pid);
 	kos_dat_cache_drop();
-	if (parent < PROCESS_TABLE_SIZE) {
-		kos_far_current = process_table[parent].far;
-		kos_dat_running = kos_dat_images[parent];
-	} else {
-		kos_far_current = 0u;
-		kos_dat_running = (uint8_t *)0;
-	}
+	kos_dat_running = (parent < PROCESS_TABLE_SIZE)
+		? kos_dat_images[parent] : (uint8_t *)0;
 #endif
 	/* After the child is released the active count is the parent's
 	 * depth, which is also the continuation index saved at its launch. */

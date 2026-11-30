@@ -70,7 +70,7 @@ PCMPLAY = os.path.join(ROOT, "UserSoftware", "PCMPlay")
 PAGE = 0x2000
 SRAM_FIRST, SRAM_PAGES = 0x40, 0x40
 COMMON_PAGE = 0x7F
-FAR_VECTOR = 0x0028
+VIEW_VECTOR = 0x0028
 WINDOW = range(0x8000, 0xC000)
 RT_VECTOR, RT_IDLE = 0xEF08, 0xEF0B     # memory.inc KOS_RT_VECTOR, _IDLE
 DAC = 0xE4
@@ -138,7 +138,7 @@ class Mk2ProgramReplay(Mk2ShellReplay):
         return z.phys[at] | (z.phys[at + 1] << 8)
 
     def window(self, z):
-        """The far window's two working entries."""
+        """The working entries of pages 4-5 (the CODE zone `exec`)."""
         return tuple(z.mapper.entries[12:14])
 
     def running_image(self, z):
@@ -231,9 +231,8 @@ XOBJECT_CHECKS = (
     "offset-high-byte", "offset-over-24-bits", "untouched",
     "units-info-after", "units-free", "units-stale", "units-16",
     "units-16-last-byte", "units-16-past-end", "units-17", "units-0",
-    "units-mappable", "flag-unknown", "units-1", "bytes-56k",
-    "bytes-56k-end", "bytes-over-56k", "mappable-16k",
-    "mappable-over-16k")
+    "flag-unknown", "units-1", "bytes-56k",
+    "bytes-56k-end", "bytes-over-56k")
 
 
 @unittest.skipUnless(built("xobject"), "make BOARD=mk2 builds the programs")
@@ -273,25 +272,19 @@ def zoned_hello(zones):
     return bytes(data)
 
 
-def zone_container(zones, segments=(), **fields):
+def zone_container(zones, **fields):
     """A well-formed Mk2 container (a 4-byte image, never run) with
-    `zones` and `segments`."""
-    header = fixtures._fields(board=exepack.BOARDS["mk2"], zones=zones,
-                              **fields)
-    return fixtures._container(header, fixtures._image(4), list(segments),
-                               [fixtures.SEG_PAYLOAD] * len(segments))
+    `zones`."""
+    return fixtures.mk2_container(fixtures._image(4), zones, **fields)
 
 
 # One container per zone check, each valid in every other respect.
 ZONE_REFUSALS = {
-    "Z1": zone_container((exepack.zone_byte(1, 1, 2), 0, 0, 0)),
+    "Z1": zone_container((exepack.zone_byte(1, 1, 3), 0, 0, 0)),
     "Z2": zone_container((exepack.zone_byte(1, 3), exepack.zone_byte(3, 1),
                           0, 0)),
     "Z3": zone_container((0, 0, exepack.zone_byte(5, 1), 0),
                          stack_size=0x2001),
-    "Z4": zone_container((0, exepack.zone_byte(5, 1), 0, 0),
-                         [fixtures._valid_segment(
-                             kind=exepack.KIND_FAR_CODE)]),
 }
 
 
@@ -413,10 +406,6 @@ class TestZones(Mk2ProgramCase):
         self.assertIn("boot: /fs/ZT.EXE failed %d\n" % ZONE_ERR,
                       self.refusal("Z3"))
 
-    def test_z4_the_aperture_stays_out_of_every_zone(self):
-        self.assertIn("boot: /fs/ZT.EXE failed %d\n" % ZONE_ERR,
-                      self.refusal("Z4"))
-
     @unittest.skipUnless(built("xzone"), "make BOARD=mk2 builds xzone")
     def test_file_io_resolves_buffers_through_an_open_view(self):
         """xzone: with a view open on zone 1, card reads and a card write
@@ -445,21 +434,27 @@ class TestZones(Mk2ProgramCase):
 
     @unittest.skipUnless(built("zview"), "make BOARD=mk2 builds zview")
     def test_a_placed_program_with_a_zone_links_and_runs(self):
-        """zview (ZONES=buf=2+1, placed): the resident zone ends below the
-        zone though the program's code would not fit there, the rest is
-        in the home zone at 8000h, and the SDK view API (xview, vopen,
-        vclose, vfree) shows an object in the zone to resident and home
-        code."""
+        """zview (ZONES=buf=2+1:exec=4+2/code, its helpers the CODE
+        segment `home`): the first permanent run ends below the data zone,
+        the segment is linked at the CODE zone's base 8000h, and the SDK
+        view API (xview, vopen, vclose, vfree) shows an object in the
+        zone to permanent and segment code."""
         syms = read_symbols(os.path.join(USER, "zview", "zview.map"))
-        resident_end = max(syms["s_" + area] + syms["l_" + area]
-                           for area in ("_CODE", "_RCONST", "_RDATA"))
-        self.assertLessEqual(resident_end, 0x4000)
-        self.assertEqual(syms["s__ZHOME"], 0x8000)
-        self.assertGreater(resident_end + syms["l__ZHOME"], 0x4000)
-        self.assertGreaterEqual(syms["s__DATA"], 0xC000)
+        run0_end = max(syms["s_" + area] + syms["l_" + area]
+                       for area in ("_CODE", "_RCONST", "_RDATA")
+                       if "s_" + area in syms)
+        self.assertLessEqual(run0_end, 0x4000)
+        self.assertEqual(syms["s__XSEG1"], 0x8000)
+        self.assertGreater(syms["l__XSEG1"], 0)
+        bss = (syms["s__DATA"], syms["s__DATA"] + syms["l__DATA"])
+        for zone in ((0x4000, 0x6000), (0x8000, 0xC000)):
+            self.assertFalse(bss[0] < zone[1] and bss[1] > zone[0], bss)
         data = program("zview")
         self.assertEqual(data[0x20:0x24],
-                         bytes((exepack.zone_byte(2, 1), 0, 0, 0)))
+                         bytes((exepack.zone_byte(2, 1),
+                                exepack.zone_byte(4, 2,
+                                                  exepack.ZONE_USE_CODE),
+                                0, 0)))
         z = self.boot({"ZVIEW.EXE": data})
         free = self.free_pages(z)
         fresh = self.run_line(z, "/fs/zview.exe", limit=BUDGET)
@@ -503,8 +498,8 @@ class TestZones(Mk2ProgramCase):
                 return True if z.pc == back else None
 
             self.assertIsNotNone(self.drive(
-                z, 100_000, watch={FAR_VECTOR, 0x0030, back}, hook=at), entry)
-            self.assertEqual([pc for pc, _hl in seen], [FAR_VECTOR, back],
+                z, 100_000, watch={VIEW_VECTOR, 0x0030, back}, hook=at), entry)
+            self.assertEqual([pc for pc, _hl in seen], [VIEW_VECTOR, back],
                              entry)
             hl = seen[0][1]
             self.assertEqual(hl >> 8, op, entry)
@@ -514,16 +509,6 @@ class TestZones(Mk2ProgramCase):
         self.assertEqual(ids[0], ids[1])
         self.run_to_pattern(z, r"\n/> $", limit=BUDGET, since=since)
         self.assertIn("zview: PASS", self.trace(z, since))
-
-    def test_a_far_segment_beside_zones_below_the_aperture_loads(self):
-        far = fixtures._valid_segment(kind=exepack.KIND_FAR_CODE)
-        data = zone_container((exepack.zone_byte(1, 3), 0, 0, 0), [far])
-        # Z4 passes: the loader places the segment and enters the program,
-        # whose entry is a raw RET (the launcher's exit with EFAULT).
-        z = self.boot({"OK.EXE": data})
-        fresh = self.run_line(z, "/fs/ok.exe")
-        self.assertNotIn("invalid argument", fresh)
-        self.assertIn("[exit 12]", fresh)     # the raw RET: it ran
 
 
 @unittest.skipUnless(built("zaccept"), "make BOARD=mk2 builds zaccept")
@@ -545,7 +530,7 @@ class TestZoneWorkload(Mk2ProgramCase):
         rows = self.nucleus(self.syms["_kos_zone_state"])
         entries = {syms[name]: name for name in
                    ("_xview", "_vopen", "_vclose", "_xinfo")}
-        base_watch = set(entries) | {FAR_VECTOR, 0x0030}
+        base_watch = set(entries) | {VIEW_VECTOR, 0x0030}
         sdk, vector, gate, costs, operations = {}, {}, {}, {}, []
         since = len(z.glyphs)
         z.hid.hid_queue.extend(b"/fs/zaccept.exe\r")
@@ -593,7 +578,7 @@ class TestZoneWorkload(Mk2ProgramCase):
                     sdk["label"] == "xinfo-views-open"):
                 gate.update(back=z.rd16(z.sp), sp=(z.sp + 2) & 0xFFFF,
                             start=z.tstates)
-            if z.pc == FAR_VECTOR and not vector:
+            if z.pc == VIEW_VECTOR and not vector:
                 view, op = z.hl & 255, z.hl >> 8
                 at = pool + 13 * (view >> 3)
                 zone, below = z.phys[at + 2], z.phys[at + 3]
@@ -650,13 +635,16 @@ class TestExerciser(Mk2ProgramCase):
     def test_hwtest_passes_with_mk2_expectations(self):
         """The store's exerciser at the shell, with a card: every stage
         passes, the extended-memory and far-code programs with their Mk2
-        rows (pages, one-byte handles, the window read by opening it), and
+        rows (pages, views in a data zone, CODE segments entered through
+        veneers and __banked calls), and
         the card keeps no trace of the files stage."""
         z = self.boot({})
         fresh = self.run_line(z, "hwtest", limit=BUDGET)
-        for line in ("xmem-selftest: 61 checks, 0 failures",
-                     "xmem-far: 37 checks, 0 failures",
-                     "xmem-child: window 00", "hwtest: xmem+far PASS",
+        for line in ("xmem-selftest: 56 checks, 0 failures",
+                     "xmem-selftest: view-replace OK",
+                     "xmem-far: 33 checks, 0 failures",
+                     "xmem-far: bk-recursion OK", "xmem-far: bk-2-bank OK",
+                     "xmem-child: own memory", "hwtest: xmem+far PASS",
                      "hwtest: files PASS", "hwtest: timer PASS",
                      "hwtest: namespace+handles PASS", "hwtest: 4/4 PASS"):
             self.assertIn(line, fresh)
@@ -664,165 +652,6 @@ class TestExerciser(Mk2ProgramCase):
         self.assertEqual(self.status(fresh), 0)
         listing = self.run_line(z, "ls /fs")
         self.assertNotIn("HWTEST", listing.upper())
-
-
-@unittest.skipUnless(built("placetest"), "make BOARD=mk2 builds placetest")
-class TestPlacedProgram(Mk2ProgramCase):
-    def setUp(self):
-        super().setUp()
-        self.place = read_symbols(os.path.join(USER, "placetest",
-                                               "placetest.map"))
-
-    def test_far_calls_and_an_event_in_far_code(self):
-        """placetest: home, far 1, far 2 and resident calls through the
-        veneers, then a timer event while far 1 runs.  The handler sees
-        the window closed; the test makes it open far 2 through the
-        far-window vector (measuring the vector), and the return puts far
-        1 back."""
-        z = self.boot({"PLACE.EXE": program("placetest")})
-        self.idle(z)
-        shell_page0 = z.mapper.entries[8]
-        seen = {}
-
-        def mine():
-            return (z.mapper.dat_bank == 1 and
-                    z.mapper.entries[8] != shell_page0)
-
-        def at_main(_step):
-            if not mine():
-                return None
-            seen["home"] = self.window(z)
-            self.assertEqual(seen["home"], tuple(self.running_image(z)[4:6]))
-            return True
-
-        z.hid.hid_queue.extend(b"/fs/place.exe\r")
-        self.assertIsNotNone(self.drive(z, BUDGET, watch={self.place["_main"]},
-                                        hook=at_main))
-
-        def at_spin(_step):
-            if not mine() or self.window(z) == seen["home"]:
-                return None
-            seen["far1"] = self.window(z)
-            seen["far1_handle"] = self.kword(z, "_kos_far_current")
-            return True
-
-        self.assertIsNotNone(self.drive(z, BUDGET,
-                                        watch={self.place["_f1_spin"]},
-                                        hook=at_spin))
-        self.assertNotEqual(seen["far1_handle"], 0)
-        self.assertLess(seen["far1_handle"], 0x100)
-        # A syscall from far code (an unassigned number: the whole gate
-        # crossing, KOS_ENOSYS) returns with the window it was made in.
-        spin = self.place["_f1_spin"]
-        regs = (z.a, z.f, z.bc, z.de, z.hl)
-        z.push16(spin)
-        z.a, z.hl, z.pc = 0x3F, 0x0000, 0x0030
-        self.assertIsNotNone(self.drive(z, 100_000, watch={spin},
-                                        hook=lambda _s: True))
-        self.assertEqual((z.f & 1, z.a), (1, 0x01))        # KOS_ENOSYS
-        self.assertEqual(self.window(z), seen["far1"])
-        self.assertEqual(self.kword(z, "_kos_far_current"),
-                         seen["far1_handle"])
-        z.a, z.f, z.bc, z.de, z.hl = regs
-
-        tick = self.place["_res_on_tick"]
-
-        def at_tick(_step):
-            return True if mine() else None
-
-        self.assertIsNotNone(self.drive(z, BUDGET, watch={tick},
-                                        hook=at_tick))
-        # The handler runs with the window closed: the program's own
-        # pages, handle 0.
-        self.assertEqual(self.window(z), seen["home"])
-        self.assertEqual(self.kword(z, "_kos_far_current"), 0)
-        far2 = z.rd(self.place["_bcall_cache"] + 1)
-        self.assertNotEqual(far2, 0)
-        saved = (z.a, z.f, z.bc, z.de, z.hl, z.sp)
-
-        def vector(handle):
-            """RST 28h from the handler: the T-states from the RST to the
-            instruction after it, and HL (the previous handle)."""
-            z.push16(tick)
-            z.hl = handle
-            z.pc = FAR_VECTOR
-            start = z.tstates
-            self.assertIsNotNone(self.drive(z, 10_000, watch={tick},
-                                            hook=lambda _s: True))
-            return z.tstates - start + 11, z.hl
-
-        open_cost, previous = vector(far2)
-        self.assertEqual(previous, 0)
-        seen["far2"] = self.window(z)
-        self.assertNotIn(seen["far2"], (seen["home"], seen["far1"]))
-        close_cost, previous = vector(0)
-        self.assertEqual((previous, self.window(z)), (far2, seen["home"]))
-        vector(far2)
-        self.assertEqual(self.kword(z, "_kos_far_current"), far2)
-        z.a, z.f, z.bc, z.de, z.hl, z.sp = saved
-        sys.stderr.write("\nfar-window vector: open %d T, close %d T\n"
-                         % (open_cost, close_cost))
-
-        def back_in_far1(_step):
-            return True if mine() else None
-
-        self.assertIsNotNone(self.drive(z, BUDGET, watch=set(WINDOW),
-                                        hook=back_in_far1))
-        self.assertEqual(self.window(z), seen["far1"])
-        self.assertEqual(self.kword(z, "_kos_far_current"),
-                         seen["far1_handle"])
-
-        self.run_to_pattern(z, r"\n/> $", limit=BUDGET)
-        transcript = self.trace(z)
-        for name in ("home to far1", "home to far1, stack arguments",
-                     "home to far2, 8 bits", "far1 to far2 and home",
-                     "far2 through a resident pointer",
-                     "handler while far1 runs"):
-            self.assertIn("place: %s ok" % name, transcript)
-        self.assertIn("placetest PASS", transcript)
-
-
-    def test_seg_map_is_refused_over_a_zone_on_the_window(self):
-        """SEG_MAP of a far-code segment while the program's plan has a
-        zone on the far window's pages (as the loader's Z4 never lets a
-        program with far code have): KOS_EINVAL, no handle."""
-        z = self.boot({"PLACE.EXE": program("placetest")})
-        self.idle(z)
-        shell_page0 = z.mapper.entries[8]
-        main = self.place["_main"]
-
-        def at_main(_step):
-            if z.mapper.dat_bank == 1 and z.mapper.entries[8] != shell_page0:
-                return True
-            return None
-
-        z.hid.hid_queue.extend(b"/fs/place.exe\r")
-        self.assertIsNotNone(self.drive(z, BUDGET, watch={main},
-                                        hook=at_main))
-        pid = self.kword(z, "_process_running_pid") & 0xFF
-        row = self.nucleus(self.syms["_kos_zone_state"]) + 8 * pid
-        block = 0x0100                    # the program's syscall scratch
-        saved = (z.a, z.f, z.bc, z.de, z.hl, z.sp)
-
-        def seg_map(segment):
-            at = z.mapper.entries[8] * PAGE + block
-            z.phys[at:at + 2] = bytes([segment, 0])
-            z.push16(main)
-            z.a, z.hl, z.pc = 0x27, block, 0x0030   # SEG_MAP
-            self.assertIsNotNone(self.drive(z, 200_000, watch={main},
-                                            hook=lambda _s: True))
-            return z.f & 1, z.a, z.hl
-
-        carry, _a, handle = seg_map(1)
-        self.assertEqual(carry, 0)
-        self.assertTrue(0 < handle < 0x100)
-        for zone in (exepack.zone_byte(5, 1), exepack.zone_byte(3, 2)):
-            with self.subTest(zone=zone):
-                z.phys[row:row + 4] = bytes([0, zone, 0, 0])
-                self.assertEqual(seg_map(1), (1, 0x02, 0))   # KOS_EINVAL
-        z.phys[row:row + 4] = bytes(4)
-        self.assertEqual(seg_map(1)[::2], (0, handle))
-        z.a, z.f, z.bc, z.de, z.hl, z.sp = saved
 
 
 @unittest.skipUnless(os.path.isfile(SDK_TARBALL) and
@@ -874,7 +703,7 @@ class TestStandaloneSdk(Mk2ProgramCase):
     def test_fardata_maps_its_data_segment_and_calls_far_code(self):
         z = self.boot({"FARDATA.EXE": self.fardata})
         fresh = self.run_line(z, "/fs/fardata.exe")
-        self.assertIn("fardata: window 8000", fresh)
+        self.assertIn("fardata: window 4000", fresh)   # the zone `lv`
         self.assertIn("fardata: table and history OK", fresh)
         self.assertIn("fardata: far sum 0030", fresh)   # 10h + 20h
         self.assertIn("fardata: done", fresh)
@@ -882,12 +711,15 @@ class TestStandaloneSdk(Mk2ProgramCase):
 
     def test_fardemo_reports_the_handle_its_far_code_ran_under(self):
         """The far half returns the token in force while it runs: the
-        one-byte mapping handle SYS_SEG_MAP gave the primary half."""
+        CODE zone's first byte, its segment's first code byte (the
+        primary half read it from the segment's object), and the zone
+        shows the program's own page again after the call."""
         z = self.boot({"FARDEMO.EXE": self.fardemo})
         fresh = self.run_line(z, "/fs/fardemo.exe")
         token = re.search(r"fardemo: token ([0-9A-Fa-f]{2})\n", fresh)
         self.assertIsNotNone(token, fresh)
         self.assertNotEqual(int(token.group(1), 16), 0)
+        self.assertRegex(fresh, r"fardemo: view [0-9a-f]{2}\n")
         self.assertIn("fardemo: hello from the far bank", fresh)
         self.assertIn(("fardemo: far result %s2b" % token.group(1)).lower(),
                       fresh.lower())
@@ -959,9 +791,18 @@ class TestShortFile(Mk2ProgramCase):
 
 
 
+def other_board(data):
+    """`data` with its header's board byte (offset 07h) naming the other
+    board: the same format, the wrong board."""
+    data = bytearray(data)
+    data[7] ^= 1
+    return bytes(data)
+
+
 class TestBoardCheck(unittest.TestCase):
-    """The header's board field: the packer sets it, each loader refuses
-    the other board's programs with KOS_EBOARD."""
+    """The header's board field: the packer sets it.  Each loader checks
+    the format before the board, so the other board's format is
+    KOS_EINVAL, and its own format naming the other board KOS_EBOARD."""
 
     def test_the_header_names_the_board(self):
         if not (built("hello") and
@@ -977,9 +818,13 @@ class TestBoardCheck(unittest.TestCase):
             self.skipTest("make and make BOARD=mk2 build the image and "
                           "the program")
         replay = Mk2ProgramReplay.open(MK2_DIR, MK2_IMAGE, MK2_MAP)
-        z = replay.boot({"HELLO.EXE": program("hello", MK1_USER)})
+        z = replay.boot({"HELLO.EXE": program("hello", MK1_USER),
+                         "WRONG.EXE": other_board(program("hello"))})
         fresh = replay.run_line(z, "/fs/hello.exe")
-        self.assertIn("/fs/hello.exe: built for another board", fresh)
+        self.assertIn("/fs/hello.exe: invalid argument", fresh)
+        self.assertNotIn("Hello", fresh)
+        fresh = replay.run_line(z, "/fs/wrong.exe")
+        self.assertIn("/fs/wrong.exe: built for another board", fresh)
         self.assertNotIn("Hello", fresh)
 
     def test_view_syscalls_are_unassigned_on_mk1(self):
@@ -997,12 +842,18 @@ class TestBoardCheck(unittest.TestCase):
                 self.assertEqual((carry, z.a), (1, 1))  # KOS_ENOSYS
 
     def test_a_mk2_program_is_refused_on_mk1(self):
-        self.mk2_program_on_mk1(lambda: program("hello"))
+        self.mk2_program_on_mk1(lambda: program("hello"), "invalid argument")
 
     def test_a_zoned_mk2_program_is_refused_on_mk1(self):
-        self.mk2_program_on_mk1(lambda: zoned_hello(HELLO_ZONES))
+        self.mk2_program_on_mk1(lambda: zoned_hello(HELLO_ZONES),
+                                "invalid argument")
 
-    def mk2_program_on_mk1(self, make):
+    def test_a_mk1_format_naming_mk2_is_refused_on_mk1(self):
+        self.mk2_program_on_mk1(
+            lambda: other_board(program("hello", MK1_USER)),
+            "built for another board")
+
+    def mk2_program_on_mk1(self, make, why):
         if not (os.path.isfile(os.path.join(ROOT, "build", "konaos.bin")) and
                 built("hello")):
             self.skipTest("make and make BOARD=mk2 build the image and "
@@ -1018,7 +869,7 @@ class TestBoardCheck(unittest.TestCase):
         z.hid.hid_queue.extend(b"/fs/hello.exe\r")
         replay.run_to_pattern(z, r"\n/> $", since=since)
         fresh = replay.trace(z, since)
-        self.assertIn("/fs/hello.exe: built for another board", fresh)
+        self.assertIn("/fs/hello.exe: " + why, fresh)
         self.assertNotIn("Hello", fresh)
 
 

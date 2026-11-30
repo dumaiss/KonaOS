@@ -54,8 +54,8 @@ nothing linked into the copy windows (entries 5-6), the packed common run
 under KOS_COMMON_CEILING, every object placed once and its bytes in its
 region's areas, no Mk1 fixed-required object in a cold set, and the
 assembly-sized tables of kernel/memory/mk2 (the DAT images, the gate's
-per-depth DAT block, the far table) against the C constants that size
-their users.  `mk2 --link` writes the link's objects: each set's areas
+per-depth DAT block, the view pool, the zone rows, the activation pool)
+against the C constants that size their users.  `mk2 --link` writes the link's objects: each set's areas
 named, every reference into a set from outside it renamed to a generated
 fixed-region veneer (kernel/memory/mk2/cold_call.asm), and the build
 refused for a data reference into a set from outside it or a reference
@@ -1761,18 +1761,20 @@ MK2_SET_STRIDE = 0x10000
 # A veneer's name: the referenced symbol with this prefix.
 MK2_VENEER_PREFIX = "__cold"
 
-# The asm-sized tables of kernel/memory/mk2/{banking,far}.asm against the C
-# constants that size their users: (first symbol, end symbol, header,
-# constant, bytes per row).
+# The asm-sized tables of kernel/memory/mk2/{banking,view_ops}.asm against
+# the C constants that size their users: (first symbol, end symbol,
+# header, constant, bytes per row).
 MK2_TABLES = (
     ("_kos_dat_images", "_kos_dat_images_end", "kernel/include/process.h",
      "PROCESS_TABLE_SIZE", 8),
     ("kos_dat_gate_shadow", "_kos_dat_images", "abi/kos/process.h",
      "KOS_EXEC_MAX_DEPTH", 12),
-    ("_kos_far_table", "_kos_far_table_end", "kernel/syscall/xmem.c",
-     "XMEM_MAX_OBJECTS", 3),
     ("_kos_views", "_kos_views_end", "kernel/memory/mk2/view.h",
      "KOS_VIEW_MAX", 13),
+    ("_kos_zone_state", "_kos_zone_state_end", "kernel/include/process.h",
+     "PROCESS_TABLE_SIZE", 8),
+    ("_kos_acts", "_kos_acts_end", "kernel/memory/mk2/view.h",
+     "KOS_ACT_MAX", 4),
 )
 
 

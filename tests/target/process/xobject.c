@@ -11,9 +11,9 @@
  *   - every request that leaves the object is refused with -KOS_EINVAL
  *     before a byte moves (the object and the caller's buffer are
  *     compared afterwards);
- *   - the unit limits (16 units, 0 units, units with `MAPPABLE`);
- *   - the byte-counted forms keep their limits (56 KiB objects, 16 KiB
- *     mappable objects).
+ *   - the unit limits (16 units, 0 units) and the flags (an unknown bit,
+ *     the Zephyr-80 mappable bit, with and without units);
+ *   - the byte-counted form keeps its limit (56 KiB objects).
  *
  * tests/test_mk2_programs.py checks the transcript.
  */
@@ -136,7 +136,6 @@ int main(void)
 	struct kos_xmem_info info;
 	unsigned int h;
 	int handle;
-	int token;
 
 	handle = xalloc(UNITS12, KOS_XMEM_FLAG_UNITS);
 	check("units-alloc", handle >= 1);
@@ -212,10 +211,9 @@ int main(void)
 	check("units-17", xalloc(KOS_XMEM_MAX_UNITS + 1u,
 				 KOS_XMEM_FLAG_UNITS) == -KOS_ENOSPC);
 	check("units-0", xalloc(0u, KOS_XMEM_FLAG_UNITS) == -KOS_EINVAL);
-	check("units-mappable",
-	      xalloc(1u, KOS_XMEM_FLAG_UNITS | KOS_XMEM_FLAG_MAPPABLE) ==
-	      -KOS_EINVAL);
-	check("flag-unknown", xalloc(1u, 0x0004u) == -KOS_EINVAL);
+	check("flag-unknown", xalloc(1u, 0x0004u) == -KOS_EINVAL &&
+	      xalloc(1u, 0x0001u) == -KOS_EINVAL &&
+	      xalloc(1u, KOS_XMEM_FLAG_UNITS | 0x0001u) == -KOS_EINVAL);
 	if (handle >= 1) {
 		(void)xfree((unsigned int)handle);
 	}
@@ -243,23 +241,6 @@ int main(void)
 	}
 	check("bytes-over-56k",
 	      xalloc(0xE001u, KOS_XMEM_FLAG_NONE) == -KOS_ENOSPC);
-	handle = xalloc(0x4000u, KOS_XMEM_FLAG_MAPPABLE);
-	token = 0;
-	if (handle >= 1) {
-		unsigned int address = 0u;
-
-		token = xmap((unsigned int)handle, &address);
-		token = token >= 1 && address == KOS_XMEM_APERTURE_BASE;
-	}
-	check("mappable-16k", handle >= 1 && token &&
-	      xinfo((unsigned int)handle, &info) == 0 &&
-	      info.allocated == 0x4000u &&
-	      info.flags == KOS_XMEM_FLAG_MAPPABLE);
-	if (handle >= 1) {
-		(void)xfree((unsigned int)handle);
-	}
-	check("mappable-over-16k",
-	      xalloc(0x4001u, KOS_XMEM_FLAG_MAPPABLE) == -KOS_EINVAL);
 
 	if (failures != 0) {
 		return 1;

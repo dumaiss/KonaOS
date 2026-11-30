@@ -161,7 +161,10 @@ class Identity:
                 elif lib:
                     root = (ROOT / lib[1]).parent
                     candidates = list(root.rglob(lib[2]))
-                    candidates = [p for p in candidates if ('mk2' in p.relative_to(root).parts) == (board == 'mk2' and lib[2] in ('xmemgate.rel', 'vcall.rel'))]
+                    # A board member under mk2/ is the Mk2 build's own.
+                    mk2 = [p for p in candidates if 'mk2' in p.relative_to(root).parts]
+                    candidates = (mk2 if board == 'mk2' and mk2 else
+                                  [p for p in candidates if p not in mk2])
                     assert len(candidates) == 1, (lib[2], candidates)
                     linked.append(candidates[0])
             assert linked
@@ -677,33 +680,32 @@ class Runner:
         self.add('raw.null_ipc', result, interrupt_mode='masked')
         sound = self.bind('/dev/sound', 0)
         self.small = self.other = self.large = None
-        # Raw mapping cases include an active far view through the public
-        # SYS_XMEM_MAP result and the board's ordinary opening operation.
-        allocated = self.raw(0x20, struct.pack('<HH', 16384, 1))
-        assert not allocated['carry']
-        far_object = allocated['status']
-        mapped = self.raw(0x25, struct.pack('<HH', far_object, 0))
-        assert not mapped['carry']
-        far_token = mapped['status'] & 65535
-        far_address = self.z.rd16(BLOCK + 2)
+        # Mk1 raw mapping cases include an active far view through the
+        # public SYS_XMEM_MAP result and the latch.  Mk2 has no aperture:
+        # its buffers in an open view are the probe's sdk.view rows
+        # (sdk_rows; ROW_LINEAGE names the successors).
+        if self.board == 'mk1':
+            allocated = self.raw(0x20, struct.pack('<HH', 16384, 1))
+            assert not allocated['carry']
+            far_object = allocated['status']
+            mapped = self.raw(0x25, struct.pack('<HH', far_object, 0))
+            assert not mapped['carry']
+            far_token = mapped['status'] & 65535
+            far_address = self.z.rd16(BLOCK + 2)
         # The XMEM rows move to an object that is never mapped, so the
         # far-view buffer and the object cannot alias.
         unmapped = self.raw(0x20, struct.pack('<HH', 16384, 0))
         assert not unmapped['carry']
         xmem_object = unmapped['status']
         cases = [('page0', 0x200, 0x200), ('high', 0xA000, 0xA000), ('high_odd', 0xA001, 0xA001),
-                 ('page_boundary', 0x7FC0, 0x7FF0),
-                 ('far', far_address + 0x100, far_address + 0x100),
-                 ('far_boundary', far_address + 0x1FC0, far_address + 0x1FF0)]
+                 ('page_boundary', 0x7FC0, 0x7FF0)]
+        if self.board == 'mk1':
+            cases += [('far', far_address + 0x100, far_address + 0x100),
+                      ('far_boundary', far_address + 0x1FC0, far_address + 0x1FF0)]
         stream_at = [32768, 49152]
         for location, address, sound_address in cases:
             if location.startswith('far'):
-                if self.board == 'mk1':
-                    z.latch = far_token
-                else:
-                    put(z, CODE + 8, b'\xEF\0')
-                    z.pc, z.hl, z.halted, z.iff1, z.iff2 = CODE + 8, far_token, False, False, False
-                    run_span(z, CODE + 9)
+                z.latch = far_token
             put(z, sound_address, bytes([4, 0x7F]) * 16)
             before = len(z.sound_peer.writes)
             result = self.call(sound, 1, 32, sound_address, 0)
@@ -757,11 +759,7 @@ class Runner:
                     self.add('raw.xmem.%s.%d.%s' % (name, length, location), result, buffer=location,
                              address=address, alignment=address % 512, length=length, interrupt_mode='masked')
             if location == 'far_boundary':
-                if self.board == 'mk1':
-                    z.latch = 0x10 | (z.latch & 7)
-                else:
-                    z.pc, z.hl = CODE + 8, 0
-                    run_span(z, CODE + 9)
+                z.latch = 0x10 | (z.latch & 7)
         self.fresh_cache()
         self.open_large()
         # Interrupt-enabled service evidence is a separate span; the CTC
@@ -892,8 +890,61 @@ class Runner:
             assert len(z.sound_peer.writes) - before == pairs
             self.add('sdk.sound.%d' % pairs, result, length=pairs * 2,
                      buffer='high', direction='IN', interrupt_mode='masked')
+        if self.board == 'mk2':
+            self.view_rows()
         self.sdk_identity = self.identity
         self.sdk_syms = self.replay.syms
+
+    def view_rows(self):
+        """Mk2: the probe's views of a 16 KiB object in its data zone
+        (8000h-BFFFh): open, replace and back, close, and stdio reads and
+        writes whose buffer is in the open view, at a page edge too."""
+        z = self.z
+        base = self.var('far_address')
+        assert base == 0x8000, hex(base)
+        for name, call in (('sdk.view.open', 'far_open'),
+                           ('sdk.view.replace', 'view_replace'),
+                           ('sdk.view.replace_back', 'view_back')):
+            result = self.sdk_call(call)
+            assert self.var('result') == 0, (name, result)
+            self.add(name, result, interrupt_mode='masked',
+                     boundary='probe wrapper entry through RET: RST 28h, one zone written')
+        for size, items, address, tag in ((512, 8, base + 0x100, ''),
+                                          (512, 1, base + 0x1F00, '.page_boundary')):
+            length = size * items
+            for state, expect in (('warm', 'cache_hit'), ('cold', 'populating_miss')):
+                name = 'sdk.fread.item%d.view%s.%s' % (size, tag, expect)
+                initial = self.sdk_open('read', state)
+                self.var('size', size)
+                self.var('items', items)
+                self.var('address', address)
+                result = self.sdk_call('read')
+                assert result['status'] == items, (name, result)
+                assert get(z, address, length) == PATTERN[:length]
+                self.add(name, result, expect=expect, cached=True, length=length, item_size=size,
+                         items=items, buffer='view', address=address, alignment=address % 512,
+                         interrupt_mode='masked', initial_stream=initial,
+                         final_stream=self.stream_state(),
+                         boundary='probe wrapper entry through RET; buffer in an open view')
+                self.sdk_call('close')
+            name = 'sdk.fwrite.item%d.view%s' % (size, tag)
+            initial = self.sdk_open('write')
+            self.var('size', size)
+            self.var('items', items)
+            self.var('address', address)
+            put(z, address, PATTERN[:length])
+            result = self.sdk_call('write')
+            assert result['status'] == items, (name, result)
+            self.add(name, result, length=length, item_size=size, items=items, buffer='view',
+                     address=address, alignment=address % 512, interrupt_mode='masked',
+                     initial_stream=initial, final_stream=self.stream_state(),
+                     boundary='probe wrapper entry through RET; buffer in an open view')
+            self.sdk_call('close')
+            assert bytes(z.hid.fs2_files[('WRITE.BIN',)]) == PATTERN[:length], name
+        result = self.sdk_call('far_close')
+        assert self.var('result') == 0, result
+        self.add('sdk.view.close', result, interrupt_mode='masked',
+                 boundary='probe wrapper entry through RET: RST 28h, own pages back')
 
     # -- error outcomes and general workloads ----------------------------
 
@@ -1032,6 +1083,23 @@ def package_inputs(rows):
     return inputs
 
 
+# Rows whose operation the board does not have, and the rows that measure
+# its successor (Mk2: no aperture; an object is shown through a view in a
+# declared data zone, and the buffers it serves are the sdk.view rows).
+ROW_LINEAGE = {
+    'mk2': [dict(absent=r'^raw\.(file|xmem|descriptor_in)\.(.*\.)?far(_boundary)?(\.|$)',
+                 operation='a raw syscall whose buffer is in the far window '
+                           '(SYS_XMEM_MAP and the RST 28h H = 0 open)',
+                 successors=['sdk.view.open', 'sdk.view.replace', 'sdk.view.replace_back',
+                             'sdk.view.close', 'sdk.fread.item512.view.cache_hit',
+                             'sdk.fread.item512.view.populating_miss',
+                             'sdk.fread.item512.view.page_boundary.cache_hit',
+                             'sdk.fread.item512.view.page_boundary.populating_miss',
+                             'sdk.fwrite.item512.view', 'sdk.fwrite.item512.view.page_boundary'])],
+    'mk1': [],
+}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--board', required=True, choices=('mk1', 'mk2'))
@@ -1086,6 +1154,7 @@ def main():
                   memory_ledger=memory,
                   package_inputs=package_inputs(b),
                   rows_filter=args.rows,
+                  row_lineage=ROW_LINEAGE[args.board],
                   wall_seconds=time.time() - started, rows=rows)
     args.output.write_text(json.dumps(output, indent=2, sort_keys=True) + '\n')
     print('wrote %s (%d rows)' % (args.output, len(rows)))

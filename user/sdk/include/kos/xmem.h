@@ -1,16 +1,17 @@
-/* KonaOS SDK: extended-memory objects and the far aperture.
+/* KonaOS SDK: extended-memory objects, views and the far aperture.
  *
  * The native family is the ABI's kos/xmem.h (SYS_XMEM_ALLOC / _FREE / _READ /
- * _WRITE / _INFO / _MAP).  These wrappers return a non-negative result or
- * the negated native error code, exactly like the other libkos clients.
+ * _WRITE / _INFO, Zephyr-80 _MAP, Mk2 VIEW_PREPARE / _RELEASE).  These
+ * wrappers return a non-negative result or the negated native error code,
+ * exactly like the other libkos clients.
  *
- * A mappable object can be opened through the far aperture (8000h-BFFFh):
+ * On Zephyr-80 Mk2 a program shows an object through views in its data
+ * zones (below); there is no aperture.  On Zephyr-80 a mappable object
+ * can be opened through the far aperture (8000h-BFFFh):
  * `xmap` returns the token and the object's address, and
  * `aperture_open` opens the aperture onto the token and returns the
  * token in force before, which `aperture_close` restores.  The token is
- * the board's - the latch value on Zephyr-80, a one-byte mapping handle
- * on Zephyr-80 Mk2 - and the SDK the program is built with opens it the
- * board's way (docs/sdk.md).  While the aperture is open, plain pointer
+ * the latch value.  While the aperture is open, plain pointer
  * accesses in 8000h-BFFFh reach the object - and every syscall buffer in
  * that range belongs to the object too (the buffer-identity rule), so a
  * path or read/write buffer inside the aperture names the object, not
@@ -58,9 +59,11 @@ int xwrite(unsigned int handle, unsigned int offset,
 /* The object's logical description into `out`.  Returns 0 or -errno. */
 int xinfo(unsigned int handle, struct kos_xmem_info *out);
 
+#if !defined(KOS_BOARD_MK2)
 /* Map a mappable object: returns the aperture token or -errno, and
  * `*address` receives the object's address in the aperture. */
 int xmap(unsigned int handle, unsigned int *address);
+#endif
 
 /* Hand the machine to another personality (Zephyr-80 Mk2): the 64 KiB
  * space becomes `count` (KOS_PERSONALITY_PAGES) object pages, record n
@@ -74,10 +77,12 @@ int xmap(unsigned int handle, unsigned int *address);
 int personality(const struct kos_personality_page *pages, unsigned char count,
 		unsigned int entry);
 
+#if !defined(KOS_BOARD_MK2)
 /* Open the aperture onto a mapped object: returns the token in force
  * before.  Close restores that mapping exactly.  Both keep DE and HL. */
 unsigned char aperture_open(unsigned char token);
 void aperture_close(unsigned char previous);
+#endif
 
 #if defined(KOS_BOARD_MK2)
 /* Views (Zephyr-80 Mk2): a range of one of the program's objects shown in
@@ -101,6 +106,15 @@ void aperture_close(unsigned char previous);
  * releases it (KOS_EBUSY while it is open), its object is freed or the
  * program exits; `vfree` clears `v->id`.
  *
+ * `vreplace(top, v)` shows `v` in the place of `top`, the last view
+ * opened on their zone, in one register-only operation: the zone shows
+ * `v`, `top` is closed and the view below it stays as it was, so a
+ * program that pages through an object swaps one view for the next
+ * without a close and an open.  It returns 0 or -errno: `v` is checked
+ * as `vopen` checks it (KOS_EBUSY when it is open), KOS_EBUSY when `top`
+ * is not the zone's last opened view and KOS_EINVAL when the zone shows
+ * none or `v` is in another zone.
+ *
  * Reading a file into a large object is one pass through a view:
  * `read(fd, v.ptr, v.length)`. */
 struct kview {
@@ -114,6 +128,7 @@ int xview(unsigned int handle, unsigned long offset, unsigned int length,
 	  unsigned char zone, struct kview *v);
 int vopen(const struct kview *v);
 int vclose(const struct kview *v);
+int vreplace(const struct kview *top, const struct kview *v);
 int vfree(struct kview *v);
 #endif
 

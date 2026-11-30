@@ -41,9 +41,19 @@ EXE_CFLAGS += --opt-code-size --max-allocs-per-node 50000
 # declares it reached through a function pointer).  The file layer, the dialog widgets and the init/shutdown member
 # are the cold modules; the store, the text walks, the drawing, the
 # history and the key decoder keep the resident room.
+#
+# On Zephyr-80 Mk2 the same split is a CODE zone over pages 4-5 with two
+# segments: `ui` takes what the placer moves out of permanent code, the
+# cold modules are `cold`.
+ifeq ($(KOS_BOARD),mk2)
+KE_ZONES := ZONES=exec=4+2/code
+KE_OVERLAYS := OVERLAYS=ui@exec:cold@exec
+KE_PLACE := PLACE=ke_file.c=cold:ke_widgets.c=cold:libtui.lib(tui_lifecycle.rel)=cold
+else
 KE_PLACE := PLACE=ke_file.c=far1:ke_widgets.c=far1:libtui.lib(tui_lifecycle.rel)=far1
+endif
 
-$(eval $(call exe_program,kedit,src,main.c ke_store.c ke_platform.c ke_history.c ke_text.c ke_file.c ke_widgets.c ke_view.c ke_ui.c,STACK=1024,LIBS=tui,$(KE_PLACE)))
+$(eval $(call exe_program,kedit,src,main.c ke_store.c ke_platform.c ke_history.c ke_text.c ke_file.c ke_widgets.c ke_view.c ke_ui.c,STACK=1024,LIBS=tui,$(KE_PLACE),$(KE_ZONES),$(KE_OVERLAYS)))
 
 .PHONY: all clean test
 .DEFAULT_GOAL := all

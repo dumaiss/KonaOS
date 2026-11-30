@@ -7,6 +7,13 @@
 
 #include "kos.h"
 #include "kos/event.h"
+#if defined(KOS_BOARD_MK2)
+/* Zephyr-80 Mk2: the cartridge's 8000h-BFFFh is the data zone `cart`
+ * (ZONES=cart=4+2), shown by one view of the cartridge object for the
+ * whole game.  Event delivery keeps the interrupted mapping, so the frame
+ * handler finds the cartridge where the game left it. */
+#include "zones.h"
+#endif
 
 #define BIOS_SIZE       0x2000u
 #define BIOS_COPY_BASE  0x015Du
@@ -30,7 +37,9 @@ static unsigned char held_direction;
 static unsigned char direction_life;
 static unsigned char fire_life;
 volatile unsigned char dk_quit_requested;
+#if !defined(KOS_BOARD_MK2)
 static unsigned char cart_token;
+#endif
 
 /* Ingest bytes without consuming the translated controller state.  This is
  * also called from the VDP event before dk_frame(): a long foreground VRAM
@@ -144,7 +153,9 @@ static int load_bios_tail(const char *path)
 
 static void on_frame(unsigned int count, unsigned int missed)
 {
+#if !defined(KOS_BOARD_MK2)
 	unsigned char event_latch;
+#endif
 
 	(void)missed;
 	/* Coalescing is intentional: running several expensive render frames
@@ -152,6 +163,11 @@ static void on_frame(unsigned int count, unsigned int missed)
 	 * resumes on the next physical VDP frame. */
 	if (count != 0u) {
 		input_pump();
+#if defined(KOS_BOARD_MK2)
+		dk_in_event = 1u;
+		dk_frame();
+		dk_in_event = 0u;
+#else
 		/* Event delivery clears the far-page field so the handler starts in
 		 * the primary image.  Reopen DK.ROM before calling its 852Eh NMI
 		 * routine, then restore the event mapping for libkos's return. */
@@ -160,6 +176,7 @@ static void on_frame(unsigned int count, unsigned int missed)
 		dk_frame();
 		dk_in_event = 0u;
 		aperture_close(event_latch);
+#endif
 	}
 }
 
@@ -203,10 +220,14 @@ int main(int argc, char **argv)
 	const char *cart_path = DEFAULT_CART;
 	const char *bios_path = DEFAULT_BIOS;
 	unsigned char type = 0u;
+#if defined(KOS_BOARD_MK2)
+	struct kview cart;
+#else
 	unsigned int aperture_address = 0u;
 	unsigned char saved_latch = 0u;
-	int cart_handle = -1;
 	int map_token;
+#endif
+	int cart_handle = -1;
 	int video_handle = -1;
 	int result;
 	if (argc > 0)
@@ -244,12 +265,38 @@ int main(int argc, char **argv)
 		(void)unbind((unsigned char)video_handle);
 		return fail("unsupported or unreadable COLECO.ROM", result);
 	}
+#if defined(KOS_BOARD_MK2)
+	cart_handle = xload(cart_path, KOS_XMEM_FLAG_NONE);
+#else
 	cart_handle = xload(cart_path, KOS_XMEM_FLAG_MAPPABLE);
+#endif
 	if (cart_handle < 0) {
 		(void)notify(video_handle, (kos_event_handler_t)0);
 		(void)unbind((unsigned char)video_handle);
 		return fail("cannot load DK.ROM into extended memory", cart_handle);
 	}
+#if defined(KOS_BOARD_MK2)
+	result = xview((unsigned int)cart_handle, 0ul, CART_SIZE, ZONE_CART,
+		       &cart);
+	if (result == 0 && (cart.ptr != (void *)0x8000u ||
+			    cart.length != CART_SIZE))
+		result = -KOS_EINVAL;
+	if (result == 0)
+		result = vopen(&cart);
+	if (result < 0) {
+		(void)xfree((unsigned int)cart_handle);
+		(void)notify(video_handle, (kos_event_handler_t)0);
+		(void)unbind((unsigned char)video_handle);
+		return fail("cannot show DK.ROM at 8000h", result);
+	}
+	if (crc16_ccitt((const unsigned char *)0x8000u, CART_SIZE) != DK_CRC16) {
+		(void)vclose(&cart);
+		(void)xfree((unsigned int)cart_handle);
+		(void)notify(video_handle, (kos_event_handler_t)0);
+		(void)unbind((unsigned char)video_handle);
+		return fail("DK.ROM is not the supported 16 KiB revision", 0);
+	}
+#else
 	map_token = xmap((unsigned int)cart_handle, &aperture_address);
 	if (map_token < 0 || aperture_address != 0x8000u) {
 		(void)xfree((unsigned int)cart_handle);
@@ -266,6 +313,7 @@ int main(int argc, char **argv)
 		(void)unbind((unsigned char)video_handle);
 		return fail("DK.ROM is not the supported 16 KiB revision", 0);
 	}
+#endif
 
 	select_pending = 1u;
 	dk_install_hooks();
@@ -275,7 +323,11 @@ int main(int argc, char **argv)
 	/* Disable IE0 before removing the driver's status-0 acknowledge. */
 	dk_video_shutdown();
 	(void)notify(video_handle, (kos_event_handler_t)0);
+#if defined(KOS_BOARD_MK2)
+	(void)vclose(&cart);
+#else
 	aperture_close(saved_latch);
+#endif
 	(void)xfree((unsigned int)cart_handle);
 	(void)unbind((unsigned char)video_handle);
 	console_puts("dkkos: returned to KonaOS\r\n");

@@ -118,7 +118,7 @@ part of the ABI:
 | `23h` | `XMEM_WRITE` | as `XMEM_READ` | `HL` = bytes moved |
 | `24h` | `XMEM_INFO` | `{handle:u16, buffer:u16}` | 8-byte record at `buffer` |
 | `25h` | `XMEM_MAP` | `{handle:u16, address:u16 out}` | `HL` = map token |
-| `26h` | `SEG_INFO` | `{segment:u8, reserved:u8, buffer:u16}` | 8-byte record at `buffer` |
+| `26h` | `SEG_INFO` | `{segment:u8, reserved:u8, buffer:u16}` | 8-byte record at `buffer` (Mk2: 12 bytes, section 8.3) |
 | `27h` | `SEG_MAP` | `{segment:u8, reserved:u8}` | `HL` = map token |
 | `28h`-`2Dh` | `DIAG_*` | section 9 | |
 | `2Eh` | `VIEW_PREPARE` | `{handle:u16, offset:u16, offset_high:u8, zone:u8, length:u16, address:u16 out, span:u16 out}` | Mk2 only (section 8.3): `HL` = view id; `KOS_ENOSYS` on Mk1 |
@@ -506,10 +506,8 @@ nothing about them is visible.
 - `ALLOC`: an object is up to sixteen 8 KiB pages (128 KiB). `size`
   counts bytes, rounded up to whole 8 KiB units, at most
   `KOS_XMEM_MAX_OBJECT` (56 KiB); with `KOS_XMEM_FLAG_UNITS` (`0002h`) it
-  counts units instead, 1 to `KOS_XMEM_MAX_UNITS` (16). A `MAPPABLE`
-  object is at most 16 KiB, the far window, and never `UNITS`. A zero
-  size, an unknown flag, `UNITS` with `MAPPABLE` or a mappable size over
-  16 KiB is `-KOS_EINVAL`; a larger size (bytes over 56 KiB, units over
+  counts units instead, 1 to `KOS_XMEM_MAX_UNITS` (16). A zero size or
+  any other flag (`MAPPABLE` included) is `-KOS_EINVAL`; a larger size (bytes over 56 KiB, units over
   16), a full object table (32 objects system-wide) or too few free pages
   is `-KOS_ENOSPC`, and an allocation takes all its pages or none.
   Contents are undefined.
@@ -520,67 +518,59 @@ nothing about them is visible.
   request moves at most 56,063 bytes, and the range inside the object
   (`-KOS_EINVAL`, checked in 24 bits before a byte moves; an offset equal
   to the object's size is valid with length 0). The buffer is resolved
-  through the caller's current mapping, far window included, so it may
-  also straddle the window's edges; the bytes move directly between the
-  caller's pages and the object's.
+  through the caller's current mapping, open views and activations
+  included, so it may also straddle a zone's edges; the bytes move
+  directly between the caller's pages and the object's.
 - `INFO` reports `allocated` in whole 8 KiB units, or for a `UNITS`
   object `requested` and `allocated` in units and `flags` with
   `KOS_XMEM_FLAG_UNITS`; `type` is `KOS_XMEM_TYPE_RUNTIME`, or
   `KOS_XMEM_TYPE_SEGMENT` for a loader segment.
-- `MAP` returns in `HL` a **mapping handle** and `address` = `8000h`.
-  The handle is opaque, nonzero and one byte (`H` = 0), so the SDK keeps
-  it in the same `unsigned char` a Mk1 token uses. The far window
-  (`8000h-BFFFh`) then shows the object's first 16 KiB, or a one-unit
-  object at `8000h` and the program's own memory at `A000h`. A stale,
-  foreign or non-mappable handle is `-KOS_EINVAL`, and so is any `MAP`
-  while one of the program's zones covers `8000h-BFFFh` (the window's
-  entries are the zone's).
+- `MAP` (`25h`) and `SEG_MAP` (`27h`) do not exist on Mk2: `KOS_ENOSYS`.
 - `FREE` of an object with an open view is `KOS_EBUSY`, nothing changed
   (close its views first); otherwise its prepared views are released
   with it and their ids are stale. Freeing the object the window shows
   closes the window (handle 0, the program's own pages on return) and
   keeps every open view.
-- **The far-window vector.** Every program page-0 image carries
-  `JP kos_far_map` at `0028h` (`KOS_FAR_VECTOR`), beside the syscall
-  vector at `0030h`, so a program opens the window with `RST 28h`:
+- **The view vector.** Every program page-0 image carries
+  `JP kos_view_entry` at `0028h` (`KOS_VIEW_VECTOR`), beside the syscall
+  vector at `0030h`. `RST 28h` opens, closes and replaces DATA views and
+  enters and leaves CODE views (below) without crossing the syscall gate:
 
   ```text
-  entry   RST 28h        HL = a mapping handle (H = 0), or 0 for the program's own memory
-  return  carry clear:   HL = the handle in force before
-          carry set:     nothing changed (a handle that names no live
-                         mapping: its object freed, a malformed value)
+  entry   RST 28h        H = 1 OPEN, 2 CLOSE or 5 REPLACE: L = a DATA view,
+                         for REPLACE E = the view it replaces;
+                         H = 3 ENTER: L = a CODE segment's view;
+                         H = 4 LEAVE: L = an activation cookie
+  return  carry clear:   HL = 0 (ENTER: HL = the cookie)
+          carry set:     A = KOS_EINVAL, KOS_EBUSY or KOS_ENOSPC,
+                         nothing changed
   ```
 
-  With `H` nonzero the vector is a view operation (below).
-
-  Passing the returned handle back closes what the call opened. It
-  preserves the caller's interrupt state and clobbers `AF`, `BC`, `DE`.
-  The vector is not a syscall: the window changes in common memory, with
-  interrupts masked for the two entry writes, without crossing the gate.
-  On the simulator an open costs about 474 T-states and a close about
-  429, the `RST` included (`tests/test_mk2_programs.py`), against about
-  1,520 for a syscall round trip without its body - the reason the ABI
-  is a vector.
-- **The window is part of the program's context.** The handle in force is
-  the program's own: a child starts with handle 0 and its parent's
-  window is unchanged when it resumes. A syscall made with the window
-  open names buffers through it and returns with it open (the gate keeps
-  the exact working bank); an interrupt returns to the exact window. An
-  event handler runs with the window closed (handle 0), and
-  `EVENT_RETURN` opens the window the interrupted code had, whatever the
-  handler mapped (a handle the handler freed is refused and the window
-  stays closed).
-- `SEG_INFO`, `SEG_MAP`: every segment is an object of its own pages,
-  placed at load (or the `EXEC` fails with `KOS_ENOSPC` when the pages
-  or the 32 object entries run out), holding the segment from its first
-  byte. `SEG_INFO` writes the record of section 8.2. `SEG_MAP` returns a
-  far-code segment's mapping handle, which opens the window onto it at
-  `8000h`, where it was linked, and is `KOS_EINVAL` while a zone covers
-  `8000h-BFFFh`; a mappable data segment is opened with
-  `XMEM_MAP`. `FREE` refuses a segment's handle; exit releases it.
-- **Views of a data zone.** A program declares up to four data zones in
-  its EXE header (`docs/exe-format.md`); each shows the program's own
-  pages until a view of an object is opened in it.
+  Any other `H`, 0 included, is `KOS_EINVAL`. Each operation writes
+  exactly its zone's entries with interrupts masked, in common memory
+  and the fixed region. The call preserves the caller's interrupt
+  state, `IX`, `IY` and the alternate set, and clobbers `AF`, `BC`,
+  `DE`, `HL`.
+- `SEG_INFO`: every segment of the format-4 container
+  (`docs/exe-format.md` section 3.1) is an object of its own pages,
+  placed at load (or the `EXEC` fails with `KOS_ENOSPC` when the pages,
+  the 32 object entries or the view pool run out), holding the segment
+  from its first byte. `SEG_INFO` writes a 12-byte record
+  `{size:u16, kind:u8, state:u8, handle:u16, zone:u8, view:u8, base:u16,
+  flags:u16}`: every segment's object handle (for `READ`, `WRITE` and
+  views of a DATA zone), its zone id and the zone's base address (0 and
+  0 for an unbound DATA blob), for a CODE segment (`kind` 3) the id of
+  the view the loader prepared for it in its CODE zone (0 for DATA), and
+  `flags` 0. A CODE segment's view is the same id at every call; it is
+  pinned open until the program exits, so OPEN, CLOSE, REPLACE and
+  `VIEW_RELEASE` refuse it (`KOS_EBUSY`), and no CODE segment shows in its
+  zone by default. `FREE` refuses a segment's handle (`KOS_EINVAL`); exit
+  releases it.
+- **Views of a data zone.** A program declares up to four zones in its
+  EXE header (`docs/exe-format.md`); each shows the program's own pages
+  until a view is opened in it. A DATA zone shows views of objects; a
+  CODE zone shows only the loader's views of the program's CODE
+  segments.
   - `VIEW_PREPARE` (`2Eh`) checks, once, a range of one of the caller's
     objects (a runtime object or a segment) against one of its zones:
     the zone's first page will show the object page holding
@@ -591,18 +581,12 @@ nothing about them is visible.
     `length`, the zone's end and the object's end) and returns the view
     id in `HL` (one byte, never 0); nothing is mapped. A bad block, a
     handle that is not one of the caller's live objects, an undeclared
-    zone, an offset outside the object or a zero `length` is
-    `KOS_EINVAL`; a full view pool (16 views system-wide) is
-    `KOS_ENOSPC`.
-  - The far-window vector opens and closes it:
-
-    ```text
-    entry   RST 28h        H = 1 OPEN or 2 CLOSE, L = the view id
-    return  carry clear:   HL = 0
-            carry set:     A = KOS_EINVAL or KOS_EBUSY, nothing changed
-    ```
-
-    OPEN shows the view's pages in exactly its zone's entries; a view
+    zone, a CODE zone, an offset outside the object (every
+    `offset_high` of 2 or more is past 128 KiB, the largest object) or a
+    zero `length` is `KOS_EINVAL`, and no record is taken; a full view
+    pool (16 views system-wide) is `KOS_ENOSPC`.
+  - The view vector opens and closes it (`H` = 1, 2, 5, `L` = the view
+    id). OPEN shows the view's pages in exactly its zone's entries; a view
     already open is `KOS_EBUSY`. The views of a zone stack: CLOSE takes
     the zone's last opened view off and shows the one opened before it,
     or the program's own pages. CLOSE of any other open view is
@@ -611,10 +595,35 @@ nothing about them is visible.
     outside it `KOS_EINVAL`. A dead, stale or foreign id or any other
     `H` is `KOS_EINVAL`. Different zones stack independently and show
     views together. A prepared view opens and closes any number of
-    times. The call preserves the caller's interrupt state and clobbers
-    `AF`, `BC`, `DE`, `HL`. On the simulator OPEN of a two-page zone
-    costs about 920 T-states and CLOSE about 1,060 (to the view below)
-    or 1,170 (to the program's own pages), the `RST` included
+    times. REPLACE puts the view `L` in the place of `E` on its zone's
+    stack in one operation: the zone's entries show `L`, `E` is closed and
+    the view below it is untouched. `L` is checked as OPEN checks it; `E`
+    must be the last view opened in `L`'s zone (`KOS_EBUSY` otherwise,
+    `KOS_EINVAL` when the zone shows none) and, inside an event handler,
+    one the handler opened (`KOS_EINVAL`). On the simulator OPEN of a
+    two-page zone costs about 830 T-states, CLOSE about 1,000 (to the
+    view below) or 1,060 (to the program's own pages) and REPLACE about
+    1,050, the `RST` included (`tests/test_mk2_transitions.py`).
+  - **Activations of a CODE zone.** ENTER runs a CODE segment's view
+    as a new activation on top of its zone: the zone's entries show the
+    segment's pages (padded with the program's own pages where the
+    segment is shorter than the zone) and `HL` is the activation's
+    cookie, `80h | slot << 3 | generation`, never a view id. LEAVE of
+    the zone's last activation shows the activation below it again, or
+    the zone's own pages. Every ENTER is its own activation, also of a
+    view already on top (A -> A), so the activations of a zone nest and
+    end in reverse order; zones nest independently, and DATA views stay
+    as they are. The activation pool holds 16 activations system-wide.
+    ENTER of a dead, stale, foreign or DATA view is `KOS_EINVAL`, any
+    ENTER inside an event handler `KOS_EBUSY` and ENTER with the pool
+    full `KOS_ENOSPC`; LEAVE of a dead, stale or foreign cookie or of a
+    view id is `KOS_EINVAL`, and LEAVE of a cookie that is not its
+    zone's last activation, or any LEAVE inside an event handler,
+    `KOS_EBUSY`. Exit ends every activation of the program (its cookies
+    are stale for a later program); a suspended parent's stay. The SDK's
+    veneers and `__banked` adapter make these calls (`docs/sdk.md`). On
+    the simulator ENTER costs about 1,070 T-states (1,120 over another
+    activation) and LEAVE about 1,150, the `RST` included
     (`tests/test_mk2_transitions.py`).
   - `VIEW_RELEASE` (`2Fh`) ends a view. An open view is `KOS_EBUSY`; a
     dead, stale or foreign id or a nonzero `reserved` byte is
@@ -630,8 +639,11 @@ nothing about them is visible.
     interrupted code's views open; the views it opens are its own, and
     `EVENT_RETURN` closes those it left open, so the interrupted code
     resumes with exactly its zones.
-- `EXEC` refuses a program built for the other board (the EXE header's
-  `board`, `docs/exe-format.md`) with `KOS_EBOARD`.
+- `EXEC` loads format-4 containers only (`docs/exe-format.md` section
+  2.2): any other format is `KOS_EINVAL`, a format-4 program built for
+  the other board `KOS_EBOARD`. The launch sets SP to the container's
+  `stack_top` and pushes the raw-return trap, then the entry: the entry
+  sees `SP = stack_top - 2`, and a return from it exits `KOS_EFAULT`.
 - Handles are owner-tagged and generation-counted; a child inherits no
   object, and exit releases every object and page the process owns.
 
@@ -721,8 +733,8 @@ Every failure changes nothing, and every call restores the exact latch.
   | 7 | 1 | `romfs_first_page` | 2 |
 
 On the Mk2 board there are no banks: bank 0 is the caller's own memory,
-read and written through its current mapping, far window included, and
-every other bank is `KOS_EINVAL`; `BANK_INFO` returns `H = 01h`,
+read and written through its current mapping, open views and
+activations included, and every other bank is `KOS_EINVAL`; `BANK_INFO` returns `H = 01h`,
 `L = 0`; `SYSTEM_INFO`'s `app_mode`, `os_mode`, `kernel_bank` and
 `romfs_first_page` are 0.
 

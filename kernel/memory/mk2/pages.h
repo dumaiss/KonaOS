@@ -117,7 +117,7 @@ extern uint8_t kos_personality_switch_end[];
  * no cross-set call is live). */
 void kos_cold_reset(void);
 
-/* --- DAT images and the far window (banking.asm, far.asm; common) -------- */
+/* --- DAT images (banking.asm; common) ------------------------------------ */
 
 /* One image per process, indexed by pid (PROCESS_TABLE_SIZE rows). */
 extern uint8_t kos_dat_images[][KOS_DAT_ENTRIES];
@@ -125,19 +125,7 @@ extern uint8_t kos_dat_images[][KOS_DAT_ENTRIES];
 /* The running process's image; 0 while no program runs. */
 extern uint8_t *kos_dat_running;
 
-/* The running program's far-window handle (0: its own pages). */
-extern uint16_t kos_far_current;
-
-/* One row per extended-memory object: the generation of its mapping
- * handle (0: none) and the pages the far window shows for it. */
-struct kos_far_row {
-	uint8_t gen;
-	uint8_t pages[2];
-};
-
-extern struct kos_far_row kos_far_table[];
-
-/* During a syscall body: the caller's current working mapping, far window
+/* During a syscall body: the caller's current working mapping, zones
  * included (the image the gate keeps for the crossing).  A caller address
  * is resolved through it (architecture 2.7.6, buffer identity). */
 extern const uint8_t *kos_gate_saved_image;

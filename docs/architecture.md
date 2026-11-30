@@ -86,7 +86,7 @@ kernel/               the nucleus
   memory/             banking, window and gate copies, upcall shims;
                       mk2/: the Mk2 mapping operations, DAT state, page
                       allocator, page copy, entry mapping, cold-set
-                      veneer runtime and far window
+                      veneer runtime, views and activations
   process/            the process table, exec, launch
   romfs/              the ROM store reader and the ROM-access stub
   runtime/            compiler helper routines
@@ -673,12 +673,14 @@ the driver domain from the trampoline, which writes the domain's
 entries whatever the mirrors say (an interrupted remap has written its
 mirror before its `OUT`, so one hardware entry may still lag) and puts
 the saved mirrors back, so an interrupt in a body returns to the body's
-exact DAT. The mapping value names no far window, so an event frame
-carries the **far-window handle** in force where Mk1 keeps the latch: the
-delivery's home mapping (`KOS_MAP_HOME`) is the program's own image with
-the window closed, and `EVENT_RETURN` opens the frame's handle again, so
-the interrupted code gets its exact window back whatever the handler
-mapped (`tests/test_mk2_programs.py`). A Mk2
+exact DAT. An event is delivered in the interrupted context exactly:
+every zone keeps the view or CODE activation it shows (the handler is
+permanent code and cannot ENTER or LEAVE), so the Mk2 event frame has no
+mapping word - 22 bytes (`HL' DE' BC' AF'` at +0, `IY IX HL DE BC AF` at
++8, the resume PC at +20) against Mk1's 24 with the latch first.
+`EVENT_RETURN` closes the views the handler left open, patching only
+their zones, before it delivers again through the frame or unwinds it
+(`tests/test_mk2_processes.py`, `tests/test_mk2_transitions.py`). A Mk2
 syscall round trip costs about 1,520 T-states without the body, against
 1,130 for Mk1's gate on the same harness (`tests/test_mk2_transitions.py`).
 
@@ -691,7 +693,7 @@ the `OUT`**, in an order that is consistent at every instruction boundary.
 Maskable-interrupt paths follow the same ordering.
 
 **Buffer identity** (the Mk2 form of section 4.9): a caller address is
-resolved through the caller's **current** working mapping, far window
+resolved through the caller's **current** working mapping, zones
 included, not through its process's default image: the image the gate
 keeps for the crossing. The nucleus maps the caller's pages into its
 copy windows and moves bytes directly instead of staging them through
@@ -715,11 +717,13 @@ drop that identity, so a reused image row is never trusted. `exec`
 binds the path as a FILE and reads and validates the EXE header (its
 board included) and segment table, then takes a slot, the CWD
 (inherited) and seven pages before it writes anything, then builds page
-zero (zeroed; the `0028h` far-window vector, the `0030h` gate and the
+zero (zeroed; the `0028h` view vector, the `0030h` gate and the
 `0066h` NMI stubs; the startup block with the caller's tail read through
 its current mapping), the image - straight from the store's ROM pages for
 a `/system` EXE, through FILE reads for any other - and its BSS, then
-each segment's object, payload and BSS; nothing else is cleared. The launch gate enters the child through
+each segment's object, payload and BSS, then the view of each CODE
+segment; nothing else is cleared. A failure releases the child's views,
+then its objects and pages, before the parent sees the refusal. The launch gate enters the child through
 its image. The syscall gate's DAT block (the saved system entry 0, the
 caller's image identity, the crossing flag and the gate's own image copy)
 is kept per exec depth with the rest of the gate state: the child starts
@@ -728,10 +732,14 @@ the parent's `SYS_EXEC` returns, so a nested child's syscalls never
 disturb it. The child's zone plan (the EXE's zone bytes, with every zone
 on its default backing) is a row of the fixed-region table
 `kos_zone_state`, indexed by pid like the DAT images
-(`kernel/memory/mk2/view.c`). Exit releases the child's objects, views and pages, drops the cached
+(`kernel/memory/mk2/view.c`). Exit releases the child's views, objects and pages, drops the cached
 identity and resumes the parent; the parent's gate return reloads its
-exact working bank, far window included. The far-window handle is kept
-per process across a child's run. A Mk2 `exec` costs about 41,000
+exact working bank, its open views and activations included; the
+child starts with every zone on its default backing, and its activations,
+views, objects and pages are released, in that order, at exit or
+rollback. The launch sets SP to the container's `stack_top` (the request
+carries it to the common gate), pushes the raw-return trap and the entry
+and returns into it, so the entry sees `stack_top - 2`. A Mk2 `exec` costs about 41,000
 T-states to the child's first instruction and an exit about 17,000 to the
 parent's (`tests/test_mk2_processes.py`, a 16-byte image with 256 bytes
 of BSS).
@@ -763,55 +771,63 @@ never seen there by an NMI unless the object is mapped at `0000h`, so the
 Mk1 shadow store for objects starting at slot 0 (`kos_aux_copy`, section
 4.12) has no Mk2 counterpart; only mapped page-0 images need the entry stub.
 
-The **`8000h–BFFFh` 16 KiB far window** keeps the far aperture as an
-*OS logical convention*, realized by changing two 8 KiB entries (working
-entries 12-13). This avoids coupling a hardware change to a simultaneous
-redesign of far-code link addresses, SDK placement rules and the EXE
-format. But **Mk1 map tokens literally encode a latch value**, and
-libkos/veneers directly write that latch: those bytes and instructions
-cannot be reused on Mk2. The map/unmap *semantics* stay and the mapping
-is logical: `SYS_XMEM_MAP` fills the object's row of a common far table
-(its first two pages, or its one page and the program's own `A000h`
-page) and returns a **mapping handle**; the common routine `kos_far_map`
-(`kernel/memory/mk2/far.asm`) realizes it, remapping both entries mirror
-first with interrupts masked, and returns the handle in force before.
-Handle 0 is the program's own pages and gives the working bank its image
-identity back. Freeing an object clears its row, so its handle is
-refused. A program reaches `kos_far_map` through the **far-window
-vector**, `JP kos_far_map` at `0028h` of every program page-0 image
-(`RST 28h`), not a syscall: an open costs about 470 T-states against
-about 1,520 for a syscall round trip. A handle is one byte, so the SDK
-keeps it where a Mk1 token goes and its mapping members (`user/sdk/src/
-mk2/`: the aperture wrapper and the veneer trampoline) are the only
-board-specific SDK code; the placement, the far link addresses and the
-EXE format are shared, and the EXE header's board field keeps each
-board's programs on their board. The Mk2 ABI is `docs/abi.md` section
-8.3.
+**The view vector.** Every program page-0 image carries
+`JP kos_view_entry` at `0028h` (`RST 28h`,
+`kernel/memory/mk2/view_ops.asm`): the program's mapping operations
+without a syscall, OPEN, CLOSE and REPLACE of a DATA zone's views and
+ENTER and LEAVE of a CODE zone's activations (below). `kos_view_entry`,
+in common, masks interrupts (reading IFF2 up to three times, the board's
+`LD A,I` erratum), moves SP to an 8-byte common stack (an NMI with the
+RT handler's reserve; the body pushes nothing), selects the system bank
+and runs `kos_map_op` in the fixed region, where the view pool, the
+activation pool and the zone rows live; any other `H` is refused. Each
+operation writes exactly one zone's working entries, mirror first, so an
+NMI at any instruction finds the mirrors consistent. The Mk2 ABI is
+`docs/abi.md` section 8.3.
 
-**Zone views.** A program's declared data zones (section 6.7) show its
-own pages until it opens a **view**: `VIEW_PREPARE` checks a range of one
-of its objects against one zone once and fills a record of the fixed
+**Zone views.** A program's declared zones (section 6.7) show its
+own pages until a **view** is opened in one: `VIEW_PREPARE` checks a range of one
+of its objects against one DATA zone once (a CODE zone and an offset at or
+past 128 KiB are refused) and fills a record of the fixed
 view pool (`kernel/memory/mk2/view.h`, 16 views system-wide) with the
 pages the zone will show (object pages, then the program's own pages past
 the object's end), returning a one-byte id `(index << 3) | generation`.
-The same `RST 28h` vector opens and closes it (`H` = 1 OPEN, 2 CLOSE):
-`kos_far_map` sends any nonzero `H` to a common stub that masks
-interrupts, moves SP to a small common stack, selects the system bank
-and runs `kos_map_op` in the fixed region, where the pool and the zone
-rows live, so the handle paths (`H` = 0) and the far table stay in common
-at their cost. A zone's open views stack (`top` per zone in the process's
+The view vector opens and closes it (`H` = 1 OPEN, 2 CLOSE,
+5 REPLACE: the zone's last opened view `E` gives its place to `L`, the
+entries written once). A zone's open views stack (`top` per zone in the process's
 zone row, `below` per record): CLOSE of the zone's last opened view shows
 the one below it, or the program's own pages; any other order is
 refused, never repaired. OPEN and CLOSE write exactly the zone's working
 entries, mirror first, so an NMI at any instruction finds the mirrors
 consistent. The working bank's image identity is the running image only
-while no zone shows a view and the window shows the program's own pages;
-otherwise the next syscall snapshots the exact bank. A prepared view
-opens and closes any number of times until it is released. The SDK names
+while no zone has a top (no open view, no activation); otherwise the
+next syscall snapshots the exact bank. A prepared view
+opens and closes any number of times until it is released. The view of a
+CODE segment, prepared by the loader, is marked CODE and open from load
+to exit, so the data operations and `VIEW_RELEASE` refuse it. The SDK names
 these `xview`, `vopen`, `vclose` and `vfree` (`vopen`/`vclose` are the
 register-only vector calls), and a program declares its zones with the
 build rule's `ZONES=` option, which gives it `zones.h` (`docs/sdk.md`
 sections 6.5 and 7.1).
+
+**Code activations.** A CODE zone shows the program's own pages until
+one of its CODE segments' views is entered: EXEC ENTER takes a record of
+the fixed activation pool (`kos_acts`, 16 x 4 bytes system-wide:
+generation, owner, view, the zone's top below it), makes its cookie
+`80h | slot << 3 | generation` the zone's top and shows the view's pages;
+EXEC LEAVE of the zone's top frees the record and shows the view of the
+activation below it, or the zone's own pages. Every ENTER is a new
+activation, also of a view already on top, so A -> B -> A and A -> A on
+one zone and calls across zones nest, each zone in reverse order, with
+the DATA zones untouched. A cookie is never a view id and a CODE zone's
+top never a DATA one, so the zone's plan says which kind its top is and
+the data operations refuse a CODE view at no cost to their paths. ENTER
+and LEAVE inside an event handler are refused (`KOS_EBUSY`): a handler
+owns no activation. ENTER checks the fixed view record only (the loader
+validated its owner, zone and pages); it never makes a syscall or reads
+cold metadata. Exit and a failed load's rollback free the pid's
+activations before its views and objects; a suspended parent's stay.
+The SDK's veneers and `__banked` adapter are its users (section 7.2).
 
 Every boundary keeps the open views exact. A syscall or a driver call
 resolves the caller's buffers through the gate's snapshot of the bank, so
@@ -820,21 +836,20 @@ backing is the memory the program addresses. A syscall body that changes
 its caller's entries edits that snapshot (`kos_caller_patch`, fixed): the
 named entries change, the rest stays, and the gate's return reloads the
 bank. An IRQ never writes working entries. An event is delivered with the
-zones as they are (the far window closes); a view the handler opens is
+zones as they are; a view the handler opens is
 marked as the handler's, the handler can close only those, and
 `EVENT_RETURN` closes the ones it left open, last opened first, so the
 interrupted code gets its exact zones back. Freeing an object with an
 open view is refused (`KOS_EBUSY`); otherwise its prepared views are
-released with it, and freeing the object the far window shows puts the
-program's own pages in the window and keeps every view. Exit and a failed
-load's rollback release every view of the pid and empty its zone row, so
-a later process on that pid cannot open the old ids. `XMEM_MAP` and
-`SEG_MAP` are refused while a zone covers the far window's pages.
+released with it. Exit and a failed load's rollback release every
+activation and view of the pid and empty its zone row, so a later process
+on that pid cannot open the old ids or leave the old cookies. `XMEM_MAP`
+and `SEG_MAP` are `KOS_ENOSYS` on Mk2.
 
 An extended-memory object is **a list of physical pages** owned by its
 process: up to sixteen (128 KiB; allocated in bytes up to seven pages,
-or in 8 KiB units with `KOS_XMEM_FLAG_UNITS`), a `MAPPABLE` one up to the
-far window's two. The Mk1 object classes have no Mk2 meaning and are not carried
+or in 8 KiB units with `KOS_XMEM_FLAG_UNITS`; `MAPPABLE` is an unknown
+flag). The Mk1 object classes have no Mk2 meaning and are not carried
 over: the 32 KiB plain / 16 KiB `MAPPABLE` limits and
 one-mappable-object-per-bank rule, the slow (slots 0–2, mode-10 gate)
 versus window-speed (slots 3, 6) copy paths, and the rule that a bank
@@ -842,14 +857,11 @@ holding an auxiliary slot cannot become a primary bank. `READ` and
 `WRITE` copy between the caller's pages and the object's through the
 copy windows, directly, at a 24-bit object offset (the 10-byte block),
 starting from the page the offset names. **Segments** are objects too: the loader gives
-each far-code or data segment an object of its own pages, its image from
-the object's first byte, so a far-code or mappable data segment linked
-at `8000h` is in place when the window shows it; `SEG_MAP` and
-`XMEM_MAP` return its mapping handle. The Mk1 limits that come from
-banks do not apply: no auxiliary bank per far or mappable segment, no
-one-far-segment-per-bank rule, no aperture slice; a container is bounded
-by the free pages and the object table, beside the format's own limits
-(16 KiB far and mappable rows, 32 KiB data rows, eight rows).
+each CODE or DATA segment an object of its own pages, its image from
+the object's first byte, so a segment linked at its zone's base is in
+place when a view of it shows. The Mk1 limits that come from banks do
+not apply; a container is bounded by the free pages and the object
+table, beside the format's own limits.
 
 **Machine personalities** (`SYS_PERSONALITY`, `docs/abi.md` section
 8.4): a program that brings its own machine - ColecoGo's ColecoVision -
@@ -899,10 +911,10 @@ Before a PCB is designed, demonstrate:
 6. ROM reads, ignored ROM writes, SRAM writes and explicit ROM-to-RAM
    boot copying follow the Mk2 model, not the Mk1 shadow decoder.
 7. Syscall and driver IPC entry/return preserve caller buffers,
-   current mapping and SP, including from a mapped far window.
+   current mapping and SP, including from open views and activations.
 8. IM2, NMI and nested kernel/driver execution return to the exact
    interrupted context and stack.
-9. Process `exec`/exit, DAT-image invalidation, far windows and
+9. Process `exec`/exit, DAT-image invalidation, zones and
    allocation pass the corresponding KonaOS acceptance tests.
 10. Reset and `SYS_REBOOT` both reach a deterministic ROM boot view.
 
@@ -2013,14 +2025,23 @@ The values and each call's failure list are in `docs/abi.md`.
 
 An EXE file (`docs/exe-format.md`) holds a header, a primary image that
 loads at `0100h`, a segment table and payloads. The header carries magic
-`KEX2`, format version 3, `abi_version` and every size the loader needs.
-A Mk2 header also carries up to four **data zones**: runs of whole pages
-1-6 of the program's own mapping, one header byte each. The loader checks
-them with the rest of the header (well-formed, disjoint, clear of the
-stack, and clear of the aperture pages when the program has far-code or
-mappable segments) before it allocates anything, then records the plan per
-process. A zone's default backing is the page the process already owns at
-that entry, so a zone costs no page.
+`KEX2`, format version 3 (Zephyr-80) or 4 (Mk2), `abi_version` and every
+size the loader needs; each board's loader reads its own format only.
+The Mk2 header (40 bytes, ABI 2) also carries up to four **zones**: runs
+of whole pages 1-6 of the program's own mapping, one header byte each,
+DATA or CODE, and the stack's exclusive top. The loader checks them with
+the rest of the header (well-formed, disjoint, clear of the stack and of
+the entry) and every row (section 3.1 of the format: a CODE row bound to
+a CODE zone at its base and within its width, a DATA row unbound or bound
+to a DATA zone, disjoint file extents, the page total) before it
+allocates anything, then records the plan per process. A zone's default
+backing is the page the process already owns at that entry, so a zone
+costs no page. Every Mk2 segment is an object of its own pages loaded at
+offset 0 without relocation; the loader then prepares one view of each
+CODE segment in its zone, pinned until exit, and only that constructor
+(`kos_xmem_code_view`, called with the pid and the segment id across the
+cold sets) makes a CODE view. The launch sets `SP = E000h`, so a lower
+stack top is refused. The Zephyr-80 rows:
 
 - **Far-code segments** (ids first, 1..k) are linked at `8000h`, at most
   16 KiB, placed at slot 4 of an auxiliary bank (one per bank) and need no
@@ -2070,6 +2091,7 @@ writes entry assembly. A program whose code and data fit its own bank has
 
 ### 7.2 Placement: resident, home and far
 
+This is the Zephyr-80 placement; the Zephyr-80 Mk2 one is section 7.2.1.
 A program larger than its bank is placed by the toolchain, not by hand.
 The unit is the **object module**: a program source's object or a linked
 SDK library member. The placer gives each module a zone:
@@ -2096,12 +2118,6 @@ exception is a library that declares its data private - it never hands
 out a pointer to its own state (libgfx) - whose data travels with its
 code. A library places as one unit, since its members hand each other
 pointers to their own constants.
-
-**Data zones.** On Mk2 a program's data zones (section 6.7) carry no
-linked byte, no syscall scratch and no stack byte; the packer refuses any,
-naming the zone. The resident zone ends below the lowest zone (and below
-`8000h`), and a zone over `8000h-BFFFh` leaves the program no home zone
-and no far segment.
 
 **Function pointers.** The address of code stored in data can be called
 from any zone, so that code is resident, with the functions it calls. The
@@ -2162,6 +2178,99 @@ module and symbol of a violation.
 - Syscalls from any zone are ordinary: the gate saves and restores the
   whole latch, P included, and a buffer in `8000h-BFFFh` names whatever
   the caller had mapped.
+
+### 7.2.1 Zephyr-80 Mk2 placement: permanent and named segments
+
+On Zephyr-80 Mk2 every module is **permanent** or belongs to a named
+**segment**; there is no home zone and no aperture. A program declares
+its zones (`ZONES=`, CODE or DATA, pages 1-6), its CODE segments
+(`OVERLAYS=name@zone`), its bound DATA segments (`DATASEGS=name@zone`),
+its pins (`PLACE=module=permanent|segment`), its permanent roots
+(`PERMANENT=`) and its stack top (`STACK_TOP=`, `E000h` by default),
+`docs/sdk.md` section 3. Segment ids follow the declaration: the CODE
+segments, then the DATA segments, then the blobs, at most eight rows.
+
+| unit | addresses | holds |
+|---|---|---|
+| **permanent** | the permanent runs: the pages below the stack base that no zone covers | the runtime, the handlers, everything an address may reach, the program's data and constants, and the code the fill keeps |
+| **CODE segment** | linked at its CODE zone's base, at most the zone's width | code and the private data of a library that declares it private |
+| **DATA segment** | linked at its DATA zone's base | `const` tables and zeroed objects, reached through a view of the segment |
+
+**The rule.** A segment's bytes are visible only while its view is the
+top of its zone. A reference is direct when its target is permanent or in
+the referrer's own segment; code also reads a DATA segment directly (its
+view is the program's to open). Every call or jump into another CODE
+segment - the same zone or another, conditional or a tail jump - goes
+through a permanent veneer `{CALL kos_vcall; segment; target}`, which
+keeps the caller's return. A relative branch, an address of segment code,
+a data or constant address into a segment and a segment's data pointing
+elsewhere are refused, naming the module, area, symbol, segments and
+zone.
+
+**Permanent by necessity.** The runtime (crt0 and libkos but the
+placeable leaf members of section 7.2), the `PERMANENT=` sources (the
+event handlers), and every code unit whose address is a value: stored in
+data, declared by the SDK (`KOS_POINTER_MEMBERS_<library>`), loaded by
+another module's code (`LD HL,#_fn`) or, in a program source, a label of
+its own code loaded the same way (a static function's address; a C
+switch's own dispatch table is not one). Each root takes its static call
+closure. A pin of any of them to a segment is refused with the chain that
+made it permanent. A `__banked` call (`LD E,#b_fn; LD HL,#_fn; CALL
+___sdcc_bcall_ehl`) names its target for the SDK's banked adapter; the
+placer sets each `b_<fn>` of a CODE segment's modules to the segment's
+ordinal, its id, and generates the ordinal-to-segment table
+`_kos_bank_segments` (8 bytes).
+
+**The engine.** `kos_vcall` (`user/sdk/src/mk2/vcall.asm`, permanent)
+saves the caller's `A`, `BC`, `DE` and `HL`, finds the segment's CODE view
+in a permanent cache, checks its 16-deep frame stack, enters the view
+(EXEC ENTER, section 2.7.6), keeps the caller's return address and the
+cookie on the frame stack, puts its epilogue where the caller's return
+was and jumps to the target with the registers back: the target sees its
+caller's stack exactly, so both SDCC cleanup conventions hold. The
+epilogue keeps `A`, the flags, `DE` and `HL`, leaves exactly its cookie
+and only then takes the caller's return address back, so a caller hidden
+by the call is never fetched while hidden. `kos_vcall_init` fills the
+cache before `main`, one `SEG_INFO` per CODE segment (the nonzero
+entries of `_kos_bank_segments`), so a call makes no syscall: crt0 calls
+`kos_seg_start`, which the placer defines in the veneer module of a
+program with CODE segments as a jump to `kos_vcall_init` and which is
+libkos's one-byte RET otherwise. The placer emits `_kos_bank_segments`
+whenever the `__banked` adapter is linked, all zero for a program whose
+`__banked` functions are all permanent. The
+`__banked` adapter (`user/sdk/src/mk2/bcall.asm`) is the same ENTER and
+LEAVE: the cookie in the call's one-byte slot, its return in the
+two-byte one; ordinal 0, a `__banked` function in permanent code, is a
+plain call. A segment with no view, a refused ENTER or LEAVE or a full
+frame stack runs no target: the program exits with `KOS_EFAULT` through
+the raw `EXIT` gate (no typed value can be invented for an arbitrary
+signature), the reason in `kos_vcall_fault`. A veneer costs about 2,900
+T-states over a direct call and a banked call about 2,500 (`tests/
+test_mk2_transitions.py`).
+
+**Placing.** The permanent set and the pins come first; the remaining
+code stays permanent while the runs hold it with its veneers and the
+headroom, the most-called first; the rest is grouped along the call graph
+(each library one group, with the data it keeps private) and the groups
+go to the declared CODE segments by call affinity. A plain program that
+fits one run links as written. One that does not, with no zone and no
+segment declared, gets a complete plan: a CODE zone `exec=4+2/code` and
+as many overlays in it as its code needs, written out as the declaration
+it amounts to. A program that declares its layout gains no zone and no
+segment: code that fits nowhere is an error.
+
+**Layout.** The permanent units are packed into the runs, the runtime
+first in run 0; each run holds its code, its constants, then its data,
+and the last run's data is the BSS tail. The primary image runs from
+`0100h` to that tail; the other runs' data and every zone page it spans
+are zeros in the image, and no linked byte lies on a zone page. The run 0
+accounting includes the SDK's low area, every veneer (6 bytes) and the
+bank table before the link. Each segment is its own pair of areas based
+at its zone base; the segments of one zone overlap in the link, and the
+packer takes each byte from the module that wrote it (`docs/exe-format.md`
+section 5.1). The placement, its declaration and every veneer are in
+`build/user/NAME/place/placement.txt` and `placement.json`, written only
+when they change.
 
 ### 7.3 Far data
 
@@ -2500,17 +2609,7 @@ aperture page otherwise.
 Planned work, in order. None of it changes the contracts above unless it
 says so.
 
-1. **Executable zones and veneers (Mk2).** Extend data-zone views to
-   executable zones: the host placer assigns each code group its declared
-   zone's build-time addresses, and veneers open and restore prepared
-   views with per-zone nesting. Generalize far-code placement beyond the
-   `8000h–BFFFh` aperture (section 7), then remove that fixed convention,
-   `MAPPABLE`, the far table and the H = 0 vector operation. Allow stack
-   placement in a permanent page so page 6 can belong to a zone. Validate
-   cross-zone calls, independent code and data views, and the larger
-   layouts that use them. Pages 0 and 7 keep their roles (section 2);
-   the loader performs no relocation.
-2. **Driver code/state residency (Mk2), after zones.** Driver executable
+1. **Driver code/state residency (Mk2).** Driver executable
    code and persistent `io` state become separate residency units: a
    shared, always-mapped state page, and fixed-address code groups for
    drivers that call each other (IOC-FAT with IOC first). This relieves the
@@ -2519,7 +2618,7 @@ says so.
    is optional, and is built only where a measured workload justifies it.
    The descriptor copy (section 4.9) and the page-0 lend stay as the
    general path.
-3. **Compatibility personalities**, starting with CP/M.
+2. **Compatibility personalities**, starting with CP/M.
 
 Diagnostics and benchmarks are user programs; the nucleus gains a
 diagnostic interface only where a program cannot measure without it.
@@ -2527,6 +2626,9 @@ diagnostic interface only where a program cannot measure without it.
 ---
 
 ## Appendix A. Far calls with another toolchain
+
+This appendix is the Zephyr-80 far layout; Zephyr-80 Mk2's CODE segments
+and veneers are section 7.2.1.
 
 **What is independent of the toolchain.** Far code is an OS and
 executable-format contract: an EXE carries up to four far-code segments,
@@ -2546,7 +2648,7 @@ SDCC, and existing programs keep working whatever builds new ones.
    is found 5 bytes above the callee's `SP`, so the trampoline places
    exactly three bytes between its entry and the call. Results come back in
    `A`, `DE` and `DEHL`, which the trampoline preserves. The SDK's
-   `user/sdk/src/bcall.asm` implements it.
+   `user/sdk/src/bcall.asm` implements it (`src/mk2/bcall.asm` on Mk2).
 3. The packer's input: `exepack` reads Intel HEX (common to most
    toolchains) and SDCC's map file (specific) for symbol addresses and area
    sizes.

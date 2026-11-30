@@ -75,7 +75,7 @@ uint16_t kos_syscall_result_hl;
 uint8_t kos_user_copy_staging[KOS_SYSCALL_STAGE_SIZE];
 
 /* One transfer chunk against the caller's memory: the address resolves
- * through the caller's current mapping, far window included (buffer
+ * through the caller's current mapping, zones included (buffer
  * identity, architecture 2.7.6), page by page through the copy windows.
  * The window check (kos_syscall_buffer_ok) came first; nothing fails. */
 uint8_t kos_syscall_bank_read(uint16_t user_src, uint16_t length)
@@ -163,8 +163,7 @@ uint8_t kos_syscall_block_ok(uint16_t addr, uint16_t len)
 
 #if defined(KOS_BOARD_MK2)
 /* Read/write buffer: 0100h-DFFFh, no length wrap.  A buffer resolves page
- * by page through the caller's mapping, so it may cross the far window's
- * edges. */
+ * by page through the caller's mapping, so it may cross a zone's edges. */
 uint8_t kos_syscall_buffer_ok(uint16_t addr, uint16_t len)
 {
 	if (addr < KOS_USER_BUFFER_BASE || addr >= KOS_USER_BUFFER_END) {
@@ -423,11 +422,16 @@ void kernel_syscall_dispatch(void)
 		return;
 	}
 
-	/* Extended-memory family (20h-27h): alloc, free,
-	 * read, write, info, map, segment info and segment map (architecture
-	 * 4.8-6.7). */
+	/* Extended-memory family: alloc, free, read, write, info, map,
+	 * segment info and segment map (20h-27h, architecture 4.8-6.7); on
+	 * Mk2 20h-26h, where 25h is KOS_ENOSYS and 27h unassigned. */
+#if defined(KOS_BOARD_MK2)
+	if (kos_syscall_number >= KOS_SYSCALL_XMEM_ALLOC &&
+	    kos_syscall_number <= KOS_SYSCALL_SEG_INFO) {
+#else
 	if (kos_syscall_number >= KOS_SYSCALL_XMEM_ALLOC &&
 	    kos_syscall_number <= KOS_SYSCALL_SEG_MAP) {
+#endif
 		kos_xmem_dispatch(kos_syscall_number, kos_syscall_args);
 		return;
 	}

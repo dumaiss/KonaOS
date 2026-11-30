@@ -4,7 +4,14 @@
 #include "ke_types.h"
 
 #define KE_XMEM_NONE     0u
+/* The clipboards' allocation class: on Zephyr-80 mappable objects (the
+ * aperture slots), on Zephyr-80 Mk2 plain ones (it has no mappable
+ * object; nothing maps a clipboard). */
+#if defined(KOS_BOARD_MK2)
+#define KE_XMEM_MAPPABLE 0u
+#else
 #define KE_XMEM_MAPPABLE 1u
+#endif
 
 #define KE_FS_READ   0x01u
 #define KE_FS_WRITE  0x02u

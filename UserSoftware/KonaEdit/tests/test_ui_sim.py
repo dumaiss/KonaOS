@@ -121,7 +121,10 @@ class KonaEditTuiSmoke(unittest.TestCase):
         getkey = symbols["_tui_getkey"]
         main = symbols["_main"]
         executable = PROGRAM.read_bytes()
-        offset = 36 + main - 0x0100
+        # The header is 36 bytes on Zephyr-80, 40 on Mk2 (its board byte,
+        # 07h, is 1); the primary payload follows it from 0100h.
+        header = 40 if executable[7] == 1 else 36
+        offset = header + main - 0x0100
         signature = executable[offset:offset + 24]
         found = {"process": None}
 

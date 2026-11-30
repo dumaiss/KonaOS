@@ -39,7 +39,8 @@
 ;
 ; Launch:
 ;   kos_process_launch(req)   HL = const struct kos_process_launch_req *
-;     layout (packed): +0 bank (0-6), +1..2 entry, +3 index
+;     layout (packed): +0 bank (0-6), +1..2 entry, +3 index; Mk2 also
+;     +4..5 stack_top, the child's exclusive stack top
 ;
 ; Resume:
 ;   kos_process_resume(req)   HL = const struct kos_process_resume_req *
@@ -115,6 +116,13 @@ _kos_process_launch::
 	inc	hl
 	ld	a,(hl)
 	ld	(kos_proc_index),a
+	.ifdef	KOS_MAP_DAT
+	inc	hl
+	ld	e,(hl)
+	inc	hl
+	ld	d,(hl)
+	ld	(kos_proc_stack_top),de
+	.endif
 
 	; Snapshot IFF2 before DI clears it, then mask IRQs.
 	; IFF2 is read up to three times: on the board an interrupt
@@ -287,10 +295,15 @@ launch_iff1:
 	ld	a,(kos_proc_bank)
 	KOS_MAP_APP
 
-	; Build the child stack: SP = E000h, trap below it, entry on top.
-	; The first push lands at DFFEh-DFFFh inside the child bank, so the
-	; reserved stack is [E000h-stack_size, E000h).
+	; Build the child stack: SP = its top (Mk1: E000h; Mk2: the request's
+	; stack_top), the trap below it, the entry on top.  The first push
+	; lands at top-2..top-1 inside the child's pages, so the reserved
+	; stack is [top-stack_size, top) and the entry sees SP = top - 2.
+	.ifdef	KOS_MAP_DAT
+	ld	sp,(kos_proc_stack_top)
+	.else
 	ld	sp,#KOS_COMMON_BASE
+	.endif
 	ld	hl,#kos_process_return_trap
 	push	hl
 	ld	hl,(kos_proc_entry)
@@ -539,7 +552,10 @@ kos_proc_latch_tmp::
 	.ds	1
 kos_proc_sp_tmp::
 	.ds	2
+; The resume's IX scratch; on Mk2 also the launch's stack top, read from
+; the request and used before the child runs (never live together).
 kos_proc_ix_tmp::
+kos_proc_stack_top::
 	.ds	2
 kos_proc_bank::
 	.ds	1

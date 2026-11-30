@@ -107,8 +107,8 @@ enum {
 
 /* On Mk2 (KOS_BOARD_MK2) `bank` is the process's page-0 page (its
  * mapping value, architecture 2.7.6): its memory is its DAT image,
- * kos_dat_images[pid] (kernel/memory/mk2/pages.h), and `far` keeps its
- * far-window handle while it is suspended. */
+ * kos_dat_images[pid] (kernel/memory/mk2/pages.h); its zones' views and
+ * activations are owner-indexed records (kernel/memory/mk2/view.h). */
 struct process {
 	uint8_t  state;       /* PROCESS_*                          */
 	uint8_t  pid;         /* slot index, 0-6                    */
@@ -116,9 +116,6 @@ struct process {
 	uint8_t  parent;      /* pid or PROCESS_KERNEL_PARENT       */
 	uint16_t flags;       /* PROCESS_FLAG_*                     */
 	uint16_t exit_status; /* last recorded status of this slot  */
-#if defined(KOS_BOARD_MK2)
-	uint16_t far;         /* far-window handle while suspended  */
-#endif
 };
 
 /* Fixed table (bank-7 data), exported for acceptance inspection. */
@@ -134,6 +131,9 @@ struct process_child {
 	uint8_t  pid;   /* slot index 0-6                     */
 	uint8_t  bank;  /* application bank 0-6               */
 	uint16_t entry; /* child logical entry address        */
+#if defined(KOS_BOARD_MK2)
+	uint16_t stack_top; /* the exclusive top: SP at launch  */
+#endif
 };
 
 /* Execute one child synchronously from a VFS path.
@@ -244,6 +244,9 @@ struct kos_process_launch_req {
 	uint8_t bank;                          /* child bank 0-6       */
 	uint16_t entry;                        /* child entry          */
 	uint8_t index;                         /* continuation depth   */
+#if defined(KOS_BOARD_MK2)
+	uint16_t stack_top;                    /* SP before the pushes */
+#endif
 };
 void kos_process_launch(const struct kos_process_launch_req *req);
 
@@ -254,12 +257,20 @@ struct kos_process_resume_req {
 void kos_process_resume(const struct kos_process_resume_req *req);
 
 #if defined(__SDCC)
+#if defined(KOS_BOARD_MK2)
+_Static_assert(sizeof(struct process_child) == 6,
+	       "process_child must be 6 packed bytes");
+_Static_assert(sizeof(struct kos_process_launch_req) == 6,
+	       "launch request must be 6 packed bytes: launch.asm reads "
+	       "stack_top at +4");
+#else
 _Static_assert(sizeof(struct process_child) == 4,
 	       "process_child must be 4 packed bytes");
-_Static_assert(sizeof(struct process_continuation) == 4,
-	       "process_continuation must be 4 packed bytes");
 _Static_assert(sizeof(struct kos_process_launch_req) == 4,
 	       "launch request must be 4 packed bytes");
+#endif
+_Static_assert(sizeof(struct process_continuation) == 4,
+	       "process_continuation must be 4 packed bytes");
 _Static_assert(sizeof(struct kos_process_resume_req) == 3,
 	       "resume request must be 3 packed bytes");
 #endif

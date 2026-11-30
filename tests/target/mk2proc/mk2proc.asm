@@ -2,15 +2,16 @@
 ; Zephyr-80 Mk2 processes image (test-only; tests/test_mk2_processes.py).
 ;
 ; The nucleus's process and memory code built for Mk2 (the page allocator,
-; the page copy, the far window, the launch gate, the process lifecycle,
-; the page loader and the extended-memory family) with the transition
+; the page copy, the view and activation operations, the launch gate, the
+; process lifecycle, the page loader, the extended-memory family and the
+; event syscalls) with the transition
 ; sources of the Mk2 transitions image, around a bootstrap, a C syscall
 ; dispatcher (mk2proc_kernel.c) and one program.  The kernel launcher
 ; runs the program at depth 1; the tests drive every process from the
-; simulator through the program's fragments: a syscall (p_call), the far
-; window (p_far), the far-window vector (p_rst), a copy through plain
-; pointers (p_copy), a return from the entry (p_ret) and an event
-; delivery (p_event, the trampoline a test's subscription row names).
+; simulator through the program's fragments: a syscall (p_call), the view
+; vector (p_rst, RST 28h), a copy through plain pointers (p_copy), a
+; return from the entry (p_ret) and an event delivery (p_event, the
+; trampoline a test's subscription row names).
 ;
 ; Physical pages (system DAT after boot):
 ;
@@ -36,7 +37,6 @@
 
 	.globl	_irq_arch_init
 	.globl	_mk2proc_main
-	.globl	kos_far_map
 	.globl	kos_syscall_entry, _kos_process_page_zero_vector
 	.globl	s__COMMON_DATA, l__COMMON_DATA, s__DATA, l__DATA
 	.globl	s__INITIALIZER, l__INITIALIZER, s__INITIALIZED
@@ -76,11 +76,7 @@ p_call::				; the registers are the syscall's
 	rst	0x30
 p_return::
 	jr	p_return
-p_far::					; HL = a mapping handle
-	call	kos_far_map
-p_far_done::
-	jr	p_far_done
-p_rst::					; HL = the far-window vector's operand
+p_rst::					; HL (and E) = the view operation's operands
 	rst	0x28
 p_rst_done::
 	jr	p_rst_done

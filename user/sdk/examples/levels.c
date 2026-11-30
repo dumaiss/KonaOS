@@ -1,7 +1,8 @@
 /* KonaOS far-data SDK example: the data segment.
  *
- * Compiled through the exe_program `DATA1=` option, this module carries
- * the two kinds of object a far-data segment holds:
+ * Compiled through the exe_program `DATA1=` option (Zephyr-80 Mk2: the
+ * bound DATA segment of DATASEGS=), this module carries the two kinds of
+ * object a far-data segment holds:
  *
  *   - `const` objects go to the area `_DATA1` with `--constseg DATA1`,
  *     which the link bases at 8000h, so a static table of any size costs
@@ -33,7 +34,9 @@ const unsigned char levels[LEVEL_COUNT] = {
 	[7u * LEVEL_STRIDE] = 0x80u,
 };
 
-/* The marker at one level, read through the open aperture. */
+#if !defined(KOS_BOARD_MK2)
+/* The marker at one level, read through the open aperture (a Mk2 DATA
+ * segment holds data only). */
 unsigned char level_marker(unsigned int index)
 {
 	if (index >= (LEVEL_COUNT / LEVEL_STRIDE)) {
@@ -41,6 +44,7 @@ unsigned char level_marker(unsigned int index)
 	}
 	return levels[index * LEVEL_STRIDE];
 }
+#endif
 
 /* 2 KiB of zeroed variables: the loader zeroes the BSS of the segment
  * after copying the image, so this array reads as zeroes before the

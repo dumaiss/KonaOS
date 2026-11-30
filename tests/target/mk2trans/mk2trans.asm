@@ -16,7 +16,7 @@
 ;           2 42h  kernel data (_DATA 4000h), ISR stack     10 52h  stack (6000h down)
 ;           3 43h                                           11 53h  process code (6000h)
 ;           4 44h  the remap window (sys_remap)             12 54h
-;           5 45h                                           13 55h  the far window (p_far)
+;           5 45h                                           13 55h  a raw remap (p_remap)
 ;           6 46h                                           14 56h
 ;           7 7Fh  common                                   15 7Fh  common
 ;
@@ -39,7 +39,7 @@
 	.globl	_kos_event_frame, _kos_event_frame_latch, _kos_event_latch
 	.globl	_kos_event_return_frame, _kos_event_pick, _kos_event_enter
 	.globl	_kos_event_unwind
-	.globl	_kos_dat_running, _kos_dat_home, kos_far_map
+	.globl	_kos_dat_running, kos_view_entry
 	.globl	_process_running_pid, _kos_zone_state
 	.globl	_kos_view_tops, _kos_view_handler
 	.globl	s__COMMON_DATA, l__COMMON_DATA, s__DATA, l__DATA
@@ -70,8 +70,8 @@ PROCESS_PID	= 1
 	di
 	jp	boot
 
-	.org	KOS_FAR_VECTOR
-	jp	kos_far_map
+	.org	KOS_VIEW_VECTOR
+	jp	kos_view_entry
 
 	.org	KOS_NMI_ENTRY
 nmi_stub::
@@ -151,12 +151,12 @@ p_call::				; the registers are the syscall's
 	rst	0x30
 p_return::
 	jr	p_return
-p_far::					; A = page: open the far window
+p_remap::				; A = page: remap working entry 13
 	di
 	KOS_DAT_REMAP 13
 	ei
-p_far_done::
-	jr	p_far_done
+p_remap_done::
+	jr	p_remap_done
 p_view::				; HL = the view operation and id
 	rst	0x28
 p_view_done::
@@ -371,11 +371,9 @@ t_start::
 	ld	hl,#s__DATA
 	ld	bc,#l__DATA
 	call	t_zero
-	; The running program's image: an event's home mapping
-	; (KOS_MAP_HOME closes the far window onto it).
+	; The running program's image.
 	ld	hl,#t_process_image
 	ld	(_kos_dat_running),hl
-	ld	(_kos_dat_home),hl
 	ld	a,#PROCESS_PID
 	ld	(_process_running_pid),a
 	ld	hl,#_kos_zone_state + 8 * PROCESS_PID + 4
@@ -479,11 +477,9 @@ t_other_image::
 
 	.area	_DATA
 ; The process lifecycle's state the view operations read (kernel/process/
-; process.c, kernel/memory/mk2/view.c): the running pid and the zone rows.
+; process.c): the running pid.
 _process_running_pid::
 	.ds	1
-_kos_zone_state::
-	.ds	8 * 7
 
 	.area	_COMMON_DATA
 t_body_control::

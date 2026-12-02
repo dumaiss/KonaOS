@@ -388,9 +388,12 @@ packed with `--board mk2`:
   the image area is linked at its zone's base, the tail right after it,
   both inside the zone.  The row is `{id, kind, zone, area, bss_area}`
   (`kind` `CODE` or `DATA`, `zone` the zone id); a blob is
-  `{id, kind: DATA, input, bss_size}` and has no zone.  Ids are `1..N` in
-  list order: the CODE segments, then the bound DATA segments, then the
-  blobs.  The placer writes the rows; a hand-written manifest with the
+  `{id, kind: DATA, input, bss_size}` and has no zone.  A data-only CODE
+  segment (`DATASEGS=` naming a CODE zone) is an ordinary CODE row whose
+  `_XSEG<n>` image holds its sources' data, constants and zeroed storage
+  (written as zero bytes) and whose tail is empty.  Ids are `1..N` in
+  list order: the CODE segments, then the data-only CODE segments, then
+  the bound DATA segments, then the blobs.  The placer writes the rows; a hand-written manifest with the
   same fields packs the same file;
 - segments that share a zone overlap in the link, so the linker writes
   one byte per covering area at those addresses.  The manifest's

@@ -56,9 +56,10 @@ from test_hwtest_sim import KEEP_CONTENT, KEEP_NAME, HwtestReplay  # noqa: E402
 from test_ioc import struct_member_order  # noqa: E402
 from replay import SHELL_PROMPT, not_built_for  # noqa: E402
 import z80sim  # noqa: E402
-from z80sim import IocCommandPeer  # noqa: E402
+from z80sim import IocCommandPeer, read_symbols  # noqa: E402
 
 GFXTEST_EXE = os.path.join(ROOT, "build", "user", "gfxtest.exe")
+GFXTEST_MAP = os.path.join(ROOT, "build", "user", "gfxtest", "gfxtest.map")
 PVIEW_EXE = os.path.join(ROOT, "UserSoftware", "PView", "build", "user",
                          "pview.exe")
 GFXDEMO_EXE = os.path.join(ROOT, "UserSoftware", "GfxDemo", "build",
@@ -870,10 +871,33 @@ class TestGfxUpload(GfxReplay):
         ops = []
         since = len(z.glyphs)
         z.hid.hid_queue.extend(b"/fs/gfxtest.exe upload\r")
+        # The stream loop's calls, timed entry to return in the
+        # program's bank (interrupt services left out): (length, T).
+        stream = read_symbols(GFXTEST_MAP)["_gfx_v9958_io_stream_vram"]
+        streams = []
+        open_call = []
+        app = []
+
+        def watch(z):
+            if not app:
+                if OPS_ACQUIRE in ops:  # the program's bank from here
+                    app.append(z.bank_of(0x0100))
+            elif open_call:
+                length, start, sp, back = open_call[0]
+                if z.pc == back and z.sp == sp + 2:
+                    streams.append((length, z.tstates - start -
+                                    self.irq_time(start, z.tstates)))
+                    del open_call[:]
+            elif z.pc == stream and (z.latch & 0x18) in (0x10, 0x18) and \
+                    z.bank_of(z.pc) == app[0]:
+                open_call.append((z.de, z.tstates, z.sp,
+                                  z.rd(z.sp) | (z.rd(z.sp + 1) << 8)))
+            return OPS_RELEASE in ops
+
         # Each rectangle's stream starts its own pattern at offset 0
         # (gfxtest's `at` restarts per run), so every row is checked
         # against the matching slice from the pattern's beginning.
-        self.run_recording(z, ops, lambda z: OPS_RELEASE in ops)
+        self.run_recording(z, ops, watch)
         peer = z.vdp
         pattern = bytes(upload_byte(i) for i in range(4096))
         for base, rows, row_bytes, stride, _length in UPLOAD_RECTS:
@@ -893,6 +917,18 @@ class TestGfxUpload(GfxReplay):
             self.assertEqual(peer.vram[base:base + 16],
                              pattern[row * 16:(row + 1) * 16],
                              "overlong row %u" % row)
+        # The stream loop: 16 OUTIs and a JP NZ per 16 bytes.  The
+        # full-width rectangle in one 4,096-byte call pins the T-states
+        # a byte (+10 %); the 1-byte calls run the remainder loop.
+        full = [t for length, t in streams if length == 4096]
+        self.assertEqual(len(full), 1, streams)
+        per_block = full[0] / 16
+        print("gfx stream: 4096 B %d T, %.2f T a byte, %.0f T a 256-byte "
+              "block" % (full[0], full[0] / 4096, per_block))
+        self.assertLessEqual(full[0], PIN_STREAM_4096,
+                             "the 4 KiB stream %d T (target 16.6 T a byte)"
+                             % full[0])
+        self.assertTrue(any(length == 1 for length, _t in streams))
 
         self.run_recording(z, ops, lambda z:
                            SHELL_PROMPT in "".join(z.glyphs[since:]))
@@ -1870,6 +1906,9 @@ PIN_ATLAS_G6S = 13500
 PIN_ATLAS_BUILD = 80800
 PIN_ATLAS_TRANS = 9100
 PIN_ATLAS_G7 = 14400
+# The stream loop's 4,096-byte call (gfx_v9958_io_stream_vram): the
+# measured figure + 10 %.
+PIN_STREAM_4096 = 75750
 
 
 # 60 Hz at the emulated 10 MHz CPU; the retrace is the frame's last

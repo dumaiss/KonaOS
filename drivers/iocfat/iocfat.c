@@ -227,12 +227,14 @@ struct iocfat_dir {
  * - and every stale-media answer drops the whole cache, so an alias (the
  * same file under another spelling) can never serve old bytes.  A read
  * takes a block the cache holds straight from its slot (bulk_copy_out);
- * other blocks go through the ring below, IOCFAT_RING_BLOCKS consecutive
- * blocks of one file in DRIVER_IO, which the bulk receive fills and
- * copy_out reads. */
+ * other blocks go through the reading handle's ring below, IOCFAT_RING_BLOCKS
+ * / 2 consecutive blocks of one file in DRIVER_IO, which the bulk receive
+ * fills and copy_out reads.  One ring per handle keeps two files read in
+ * turn (a sound stream and a scene) from evicting each other's read-ahead.
+ */
 #if KOS_IOC_PHASES
 /* The measurement build carries its stamps in the same hot tier and reads
- * one block per miss (KFILE_PHASE_CTL_SINGLE), so its ring is two. */
+ * one block per miss, so its rings are a block each. */
 #define IOCFAT_RING_BLOCKS    2u
 #else
 #define IOCFAT_RING_BLOCKS    4u
@@ -273,25 +275,27 @@ struct iocfat_instance iocfat;
 
 /* Transport state captured at init. */
 const struct driver_api *iocfat_api;
-static uint8_t iocfat_ioc;   /* the host-resolved IOC endpoint               */
+uint8_t iocfat_ioc;   /* the host-resolved IOC endpoint               */
 static uint8_t iocfat_ready; /* CAPS and the root probe succeeded            */
-static uint8_t iocfat_run;   /* CAPS offers FS2_READ_RUN                       */
-static uint8_t iocfat_ring_lost; /* a change dropped the ring since its fill */
-static struct kos_ipc_frame iocfat_frame;
+uint8_t iocfat_run;   /* CAPS offers FS2_READ_RUN                       */
+uint8_t iocfat_ring_lost; /* a change dropped the rings since a fill */
+struct kos_ipc_frame iocfat_frame;
 struct kioc_frame iocfat_request;
 struct kioc_frame iocfat_reply;
 static uint8_t iocfat_name[IOCFAT_NAME_LEN];
 static uint8_t iocfat_name2[IOCFAT_NAME_LEN];
-/* The read-ahead ring, also the write and enumeration staging, in
- * DRIVER_IO (8000h-BFFFh); its address and the path buffer's are captured
- * once, as words. */
+/* The read-ahead rings, also the write and enumeration staging, in
+ * DRIVER_IO (8000h-BFFFh): one ring per file handle slot, the two halves
+ * of iocfat_ring.  Their state is iocfat_read.asm's: the current ring
+ * (the reading handle's) at fixed addresses, the other kept beside it;
+ * the path buffer's address is captured once, as a word. */
+#define IOCFAT_RING_HALF (IOCFAT_RING_BLOCKS / 2u)
 static uint8_t iocfat_ring[IOCFAT_RING_BLOCKS * IOCFAT_BLOCK_SIZE];
-uint16_t iocfat_ring_address;
-static uint16_t iocfat_ring_valid_table[IOCFAT_RING_BLOCKS];
-static uint16_t *iocfat_ring_valid; /* captured at init, as the tables below */
-uint32_t iocfat_ring_first; /* the first block's file offset */
-uint8_t iocfat_ring_count;   /* both read by iocfat_trunc.asm too */
-uint8_t iocfat_ring_key;    /* 0 = empty */
+extern uint16_t iocfat_ring_address;  /* the current ring's half        */
+extern uint16_t iocfat_ring1_address; /* the other one's                */
+/* Both rings forget their blocks; the ring of `key` forgets its blocks. */
+extern void iocfat_ring_drop(void);
+extern void iocfat_ring_forget(uint8_t key);
 static struct iocfat_cfile iocfat_cfile_table[IOCFAT_CACHE_FILES];
 static struct iocfat_cslot iocfat_cslot_table[IOCFAT_CACHE_SLOTS];
 uint16_t iocfat_clock;
@@ -301,9 +305,8 @@ uint16_t iocfat_pathbuf_address;
  * static array's element address a byte at a time, the relocation form
  * the container packer refuses. */
 struct iocfat_cfile *iocfat_cfiles;
-static struct iocfat_cslot *iocfat_cslots;
+struct iocfat_cslot *iocfat_cslots;
 uint8_t *iocfat_pathbuf;
-static uint8_t *iocfat_ring_bytes;
 
 #if KOS_IOC_PHASES
 /* --- read-path phase instrument (drivers/include/ioc_phases.h) --------
@@ -316,7 +319,7 @@ static uint8_t *iocfat_ring_bytes;
  * KFILE_OP_PHASES merges the peer's stamps into this one.  No shipped
  * image compiles a byte of this. */
 static struct kfile_phases iocfat_phases;
-static uint16_t iocfat_phase_peer;
+uint16_t iocfat_phase_peer; /* set by iocfat_read.asm's exchange */
 /* KFILE_PHASE_CTL_SINGLE as the last fetch set it. */
 static uint8_t iocfat_phase_single;
 
@@ -336,6 +339,20 @@ static void iocfat_phase_begin(void)
 	if (iocfat_phase_peer != 0u) {
 		((struct kfile_phases *)iocfat_phase_peer)->valid = 0u;
 	}
+}
+
+/* The read path's stamps (iocfat_read.asm): a phase, and the cache answer
+ * with the ring's hit or miss. */
+void iocfat_phase_mark(uint8_t phase)
+{
+	iocfat_phase_note(phase);
+}
+
+void iocfat_phase_cache(uint8_t held)
+{
+	iocfat_phases.flags = (uint8_t)
+		((held != 0u) ? KFILE_PHASE_FLAG_CACHE_HIT : 0u);
+	iocfat_phase_note(KFILE_PHASE_CACHE);
 }
 #endif
 
@@ -393,70 +410,9 @@ static uint16_t iocfat_addr(const uint8_t *payload)
 			  ((uint16_t)payload[1] << 8));
 }
 
-/* One command exchange with the resident IOC driver, as operation `op`
- * (KIOC_OP_COMMAND, or KIOC_OP_COMMAND_READ with the bulk receive in the
- * same call).  The request travels in the 32-byte protocol frame; the
- * reply frame the driver staged is bank-6 memory this driver reaches
- * directly (one same-domain copy, 4.9).  Returns the call's value (0, or
- * the bulk length) or a negative transport error; the reply is left in
- * `iocfat_reply`. */
-static int iocfat_exchange_op(uint8_t op, uint8_t type, uint8_t length)
-{
-	const uint8_t *src;
-	uint16_t address;
-	int16_t called;
-
-	/* Own-array bound: `iocfat_request.data` is indexed with the request
-	 * length this driver passes (never above the frame field). */
-	if (length > (uint8_t)KIOC_PROTOCOL_REQUEST_MAX) {
-		return (-KOS_EINVAL);
-	}
-	iocfat_frame.op = op;
-	iocfat_frame.flags = 0u;
-	iocfat_frame.desc = KOS_IPC_DESC_NONE;
-	iocfat_frame.arg0 = type;
-	iocfat_frame.arg1 = length;
-	iocfat_copy(iocfat_frame.payload, iocfat_request.data,
-		    (uint16_t)length);
-	called = iocfat_api->call(iocfat_ioc, op, &iocfat_frame);
-	if (called < 0 || (op == KIOC_OP_COMMAND && called != 0)) {
-		return (-KOS_EIO);
-	}
-	/* The reply frame lives in the driver's staged slot: a plain bank-6
-	 * access, because only bank 6 is mapped while this driver runs. */
-	address = iocfat_addr(iocfat_frame.payload);
-	src = (const uint8_t *)address;
-#if KOS_IOC_PHASES
-	/* The measurement build's handshake, beside the staged frame: where
-	 * the IOC driver's phase table is (drivers/include/ioc_phases.h). */
-	iocfat_phase_peer = iocfat_addr(&iocfat_frame.payload[5]);
-#endif
-	iocfat_reply.type = src[0];
-	iocfat_reply.status = src[1];
-	iocfat_reply.length = src[2];
-	/* Own-array bound: the FS2 DATA field is 26 bytes. */
-	if (iocfat_reply.length > (uint8_t)KIOC_PROTOCOL_FRAME_DATA) {
-		return (-KOS_EIO);
-	}
-	/* Own-array bound: the reply length is the field checked above, and
-	 * the FS2 DATA field is 26 bytes. */
-	iocfat_copy(iocfat_reply.data, src + 3, (uint16_t)iocfat_reply.length);
-	iocfat_frame.arg0 = iocfat_reply.type;
-	iocfat_frame.arg1 = iocfat_reply.length;
-	if (iocfat_reply.type == FS2_RSP_UNKNOWN_CMD) {
-		return (-KOS_ENOTSUP);
-	}
-	if (iocfat_reply.type != (uint8_t)(type | 0x80u)) {
-		return (-KOS_EIO);
-	}
-	return (int)called;
-}
-
-/* A plain command exchange (KIOC_OP_COMMAND): 0 or a negative error. */
-int iocfat_exchange(uint8_t type, uint8_t length)
-{
-	return iocfat_exchange_op(KIOC_OP_COMMAND, type, length);
-}
+/* One command exchange with the resident IOC driver (iocfat_read.asm): 0
+ * or a negative transport error; the reply is left in `iocfat_reply`. */
+int iocfat_exchange(uint8_t type, uint8_t length);
 
 static const uint8_t iocfat_status_table[] = {
 	0x05u, /* NOT_FOUND -> ENOENT  */
@@ -510,8 +466,7 @@ void iocfat_cache_drop_all(void)
 	for (i = 0u; i < (uint8_t)IOCFAT_FILE_HANDLES; ++i) {
 		iocfat.files[i].key = (uint8_t)(IOCFAT_KEY_UNCACHED | i);
 	}
-	iocfat_ring_key = 0u;
-	iocfat_ring_count = 0u;
+	iocfat_ring_drop();
 	iocfat_ring_lost = 1u;
 }
 
@@ -525,51 +480,9 @@ void iocfat_cache_drop_key(uint8_t key)
 			iocfat_cslots[i].key = 0u;
 		}
 	}
-	if (iocfat_ring_key == key) {
-		iocfat_ring_key = 0u;
-	}
+	iocfat_ring_forget(key);
 }
 
-static uint16_t iocfat_tick(void)
-{
-	return ++iocfat_clock;
-}
-
-/* The slot caching `block` of `key`, or IOCFAT_SLOT_NONE. */
-static uint8_t iocfat_cache_find(uint8_t key, uint32_t block)
-{
-	uint8_t i;
-
-	for (i = 0u; i < (uint8_t)IOCFAT_CACHE_SLOTS; ++i) {
-		if (iocfat_cslots[i].key == key &&
-		    iocfat_cslots[i].block == block) {
-			return i;
-		}
-	}
-	return IOCFAT_SLOT_NONE;
-}
-
-/* A free slot, else the least recently used one. */
-static uint8_t iocfat_cache_victim(void)
-{
-	uint8_t i;
-	uint8_t best = 0u;
-
-	for (i = 0u; i < (uint8_t)IOCFAT_CACHE_SLOTS; ++i) {
-		if (iocfat_cslots[i].key == 0u) {
-			return i;
-		}
-		if ((uint16_t)(iocfat_clock - iocfat_cslots[i].stamp) >
-		    (uint16_t)(iocfat_clock - iocfat_cslots[best].stamp)) {
-			best = i;
-		}
-	}
-	return best;
-}
-
-/* The file record for `path` as a read-only open saw it, found or made
- * (iocfat_cfile.asm): its key, or 0 when the path does not fit a record
- * or the extent refuses it.  It reads the state above by name. */
 uint8_t iocfat_cache_file(const char *path, const uint32_t *size);
 #if defined(__SDCC)
 _Static_assert(sizeof(struct iocfat_cfile) == 9 &&
@@ -792,175 +705,12 @@ int iocfat_file_generation(struct iocfat_file *file)
 
 /* --- bulk transfer ---------------------------------------------------- */
 
-/* One FS2 data transfer: the FS2_READ/FS2_READ_RUN/FS2_WRITE command,
- * READY validation and the matching bulk phase (a run's packets back to
- * back).  A read is one KIOC_OP_COMMAND_READ with `length` as the
- * capacity: the IOC driver judges the READY (at most the capacity, the
- * direction, a nonzero transfer id, the echoed offset) before the first
- * byte lands, so the read only matches the length it received to the
- * READY's.  A write's READY is checked here (exact length, direction,
- * id, offset) before its bulk phase, which then awaits its DONE.  `data`
- * is this driver's DRIVER_IO buffer (the ring or the transfer staging) or
- * a borrowed caller buffer, and the IOC driver's bulk loop moves the
- * payload straight into or out of it: no staging copy.  Returns the
- * transferred byte count (0 for an end-of-file read), or a negative error. */
+/* One FS2 data transfer (iocfat_read.asm): the FS2_READ/FS2_READ_RUN/
+ * FS2_WRITE command, READY validation and the matching bulk phase, straight
+ * into or out of `data`.  The transferred byte count (0 for an end-of-file
+ * read), or a negative error. */
 int iocfat_transfer(uint8_t command, uint16_t token, uint32_t offset,
-		    uint16_t length, uint8_t *data)
-{
-	uint16_t ready_len;
-	int result;
-	int bulk = 0;
-
-	iocfat_put16(&iocfat_request.data[FS2_OFF_TOKEN], token);
-	iocfat_put32(&iocfat_request.data[FS2_OFF_OFFSET], offset);
-	iocfat_put16(&iocfat_request.data[FS2_OFF_LENGTH], length);
-	if (command != FS2_CMD_WRITE) {
-		/* One IOC call: the command, and the bulk receive its READY
-		 * admits, straight into `data`, at most `length` bytes. */
-		iocfat_put16(&iocfat_frame.payload[KIOC_COMMAND_READ_CAPACITY],
-			     length);
-		iocfat_put16(&iocfat_frame.payload[KIOC_COMMAND_READ_BUFFER],
-			     (uint16_t)data);
-		bulk = iocfat_exchange_op(KIOC_OP_COMMAND_READ, command, 8u);
-		result = (bulk < 0) ? bulk : 0;
-	} else {
-		result = iocfat_exchange(command, 8u);
-	}
-	if (result != 0) {
-		return result;
-	}
-	if (iocfat_reply.status == FS2_STATUS_STALE) {
-		iocfat_cache_drop_all();
-		return (-KOS_ESTALE);
-	}
-	if (iocfat_reply.status != FS2_STATUS_OK) {
-		return iocfat_map_status(iocfat_reply.status, 0u);
-	}
-	if (iocfat_reply.length != FS2_READY_LEN) {
-		return (-KOS_EIO);
-	}
-	ready_len = iocfat_get16(&iocfat_reply.data[FS2_OFF_READY_LEN]);
-	if (command != FS2_CMD_WRITE) {
-		/* The IOC driver admitted and received exactly the READY's
-		 * length; 0 with no bulk phase is the end of the file. */
-		return (bulk == (int)ready_len) ? bulk : (-KOS_EIO);
-	}
-	/* The direct form's buffer for the write's bulk phase. */
-	iocfat_frame.payload[0] = (uint8_t)(uint16_t)data;
-	iocfat_frame.payload[1] = (uint8_t)((uint16_t)data >> 8);
-	if (ready_len != length ||
-	    ready_len > (uint16_t)IOCFAT_BLOCK_SIZE ||
-	    iocfat_reply.data[FS2_OFF_READY_ID] == 0u ||
-	    iocfat_reply.data[FS2_OFF_READY_DIR] != FS2_DIR_Z80_TO_MCU ||
-	    iocfat_get32(&iocfat_reply.data[FS2_OFF_READY_OFF]) != offset) {
-		return (-KOS_EIO);
-	}
-	/* The transfer length is the frame's `arg1`: the COMMAND exchange
-	 * left the command's own data length there, so it is set again for
-	 * the bulk call (the read branch does the same with `ready_len`). */
-	iocfat_frame.desc = KOS_IPC_DESC_NONE;
-	iocfat_frame.arg0 = 0u;
-	iocfat_frame.arg1 = length;
-	if (iocfat_api->call(iocfat_ioc, KIOC_OP_BULK_WRITE,
-			     &iocfat_frame) != (int16_t)length) {
-		return (-KOS_EIO);
-	}
-	result = iocfat_exchange(FS2_CMD_XFER_STATUS, 0u);
-	if (result != 0) {
-		return (-KOS_EIO);
-	}
-	if (iocfat_reply.type != FS2_RSP_XFER_STATUS ||
-	    iocfat_reply.length < FS2_DONE_MIN_DATA ||
-	    iocfat_reply.data[FS2_OFF_DONE_STATUS] != FS2_STATUS_OK) {
-		return (-KOS_EIO);
-	}
-	return (int)length;
-}
-
-/* Fill the ring with up to `count` consecutive blocks of `file` from the
- * 512-byte-aligned offset `block`, from the card, each kept in a cache
- * slot when the file is cached.  Stops after a short (end-of-file) block
- * and before a block the cache holds.  Returns 0 or a negative error; a
- * failure after the first block keeps the blocks already in the ring. */
-static int iocfat_ring_fill(struct iocfat_file *file, uint32_t block,
-			    uint8_t count)
-{
-	uint8_t cached = (uint8_t)((file->key & IOCFAT_KEY_UNCACHED) == 0u);
-	uint8_t i;
-	uint32_t at = block;
-	uint16_t dst = iocfat_ring_address;
-
-	iocfat_ring_key = 0u;
-	iocfat_ring_count = 0u;
-	if (cached == 0u && iocfat_run != 0u && count > 1u) {
-		/* One FS2_READ_RUN for the whole fill: its blocks land in
-		 * the ring back to back.  `count` stops at the end of the
-		 * file, so only the last block can be short. */
-		int got = iocfat_transfer(FS2_CMD_READ_RUN, file->token, block,
-					  (uint16_t)((uint16_t)count << 9),
-					  (uint8_t *)dst);
-		uint16_t full = (uint16_t)((uint16_t)(count - 1u) << 9);
-
-		if (got <= 0) {
-			return got; /* an error, or the end: an empty ring */
-		}
-		if ((uint16_t)got <= full) {
-			return (-KOS_EIO);
-		}
-		for (i = 0u; i < count; ++i) {
-			iocfat_ring_valid[i] = (uint16_t)IOCFAT_BLOCK_SIZE;
-		}
-		iocfat_ring_valid[count - 1u] = (uint16_t)((uint16_t)got - full);
-		iocfat_ring_count = count;
-		iocfat_ring_key = file->key;
-		iocfat_ring_first = block;
-		return 0;
-	}
-	for (i = 0u; i < count; ++i, at += IOCFAT_BLOCK_SIZE,
-	     dst = (uint16_t)(dst + IOCFAT_BLOCK_SIZE)) {
-		uint8_t slot;
-		uint16_t valid;
-		int result;
-
-		/* A cached block ends the fill: the read delivers it from
-		 * its slot.  The first block is never cached here (the read
-		 * delivers a cached block before it fills). */
-		if (cached != 0u && i != 0u &&
-		    iocfat_cache_find(file->key, at) != IOCFAT_SLOT_NONE) {
-			break;
-		}
-		result = iocfat_transfer(FS2_CMD_READ, file->token, at,
-					 (uint16_t)IOCFAT_BLOCK_SIZE,
-					 (uint8_t *)dst);
-		if (result < 0) {
-			if (i == 0u) {
-				return result;
-			}
-			break;
-		}
-		valid = (uint16_t)result;
-		if (cached != 0u && valid != 0u) {
-			slot = iocfat_cache_victim();
-			iocfat_cslots[slot].key = 0u;
-			if (iocfat_api->bulk_write((uint16_t)slot *
-						   IOCFAT_BLOCK_SIZE,
-						   dst, valid) >= 0) {
-				iocfat_cslots[slot].key = file->key;
-				iocfat_cslots[slot].block = at;
-				iocfat_cslots[slot].valid = valid;
-				iocfat_cslots[slot].stamp = iocfat_tick();
-			}
-		}
-		iocfat_ring_valid[i] = valid;
-		iocfat_ring_count = (uint8_t)(i + 1u);
-		iocfat_ring_key = file->key;
-		iocfat_ring_first = block;
-		if (valid < (uint16_t)IOCFAT_BLOCK_SIZE) {
-			break;
-		}
-	}
-	return 0;
-}
+		    uint16_t length, uint8_t *data);
 
 static const uint8_t iocfat_open_table[16] = {
 	FS2_OPENF_RO, 0x00u, FS2_OPENF_INVALID, FS2_OPENF_FALLBACK,
@@ -1118,9 +868,8 @@ static int iocfat_file_close(uint8_t object)
 	}
 	/* A cached file's blocks outlive the instance; an uncached
 	 * instance's ring would be read by the next open of its slot. */
-	if (iocfat_ring_key == handle->key &&
-	    (handle->key & IOCFAT_KEY_UNCACHED) != 0u) {
-		iocfat_ring_key = 0u;
+	if ((handle->key & IOCFAT_KEY_UNCACHED) != 0u) {
+		iocfat_ring_forget(handle->key);
 	}
 	if (iocfat_file_generation(handle) != 0) {
 		handle->used = 0u;
@@ -1138,192 +887,54 @@ static int iocfat_file_close(uint8_t object)
 	return result;
 }
 
-/* KFILE_OP_READ's body (iocfat_trunc.asm): the read's leading whole blocks
- * of an uncached file go straight from the card into the caller's buffer
- * while the nucleus lends it (borrow: page 0 on Mk2) and the ring does not
- * hold them - no ring, no copy - and the rest through iocfat_file_read.
- * Same arguments and result as iocfat_file_read.  The read-path
- * measurement build calls iocfat_file_read itself (never lent). */
+/* The read path (iocfat_read.asm).  iocfat_read is KFILE_OP_READ's body:
+ * the read's leading whole blocks of an uncached file go straight from the
+ * card into the caller's buffer while the nucleus lends it (borrow: page 0
+ * on Mk2) and the handle's ring does not hold them - no ring, no copy - and
+ * the rest through iocfat_file_read, which serves the bytes from the
+ * handle's ring (one copy_out per run of consecutive blocks) or from a
+ * cache slot (one bulk_copy_out per block the ring does not hold) and
+ * otherwise refills the ring: the blocks the request needs, or the whole
+ * ring when the read continues where the previous one ended (read-ahead).
+ * Both advance the position past what was delivered and return the count
+ * or a negative error.  The read-path measurement build calls
+ * iocfat_file_read itself (never lent). */
 int iocfat_read(struct iocfat_file *handle, uint16_t len, uint8_t desc,
 		uint16_t at);
-/* The bytes iocfat_read delivered before it entered iocfat_file_read,
- * which counts on from them (`len` is then what is left, `at` the
- * caller's own offset); 0 for any other entry. */
-uint16_t iocfat_read_done;
+/* The bytes the read delivered so far: iocfat_file_read counts on from
+ * them (iocfat_read zeroes it on entry). */
+extern uint16_t iocfat_read_done;
 int iocfat_file_read(struct iocfat_file *handle, uint16_t len,
 		     uint8_t desc, uint16_t at);
 #if defined(__SDCC)
-_Static_assert(__builtin_offsetof(struct iocfat_file, token) == 2 &&
+_Static_assert(sizeof(struct iocfat_file) == 21 &&
+	       __builtin_offsetof(struct iocfat_file, token) == 2 &&
 	       __builtin_offsetof(struct iocfat_file, offset) == 8 &&
+	       __builtin_offsetof(struct iocfat_file, size) == 12 &&
 	       __builtin_offsetof(struct iocfat_file, key) == 16 &&
 	       __builtin_offsetof(struct iocfat_file, next) == 17 &&
+	       __builtin_offsetof(struct iocfat_instance, files) == 0 &&
+	       sizeof(struct iocfat_cslot) == 9 &&
+	       __builtin_offsetof(struct iocfat_cslot, valid) == 1 &&
+	       __builtin_offsetof(struct iocfat_cslot, block) == 3 &&
+	       __builtin_offsetof(struct iocfat_cslot, stamp) == 7 &&
+	       IOCFAT_CACHE_SLOTS == 32u && IOCFAT_FILE_HANDLES == 2u &&
+	       __builtin_offsetof(struct kos_ipc_frame, payload) == 6 &&
+	       KIOC_COMMAND_READ_CAPACITY == 20u &&
+	       KIOC_COMMAND_READ_BUFFER == 22u &&
+	       KIOC_PROTOCOL_REQUEST_MAX == 24u &&
+	       KIOC_PROTOCOL_FRAME_DATA == 26u &&
+	       __builtin_offsetof(struct driver_api, copy_out) == 4 &&
+	       __builtin_offsetof(struct driver_api, bulk_write) == 10 &&
+	       __builtin_offsetof(struct driver_api, bulk_copy_out) == 28 &&
 	       __builtin_offsetof(struct driver_api, borrow) == 30 &&
 	       __builtin_offsetof(struct driver_api, borrow_release) == 32 &&
-	       FS2_CMD_READ == 0x36u && IOCFAT_KEY_UNCACHED == 0x80u,
-	       "iocfat_trunc.asm offsets");
+	       FS2_CMD_READ == 0x36u && FS2_CMD_READ_RUN == 0x45u &&
+	       FS2_CMD_WRITE == 0x3Eu && FS2_STATUS_STALE == 0x49u &&
+	       FS2_OFF_READY_LEN == 2u && FS2_OFF_READY_OFF == 4u &&
+	       IOCFAT_KEY_UNCACHED == 0x80u,
+	       "iocfat_read.asm offsets");
 #endif
-
-/* Read `len` bytes at the instance's position into the caller's buffer
- * (descriptor `desc`, from offset `at`) and advance the position past what
- * was delivered.  The bytes come from the ring, one copy_out per run of
- * consecutive blocks, or from a cache slot, one bulk_copy_out per block
- * the ring does not hold; any other position refills the ring - the
- * blocks the request needs, or the whole ring when the read continues
- * where the previous one ended (read-ahead).  Returns the count or a
- * negative error. */
-int iocfat_file_read(struct iocfat_file *handle, uint16_t len,
-		     uint8_t desc, uint16_t at)
-{
-	uint32_t offset = handle->offset;
-	uint16_t confirmed = iocfat_read_done;
-	uint16_t remaining = len;
-
-	if (iocfat_file_generation(handle) != 0) {
-		return (-KOS_ESTALE);
-	}
-	while (remaining != 0u) {
-		uint32_t block = offset & ~((uint32_t)IOCFAT_BLOCK_SIZE - 1uL);
-		uint16_t within = (uint16_t)offset & 511u;
-		/* The block's place in the ring, in 16 bits: the ring spans
-		 * IOCFAT_RING_BLOCKS blocks, so a held block is less than
-		 * 2 KiB past its first. */
-		uint32_t into = block - iocfat_ring_first;
-		uint8_t held = (uint8_t)(iocfat_ring_key == handle->key &&
-					 block >= iocfat_ring_first &&
-					 (uint16_t)(into >> 16) == 0u &&
-					 ((uint16_t)into >> 9) <
-						 (uint16_t)iocfat_ring_count);
-		uint8_t index;
-		uint8_t slot = IOCFAT_SLOT_NONE;
-		uint16_t run;
-		uint16_t last;
-		uint16_t src;
-		uint16_t n;
-
-#if KOS_IOC_PHASES
-		/* The same test the fill below branches on, stamped before
-		 * it so the phase is the decision, whatever it was. */
-		iocfat_phases.flags = (uint8_t)
-			((held != 0u) ? KFILE_PHASE_FLAG_CACHE_HIT : 0u);
-		iocfat_phase_note(KFILE_PHASE_CACHE);
-#endif
-		/* A cached block the ring does not hold goes straight from
-		 * its slot to the caller (bulk_copy_out), one block a time:
-		 * slots are not consecutive. */
-		if (held == 0u && (handle->key & IOCFAT_KEY_UNCACHED) == 0u) {
-			slot = iocfat_cache_find(handle->key, block);
-		}
-		if (held == 0u && slot == IOCFAT_SLOT_NONE) {
-			uint32_t left;
-			uint16_t need = (uint16_t)((uint16_t)(within + remaining +
-							      IOCFAT_BLOCK_SIZE -
-							      1u) >> 9);
-			uint8_t count = (need > (uint16_t)IOCFAT_RING_BLOCKS)
-				? (uint8_t)IOCFAT_RING_BLOCKS : (uint8_t)need;
-			int filled;
-
-			/* A sequential read fills the whole ring ahead -
-			 * unless a change dropped the ring since its last
-			 * fill (reads interleaved with writes, a copy): then
-			 * the ring would go again before its blocks are
-			 * used, so only what is asked is read. */
-			if (iocfat_ring_lost == 0u &&
-			    (block == (handle->next &
-				       ~((uint32_t)IOCFAT_BLOCK_SIZE - 1uL)) ||
-			     block == ((handle->next +
-					IOCFAT_BLOCK_SIZE) &
-				       ~((uint32_t)IOCFAT_BLOCK_SIZE - 1uL)))) {
-				count = (uint8_t)IOCFAT_RING_BLOCKS;
-			}
-			iocfat_ring_lost = 0u;
-#if KOS_IOC_PHASES
-			if (iocfat_phase_single != 0u) {
-				count = (need > (uint16_t)IOCFAT_RING_BLOCKS)
-					? (uint8_t)IOCFAT_RING_BLOCKS
-					: (uint8_t)need;
-			}
-#endif
-			if (handle->size <= block) {
-				break; /* end of file */
-			}
-			/* Blocks left to the end of the file: a byte move and a
-			 * shift, not a 32-bit division. */
-			left = handle->size - block + IOCFAT_BLOCK_SIZE - 1u;
-			if ((uint16_t)(left >> 16) == 0u &&
-			    ((uint16_t)left >> 9) < (uint16_t)count) {
-				count = (uint8_t)((uint16_t)left >> 9);
-			}
-			filled = iocfat_ring_fill(handle, block, count);
-			if (filled != 0) {
-				handle->offset = offset;
-				return (confirmed != 0u) ? (int)confirmed
-							 : filled;
-			}
-			if (iocfat_ring_count == 0u) {
-				break;
-			}
-		}
-		if (slot != IOCFAT_SLOT_NONE) {
-			last = iocfat_cslots[slot].valid;
-			if (within >= last) {
-				break; /* end of file */
-			}
-			run = (uint16_t)(last - within);
-			src = (uint16_t)(((uint16_t)slot << 9) + within);
-		} else {
-			/* The run from `offset`: this block's bytes, then
-			 * every following full block the ring holds. */
-			into = block - iocfat_ring_first;
-			index = (uint8_t)((uint16_t)into >> 9);
-			last = iocfat_ring_valid[index];
-			if (within >= last) {
-				break; /* short read / end of file */
-			}
-			run = (uint16_t)(last - within);
-			while (run < remaining &&
-			       last == (uint16_t)IOCFAT_BLOCK_SIZE &&
-			       (uint8_t)(index + 1u) < iocfat_ring_count) {
-				++index;
-				last = iocfat_ring_valid[index];
-				run = (uint16_t)(run + last);
-			}
-			src = (uint16_t)(iocfat_ring_address + (uint16_t)into +
-					 within);
-		}
-		n = (run < remaining) ? run : remaining;
-#if KOS_IOC_PHASES
-		/* The payload is in this driver's buffer or cache (the same
-		 * bytes the bulk phase above, or the cache, delivered). */
-		iocfat_phase_note(KFILE_PHASE_COPY);
-#endif
-		if (((slot != IOCFAT_SLOT_NONE) ? iocfat_api->bulk_copy_out
-						: iocfat_api->copy_out)(
-			    desc, (uint16_t)(at + confirmed), src, n) < 0) {
-			handle->offset = offset;
-			return (confirmed != 0u) ? (int)confirmed
-						 : (-KOS_EINVAL);
-		}
-#if KOS_IOC_PHASES
-		/* The caller's bytes are in its buffer: the copy path itself
-		 * is the nucleus's (4.9), and the caller knows where its
-		 * buffer is; the fetch op leaves that field to it. */
-		iocfat_phase_note(KFILE_PHASE_CALLER);
-#endif
-		if (slot != IOCFAT_SLOT_NONE) {
-			iocfat_cslots[slot].stamp = iocfat_tick();
-		}
-		confirmed = (uint16_t)(confirmed + n);
-		offset += n;
-		remaining = (uint16_t)(remaining - n);
-		if (n < run || last == (uint16_t)IOCFAT_BLOCK_SIZE) {
-			continue;
-		}
-		break; /* the run ended in a short block: end of file */
-	}
-	handle->offset = offset;
-	handle->next = offset;
-	return (int)confirmed;
-}
 
 /* Write the staged `chunk` bytes at the instance's position.  Returns 0 or a
  * negative error. */
@@ -1821,6 +1432,7 @@ static int16_t iocfat_read_op(struct kos_ipc_frame *frame)
 	/* A short count is end of file or an error after some bytes. */
 #if KOS_IOC_PHASES
 	/* The measurement build times the ring path, one block a read. */
+	iocfat_read_done = 0u;
 	result = iocfat_file_read(file, frame->arg1, frame->desc,
 				  frame->arg0);
 #else
@@ -1855,10 +1467,10 @@ static int16_t iocfat_write_op(struct kos_ipc_frame *frame)
 		if (chunk > (uint16_t)IOCFAT_BLOCK_SIZE) {
 			chunk = (uint16_t)IOCFAT_BLOCK_SIZE;
 		}
-		iocfat_ring_key = 0u;
+		iocfat_ring_drop();
 		if (iocfat_api->copy_in(frame->desc,
 					(uint16_t)(offset + done),
-					iocfat_ring_address, chunk) < 0) {
+					(uint16_t)iocfat_ring, chunk) < 0) {
 			return (done != 0u) ? (int16_t)done
 					    : (int16_t)-KOS_EINVAL;
 		}
@@ -2115,11 +1727,11 @@ read_batch:
 			entry.name[i] = (i < (uint8_t)file.name_length)
 						? file.name[i] : '\0';
 		}
-		iocfat_ring_key = 0u;
+		iocfat_ring_drop();
 		iocfat_copy(iocfat_ring, (const uint8_t *)&entry,
 			    (uint16_t)KOS_NS_ENTRY_SIZE);
 		if (iocfat_api->copy_out(frame->desc, slot,
-					 iocfat_ring_address,
+					 (uint16_t)iocfat_ring,
 					 (uint16_t)KOS_NS_ENTRY_SIZE) < 0) {
 			break;
 		}
@@ -2217,8 +1829,8 @@ uint8_t iocfat_init(const struct driver_boot *boot)
 	iocfat_api = boot->api;
 	iocfat_ioc = boot->deps[IOCFAT_DEP_IOC];
 	iocfat_ring_address = (uint16_t)iocfat_ring;
-	iocfat_ring_bytes = iocfat_ring;
-	iocfat_ring_valid = iocfat_ring_valid_table;
+	iocfat_ring1_address = (uint16_t)(iocfat_ring_address +
+					  IOCFAT_RING_HALF * IOCFAT_BLOCK_SIZE);
 	iocfat_cfiles = iocfat_cfile_table;
 	iocfat_cslots = iocfat_cslot_table;
 	iocfat_pathbuf = iocfat_pathbuf_storage;

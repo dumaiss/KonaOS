@@ -659,6 +659,12 @@ full width). Chunks may have any length, so a program never needs the
 whole image in RAM: it streams from a file, from extended memory (through
 `xread` into a small buffer) or from data it generates.
 
+The data-port loop runs each 256-byte block, and the whole 16s of the
+remainder, as sixteen `OUTI`s and a `JP NZ` (B counts the bytes): 16.6
+T-states a byte, 4,304 a 256-byte block, a 4 KiB write 68,865 in the
+simulator; the last 0-15 bytes go one at a time (38 T-states each). On
+the board the V9958's WAIT holds an `OUTI` while the VDP is not ready.
+
 A streaming upload:
 
 - flushes any pending drawing batch before it begins;

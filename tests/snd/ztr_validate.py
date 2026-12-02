@@ -77,11 +77,17 @@ def engine_run(song_name, ticks, batch=False, profile=False):
     stack_min = [0xFFFF] * ticks
     original_write = z.sound_peer.write
 
+    # The program's own latch, from its first marker write: another
+    # process's code can sit at the tick's address under another latch.
+    program_latch = None
+
     def write(port, value):
-        nonlocal marker_count
+        nonlocal marker_count, program_latch
         original_write(port, value)
         if ((port & 0xFF, value & 0xFF) ==
                 (H.MARKER_PORT, H.MARKER_VALUE)):
+            if program_latch is None:
+                program_latch = z.latch
             marker_count += 1
             if profile and marker_count % 2 == 1:
                 index = marker_count // 2
@@ -97,7 +103,7 @@ def engine_run(song_name, ticks, batch=False, profile=False):
         before = z.tstates
         replay.skip_delay(z)
         replay.feed(z)
-        if app_mapped(z):
+        if app_mapped(z) and z.latch == program_latch:
             if tick_return is None and z.pc == tick_entry:
                 tick_return = z.rd16(z.sp)
             elif tick_return is not None and z.pc == tick_return:

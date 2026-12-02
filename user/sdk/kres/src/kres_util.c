@@ -252,6 +252,9 @@ const uint8_t *kres_entry_at(kres_container *c, uint16_t index,
 {
 	uint16_t record;
 
+	if (c->catalog_span != (const struct kres_span *)0) {
+		return kres_catalog_hook(c, index);
+	}
 	if (c->writable != 0u) {
 		if (kres_cache->entry(c, index, scratch) < 0) {
 			return (const uint8_t *)0;
@@ -308,6 +311,9 @@ uint16_t kres_find(kres_container *c, const char *name,
 {
 	uint16_t pos;
 
+	if (c->catalog_span != (const struct kres_span *)0) {
+		return kres_catalog_find_hook(c, name, name_length);
+	}
 	return kres_search(c, name, name_length, &pos) == 1 ? pos
 							     : KRES_NO_ENTRY;
 }

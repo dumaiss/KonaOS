@@ -717,15 +717,15 @@ def parse_zones(text):
 
 def parse_segments(overlays, datasegs, zones, blobs=0):
     """The build options `OVERLAYS=name@zone:...` (CODE segments) and
-    `DATASEGS=name@zone:...` (bound DATA segments) as a list of
-    {id, name, kind, zone, base, width}: ids in declaration order, the
-    CODE list first, then the DATA list, then `blobs` BLOBS rows (at most
-    8 rows in all).  Each names a declared zone of its use.  Raises
-    ExeError naming the item."""
-    out = []
+    `DATASEGS=name@zone:...` (bound DATA segments; an item naming a CODE
+    zone is a data-only CODE segment) as a list of
+    {id, name, kind, zone, base, width, data_only}: ids in declaration
+    order, the CODE segments first, then the data-only CODE segments, then
+    the DATA segments, then `blobs` BLOBS rows (at most 8 rows in all).
+    Raises ExeError naming the item."""
+    parsed = []
     by_name = {zone["name"]: zone for zone in zones or ()}
-    for option, text, kind, use in (("OVERLAYS", overlays, "CODE", "code"),
-                                    ("DATASEGS", datasegs, "DATA", "data")):
+    for option, text in (("OVERLAYS", overlays), ("DATASEGS", datasegs)):
         for item in [i for i in text.split(":") if i] if text else []:
             match = re.fullmatch(r"([a-z_][a-z0-9_]{0,7})@([a-z_][a-z0-9_]"
                                  r"{0,7})", item)
@@ -735,7 +735,8 @@ def parse_segments(overlays, datasegs, zones, blobs=0):
                                "names of at most 8 characters)"
                                % (option, item))
             name, zname = match.group(1), match.group(2)
-            if name == "permanent" or any(s["name"] == name for s in out):
+            if name == "permanent" or any(s["name"] == name
+                                          for s in parsed):
                 raise ExeError("EXE_EXEC_ERR_SEGMENT",
                                "%s names segment '%s' twice or a reserved "
                                "name" % (option, name))
@@ -745,16 +746,25 @@ def parse_segments(overlays, datasegs, zones, blobs=0):
                                "%s item %r names no zone of ZONES=%s"
                                % (option, item,
                                   ":".join(by_name) or "(none)"))
-            if zone["use"] != use:
+            if option == "OVERLAYS" and zone["use"] != "code":
                 raise ExeError("EXE_EXEC_ERR_ZONE",
                                "%s item %r: %s is a %s zone; %s takes a "
-                               "zone declared /%s"
+                               "zone declared /code"
                                % (option, item, zone_label(zone),
-                                  zone["use"].upper(), option, use))
-            out.append({"id": len(out) + 1, "name": name, "kind": kind,
-                        "zone": zone["id"],
-                        "base": zone["first"] * SEG_SLOT_SIZE,
-                        "width": zone["pages"] * SEG_SLOT_SIZE})
+                                  zone["use"].upper(), option))
+            data_only = option == "DATASEGS" and zone["use"] == "code"
+            parsed.append({"name": name,
+                           "kind": "DATA" if option == "DATASEGS" and
+                           not data_only else "CODE",
+                           "zone": zone["id"],
+                           "base": zone["first"] * SEG_SLOT_SIZE,
+                           "width": zone["pages"] * SEG_SLOT_SIZE,
+                           "data_only": data_only})
+    out = [s for s in parsed if s["kind"] == "CODE" and not s["data_only"]]
+    out += [s for s in parsed if s["data_only"]]
+    out += [s for s in parsed if s["kind"] == "DATA"]
+    for index, segment in enumerate(out):
+        segment["id"] = index + 1
     if len(out) + blobs > MAX_SEGMENTS:
         raise ExeError("EXE_EXEC_ERR_SEG_SLOTS",
                        "%d segments and %d BLOBS rows exceed the %d-row "
@@ -1998,7 +2008,9 @@ def pack_mk2(manifest_path, out_path, objdir=None, report_path=None):
         _check_runs(placement["runs"], symbols, segment_areas)
     if placement.get("objects"):
         import exeplace
-        problems = exeplace.verify(objects, board="mk2")
+        problems = exeplace.verify(
+            objects, board="mk2",
+            data_only=placement.get("data_only", ()))
         if problems:
             raise ExeError("EXE_EXEC_ERR_ARG",
                            "the link rule: %s" % "; ".join(problems[:4]))

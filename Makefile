@@ -20,7 +20,8 @@
 #   make          build the production ROM images under build/
 #   make SYSTEM=<name>  build that image in place (systems/<name>.json)
 #   make test     run host-side image/layout tests and integrity checks
-#   make check    reproducible rebuild + full host validation stack
+#   make check    reproducible rebuild of both boards + full host validation
+#                 stack (the Mk2 images, programs and SDK are built first)
 #   make romfs-test           ROMFS image + host ROMFS tool tests
 #   make mod-test            packed-module tooling tests
 #   make exe-test             packed-program tooling tests
@@ -862,6 +863,12 @@ $(MODULES)/iocfat_cfile.rel: drivers/iocfat/iocfat_cfile.asm | $(MODULES)
 $(MODULES)/iocfat_trunc.rel: drivers/iocfat/iocfat_trunc.asm | $(MODULES)
 	$(SDASZ80) $(ASFLAGS) -o $@ $<
 
+# The read path: the command exchange, the transfers, the read-ahead
+# rings and the file read (the phase instrument's switch included).
+$(MODULES)/iocfat_read.rel: drivers/iocfat/iocfat_read.asm \
+		$(BUILD)/ioc_phase_build.inc | $(MODULES)
+	$(SDASZ80) $(ASFLAGS) -I$(BUILD) -o $@ $<
+
 $(MODULES)/sdcc_indirect_calls.rel: drivers/runtime/sdcc_indirect_calls.asm \
 		| $(MODULES)
 	$(SDASZ80) $(ASFLAGS) -o $@ $<
@@ -1099,6 +1106,10 @@ $(eval $(call exe_program,ezaccept,tests/target/process,\
 	PLACE=ezaccept_a.c=ova:ezaccept_b.c=ovb:ezaccept_c.c=ovc))
 $(eval $(call exe_program,ezlow,tests/target/process,\
 	ezlow.c,STACK=512,STACK_TOP=0x4000,ZONES=story=2+5))
+# A data-only CODE segment ENTERed by permanent code.
+$(eval $(call exe_program,ezdyn,tests/target/process,\
+	ezdyn.c ezdyn_d.c,STACK=512,ZONES=dz=4+2/code,\
+	DATASEGS=zdyn@dz,PLACE=ezdyn_d.c=zdyn))
 endif
 
 $(eval $(call exe_program,exe2seg,tests/target/process,\
@@ -1255,8 +1266,18 @@ $(eval $(call exe_program,krestest,tests/kres,\
 	krestest.c,STACK=384,LIBS=kres))
 $(eval $(call exe_program,kresread,tests/kres,\
 	kresread.c,STACK=384,LIBS=kres))
+# kresload: the catalog cache and the stepwise loader, a reader; on
+# Zephyr-80 Mk2 its XMEM loader views an object in the zone `view`.
+ifeq ($(BOARD),mk2)
+$(eval $(call exe_program,kresload,tests/kres,\
+	kresload.c,STACK=384,LIBS=kres,ZONES=view=4+1))
+else
+$(eval $(call exe_program,kresload,tests/kres,\
+	kresload.c,STACK=384,LIBS=kres))
+endif
 
-all: $(EXE_USER_ROOT)/krestest.exe $(EXE_USER_ROOT)/kresread.exe
+all: $(EXE_USER_ROOT)/krestest.exe $(EXE_USER_ROOT)/kresread.exe \
+	$(EXE_USER_ROOT)/kresload.exe
 
 # The TUI SDK outcome program: a card program the TUI replays run from the
 # shell, in no store.  `LIBS=tui_widgets:tui` links the widget archive
@@ -1765,19 +1786,29 @@ test: all $(SIM_CORE_LIB)
 	@echo "make test: OK"
 
 # Map/layout validation: region ownership, gate placement, stack reservation.
-# `make check` proves a clean rebuild reproduces the exact binary, then runs
-# the full host validation stack (unit tests, map check, image check).
+# `make check` proves a clean rebuild of each board's production image
+# reproduces the exact binary, builds the Mk2 test images, programs and SDK
+# the Mk2 suites run (one build at a time, so a failing build stops the
+# check instead of turning its suites into skips), then runs the full host
+# validation stack (unit tests, map check, image check).
 check:
 	@$(MAKE) >/dev/null
-	@before=$$(sha256sum $(IMAGE) | cut -d' ' -f1); \
+	@$(MAKE) BOARD=mk2 >/dev/null
+	@before=$$(sha256sum $(IMAGE) $(MK2_IMAGE) | cut -d' ' -f1); \
 	 $(MAKE) clean >/dev/null; \
 	 $(MAKE) >/dev/null; \
-	 after=$$(sha256sum $(IMAGE) | cut -d' ' -f1); \
+	 $(MAKE) BOARD=mk2 >/dev/null; \
+	 after=$$(sha256sum $(IMAGE) $(MK2_IMAGE) | cut -d' ' -f1); \
 	 if [ "$$before" != "$$after" ]; then \
-	   echo "check: FAIL - rebuild is not reproducible ($$before != $$after)"; \
+	   echo "check: FAIL - rebuild is not reproducible"; \
+	   echo "before: $$before"; echo "after:  $$after"; \
 	   exit 1; \
 	 fi; \
-	 echo "check: reproducible rebuild ($$after)"
+	 echo "check: reproducible rebuild"; echo "$$after"
+	@$(MAKE) mk2boot >/dev/null
+	@$(MAKE) mk2trans >/dev/null
+	@$(MAKE) mk2proc >/dev/null
+	@$(MAKE) BOARD=mk2 sdk >/dev/null
 	@$(MAKE) check-fast
 
 # --- subsystem, process and exe2 acceptance images ---------------------------
@@ -1825,10 +1856,14 @@ exe2-selftest:
 
 # The SDK's own tests (tests/test_sdk.py) and the generated-manifest
 # checks need the packed demo and the argument test program, so the
-# standard check always builds them.  Neither is part of a production
-# image: the demo lives in user/helloworld/ and exetest is an acceptance
-# program.
-check-fast: $(EXE_USER_ROOT)/hello.exe $(MODULES)/exetest.exe $(SIM_CORE_LIB)
+# standard check always builds them, with the other programs and the font
+# the host suites read.  None is part of a production image: the demo
+# lives in user/helloworld/, and exetest, the EXE v2 outcome programs and
+# textbench are acceptance programs.
+check-fast: $(EXE_USER_ROOT)/hello.exe $(MODULES)/exetest.exe \
+		$(EXE_USER_ROOT)/exe2probe.exe $(EXE_USER_ROOT)/exe2seg.exe \
+		$(EXE_USER_ROOT)/exe2big.exe $(EXE_USER_ROOT)/textbench.exe \
+		$(MODULES)/v9958-6x8.font $(SIM_CORE_LIB)
 	$(PYTHON) -m unittest discover -s tests -v
 	$(PYTHON) tools/mapcheck.py $(MAPCHECK_FLAGS) $(RESIDENCY_FLAGS) \
 		$(BUILD)/konaos.map \
@@ -2341,7 +2376,8 @@ MK2_LINK := -b _CODE=0x2000 -b _WINDOW=0x6000 -b _COLD1=0x16000 \
 ifeq ($(BOARD),mk2)
 MK2_PROGRAMS := $(addprefix $(EXE_USER_ROOT)/,hello.exe exetest.exe \
 	exe2probe.exe exe2seg.exe exe2big.exe persona.exe \
-	xobject.exe xzone.exe zview.exe zaccept.exe ezaccept.exe ezlow.exe)
+	xobject.exe xzone.exe zview.exe zaccept.exe ezaccept.exe ezlow.exe \
+	ezdyn.exe kresload.exe)
 
 mk2: $(MK2_IMAGE) $(MK2_PROGRAMS) $(SIM_CORE_LIB)
 	@echo "mk2 image: $(MK2_IMAGE)"

@@ -106,6 +106,7 @@ int kres_close(kres_container *c)
 		(void)kres_cache->release(c);
 	}
 	kres_record_cache_drop(c);
+	c->catalog_span = (const struct kres_span *)0;
 	c->opened = 0u;
 	return result;
 }

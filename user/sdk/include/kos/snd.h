@@ -380,7 +380,7 @@ int snd_ztr_tables(struct snd_ztr_tables *out);
 
 /* The lane gap snd_pcm_play asks for (rt_gap): the handler's longest path,
  * a page's end, with the NMI's latency, on the board. */
-#define SND_PCM_GAP_US       20u
+#define SND_PCM_GAP_US       28u
 
 /* The staging buffer's smallest size, bytes. */
 #define SND_PCM_STAGE_MIN    1024u

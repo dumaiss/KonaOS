@@ -747,7 +747,7 @@ class TestStandaloneSdk(Mk2ProgramCase):
         # interrupt is released: the vector idle, the clock stopped.
         self.assertEqual(z.nmi_count, z.rt_ticks)
         self.assertGreater(z.rt_ticks, samples)
-        self.assertEqual(z.ioc_peer.rt_requests[0], (16000, 20))
+        self.assertEqual(z.ioc_peer.rt_requests[0], (16000, 28))
         self.assertEqual(z.ioc_peer.rt_requests[-1][0], 0)
         at = common(RT_VECTOR + 1)
         self.assertEqual(z.phys[at] | (z.phys[at + 1] << 8), RT_IDLE)

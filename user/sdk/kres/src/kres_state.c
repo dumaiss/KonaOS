@@ -18,6 +18,9 @@ void *kres_ctx;
  * (design §8, "Library size"). */
 int (*kres_create_hook)(const char *path);
 int (*kres_flush_hook)(kres_container *c);
+const uint8_t *(*kres_catalog_hook)(kres_container *c, uint16_t index);
+uint16_t (*kres_catalog_find_hook)(kres_container *c, const char *name,
+				   uint8_t name_length);
 
 void kres_install(const struct kres_io *io, void *ctx)
 {

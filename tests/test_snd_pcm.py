@@ -47,6 +47,64 @@ def samples(count):
     return bytes(out)
 
 
+def mixed_blocks(count):
+    """Whole blocks of each decoder path in turn: smooth (every delta a
+    nibble: a 128-byte body, the escape-free loop), jumpy (escapes in both
+    nibble positions) and noise (a raw block); `count` samples, cut inside
+    a block."""
+    out = bytearray()
+    value = 0x80
+    i = 0
+    while len(out) < count:
+        kind = (i // 256) % 3
+        if kind == 0:
+            value = (value + ((i * 7) % 15) - 7) & 0xFF
+        elif kind == 1:
+            value = (value + (0x41 if i % 37 == 0 else 3)) & 0xFF
+        else:
+            value = (i * 89 + (i >> 3) * 31) & 0xFF
+        out.append(value)
+        i += 1
+    return bytes(out)
+
+
+def decoded(payload):
+    """The payload's samples through pcmconv.decode_block, and the kinds
+    seen: 0 raw, 127 an escape-free body, 1 any other DPCM4 body."""
+    out = bytearray()
+    kinds = set()
+    at = 0
+    pred = 0x80
+    while at < len(payload):
+        kinds.add(0 if payload[at] == 0 else
+                  127 if payload[at + 1] == 127 else 1)
+        block, at = pcmconv.decode_block(payload, at, pred)
+        out += block
+        pred = block[-1]
+    return bytes(out), kinds
+
+
+def reads_of(payload, size):
+    """The reads a staging buffer of `size` takes for one pass: a read
+    whenever staging is short of the next block, the rest moved to its
+    start and the room behind it in whole 512-byte units, never past the
+    payload."""
+    head = tail = reads = at = 0
+    unread = len(payload)
+    while at < len(payload):
+        need = 257 if payload[at] == 0 else payload[at + 1] + 3
+        while tail - head < need:
+            tail -= head
+            head = 0
+            want = min((size - tail) & ~511, unread)
+            reads += 1
+            tail += want
+            unread -= want
+        head += need
+        at += need
+    return reads
+
+
 def stream(data, codec, rate=16000):
     if codec == pcmconv.CODEC_U8:
         return pcmconv.pack_header(rate, len(data), "T") + data
@@ -91,7 +149,7 @@ class TestSndPcm(SndReplay):
         # The lane never lost a byte, and the player asked for the gap that
         # covers its handler's page end.
         self.assertEqual(z.ioc_peer.a_overruns, 0)
-        self.assertEqual(z.ioc_peer.rt_requests[0], (16000, 20))
+        self.assertEqual(z.ioc_peer.rt_requests[0], (16000, 28))
 
     def assert_plays(self, data, codec, mode=""):
         z, text, dac = self.play(stream(data, codec), mode)
@@ -120,6 +178,67 @@ class TestSndPcm(SndReplay):
             at += 257 if payload[at] == 0 else payload[at + 1] + 3
         self.assertEqual(kinds, {0, 1})
         self.assert_plays(data, pcmconv.CODEC_DPCM4)
+
+    def test_every_block_kind_decodes_as_pcmconv(self):
+        data = mixed_blocks(9000)
+        pcm = stream(data, pcmconv.CODEC_DPCM4)
+        want, kinds = decoded(pcm[512:])
+        self.assertEqual(kinds, {0, 1, 127})
+        z, text, dac = self.play(pcm)
+        state, _played, under, _loops, _reads, error = self.end(text)
+        self.assertEqual((state, under, error), (4, 0, 0))
+        start = dac.find(want[:64])
+        self.assertGreaterEqual(start, 0)
+        # Every block, the last page's padding included.
+        self.assertEqual(dac[start:start + len(want)], want)
+        self.assert_released(z, dac)
+
+    def test_the_counters_across_the_rewind_and_the_end(self):
+        data = mixed_blocks(2000)
+        pcm = stream(data, pcmconv.CODEC_DPCM4)
+        want, _kinds = decoded(pcm[512:])
+        pages = len(want)
+        # Looped: each pass one read of the whole payload, a rewind each.
+        z, text, dac = self.play(pcm, "loop")
+        state, played, under, loops, reads, error = self.end(text)
+        self.assertEqual((state, under, error), (4, 0, 0))
+        self.assertGreaterEqual(played, 3 * len(data))
+        self.assertLess(played, 3 * len(data) + 12 * 256)
+        self.assertGreaterEqual(loops, 3)
+        self.assertIn(reads, (loops, loops + 1))
+        start = dac.find(want[:64])
+        self.assertEqual(dac[start:start + 2 * pages], want * 2)
+        self.assert_released(z, dac)
+        # To the end: every page played once, then the closing silence
+        # page drains.
+        z, text, dac = self.play(pcm)
+        state, played, under, loops, reads, error = self.end(text)
+        self.assertEqual((state, under, loops, reads, error), (4, 0, 0, 1, 0))
+        self.assertGreaterEqual(played, pages)
+        self.assertLessEqual(played, pages + 256)
+        start = dac.find(want[:64])
+        self.assertEqual(dac[start:start + pages], want)
+        self.assertEqual(set(dac[start + pages:]), {0x80})
+        self.assert_released(z, dac)
+
+    def test_staging_runs_short_inside_a_run_of_pages(self):
+        # The smallest staging buffer holds a few blocks a read, so a
+        # service's run of pages stops on a block staging does not hold,
+        # reads, and goes on: every page as pcmconv decodes it, one read
+        # each time staging runs short.
+        data = mixed_blocks(9000)
+        pcm = stream(data, pcmconv.CODEC_DPCM4)
+        want, _kinds = decoded(pcm[512:])
+        z, text, dac = self.play(pcm, "small")
+        state, played, under, loops, reads, error = self.end(text)
+        self.assertEqual((state, under, loops, error), (4, 0, 0, 0))
+        self.assertEqual(reads, reads_of(pcm[512:], 1024))
+        self.assertGreater(len(want) // 256, reads)
+        self.assertGreaterEqual(played, len(want))
+        start = dac.find(want[:64])
+        self.assertGreaterEqual(start, 0)
+        self.assertEqual(dac[start:start + len(want)], want)
+        self.assert_released(z, dac)
 
     def test_the_smallest_staging_buffer(self):
         self.assert_plays(samples(6000), pcmconv.CODEC_DPCM4, "small")

@@ -113,9 +113,18 @@
 #                       ids 1..k in order; PLACE=SRC=n puts a source there
 #   DATASEGS=n@z:..     named bound DATA segments (const tables and zeroed
 #                       objects), each in a declared DATA zone, ids after
-#                       the CODE segments; BLOBS= rows follow them
+#                       the CODE segments; BLOBS= rows follow them.  An
+#                       item naming a CODE zone is a data-only CODE
+#                       segment (id after the OVERLAYS, before the DATA
+#                       segments): its sources' data, constants and zeroed
+#                       storage form its image, which the program shows
+#                       with ENTER of its view (sdk.md 6.6)
 #   PERMANENT=SRC:SRC   sources that stay permanent with their call closure
 #                       (event handlers); PLACE=MOD=permanent pins one
+#   PRIVATE=SRC:SRC     sources pinned to a CODE segment (PLACE=SRC=n) whose
+#                       data and constants link in that segment; a
+#                       reference to them from outside it is refused,
+#                       naming the symbol and the referrer
 #   STACK_TOP=ADDR      the stack's exclusive top (0xE000), in a permanent
 #                       page; the image and BSS lie below the stack
 #                       Every module is permanent or in a segment
@@ -201,11 +210,19 @@ KOS_RULES    ?= $(KOS_SDK_ROOT)/mk/kos.mk
 # when its code is reached through a pointer (an address stored in data, a
 # table of function pointers handed to another member), not for plain
 # calls.  libtui's mouse member is read through tui_mouse_hook; libkres's
-# adapters and catalog store are the tables handed to kres_install, and
-# kres_mut.rel's functions are installed as the read path's hooks.
+# adapters, catalog store and spans are the tables handed to kres_install
+# and kres_cache_catalog, kres_mut.rel's and kres_catalog.rel's functions
+# are installed as the read path's hooks, and kres_xmem.rel's loader
+# window is called through the load descriptor.  MEMBER@CALLER+CALLER
+# also names the members that call through MEMBER's pointers, and no
+# other: a placed Mk2 program may then pin MEMBER to a CODE segment, and
+# its callers go with it (sdk.md 3).  kres_catalog.rel's hooks are called
+# by kres_util.rel; kres_xmem.rel's span by kres_catalog.rel and its
+# window by kres_load.rel.
 KOS_POINTER_MEMBERS_tui  := tui_mouse.rel
 KOS_POINTER_MEMBERS_kres := kres_reader.rel kres_mut.rel kres_adapter.rel \
-	kres_adapter_mut.rel kres_cache_xmem.rel
+	kres_adapter_mut.rel kres_cache_xmem.rel \
+	kres_catalog.rel@kres_util.rel kres_xmem.rel@kres_load.rel+kres_catalog.rel
 
 SDCC    ?= sdcc
 SDASZ80 ?= sdasz80
@@ -229,10 +246,11 @@ EXE_CFLAGS  := -mz80 -c --nostdinc --Werror -I$(EXE_ABI_ROOT) -I$(KOS_INCLUDE) \
 	$(EXE_BOARD_CFLAGS.$(KOS_BOARD))
 # Header prerequisites.  SDCC emits no dependency
 # files through this rule, and the SDK's include surface is exactly the
-# public ABI plus the SDK include root, so every program object depends on
-# that whole set (and on its own directory's headers): a stale program
-# object can then never mask a real failure.
-EXE_HEADERS := $(wildcard $(EXE_ABI_ROOT)/kos/*.h) $(wildcard $(KOS_INCLUDE)/*.h)
+# public ABI plus the SDK include root and its kos/ headers, so every
+# program object depends on that whole set (and on its own directory's
+# headers): a stale program object can then never mask a real failure.
+EXE_HEADERS := $(wildcard $(EXE_ABI_ROOT)/kos/*.h) $(wildcard $(KOS_INCLUDE)/*.h) \
+	$(wildcard $(KOS_INCLUDE)/kos/*.h)
 EXE_ASFLAGS := -I$(EXE_ABI_ROOT)
 
 # The program code base the ordinary layout uses: the SDK's gate-visible
@@ -261,7 +279,8 @@ $$(if $$(and $$($(1)_ZONES),$$(filter-out mk2,$$(KOS_BOARD))),$$(error $(1): ZON
 $(1)_OVERLAYS := $$(patsubst OVERLAYS=%,%,$$(filter OVERLAYS=%,$$($(1)_OPTS)))
 $(1)_DATASEGS := $$(patsubst DATASEGS=%,%,$$(filter DATASEGS=%,$$($(1)_OPTS)))
 $(1)_STACKTOP := $$(patsubst STACK_TOP=%,%,$$(filter STACK_TOP=%,$$($(1)_OPTS)))
-$(1)_MK2OPTS := $$(filter OVERLAYS=% DATASEGS=% PERMANENT=% STACK_TOP=%,$$($(1)_OPTS))
+$(1)_PRIVATE := $$(patsubst %,$$($(1)_OBJDIR)/%.rel,$$(basename $$(notdir $$(subst :, ,$$(patsubst PRIVATE=%,%,$$(filter PRIVATE=%,$$($(1)_OPTS)))))))
+$(1)_MK2OPTS := $$(filter OVERLAYS=% DATASEGS=% PERMANENT=% PRIVATE=% STACK_TOP=%,$$($(1)_OPTS))
 $$(if $$(and $$($(1)_MK2OPTS),$$(filter-out mk2,$$(KOS_BOARD))),$$(error $(1): $$(word 1,$$(subst =, ,$$(word 1,$$($(1)_MK2OPTS))))= is Zephyr-80 Mk2 only (KOS_BOARD=$$(KOS_BOARD))))
 ifeq ($$(KOS_BOARD),mk2)
 $$(foreach n,1 2 3 4,$$(if $$(filter FAR$$(n)=%,$$($(1)_OPTS)),$$(error $(1): FAR$$(n)= is the Zephyr-80 far layout; on Zephyr-80 Mk2 declare a CODE zone and a named overlay: ZONES=exec=4+2/code OVERLAYS=far$$(n)@exec PLACE=<source>=far$$(n))))
@@ -500,7 +519,8 @@ $$($(1)_OBJDIR)/$(1).link: $$($(1)_OBJDIR)/$(1).lk $$(KOS_TOOLS)/exeplace.py \
 	    $$(if $$($(1)_ZONES),'--zones=$$($(1)_ZONES)',) \
 	    $$(if $$($(1)_OVERLAYS),'--overlays=$$($(1)_OVERLAYS)',) \
 	    $$(if $$($(1)_DATASEGS),'--datasegs=$$($(1)_DATASEGS)',) \
-	    $$(if $$($(1)_STACKTOP),--stack-top=$$($(1)_STACKTOP),),)
+	    $$(if $$($(1)_STACKTOP),--stack-top=$$($(1)_STACKTOP),) \
+	    $$(foreach p,$$($(1)_PRIVATE),'--private=$$(p)'),)
 	$(SDLDZ80) -f $$($(1)_OBJDIR)/place/placed.lk
 	touch $$@
 

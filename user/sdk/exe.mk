@@ -257,9 +257,12 @@ KOS_KRES_PRIVATE   := $(KOS_KRES_SRC)/kres_internal.h \
 KOS_KRES_PUBLIC    := $(KOS_INCLUDE)/kos/kres.h \
 	$(KOS_INCLUDE)/kos/kres_konaos.h \
 	$(KOS_INCLUDE)/kos/reader.h
-KOS_KRES_C_SRC     := kres_state.c kres_util.c kres_stream.c kres_read.c kres_mut.c kres_build.c \
-	kres_compact.c kres_verify.c kres_extract.c kres_reader.c
-KOS_KRES_KONAOS_SRC := kres_adapter.c kres_adapter_mut.c kres_cache_xmem.c
+KOS_KRES_C_SRC     := kres_state.c kres_util.c kres_stream.c kres_records.c kres_read.c \
+	kres_mut.c kres_build.c \
+	kres_compact.c kres_verify.c kres_extract.c kres_reader.c \
+	kres_catalog.c kres_load.c kres_slot.c
+KOS_KRES_KONAOS_SRC := kres_adapter.c kres_adapter_mut.c kres_cache_xmem.c \
+	kres_xmem.c
 EXE_KRES_OBJS      := $(addprefix $(EXE_SDK_BUILD)/kres/,\
 	$(patsubst %.c,%.rel,$(KOS_KRES_C_SRC))) \
 	$(addprefix $(EXE_SDK_BUILD)/kres/konaos/,\

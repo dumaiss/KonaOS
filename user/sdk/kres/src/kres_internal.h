@@ -44,6 +44,16 @@ extern const struct kres_cache *kres_cache;
 extern int (*kres_create_hook)(const char *path);
 extern int (*kres_flush_hook)(kres_container *c);
 
+/* The catalog cache (installed by kres_cache_catalog, so a program
+ * that caches no catalog links none of it): entry `index` of a cached
+ * container in the 64-byte entry form, and the lookup of `name`
+ * (kres_find's answer). */
+extern const uint8_t *(*kres_catalog_hook)(kres_container *c,
+					    uint16_t index);
+extern uint16_t (*kres_catalog_find_hook)(kres_container *c,
+					  const char *name,
+					  uint8_t name_length);
+
 /* --- shared internals -------------------------------------------------- */
 
 /* The byte offset of a record number. */
@@ -117,6 +127,11 @@ void kres_record_cache_drop(const kres_container *c);
 
 /* Fill a resource descriptor from catalog entry `index`. */
 int resource_fill(kres_container *c, uint16_t index, kres_resource *r);
+
+/* The loader's range check and start (kres_load.c): `l` covers
+ * `length` bytes of `r` from `offset`, with no destination yet. */
+int kres_load_range(struct kres_load *l, const kres_resource *r,
+		    uint32_t offset, uint32_t length);
 
 /* An empty mutable container at the open adapter `ctx` whose catalog
  * areas hold `catalog_records` records each (kres_mut.c). */

@@ -4,7 +4,10 @@ Build ../WestOfHouse/app against the current Mk2 SDK first. The existing
 read-only woh_probe telemetry supplies input boundaries; guarded calls to
 its real game_step/render functions supply inclusive VM/render intervals.
 Overall includes command echo, OS work and all residual controller work.
-WOH_ACCEPTANCE_OUTPUT selects an optional JSON result path.
+The transcript (the probe's narrative byte count and hash after each turn)
+equals libzvm's C core playing the same story through the same inputs
+(tests/zvm/zvmcase.py).  WOH_ACCEPTANCE_OUTPUT selects an optional JSON
+result path.
 """
 import hashlib
 import json
@@ -18,7 +21,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from replay import board_replay, process_here, shell_process  # noqa: E402
 from z80sim import SoundPeer, read_symbols  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+sys.path.insert(0, str(Path(__file__).resolve().parent / "zvm"))
 import exepack  # noqa: E402
+import zvmcase  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = Path(os.environ.get("WOH_APP", ROOT.parent / "WestOfHouse/app"))
@@ -26,6 +31,7 @@ EXE = APP / "build/target/user/woh.exe"
 MAP = APP / "build/target/user/woh/woh.map"
 PLACEMENT = APP / "build/target/user/woh/place/placement.json"
 ARCHIVE = APP / "build/WestOfHouse/WOH.KPR"
+SCENES = APP.parent / "assets/runtime/scenes"
 IMAGE = ROOT / "build-mk2/konaos-mk2.bin"
 PAGE = 0x2000
 LIMIT = 400_000_000
@@ -62,6 +68,26 @@ def segment_signatures(names, size=8):
     return out
 
 
+def oracle_transcripts(tmp, commands):
+    """libzvm's (narrative byte count, djb2 hash) at the startup input and
+    after each command, for the story West of House plays."""
+    data = zvmcase.LIBZVM.joinpath("build/ZORK1.Z3").read_bytes()
+    end = (data[0x1A] << 9) | (data[0x1B] << 1)
+    sc = zvmcase.Script().memory(len(data)).checksum(sum(data[64:end]) & 0xFFFF)
+    sc.output()
+    for command in commands:
+        sc.until(500, 4000).input(command)
+    sc.until(500, 4000)
+    out, count, value = [], 0, 5381
+    for record in zvmcase.run_oracle(zvmcase.build_oracle(tmp), data, sc.bytes(), tmp):
+        if record[0] == "o" and record[1] == 0:
+            count += 1
+            value = (value * 33 + record[2]) & 0xFFFFFFFF
+        elif record[0] == "U":
+            out.append((count, value))
+    return out
+
+
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -75,6 +101,27 @@ class TestWoH(unittest.TestCase):
             replay = board_replay("mk2", {}, tmp)
             z = replay.make_cpu()
             z.sound_peer = SoundPeer()
+            vdp = z.vdp_peer
+            # The frame clock is off: S#2's VR toggles on each read, so a
+            # wait for the vertical blank (gfx_show_page) returns.
+            status, vr = vdp.status_read, [0]
+
+            def status_read():
+                value = status()
+                if (vdp.regs[15] & 0x0F) == vdp.STATUS2_SELECT:
+                    vr[0] ^= 1
+                    value = (value & ~0x40) | (0x40 if vr[0] else 0)
+                return value
+            vdp.status_read = status_read
+
+            def check_screen(s):
+                """The shown page holds the pair's scene (or the
+                background without artwork) and the divider under it."""
+                page = vdp.vram[vdp.shown_page << 16:(vdp.shown_page << 16) + 160 * 256]
+                art = SCENES / ("room-%d-state-%d.img" % (s["room"], s["scene_state"]))
+                want = art.read_bytes()[16:] if art.is_file() else bytes([0x18]) * 40704
+                self.assertEqual(page[:40704], want, "the shown scene")
+                self.assertEqual(set(page[40704:]), {0x38}, "the divider")
             z.hid.fs2_add("WOH.EXE", EXE.read_bytes())
             z.hid.fs2_add("WOH.KPR", ARCHIVE.read_bytes())
             replay.run_to_pattern(z, r"\n/> $")
@@ -114,7 +161,7 @@ class TestWoH(unittest.TestCase):
                 self.assertEqual(b[:4], b"WOH0")
                 word = lambda n: int.from_bytes(b[n:n + 2], "little")
                 return dict(waiting=b[4], epoch=word(5), room=word(7),
-                            commands=word(17),
+                            scene_state=word(9), commands=word(17),
                             output_bytes=int.from_bytes(b[19:23], "little"),
                             output_hash=int.from_bytes(b[23:27], "little"),
                             title=b[31])
@@ -180,8 +227,13 @@ class TestWoH(unittest.TestCase):
             z.hid.hid_queue.extend(b" ")
             startup = phase(epoch=1)
             self.assertEqual(startup["state"]["room"], 180)
+            check_screen(startup["state"])
+            commands = ("look", "inventory", "north")
+            transcripts = oracle_transcripts(tmp, commands)
+            self.assertEqual((startup["state"]["output_bytes"],
+                              startup["state"]["output_hash"]), transcripts[0])
             rows = []
-            for index, command in enumerate(("look", "inventory", "north"), 1):
+            for index, command in enumerate(commands, 1):
                 z.hid.hid_queue.extend(command.encode("ascii") + b"\r")
                 result = phase(epoch=index + 1)
                 self.assertEqual(result["state"]["commands"], index)
@@ -192,6 +244,10 @@ class TestWoH(unittest.TestCase):
                     self.assertEqual(result["state"]["room"], 180)
                 else:
                     self.assertNotEqual(result["state"]["room"], 180)
+                self.assertEqual((result["state"]["output_bytes"],
+                                  result["state"]["output_hash"]),
+                                 transcripts[index], "the transcript after " + command)
+                check_screen(result["state"])
                 rows.append(dict(command=command, **result))
             z.hid.hid_queue.extend(b"\x11")  # Ctrl-Q, not a story command.
             since = len(z.glyphs)

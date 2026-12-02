@@ -428,13 +428,15 @@ class Mk2Program(object):
         return os.path.join(self.dir, name)
 
     def placed(self, stack=256, zones="", overlays="", datasegs="",
-               stack_top=0xE000, pins=None, permanent=(), declared=()):
+               stack_top=0xE000, pins=None, permanent=(), declared=(),
+               private=()):
         """exeplace's Mk2 placed link; the placement (or None)."""
         return exeplace.placed_link_mk2(
             self.lk, self.place, stack, set(self.obj(p) for p in permanent),
             {self.obj(k): v for k, v in (pins or {}).items()},
             set(self.obj(d) for d in declared), exeplace.HEADROOM,
-            exepack.parse_zones(zones), overlays, datasegs, stack_top)
+            exepack.parse_zones(zones), overlays, datasegs, stack_top,
+            [self.obj(p) for p in private])
 
     def build(self, stack=256, **kw):
         """Place, link, write the manifest and pack: (placement, report)."""
@@ -1050,15 +1052,332 @@ class TestMk2Refusals(unittest.TestCase):
         self.assertIn("_missing", message)
 
 
+DYN = {
+    "main.c": "extern unsigned char dyn_buf[8];\n"
+              "extern const unsigned char dyn_tab[4];\n"
+              "int ova_f(int x);\nint main(void)\n{\n"
+              "    dyn_buf[0] = dyn_tab[1];\n"
+              "    return dyn_buf[0] + ova_f(1);\n}\n",
+    "ova.c": "int ova_f(int x)\n{\n    return x + 1;\n}\n",
+    "dyn1.c": "const unsigned char dyn_tab[4] = { 1, 2, 3, 4 };\n",
+    "dyn2.asm": "\t.module dyn2\n\t.area _DATA\n_dyn_buf::\n\t.ds 8\n"
+                "\t.area _RCONST\n_dyn_k::\n\t.db 0x55, 0xAA\n"}
+DYN_ARGS = {"zones": "exec=4+2/code:story=6+1/data",
+            "overlays": "ova@exec", "datasegs": "lvl@story:zdyn@exec",
+            "stack_top": 0x8000,
+            "pins": {"ova.rel": "ova", "dyn2.rel": "zdyn",
+                     "dyn1.rel": "zdyn", "lvl.rel": "lvl"}}
+
+
+class TestMk2DataOnly(unittest.TestCase):
+    """A DATASEGS item naming a CODE zone: a data-only CODE segment whose
+    image is its sources' areas in PLACE= order, zeroed storage
+    included, between the overlays and the DATA segments."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.program = Mk2Program(("crt0.asm", "lvl.c"), DYN)
+        cls.placement, cls.report = cls.program.build(**DYN_ARGS)
+        cls.sym = cls.program.symbols()
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.program.dir)
+
+    def test_it_is_an_ordinary_code_row_after_the_overlays(self):
+        rows = [(s["id"], s["name"], s["kind"], s["data_only"], s["base"])
+                for s in self.placement["segments"]]
+        self.assertEqual(rows, [(1, "ova", "CODE", False, 0x8000),
+                                (2, "zdyn", "CODE", True, 0x8000),
+                                (3, "lvl", "DATA", False, 0xC000)])
+        out = [(r["id"], r["kind"], r["zone"], r["link_base"], r["bss_size"])
+               for r in self.report["segments"]]
+        self.assertEqual(out[1], (2, "CODE", 1, 0x8000, 0))
+        self.assertEqual(self.placement["bank_table"]
+                         ["ordinal_to_segment"][:3], [1, 0, 0])
+
+    def test_the_image_is_its_areas_in_place_order_with_zero_storage(self):
+        payload = self.program.payload(self.report, 2)
+        self.assertEqual(payload, bytes(8) + bytes((0x55, 0xAA, 1, 2, 3, 4)))
+        self.assertEqual(self.sym["_dyn_buf"], 0x8000)
+        self.assertEqual(self.sym["_dyn_tab"], 0x800A)
+
+    def test_permanent_references_hold_the_rule(self):
+        self.assertEqual(exeplace.verify(
+            self.placement["objects"], "mk2", data_only=[2]), [])
+
+    def test_the_report_and_declaration_name_it(self):
+        with open(os.path.join(self.program.place, "placement.txt")) as h:
+            text = h.read()
+        self.assertIn("OVERLAYS=ova@exec DATASEGS=zdyn@exec:lvl@story "
+                      "PLACE=ova.rel=ova:dyn2.rel=zdyn:dyn1.rel=zdyn:"
+                      "lvl.rel=lvl", text)
+        self.assertIn("segment 2 'zdyn' CODE data-only in zone 1 at 8000h: "
+                      "14 of 16384 bytes", text)
+
+    def test_zones_h_names_it(self):
+        zones = exepack.parse_zones(DYN_ARGS["zones"])
+        text = exepack.zones_header(zones, exepack.parse_segments(
+            DYN_ARGS["overlays"], DYN_ARGS["datasegs"], zones))
+        self.assertIn("SEG_ZDYN", text)
+        self.assertRegex(text, r"#define SEG_ZDYN\s+2u")
+        self.assertRegex(text, r"#define SEG_LVL\s+3u")
+
+
+class TestMk2DataOnlyRefusals(unittest.TestCase):
+    def refusal(self, generated, **kw):
+        program = mk2_program(self, ("crt0.asm", "lvl.c"), generated)
+        args = dict(DYN_ARGS)
+        args.update(kw)
+        with self.assertRaises(exeplace.PlaceError) as caught:
+            program.placed(**args)
+        return str(caught.exception)
+
+    def test_code_in_it_is_refused_naming_the_source(self):
+        message = self.refusal(dict(DYN, **{
+            "dyn1.c": "int dyn_f(void)\n{\n    return 3;\n}\n"
+                      "const unsigned char dyn_tab[4] = { 1 };\n"}))
+        self.assertIn("dyn1.rel: pinned to data-only segment 'zdyn', but "
+                      "it holds", message)
+
+    def test_a_call_into_it_is_refused(self):
+        message = self.refusal(dict(DYN, **{
+            "main.c": "extern unsigned char dyn_buf[8];\n"
+                      "int main(void)\n{\n    __asm\n    call _dyn_buf\n"
+                      "    __endasm;\n    return dyn_buf[0];\n}\n"}))
+        self.assertIn("call _dyn_buf from permanent into zdyn: a call into "
+                      "data-only segment 'zdyn'", message)
+
+    def test_over_its_zone_is_refused_naming_the_units(self):
+        message = self.refusal(dict(DYN, **{
+            "dyn2.asm": "\t.module dyn2\n\t.area _DATA\n_dyn_buf::\n"
+                        "\t.ds 17000\n"}))
+        self.assertIn("segment 'zdyn' holds 17004 bytes, over its "
+                      "16384-byte zone exec", message)
+        self.assertIn("dyn2.rel data (17000)", message)
+
+
+PRIV = {
+    "main.c": "int ova_f(int x);\nint main(void)\n{\n"
+              "    return ova_f(1);\n}\n",
+    "ova.c": "static unsigned char buf[40];\n"
+             "const unsigned char ova_tab[4] = { 9, 8, 7, 6 };\n"
+             "int ova_f(int x)\n{\n    buf[x] = ova_tab[x];\n"
+             "    return buf[x];\n}\n"}
+PRIV_ARGS = {"zones": "exec=4+2/code", "overlays": "ova@exec",
+             "datasegs": "", "stack_top": 0xE000, "pins": {"ova.rel": "ova"}}
+
+
+class TestMk2Private(unittest.TestCase):
+    """PRIVATE=: a source pinned to a CODE segment keeps its data and
+    constants in that segment."""
+
+    def built(self, generated=PRIV, **kw):
+        program = mk2_program(self, ("crt0.asm",), generated)
+        args = dict(PRIV_ARGS)
+        args.update(kw)
+        placement, report = program.build(**args)
+        return program, placement, report
+
+    def test_its_data_and_constants_link_in_its_segment(self):
+        program, placement, report = self.built(private=("ova.rel",))
+        sym = program.symbols()
+        self.assertTrue(0x8000 <= sym["_ova_tab"] < 0xC000)
+        ova = placement["segments"][0]
+        self.assertEqual((ova["name"], ova["bss"]), ("ova", 40))
+        self.assertEqual(sum(r["const"] + r["data"]
+                             for r in placement["runs"]), 0)
+        self.assertEqual(exeplace.verify(placement["objects"], "mk2"), [])
+        self.assertEqual(self.payload_tab(program, report, sym),
+                         bytes((9, 8, 7, 6)))
+
+    def payload_tab(self, program, report, sym):
+        payload = program.payload(report, 1)
+        at = sym["_ova_tab"] - 0x8000
+        return payload[at:at + 4]
+
+    def test_without_it_the_declaration_places_as_before(self):
+        program, placement, _report = self.built()
+        self.assertLess(program.symbols()["_ova_tab"], 0x8000)
+        self.assertEqual(placement["segments"][0]["bss"], 0)
+        self.assertEqual(sum(r["const"] + r["data"]
+                             for r in placement["runs"]), 44)
+
+    def test_a_reference_from_another_segment_is_refused(self):
+        program = mk2_program(self, ("crt0.asm",), dict(PRIV, **{
+            "main.c": "extern const unsigned char ova_tab[4];\n"
+                      "int ova_f(int x);\nint main(void)\n{\n"
+                      "    return ova_tab[0] + ova_f(1);\n}\n"}))
+        with self.assertRaises(exeplace.PlaceError) as caught:
+            program.placed(private=("ova.rel",), **PRIV_ARGS)
+        message = str(caught.exception)
+        self.assertIn("refers to its const symbol _ova_tab, outside "
+                      "segment 'ova' (permanent)", message)
+        self.assertIn("main.rel code", message)
+
+    def test_an_unpinned_source_is_refused(self):
+        program = mk2_program(self, ("crt0.asm",), PRIV)
+        with self.assertRaises(exeplace.PlaceError) as caught:
+            program.placed(private=("main.rel",), **PRIV_ARGS)
+        self.assertIn("is not pinned to a CODE segment", str(caught.exception))
+
+
+HELD_LIB = {
+    # The member reached through a pointer: it installs its static
+    # function as the library's hook (as kres_catalog.rel does).
+    "hk.c": "extern int (*lib_hook)(int);\n"
+            "static int hk_cb(int x)\n{\n    return x + 1;\n}\n"
+            "int hk_install(void)\n{\n    lib_hook = hk_cb;\n"
+            "    return 0;\n}\n",
+    # The member that calls through the hook (as kres_util.rel does).
+    "ut.c": "int (*lib_hook)(int);\n"
+            "int ut_call(int x)\n{\n    return lib_hook(x);\n}\n"}
+HELD_MAIN = ("int hk_install(void);\nint ut_call(int x);\n"
+             "int main(void)\n{\n    hk_install();\n"
+             "    return ut_call(1);\n}\n")
+HK, UT = "libh.lib(hk.rel)", "libh.lib(ut.rel)"
+HELD_ARGS = {"zones": "exec=4+2/code", "overlays": "ova@exec:ovb@exec",
+             "stack_top": 0xE000}
+
+
+class LibProgram(Mk2Program):
+    """A placed program linking the library libh.lib (HELD_LIB): pins and
+    declarations name its members as lib<name>.lib(<member>.rel)."""
+
+    def __init__(self, main=HELD_MAIN):
+        call_hl = "\t.module callhl\n\t.area _CODE\n___sdcc_call_hl::\n" \
+                  "\tjp\t(hl)\n"
+        Mk2Program.__init__(self, ("crt0.asm",), {
+            "main.c": main, "callhl.asm": call_hl})
+        members = []
+        for name, text in HELD_LIB.items():
+            src = os.path.join(self.dir, name)
+            with open(src, "w") as handle:
+                handle.write(text)
+            members.append(os.path.splitext(src)[0] + ".rel")
+            subprocess.run(["sdcc", "-mz80", "-c", "--nostdinc", src, "-o",
+                            members[-1]], check=True, cwd=self.dir,
+                           stdout=subprocess.DEVNULL)
+        lib = os.path.join(self.dir, "libh.lib")
+        subprocess.run(["sdar", "-rc", lib] + members, check=True,
+                       cwd=self.dir)
+        with open(self.lk) as handle:
+            lines = handle.read().splitlines()
+        lines.insert(lines.index("-e"), "-l " + lib)
+        with open(self.lk, "w") as handle:
+            handle.write("\n".join(lines) + "\n")
+
+    def name(self, unit):
+        return unit if ".lib(" in unit else self.obj(unit)
+
+    def placed(self, stack=256, zones="", overlays="", datasegs="",
+               stack_top=0xE000, pins=None, permanent=(), declared=None,
+               private=()):
+        return exeplace.placed_link_mk2(
+            self.lk, self.place, stack,
+            set(self.obj(p) for p in permanent),
+            {self.name(k): v for k, v in (pins or {}).items()},
+            dict(declared or {}), exeplace.HEADROOM,
+            exepack.parse_zones(zones), overlays, datasegs, stack_top, [])
+
+
+class TestMk2HeldMembers(unittest.TestCase):
+    """A pointer member the SDK declares with the members that call
+    through its pointers (MEMBER@CALLER+CALLER, mk/kos.mk) may be pinned
+    to a CODE segment: its callers go with it, and the placer refuses a
+    caller or an address of it anywhere else."""
+
+    def program(self, main=HELD_MAIN):
+        program = LibProgram(main)
+        self.addCleanup(shutil.rmtree, program.dir)
+        return program
+
+    def refusal(self, program=None, **kw):
+        program = program or self.program()
+        args = dict(HELD_ARGS)
+        args.update(kw)
+        with self.assertRaises(exeplace.PlaceError) as caught:
+            program.placed(**args)
+        return str(caught.exception)
+
+    @staticmethod
+    def where(placement, module):
+        return [w for p, w in placement["units"].items()
+                if p.endswith("_%s.rel" % module)][0]
+
+    def test_the_member_and_its_callers_share_the_pinned_segment(self):
+        program = self.program()
+        placement, report = program.build(
+            pins={HK: "ova"}, declared={HK: (UT,)},
+            **dict(HELD_ARGS, overlays="ova@exec"))
+        self.assertEqual((self.where(placement, "hk"),
+                          self.where(placement, "ut")), ("ova", "ova"))
+        self.assertEqual(exeplace.verify(placement["objects"], "mk2"), [])
+        self.assertEqual([r["id"] for r in report["segments"]], [1])
+        with open(os.path.join(program.place, "placement.txt")) as handle:
+            text = handle.read()
+        self.assertRegex(text, r"code +libh\.lib\(ut\.rel\) +calls "
+                         r"through the pointers of libh\.lib\(hk\.rel\)")
+
+    def test_unpinned_it_is_permanent_as_without_callers(self):
+        program = self.program()
+        with_callers = program.placed(pins={"main.rel": "ova"},
+                                      declared={HK: (UT,)}, **HELD_ARGS)
+        without = program.placed(pins={"main.rel": "ova"},
+                                 declared={HK: ()}, **HELD_ARGS)
+        self.assertEqual(with_callers, without)
+        self.assertEqual(self.where(with_callers, "hk"), "permanent")
+
+    def test_a_caller_in_another_segment_is_refused(self):
+        message = self.refusal(pins={HK: "ova", UT: "ovb"},
+                               declared={HK: (UT,)})
+        self.assertIn("libh.lib(hk.rel): pinned to segment 'ova', but "
+                      "libh.lib(ut.rel) calls through its pointers from "
+                      "ovb (pin)", message)
+
+    def test_a_permanent_caller_is_refused(self):
+        message = self.refusal(pins={HK: "ova", UT: "permanent"},
+                               declared={HK: (UT,)})
+        self.assertIn("libh.lib(ut.rel) calls through its pointers from "
+                      "permanent (pinned permanent)", message)
+
+    def test_an_address_taken_outside_the_segment_is_refused(self):
+        program = self.program(HELD_MAIN.replace(
+            "int main(void)", "void *grab(void)\n{\n    return "
+            "(void *)hk_install;\n}\nint main(void)"))
+        message = self.refusal(program, pins={HK: "ova", "main.rel": "ovb"},
+                               declared={HK: (UT,)})
+        self.assertIn("addr _hk_install from ovb into ova: an address of "
+                      "code in a segment", message)
+
+    def test_a_member_declared_without_callers_stays_refused(self):
+        message = self.refusal(pins={HK: "ova"}, declared={HK: ()})
+        self.assertIn("libh.lib(hk.rel): pinned to segment 'ova', but its "
+                      "code is permanent: the SDK declares it reached "
+                      "through function pointers", message)
+
+    def test_the_declaration_names_the_callers_in_the_library(self):
+        _res, _pins, declared, _head = exeplace.split_args([
+            "--declared=libkres.lib(kres_reader.rel)",
+            "--declared=libkres.lib(kres_xmem.rel@kres_load.rel+"
+            "kres_catalog.rel)"])
+        self.assertEqual(declared, {
+            "libkres.lib(kres_reader.rel)": (),
+            "libkres.lib(kres_xmem.rel)": ("libkres.lib(kres_load.rel)",
+                                           "libkres.lib(kres_catalog.rel)")})
+
+
 class TestMk2Options(unittest.TestCase):
     def test_the_options_reach_the_placer(self):
         opts, rest = exeplace.option_args(
             ["a.rel", "--zones=exec=4+2/code", "--overlays=vm@exec",
-             "--datasegs=", "--stack-top=0x4000", "--board=mk2", "b.rel=vm"])
+             "--datasegs=", "--stack-top=0x4000", "--board=mk2", "b.rel=vm",
+             "--private=b.rel", "--private=c.rel"])
         self.assertEqual(rest, ["a.rel", "b.rel=vm"])
         self.assertEqual(opts, {"zones": "exec=4+2/code", "overlays":
                                 "vm@exec", "datasegs": "", "stack-top":
-                                "0x4000", "board": "mk2"})
+                                "0x4000", "board": "mk2",
+                                "private": "b.rel:c.rel"})
 
     def test_the_permanent_runs_avoid_every_zone_and_the_stack(self):
         runs = exeplace.permanent_runs
@@ -1094,10 +1413,18 @@ class TestLibraryPointers(unittest.TestCase):
     the relocations do not show them."""
 
     def declared(self):
+        """{library: {member: [callers]}} of KOS_POINTER_MEMBERS_*."""
         with open(KOS_MK) as handle:
             text = handle.read().replace("\\\n", " ")
-        return {m.group(1): m.group(2).split() for m in re.finditer(
-            r"^KOS_POINTER_MEMBERS_(\w+)\s*:=(.*)$", text, re.M)}
+        out = {}
+        for m in re.finditer(r"^KOS_POINTER_MEMBERS_(\w+)\s*:=(.*)$",
+                             text, re.M):
+            out[m.group(1)] = {}
+            for item in m.group(2).split():
+                member, _at, callers = item.partition("@")
+                out[m.group(1)][member] = [c for c in callers.split("+")
+                                           if c]
+        return out
 
     def test_every_declared_member_is_in_its_library(self):
         libs = os.path.join(BUILD, "sdk")
@@ -1108,8 +1435,17 @@ class TestLibraryPointers(unittest.TestCase):
         for name, members in declared.items():
             have = [m for m, _t in exeplace.read_archive(
                 os.path.join(libs, "lib%s.lib" % name))]
-            for member in members:
+            for member, callers in members.items():
                 self.assertIn(member, have)
+                for caller in callers:
+                    self.assertIn(caller, have)
+
+    def test_libkres_names_the_callers_of_its_placeable_members(self):
+        kres = self.declared()["kres"]
+        self.assertEqual(kres["kres_catalog.rel"], ["kres_util.rel"])
+        self.assertEqual(kres["kres_xmem.rel"],
+                         ["kres_load.rel", "kres_catalog.rel"])
+        self.assertEqual(kres["kres_reader.rel"], [])
 
     def zones(self, program):
         path = os.path.join(BUILD, program, "place", "placement.json")

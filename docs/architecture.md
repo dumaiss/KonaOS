@@ -936,10 +936,10 @@ are the placed-program and ROMFS-`exec` replays.
 | syscall round trip | 1,389 | 1,851 | ENOSYS dispatch |
 | null IPC call | 4,651 | 7,359 | `KJOY_OP_READ` on `/dev/input/joy/0` |
 | descriptor IN, 32 bytes | 13,705 | 16,807 | `KSOUND_OP_WRITE`, 16 pairs |
-| file read, 512 bytes, ring hit | 24,696 | 28,111 | IOC-FAT ring holds the block |
-| file read, 512 bytes, cache hit | 44,185 | 28,459 | IOC-FAT block cache holds it, the ring does not |
-| file read, 4,096 bytes, cache hit | 286,686 | 148,377 | eight cached blocks |
-| file read, 512 bytes, uncached | 89,493 | 77,930 | one `FS2_READ`; Mk2 receives into the lent buffer |
+| file read, 512 bytes, ring hit | 22,757 | 25,859 | the reading handle's IOC-FAT ring holds the block |
+| file read, 512 bytes, cache hit | 42,903 | 26,865 | IOC-FAT block cache holds it, the ring does not |
+| file read, 4,096 bytes, cache hit | 273,308 | 132,503 | eight cached blocks |
+| file read, 512 bytes, uncached | 83,561 | 75,144 | one `FS2_READ`; Mk2 receives into the lent buffer |
 | file read, 512 bytes, uncached, high | 118,179 | 95,005 | received into the ring, then copied |
 | file read, 4,096 bytes, uncached, high | 816,446 | 608,303 | about 494,000 of it the IOC receive loop |
 | file read, 512 bytes, populating miss, high | 134,703 | 111,953 | received, cached and copied |
@@ -2195,6 +2195,7 @@ segments, then the DATA segments, then the blobs, at most eight rows.
 | **permanent** | the permanent runs: the pages below the stack base that no zone covers | the runtime, the handlers, everything an address may reach, the program's data and constants, and the code the fill keeps |
 | **CODE segment** | linked at its CODE zone's base, at most the zone's width | code and the private data of a library that declares it private |
 | **DATA segment** | linked at its DATA zone's base | `const` tables and zeroed objects, reached through a view of the segment |
+| **data-only CODE segment** | linked at its CODE zone's base, at most the zone's width; an ordinary CODE row | its sources' data, constants and zeroed storage, all image; shown by ENTER of its CODE view, never called |
 
 **The rule.** A segment's bytes are visible only while its view is the
 top of its zone. A reference is direct when its target is permanent or in
@@ -2215,7 +2216,12 @@ another module's code (`LD HL,#_fn`) or, in a program source, a label of
 its own code loaded the same way (a static function's address; a C
 switch's own dispatch table is not one). Each root takes its static call
 closure. A pin of any of them to a segment is refused with the chain that
-made it permanent. A `__banked` call (`LD E,#b_fn; LD HL,#_fn; CALL
+made it permanent, except a pointer member the SDK declares with the
+members that call through its pointers (`MEMBER@CALLER+CALLER`): a pin
+holds it in a CODE segment with its callers, so its pointers are called
+only while that segment is shown, and the placer refuses a caller placed
+anywhere else or an address of the member taken from another segment. A
+`__banked` call (`LD E,#b_fn; LD HL,#_fn; CALL
 ___sdcc_bcall_ehl`) names its target for the SDK's banked adapter; the
 placer sets each `b_<fn>` of a CODE segment's modules to the segment's
 ordinal, its id, and generates the ordinal-to-segment table

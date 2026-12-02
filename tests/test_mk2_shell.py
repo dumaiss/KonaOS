@@ -1060,11 +1060,11 @@ class TestPage0DirectRead(FileCallHarness):
                              self.want[offset:offset + length])
             self.assertEqual(self.into_caller(moves), length, moves)
             self.assertNotIn(self.page0(), self.stores)
-        # The ring holds blocks 0-3 now: block 1 is a ring hit.
+        # The handle's ring holds blocks 2-3 now: block 3 is a ring hit.
         self.assertEqual(self.read(self.s, 0, 0x2000, 2048)[0], 2048)
-        status, reads, moves = self.read(self.s, 512, 0x0200, 512)
+        status, reads, moves = self.read(self.s, 1536, 0x0200, 512)
         self.assertEqual((status, reads), (512, 0))
-        self.assertEqual(self.bytes_at(0x0200, 512), self.want[512:1024])
+        self.assertEqual(self.bytes_at(0x0200, 512), self.want[1536:2048])
         self.assertTrue({src for src, _ in moves} <= ring, moves)
 
     def domain_pages(self):

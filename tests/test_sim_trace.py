@@ -8,8 +8,7 @@ memory at each refresh, fold into one SHA-256 that
 tests/fixtures/sim_trace.json records.  The workload uses no OS image, so
 only a change to the core changes the digest.
 
-The record comes from a core run in lockstep against an independent
-instruction model.  A deliberate core change regenerates it:
+A deliberate core change regenerates the record:
 KOS_SIM_TRACE_UPDATE=1 python3 -m unittest tests.test_sim_trace (review
 the cause first).  Skipped, with the reason, when the C core library is
 not built.

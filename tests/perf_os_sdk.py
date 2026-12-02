@@ -34,7 +34,7 @@ BUCKETS = ('sdk', 'entry_return', 'object_handle', 'ipc', 'mapping',
 BLOCK_COPY = (0xA0, 0xA8, 0xB0, 0xB8)
 LIMIT = 40_000_000
 # Functions whose entries are counted (calls, not instructions).
-ENTRY_POINTS = ('_ipc_call_endpoint', '_api_call', '_ipc_syscall_call_object', '_iocfat_ring_fill',
+ENTRY_POINTS = ('_ipc_call_endpoint', '_api_call', '_ipc_syscall_call_object',
                 '_iocfat_transfer', '_iocfat_file_read', '_iocfat_file_write', '_api_bulk_read',
                 '_api_bulk_write', '_api_bulk_copy_out', '_kos_page_copy', '_kos_dat_span_enter',
                 '_kos_dat_span_restore', '_api_borrow', '_api_borrowed')
@@ -631,12 +631,10 @@ class Runner:
 
     def file_state(self, result, cached):
         """The cache state a file read actually had, from the commands the
-        peer saw and the driver ring fills the profile counted."""
+        peer saw and the cache deliveries the profile counted."""
         reads = int(result['peer_commands'].get('0x36', 0))
-        # A cache hit refills the ring from the cache or delivers straight
-        # from the cache to the caller.
-        fills = (result['counts'].get('entry:_iocfat_ring_fill', 0) +
-                 result['counts'].get('entry:_api_bulk_copy_out', 0)) if 'counts' in result else None
+        # A cache hit delivers straight from the cache to the caller.
+        fills = result['counts'].get('entry:_api_bulk_copy_out', 0) if 'counts' in result else None
         if reads:
             return 'populating_miss' if cached else 'uncached_stream'
         if fills is None:

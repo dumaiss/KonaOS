@@ -159,35 +159,60 @@ _gfx_v9958_io_set_vram::
 ; ---------------------------------------------------------------------------
 ; void gfx_v9958_io_stream_vram(const uint8_t *src, uint16_t length);
 ;   HL = src, DE = length.  The upload's byte stream: `length` bytes
-;   through the data port in 256-byte blocks, the hardware WAIT pacing
-;   every OUT.
+;   through the data port, the hardware WAIT pacing every OUT.  The
+;   256-byte blocks and the remainder's whole 16s run as 16 OUTIs and a
+;   JP NZ (B counts the bytes: 16.6 T a byte), the last 0-15 bytes one
+;   at a time.
 ; ---------------------------------------------------------------------------
 _gfx_v9958_io_stream_vram::
-	ex	de,hl			; HL = length, DE = src
 	ld	a,(_gfx_v9958_port_data)
 	ld	c,a
-gfx_v9958_vram_loop:
-	ld	a,h
+	ld	a,e
+	ld	e,d			; E = the 256-byte blocks
+	ld	d,a			; D = the remainder
+gfx_v9958_vram_next:
+	ld	a,e
 	or	a
-	jr	nz,gfx_v9958_vram_256
-	ld	a,l
-	or	a
+	jr	z,gfx_v9958_vram_rest
+	dec	e
+	ld	b,#0x00		; a 256-byte block
+gfx_v9958_vram_16:
+	outi
+	outi
+	outi
+	outi
+	outi
+	outi
+	outi
+	outi
+	outi
+	outi
+	outi
+	outi
+	outi
+	outi
+	outi
+	outi
+	jp	nz,gfx_v9958_vram_16
+	jr	gfx_v9958_vram_next
+gfx_v9958_vram_rest:
+	ld	a,d
+	and	#0xF0
+	jr	z,gfx_v9958_vram_tail
+	ld	b,a			; the remainder's whole 16s
+	xor	d
+	ld	d,a			; D = the last 0-15 bytes
+	jr	gfx_v9958_vram_16
+gfx_v9958_vram_tail:
+	or	d
 	ret	z			; done
-	ld	b,l
-	ld	l,#0x00		; the remainder is this block
-	jr	gfx_v9958_vram_run
-gfx_v9958_vram_256:
-	dec	h
-	ld	b,#0x00		; 256 bytes
-gfx_v9958_vram_run:
-	ex	de,hl			; HL = src, DE = remainder
+	ld	b,a
 gfx_v9958_vram_byte:
 	ld	a,(hl)
 	out	(c),a
 	inc	hl
 	djnz	gfx_v9958_vram_byte
-	ex	de,hl			; HL = remainder, DE = src
-	jr	gfx_v9958_vram_loop
+	ret
 
 ; ---------------------------------------------------------------------------
 ; void gfx_v9958_io_palette_byte(uint8_t value);  A=value

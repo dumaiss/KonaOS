@@ -33,4 +33,51 @@ extern const struct kres_io kres_io_konaos;
  * entries) per store, two stores (a compaction's source and target). */
 extern const struct kres_cache kres_cache_xmem;
 
+/* The catalog cache in an XMEM object (kres_cache_catalog): `ctx` is
+ * a struct kres_xspan naming the object and the cache's first byte in
+ * it; kres_catalog_bytes gives the size to allocate. */
+struct kres_xspan {
+	unsigned int handle;
+	uint32_t base;
+};
+
+extern const struct kres_span kres_span_xmem;
+
+#if defined(KOS_BOARD_MK2)
+/* struct kview is kos.h's (kos/xmem.h): include kos.h first. */
+
+/* The stepwise loader into an XMEM object (Zephyr-80 Mk2): `length`
+ * bytes of `r` from `offset` go to the object `handle` from byte `at`,
+ * through a view the loader prepares in the caller's data zone `zone`.
+ * Each step opens the view, reads and closes it (it never crosses the
+ * view's end), so the zone shows between steps what it showed before;
+ * the load prepares the next view when it reaches the end of one and
+ * frees it at the end or at kres_load_cancel.  The view is one of the
+ * system's views while the load runs.  Steps and cancel are
+ * kres_load_step(&x->load, max) and kres_load_cancel(&x->load).
+ *
+ * Between steps `view` is prepared and closed, and x->load.dst is the
+ * view address past the last step's bytes: the caller opens the view
+ * (vopen(&x->view)) to read what the step loaded, e.g. to upload it,
+ * and closes it before the next step.  `flags` KRES_XLOAD_KEEP keeps
+ * the view after the step that completes the load, so the last step's
+ * bytes are read the same way; kres_load_cancel then frees it. */
+struct kres_xload {
+	struct kres_load load;   /* first: the core's descriptor */
+	unsigned int handle;
+	uint32_t origin;         /* the object offset of the first byte */
+	uint32_t length;
+	uint32_t view_at;        /* the object offset the view starts at */
+	unsigned char zone;
+	unsigned char flags;
+	struct kview view;
+};
+
+#define KRES_XLOAD_KEEP 0x01u   /* keep the view after the last step */
+
+int kres_xload_begin(struct kres_xload *x, const kres_resource *r,
+		     uint32_t offset, uint32_t length, unsigned int handle,
+		     uint32_t at, unsigned char zone, unsigned char flags);
+#endif
+
 #endif /* KOS_KRES_KONAOS_H */

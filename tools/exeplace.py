@@ -27,16 +27,20 @@ Usage:
     exeplace.py plan LINKSCRIPT [RESIDENT.rel ...] [MODULE=ZONE ...]
                 [--declared=MODULE ...] [--headroom=BYTES]
     exeplace.py link LINKSCRIPT OUTDIR STACK [RESIDENT.rel ...] [MODULE=ZONE ...]
-                [--declared=MODULE ...] [--headroom=BYTES]
+                [--declared=MODULE[@CALLER+...] ...] [--headroom=BYTES]
                 [--board=mk2 [--zones=SPEC] [--overlays=SPEC]
-                 [--datasegs=SPEC] [--stack-top=ADDR]]
+                 [--datasegs=SPEC] [--stack-top=ADDR] [--private=A.rel:..]]
 
 Code whose address is stored in data (a function pointer in a data or
 constant area) is resident with its closure: a pointer may be called from
 any zone.  The relocations show it for a program's sources; an SDK library
 keeps its tables in its code, so the SDK names the members reached that way
 with --declared=MODULE (lib<name>.lib(<member>.rel)).  A pin of such a
-module to home or a far segment is refused.
+module to home or a far segment is refused.  On Zephyr-80 Mk2 a member
+declared with the members that call through its pointers
+(lib<name>.lib(<member>.rel@<caller>.rel+<caller>.rel)) may be pinned to a
+CODE segment: its callers follow it there, and a caller elsewhere or an
+address of it taken from another segment is refused.
 
 `link` writes OUTDIR/placed.lk (the link script to run instead), and for a
 placed program the rewritten objects, the veneer and area-order modules,
@@ -52,8 +56,10 @@ placed_link_mk2): every unit is permanent or in a named segment of the
 program's declaration - --zones= (ZONES=, CODE or DATA zones of pages
 1-6), --overlays= (OVERLAYS=name@zone, CODE segments), --datasegs=
 (DATASEGS=name@zone, bound DATA segments), MODULE=permanent|segment pins,
-the bare RESIDENT.rel paths as the PERMANENT= roots and --stack-top=
-(STACK_TOP=).  Permanent units fill every permanent run below the stack;
+the bare RESIDENT.rel paths as the PERMANENT= roots, --stack-top=
+(STACK_TOP=) and --private= (PRIVATE=: sources pinned to a CODE segment
+whose data and constants link in that segment; a reference to them from
+outside it is refused).  Permanent units fill every permanent run below the stack;
 each segment is linked at its zone base; a call or jump into another CODE
 segment takes a veneer {CALL kos_vcall; segment id; target}.  A plain
 program that fits links as written; one that does not, with nothing
@@ -852,12 +858,14 @@ DATA_AREA = {"home": "_ZHOMEB"}
 # libkos members placed like library code rather than kept resident with
 # the runtime: the keyboard key decoder (kos/key.h) and its waiting read,
 # the sound and real-time wrappers (kos/sound.h, kos/rt.h) and the
-# formatted output with its number conversions: leaf calls no trampoline,
+# formatted output with its number conversions and the segment query
+# (seginfo, blob): leaf calls no trampoline,
 # stub, event path or handler runs.
 PLACEABLE_RUNTIME = ("libkos.lib(key.rel)", "libkos.lib(key_get.rel)",
                      "libkos.lib(sound.rel)", "libkos.lib(rt.rel)",
                      "libkos.lib(printf.rel)", "libkos.lib(ltoa.rel)",
-                     "libkos.lib(ultoa.rel)", "libkos.lib(itoa.rel)")
+                     "libkos.lib(ultoa.rel)", "libkos.lib(itoa.rel)",
+                     "libkos.lib(seg.rel)")
 
 
 def zone_code_area(zone):
@@ -1107,6 +1115,10 @@ class Mk2Plan(object):
     def segment_kind(self, where):
         return None if where == PERMANENT else self.segments[where]["kind"]
 
+    def data_only(self, where):
+        return where != PERMANENT and \
+            bool(self.segments[where].get("data_only"))
+
 
 def permanent_runs(zones, stack_base):
     """The permanent intervals of pages 0-6: [start, end) from 0100h up to
@@ -1142,13 +1154,31 @@ def banked_calls(modules):
     return out
 
 
-def mk2_roots(modules, edges, declared, permanent_sources, pins):
+def held_members(declared, pins, plan):
+    """The SDK-declared pointer members a pin holds in a CODE segment:
+    origin -> (segment, callers).  A member the SDK declares with the
+    members that call through its pointers (MEMBER@CALLER+CALLER) may be
+    pinned to a CODE segment: its pointers are then called only from
+    that segment, with its callers (mk2_place_once proves it)."""
+    held = OrderedDict()
+    for origin, callers in getattr(declared, "items", lambda: ())():
+        where = pins.get(origin)
+        if callers and where in plan.segments and \
+                code_segment(plan.segments[where]):
+            held[origin] = (where, callers)
+    return held
+
+
+def mk2_roots(modules, edges, declared, permanent_sources, pins,
+              held=()):
     """The permanent roots: unit -> why.  The runtime (crt0 and libkos
     outside PLACEABLE_RUNTIME), the PERMANENT= sources and pins, and
     every code unit whose address is a value: stored in data, declared by
     the SDK (KOS_POINTER_MEMBERS), named by another module's code as an
     operand (LD rr,#fn) or, in a program source, a static label loaded
-    the same way."""
+    the same way.  A member `held` in a segment is no root: its declared
+    callers share its segment and an address of it taken from another
+    segment is refused (mk2_veneers)."""
     roots = OrderedDict()
     for module in modules:
         o = module.origin
@@ -1179,7 +1209,8 @@ def mk2_roots(modules, edges, declared, permanent_sources, pins):
             for symbol, kind in refs:
                 if (source[0], symbol) in banked:
                     continue
-                if kind == "addr" and not symbol.startswith(("s__", "l__")):
+                if kind == "addr" and target[0] not in held and \
+                        not symbol.startswith(("s__", "l__")):
                     roots.setdefault(target, "%s takes the address of %s"
                                      % (source[0], symbol))
     for module in modules:
@@ -1234,8 +1265,13 @@ def segment_areas(segment):
 _code_gap = [0]
 
 
+def code_segment(segment):
+    """A CODE segment that holds code (not a data-only one)."""
+    return segment["kind"] == "CODE" and not segment.get("data_only")
+
+
 def has_code_segments(plan):
-    return any(s["kind"] == "CODE" for s in plan.segments.values())
+    return any(code_segment(s) for s in plan.segments.values())
 
 
 def links_bcall(modules):
@@ -1300,6 +1336,12 @@ def mk2_veneers(plan, edges):
             for symbol, kind in refs:
                 if kind == "byte" and symbol.startswith("b_"):
                     continue    # a bank ordinal, an absolute constant
+                if plan.data_only(wt):
+                    if kind in ("call", "jump", "relative"):
+                        bad.append((source, symbol, kind, ws, wt,
+                                    "a %s into data-only segment '%s': it "
+                                    "holds no code" % (kind, wt)))
+                    continue    # the program ENTERs its view to read it
                 if (tkind == "CODE" and target[1] == "code" and
                         source[1] == "code" and kind in ("call", "jump")):
                     need.setdefault(symbol, wt)
@@ -1354,7 +1396,9 @@ def mk2_report(plan, edges, runs_of=None):
         units = [u for u, w in plan.where.items()
                  if w == name and plan.size[u]]
         out.append("segment %d '%s' %s in zone %d at %04Xh: %d of %d bytes"
-                   % (segment["id"], name, segment["kind"], segment["zone"],
+                   % (segment["id"], name, segment["kind"] + (
+                       " data-only" if segment.get("data_only") else ""),
+                      segment["zone"],
                       segment["base"], plan.used(name), segment["width"]))
         for u in sorted(units, key=lambda u: (-plan.size[u], u)):
             out.append("  %-6d %-5s %-34s %s" % (plan.size[u], u[1], u[0],
@@ -1369,13 +1413,14 @@ def mk2_report(plan, edges, runs_of=None):
 
 
 def mk2_place(modules, stack, stack_top, zones, segments, permanent_sources,
-              pins, declared=(), headroom=HEADROOM, auto=False):
+              pins, declared=(), headroom=HEADROOM, auto=False, private=()):
     """Place every unit on Zephyr-80 Mk2.  Returns (plan, edges)."""
     reserve = 0
     for _attempt in range(8):
         plan, edges = mk2_place_once(modules, stack, stack_top, zones,
                                      segments, permanent_sources, pins,
-                                     declared, headroom, reserve, auto)
+                                     declared, headroom, reserve, auto,
+                                     private)
         need, _bad = mk2_veneers(plan, edges)
         filled = [u for u, why in plan.why.items() if why == "room"]
         if pack_runs(plan, len(need), headroom) is not None or not filled:
@@ -1411,7 +1456,7 @@ def mk2_overflow(plan, edges, nveneers):
 
 def mk2_place_once(modules, stack, stack_top, zones, segments,
                    permanent_sources, pins, declared, headroom, reserve,
-                   auto):
+                   auto, private=()):
     plan = Mk2Plan(zones, segments, stack, stack_top, auto)
     plan.banked = banked_calls(modules)
     plan.bcall = links_bcall(modules)
@@ -1433,7 +1478,10 @@ def mk2_place_once(modules, stack, stack_top, zones, segments,
         raise PlaceError("PLACE=%s=%s names no declared segment (%s)"
                              % (origin, where, ", ".join(
                                  [PERMANENT] + list(plan.segments))))
-    roots = mk2_roots(modules, edges, declared, permanent_sources, pins)
+    held = held_members(declared, pins, plan)
+    roots = mk2_roots(modules, edges,
+                      [d for d in declared if d not in held],
+                      permanent_sources, pins, held)
     reach = mk2_closure(roots, edges)
     for unit, root in reach.items():
         plan.where[unit] = PERMANENT
@@ -1446,13 +1494,15 @@ def mk2_place_once(modules, stack, stack_top, zones, segments,
                 % (unit[0], where, plan.why[unit]))
     # Bound DATA segments: their sources' constants and zeroed objects.
     for origin, where in pins.items():
-        if where == PERMANENT or plan.segments[where]["kind"] != "DATA":
+        if where == PERMANENT or code_segment(plan.segments[where]):
             continue
         if plan.size[(origin, "code")]:
-            raise PlaceError("%s: pinned to DATA segment '%s', but it holds "
+            raise PlaceError("%s: pinned to %s segment '%s', but it holds "
                              "%d bytes of code; a DATASEGS source holds "
                              "const tables and zeroed objects only"
-                             % (origin, where, plan.size[(origin, "code")]))
+                             % (origin, "data-only" if plan.data_only(where)
+                                else "DATA", where,
+                                plan.size[(origin, "code")]))
         for kind in ("const", "data", "code"):
             plan.where[(origin, kind)] = where
             plan.why[(origin, kind)] = "pin"
@@ -1467,6 +1517,29 @@ def mk2_place_once(modules, stack, stack_top, zones, segments,
                 pins.get(unit[0]) not in (None, PERMANENT):
             plan.where[unit] = pins[unit[0]]
             plan.why[unit] = "pin"
+    # A held pointer member's declared callers follow it into its segment.
+    for origin, (where, callers) in held.items():
+        for caller in callers:
+            unit = (caller, "code")
+            if plan.size.get(unit) and unit not in plan.where:
+                plan.where[unit] = where
+                plan.why[unit] = "calls through the pointers of %s" % origin
+    # PRIVATE= sources: their data and constants follow their pinned CODE
+    # segment (checked against every referrer once all code is placed).
+    for origin in private:
+        if origin not in known:
+            raise PlaceError("PRIVATE=%s: the link has no module %s"
+                             % (origin, origin))
+        where = pins.get(origin)
+        if where in (None, PERMANENT) or \
+                not code_segment(plan.segments[where]) or \
+                plan.data_only(where):
+            raise PlaceError("PRIVATE=%s: the source is not pinned to a "
+                             "CODE segment (PLACE=%s=<overlay>)"
+                             % (origin, origin))
+        for kind in ("const", "data"):
+            plan.where[(origin, kind)] = where
+            plan.why[(origin, kind)] = "private to %s" % where
     # Free code: permanent while it fits with its veneers and the
     # headroom, most-called first.
     callers = {}
@@ -1493,8 +1566,7 @@ def mk2_place_once(modules, stack, stack_top, zones, segments,
                        "%s %s (%d)" % (u[0], u[1], plan.size[u])
                        for u in units)))
     rest = [u for u in free if u not in plan.where]
-    if rest and not any(s["kind"] == "CODE"
-                        for s in plan.segments.values()) and not auto:
+    if rest and not has_code_segments(plan) and not auto:
         raise PlaceError(
             "%d bytes of code do not fit the permanent runs (%s) and the "
             "program declares no CODE segment: declare a CODE zone and "
@@ -1503,6 +1575,26 @@ def mk2_place_once(modules, stack, stack_top, zones, segments,
                 "%04Xh-%04Xh" % (s, e - 1) for s, e in plan.runs),
                mk2_overflow(plan, edges, 0)))
     assign_segments(plan, edges, rest)
+    for origin in private:
+        for source, targets in sorted(edges.items()):
+            for target, refs in targets.items():
+                if target[0] == origin and target[1] in ("const", "data") \
+                        and plan.where[source] != plan.where[target]:
+                    raise PlaceError(
+                        "PRIVATE=%s: %s %s refers to its %s symbol %s, "
+                        "outside segment '%s' (%s)"
+                        % (origin, source[0], source[1], target[1],
+                           refs[0][0], plan.where[target],
+                           plan.where[source]))
+    for origin, (where, callers) in held.items():
+        for caller in callers:
+            unit = (caller, "code")
+            if plan.size.get(unit) and plan.where[unit] != where:
+                raise PlaceError(
+                    "%s: pinned to segment '%s', but %s calls through its "
+                    "pointers from %s (%s)"
+                    % (origin, where, caller, plan.where[unit],
+                       plan.why.get(unit, "")))
     # Data only one segment's code touches, of a library whose data is
     # private, may move into that segment while the permanent image is
     # over.
@@ -1581,7 +1673,7 @@ def assign_segments(plan, edges, rest):
         return (sum(plan.size[u] for u in g) +
                 sum(plan.size[d] for d in own_data(g)))
     code_widths = [s["width"] for s in plan.segments.values()
-                   if s["kind"] == "CODE"]
+                   if code_segment(s)]
     if plan.auto:
         code_widths.append(plan.zones[0]["pages"] * PAGE)
     limit = max(code_widths or [0])
@@ -1606,7 +1698,7 @@ def assign_segments(plan, edges, rest):
     for g in groups:
         chosen, score = None, None
         for name, segment in plan.segments.items():
-            if segment["kind"] != "CODE" or \
+            if not code_segment(segment) or \
                     plan.used(name) + gsize(g) > segment["width"]:
                 continue
             affinity = sum(w for (a, b), w in weight.items()
@@ -1629,7 +1721,7 @@ def assign_segments(plan, edges, rest):
                 % (gsize(g), ", ".join(u[0] for u in g[:4]), ", ".join(
                     "'%s' %d of %d" % (n, plan.used(n), s["width"])
                     for n, s in plan.segments.items()
-                    if s["kind"] == "CODE") or "none declared"))
+                    if code_segment(s)) or "none declared"))
         for u in g:
             plan.where[u] = chosen
             plan.why[u] = "group %d, affinity %d" % (gsize(g), score)
@@ -1682,15 +1774,16 @@ def mk2_declaration(plan, pins, permanent_sources):
                                       z["use"]) for z in plan.zones)
     overlays = ":".join("%s@%s" % (n, zone_name(plan, s))
                         for n, s in plan.segments.items()
-                        if s["kind"] == "CODE")
+                        if code_segment(s))
     datasegs = ":".join("%s@%s" % (n, zone_name(plan, s))
                         for n, s in plan.segments.items()
-                        if s["kind"] == "DATA")
+                        if not code_segment(s))
     place = ":".join("%s=%s" % (unit_name(u[0]), w) for _s, _i, u, w in sorted(
         (plan.segments[w]["id"], i, u, w)
         for i, (u, w) in enumerate(plan.where.items())
         if u[1] == "code" and w != PERMANENT and
-        (plan.size[u] or plan.size[(u[0], "const")])))
+        (plan.size[u] or plan.size[(u[0], "const")] or
+         (plan.data_only(w) and plan.size[(u[0], "data")]))))
     return OrderedDict([("ZONES", zones), ("OVERLAYS", overlays),
                         ("DATASEGS", datasegs), ("PLACE", place),
                         ("STACK", plan.stack),
@@ -1724,7 +1817,7 @@ def assemble_once(source, workdir, text):
 
 def placed_link_mk2(script, outdir, stack, permanent_sources, pins,
                     pointers=(), headroom=HEADROOM, zones=(), overlays="",
-                    datasegs="", stack_top=exepack.STACK_TOP):
+                    datasegs="", stack_top=exepack.STACK_TOP, private=()):
     """The Zephyr-80 Mk2 placed link (docs/sdk.md 3): every unit
     permanent or in a declared segment, the permanent units in the
     permanent runs below the stack, each segment linked at its zone base,
@@ -1737,14 +1830,15 @@ def placed_link_mk2(script, outdir, stack, permanent_sources, pins,
     try:
         return _placed_link_mk2(script, outdir, stack, permanent_sources,
                                 pins, pointers, headroom, zones, overlays,
-                                datasegs, stack_top, objects, libraries)
+                                datasegs, stack_top, objects, libraries,
+                                private)
     finally:
         _code_gap[0] = 0
 
 
 def _placed_link_mk2(script, outdir, stack, permanent_sources, pins,
                      pointers, headroom, zones, overlays, datasegs,
-                     stack_top, objects, libraries):
+                     stack_top, objects, libraries, private):
     modules, undefined = resolve(objects, libraries)
     undefined = [u for u in undefined if not u.startswith(("s__", "l__"))
                  and u != BANK_TABLE]
@@ -1798,7 +1892,7 @@ def _placed_link_mk2(script, outdir, stack, permanent_sources, pins,
     with_vcall, _undefined = resolve(objects, libraries, ("kos_vcall",))
     plan, edges = mk2_place(with_vcall, stack, stack_top, geometry[0],
                             geometry[1], permanent_sources, pins, pointers,
-                            headroom, auto and bool(geometry[0]))
+                            headroom, auto and bool(geometry[0]), private)
     need, bad = mk2_veneers(plan, edges)
     modules = with_vcall
     if not need and not has_code_segments(plan):
@@ -1806,7 +1900,7 @@ def _placed_link_mk2(script, outdir, stack, permanent_sources, pins,
         plan2, edges2 = mk2_place(alone, stack, stack_top, geometry[0],
                                   geometry[1], permanent_sources, pins,
                                   pointers, headroom,
-                                  auto and bool(geometry[0]))
+                                  auto and bool(geometry[0]), private)
         need2, bad2 = mk2_veneers(plan2, edges2)
         if not need2:
             modules, plan, edges, need, bad = alone, plan2, edges2, need2, bad2
@@ -1841,10 +1935,12 @@ def _placed_link_mk2(script, outdir, stack, permanent_sources, pins,
     seg_info = []
     for name, segment in plan.segments.items():
         area, bss = segment_areas(segment)
+        image_kinds = ("code", "const", "data") if \
+            segment.get("data_only") else ("code", "const")
         code = sum(plan.size[u] for u, w in plan.where.items()
-                   if w == name and u[1] in ("code", "const"))
+                   if w == name and u[1] in image_kinds)
         data = sum(plan.size[u] for u, w in plan.where.items()
-                   if w == name and u[1] == "data")
+                   if w == name and u[1] not in image_kinds)
         bases[area] = segment["base"]
         bases[bss] = segment["base"] + code
         seg_info.append(OrderedDict([
@@ -1854,12 +1950,21 @@ def _placed_link_mk2(script, outdir, stack, permanent_sources, pins,
             ("base", segment["base"]), ("width", segment["width"]),
             ("area", area), ("bss_area", bss), ("image", code),
             ("bss", data), ("room", segment["width"] - code - data),
-            ("ordinal", segment["id"] if segment["kind"] == "CODE"
+            ("ordinal", segment["id"] if code_segment(segment)
              else None),
+            ("data_only", bool(segment.get("data_only"))),
             ("modules", [u[0] for u, w in plan.where.items()
                          if w == name and u[1] == "code" and
                          (plan.size[u] or plan.size[(u[0], "const")] or
                           plan.size[(u[0], "data")])])]))
+    # A data-only segment's sources link in PLACE= order.
+    pinned = [o for o, w in pins.items() if plan.data_only(w)]
+    slots = [i for i, m in enumerate(modules) if m.origin in pinned]
+    ordered = sorted((modules[i] for i in slots),
+                     key=lambda m: pinned.index(m.origin))
+    modules = list(modules)
+    for i, module in zip(slots, ordered):
+        modules[i] = module
     workdir = os.path.join(outdir, "placed")
     os.makedirs(workdir, exist_ok=True)
     paths = []
@@ -1878,13 +1983,14 @@ def _placed_link_mk2(script, outdir, stack, permanent_sources, pins,
                 areas[old] = names[("code", "const", "data").index(kind)]
             else:
                 a, b = segment_areas(plan.segments[where])
-                areas[old] = b if kind == "data" else a
+                areas[old] = b if kind == "data" and \
+                    not plan.data_only(where) else a
         renames = {}
         for symbol, _kind, _area in module.refs:
             if symbol in need and need[symbol] != wc:
                 renames[symbol] = veneer_name(symbol)
         ordinal = (plan.segments[wc]["id"] if wc != PERMANENT and
-                   plan.segments[wc]["kind"] == "CODE" else None)
+                   code_segment(plan.segments[wc]) else None)
         path = os.path.join(workdir, "%03d_%s.rel" % (index, module.name))
         write_text(path, rewrite_mk2(module, areas, renames, ordinal))
         paths.append(path)
@@ -1905,7 +2011,7 @@ def _placed_link_mk2(script, outdir, stack, permanent_sources, pins,
                                         ("segment_name", where)]))
     table = [0] * BANK_TABLE_BYTES
     for segment in plan.segments.values():
-        if segment["kind"] == "CODE":
+        if code_segment(segment):
             table[segment["id"] - 1] = segment["id"]
     if hook or plan.bcall:
         lines += ["%s::" % BANK_TABLE,
@@ -1994,10 +2100,12 @@ def area_zone(area):
     return "far" + m.group(1) if m else None
 
 
-def verify(paths, board="mk1"):
+def verify(paths, board="mk1", data_only=()):
     """The link rule over placed objects: a reference is direct only to a
     resident (Mk2: permanent) target or within its own zone (Mk2:
-    segment); Mk2 code may also read a bound DATA segment.  The veneer
+    segment); Mk2 code may also read a bound DATA segment, and any module
+    may address a data-only CODE segment (ids `data_only`) other than by a
+    call or jump.  The veneer
     module is the sanctioned crossing.  Returns the violations, empty when
     it holds."""
     modules = []
@@ -2030,6 +2138,9 @@ def verify(paths, board="mk1"):
                                             source[0] == "CODE") and \
                         from_area not in DATA_AREAS:
                     continue
+                if target[0] == "CODE" and target[1] in data_only and \
+                        kind not in ("call", "jump", "relative"):
+                    continue
                 problems.append("%s: %s %s from %s into %s segment %d"
                                 % (module.name, kind, symbol,
                                    "permanent" if source is None else
@@ -2046,27 +2157,45 @@ def verify(paths, board="mk1"):
 
 def option_args(args):
     """({name: value} of the --NAME=VALUE options zones, overlays,
-    datasegs, stack-top and board, the other arguments)."""
+    datasegs, stack-top, private and board, the other arguments)."""
     keys = ("--zones=", "--overlays=", "--datasegs=", "--stack-top=",
-            "--board=")
+            "--private=", "--board=")
     opts = {}
     rest = []
     for arg in args:
         for key in keys:
             if arg.startswith(key):
-                opts[key[2:-1]] = arg[len(key):]
+                if key == "--private=" and key[2:-1] in opts:
+                    opts["private"] += ":" + arg[len(key):]
+                else:
+                    opts[key[2:-1]] = arg[len(key):]
                 break
         else:
             rest.append(arg)
     return opts, rest
 
 
+def declared_member(item):
+    """(origin, callers) of a --declared= item: MODULE, or
+    MODULE@CALLER+CALLER naming the modules that call through its
+    pointers; in the library form lib<name>.lib(<member>@<caller>+...)
+    the callers are members of the same library."""
+    m = re.match(r"^(.*\.lib)\((.*)\)$", item)
+    lib, body = (m.group(1), m.group(2)) if m else (None, item)
+    member, _at, callers = body.partition("@")
+    names = [c for c in callers.split("+") if c]
+    if lib is None:
+        return member, tuple(names)
+    return ("%s(%s)" % (lib, member),
+            tuple("%s(%s)" % (lib, c) for c in names))
+
+
 def split_args(args):
     """(resident sources, pins, declared members, headroom) from the
-    trailing arguments: PATH, MODULE=ZONE, --declared=MODULE and
-    --headroom=BYTES."""
-    declared = set(a[len("--declared="):] for a in args
-                   if a.startswith("--declared="))
+    trailing arguments: PATH, MODULE=ZONE, --declared=MODULE[@CALLERS]
+    and --headroom=BYTES.  The declared members are {origin: callers}."""
+    declared = OrderedDict(declared_member(a[len("--declared="):])
+                           for a in args if a.startswith("--declared="))
     heads = [a for a in args if a.startswith("--headroom=")]
     headroom = int(heads[-1][len("--headroom="):], 0) if heads else HEADROOM
     rest = [a for a in args if not a.startswith(("--declared=",
@@ -2090,7 +2219,9 @@ def main(argv):
                                 pins, pointers, headroom, zones,
                                 opts.get("overlays", ""),
                                 opts.get("datasegs", ""),
-                                int(opts.get("stack-top", "0xE000"), 0))
+                                int(opts.get("stack-top", "0xE000"), 0),
+                                [p for p in opts.get("private", "").split(":")
+                                 if p])
             else:
                 if set(opts) - {"board"}:
                     raise PlaceError("--%s= is Zephyr-80 Mk2 only" %

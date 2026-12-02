@@ -1,7 +1,7 @@
 """Executable zones on the Zephyr-80 Mk2 production image.
 
-The ezaccept programs (tests/target/process/ezaccept*.c, ezlow.c), built
-by `make BOARD=mk2`, run from the card at the shell:
+The ezaccept programs (tests/target/process/ezaccept*.c, ezdyn*.c,
+ezlow.c), built by `make BOARD=mk2`, run from the card at the shell:
 
 * ezaccept: a data zone and two CODE zones with three segments.  Overlay
   code doing file I/O into an open view, two CODE zones shown at once
@@ -13,6 +13,10 @@ by `make BOARD=mk2`, run from the card at the shell:
   Exit gives back every page, view and activation.
 * ezaccept deep: 17 nested veneer calls; the fatal exit (KOS_EFAULT) runs
   no target and leaves no activation, view or page behind.
+* ezdyn: a data-only CODE segment (DATASEGS= naming a CODE zone):
+  permanent code ENTERs its view, reads its image and zeroed storage,
+  writes it, LEAVEs, and reads it back by view and by handle; exit gives
+  back every page, view and activation.
 * ezlow: the 16/40/8 layout (stack top 4000h, a 40 KiB data zone): a
   view of a 40 KiB object, a card read into it and timer events; the
   replay measures the lowest stack pointer.
@@ -47,6 +51,8 @@ EZ_BIN = bytes(i & 0xFF for i in range(0x4000))
 EZACCEPT_ROWS = ("tokens-a", "tokens-b", "tokens-c", "view", "overlay-io",
                  "nested", "zones", "aba", "own", "large", "straddle",
                  "child", "refusals", "events-setup", "events")
+EZDYN_ROWS = ("info", "enter", "image", "leave", "write", "leave again",
+              "handle")
 EZLOW_ROWS = ("layout", "view", "read", "events-setup", "events")
 
 # Zephyr-80 only (docs/abi.md 8.3): names no Mk2 SDK header, library
@@ -118,6 +124,24 @@ class TestExecZones(Mk2ProgramCase):
         # The shell runs on.
         self.assertIn("ezaccept: PASS",
                       self.run_line(z, "/fs/ezaccept.exe", limit=BUDGET))
+
+    @unittest.skipUnless(built("ezdyn"), "make BOARD=mk2 builds ezdyn")
+    def test_a_data_only_segment_is_entered_by_permanent_code(self):
+        header = exepack.parse_header(program("ezdyn"))
+        self.assertEqual(header["zones"][0],
+                         exepack.zone_byte(4, 2, exepack.ZONE_USE_CODE))
+        z = self.boot({"EZDYN.EXE": program("ezdyn")})
+        self.idle(z)
+        free = self.free_pages(z)
+        before = self.pools(z)
+        out = self.run_line(z, "/fs/ezdyn.exe", limit=BUDGET)
+        self.assertNotIn("FAIL", out)
+        for row in EZDYN_ROWS:
+            self.assertIn("ezdyn: %s OK" % row, out, row)
+        self.assertIn("ezdyn: PASS", out)
+        self.assertEqual(self.status(out), 0, out)
+        self.assertEqual(self.free_pages(z), free)
+        self.assertEqual(self.pools(z), before)
 
     def test_the_low_stack_layout(self):
         data = program("ezlow")

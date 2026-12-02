@@ -114,6 +114,16 @@ def apps():
             files={"BENCH.BIN": bytes((i * 7) & 255
                                       for i in range(16384))},
             after=r"consistent|checksum|reads", budget=300_000_000),
+        App("RTBench", "rtbench", "/fs/rtbench.exe /fs/BENCH.BIN 11025 28",
+            r"RT clock 11025 Hz",
+            files={"BENCH.BIN": bytes((i * 7) & 255
+                                      for i in range(16384))},
+            after=r"per 512 B block|do not fit", budget=300_000_000),
+        App("RTBench", "rtbench", "/fs/rtbench.exe /fs/BENCH.BIN 0",
+            r"RT clock off", variant="off",
+            files={"BENCH.BIN": bytes((i * 7) & 255
+                                      for i in range(16384))},
+            after=r"per 512 B block|do not fit", budget=300_000_000),
         App("ColecoGo", "colecogo", "/fs/colecogo.exe",
             r"ColecoGo 0\.6 for KonaOS", after=r"usage: colecogo GAME\.ROM"),
         App("PCMPlay", "pcmplay", "/fs/pcmplay.exe /fs/L.PCM",

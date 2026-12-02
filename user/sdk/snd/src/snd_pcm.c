@@ -1,9 +1,10 @@
 /* KonaOS libsnd: PCM samples through the DAC (user/sdk/snd).
  *
- * The C half of the PCM path: the KPCM header, the staging buffer, the
- * page producer and the control and status calls.  The samples reach the
- * DAC from snd_pcm_rt.asm, the real-time handler, which runs in the RT
- * region at the stream's rate; codec 1's blocks decode in snd_pcm_dec.asm.
+ * The C half of the PCM path: the KPCM header, the staging reads, a pass's
+ * end and last page, and the control and status calls.  The samples reach
+ * the DAC from snd_pcm_rt.asm, the real-time handler, which runs in the RT
+ * region at the stream's rate; snd_pcm_dec.asm produces the whole pages
+ * (codec 1's blocks decode there) and keeps the played count.
  * docs/snd-sdk.md section 12 has the design.
  *
  * Two buffers sit between the source and the DAC.  The caller's staging
@@ -27,15 +28,12 @@
 #define PCM_RING_FIRST   0xF0u
 #define PCM_RING_TOP     0xFCu        /* exclusive: the state page    */
 #define PCM_STAGE_PAGES  4u           /* the RT-region staging buffer */
-/* The ring's end and size: 12 pages, or 8 with the staging buffer in the
- * RT region above them.  The producer holds one page less. */
-#define PCM_RING_END     pcm_ring_end
-#define PCM_RING_PAGES   (uint8_t)(pcm_ring_end - PCM_RING_FIRST)
-#define PCM_RING_FILL    (uint8_t)(pcm_ring_end - PCM_RING_FIRST - 1u)
+/* The ring's end: 12 pages, or 8 with the staging buffer in the RT
+ * region above them.  The producer holds one page less. */
+#define PCM_RING_END     snd_pcm_ring_end
 
 #define PCM_HEADER_SIZE  512u
 #define PCM_NAME_OFFSET  32u
-#define PCM_READ_UNIT    512u         /* reads stay sector-aligned */
 #define PCM_BLOCK_MAX    257u         /* a codec 1 raw block       */
 #define PCM_BLOCK_RAW    0u
 #define PCM_BLOCK_DPCM4  1u
@@ -47,6 +45,10 @@ extern const uint8_t snd_pcm_rt_out[];
 extern const uint8_t snd_pcm_rt_wr[];
 extern const uint8_t snd_pcm_rt_end[];
 void snd_pcm_dpcm4(const uint8_t *src, uint8_t *page);
+uint8_t snd_pcm_pages(void);
+void snd_pcm_count(void);
+uint16_t snd_pcm_want(void);
+void snd_pcm_got(uint16_t got);
 
 /* snd_pcm_dec.asm's predictor: the last sample decoded. */
 uint8_t snd_pcm_pred;
@@ -57,29 +59,33 @@ static uint8_t pcm_dac;
 static uint8_t pcm_rt_open;
 static uint8_t pcm_closed;            /* the closing silence page is in */
 static int pcm_card;                  /* the card handle PCM holds, or 0 */
-static uint8_t pcm_ring_end;          /* the ring's exclusive end page  */
-static volatile uint8_t *pcm_wr;      /* the handler's wr operand       */
 static kos_reader_t pcm_reader;
-/* The header's fields; the name stays in the stream (snd_pcm_get_info
- * reads it back), so it costs the program no memory. */
-static struct {
+static uint8_t pcm_gap;               /* 0: SND_PCM_GAP_US */
+
+/* The producer's and the counter's state, which snd_pcm_dec.asm's
+ * snd_pcm_pages and snd_pcm_count share (their layout is fixed there:
+ * the codec first in snd_pcm_hdr, snd_pcm_report a struct
+ * snd_pcm_status).  The header's fields; the name stays in the stream
+ * (snd_pcm_get_info reads it back), so it costs the program no memory. */
+struct {
 	uint8_t codec;
 	uint16_t rate;
 	uint32_t samples;
 	uint32_t payload;
-} pcm_info;
-static uint8_t *pcm_stage;
-static uint16_t pcm_stage_size;
-static uint16_t pcm_head;             /* staging: next byte to use      */
-static uint16_t pcm_tail;             /* staging: end of the data       */
-static uint32_t pcm_cursor;           /* the source offset to read next */
-static uint32_t pcm_unread;           /* payload bytes not yet read     */
-static uint32_t pcm_left;             /* samples this pass still owes  */
-static struct snd_pcm_status pcm_status;
-static uint8_t pcm_gap;               /* 0: SND_PCM_GAP_US */
-static uint8_t pcm_seen_rd;           /* rd's page at the last count    */
-static uint16_t pcm_seen_under;
-static uint32_t pcm_pages;            /* pages the handler moved past   */
+} snd_pcm_hdr;
+uint8_t snd_pcm_ring_end;             /* the ring's exclusive end page  */
+volatile uint8_t *snd_pcm_wr;         /* the handler's wr operand       */
+uint8_t *snd_pcm_stage;
+uint16_t snd_pcm_stage_size;
+uint16_t snd_pcm_head;                /* staging: next byte to use      */
+uint16_t snd_pcm_tail;                /* staging: end of the data       */
+uint32_t snd_pcm_left;                /* samples this pass still owes   */
+uint32_t snd_pcm_cursor;              /* the source offset to read next */
+uint32_t snd_pcm_unread;              /* payload bytes not yet read     */
+struct snd_pcm_status snd_pcm_report;
+uint8_t snd_pcm_seen_rd;              /* rd's page at the last count    */
+uint16_t snd_pcm_seen_under;
+uint32_t snd_pcm_pages_played;        /* pages the handler moved past   */
 
 static uint16_t pcm_u16(const uint8_t *at)
 {
@@ -105,100 +111,55 @@ static uint16_t pcm_word(volatile uint8_t *at)
 	return (uint16_t)(((uint16_t)hi << 8) | lo);
 }
 
-/* The played pages, from rd's moves since the last count (the ring holds
- * 12 pages, and service runs far more often than 12 pages play), and the
- * handler's underrun count into the 32-bit totals.  A replayed page does
- * not move rd. */
-static void pcm_count(void)
-{
-	uint8_t rd = PCM_RD_HI;
-	uint16_t under = pcm_word(PCM_UNDER);
-
-	pcm_pages += (uint8_t)(rd >= pcm_seen_rd
-			       ? rd - pcm_seen_rd
-			       : rd + PCM_RING_PAGES - pcm_seen_rd);
-	pcm_seen_rd = rd;
-	pcm_status.underruns += (uint32_t)(uint16_t)(under - pcm_seen_under)
-				<< 8;
-	pcm_seen_under = under;
-	pcm_status.played = (pcm_pages << 8) + PCM_RD_LO;
-}
-
-static uint8_t pcm_used(void)
-{
-	uint8_t rd = PCM_RD_HI;
-	uint8_t wr = *pcm_wr;
-
-	return (uint8_t)(wr >= rd ? wr - rd : wr + PCM_RING_PAGES - rd);
-}
-
 /* The next ring page is in place: publish it (one byte). */
 static void pcm_publish(void)
 {
-	uint8_t wr = (uint8_t)(*pcm_wr + 1u);
+	uint8_t wr = (uint8_t)(*snd_pcm_wr + 1u);
 
 	if (wr == PCM_RING_END) {
 		wr = PCM_RING_FIRST;
 	}
-	*pcm_wr = wr;
+	*snd_pcm_wr = wr;
 }
 
 static uint8_t *pcm_page(void)
 {
-	return (uint8_t *)((uint16_t)*pcm_wr << 8);
+	return (uint8_t *)((uint16_t)*snd_pcm_wr << 8);
 }
 
 /* Restart the payload: the next pass, from its first byte. */
 static void pcm_rewind(void)
 {
-	pcm_cursor = PCM_HEADER_SIZE;
-	pcm_unread = pcm_info.payload;
-	pcm_left = pcm_info.samples;
-	pcm_head = 0u;
-	pcm_tail = 0u;
+	snd_pcm_cursor = PCM_HEADER_SIZE;
+	snd_pcm_unread = snd_pcm_hdr.payload;
+	snd_pcm_left = snd_pcm_hdr.samples;
+	snd_pcm_head = 0u;
+	snd_pcm_tail = 0u;
 	snd_pcm_pred = 0x80u;
 }
 
 /* One read into staging: what fits, in whole read units, never past the
- * payload.  1 when it read, 0 when there was nothing to read, or the
- * reader's error. */
+ * payload (snd_pcm_want moves staging's rest to its start and sizes it;
+ * snd_pcm_got steps the offsets).  1 when it read, 0 when there was
+ * nothing to read, or the reader's error. */
 static int pcm_read(void)
 {
-	uint16_t room;
-	uint16_t want;
+	uint16_t want = snd_pcm_want();
 	int got;
 
-	if (pcm_unread == 0u) {
-		return 0;
-	}
-	if (pcm_head != 0u) {
-		uint16_t keep = (uint16_t)(pcm_tail - pcm_head);
-
-		memmove(pcm_stage, pcm_stage + pcm_head, keep);
-		pcm_head = 0u;
-		pcm_tail = keep;
-	}
-	room = (uint16_t)(pcm_stage_size - pcm_tail);
-	want = (uint16_t)(room & (uint16_t)~(PCM_READ_UNIT - 1u));
 	if (want == 0u) {
 		return 0;
 	}
-	if ((uint32_t)want > pcm_unread) {
-		want = (uint16_t)pcm_unread;
-	}
-	got = pcm_reader.read_at(pcm_reader.context, pcm_cursor,
-				 pcm_stage + pcm_tail, want);
-	++pcm_status.reads;
+	got = pcm_reader.read_at(pcm_reader.context, snd_pcm_cursor,
+				 snd_pcm_stage + snd_pcm_tail, want);
 	if (got < 0) {
 		return got;
 	}
 	if (got == 0) {
-		pcm_unread = 0u;        /* the source ended early */
+		snd_pcm_unread = 0u;    /* the source ended early */
 		return 0;
 	}
-	pcm_tail = (uint16_t)(pcm_tail + (uint16_t)got);
-	pcm_cursor += (uint32_t)got;
-	pcm_unread -= (uint32_t)got;
+	snd_pcm_got((uint16_t)got);
 	return 1;
 }
 
@@ -206,17 +167,17 @@ static int pcm_read(void)
  * them already. */
 static uint16_t pcm_need(void)
 {
-	uint16_t have = (uint16_t)(pcm_tail - pcm_head);
+	uint16_t have = (uint16_t)(snd_pcm_tail - snd_pcm_head);
 	uint16_t need;
 
-	if (pcm_info.codec == SND_PCM_CODEC_U8) {
-		need = pcm_left < 256u ? (uint16_t)pcm_left : 256u;
+	if (snd_pcm_hdr.codec == SND_PCM_CODEC_U8) {
+		need = snd_pcm_left < 256u ? (uint16_t)snd_pcm_left : 256u;
 	} else if (have < 2u) {
 		need = 2u;
-	} else if (pcm_stage[pcm_head] == PCM_BLOCK_RAW) {
+	} else if (snd_pcm_stage[snd_pcm_head] == PCM_BLOCK_RAW) {
 		need = PCM_BLOCK_MAX;
 	} else {
-		need = (uint16_t)(pcm_stage[pcm_head + 1u] + 3u);
+		need = (uint16_t)(snd_pcm_stage[snd_pcm_head + 1u] + 3u);
 	}
 	return have >= need ? 0u : need;
 }
@@ -226,18 +187,18 @@ static uint16_t pcm_need(void)
 static int pcm_produce(void)
 {
 	uint8_t *page = pcm_page();
-	const uint8_t *at = pcm_stage + pcm_head;
-	uint16_t n = pcm_left < 256u ? (uint16_t)pcm_left : 256u;
+	const uint8_t *at = snd_pcm_stage + snd_pcm_head;
+	uint16_t n = snd_pcm_left < 256u ? (uint16_t)snd_pcm_left : 256u;
 
-	if (pcm_info.codec == SND_PCM_CODEC_U8) {
+	if (snd_pcm_hdr.codec == SND_PCM_CODEC_U8) {
 		memcpy(page, at, n);
-		pcm_head = (uint16_t)(pcm_head + n);
+		snd_pcm_head = (uint16_t)(snd_pcm_head + n);
 	} else if (at[0] == PCM_BLOCK_RAW) {
 		memcpy(page, at + 1, 256u);
-		pcm_head = (uint16_t)(pcm_head + PCM_BLOCK_MAX);
+		snd_pcm_head = (uint16_t)(snd_pcm_head + PCM_BLOCK_MAX);
 	} else if (at[0] == PCM_BLOCK_DPCM4) {
 		snd_pcm_dpcm4(at + 2, page);
-		pcm_head = (uint16_t)(pcm_head + at[1] + 3u);
+		snd_pcm_head = (uint16_t)(snd_pcm_head + at[1] + 3u);
 	} else {
 		return -KOS_EIO;
 	}
@@ -245,10 +206,10 @@ static int pcm_produce(void)
 		/* The stream's last page: its final sample holds. */
 		memset(page + n, page[n - 1u], (uint16_t)(256u - n));
 	}
-	if (pcm_info.codec != SND_PCM_CODEC_U8) {
+	if (snd_pcm_hdr.codec != SND_PCM_CODEC_U8) {
 		snd_pcm_pred = page[255];
 	}
-	pcm_left -= n;
+	snd_pcm_left -= n;
 	pcm_publish();
 	return 0;
 }
@@ -268,22 +229,24 @@ static int pcm_fill(uint8_t reads)
 {
 	int result;
 
-	while (pcm_closed == 0u && pcm_used() < PCM_RING_FILL) {
-		if (pcm_left == 0u) {
+	/* snd_pcm_pages produces the whole pages staging holds, and is 0
+	 * when the ring is full; the rest of a pass is here. */
+	while (pcm_closed == 0u && snd_pcm_pages() != 0u) {
+		if (snd_pcm_left == 0u) {
 			if ((pcm_flags & SND_PCM_LOOP) != 0u &&
-			    pcm_info.samples != 0u) {
+			    snd_pcm_hdr.samples != 0u) {
 				pcm_rewind();
-				++pcm_status.loops;
+				++snd_pcm_report.loops;
 				continue;
 			}
 			pcm_close_stream();
 			break;
 		}
 		if (pcm_need() != 0u) {
-			if (pcm_unread == 0u) {
+			if (snd_pcm_unread == 0u) {
 				/* The source ended inside the stream: what is
 				 * there plays, then the end. */
-				pcm_left = 0u;
+				snd_pcm_left = 0u;
 				continue;
 			}
 			if (reads == 0u) {
@@ -306,7 +269,7 @@ static int pcm_fill(uint8_t reads)
 
 static void pcm_fail(int error)
 {
-	pcm_status.last_error = error;
+	snd_pcm_report.last_error = error;
 	(void)snd_pcm_stop();
 	pcm_state = SND_PCM_ERROR;
 }
@@ -327,7 +290,7 @@ int snd_pcm_open(const kos_reader_t *source, void *buffer, uint16_t size)
 	    (buffer != (void *)0 && size < SND_PCM_STAGE_MIN)) {
 		return -KOS_EINVAL;
 	}
-	pcm_ring_end = PCM_RING_TOP;
+	snd_pcm_ring_end = PCM_RING_TOP;
 	if (buffer == (void *)0) {
 		/* Stage in the RT region, above a smaller ring: the region is
 		 * not ours to write while another program holds it. */
@@ -336,8 +299,8 @@ int snd_pcm_open(const kos_reader_t *source, void *buffer, uint16_t size)
 		if (rt_info(&rt) < 0 || rt.held == KOS_RT_OTHER) {
 			return -KOS_EBUSY;
 		}
-		pcm_ring_end = (uint8_t)(PCM_RING_TOP - PCM_STAGE_PAGES);
-		buffer = (void *)((uint16_t)pcm_ring_end << 8);
+		snd_pcm_ring_end = (uint8_t)(PCM_RING_TOP - PCM_STAGE_PAGES);
+		buffer = (void *)((uint16_t)snd_pcm_ring_end << 8);
 		size = (uint16_t)PCM_STAGE_PAGES << 8;
 	}
 	/* The session's card, or the card held for the stream alone. */
@@ -384,22 +347,22 @@ int snd_pcm_open(const kos_reader_t *source, void *buffer, uint16_t size)
 		result = -KOS_ENOTSUP;
 		goto refuse;
 	}
-	pcm_info.codec = raw[5];
+	snd_pcm_hdr.codec = raw[5];
 	{
 		uint32_t rate = pcm_u32(raw + 8);
 
 		if (rate < SND_PCM_RATE_MIN || rate > SND_PCM_RATE_MAX) {
 			goto refuse;
 		}
-		pcm_info.rate = (uint16_t)rate;
+		snd_pcm_hdr.rate = (uint16_t)rate;
 	}
-	pcm_info.samples = pcm_u32(raw + 12);
-	pcm_info.payload = pcm_u32(raw + 16);
+	snd_pcm_hdr.samples = pcm_u32(raw + 12);
+	snd_pcm_hdr.payload = pcm_u32(raw + 16);
 	if (pcm_u32(raw + 20) != (uint32_t)PCM_HEADER_SIZE ||
 	    pcm_u16(raw + 24) != PCM_HEADER_SIZE ||
-	    (pcm_info.codec == SND_PCM_CODEC_U8 &&
-	     pcm_info.payload != pcm_info.samples) ||
-	    pcm_info.payload > source->size - PCM_HEADER_SIZE) {
+	    (snd_pcm_hdr.codec == SND_PCM_CODEC_U8 &&
+	     snd_pcm_hdr.payload != snd_pcm_hdr.samples) ||
+	    snd_pcm_hdr.payload > source->size - PCM_HEADER_SIZE) {
 		goto refuse;
 	}
 	for (i = 0u; i < SND_PCM_NAME_SIZE; ++i) {
@@ -412,15 +375,15 @@ int snd_pcm_open(const kos_reader_t *source, void *buffer, uint16_t size)
 	}
 
 	pcm_reader = *source;
-	pcm_stage = raw;
-	pcm_stage_size = size;
+	snd_pcm_stage = raw;
+	snd_pcm_stage_size = size;
 	pcm_dac = card.dac_port;
 	pcm_flags = 0u;
 	pcm_rt_open = 0u;
-	memset(&pcm_status, 0, sizeof(pcm_status));
+	memset(&snd_pcm_report, 0, sizeof(snd_pcm_report));
 	pcm_rewind();
 	pcm_state = SND_PCM_OPEN;
-	pcm_status.state = SND_PCM_OPEN;
+	snd_pcm_report.state = SND_PCM_OPEN;
 	snd_pcm_closer = snd_pcm_close;
 	return 0;
 
@@ -439,10 +402,10 @@ int snd_pcm_get_info(struct snd_pcm_info *out)
 	if (out == (struct snd_pcm_info *)0 || pcm_state == SND_PCM_IDLE) {
 		return -KOS_EINVAL;
 	}
-	out->codec = pcm_info.codec;
-	out->rate = pcm_info.rate;
-	out->samples = pcm_info.samples;
-	out->payload = pcm_info.payload;
+	out->codec = snd_pcm_hdr.codec;
+	out->rate = snd_pcm_hdr.rate;
+	out->samples = snd_pcm_hdr.samples;
+	out->payload = snd_pcm_hdr.payload;
 	result = kos_reader_read_full(&pcm_reader, PCM_NAME_OFFSET, out->name,
 				      SND_PCM_NAME_SIZE);
 	if (result < 0) {
@@ -469,17 +432,17 @@ static int pcm_install(void)
 	}
 	memcpy(PCM_RT_AT, snd_pcm_rt_image, size);
 	PCM_RT_AT[(uint16_t)(snd_pcm_rt_out - snd_pcm_rt_image) + 1u] = pcm_dac;
-	pcm_wr = PCM_RT_AT + (uint16_t)(snd_pcm_rt_wr - snd_pcm_rt_image) + 1u;
+	snd_pcm_wr = PCM_RT_AT + (uint16_t)(snd_pcm_rt_wr - snd_pcm_rt_image) + 1u;
 	PCM_RD_LO = 0u;
 	PCM_RD_HI = PCM_RING_FIRST;
-	*pcm_wr = PCM_RING_FIRST;
+	*snd_pcm_wr = PCM_RING_FIRST;
 	PCM_RT_AT[(uint16_t)(snd_pcm_rt_end - snd_pcm_rt_image) + 1u] =
-		pcm_ring_end;
+		snd_pcm_ring_end;
 	PCM_EOF = 0u;
 	memset((void *)PCM_UNDER, 0, 4u);   /* UNDER, DRAIN */
-	pcm_seen_rd = PCM_RING_FIRST;
-	pcm_seen_under = 0u;
-	pcm_pages = 0u;
+	snd_pcm_seen_rd = PCM_RING_FIRST;
+	snd_pcm_seen_under = 0u;
+	snd_pcm_pages_played = 0u;
 	pcm_closed = 0u;
 	return 0;
 }
@@ -500,7 +463,7 @@ int snd_pcm_prepare(void)
 	}
 	result = pcm_fill(0xFFu);
 	if (result < 0) {
-		pcm_status.last_error = result;
+		snd_pcm_report.last_error = result;
 		pcm_state = SND_PCM_ERROR;
 		return result;
 	}
@@ -518,7 +481,7 @@ int snd_pcm_play(uint8_t flags)
 		return result;
 	}
 	(void)rt_gap(pcm_gap != 0u ? pcm_gap : SND_PCM_GAP_US);
-	result = rt_open(PCM_RT_AT, pcm_info.rate);
+	result = rt_open(PCM_RT_AT, snd_pcm_hdr.rate);
 	if (result < 0) {
 		return result;
 	}
@@ -543,7 +506,7 @@ int snd_pcm_service(void)
 	if (pcm_state != SND_PCM_PLAYING) {
 		return pcm_state;
 	}
-	pcm_count();
+	snd_pcm_count();
 	if (pcm_closed != 0u) {
 		if (pcm_word(PCM_DRAIN) != 0u) {
 			(void)snd_pcm_stop();     /* the end has played */
@@ -595,7 +558,7 @@ static void pcm_halt(void)
 {
 	(void)rt_close();
 	pcm_rt_open = 0u;
-	pcm_count();
+	snd_pcm_count();
 	pcm_glide(pcm_last(), 0x80u);
 }
 
@@ -612,7 +575,7 @@ int snd_pcm_pause(void)
 	if (result < 0) {
 		return result;
 	}
-	pcm_count();
+	snd_pcm_count();
 	pcm_glide(pcm_last(), 0x80u);
 	pcm_state = SND_PCM_PAUSED;
 	return 0;
@@ -627,7 +590,7 @@ int snd_pcm_resume(void)
 	}
 	/* Back up to the next sample from the midpoint, then the clock. */
 	pcm_glide(0x80u, *(uint8_t *)(((uint16_t)PCM_RD_HI << 8) | PCM_RD_LO));
-	result = rt_rate(pcm_info.rate);
+	result = rt_rate(snd_pcm_hdr.rate);
 	if (result < 0) {
 		pcm_glide(*(uint8_t *)(((uint16_t)PCM_RD_HI << 8) | PCM_RD_LO),
 			  0x80u);
@@ -660,7 +623,7 @@ void snd_pcm_close(void)
 	}
 	pcm_reader.context = (void *)0;
 	pcm_reader.read_at = (kos_read_at_fn)0;
-	pcm_stage = (uint8_t *)0;
+	snd_pcm_stage = (uint8_t *)0;
 }
 
 int snd_pcm_get_status(struct snd_pcm_status *out)
@@ -669,9 +632,9 @@ int snd_pcm_get_status(struct snd_pcm_status *out)
 		return -KOS_EINVAL;
 	}
 	if (pcm_rt_open != 0u) {
-		pcm_count();
+		snd_pcm_count();
 	}
-	pcm_status.state = pcm_state;
-	*out = pcm_status;
+	snd_pcm_report.state = pcm_state;
+	*out = snd_pcm_report;
 	return 0;
 }

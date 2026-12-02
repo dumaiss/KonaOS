@@ -99,7 +99,90 @@ class CoreState(ctypes.Structure):
                  ("dat_strict", ctypes.c_int32),
                  ("dat", ctypes.c_int32 * 16),
                  ("phys", ctypes.c_void_p),
-                 ("phys_len", ctypes.c_int64)])
+                 ("phys_len", ctypes.c_int64),
+                 ("prof", ctypes.c_void_p)])
+
+
+# The optional profiler (z80core.h, struct core_prof): Mk2 only.
+PROF_PHYS = 1 << 20
+PROF_CTX_MAX = 16
+PROF_CLASSES = 8
+MASK_OWNER_NMI = PROF_PHYS
+
+
+class ProfState(ctypes.Structure):
+    _fields_ = ([(name, ctypes.c_int32) for name in
+                 ("enabled", "ctx", "nctx", "nmi_ctx", "irq_ctx",
+                  "nmi_depth", "irq_depth", "masked")] +
+                [("mask_start", ctypes.c_int64),
+                 ("mask_owner", ctypes.c_int32),
+                 ("mask_worst_owner", ctypes.c_int32)] +
+                [(name, ctypes.c_int64) for name in
+                 ("mask_worst", "mask_worst_start", "mask_total",
+                  "mask_sections", "nmi_takes", "irq_takes")] +
+                [("accept_t", ctypes.c_int64 * 2),
+                 ("idle_t", ctypes.c_int64 * PROF_CTX_MAX),
+                 ("cls_t", (ctypes.c_int64 * PROF_CLASSES) * PROF_CTX_MAX),
+                 ("t", ctypes.c_void_p),
+                 ("n", ctypes.c_void_p),
+                 ("cls", ctypes.c_void_p),
+                 ("mask_t", ctypes.c_void_p),
+                 ("mask_n", ctypes.c_void_p),
+                 ("mask_max", ctypes.c_void_p),
+                 ("merged_ticks", ctypes.c_int64),
+                 ("merged_pa", ctypes.c_int32),
+                 ("pad", ctypes.c_int32)])
+
+
+class Profile:
+    """A profiler attached to a Mk2 `Z80` (`z.profile = Profile(z, n)`
+    or `Profile(z, n).attach()`): `nctx` host contexts plus the two the
+    core selects itself, `nmi_ctx` and `irq_ctx` (the last two).  The
+    arrays are the C core's own memory; `enabled` starts it, `ctx`
+    selects the host context, `cls` (a bytearray view) classes physical
+    addresses.  Detached it costs the core one test a step."""
+
+    def __init__(self, z, nctx):
+        if z.board != "mk2":
+            raise ValueError("the profiler models the Mk2 board only")
+        total = nctx + 2
+        if total > PROF_CTX_MAX:
+            raise ValueError("at most %d host contexts" % (PROF_CTX_MAX - 2))
+        self.z = z
+        self.state = ProfState()
+        self.state.nctx = total
+        self.state.nmi_ctx = nctx
+        self.state.irq_ctx = nctx + 1
+        self._t = (ctypes.c_uint64 * (total * PROF_PHYS))()
+        self._n = (ctypes.c_uint32 * PROF_PHYS)()
+        self._cls = (ctypes.c_uint8 * PROF_PHYS)()
+        self._mask_t = (ctypes.c_uint64 * (PROF_PHYS + 1))()
+        self._mask_n = (ctypes.c_uint32 * (PROF_PHYS + 1))()
+        self._mask_max = (ctypes.c_uint32 * (PROF_PHYS + 1))()
+        for name in ("t", "n", "cls", "mask_t", "mask_n", "mask_max"):
+            setattr(self.state, name,
+                    ctypes.addressof(getattr(self, "_" + name)))
+        self.cls = memoryview(self._cls).cast("B")
+
+    def attach(self):
+        self.z._c.prof = ctypes.addressof(self.state)
+        object.__setattr__(self.z, "_profile", self)
+        return self
+
+    def detach(self):
+        self.z._c.prof = None
+        object.__setattr__(self.z, "_profile", None)
+
+    def arrays(self):
+        """(t, n, mask_t, mask_n, mask_max) as numpy arrays over the
+        core's memory: t is [contexts][PROF_PHYS]."""
+        import numpy
+        total = self.state.nctx
+        return (numpy.ctypeslib.as_array(self._t).reshape(total, PROF_PHYS),
+                numpy.ctypeslib.as_array(self._n),
+                numpy.ctypeslib.as_array(self._mask_t),
+                numpy.ctypeslib.as_array(self._mask_n),
+                numpy.ctypeslib.as_array(self._mask_max))
 
 
 _lib = None
@@ -277,7 +360,7 @@ def make_core_class(Machine, Ctc, tables):
     class MapperView(Machine.Mapper):
         """A Mk2Mapper whose state lives in the C core and whose
         translation runs there; reset, I/O decode and the entry pattern
-        are the Python reference's."""
+        are Mk2Mapper's (z80sim.py)."""
 
         def __init__(self, cpu, seed, strict):
             object.__setattr__(self, "_cpu", cpu)

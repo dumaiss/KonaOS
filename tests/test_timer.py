@@ -600,14 +600,17 @@ class IrqCostProbe:
 class CountsProbe:
     """The T-state of every `_timer_counts_now` entry: a program's own
     readings bracket the work between them, so two entries give the
-    model's clock for exactly the span the program timed."""
+    model's clock for exactly the span the program timed.  The entry's
+    address is the driver page's (MaskWindowProbe.DRIVER_WINDOW): other
+    code runs at the same address under other latches."""
 
     def __init__(self, entry):
         self.entry = entry
         self.calls = []
 
     def __call__(self, z):
-        if z.pc == self.entry:
+        if z.pc == self.entry and \
+                (z.latch & 0xF8) == MaskWindowProbe.DRIVER_WINDOW:
             self.calls.append(z.tstates)
 
 

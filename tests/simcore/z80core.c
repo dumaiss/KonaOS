@@ -1,11 +1,15 @@
-/* The simulator's Z80 core in C: see z80core.h.
+/* The simulator's Z80 core: the only Z80 interpreter the tests run (see
+ * z80core.h; tests/simcore/core.py is its Python side, tests/z80sim.py the
+ * board around it).
  *
- * Every branch below mirrors a branch of tests/z80sim.py in the same
- * order (Z80.step, step_ed, step_cb, step_prefix, alu, _logic, ...).
- * Where the model differs from silicon (approximated flags, XOR A
- * leaving F alone, unsupported encodings) this file copies the model.
+ * The core follows silicon: documented flags for every instruction it
+ * implements, and the undocumented bits 3 and 5 for the accumulator ALU
+ * group (the result, or the operand for CP).  Where it differs: bits 3 and
+ * 5 of every other instruction keep their old value, INI/OUTI/OTIR set Z
+ * and N only, R is a cycle counter, LDIR/LDDR with BC=0 copy nothing, and
+ * encodings no source uses stop the run (unsupported).
  * A failed callback or access sets c->err and the step returns at once
- * (CK), as the Python core stops at the raise.
+ * (CK).
  */
 
 #include <stdio.h>
@@ -524,6 +528,7 @@ static int64_t opcode_cost(struct core *c)
 
 static void accept_pending(struct core *c)
 {
+	if (c->prof != NULL) c->prof->irq_takes += 1;
 	c->int_pending = 0;
 	c->iff1 = 0;
 	c->iff2 = 0;
@@ -583,9 +588,11 @@ static int cond(struct core *c, int cc)
 
 /* ---- arithmetic ----------------------------------------------------- */
 
-#define L_NONE 0
+#define L_NONE 0	/* OR, XOR */
 #define L_SUB 1
 #define L_ADD 2
+#define L_AND 3
+#define L_CP 4		/* SUB without the result; bits 3, 5 from the operand */
 
 static int logic(struct core *c, int raw, int kind, int operand, int left)
 {
@@ -593,7 +600,8 @@ static int logic(struct core *c, int raw, int kind, int operand, int left)
 
 	SET_ZF(res == 0);
 	SET_SNF((res & 0x80) != 0);
-	if (kind == L_SUB) {
+	c->f = (c->f & ~0x28) | ((kind == L_CP ? operand : res) & 0x28);
+	if (kind == L_SUB || kind == L_CP) {
 		sf(c, 0x10, ((left ^ operand ^ res) & 0x10) != 0);
 		sf(c, 0x02, 1);
 		SET_CF(raw < 0);
@@ -604,7 +612,7 @@ static int logic(struct core *c, int raw, int kind, int operand, int left)
 		SET_CF(raw > 0xFF);
 		SET_PV(((left ^ res) & (operand ^ res) & 0x80) != 0);
 	} else {
-		sf(c, 0x10, 0);
+		sf(c, 0x10, kind == L_AND);
 		sf(c, 0x02, 0);
 		SET_CF(0);
 		SET_PV((popcount8(res) & 1) == 0);
@@ -649,7 +657,49 @@ static int add16(struct core *c, int hl, int rr)
 	int res = hl + rr;
 
 	sf(c, 1, (res & 0x10000) != 0);
+	sf(c, 0x10, ((hl ^ rr ^ res) & 0x1000) != 0);
+	sf(c, 0x02, 0);
 	return res & 0xFFFF;
+}
+
+/* S, Z, P/V from the shifted value, H and N reset (CB shifts, rotates). */
+static void rot_flags(struct core *c, int value)
+{
+	SET_ZF(value == 0);
+	SET_SNF((value & 0x80) != 0);
+	SET_PV((popcount8(value) & 1) == 0);
+	sf(c, 0x10, 0);
+	sf(c, 0x02, 0);
+}
+
+/* BIT: Z from the bit, P/V as Z, S from bit 7, H set, N reset. */
+static void bit_flags(struct core *c, int value, int bit)
+{
+	int set = (value >> bit) & 1;
+
+	SET_ZF(!set);
+	SET_PV(!set);
+	SET_SNF(set && bit == 7);
+	sf(c, 0x10, 1);
+	sf(c, 0x02, 0);
+}
+
+/* RLCA, RRCA, RLA, RRA: C from the shifted-out bit, H and N reset. */
+static void acc_rot_flags(struct core *c, int cbit)
+{
+	SET_CF(cbit);
+	sf(c, 0x10, 0);
+	sf(c, 0x02, 0);
+}
+
+/* LD A,I and LD A,R: S, Z from A, H and N reset, P/V from IFF2. */
+static void ld_a_ir_flags(struct core *c)
+{
+	SET_ZF(c->a == 0);
+	SET_SNF((c->a & 0x80) != 0);
+	sf(c, 0x10, 0);
+	sf(c, 0x02, 0);
+	sf(c, 0x04, c->iff2);
 }
 
 static void alu(struct core *c, int op)
@@ -668,10 +718,10 @@ static void alu(struct core *c, int op)
 	else if (grp == 0x88) add8(c, v, CF ? 1 : 0);
 	else if (grp == 0x90) sub8(c, v, 0);
 	else if (grp == 0x98) sub8(c, v, CF ? 1 : 0);
-	else if (grp == 0xA0) c->a = logic(c, c->a & v, L_NONE, 0, 0);
+	else if (grp == 0xA0) c->a = logic(c, c->a & v, L_AND, 0, 0);
 	else if (grp == 0xA8) c->a = logic(c, c->a ^ v, L_NONE, 0, 0);
 	else if (grp == 0xB0) c->a = logic(c, c->a | v, L_NONE, 0, 0);
-	else if (grp == 0xB8) logic(c, c->a - v, L_SUB, v, c->a);
+	else if (grp == 0xB8) logic(c, c->a - v, L_CP, v, c->a);
 	else {
 		char msg[64];
 
@@ -703,6 +753,9 @@ static int rot(struct core *c, int grp, int value)
 	} else if (grp == 5) {
 		cbit = value & 1;
 		value = (value >> 1) | (value & 0x80);
+	} else if (grp == 6) {
+		cbit = (value >> 7) & 1;
+		value = ((value << 1) | 1) & 0xFF;
 	} else {
 		cbit = value & 1;
 		value = value >> 1;
@@ -735,7 +788,9 @@ static void step_ed(struct core *c)
 			c->c = bc & 0xFF;
 			c->cycles += 1;
 		}
-		SET_ZF(0);
+		sf(c, 0x10, 0);
+		sf(c, 0x02, 0);
+		sf(c, 0x04, 0);
 	} else if (op == 0xB8) {
 		bc = (c->b << 8) | c->c;
 		while (bc) {
@@ -757,6 +812,7 @@ static void step_ed(struct core *c)
 		sf(c, 0x04, 0);
 	} else if (op == 0xB1) {
 		int found = 0;
+		int res;
 
 		bc = (c->b << 8) | c->c;
 		for (;;) {
@@ -771,8 +827,11 @@ static void step_ed(struct core *c)
 			}
 			if (bc == 0) break;
 		}
+		res = (c->a - value) & 0xFF;
 		c->b = bc >> 8;
 		c->c = bc & 0xFF;
+		SET_SNF((res & 0x80) != 0);
+		sf(c, 0x10, ((c->a ^ value ^ res) & 0x10) != 0);
 		sf(c, 0x40, found);
 		sf(c, 0x04, bc != 0);
 		sf(c, 0x02, 1);
@@ -825,10 +884,10 @@ static void step_ed(struct core *c)
 		c->i = c->a;
 	} else if (op == 0x57) {
 		c->a = c->i;
-		sf(c, 0x04, c->iff2);
+		ld_a_ir_flags(c);
 	} else if (op == 0x5F) {
 		c->a = (int32_t)(c->cycles & 0x7F);
-		sf(c, 0x04, c->iff2);
+		ld_a_ir_flags(c);
 	} else if (op == 0x46 || op == 0x56 || op == 0x5E) {
 		c->im = op == 0x46 ? 0 : op == 0x56 ? 1 : 2;
 	} else if (op == 0x4D || op == 0x45) {
@@ -839,18 +898,26 @@ static void step_ed(struct core *c)
 		   op == 0x4A || op == 0x5A || op == 0x6A || op == 0x7A) {
 		int rr = (op >> 4) & 3;
 		int carry = CF ? 1 : 0;
+		int left = HL;
+		int right = get_rr(c, rr);
 		int res;
 
 		if (op & 0x08) {
-			res = HL + get_rr(c, rr) + carry;
+			res = left + right + carry;
 			SET_CF(res > 0xFFFF);
+			sf(c, 0x02, 0);
 		} else {
-			res = HL - get_rr(c, rr) - carry;
+			res = left - right - carry;
 			SET_CF(res < 0);
+			sf(c, 0x02, 1);
 		}
-		set_hl(c, res & 0xFFFF);
-		SET_ZF(HL == 0);
-		SET_SNF((HL & 0x8000) != 0);
+		res &= 0xFFFF;
+		set_hl(c, res);
+		SET_ZF(res == 0);
+		SET_SNF((res & 0x8000) != 0);
+		sf(c, 0x10, ((left ^ right ^ res) & 0x1000) != 0);
+		SET_PV((op & 0x08) ? (((left ^ res) & (right ^ res) & 0x8000) != 0)
+				   : (((left ^ right) & (left ^ res) & 0x8000) != 0));
 	} else if (op == 0xA2) {
 		value = io_in(c, c->c);
 		CK;
@@ -899,6 +966,8 @@ static void step_ed(struct core *c)
 		SET_ZF(value == 0);
 		SET_SNF((value & 0x80) != 0);
 		SET_PV(parity(value));
+		sf(c, 0x10, 0);
+		sf(c, 0x02, 0);
 	} else if ((op & 0xC7) == 0x41) {
 		int code = (op >> 3) & 7;
 
@@ -947,12 +1016,10 @@ static void step_cb(struct core *c)
 		} else {
 			*reg8(c, r) = value;
 		}
-		SET_ZF(value == 0);
-		SET_SNF((value & 0x80) != 0);
-		SET_PV((popcount8(value) & 1) == 0);
+		rot_flags(c, value);
 	} else if (op < 0x80) {
 		bit = (op >> 3) & 7;
-		SET_ZF(!((value >> bit) & 1));
+		bit_flags(c, value, bit);
 	} else if (op < 0xC0) {
 		bit = (op >> 3) & 7;
 		value = value & ~(1 << bit) & 0xFF;
@@ -999,12 +1066,10 @@ static void step_prefix(struct core *c, int op)
 			CK;
 			r = op3 & 7;
 			if (r != 6) *reg8(c, r) = v;
-			SET_ZF(v == 0);
-			SET_SNF((v & 0x80) != 0);
-			SET_PV((popcount8(v) & 1) == 0);
+			rot_flags(c, v);
 		} else if (op3 < 0x80) {
 			bit = (op3 >> 3) & 7;
-			SET_ZF(!((v >> bit) & 1));
+			bit_flags(c, v, bit);
 		} else if (op3 < 0xC0) {
 			bit = (op3 >> 3) & 7;
 			wr(c, addr, v & ~(1 << bit) & 0xFF);
@@ -1046,10 +1111,8 @@ static void step_prefix(struct core *c, int op)
 		c->sp = reg;
 	} else if (op2 == 0x09 || op2 == 0x19 || op2 == 0x29 || op2 == 0x39) {
 		int rr = (op2 >> 4) & 3;
-		int res = reg + (rr == 2 ? reg : get_rr(c, rr));
 
-		set_index(c, op, res & 0xFFFF);
-		sf(c, 1, (res & 0x10000) != 0);
+		set_index(c, op, add16(c, reg, rr == 2 ? reg : get_rr(c, rr)));
 	} else if (op2 == 0x36) {
 		int n;
 
@@ -1082,10 +1145,10 @@ static void step_prefix(struct core *c, int op)
 		else if (grp == 0x88) add8(c, v, CF ? 1 : 0);
 		else if (grp == 0x90) sub8(c, v, 0);
 		else if (grp == 0x98) sub8(c, v, CF ? 1 : 0);
-		else if (grp == 0xA0) c->a = logic(c, c->a & v, L_NONE, 0, 0);
+		else if (grp == 0xA0) c->a = logic(c, c->a & v, L_AND, 0, 0);
 		else if (grp == 0xA8) c->a = logic(c, c->a ^ v, L_NONE, 0, 0);
 		else if (grp == 0xB0) c->a = logic(c, c->a | v, L_NONE, 0, 0);
-		else logic(c, c->a - v, L_SUB, 0, 0);
+		else logic(c, c->a - v, L_CP, v, c->a);
 	} else if (op2 == 0x34 || op2 == 0x35) {
 		int old;
 
@@ -1136,19 +1199,19 @@ static void step_op(struct core *c, int op)
 	} else if (op == 0x07) {
 		v = (c->a >> 7) & 1;
 		c->a = ((c->a << 1) | v) & 0xFF;
-		SET_CF(v);
+		acc_rot_flags(c, v);
 	} else if (op == 0x0F) {
 		v = c->a & 1;
 		c->a = ((c->a >> 1) | (v << 7)) & 0xFF;
-		SET_CF(v);
+		acc_rot_flags(c, v);
 	} else if (op == 0x17) {
 		v = (c->a >> 7) & 1;
 		c->a = ((c->a << 1) | (CF ? 1 : 0)) & 0xFF;
-		SET_CF(v);
+		acc_rot_flags(c, v);
 	} else if (op == 0x1F) {
 		v = c->a & 1;
 		c->a = ((c->a >> 1) | ((CF ? 1 : 0) << 7)) & 0xFF;
-		SET_CF(v);
+		acc_rot_flags(c, v);
 	} else if (op == 0x76) {
 		c->halted = 1;
 	} else if (op == 0xF3) {
@@ -1301,10 +1364,7 @@ static void step_op(struct core *c, int op)
 		if (op == 0x34) inc_flags(c, old, v);
 		else dec_flags(c, old, v);
 	} else if (op == 0x39) {
-		int res = HL + c->sp;
-
-		set_hl(c, res);
-		sf(c, 1, (res & 0x10000) != 0);
+		set_hl(c, add16(c, HL, c->sp));
 	} else if (is_ld_reg(op)) {
 		ld_reg(c, op);
 	} else if (op == 0x46 || op == 0x4E || op == 0x56 || op == 0x5E ||
@@ -1341,14 +1401,20 @@ static void step_op(struct core *c, int op)
 		*reg8(c, (op >> 3) & 7) = v;
 	} else if (op == 0x2F) {
 		c->a ^= 0xFF;
+		sf(c, 0x10, 1);
+		sf(c, 0x02, 1);
 	} else if (op == 0x37) {
 		SET_CF(1);
+		sf(c, 0x10, 0);
+		sf(c, 0x02, 0);
 	} else if (op == 0x3F) {
+		sf(c, 0x10, CF);
 		SET_CF(CF ^ 1);
+		sf(c, 0x02, 0);
 	} else if (op == 0xAF) {
-		c->a = 0;
+		c->a = logic(c, c->a ^ c->a, L_NONE, 0, 0);
 	} else if (op == 0xA7) {
-		logic(c, c->a & c->a, L_NONE, 0, 0);
+		logic(c, c->a & c->a, L_AND, 0, 0);
 	} else if (op == 0xB7) {
 		logic(c, c->a | c->a, L_NONE, 0, 0);
 	} else if (op >= 0x80 && op <= 0xBF) {
@@ -1356,13 +1422,13 @@ static void step_op(struct core *c, int op)
 	} else if (op == 0xE6 || op == 0xEE || op == 0xF6) {
 		v = fetch(c);
 		CK;
-		if (op == 0xE6) c->a = logic(c, c->a & v, L_NONE, 0, 0);
+		if (op == 0xE6) c->a = logic(c, c->a & v, L_AND, 0, 0);
 		else if (op == 0xEE) c->a = logic(c, c->a ^ v, L_NONE, 0, 0);
 		else c->a = logic(c, c->a | v, L_NONE, 0, 0);
 	} else if (op == 0xFE) {
 		v = fetch(c);
 		CK;
-		logic(c, c->a - v, L_SUB, v, c->a);
+		logic(c, c->a - v, L_CP, v, c->a);
 	} else if (op == 0xD6 || op == 0xDE || op == 0xC6 || op == 0xCE) {
 		v = fetch(c);
 		CK;
@@ -1475,7 +1541,7 @@ static int block_slice(struct core *c)
 	return 1;
 }
 
-int core_step(struct core *c)
+static int step_one(struct core *c)
 {
 	int op;
 	int64_t cost;
@@ -1509,6 +1575,108 @@ int core_step(struct core *c)
 	CKV(c->err);
 	if (c->ei_delay && op != 0xFB) c->ei_delay -= 1;
 	return c->err;
+}
+
+/* ---- the profiler (z80core.h, struct core_prof) --------------------- */
+
+static int prof_byte(struct core *c, int pa)
+{
+	return (c->phys != NULL && pa < c->phys_len) ? c->phys[pa] : 0;
+}
+
+static void prof_mask(struct core_prof *p, int owner, int64_t start)
+{
+	p->masked = 1;
+	p->mask_owner = owner;
+	p->mask_start = start;
+}
+
+static void prof_unmask(struct core_prof *p, int64_t now)
+{
+	int64_t span = now - p->mask_start;
+	int owner = p->mask_owner;
+
+	p->masked = 0;
+	p->mask_total += span;
+	p->mask_sections += 1;
+	p->mask_t[owner] += (uint64_t)span;
+	p->mask_n[owner] += 1;
+	if (span > (int64_t)p->mask_max[owner])
+		p->mask_max[owner] = span > 0xFFFFFFFF ? 0xFFFFFFFFu
+						       : (uint32_t)span;
+	if (span > p->mask_worst) {
+		p->mask_worst = span;
+		p->mask_worst_owner = owner;
+		p->mask_worst_start = p->mask_start;
+	}
+}
+
+static int prof_step(struct core *c, struct core_prof *p)
+{
+	int pa = core_translate(c, c->pc);
+	int op0 = prof_byte(c, pa);
+	int op1 = prof_byte(c, core_translate(c, (c->pc + 1) & 0xFFFF));
+	int halted = c->halted;
+	int iff = c->iff1;
+	int ctx = p->nmi_depth ? p->nmi_ctx : p->irq_depth ? p->irq_ctx
+							 : p->ctx;
+	int64_t t0 = c->tstates;
+	int64_t nmi0 = c->nmi_count;
+	int64_t irq0 = p->irq_takes;
+	int64_t ticks0 = c->rt_ticks;
+	int pending0 = c->nmi_pending;
+	int64_t dt;
+	int r = step_one(c);
+
+	dt = c->tstates - t0;
+	{
+		/* ticks due (one pending before, any new) less those taken and
+		 * the one still pending */
+		int64_t lost = pending0 + (c->rt_ticks - ticks0) -
+			       (c->nmi_count - nmi0) - c->nmi_pending;
+
+		if (lost > 0) {
+			p->merged_ticks += lost;
+			p->merged_pa = pa;
+		}
+	}
+	if (c->nmi_count != nmi0) {
+		p->nmi_depth += 1;
+		p->nmi_takes += 1;
+		p->accept_t[0] += dt;
+		p->cls_t[p->nmi_ctx][0] += dt;
+		if (iff && !c->iff1) prof_mask(p, MASK_OWNER_NMI, t0);
+		return r;
+	}
+	if (p->irq_takes != irq0) {
+		p->irq_depth += 1;
+		p->accept_t[1] += dt;
+		p->cls_t[p->irq_ctx][0] += dt;
+		if (iff && !c->iff1)
+			prof_mask(p, core_translate(c, c->pc), t0);
+		return r;
+	}
+	if (halted) {
+		p->idle_t[ctx] += dt;
+	} else {
+		p->t[(int64_t)ctx * PROF_PHYS + pa] += (uint64_t)dt;
+		p->n[pa] += 1;
+		p->cls_t[ctx][p->cls[pa] & (PROF_CLASSES - 1)] += dt;
+		if (op0 == 0xED && op1 == 0x45 && p->nmi_depth) p->nmi_depth -= 1;
+		else if (op0 == 0xED && op1 == 0x4D && p->irq_depth)
+			p->irq_depth -= 1;
+	}
+	if (iff && !c->iff1) prof_mask(p, pa, t0);
+	else if (!iff && c->iff1 && p->masked) prof_unmask(p, c->tstates);
+	return r;
+}
+
+int core_step(struct core *c)
+{
+	struct core_prof *p = c->prof;
+
+	if (p != NULL && p->enabled && c->board) return prof_step(c, p);
+	return step_one(c);
 }
 
 int core_run(struct core *c, int64_t limit, const uint8_t *stops,

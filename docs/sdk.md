@@ -180,11 +180,12 @@ build in parallel. Each declaration also defines a `NAME` target.
 | `SEGMENTS=FILE` | none | a hand-written JSON segment table, instead of the generated one |
 | `ZONES=n=F+C[/code\|/data]:…` | none | Zephyr-80 Mk2 zones (section 7.1): at most four `name=FIRST+COUNT` items, DATA unless `/code`, ids 1-4 in order |
 | `OVERLAYS=name@zone:…` | none | Zephyr-80 Mk2 CODE segments, each in a declared CODE zone |
-| `DATASEGS=name@zone:…` | none | Zephyr-80 Mk2 bound DATA segments, each in a declared DATA zone; their sources hold `const` tables and zeroed objects |
+| `DATASEGS=name@zone:…` | none | Zephyr-80 Mk2 bound DATA segments, each in a declared DATA zone; their sources hold `const` tables and zeroed objects. An item naming a CODE zone is a data-only CODE segment (section 6.6) |
 | `PERMANENT=SRC:SRC` | none | Zephyr-80 Mk2: sources that stay permanent with their call closure (event handlers) |
+| `PRIVATE=SRC:SRC` | none | Zephyr-80 Mk2: sources pinned to a CODE segment (`PLACE=SRC=seg`) whose data and constants link in that segment (section 3) |
 | `STACK_TOP=ADDR` | `0xE000` | Zephyr-80 Mk2: the stack's exclusive top, in a permanent page; the primary image and BSS lie below the stack |
 
-`ZONES=`, `OVERLAYS=`, `DATASEGS=`, `PERMANENT=` and `STACK_TOP=` are
+`ZONES=`, `OVERLAYS=`, `DATASEGS=`, `PERMANENT=`, `PRIVATE=` and `STACK_TOP=` are
 build errors with `KOS_BOARD=mk1`. With `KOS_BOARD=mk2`, `FARn=`, `DATAn=`
 and `RESIDENT=` are build errors naming their Mk2 spelling (`FAR1=` is
 `ZONES=exec=4+2/code OVERLAYS=far1@exec PLACE=<source>=far1`, `DATAn=` a
@@ -414,8 +415,9 @@ handlers) and keeps the pointed-to code resident with the functions it
 calls. An SDK library keeps its own tables in its code, where the placer
 cannot tell them from instructions, so the SDK declares the members
 reached through function pointers (`KOS_POINTER_MEMBERS_<library>` in
-`mk/kos.mk`: libtui's `tui_mouse.rel`; libkres's `kres_mut.rel`,
-`kres_adapter.rel`, `kres_adapter_mut.rel` and `kres_cache_xmem.rel`) and
+`mk/kos.mk`: libtui's `tui_mouse.rel`; libkres's `kres_reader.rel`,
+`kres_mut.rel`, `kres_adapter.rel`, `kres_adapter_mut.rel`,
+`kres_cache_xmem.rel`, `kres_catalog.rel` and `kres_xmem.rel`) and
 every placed program that links the library gets them resident. The placer
 fills what is left of the resident zone with the most-called code, counting
 the veneers each unit creates, and stops `HEADROOM=` bytes short of the end
@@ -451,7 +453,20 @@ whose code address is a value (a function pointer in data or constants,
 an SDK-declared pointer member, an address another module's code loads,
 or a program source loading its own label's address) are permanent with
 their static call closure; a pin of one to a segment is refused with the
-chain that made it permanent. The rest stays permanent while it fits with
+chain that made it permanent. A pointer member the SDK declares with
+the members that call through its pointers, `MEMBER@CALLER+CALLER`
+(libkres: `kres_catalog.rel@kres_util.rel`,
+`kres_xmem.rel@kres_load.rel+kres_catalog.rel`), is permanent the same
+way unless a `PLACE=` pin holds it in a CODE segment: its pointers are
+then called only while that segment is shown. Its declared callers
+follow it into the segment; one pinned elsewhere or permanent is
+refused, naming the member, the caller and where the caller is, and so
+is an address of the member's code taken from another segment. A
+program that links libkres's catalog cache and loader keeps them out of
+the permanent image with
+`PLACE=libkres.lib(kres_catalog.rel)=kres:libkres.lib(kres_xmem.rel)=kres`
+and `kres_util.rel`, `kres_load.rel` and the code that hands the
+`kres_span_xmem` table over in segment `kres`. The rest stays permanent while it fits with
 the veneers it creates and `HEADROOM=`, the most-called first, and is
 then grouped along the call graph into the declared CODE segments. A
 plain program that fits one run links as written; one that does not, with
@@ -460,10 +475,26 @@ nothing declared, gets the plan `ZONES=exec=4+2/code` with overlays
 complete declaration. A program that declares its layout never gains a
 zone or a segment. A call or jump into another CODE segment goes through
 a generated permanent veneer; code reads a DATA segment's symbols
-directly while its view is open. Refused, with the module, area, symbol,
+directly while its view is open. A `DATASEGS=` item naming a CODE zone
+is a data-only CODE segment: its sources' `_DATA`, `_RCONST` and `_CODE`
+areas (no code bytes) link at the zone base in `PLACE=` order as its
+image, zeroed storage (`.ds`) included as zero bytes, with no zeroed
+tail; its id follows the `OVERLAYS=` segments and precedes the DATA
+segments, and its row is an ordinary CODE row
+(`placement.json` marks it `data_only`). Any module may address its
+symbols. A program source's data and constants are permanent (a pointer
+may reach them from anywhere) unless `PRIVATE=` names the source: a
+`PRIVATE=` source pinned to a CODE segment links its `_RCONST` in the
+segment's image and its `_DATA` in the segment's zeroed tail, and every
+reference to them must come from code or tables placed in that segment;
+one from elsewhere is refused, naming the symbol and the referrer, and so
+is a `PRIVATE=` source not pinned to a CODE segment. The source hands no
+pointer to that data to code that runs while another segment is shown.
+Refused, with the module, area, symbol,
 segments and zone: a relative branch into another segment, the address
 of segment code, a constant or data address into a segment, a segment
 over its zone, a `DATASEGS=` source with code, a stack on a zone page,
+a call or jump into a data-only segment,
 an undefined symbol and more than eight rows. A `__banked` function in a
 CODE segment gets the segment's id as its bank ordinal (`b_<fn>`), and
 the placement records the ordinal-to-segment table.
@@ -907,7 +938,15 @@ directly and make syscalls; a buffer in a zone is what the zone shows.
 `seginfo` gives each segment's object handle, zone, base and, for CODE,
 its view. A bound DATA segment (`DATASEGS=`) is shown in its zone by a
 view of its handle (`xview`, section 6.5); `blob(n)` is the n-th
-`BLOBS` file's handle.
+`BLOBS` file's handle. A data-only CODE segment (`DATASEGS=` naming a
+CODE zone) holds no code: the program shows it with `RST 28h` ENTER of
+the view `seginfo` returns and ends the showing with LEAVE; its handle
+takes `xwrite`/`xread` at any time. Code that runs in the same zone
+cannot see it while it is entered, so permanent code (or code in another
+zone) reads and writes it. A `PRIVATE=` source's data and constants
+(section 3) live in its CODE segment and are visible only while that
+segment is shown. `seginfo` and `blob` are leaf library code, placed with
+their callers.
 
 **Zephyr-80 (Mk1).** A function defined `__banked` in a `FARn=` source is
 called as plain C; the SDK's trampoline (`src/bcall.asm`) keeps one token
@@ -1298,9 +1337,11 @@ demand, so a graphics program or a game reads keys without libtui; libtui's
   `KEY_ESC` followed by its bytes as characters.
 - **Text, not key states:** there are no key-up events and no held-key
   state.
-- **Placement:** the two members (`key.rel`, `key_get.rel`) are the libkos
-  members a placed program may move out of the resident zone; the rest of
-  libkos stays resident with the runtime.
+- **Placement:** `key.rel` and `key_get.rel` are among the libkos members
+  a placed program may move out of the resident zone (`key.rel`,
+  `key_get.rel`, `sound.rel`, `rt.rel`, `printf.rel`, `ltoa.rel`,
+  `ultoa.rel`, `itoa.rel`, `seg.rel`); the rest of libkos stays resident
+  with the runtime.
 
 ### 6.16 The real-time interrupt (`kos/rt.h`, included by `kos.h`)
 
@@ -1857,6 +1898,41 @@ The API in one paragraph:
   of resources, then `kres_build_end` build a sealed container; the
   count need not be known in advance. An interrupted build is an
   invalid file (`kres_build_abort` closes it).
+- `kres_catalog_bytes(c, &bytes)` and `kres_cache_catalog(c, span,
+  ctx)` hold a sealed container's catalog in memory the caller
+  provides (`kres_span_mem` over plain memory, `kres_span_xmem` over an
+  XMEM object at a base offset, `struct kres_xspan`): `kres_get`,
+  `kres_stat` and the iterator then read no catalog record. The cache
+  is the entries packed to the longest name + 9 bytes in name order,
+  then a hash table of 2-byte slots (a power of two at least twice the
+  entries); the memory is the caller's to free after `kres_close`.
+- `kres_load_begin(l, r, offset, length, dst)`, `kres_load_step(l,
+  max)` and `kres_load_cancel(l)` load a resource range into memory in
+  steps of at most `max` bytes (1 to 32,767): each step seeks and reads
+  straight into the destination and returns, so the caller feeds its
+  music between steps. A step returns the bytes it loaded, then 0 once
+  complete. The load owns no file position (other reads may run between
+  steps) and does not move the resource's cursor; cancel leaves nothing
+  open. On Zephyr-80 Mk2 `kres_xload_begin(x, r, offset, length,
+  handle, at, zone, flags)` loads into an XMEM object through a view the
+  loader prepares in the caller's data zone: each step opens it, reads
+  and closes it (a step never crosses the view's end), so the zone shows
+  between steps what it showed before; the load holds one system view
+  until it ends or is cancelled. Between steps the caller reads what a
+  step loaded through the same view - `vopen(&x->view)`, the bytes end
+  at `x->load.dst`, `vclose` - to upload it, say; `flags`
+  `KRES_XLOAD_KEEP` keeps the view after the step that completes the
+  load, so the last step's bytes read the same way, and
+  `kres_load_cancel` then frees it.
+- `kres_slots_init`, `kres_slot_find`, `kres_slot_claim`,
+  `kres_slot_ready` and `kres_slot_drop` record which resource each of
+  the program's own slots holds, keyed by the catalog index the open
+  container gives at run time: a find answers the ready slot holding a
+  resource (a hit refreshes its use); a claim takes an empty slot, else
+  the slot the caller's `rank(ctx, slot)` scores lowest (the oldest use
+  among equals; `KRES_SLOT_KEEP` is never taken, `-KOS_EBUSY` when all
+  are kept). The eviction order is the program's; the store holds no
+  policy and no memory beyond the caller's slot array.
 
 Errors are negated KOS codes; KRES_E_FULL (the 65,535-resource format
 limit), KRES_E_RECLIM (the 65,535-record limit), KRES_E_BAD (not a
@@ -1884,17 +1960,23 @@ The KonaOS edition ships as `libkres.lib`, linked with `LIBS=kres`
 | member | holds |
 |---|---|
 | `kres_util.rel` | the install, header parse, entry codecs, shared buffer, the record cache and binary search |
-| `kres_read.rel` | open/close/get/read/seek, the read path |
+| `kres_read.rel` | open/close/get, the container read path |
 | `kres_adapter.rel` | the KonaOS adapter's read side |
+| `kres_stream.rel` | `kres_read`, `kres_read_direct`, `kres_seek`, `kres_rclose` |
 | `kres_cache_xmem.rel` | the XMEM catalog store (writable containers, the builder) |
 | `kres_mut.rel` | mutation, flush and the growth machinery |
 | `kres_adapter_mut.rel` | the adapter's write/truncate/rename/unlink |
 | `kres_build.rel` | the sealed builder |
 | `kres_compact.rel` | rebuild compaction |
 | `kres_extract.rel` | one-resource export |
+| `kres_records.rel` | `kres_read_records` |
 | `kres_verify.rel` | the validation pass |
+| `kres_catalog.rel` | the catalog cache and `kres_span_mem` |
+| `kres_load.rel` | the stepwise loader |
+| `kres_slot.rel` | the slot store |
+| `kres_xmem.rel` | `kres_span_xmem` and the Mk2 XMEM loader |
 
-A reader links only the first three members (about 7.3 KiB of code,
+A reader links only the first four members (about 7.1 KiB of code,
 1 KiB of static data, no XMEM) and calls
 `kres_install(&kres_io_konaos_read, &ctx)` (from `kos/kres_konaos.h`);
 a mutating program calls
@@ -1905,7 +1987,16 @@ container before `run()`ing the next tool** (design §9.1); compaction
 holds both slots. A read-only open reads the catalog through one
 512-byte record cache: a lookup in an N-entry catalog reads at most
 ceil(log2(N + 1)) catalog records (about 17 ms each on the board), a
-walk one record per eight entries. A writable open loads the catalog
+walk one record per eight entries. With the catalog cached in XMEM a
+lookup reads one run of hash slots and about 1.3 packed entries
+(`xread`, about 8,000 T-states each): 3.8-4.6 ms in the simulator for
+a 413-entry catalog with names of up to 21 bytes (72-80 ms through the
+record cache), a miss about 8 ms. That catalog's cache is 14,438 bytes
+(413 entries of 30 bytes and 1,024 slots); building it reads the
+catalog twice (about 2.8 s in the simulator, once at startup). The cache's members add
+2.8 KiB of code and 68 bytes of data; the loader 1.3 KiB, its XMEM
+destination 1.0 KiB, the slot store 0.9 KiB, each only when linked. A
+2 KiB loader step costs what one 2 KiB `kres_read_direct` costs. A writable open loads the catalog
 into the XMEM store: 2 KiB up to 32 entries, growing in 16 KiB chunks
 to at most 4,096 entries, freed at close. A write beyond the
 physical end extends the file with zero records; compaction's

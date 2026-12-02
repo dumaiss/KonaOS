@@ -75,6 +75,18 @@ struct kres_io {
 typedef struct kres_container kres_container;
 typedef struct kres_resource kres_resource;
 
+/* Byte access to memory the caller provides for the catalog cache
+ * (kres_cache_catalog): `get` copies `len` bytes at `offset` into
+ * `dst`, `put` stores them; both return 0 or a negated error.
+ * kres_span_mem reaches plain memory (ctx: its first byte); the
+ * KonaOS edition adds an XMEM object (kos/kres_konaos.h). */
+struct kres_span {
+	int (*get)(void *ctx, uint32_t offset, void *dst, uint16_t len);
+	int (*put)(void *ctx, uint32_t offset, const void *src, uint16_t len);
+};
+
+extern const struct kres_span kres_span_mem;
+
 /* --- container and resource state ----------------------------------------
  *
  * The field layout below is private: callers allocate the descriptors
@@ -97,6 +109,10 @@ struct kres_container {
 	uint16_t catalog_records[2]; /* container uses A only)            */
 	uint16_t epoch;          /* bumped when catalog entries move    */
 	uint32_t file_size;      /* backing file length                 */
+	uint8_t catalog_width;   /* a cached entry's bytes (0: unknown) */
+	uint16_t catalog_mask;   /* the cache's hash slots - 1          */
+	const struct kres_span *catalog_span; /* the cached catalog,  */
+	void *catalog_ctx;                    /* NULL: not cached     */
 };
 
 struct kres_resource {
@@ -219,6 +235,100 @@ int kres_rename(kres_container *c, const char *old_name,
 		const char *new_name);
 int kres_iter_begin(kres_container *c, struct kres_iter *it);
 int kres_iter_next(struct kres_iter *it, struct kres_info *out);
+
+/* --- the catalog cache -------------------------------------------------
+ *
+ * A sealed container's catalog held in memory the caller provides, so
+ * kres_get, kres_stat and the iterator read no catalog record.  The
+ * cache holds every entry packed to the catalog's longest name plus 9
+ * bytes (the length, the start and allocated records, the used bytes),
+ * in name order, then a hash table of 2-byte slots, a power of two at
+ * least twice the entry count: a lookup hashes the name and reads one
+ * run of slots and the entry it names (about 1.3 entries a hit).
+ * kres_catalog_bytes reads the catalog once and reports the bytes the
+ * cache needs; kres_cache_catalog reads it again into the memory
+ * through `span` (keyed by `ctx`) and uses it until kres_close.  The
+ * memory is the caller's to free after the close.  -KOS_EINVAL for a
+ * container that is not open or not sealed; -KRES_E_BAD for an entry
+ * whose records do not fit 16 bits. */
+int kres_catalog_bytes(kres_container *c, uint32_t *bytes);
+int kres_cache_catalog(kres_container *c, const struct kres_span *span,
+		       void *ctx);
+
+/* --- the stepwise loader -----------------------------------------------
+ *
+ * Loads `length` bytes of an open resource from byte `offset` into
+ * `dst` in steps: each kres_load_step reads at most `max` (1 to 32,767)
+ * bytes straight into the destination - one seek and the file reads,
+ * no staging copy - and returns between steps, so the caller runs its
+ * own work (the music) in between.  A step returns the bytes it loaded,
+ * 0 once the load is complete, or a negated error (the load stays where
+ * it was).  The load keeps the container's file position to itself:
+ * every step seeks, so other reads may run between steps, and the
+ * resource's cursor is not touched.  kres_load_cancel ends a load at
+ * any point and leaves nothing open; after a complete load it releases
+ * what the destination kept (the XMEM loader's kept view).  The
+ * container stays open until the load ends.  The fields are private. */
+struct kres_load {
+	kres_container *container;
+	uint32_t at;      /* the next byte's file offset */
+	uint32_t left;    /* bytes still to load         */
+	uint8_t *dst;     /* the next byte's destination */
+	/* The destination window (the KonaOS XMEM loader): open shows the
+	 * destination of the next byte in `dst` and its room in *room,
+	 * close puts the window back, end follows the step that completes
+	 * the load (the window frees itself unless it is kept), release
+	 * frees it (kres_load_cancel). */
+	int (*window)(struct kres_load *l, uint8_t op, uint16_t *room);
+};
+
+#define KRES_WINDOW_OPEN    0u
+#define KRES_WINDOW_CLOSE   1u
+#define KRES_WINDOW_RELEASE 2u
+#define KRES_WINDOW_END     3u
+
+int kres_load_begin(struct kres_load *l, const kres_resource *r,
+		    uint32_t offset, uint32_t length, void *dst);
+int kres_load_step(struct kres_load *l, uint16_t max);
+int kres_load_cancel(struct kres_load *l);
+
+/* --- the slot store ----------------------------------------------------
+ *
+ * Which resources a program's own fixed slots hold (the slot memory is
+ * the program's: slot n at its own address or XMEM offset).  A slot is
+ * keyed by the resource's catalog index, taken at run time from the
+ * open container, so one store serves one container.  kres_slot_find
+ * answers the ready slot holding `r` (a hit refreshes its use) or
+ * -KOS_ENOENT; kres_slot_claim gives `r` a slot to fill - an empty one,
+ * else the one `rank` scores lowest (oldest use first among equals;
+ * KRES_SLOT_KEEP is never taken; a NULL rank is the oldest use) - or
+ * -KOS_EBUSY when every slot is kept.  A claimed slot is filling until
+ * kres_slot_ready; kres_slot_drop empties one.  `rank` is the caller's
+ * eviction order: rank(ctx, slot) for each occupied slot. */
+#define KRES_SLOT_EMPTY   0u
+#define KRES_SLOT_FILLING 1u
+#define KRES_SLOT_READY   2u
+#define KRES_SLOT_KEEP    0xFFu
+
+struct kres_slot {
+	uint16_t key;    /* the resource's catalog index */
+	uint16_t used;   /* the store's clock at the last claim or hit */
+	uint8_t state;   /* KRES_SLOT_EMPTY, _FILLING or _READY */
+};
+
+struct kres_slots {
+	struct kres_slot *slot;
+	uint8_t count;
+	uint16_t clock;
+};
+
+void kres_slots_init(struct kres_slots *s, struct kres_slot *slots,
+		     uint8_t count);
+int kres_slot_find(struct kres_slots *s, const kres_resource *r);
+int kres_slot_claim(struct kres_slots *s, const kres_resource *r,
+		    uint8_t (*rank)(void *ctx, uint8_t slot), void *ctx);
+int kres_slot_ready(struct kres_slots *s, uint8_t slot);
+int kres_slot_drop(struct kres_slots *s, uint8_t slot);
 
 /* --- maintenance ------------------------------------------------------ */
 

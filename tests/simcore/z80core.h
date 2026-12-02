@@ -1,9 +1,6 @@
-/* The simulator's Z80 core in C.
- *
- * A transliteration of tests/z80sim.py's Z80.step with the same
- * semantics: the same opcode chain and order, the same flag results
- * (including the model's approximations), block instructions as one
- * step costed up front, the same T-state tables (handed in by Python),
+/* The simulator's Z80 core in C: the opcode chain, the flag results
+ * (z80core.c lists where they differ from silicon), block instructions
+ * as one step costed up front, the T-state tables (handed in by Python),
  * IM2 interrupts, HALT and the EI delay, the MEM_DECODER revisions 12
  * and 13, the latch port, the Zephyr-80 Mk2 mapper (board 1: the
  * LS612 DAT, a 1 MiB physical array, the mapper's I/O decode) and the
@@ -49,6 +46,57 @@ struct core_ctc {
 	struct core_ctc_channel ch[4];
 	int64_t delivered[4];
 	int64_t expiries[4];
+};
+
+/* The optional profiler (Mk2 board only; NULL: off).  While `enabled`,
+ * every step is charged to a context: `nmi_ctx` from an NMI's acceptance
+ * to its RETN, `irq_ctx` from a maskable interrupt's acceptance to its
+ * RETI, otherwise the host's `ctx`.  An acceptance's own T-states go to
+ * `accept_t` (0 NMI, 1 IRQ), a halted step's to `idle_t`, every other
+ * step's to `t` at the instruction's physical address (the mapping before
+ * it) and to `cls_t` by the host's class byte of that address.  Masked
+ * time is IFF1 clear: a section starts at the step that clears it (owner:
+ * that instruction's physical address, the handler's entry for an IRQ
+ * acceptance, MASK_OWNER_NMI for an NMI's) and ends at the step that sets
+ * it.  tests/simcore/core.py's ProfState mirrors the layout. */
+#define PROF_PHYS (1 << 20)
+#define PROF_CTX_MAX 16
+#define PROF_CLASSES 8
+#define MASK_OWNER_NMI PROF_PHYS
+
+struct core_prof {
+	int32_t enabled;
+	int32_t ctx;
+	int32_t nctx;               /* contexts in `t` (<= PROF_CTX_MAX) */
+	int32_t nmi_ctx;
+	int32_t irq_ctx;
+	int32_t nmi_depth;
+	int32_t irq_depth;
+	int32_t masked;             /* a section is open */
+	int64_t mask_start;
+	int32_t mask_owner;
+	int32_t mask_worst_owner;
+	int64_t mask_worst;
+	int64_t mask_worst_start;
+	int64_t mask_total;
+	int64_t mask_sections;
+	int64_t nmi_takes;
+	int64_t irq_takes;
+	int64_t accept_t[2];
+	int64_t idle_t[PROF_CTX_MAX];
+	int64_t cls_t[PROF_CTX_MAX][PROF_CLASSES];
+	uint64_t *t;                /* [nctx * PROF_PHYS] */
+	uint32_t *n;                /* [PROF_PHYS] executions */
+	uint8_t *cls;               /* [PROF_PHYS] host class, < PROF_CLASSES */
+	uint64_t *mask_t;           /* [PROF_PHYS + 1] masked T per owner */
+	uint32_t *mask_n;           /* [PROF_PHYS + 1] sections per owner */
+	uint32_t *mask_max;         /* [PROF_PHYS + 1] longest per owner */
+	/* RT ticks that fell due inside one step beyond its first: the NMI
+	 * line is a latch, so they are lost (the core slices only the block
+	 * moves and the I/O block forms); the last such step's address */
+	int64_t merged_ticks;
+	int32_t merged_pa;
+	int32_t pad;
 };
 
 struct core {
@@ -108,6 +156,7 @@ struct core {
 	int32_t dat[16];
 	uint8_t *phys;
 	int64_t phys_len;
+	struct core_prof *prof;     /* NULL: no profile */
 };
 
 int core_step(struct core *c);

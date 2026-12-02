@@ -66,7 +66,7 @@ class TestListing(unittest.TestCase):
     def test_driver_static_function_has_its_own_range(self):
         listing = Path(ROOT, "build-mk2/sys/modules/iocfat.lst")
         names = {name for _, _, name in perf.lst_functions(listing)}
-        self.assertTrue({"_iocfat_ring_fill", "_iocfat_cache_find"} <= names)
+        self.assertTrue({"_iocfat_open_send", "_iocfat_file_alloc"} <= names)
 
 
 class TestAccounting(unittest.TestCase):
@@ -111,7 +111,7 @@ class TestAccounting(unittest.TestCase):
         self.assertEqual(category(("kernel", "pages_mk2", "_pages_move")), "copy_setup")
         self.assertEqual(category(("kernel", "ipc", "_domain_enter")), "mapping")
         self.assertEqual(category(("kernel", "event_common", "_kos_event_syscall_exit")), "entry_return")
-        self.assertEqual(category(("driver:iocfat", "iocfat", "_iocfat_ring_fill")), "driver")
+        self.assertEqual(category(("driver:iocfat", "iocfat", "_iocfat_open_send")), "driver")
         self.assertEqual(category(("sdk", "fread", "_fread_item")), "sdk")
         self.assertEqual(category(("unknown", "", "")), "unknown")
 
@@ -220,7 +220,7 @@ class TestMk2(BoardCase, unittest.TestCase):
         self.assertEqual(veneer[1], "cold_veneers")
         # A driver static function resolves through the domain pages.
         names = {r[4] for r in identity.ranges if r[2] == "driver:iocfat"}
-        self.assertIn("_iocfat_ring_fill", names)
+        self.assertIn("_iocfat_open_send", names)
         # Cold sets 0 and 1 share logical addresses but not physical pages.
         cold0 = {r[0] >> 13 for r in identity.ranges if r[3] == "vfs_handles"}
         self.assertTrue(cold0)

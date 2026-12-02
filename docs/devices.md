@@ -537,12 +537,18 @@ reading it**: the firmware answers the root open from its mount context
 without touching the card, so only the first read proves the card is there.
 `KFS_OP_STAT` on the root proves it the same way.
 
-**Cache and read-ahead.** Reads go through a ring of four consecutive
-blocks in the driver's `DRIVER_IO`: the bulk receive fills it, and each run
-of consecutive blocks reaches the caller in one `copy_out`. A read that
-continues where the previous one ended fills the whole ring (read-ahead),
-unless a change dropped the ring since its last fill (reads between writes,
-as in a copy); any other fills only the blocks it needs. When the firmware
+**Cache and read-ahead.** Each file handle reads through its own ring of
+two consecutive blocks in the driver's `DRIVER_IO` (the two halves of one
+2 KiB buffer), so two files read in turn - a sound stream and a scene -
+never evict each other's read-ahead: the bulk receive fills the reading
+handle's ring, and each run of consecutive blocks reaches the caller in one
+`copy_out`. A read that continues where the previous one ended fills the
+whole ring (read-ahead), unless a change dropped the rings since their last
+fill (reads between writes, as in a copy); any other fills only the blocks
+it needs. A write, a truncation, a cache drop and the directory staging
+drop both rings; a close forgets its own. The read path (the exchange, the
+transfers, the rings and the cache lookup) is assembly
+(`drivers/iocfat/iocfat_read.asm`). When the firmware
 offers `FS2_READ_RUN` (CAPS flag `1000h`), a fill of several blocks of an
 uncached file is one run: one command, then one 512-byte bulk packet per
 block, received back to back into the ring by `KIOC_OP_COMMAND_READ` (all
@@ -559,10 +565,10 @@ in the ring. Coherence is coarse and safe: an open for writing, a
 write, an unlink, a rename or a stale-media answer drops the whole cache.
 
 **Lent reads.** A read of an uncached file at a block boundary, of at
-least a block the ring does not hold, asks the nucleus to lend the
+least a block the reading handle's ring does not hold, asks the nucleus to lend the
 caller's buffer (`borrow`, architecture 4.9; on Mk2 a page-0 buffer at
 `0105h-1FFFh`). Lent, each block is one `FS2_READ` received straight into
-the caller's buffer (`iocfat_read`, `drivers/iocfat/iocfat_trunc.asm`):
+the caller's buffer (`iocfat_read`, `drivers/iocfat/iocfat_read.asm`):
 no ring fill and no copy. The ring serves the rest as above. A failed read
 leaves the requested range unspecified and the position where it was.
 
@@ -573,17 +579,17 @@ link timing):
 
 | state | Mk2 | Mk1 | payload passes in RAM |
 |---|---:|---:|---|
-| ring hit | 28,111 | 24,696 | ring to caller |
-| block-cache hit | 28,459 | 44,185 | cache to caller (Mk1: through a common buffer) |
-| uncached, lent (Mk2) / ring (Mk1) | 77,930 | 89,493 | none on Mk2; ring to caller on Mk1 |
-| populating miss | 111,917 | 106,017 | ring to cache and ring to caller |
+| ring hit | 25,859 | 22,757 | ring to caller |
+| block-cache hit | 26,865 | 42,903 | cache to caller (Mk1: through a common buffer) |
+| uncached, lent (Mk2) / ring (Mk1) | 75,144 | 83,561 | none on Mk2; ring to caller on Mk1 |
+| populating miss | 101,228 | 95,961 | ring to cache and ring to caller |
 
 The device exchange is per block: a one-byte miss costs within 10 % of a
 512-byte one. About 32,500 T-states of every received block is the IOC
 receive loop (`ioc_io_bulk_read`, 521 bytes with header and CRC), which no
 mapping change removes. A seek is a driver call without device traffic;
-16 seeks with 128-byte reads at scattered offsets cost 1,557,439 T-states
-uncached (one `FS2_READ` each) and 584,334 cached on Mk2.
+16 seeks with 128-byte reads at scattered offsets cost 1,456,264 T-states
+uncached (one `FS2_READ` each) and 530,951 cached on Mk2.
 
 ## 9. TIMER (`drivers/timer/`)
 

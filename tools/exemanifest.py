@@ -142,7 +142,11 @@ def build_manifest(map_path, name, entry, stack_size, scratch, input_name=None,
                  "zone": s["zone"], "area": s["area"],
                  "bss_area": s["bss_area"]} for s in placement["segments"]]
             manifest["placement"] = {"objects": placement["objects"],
-                                     "runs": placement["runs"]}
+                                     "runs": placement["runs"],
+                                     "data_only": [
+                                         s["id"] for s in
+                                         placement["segments"]
+                                         if s.get("data_only")]}
             manifest["zones"] = placement["zones"]
             manifest["stack_top"] = placement["stack_top"]
             zones = None

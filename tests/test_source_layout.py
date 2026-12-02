@@ -837,7 +837,8 @@ class TestProductionTestSeparation(unittest.TestCase):
         self.assertEqual(
             sorted(os.listdir(os.path.join(ROOT, "drivers", "iocfat"))),
             ["iocfat.c", "iocfat.json", "iocfat_cache.asm",
-             "iocfat_cfile.asm", "iocfat_memo.asm", "iocfat_trunc.asm"])
+             "iocfat_cfile.asm", "iocfat_memo.asm", "iocfat_read.asm",
+             "iocfat_trunc.asm"])
         self.assertEqual(
             sorted(os.listdir(os.path.join(ROOT, "drivers", "runtime"))),
             ["sdcc_indirect_calls.asm"])

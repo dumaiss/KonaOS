@@ -25,6 +25,7 @@ Skipped when the SDK artifacts have not been built.
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -450,7 +451,8 @@ class TestSdkBoundary(unittest.TestCase):
         # programs the production replays run (`tests/test_vblank.py`,
         # `tests/test_sound.py`); `gfxtest` is the graphics foundation
         # outcome program the production replays run
-        # (`tests/test_gfx.py`); `krestest` and `kresread` are the KRES
+        # (`tests/test_gfx.py`); `krestest`, `kresread` and `kresload`
+        # (the catalog cache and the stepwise loader) are the KRES
         # KonaOS edition outcome programs the production replays run
         # (`tests/test_kres_native.py`); `tui_test` is the TUI SDK
         # outcome program (`tests/test_tui.py`) and `tui_wide` the same
@@ -479,13 +481,14 @@ class TestSdkBoundary(unittest.TestCase):
         self.assertEqual(sorted(set(name for name, _d, _s, _o in programs)),
                          ["banks", "beat", "devtest", "events",
                           "exe2big", "exe2probe", "exe2seg", "exetest",
-                          "ezaccept", "ezlow", "far_data",
+                          "ezaccept", "ezdyn", "ezlow", "far_data",
                           "fardemo", "fs_child", "fs_selftest",
                           "gfx_mouse", "gfxtest",
                           "hello",
                           "hwtest", "iobench", "iomix", "iomix_child",
                           "iostream", "ipc", "ipccopy", "joy",
-                          "kresread", "krestest", "monitor", "mouse", "ns",
+                          "kresload", "kresread", "krestest", "monitor",
+                          "mouse", "ns",
                           "nschild", "perf_printf", "perf_probe", "persona", "placetest", "readermap", "readertest",
                           "readphase", "rt", "serial",
                           "shell", "sndpcm", "sndprobe", "sndtest", "sound",
@@ -695,9 +698,64 @@ class TestZonesRule(unittest.TestCase):
         self.assertIn("--zones 'story=2+3:work=5+1'", out)
 
 
+class TestProgramRuleSdkInputs(unittest.TestCase):
+    """The program rule's SDK inputs (mk/kos.mk): a program object
+    depends on every SDK header, kos/ included, and a linked library's
+    declared pointer members reach the placer with their callers."""
+
+    def tree(self, options):
+        tmp = tempfile.mkdtemp(prefix="kossdkrule-")
+        self.addCleanup(shutil.rmtree, tmp)
+        with open(os.path.join(tmp, "Makefile"), "w") as handle:
+            handle.write("KOS_SDK_ROOT := %s\nKOS_BOARD := mk2\n"
+                         "KOS_RULES := %s\nKOS_TOOLS := %s\n"
+                         "include $(KOS_RULES)\n"
+                         "$(eval $(call exe_program,zp,.,zp.c,%s))\n"
+                         % (tmp, os.path.join(ROOT, RULE_MK),
+                            os.path.join(ROOT, "tools"), options))
+        for name in ("lib", "include/kos", "include/abi/kos",
+                     "build/user/zp"):
+            os.makedirs(os.path.join(tmp, name))
+        for name in ("zp.c", "lib/crt0.rel", "lib/libkos.lib",
+                     "lib/libkres.lib", "include/kos.h",
+                     "include/kos/kres.h", "include/abi/kos/abi.h",
+                     "build/user/zp/zp.rel"):
+            open(os.path.join(tmp, name), "w").close()
+        # The object is newer than every input.
+        os.utime(os.path.join(tmp, "build/user/zp/zp.rel"),
+                 (2000000000, 2000000000))
+        return tmp
+
+    def make(self, tmp, target):
+        return subprocess.run(["make", "-n", "-C", tmp, target],
+                              capture_output=True, text=True)
+
+    def test_a_program_object_rebuilds_when_a_kos_header_changes(self):
+        tmp = self.tree("")
+        result = self.make(tmp, "build/user/zp/zp.rel")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("zp.c -o build/user/zp/zp.rel", result.stdout)
+        os.utime(os.path.join(tmp, "include/kos/kres.h"),
+                 (2000000100, 2000000100))
+        result = self.make(tmp, "build/user/zp/zp.rel")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("zp.c -o build/user/zp/zp.rel", result.stdout)
+
+    def test_declared_members_reach_the_placer_with_their_callers(self):
+        tmp = self.tree("LIBS=kres,ZONES=exec=4+2/code,OVERLAYS=vm@exec")
+        result = self.make(tmp, "zp")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("'--declared=libkres.lib(kres_reader.rel)'",
+                      result.stdout)
+        self.assertIn("'--declared=libkres.lib(kres_catalog.rel@"
+                      "kres_util.rel)'", result.stdout)
+        self.assertIn("'--declared=libkres.lib(kres_xmem.rel@"
+                      "kres_load.rel+kres_catalog.rel)'", result.stdout)
+
+
 class TestMk2LayoutRule(unittest.TestCase):
     """The program rule's Zephyr-80 Mk2 layout options (mk/kos.mk):
-    OVERLAYS=, DATASEGS=, PERMANENT= and STACK_TOP= reach zones.h, the
+    OVERLAYS=, DATASEGS=, PERMANENT=, PRIVATE= and STACK_TOP= reach zones.h, the
     placer and the manifest; the Zephyr-80 far layout is refused on Mk2
     naming its Mk2 spelling, and the Mk2 options are refused on
     Zephyr-80."""
@@ -737,6 +795,35 @@ class TestMk2LayoutRule(unittest.TestCase):
         self.assertIn("--stack-top 0x8000", out)
         self.assertIn("--board mk2", out)
 
+    def test_a_data_only_segment_reaches_zones_h_and_the_placer(self):
+        result = self.make("mk2", "ZONES=exec=4+2/code:story=6+1,"
+                           "OVERLAYS=vm@exec,DATASEGS=lv@story:zdyn@exec,"
+                           "PLACE=vm.c=vm:zp.c=zdyn,STACK_TOP=0x8000")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--datasegs 'lv@story:zdyn@exec'", result.stdout)
+        self.assertRegex(result.stdout, r"'build/user/zp/zp.rel=zdyn'.*"
+                         r"'--datasegs=lv@story:zdyn@exec'")
+        tmp = tempfile.mkdtemp(prefix="koszones-")
+        self.addCleanup(shutil.rmtree, tmp)
+        header = os.path.join(tmp, "zones.h")
+        subprocess.run([sys.executable, os.path.join(ROOT, "tools",
+                                                     "exepack.py"),
+                        "zones", "exec=4+2/code:story=6+1", header,
+                        "--overlays", "vm@exec", "--datasegs",
+                        "lv@story:zdyn@exec"], check=True)
+        with open(header) as handle:
+            text = handle.read()
+        self.assertRegex(text, r"#define SEG_VM\s+1u")
+        self.assertRegex(text, r"#define SEG_ZDYN\s+2u")
+        self.assertRegex(text, r"#define SEG_LV\s+3u")
+
+    def test_private_sources_reach_the_placer(self):
+        result = self.make("mk2", "ZONES=exec=4+2/code,OVERLAYS=vm@exec,"
+                           "PLACE=vm.c=vm,PRIVATE=vm.c:src/zp.c")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("'--private=build/user/zp/vm.rel' "
+                      "'--private=build/user/zp/zp.rel'", result.stdout)
+
     def test_an_unplaced_mk2_program_names_the_conventional_stack_top(self):
         result = self.make("mk2", "BLOBS=a.bin:b.bin")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -764,7 +851,7 @@ class TestMk2LayoutRule(unittest.TestCase):
 
     def test_the_mk2_options_are_refused_on_zephyr_80(self):
         for option in ("OVERLAYS=vm@exec", "DATASEGS=a@b", "PERMANENT=zp.c",
-                       "STACK_TOP=0x8000"):
+                       "PRIVATE=vm.c", "STACK_TOP=0x8000"):
             result = self.make("mk1", option)
             self.assertNotEqual(result.returncode, 0, option)
             self.assertIn("zp: %s= is Zephyr-80 Mk2 only (KOS_BOARD=mk1)"

@@ -8,7 +8,8 @@
 ;
 ; gfx_upload_begin names a rectangle; gfx_upload_write streams payload
 ; bytes through the data port with the position kept across calls, and
-; gfx_upload_end closes the transfer.  The stream follows the mode's
+; gfx_upload_end closes the transfer (gfx_upload_lz.asm streams a
+; decoded LZ block the same way).  The stream follows the mode's
 ; packing, so the transfer takes exactly bytes(width, height); a chunk
 ; that would run past the end is refused whole.  One VRAM address is set
 ; per row (one for the whole transfer when the rectangle spans the full

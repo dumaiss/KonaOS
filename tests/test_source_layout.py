@@ -237,6 +237,8 @@ OWNER_FILES = (
     "user/sdk/gfx/src/backends/v9958/gfx_text.asm",
     "user/sdk/gfx/src/backends/v9958/gfx_atlas_draw.asm",
     "user/sdk/gfx/src/backends/v9958/gfx_upload.asm",
+    "user/sdk/gfx/src/backends/v9958/gfx_upload_lz.asm",
+    "user/sdk/gfx/src/gfx_upload_xmem.c",
     "user/sdk/gfx/src/backends/v9958/gfx_pointer.asm",
     "user/sdk/gfx/src/gfx_pointer.c",
     "user/sdk/include/kos/gfx.h",

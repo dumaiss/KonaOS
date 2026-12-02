@@ -37,10 +37,11 @@ PAGE = 0x2000
 LIMIT = 400_000_000
 
 
-def segment_signatures(names, size=8):
+def segment_signatures(names, size=16):
     """{address: bytes} for the functions `names` the placer put in a
     CODE segment: their first `size` bytes from the segment's payload in
-    the EXE.  Every overlay of a CODE zone is linked at the zone's base,
+    the EXE (16: SDCC's frame prologues alone match other functions at
+    the same address in another segment).  Every overlay of a CODE zone is linked at the zone's base,
     so a PC there names a function only while the zone shows its
     segment."""
     data = EXE.read_bytes()

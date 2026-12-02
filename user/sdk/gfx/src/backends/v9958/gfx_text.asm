@@ -67,6 +67,7 @@ GFX_MODE_G6             = 0
 GFX_MODE_YJK            = 2
 GFX_MODE_YAE            = 3
 GFX_TEXT_TRANSPARENT    = 0x01
+GFX_TEXT_CELL           = 0x02
 GFX_YAE_A               = 0x08
 GFX_CMD_HMMV            = 0xC0
 
@@ -110,6 +111,23 @@ e_rows:
 e_line:
 	.ds 2
 e_loop:
+	.ds 2
+
+; The cell text's partial groups (gfx_text_cell): the left one's first
+; column and length, the right one's, the rows, the pass, the line.
+c_lcol:
+	.ds 1
+c_llen:
+	.ds 1
+c_rcol:
+	.ds 1
+c_rlen:
+	.ds 1
+c_rows:
+	.ds 1
+c_mode:
+	.ds 1
+c_line:
 	.ds 2
 
 ; The expansion tables' key: built for this pair and kind.
@@ -197,7 +215,7 @@ gfx_text_style:
 	jp	nc,gfx_ret_einval
 	ld	(gfx_e_font),a
 	ld	a,(t_flags)
-	and	#~GFX_TEXT_TRANSPARENT
+	and	#~(GFX_TEXT_TRANSPARENT | GFX_TEXT_CELL)
 	jp	nz,gfx_ret_einval
 	ld	a,(_gfx_draw_mode)
 	cp	#GFX_MODE_YAE
@@ -275,7 +293,12 @@ gfx_text_fit:
 	ld	(gfx_e_ptr),hl
 	ld	a,(_gfx_draw_mode)
 	cp	#GFX_MODE_YAE
-	call	z,gfx_text_yae
+	jr	nz,gfx_text_plain
+	call	gfx_text_yae
+	ld	a,(t_flags)
+	and	#GFX_TEXT_CELL
+	jp	nz,gfx_text_cell
+gfx_text_plain:
 	call	gfx_text_emit
 	jp	gfx_ret_zero
 
@@ -285,7 +308,8 @@ gfx_text_fit:
 ; widened to its outer four-pixel group edges: [x & ~3, x) and [end,
 ; (end + 3) & ~3) take one HMMV each in the background, so every group the
 ; string touches holds palette pixels only and no picture pixel is left
-; with a stranger's J/K share.  The glyphs do not move.
+; with a stranger's J/K share.  The glyphs do not move.  GFX_TEXT_CELL
+; takes the colours only (gfx_text_cell draws the string).
 ; ---------------------------------------------------------------------------
 gfx_text_yae:
 	ld	a,(gfx_e_fg)
@@ -302,6 +326,9 @@ gfx_text_yae:
 	add	a,a
 	or	#GFX_YAE_A
 	ld	(gfx_e_bg),a
+	ld	a,(t_flags)
+	and	#GFX_TEXT_CELL
+	ret	nz			; the cell's own pixels only
 	ld	a,(gfx_e_n)
 	or	a
 	ret	z
@@ -359,6 +386,151 @@ gfx_text_yae_pad:
 	ld	a,#GFX_CMD_HMMV
 	ld	(gfx_cmd_block+14),a
 	jp	gfx_cmd_commit_short
+
+; ---------------------------------------------------------------------------
+; gfx_text_cell: YJK+YAE opaque text, GFX_TEXT_CELL: only the glyph
+; cells' own pixels change.  The emit writes whole bytes; a four-pixel
+; group the string covers only in part (at most one at each end, up to
+; three dots each) keeps its bits 2-0, so its other pixels keep their
+; colours: each such byte is read before the emit (into a 48-byte frame
+; on the stack) and after it, and written back as the glyph's bits 7-3
+; with the saved bits 2-0.
+; ---------------------------------------------------------------------------
+gfx_text_cell:
+	ld	a,(gfx_e_n)
+	or	a
+	jp	z,gfx_ret_zero
+	ld	b,a
+	ld	a,(gfx_e_font)
+	or	a
+	ld	de,#6
+	ld	c,#8
+	jr	z,gfx_text_cell_font
+	ld	e,#4
+	ld	c,#6
+gfx_text_cell_font:
+	ld	a,c
+	ld	(c_rows),a
+	ld	hl,(gfx_e_x)
+gfx_text_cell_end:
+	add	hl,de
+	djnz	gfx_text_cell_end
+	; the right group: [end & ~3, end); the left: [x, (x + 3) & ~3)
+	ld	a,l
+	and	#3
+	ld	(c_rlen),a
+	ld	a,l
+	and	#0xFC
+	ld	(c_rcol),a
+	ld	a,(gfx_e_x)
+	ld	(c_lcol),a
+	and	#3
+	neg
+	and	#3
+	ld	(c_llen),a
+	push	ix
+	ld	ix,#-48
+	add	ix,sp
+	ld	sp,ix
+	call	gfx_wait_ce
+	xor	a			; the pass before the emit: save
+	call	gfx_cell_pass
+	call	gfx_text_emit
+	ld	a,#1			; the pass after it: merge
+	call	gfx_cell_pass
+	ld	hl,#48
+	add	hl,sp
+	ld	sp,hl
+	pop	ix
+	jp	gfx_ret_zero
+
+; gfx_cell_pass: A = 0 saves the partial groups' bytes at (IX), 1 merges
+; them back; every row, the left group then the right.  Keeps IX.
+gfx_cell_pass:
+	ld	(c_mode),a
+	push	ix
+	ld	hl,(gfx_e_y)
+	ld	(c_line),hl
+	ld	a,(c_rows)
+gfx_cell_row:
+	push	af
+	ld	a,(c_lcol)
+	ld	e,a
+	ld	a,(c_llen)
+	call	gfx_cell_run
+	ld	a,(c_rcol)
+	ld	e,a
+	ld	a,(c_rlen)
+	call	gfx_cell_run
+	ld	hl,(c_line)
+	inc	hl
+	ld	(c_line),hl
+	pop	af
+	dec	a
+	jr	nz,gfx_cell_row
+	pop	ix
+	ret
+
+; gfx_cell_run: A = the dots (0-3) from column E on c_line, one byte each.
+gfx_cell_run:
+	or	a
+	ret	z
+	ld	b,a
+gfx_cell_byte:
+	push	bc
+	xor	a			; a read address
+	call	gfx_cell_addr
+	ex	(sp),hl			; the VDP's prefetch: about 4 us
+	ex	(sp),hl
+	in	b,(c)
+	ld	a,(c_mode)
+	or	a
+	jr	nz,gfx_cell_merge
+	ld	0(ix),b
+	jr	gfx_cell_next
+gfx_cell_merge:
+	ld	a,0(ix)
+	xor	b
+	and	#7
+	xor	b			; bits 7-3 drawn, bits 2-0 saved
+	push	af
+	ld	a,#0x40			; a write address
+	call	gfx_cell_addr
+	pop	af
+	out	(c),a
+gfx_cell_next:
+	inc	ix
+	inc	e
+	pop	bc
+	djnz	gfx_cell_byte
+	ret
+
+; gfx_cell_addr: the VRAM address of column E on c_line, A = 40h to
+; write or 0 to read; C = the data port.  Keeps E.
+gfx_cell_addr:
+	ld	d,a
+	ld	a,(_gfx_v9958_port_cmd)
+	ld	c,a
+	ld	hl,(c_line)
+	ld	a,l
+	rlca
+	rlca
+	and	#3
+	bit	0,h
+	jr	z,gfx_cell_r14
+	or	#4
+gfx_cell_r14:
+	out	(c),a
+	ld	a,#0x8E
+	out	(c),a
+	out	(c),e
+	ld	a,l
+	and	#0x3F
+	or	d
+	out	(c),a
+	ld	a,(_gfx_v9958_port_data)
+	ld	c,a
+	ret
 
 ; ---------------------------------------------------------------------------
 ; gfx_fit: HL = the room in dots (1..512), C = the glyph width (4 or 6),

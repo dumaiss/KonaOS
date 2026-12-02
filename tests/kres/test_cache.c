@@ -1,5 +1,4 @@
-/* KRES host tests: the catalog cache, the stepwise loader and the slot
- * store.
+/* KRES host tests: the catalog cache and the stepwise loader.
  *
  * - The catalog cache: sealed containers of 0 to 1,024 resources; the
  *   size kres_catalog_bytes reports (entries x (longest name + 9) and
@@ -14,11 +13,9 @@
  *   a destination window opens and closes around each step, ends after
  *   the last one and is released by the cancel; ranges and step bounds
  *   are checked.
- * - The slot store: hits, misses, filling slots, eviction in the
- *   caller's rank order (the oldest use among equals), kept slots and
- *   the all-kept refusal.
  *
- * Built twice: the cache in plain memory (kres_span_mem), and
+ * Built twice: the cache in plain memory (kres_span_mem, shown whole,
+ * and a span shown in windows as views show an object), and
  * (KRES_TEST_XMEM) in an XMEM object over the XMEM shim
  * (kres_span_xmem). */
 
@@ -111,12 +108,59 @@ static void cache_off(void)
 }
 #else
 static uint8_t *memory;
+static uint32_t memory_bytes;
+/* Nonzero: the cache is shown as views are, up to the next multiple of
+ * `window` bytes at a time (and never past its end). */
+static uint32_t window;
+static unsigned int maps;
+static int mapped_now;
+
+static int win_get(void *base, uint32_t offset, void *dst, uint16_t len)
+{
+	CHECK(!mapped_now);
+	return kres_span_mem.get(base, offset, dst, len);
+}
+
+static int win_put(void *base, uint32_t offset, const void *src,
+		   uint16_t len)
+{
+	CHECK(!mapped_now);
+	return kres_span_mem.put(base, offset, src, len);
+}
+
+static uint8_t *win_map(void *base, uint32_t offset, uint16_t *len)
+{
+	uint32_t end = (offset / window + 1u) * window;
+
+	CHECK(!mapped_now && *len != 0u && offset < memory_bytes);
+	if (end > memory_bytes) {
+		end = memory_bytes;
+	}
+	if (end - offset < *len) {
+		*len = (uint16_t)(end - offset);
+	}
+	mapped_now = 1;
+	++maps;
+	return (uint8_t *)base + offset;
+}
+
+static void win_unmap(void *base)
+{
+	(void)base;
+	CHECK(mapped_now);
+	mapped_now = 0;
+}
+
+static const struct kres_span span_win = { win_get, win_put, win_map,
+					   win_unmap };
 
 static int cache_on(kres_container *c, uint32_t bytes)
 {
 	memory = malloc(bytes != 0u ? bytes : 1u);
 	CHECK(memory != NULL);
-	return kres_cache_catalog(c, &kres_span_mem, memory);
+	memory_bytes = bytes;
+	return kres_cache_catalog(c, window != 0u ? &span_win : &kres_span_mem,
+				  memory);
 }
 
 static void cache_off(void)
@@ -424,83 +468,6 @@ static void load_tests(void)
 	CHECK_EQ(kres_load_cancel(&l), 0);
 }
 
-/* --- the slot store --------------------------------------------------- */
-
-static uint8_t slot_ranks[4];
-
-static uint8_t rank_of(void *rank_ctx, uint8_t slot)
-{
-	CHECK(rank_ctx == slot_ranks);
-	return slot_ranks[slot];
-}
-
-static void slot_tests(void)
-{
-	struct kres_slot slot[3];
-	struct kres_slots s;
-	kres_container c;
-	kres_resource r[6];
-	char name[KRES_NAME_MAX + 1u];
-	unsigned int i;
-
-	install();
-	build("slots.kpr", 6u);
-	CHECK_EQ(kres_open(&c, "slots.kpr", KRES_OPEN_READ), 0);
-	for (i = 0u; i < 6u; ++i) {
-		name_of(i, name);
-		CHECK_EQ(kres_get(&c, name, &r[i], KRES_OPEN_READ), 0);
-	}
-	kres_slots_init(&s, slot, 3u);
-	CHECK_EQ(kres_slot_find(&s, &r[0]), -KOS_ENOENT);
-	/* Empty slots first, in order. */
-	CHECK_EQ(kres_slot_claim(&s, &r[0], rank_of, slot_ranks), 0);
-	CHECK_EQ(kres_slot_find(&s, &r[0]), -KOS_ENOENT); /* filling */
-	CHECK_EQ(kres_slot_ready(&s, 0u), 0);
-	CHECK_EQ(kres_slot_ready(&s, 0u), -KOS_EINVAL);
-	CHECK_EQ(kres_slot_find(&s, &r[0]), 0);
-	CHECK_EQ(kres_slot_claim(&s, &r[1], rank_of, slot_ranks), 1);
-	CHECK_EQ(kres_slot_ready(&s, 1u), 0);
-	CHECK_EQ(kres_slot_claim(&s, &r[2], rank_of, slot_ranks), 2);
-	CHECK_EQ(kres_slot_ready(&s, 2u), 0);
-	CHECK_EQ(kres_slot_find(&s, &r[1]), 1);
-	CHECK_EQ(kres_slot_find(&s, &r[2]), 2);
-	CHECK_EQ(kres_slot_find(&s, &r[3]), -KOS_ENOENT);
-
-	/* The caller's order: the lowest rank goes. */
-	slot_ranks[0] = 5u;
-	slot_ranks[1] = 2u;
-	slot_ranks[2] = 9u;
-	CHECK_EQ(kres_slot_claim(&s, &r[3], rank_of, slot_ranks), 1);
-	CHECK_EQ(kres_slot_find(&s, &r[1]), -KOS_ENOENT);
-	CHECK_EQ(kres_slot_ready(&s, 1u), 0);
-	CHECK_EQ(kres_slot_find(&s, &r[3]), 1);
-	/* Equal ranks: the oldest use goes (slot 0's last use is the
-	 * oldest after slot 2's hit). */
-	slot_ranks[0] = 4u;
-	slot_ranks[1] = 4u;
-	slot_ranks[2] = 4u;
-	CHECK_EQ(kres_slot_find(&s, &r[2]), 2);
-	CHECK_EQ(kres_slot_claim(&s, &r[4], rank_of, slot_ranks), 0);
-	CHECK_EQ(kres_slot_ready(&s, 0u), 0);
-	/* Kept slots are never taken. */
-	slot_ranks[0] = KRES_SLOT_KEEP;
-	slot_ranks[1] = KRES_SLOT_KEEP;
-	slot_ranks[2] = 1u;
-	CHECK_EQ(kres_slot_claim(&s, &r[5], rank_of, slot_ranks), 2);
-	slot_ranks[2] = KRES_SLOT_KEEP;
-	CHECK_EQ(kres_slot_claim(&s, &r[0], rank_of, slot_ranks),
-		 -KOS_EBUSY);
-	/* No rank: the oldest use (slot 1, r[3]'s fill). */
-	CHECK_EQ(kres_slot_find(&s, &r[4]), 0);
-	CHECK_EQ(kres_slot_claim(&s, &r[0], NULL, NULL), 1);
-	/* A drop empties a slot: the next claim takes it. */
-	CHECK_EQ(kres_slot_drop(&s, 0u), 0);
-	CHECK_EQ(kres_slot_find(&s, &r[4]), -KOS_ENOENT);
-	CHECK_EQ(kres_slot_claim(&s, &r[4], rank_of, slot_ranks), 0);
-	CHECK_EQ(kres_slot_drop(&s, 3u), -KOS_EINVAL);
-	CHECK_EQ(kres_close(&c), 0);
-}
-
 int main(void)
 {
 #if defined(KRES_TEST_XMEM)
@@ -515,8 +482,19 @@ int main(void)
 	for (k = 0u; k < sizeof(counts) / sizeof(counts[0]); ++k) {
 		cache_case(counts[k]);
 	}
+#if !defined(KRES_TEST_XMEM)
+	/* Shown in windows: records across a window's end, a window too
+	 * small for a record, entries across the end, a table that shows
+	 * whole and one that does not. */
+	for (window = 700u; window != 0u;
+	     window = window == 700u ? 8192u : 0u) {
+		for (k = 1u; k < sizeof(counts) / sizeof(counts[0]); ++k) {
+			cache_case(counts[k]);
+		}
+	}
+	CHECK(maps != 0u && !mapped_now);
+#endif
 	cache_refusals();
 	load_tests();
-	slot_tests();
 	TEST_DONE();
 }

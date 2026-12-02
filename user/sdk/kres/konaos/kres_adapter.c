@@ -194,12 +194,18 @@ int kres_kona_size(void *ctx, uint32_t *out)
 	return 0;
 }
 
+/* One file read names at most one descriptor (KOS_IPC_DESC_MAX bytes):
+ * a longer request reads that much and returns the short count, which
+ * the core's read loops continue from. */
 int kres_kona_read(void *ctx, void *dst, unsigned int size)
 {
 	int handle = kres_kona_handle(ctx);
 
 	if (handle < 0) {
 		return handle;
+	}
+	if (size > KOS_IPC_DESC_MAX) {
+		size = KOS_IPC_DESC_MAX;
 	}
 	return read((unsigned int)handle, dst, size);
 }

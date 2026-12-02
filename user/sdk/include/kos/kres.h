@@ -77,12 +77,20 @@ typedef struct kres_resource kres_resource;
 
 /* Byte access to memory the caller provides for the catalog cache
  * (kres_cache_catalog): `get` copies `len` bytes at `offset` into
- * `dst`, `put` stores them; both return 0 or a negated error.
+ * `dst`, `put` stores them; both return 0 or a negated error.  `map`
+ * (NULL when the memory cannot be shown) shows the bytes from `offset`
+ * for plain access: their address, with *len, in the bytes wanted, out
+ * the bytes shown (1 to the wanted), or NULL; `unmap` ends the shown
+ * bytes before the next map or get/put.  With `map` the cache is built
+ * in place: the catalog read straight into the shown memory in
+ * multi-record reads, the hash table entered there.
  * kres_span_mem reaches plain memory (ctx: its first byte); the
  * KonaOS edition adds an XMEM object (kos/kres_konaos.h). */
 struct kres_span {
 	int (*get)(void *ctx, uint32_t offset, void *dst, uint16_t len);
 	int (*put)(void *ctx, uint32_t offset, const void *src, uint16_t len);
+	uint8_t *(*map)(void *ctx, uint32_t offset, uint16_t *len);
+	void (*unmap)(void *ctx);
 };
 
 extern const struct kres_span kres_span_mem;
@@ -291,44 +299,6 @@ int kres_load_begin(struct kres_load *l, const kres_resource *r,
 		    uint32_t offset, uint32_t length, void *dst);
 int kres_load_step(struct kres_load *l, uint16_t max);
 int kres_load_cancel(struct kres_load *l);
-
-/* --- the slot store ----------------------------------------------------
- *
- * Which resources a program's own fixed slots hold (the slot memory is
- * the program's: slot n at its own address or XMEM offset).  A slot is
- * keyed by the resource's catalog index, taken at run time from the
- * open container, so one store serves one container.  kres_slot_find
- * answers the ready slot holding `r` (a hit refreshes its use) or
- * -KOS_ENOENT; kres_slot_claim gives `r` a slot to fill - an empty one,
- * else the one `rank` scores lowest (oldest use first among equals;
- * KRES_SLOT_KEEP is never taken; a NULL rank is the oldest use) - or
- * -KOS_EBUSY when every slot is kept.  A claimed slot is filling until
- * kres_slot_ready; kres_slot_drop empties one.  `rank` is the caller's
- * eviction order: rank(ctx, slot) for each occupied slot. */
-#define KRES_SLOT_EMPTY   0u
-#define KRES_SLOT_FILLING 1u
-#define KRES_SLOT_READY   2u
-#define KRES_SLOT_KEEP    0xFFu
-
-struct kres_slot {
-	uint16_t key;    /* the resource's catalog index */
-	uint16_t used;   /* the store's clock at the last claim or hit */
-	uint8_t state;   /* KRES_SLOT_EMPTY, _FILLING or _READY */
-};
-
-struct kres_slots {
-	struct kres_slot *slot;
-	uint8_t count;
-	uint16_t clock;
-};
-
-void kres_slots_init(struct kres_slots *s, struct kres_slot *slots,
-		     uint8_t count);
-int kres_slot_find(struct kres_slots *s, const kres_resource *r);
-int kres_slot_claim(struct kres_slots *s, const kres_resource *r,
-		    uint8_t (*rank)(void *ctx, uint8_t slot), void *ctx);
-int kres_slot_ready(struct kres_slots *s, uint8_t slot);
-int kres_slot_drop(struct kres_slots *s, uint8_t slot);
 
 /* --- maintenance ------------------------------------------------------ */
 

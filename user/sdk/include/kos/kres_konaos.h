@@ -35,16 +35,26 @@ extern const struct kres_cache kres_cache_xmem;
 
 /* The catalog cache in an XMEM object (kres_cache_catalog): `ctx` is
  * a struct kres_xspan naming the object and the cache's first byte in
- * it; kres_catalog_bytes gives the size to allocate. */
+ * it; kres_catalog_bytes gives the size to allocate.  kres_span_xmem
+ * reaches it by xread/xwrite.  On Zephyr-80 Mk2 kres_span_xview also
+ * shows it through views the span prepares in the caller's data zone
+ * `zone` (one at a time, freed before the call returns), so the cache
+ * is built in place: the catalog read straight into the object in
+ * multi-record reads and the hash table entered there.  struct kview
+ * is kos.h's (kos/xmem.h): include kos.h first. */
 struct kres_xspan {
 	unsigned int handle;
 	uint32_t base;
+#if defined(KOS_BOARD_MK2)
+	unsigned char zone;
+	struct kview view;
+#endif
 };
 
 extern const struct kres_span kres_span_xmem;
 
 #if defined(KOS_BOARD_MK2)
-/* struct kview is kos.h's (kos/xmem.h): include kos.h first. */
+extern const struct kres_span kres_span_xview;
 
 /* The stepwise loader into an XMEM object (Zephyr-80 Mk2): `length`
  * bytes of `r` from `offset` go to the object `handle` from byte `at`,
@@ -78,6 +88,23 @@ struct kres_xload {
 int kres_xload_begin(struct kres_xload *x, const kres_resource *r,
 		     uint32_t offset, uint32_t length, unsigned int handle,
 		     uint32_t at, unsigned char zone, unsigned char flags);
+
+/* One step of a load begun with KRES_XLOAD_KEEP whose bytes stay
+ * shown: kres_load_step, then the view opened and *data the step's
+ * first byte, for the caller to read (e.g. to upload it); the caller
+ * closes the view (vclose(&x->view)) before the next step.  Returns as
+ * kres_load_step: the bytes, 0 once complete (nothing opened), or a
+ * negated error. */
+int kres_xload_show(struct kres_xload *x, uint16_t max,
+		    const uint8_t **data);
+
+/* The resource `name` of `c` whole into the object `handle` from byte
+ * `at`, through a view in the data zone `zone` (freed before the
+ * return): its size (0 for an empty one), -KOS_ENOENT without it,
+ * -KOS_ENOSPC when it is longer than `max` (at most 32,767), or a
+ * negated error. */
+int kres_xget(kres_container *c, const char *name, unsigned int handle,
+	      uint32_t at, uint16_t max, unsigned char zone);
 #endif
 
 #endif /* KOS_KRES_KONAOS_H */

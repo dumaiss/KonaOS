@@ -209,10 +209,12 @@ $(EXE_LIBTUI_WIDGETS): $(EXE_WIDGET_OBJS) $(KOS_RULES)
 KOS_GFX_SRC     := $(KOS_SDK_ROOT)/gfx/src
 KOS_GFX_PRIVATE := $(KOS_GFX_SRC)/gfx_internal.h
 KOS_GFX_C_SRC   := gfx.c gfx_mode.c gfx_palette.c gfx_font.c gfx_font4.c \
+	gfx_upload_xmem.c \
 	gfx_atlas.c gfx_pointer.c backends/v9958/v9958_gfx.c
 KOS_GFX_ASM_SRC := backends/v9958/v9958_io.asm backends/v9958/gfx_cmd.asm \
 	backends/v9958/gfx_ellipse.asm backends/v9958/gfx_text.asm \
 	backends/v9958/gfx_atlas_draw.asm backends/v9958/gfx_upload.asm \
+	backends/v9958/gfx_upload_lz.asm \
 	backends/v9958/gfx_pointer.asm
 EXE_GFX_OBJS    := $(addprefix $(EXE_SDK_BUILD)/gfx/,\
 	$(patsubst %.c,%.rel,$(KOS_GFX_C_SRC)) \
@@ -260,7 +262,7 @@ KOS_KRES_PUBLIC    := $(KOS_INCLUDE)/kos/kres.h \
 KOS_KRES_C_SRC     := kres_state.c kres_util.c kres_stream.c kres_records.c kres_read.c \
 	kres_mut.c kres_build.c \
 	kres_compact.c kres_verify.c kres_extract.c kres_reader.c \
-	kres_catalog.c kres_load.c kres_slot.c
+	kres_catalog.c kres_load.c
 KOS_KRES_KONAOS_SRC := kres_adapter.c kres_adapter_mut.c kres_cache_xmem.c \
 	kres_xmem.c
 EXE_KRES_OBJS      := $(addprefix $(EXE_SDK_BUILD)/kres/,\

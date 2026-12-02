@@ -1,6 +1,6 @@
 -- license:BSD-3-Clause
 -- The real-time workload on MAME's zephyr80mk2 (tests/realtime_mame.py):
--- West of House's measurement build through the acceptance walkthrough,
+-- West of House's build through the acceptance walkthrough,
 -- driven by keys, with every DAC write captured.  Runs under the
 -- emulator's harness.lua (Zephyr-80 Code/MODERN/Emulator/tests).
 --

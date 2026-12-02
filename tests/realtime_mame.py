@@ -2,7 +2,7 @@
 """The real-time workload on MAME's zephyr80mk2, with DAC capture.
 
 The same walkthrough as tests/realtime_baseline.py (title, startup, look,
-inventory, north, Ctrl-Q) with the WoH measurement build, on the Mk2
+inventory, north, Ctrl-Q) with WoH's build, on the Mk2
 production image in MAME (Zephyr-80 Code/MODERN/Emulator, its debug build
 `mame/mamepbitzd` by default), the card a host folder holding WOH.EXE and
 WOH.KPR, the IO controller at its paced lane timing.  The emulator's

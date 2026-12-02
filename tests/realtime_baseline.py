@@ -3,9 +3,9 @@
 
 The workload is the WoH acceptance walkthrough (tests/test_woh_acceptance.py:
 title, startup, look, inventory, north, Ctrl-Q) on the Mk2 production image
-in the simulator, with the measurement build of WoH
-(`make -C WestOfHouse/app WOH_MUSIC_THROUGH=1`): its music plays through
-each turn and is fed at every VM slice and between scene-load steps.
+in the simulator, with WoH's build (`make -C WestOfHouse/app`): its music
+plays through each turn and is fed at every VM slice and between
+scene-load steps.
 Everything is counted on the simulator's side (the C core's profiler,
 tests/simcore/z80core.h `struct core_prof`, and PC stops), so the target
 pays nothing:
@@ -33,7 +33,7 @@ interrupt-enabled `service.file.512` request of tests/perf_os_sdk.py), with
 the RT clock stopped and running.
 
 Prerequisites: make BOARD=mk2 (the image and the simulator core),
-make BOARD=mk2 sdk, and the WoH measurement build (its `build/` tree at
+make BOARD=mk2 sdk, and the WoH build (its `build/` tree at
 --app).  Output is versioned JSON ("kos-realtime/1").
 
     python3 tests/realtime_baseline.py --app ../WestOfHouse/app \\
@@ -72,7 +72,6 @@ IMAGE = ROOT / 'build-mk2/konaos-mk2.bin'
 SDK = ROOT / 'build-mk2/sys/kos-sdk-0.2.0-mk2'
 WOH = ROOT.parent / 'WestOfHouse'
 COMMANDS = ('look', 'inventory', 'north')
-TURNS = COMMANDS
 # Host contexts (the profiler adds 'nmi' and 'irq' after them).
 CONTEXTS = ('app', 'vm', 'story', 'gfx', 'scene_io', 'music', 'music_io', 'story_load')
 CTX = {name: i for i, name in enumerate(CONTEXTS)}
@@ -86,9 +85,10 @@ ENTRIES = {
     '_mapped_story_page': 'story',
     '_render_title': 'gfx', '_render_game_screen': 'gfx', '_render_scene': 'gfx',
     '_render_panel': 'gfx', '_render_prompt': 'gfx', '_render_menu': 'gfx',
-    '_render_menu_close': 'gfx', '_render_pointer': 'gfx',
+    '_render_menu_close': 'gfx', '_render_pointer': 'gfx', '_render_present': 'gfx',
     '_resources_title': 'scene_io', '_resources_scene': 'scene_io',
-    '_resources_pixels': 'scene_io',
+    '_resources_step': 'scene_io', '_resources_catalog': 'scene_io',
+    '_scene_step': 'scene_io', '_scene_change': 'gfx',
     '_music_service': 'music', '_woh_music_feed': 'music',
     '_snd_pcm_open': 'music', '_snd_pcm_play': 'music', '_snd_pcm_service': 'music',
     '_snd_pcm_pause': 'music', '_snd_pcm_resume': 'music', '_snd_pcm_close': 'music',
@@ -129,7 +129,7 @@ def ms(tstates):
 # --- the WoH build ------------------------------------------------------------
 
 class WohBuild:
-    """The measurement build's artifacts and its link identity: every
+    """The WoH build's artifacts and its link identity: every
     global of the map and every static C function of a listing found for
     its module, by segment ('permanent' or a CODE segment's name) and
     logical address."""
@@ -247,8 +247,10 @@ class WohBuild:
             raise KeyError((name, hits))
         return hits[0]
 
-    def signature(self, segment, address, size=8):
-        """The first `size` bytes of the code at a CODE segment's address."""
+    def signature(self, segment, address, size=16):
+        """The first `size` bytes of the code at a CODE segment's address
+        (16: SDCC's frame prologues alone match other functions at the
+        same address in another segment)."""
         seg = self.segments[segment]
         offset, base = self.payload[seg['id']]
         at = offset + address - base
@@ -319,10 +321,21 @@ def vdp_model(vdp, mode):
     """The V9958 peer's timing for --vdp: `mame-on`/`mame-off` time each
     command by MAME_VDP (sprites on/off; the issue overhead and the
     display's slot pattern are inside MAME's averages); `fixed` keeps the
-    peer's default window.  With the frame clock off, S#2's VR toggles on
-    each read, so a wait for the vertical blank (gfx_show_page) returns
-    after two reads.  Not modelled: the retrace's length, PSET and the
-    logical operations' cost beyond the copy's."""
+    peer's default window.  In every mode, with the frame clock off, S#2's
+    VR toggles on each read, so a wait for the vertical blank
+    (gfx_show_page) returns after two reads.  Not modelled: the retrace's
+    length (0-16.7 ms a flip), PSET and the logical operations' cost
+    beyond the copy's."""
+    status = vdp.status_read
+    vr = [0]
+
+    def status_read():
+        value = status()
+        if not vdp.frame_period and (vdp.regs[15] & 0x0F) == vdp.STATUS2_SELECT:
+            vr[0] ^= 1
+            value = (value & ~0x40) | (0x40 if vr[0] else 0)
+        return value
+    vdp.status_read = status_read
     if mode == 'fixed':
         return
     column = 0 if mode == 'mame-on' else 1
@@ -345,25 +358,22 @@ def vdp_model(vdp, mode):
         return int(MAME_VDP[kind][column] * units * CPU_HZ / VDP_HZ)
     vdp.duration_model = True
     vdp._command_duration = mame
-    status = vdp.status_read
-    vr = [0]
-
-    def status_read():
-        value = status()
-        if not vdp.frame_period and (vdp.regs[15] & 0x0F) == vdp.STATUS2_SELECT:
-            vr[0] ^= 1
-            value = (value & ~0x40) | (0x40 if vr[0] else 0)
-        return value
-    vdp.status_read = status_read
 
 
 class Workload:
     """One run of the walkthrough with every counter."""
 
-    def __init__(self, build, short=False, vdp='fixed'):
+    def __init__(self, build, short=False, vdp='fixed', commands=None, idle=0.0):
         self.build = build
         self.short = short
-        self.commands = COMMANDS[:1] if short else COMMANDS
+        self.commands = tuple(commands) if commands else COMMANDS[:1] if short else COMMANDS
+        self.idle = idle
+        # The turns' phase names: the command, with #n from its second use.
+        seen = collections.Counter()
+        self.turn_names = []
+        for command in self.commands:
+            seen[command] += 1
+            self.turn_names.append(command if seen[command] == 1 else '%s#%d' % (command, seen[command]))
         self.replay = board_replay('mk2', {}, None)
         self.replay.STORE = os.path.join('build-mk2', 'sys', 'modules')
         self.z = z = self.replay.make_cpu()
@@ -551,7 +561,7 @@ class Workload:
             if data[:4] != b'WOH0':
                 return None
             word = lambda n: int.from_bytes(data[n:n + 2], 'little')
-            return dict(waiting=data[4], epoch=word(5), room=word(7), commands=word(17),
+            return dict(waiting=data[4], epoch=word(5), room=word(7), scene_state=word(9), commands=word(17),
                         output_bytes=int.from_bytes(data[19:23], 'little'),
                         output_hash=int.from_bytes(data[23:27], 'little'), title=data[31])
 
@@ -561,9 +571,14 @@ class Workload:
         self.phase_run('title', lambda s: s['title'])
         z.hid.hid_queue.extend(b' ')
         self.phase_run('startup', lambda s: s['waiting'] and s['epoch'] >= 1)
-        for index, command in enumerate(self.commands, 1):
+        for index, (command, name) in enumerate(zip(self.commands, self.turn_names), 1):
+            if self.idle:
+                # The input wait before the command: the scene loader's
+                # idle steps.
+                until = z.tstates + int(self.idle * CPU_HZ)
+                self.phase_run('idle-' + name, lambda s, t=until: z.tstates >= t)
             z.hid.hid_queue.extend(command.encode('ascii') + b'\r')
-            self.phase_run(command, lambda s, e=index + 1: s['waiting'] and s['epoch'] >= e)
+            self.phase_run(name, lambda s, e=index + 1: s['waiting'] and s['epoch'] >= e)
         self.state.enabled = 0
         z.hid.hid_queue.extend(b'\x11')
         since = len(z.glyphs)
@@ -785,7 +800,10 @@ class Workload:
                 break
             ret = frame['ret']
         segment, module, name = self.build.name('home', ret)
-        start = self.build.address(name)[1] if name != '?' else 0
+        try:
+            start = self.build.address(name)[1] if name != '?' else 0
+        except KeyError:
+            return name        # a veneer's return (a caller in another segment)
         return '%s+%d' % (name, ret - start)
 
     def service_entry(self):
@@ -1051,7 +1069,7 @@ def summarize(w):
                         worst=p['mask_worst']),
             crossings=p['ledger'][1] - p['ledger'][0], state=p['state'])
         phases.append(row)
-        if p['name'] in TURNS:
+        if p['name'] in w.turn_names:
             turn_rows.append((p, row))
     turn_names = tuple(p['name'] for p, _ in turn_rows)
     turn_total = sum(r['tstates'] for _, r in turn_rows)
@@ -1071,7 +1089,7 @@ def summarize(w):
         owner_n[name] += int(mask_n[pa])
         owner_max[name] = max(owner_max[name], int(mask_max[pa]))
     lv = [w.levels[n] for n in turn_names if n in w.levels and w.levels[n][2]]
-    return dict(
+    out = dict(
         schema=SCHEMA, board='mk2',
         inputs=dict(image_sha256=sha(IMAGE), exe_sha256=sha(b.exe), archive_sha256=sha(b.archive),
                     music=w.music),
@@ -1121,6 +1139,46 @@ def summarize(w):
                             for k, v in owners.most_common(25)]),
         profile=profile_rows(all_functions, all_entries, whole),
     )
+    if w.idle:
+        out['idle'] = idle_summary(w, phases)
+    out['changes'] = scene_changes(w, phases)
+    return out
+
+
+def call_ms(w, phase, name):
+    row = w.calls.get((phase, name))
+    return (row[0], ms(row[1])) if row else (0, 0.0)
+
+
+def idle_summary(w, phases):
+    """The input waits before the commands: the scene loader's calls
+    (count, ms; a call with no work left returns at once)."""
+    rows = [p for p in phases if p['name'].startswith('idle-')]
+    return dict(seconds=w.idle, underrun_pages=sum(p['underrun_pages'] or 0 for p in rows),
+                gap_max_ms=max((p['gap_max_ms'] or 0) for p in rows) if rows else None,
+                phases=[dict(name=p['name'], underrun_pages=p['underrun_pages'], gap_max_ms=p['gap_max_ms'],
+                             gap_p99_ms=p['gap_p99_ms'], ring_min=p['ring_min'],
+                             scene_step_calls=call_ms(w, p['name'], '_scene_step')) for p in rows])
+
+
+def scene_changes(w, phases):
+    """Each turn that shows another (room, state): its path (cold: the
+    image read from the card in the turn; staged: no upload; else a
+    slot's upload) and the time of its render_scene."""
+    out, pair = [], None
+    for p in phases:
+        st = p['state'] or {}
+        now = (st.get('room'), st.get('scene_state'))
+        if p['name'] in w.turn_names and pair is not None and now != pair:
+            reads = call_ms(w, p['name'], '_resources_scene')[0]
+            change = call_ms(w, p['name'], '_scene_change')[1]
+            kind = 'cold' if reads else 'staged' if change < 100 else 'ram'
+            out.append(dict(phase=p['name'], pair=list(now), kind=kind,
+                            render_scene_ms=call_ms(w, p['name'], '_render_scene')[1],
+                            scene_change_ms=change, phase_ms=p['ms'], underrun_pages=p['underrun_pages']))
+        if not p['name'].startswith('idle-') and p['name'] != 'title':
+            pair = now
+    return out
 
 
 # --- the 11,025 Hz music ------------------------------------------------------
@@ -1158,9 +1216,9 @@ def music_variant(archive, pcm, output):
     return output
 
 
-def run_workload(app, archive=None, short=False, vdp='fixed'):
+def run_workload(app, archive=None, short=False, vdp='fixed', commands=None, idle=0.0):
     build = WohBuild(app, archive)
-    w = Workload(build, short, vdp)
+    w = Workload(build, short, vdp, commands, idle)
     w.music = music_info(build.archive)
     w.run()
     return w, summarize(w)
@@ -1168,13 +1226,16 @@ def run_workload(app, archive=None, short=False, vdp='fixed'):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('--app', type=Path, default=WOH / 'app', help='the WoH app tree (measurement build)')
+    p.add_argument('--app', type=Path, default=WOH / 'app', help='the WoH app tree')
     p.add_argument('--archive', type=Path, help='resource archive (default: the build\'s WOH.KPR)')
     p.add_argument('--music', type=Path, help='a KPCM stream to put in a copy of the archive')
     p.add_argument('--short', action='store_true', help='title, startup and one turn')
     p.add_argument('--read-layers', action='store_true', help='also the 512-byte read layers')
     p.add_argument('--vdp', choices=('fixed', 'mame-on', 'mame-off'), default='fixed',
                    help="command timing: the peer's fixed window, or MAME's v9938 tables with sprites on/off")
+    p.add_argument('--commands', help='the walk: commands separated by commas (default: %s)' % ','.join(COMMANDS))
+    p.add_argument('--idle', type=float, default=0.0,
+                   help='seconds of input wait before each command, each its own phase idle-<command>')
     p.add_argument('--output', type=Path, required=True)
     a = p.parse_args()
     archive = a.archive
@@ -1183,8 +1244,10 @@ def main():
         tmp = tempfile.TemporaryDirectory(prefix='rt-music-')
         base = archive or (a.app / 'build/WestOfHouse/WOH.KPR')
         archive = music_variant(base, a.music, Path(tmp.name) / 'WOH.KPR')
-    w, out = run_workload(a.app, archive, a.short, a.vdp)
+    commands = [c.strip() for c in a.commands.split(',')] if a.commands else None
+    w, out = run_workload(a.app, archive, a.short, a.vdp, commands, a.idle)
     out['inputs']['vdp'] = a.vdp
+    out['inputs']['idle'] = a.idle
     if a.music:
         out['inputs']['music_source'] = dict(path=str(a.music), sha256=sha(a.music))
     if a.read_layers:

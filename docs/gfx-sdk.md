@@ -263,6 +263,7 @@ libgfx
  +-- gfx.c, gfx_mode.c     open/close, mode, display, pages (C)
  +-- gfx_font*.c, atlas.c  the fonts' tables and the atlas layout (C)
  +-- gfx_pointer.c         the pointer's tables and shape (C)
+ +-- gfx_upload_xmem.c     an upload from an XMEM object (C, Mk2)
  |
  `-- backends/
       `-- v9958/
@@ -271,6 +272,7 @@ libgfx
            +-- gfx_text.asm      text
            +-- gfx_atlas_draw.asm transparent text
            +-- gfx_upload.asm    streaming upload
+           +-- gfx_upload_lz.asm the LZ block upload
            +-- gfx_pointer.asm   the pointer's show, move and hide
            `-- v9958_gfx.c, v9958_io.asm  mode setup, palette, port I/O
 ```
@@ -415,7 +417,12 @@ it covers only in part.** libgfx keeps it:
   the string's cell is widened to its outer four-pixel group edges: up to
   three dots on each side are filled with the background colour (one
   HMMV each). The glyphs stay at x; only the string's edges, not each
-  glyph, are aligned.
+  glyph, are aligned. With `GFX_TEXT_CELL` in the style the string is not
+  widened: only its glyph cells change, and each group it covers in
+  part (at most one at each end) keeps bits 2-0, its bytes read back
+  and rewritten around the glyph writes (up to six VRAM reads and
+  writes a row). A prompt or a cursor cell then draws exactly beside
+  its neighbours.
 - **Transparent text** draws each glyph as two LMMMs from the atlas
   (section 14.1): AND from a mask atlas (ink `07h` on `FFh`), then OR from
   the colour's atlas (ink `(index << 4) | 08h` on `00h`). The band must
@@ -675,6 +682,29 @@ A streaming upload:
 
 A 4-KiB application file buffer is a sensible default but is not part of the API.
 
+**Compressed payloads.** `int gfx_upload_lz(const void *block, void *buffer)`
+streams one block of a KIMG LZ file inside an upload. The host encoder
+`tools/kimglz.py` (shipped with the SDK) splits a KIMG payload into
+independent 4 KiB blocks behind a header of block offsets; each block is
+byte-aligned LZ (a token of literal count and match length, 255
+continuations, a 16-bit offset back inside the block, 0 ending it). The
+call decodes the block into `buffer` (4,096 bytes, not overlapping the
+block) in assembly and streams the result as one `gfx_upload_write`, whose
+result it returns; outside an upload it is `-KOS_EINVAL` before decoding.
+The decoder is a library member of its own, linked only by a program that
+calls it.
+
+**From XMEM (Zephyr-80 Mk2).** `int gfx_upload_xmem(struct gfx_xsrc *src,
+uint32_t at, uint16_t length)` streams `length` bytes of the XMEM object
+`src->handle` from `at` into the current upload, through a view in the
+data zone `src->zone` that it keeps prepared (closed between calls) and
+prepares again only when `at` leaves it; `gfx_upload_xmem_free(src)`
+releases it. A picture staged in an object in 16-row steps costs one view
+per 8 KiB page and no copy.
+The encoder takes matches of five bytes or more: about 1.9:1 on YJK+YAE
+scenes, 1.64 M T-states of decode a 40,704-byte scene (simulator), against
+2 KiB card reads for half the bytes.
+
 The pixel packing is determined by the current mode:
 
 ```text
@@ -834,7 +864,8 @@ Text is **opaque** by default; transparent text comes from the glyph atlas
 struct gfx_text_style {
     gfx_color_t fg;
     gfx_color_t bg;
-    uint8_t flags;              /* GFX_TEXT_TRANSPARENT (§14.1) */
+    uint8_t flags;              /* GFX_TEXT_TRANSPARENT (§14.1),
+                                   GFX_TEXT_CELL (§6.1) */
     uint8_t font;               /* enum gfx_font; 0 is the 6x8 font */
 };
 ```

@@ -96,6 +96,8 @@ user/sdk/
                           (font + stale marks)
     src/gfx_atlas.c       gfx_text_atlas: the atlas layout
     src/gfx_pointer.c     gfx_pointer_shape, the pointer's table install
+    src/gfx_upload_xmem.c gfx_upload_xmem (Mk2): an upload from an XMEM
+                          object through a kept view
     src/backends/v9958/   the V9958 backend: the drawing, in assembly
       gfx_cmd.asm         gfx_begin/end/flush, gfx_clear, gfx_fill_rect,
                           gfx_copy_rect, gfx_rect/line/point, the issue
@@ -103,6 +105,7 @@ user/sdk/
       gfx_text.asm        gfx_text, gfx_text_n, the scanline emit
       gfx_atlas_draw.asm  transparent text: the atlas builds and copies
       gfx_upload.asm      gfx_upload_begin/write/end (pixel streaming)
+      gfx_upload_lz.asm   gfx_upload_lz (an LZ block, decoded and streamed)
       gfx_pointer.asm     gfx_pointer_show, gfx_pointer_hide
       v9958_gfx.c         mode, display, page switch and palette setup
       v9958_io.asm        the setup's port I/O, the font transposes,
@@ -654,6 +657,19 @@ which no member defines, so such a program does not link. Products of a
 value and a small constant fit only when the low byte matters or the
 constant is a power of two (a shift); otherwise write the shift-and-add
 loop (the stream layer's `stream_plan` does, section 6.10).
+
+A compiler trap: SDCC 4.5.0 (`-mz80`) miscompiles a compare-then-store on
+byte globals against an array element. `if (x != arr[i]) { x = arr[i]; ... }`
+stores the difference `arr[i] - x` into `x`:
+
+```c
+unsigned char a, b, c[4];
+void f(void) { if (a != c[0]) { a = c[0]; b = 0; } }
+/* ld a,(#_c+0) / ld hl,#_a / sub a,(hl) / ret Z / ld (_a+0),a */
+```
+
+Compared against a scalar the code is correct; otherwise put the
+assignment in a function of its own.
 
 ## 6. The `libkos` API
 
@@ -1901,11 +1917,17 @@ The API in one paragraph:
 - `kres_catalog_bytes(c, &bytes)` and `kres_cache_catalog(c, span,
   ctx)` hold a sealed container's catalog in memory the caller
   provides (`kres_span_mem` over plain memory, `kres_span_xmem` over an
-  XMEM object at a base offset, `struct kres_xspan`): `kres_get`,
-  `kres_stat` and the iterator then read no catalog record. The cache
-  is the entries packed to the longest name + 9 bytes in name order,
-  then a hash table of 2-byte slots (a power of two at least twice the
-  entries); the memory is the caller's to free after `kres_close`.
+  XMEM object at a base offset, `struct kres_xspan`; on Zephyr-80 Mk2
+  `kres_span_xview`, the same object also shown through views in the
+  span's data zone `zone`): `kres_get`, `kres_stat` and the iterator
+  then read no catalog record. The cache is the entries packed to the
+  longest name + 9 bytes in name order, then a hash table of 2-byte
+  slots (a power of two at least twice the entries); the memory is the
+  caller's to free after `kres_close`. Both passes read the catalog in
+  one sequential run; a span that maps (`map`/`unmap`: plain memory, a
+  view) takes the second pass's records straight into its memory in
+  reads of up to 4 KiB and is packed and hashed there in place, a span
+  without one goes a record at a time through `get`/`put`.
 - `kres_load_begin(l, r, offset, length, dst)`, `kres_load_step(l,
   max)` and `kres_load_cancel(l)` load a resource range into memory in
   steps of at most `max` bytes (1 to 32,767): each step seeks and reads
@@ -1923,16 +1945,13 @@ The API in one paragraph:
   at `x->load.dst`, `vclose` - to upload it, say; `flags`
   `KRES_XLOAD_KEEP` keeps the view after the step that completes the
   load, so the last step's bytes read the same way, and
-  `kres_load_cancel` then frees it.
-- `kres_slots_init`, `kres_slot_find`, `kres_slot_claim`,
-  `kres_slot_ready` and `kres_slot_drop` record which resource each of
-  the program's own slots holds, keyed by the catalog index the open
-  container gives at run time: a find answers the ready slot holding a
-  resource (a hit refreshes its use); a claim takes an empty slot, else
-  the slot the caller's `rank(ctx, slot)` scores lowest (the oldest use
-  among equals; `KRES_SLOT_KEEP` is never taken, `-KOS_EBUSY` when all
-  are kept). The eviction order is the program's; the store holds no
-  policy and no memory beyond the caller's slot array.
+  `kres_load_cancel` then frees it. `kres_xload_show(x, max, &data)`
+  is that step and the open: `data` points at the step's bytes, shown
+  until the caller's `vclose(&x->view)`.
+- `kres_xget(c, name, handle, at, max, zone)` (Zephyr-80 Mk2) loads a
+  named resource whole into an XMEM object from `at` through a view in
+  `zone`: its size, `-KOS_ENOENT` without it, `-KOS_ENOSPC` above `max`
+  (at most 32,767).
 
 Errors are negated KOS codes; KRES_E_FULL (the 65,535-resource format
 limit), KRES_E_RECLIM (the 65,535-record limit), KRES_E_BAD (not a
@@ -1973,8 +1992,7 @@ The KonaOS edition ships as `libkres.lib`, linked with `LIBS=kres`
 | `kres_verify.rel` | the validation pass |
 | `kres_catalog.rel` | the catalog cache and `kres_span_mem` |
 | `kres_load.rel` | the stepwise loader |
-| `kres_slot.rel` | the slot store |
-| `kres_xmem.rel` | `kres_span_xmem` and the Mk2 XMEM loader |
+| `kres_xmem.rel` | `kres_span_xmem`; on Mk2 `kres_span_xview`, the XMEM loader, `kres_xload_show` and `kres_xget` |
 
 A reader links only the first four members (about 7.1 KiB of code,
 1 KiB of static data, no XMEM) and calls
@@ -1993,9 +2011,14 @@ lookup reads one run of hash slots and about 1.3 packed entries
 a 413-entry catalog with names of up to 21 bytes (72-80 ms through the
 record cache), a miss about 8 ms. That catalog's cache is 14,438 bytes
 (413 entries of 30 bytes and 1,024 slots); building it reads the
-catalog twice (about 2.8 s in the simulator, once at startup). The cache's members add
-2.8 KiB of code and 68 bytes of data; the loader 1.3 KiB, its XMEM
-destination 1.0 KiB, the slot store 0.9 KiB, each only when linked. A
+catalog twice, about 1.55 s in the simulator through `kres_span_xview`
+(once at startup; the two 26 KiB catalog reads are about 1 s of it,
+the card's rate), 2.9 s through `kres_span_xmem`. The cache's members
+add 5.2 KiB of code and 68 bytes of data; the loader 1.3 KiB, its XMEM
+destination and whole-resource load 1.6 KiB, each only when linked.
+One file read takes at most one descriptor (4 KiB, `KOS_IPC_DESC_MAX`):
+the adapter reads that much of a longer request and the core reads on,
+so `kres_read_direct` and a loader step take any length. A
 2 KiB loader step costs what one 2 KiB `kres_read_direct` costs. A writable open loads the catalog
 into the XMEM store: 2 KiB up to 32 entries, growing in 16 KiB chunks
 to at most 4,096 entries, freed at close. A write beyond the

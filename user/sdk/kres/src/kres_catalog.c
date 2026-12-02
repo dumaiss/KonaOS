@@ -134,13 +134,12 @@ static uint16_t cat_mask(uint16_t count)
 	return (uint16_t)(slots - 1u);
 }
 
-/* Enter entry `index` (its name at `name`) in the table at `table`. */
-static int cat_insert(const kres_container *c, const struct kres_span *span,
-		      void *ctx, uint32_t table, const uint8_t *name,
-		      uint8_t length, uint16_t index)
+/* Enter entry `index`, home slot `h`, in the table at `table` through
+ * get/put. */
+static int cat_enter(const struct kres_span *span, void *ctx,
+		     uint32_t table, uint16_t mask, uint16_t h,
+		     uint16_t index)
 {
-	uint16_t mask = cat_mask(c->resource_count);
-	uint16_t h = (uint16_t)(cat_hash(name, length) & mask);
 	uint8_t slot[2];
 	int result;
 
@@ -158,84 +157,239 @@ static int cat_insert(const kres_container *c, const struct kres_span *span,
 	return span->put(ctx, table + ((uint32_t)h << 1), slot, 2u);
 }
 
-/* Walk the catalog records of `c`: the longest name when `span` is
- * NULL, else every entry packed through it and entered in the table. */
-static int cat_walk(kres_container *c, const struct kres_span *span,
-		    void *ctx, uint8_t *longest)
+/* `bytes` of the catalog, read on from where the last read ended. */
+static int cat_read(kres_container *c, uint8_t *dst, uint16_t bytes)
 {
-	uint16_t record = c->catalog_start[0];
-	uint16_t index = 0u;
-	uint8_t names = (uint8_t)(c->catalog_width - CAT_TAIL);
-	uint8_t width = c->catalog_width;
-	uint32_t table = cat_offset(c->resource_count, width);
+	int result;
 
-	*longest = 0u;
-	while (index < c->resource_count) {
-		uint8_t count = KRES_ENTRIES_PER_RECORD;
-		uint8_t k;
-		uint8_t *out = kres_shared;
-
-		if ((uint16_t)(c->resource_count - index) < count) {
-			count = (uint8_t)(c->resource_count - index);
+	while (bytes != 0u) {
+		result = kres_io->read(c->io_ctx, dst, bytes);
+		if (result <= 0) {
+			return result < 0 ? result : -KOS_EIO;
 		}
-		if (kres_read_records_at(c->io_ctx, record, kres_shared, 1u) !=
-		    1) {
-			return -KOS_EIO;
-		}
-		for (k = 0u; k < count; ++k) {
-			const uint8_t *entry = kres_shared +
-					       ((uint16_t)k << 6);
-			uint8_t length = entry[KRES_ENT_NAME_LENGTH];
-			uint32_t start = kres_get32(entry + KRES_ENT_START);
-			uint32_t allocated =
-				kres_get32(entry + KRES_ENT_ALLOCATED);
-			uint32_t used = kres_get32(entry + KRES_ENT_USED);
+		dst += (uint16_t)result;
+		bytes = (uint16_t)(bytes - (uint16_t)result);
+	}
+	return 0;
+}
 
-			if (length == 0u || length > KRES_NAME_MAX ||
-			    start > 0xFFFFu || allocated > 0xFFFFu) {
-				return -KRES_E_BAD;
-			}
-			if (length > *longest) {
-				*longest = length;
-			}
-			if (span == (const struct kres_span *)0) {
-				continue;
-			}
+/* Check `count` catalog entries at `src`, raise *longest to their
+ * longest name and, unless `dst` is NULL, pack them to `dst` (at or
+ * before `src`: entry k is written before entry k + 1 is read). */
+static int cat_pack(uint8_t *dst, const uint8_t *src, uint8_t count,
+		    uint8_t width, uint8_t *longest)
+{
+	uint8_t names = (uint8_t)(width - CAT_TAIL);
+
+	while (count-- != 0u) {
+		uint8_t length = src[KRES_ENT_NAME_LENGTH];
+		uint32_t start = kres_get32(src + KRES_ENT_START);
+		uint32_t allocated = kres_get32(src + KRES_ENT_ALLOCATED);
+		uint32_t used = kres_get32(src + KRES_ENT_USED);
+
+		if (length == 0u || length > KRES_NAME_MAX ||
+		    start > 0xFFFFu || allocated > 0xFFFFu) {
+			return -KRES_E_BAD;
+		}
+		if (length > *longest) {
+			*longest = length;
+		}
+		if (dst != (uint8_t *)0) {
 			if (length > names) {
 				return -KRES_E_BAD;
 			}
-			/* In place: the packed entry k ends at or before
-			 * the source entry k + 1 starts. */
-			memmove(out, entry, names);
-			out[names] = length;
-			kres_put16(out + names + 1u, (uint16_t)start);
-			kres_put16(out + names + 3u, (uint16_t)allocated);
-			kres_put32(out + names + 5u, used);
-			out += width;
+			memmove(dst, src, names);
+			dst[names] = length;
+			kres_put16(dst + names + 1u, (uint16_t)start);
+			kres_put16(dst + names + 3u, (uint16_t)allocated);
+			kres_put32(dst + names + 5u, used);
+			dst += width;
 		}
-		if (span != (const struct kres_span *)0) {
-			int result = span->put(ctx, cat_offset(index, width),
-					       kres_shared,
-					       (uint16_t)(out - kres_shared));
+		src += KRES_ENTRY_SIZE;
+	}
+	return 0;
+}
 
-			if (result < 0) {
-				return result;
+/* Walk the catalog records of `c` in one sequential read: the longest
+ * name when `span` is NULL, else every entry packed through it.  A
+ * span that maps takes each run of records straight into its memory
+ * where the entries go, packed there in place (`*mapped` set: the
+ * table is entered afterwards); without a map each record goes through
+ * the shared buffer and its entries are entered at once. */
+static int cat_walk(kres_container *c, const struct kres_span *span,
+		    void *ctx, uint32_t bytes, uint8_t *longest,
+		    uint8_t *mapped)
+{
+	uint16_t index = 0u;
+	uint8_t width = c->catalog_width;
+	uint32_t out = 0u;
+	uint32_t table = cat_offset(c->resource_count, width);
+	int result;
+
+	*longest = 0u;
+	*mapped = span != (const struct kres_span *)0 && span->map;
+	result = kres_io->seek(c->io_ctx,
+			       kres_record_offset(c->catalog_start[0]));
+	if (result < 0) {
+		return result;
+	}
+	while (index < c->resource_count) {
+		uint16_t left = (uint16_t)(c->resource_count - index);
+		uint16_t records = (uint16_t)((left + 7u) >> 3);
+		uint16_t shown = 0u;
+		uint8_t *raw = (uint8_t *)0;
+		uint8_t count;
+		uint8_t k;
+
+		if (records > 8u) {
+			records = 8u; /* one 4 KiB read */
+		}
+		if (*mapped) {
+			shown = (uint16_t)(records << 9);
+			if ((uint32_t)shown > bytes - out) {
+				shown = (uint16_t)(bytes - out);
 			}
+			raw = span->map(ctx, out, &shown);
+			if (raw == (uint8_t *)0) {
+				return -KOS_EIO;
+			}
+			if (shown < KRES_RECORD_SIZE) {
+				span->unmap(ctx); /* too few: one record */
+				raw = (uint8_t *)0;
+			} else {
+				records = (uint16_t)(shown >> 9);
+			}
+		}
+		if (raw == (uint8_t *)0) {
+			records = 1u;
+		}
+		count = (uint8_t)(left < (uint16_t)(records << 3)
+					  ? left : (uint16_t)(records << 3));
+		result = cat_read(c, raw != (uint8_t *)0 ? raw : kres_shared,
+				  (uint16_t)(records << 9));
+		if (result == 0) {
+			result = cat_pack(span == (const struct kres_span *)0
+						  ? (uint8_t *)0
+						  : raw != (uint8_t *)0
+						  ? raw : kres_shared,
+					  raw != (uint8_t *)0 ? raw
+							      : kres_shared,
+					  count, width, longest);
+		}
+		if (raw != (uint8_t *)0) {
+			span->unmap(ctx);
+		} else if (result == 0 && span != (const struct kres_span *)0) {
+			result = span->put(ctx, out, kres_shared,
+					   (uint16_t)((uint16_t)count * width));
 			/* The packed names are still in the buffer. */
-			for (k = 0u; k < count; ++k) {
+			for (k = 0u; result >= 0 && !*mapped && k < count;
+			     ++k) {
 				const uint8_t *packed =
 					kres_shared + cat_offset(k, width);
 
-				result = cat_insert(c, span, ctx, table, packed,
-						    packed[names],
-						    (uint16_t)(index + k));
-				if (result < 0) {
-					return result;
+				result = cat_enter(span, ctx, table,
+						   cat_mask(c->resource_count),
+						   (uint16_t)(cat_hash(packed,
+						    packed[width - CAT_TAIL]) &
+						    cat_mask(c->resource_count)),
+						   (uint16_t)(index + k));
+			}
+		}
+		if (result < 0) {
+			return result;
+		}
+		index = (uint16_t)(index + count);
+		out += cat_offset(count, width);
+	}
+	return 0;
+}
+
+/* The mapped build's table: zeroed, then every entry entered, a batch
+ * of home slots at a time (taken from the shown entries into the
+ * shared buffer), each batch in the shown table or, when the table
+ * does not show whole, through get/put. */
+static int cat_table(kres_container *c, const struct kres_span *span,
+		     void *ctx, uint32_t bytes)
+{
+	uint8_t width = c->catalog_width;
+	uint8_t names = (uint8_t)(width - CAT_TAIL);
+	uint16_t mask = cat_mask(c->resource_count);
+	uint32_t table = cat_offset(c->resource_count, width);
+	uint32_t at = table;
+	uint16_t index = 0u;
+	uint16_t *home = (uint16_t *)kres_shared;
+	uint16_t shown;
+	uint8_t *p;
+
+	while (at < bytes) {
+		shown = (uint16_t)(bytes - at > 0x8000u ? 0x8000u
+							: bytes - at);
+		p = span->map(ctx, at, &shown);
+		if (p == (uint8_t *)0) {
+			return -KOS_EIO;
+		}
+		memset(p, 0, shown);
+		span->unmap(ctx);
+		at += shown;
+	}
+	while (index < c->resource_count) {
+		uint16_t left = (uint16_t)(c->resource_count - index);
+		uint16_t batch;
+		uint16_t k;
+
+		if (left > KRES_RECORD_SIZE / 2u) {
+			left = KRES_RECORD_SIZE / 2u;
+		}
+		shown = (uint16_t)((uint16_t)left * width);
+		p = span->map(ctx, cat_offset(index, width), &shown);
+		if (p == (uint8_t *)0) {
+			return -KOS_EIO;
+		}
+		batch = 0u;
+		while (batch < left && shown >= width) {
+			home[batch++] = (uint16_t)(cat_hash(p, p[names]) &
+						   mask);
+			p += width;
+			shown = (uint16_t)(shown - width);
+		}
+		span->unmap(ctx);
+		if (batch == 0u) {
+			/* An entry across the shown end: through get. */
+			uint8_t name[KRES_NAME_MAX + 1u];
+
+			if (span->get(ctx, cat_offset(index, width), name,
+				      (uint16_t)(names + 1u)) < 0) {
+				return -KOS_EIO;
+			}
+			home[batch++] = (uint16_t)(cat_hash(name, name[names]) &
+						   mask);
+		}
+		shown = (uint16_t)(((uint32_t)mask + 1u) << 1);
+		p = span->map(ctx, table, &shown);
+		if (p == (uint8_t *)0) {
+			return -KOS_EIO;
+		}
+		if (shown == (uint16_t)(((uint32_t)mask + 1u) << 1)) {
+			for (k = 0u; k < batch; ++k) {
+				uint16_t h = home[k];
+
+				while (kres_get16(p + (h << 1)) != 0u) {
+					h = (uint16_t)((h + 1u) & mask);
+				}
+				kres_put16(p + (h << 1),
+					   (uint16_t)(index + k + 1u));
+			}
+			span->unmap(ctx);
+		} else {
+			span->unmap(ctx);
+			for (k = 0u; k < batch; ++k) {
+				if (cat_enter(span, ctx, table, mask, home[k],
+					      (uint16_t)(index + k)) < 0) {
+					return -KOS_EIO;
 				}
 			}
 		}
-		index = (uint16_t)(index + count);
-		++record;
+		index = (uint16_t)(index + batch);
 	}
 	return 0;
 }
@@ -243,6 +397,7 @@ static int cat_walk(kres_container *c, const struct kres_span *span,
 int kres_catalog_bytes(kres_container *c, uint32_t *bytes)
 {
 	uint8_t longest;
+	uint8_t mapped;
 	int result;
 
 	if (c == (kres_container *)0 || c->opened == 0u ||
@@ -251,7 +406,7 @@ int kres_catalog_bytes(kres_container *c, uint32_t *bytes)
 	}
 	if (c->catalog_width == 0u) {
 		result = cat_walk(c, (const struct kres_span *)0,
-				  (void *)0, &longest);
+				  (void *)0, 0u, &longest, &mapped);
 		if (result < 0) {
 			return result;
 		}
@@ -268,6 +423,7 @@ int kres_cache_catalog(kres_container *c, const struct kres_span *span,
 	uint32_t bytes;
 	uint32_t at;
 	uint8_t longest;
+	uint8_t mapped;
 	int result;
 
 	if (span == (const struct kres_span *)0) {
@@ -279,22 +435,27 @@ int kres_cache_catalog(kres_container *c, const struct kres_span *span,
 	}
 	c->catalog_span = (const struct kres_span *)0;
 	cat_last_owner = (const kres_container *)0;
-	/* An empty table, then the entries. */
-	at = cat_offset(c->resource_count, c->catalog_width);
-	memset(kres_shared, 0, KRES_RECORD_SIZE);
-	while (at < bytes) {
-		uint16_t chunk = KRES_RECORD_SIZE;
+	if (!span->map) {
+		/* An empty table first: the walk enters each entry. */
+		at = cat_offset(c->resource_count, c->catalog_width);
+		memset(kres_shared, 0, KRES_RECORD_SIZE);
+		while (at < bytes) {
+			uint16_t chunk = KRES_RECORD_SIZE;
 
-		if (bytes - at < chunk) {
-			chunk = (uint16_t)(bytes - at);
+			if (bytes - at < chunk) {
+				chunk = (uint16_t)(bytes - at);
+			}
+			result = span->put(ctx, at, kres_shared, chunk);
+			if (result < 0) {
+				return result;
+			}
+			at += chunk;
 		}
-		result = span->put(ctx, at, kres_shared, chunk);
-		if (result < 0) {
-			return result;
-		}
-		at += chunk;
 	}
-	result = cat_walk(c, span, ctx, &longest);
+	result = cat_walk(c, span, ctx, bytes, &longest, &mapped);
+	if (result == 0 && mapped) {
+		result = cat_table(c, span, ctx, bytes);
+	}
 	if (result < 0) {
 		return result;
 	}
@@ -328,4 +489,17 @@ static int span_mem_put(void *ctx, uint32_t offset, const void *src,
 	return 0;
 }
 
-const struct kres_span kres_span_mem = { span_mem_get, span_mem_put };
+/* Plain memory shows whole. */
+static uint8_t *span_mem_map(void *ctx, uint32_t offset, uint16_t *len)
+{
+	(void)len;
+	return (uint8_t *)ctx + SPAN_AT(offset);
+}
+
+static void span_mem_unmap(void *ctx)
+{
+	(void)ctx;
+}
+
+const struct kres_span kres_span_mem = { span_mem_get, span_mem_put,
+					 span_mem_map, span_mem_unmap };

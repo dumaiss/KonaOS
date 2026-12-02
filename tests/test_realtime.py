@@ -2,8 +2,8 @@
 run of the real-time workload (tests/realtime_baseline.py).
 
 The profiler cases run a few instructions on a bare Mk2 board.  The
-workload case needs the WoH measurement build: build
-../WestOfHouse/app (or $WOH_RT_APP) with `make WOH_MUSIC_THROUGH=1`
+workload case needs the WoH build: build
+../WestOfHouse/app (or $WOH_RT_APP) with `make`
 against the Mk2 SDK, and the Mk2 image.  It runs the title, the startup
 and one turn, and checks that every counter is produced and that the
 accounts close; it pins no timing.
@@ -16,7 +16,7 @@ import unittest
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from simcore.core import Profile, MASK_OWNER_NMI  # noqa: E402
-from z80sim import Z80, StopSet, read_symbols  # noqa: E402
+from z80sim import Z80, StopSet  # noqa: E402
 
 ROOT = HERE.parent
 APP = Path(os.environ.get('WOH_RT_APP', ROOT.parent / 'WestOfHouse/app'))
@@ -99,27 +99,26 @@ class TestProfiler(unittest.TestCase):
         self.assertEqual(int(prof.arrays()[0].sum()), 0)
 
 
-def measurement_build():
+def woh_build():
     if not IMAGE.is_file():
         return 'build the Mk2 image first: make BOARD=mk2'
     if not MAP.is_file():
-        return 'build the WoH measurement build: make -C %s WOH_MUSIC_THROUGH=1' % APP
-    if '_woh_music_feed' not in read_symbols(str(MAP)):
-        return '%s is the default WoH build: rebuild it with WOH_MUSIC_THROUGH=1' % APP
+        return 'build the WoH app: make -C %s' % APP
     return None
 
 
-@unittest.skipIf(measurement_build() is not None, measurement_build() or '')
+@unittest.skipIf(woh_build() is not None, woh_build() or '')
 class TestWorkload(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         import realtime_baseline as rb
         cls.rb = rb
-        cls.w, cls.out = rb.run_workload(APP, short=True)
+        # One turn after a second of input wait (the scene loader's steps).
+        cls.w, cls.out = rb.run_workload(APP, short=True, idle=1.0)
 
     def test_phases_and_their_accounts(self):
         out = self.out
-        self.assertEqual([p['name'] for p in out['phases']], ['title', 'startup', 'look'])
+        self.assertEqual([p['name'] for p in out['phases']], ['title', 'startup', 'idle-look', 'look'])
         for p in out['phases']:
             self.assertEqual(p['bucket_sum'], p['tstates'], p['name'])
             self.assertEqual(set(p['buckets']), set(self.rb.CONTEXTS) |
@@ -127,6 +126,13 @@ class TestWorkload(unittest.TestCase):
         look = out['phases'][-1]
         self.assertEqual(look['state']['commands'], 1)
         self.assertEqual(look['state']['room'], 180)
+
+    def test_idle_phase_runs_the_scene_loader(self):
+        idle = self.out['idle']
+        self.assertEqual(idle['seconds'], 1.0)
+        self.assertEqual([p['name'] for p in idle['phases']], ['idle-look'])
+        self.assertGreater(idle['phases'][0]['scene_step_calls'][0], 0)
+        self.assertEqual(self.out['changes'], [])   # look stays at (180, 1)
 
     def test_ring_and_rt_counters(self):
         look = self.out['phases'][-1]

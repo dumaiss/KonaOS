@@ -304,6 +304,7 @@ class CacheChecks:
             # (step, bytes, last result, mismatches, view id left)
             self.assertEqual(xloads, [(4096, BIG_BYTES, 0, 0, 0),
                                       (2048, BIG_BYTES, 0, 0, 0),
+                                      (8192, BIG_BYTES, 0, 0, 0),
                                       (7, 700, 0, 0, 0),
                                       (512, 1000, 0, 0, 0)])
             # Kept view: (step, bytes, last result, mismatches read
@@ -312,6 +313,10 @@ class CacheChecks:
             self.assertEqual(values["cache-xkeep"],
                              [2048, BIG_BYTES, 0, 0, 1, 0])
             self.assertEqual(values["cache-xcancel"], [4096, 0, 0])
+            # A whole resource into the object: its size and bytes;
+            # longer than max; missing.
+            self.assertEqual(values["cache-xget"],
+                             [BIG_BYTES, 0, -6, -5])
         else:
             self.assertNotIn("cache-xobject", values)
         self.assertEqual(values["cache-close"], [0])
@@ -648,6 +653,10 @@ class TestKresCache(KresReplay, CacheChecks):
 
 # The cached lookup's target: 5 ms at 10 MHz.
 LOOKUP_TARGET = 50_000
+# The WoH-shaped catalog cache's build, both passes through views:
+# 15,500,239 T measured (two sequential catalog reads of 26 KiB are
+# about 9.8 M of it) + 10 %.
+BUILD_PIN = 17_050_000
 
 
 def woh_shape():
@@ -769,6 +778,12 @@ class TestKresCacheMk2(Mk2ShellReplay, unittest.TestCase, CacheChecks):
             self.assertLessEqual(t, LOOKUP_TARGET,
                                  "a cached lookup %d T (target 5 ms)" % t)
         self.assertGreater(min(uncached), 4 * max(cached))
+        # The cache built in place through views: both catalog passes
+        # (the size, then the build) within BUILD_PIN.
+        build = sum(t for name, t in calls
+                    if name in ("kres_catalog_bytes", "kres_cache_catalog"))
+        self.assertLessEqual(build, BUILD_PIN,
+                             "the catalog cache built in %d T" % build)
 
 
 if __name__ == "__main__":

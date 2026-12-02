@@ -1744,6 +1744,10 @@ class V9958Peer:
         command-register pointer; a write to R#46 starts the command;
       - the data port (A0h): auto-increment VRAM writes over the full
         17-bit (128 KiB) address space;
+      - VRAM reads: a read address (second byte 00AAAAAA) fills the
+        read-ahead latch, and each data-port read answers the latch and
+        refills it (openMSX VDP.cc); the access slot a read waits for
+        is not modelled;
       - the palette port (A2h): two-byte entries selected through R#16,
         auto-advancing after every entry;
       - status register 2 (selected through R#15=2): CE stays set while a
@@ -1844,6 +1848,7 @@ class V9958Peer:
         self.shown_page = 0
         self.regs = [0x00] * 47
         self.addr = 0
+        self.read_ahead = 0
         self.vram = bytearray(0x20000)
         # A CPU-to-VRAM transfer (HMMC/LMMC) awaiting its pixel bytes,
         # or None.  LMMC streams through R#44 (the VDP redirects every
@@ -1877,7 +1882,11 @@ class V9958Peer:
 
     # -- driver-visible port behaviour ---------------------------------
     def data_read(self):
-        value = self.vram[self.addr]
+        # The data port answers the read-ahead latch and refills it
+        # from the address, which then advances (openMSX VDP.cc
+        # vramRead / VDPVRAM: the read-ahead the chip keeps).
+        value = self.read_ahead
+        self.read_ahead = self.vram[self.addr]
         self.addr = (self.addr + 1) & 0x1FFFF
         return value
 
@@ -1933,7 +1942,15 @@ class V9958Peer:
                          ((value & 0x3F) << 8) | self.cmd_latch) & 0x1FFFF
             self.addr_writes.append((self.now, self.addr))
         else:
-            self.protocol_errors.append((self.now, "ctrl", value))
+            # A read address (00AAAAAA): the chip fetches the byte into
+            # its read-ahead latch and advances (V9958 Technical Data
+            # Book, VRAM access; openMSX VDP.cc changeRegister /
+            # vramRead).  Not modelled: the access slot the fetch waits
+            # for, so a read that follows too closely is not caught.
+            self.addr = (((self.regs[14] & 0x07) << 14) |
+                         ((value & 0x3F) << 8) | self.cmd_latch) & 0x1FFFF
+            self.read_ahead = self.vram[self.addr]
+            self.addr = (self.addr + 1) & 0x1FFFF
 
     def indirect_write(self, value):
         value &= 0xFF

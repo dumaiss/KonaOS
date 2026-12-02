@@ -210,6 +210,13 @@ struct gfx_text_style {
  * glyph atlas gfx_text_atlas set up), leaving the background
  * untouched. */
 #define GFX_TEXT_TRANSPARENT 0x01u
+/* GFX_TEXT_CELL: opaque text changes only its glyph cells' pixels.  In
+ * YJK+YAE the string is not widened: a four-pixel group it covers only
+ * in part (at most one at each end) keeps its bits 2-0, so the group's
+ * other pixels stay as they were (each such byte is read back and
+ * rewritten: about 8 rows x 6 VRAM reads and writes more than the
+ * widened draw).  The other modes draw opaque text that way already. */
+#define GFX_TEXT_CELL 0x02u
 
 /* Give libgfx an off-screen band (y, lines) for the glyph atlas and a
  * glyph range (`first`, `count`): transparent text of the same font
@@ -234,7 +241,8 @@ int gfx_text_atlas(enum gfx_font font, uint16_t y, uint16_t lines,
  * -KOS_ENOTSUP; in the 16-colour mode x must be even for opaque text.
  * In YJK+YAE opaque text writes whole bytes, so the string's cell is
  * widened to its outer four-pixel group edges, the widening drawn in
- * the background colour (the glyphs themselves do not move).
+ * the background colour (the glyphs themselves do not move), unless
+ * the style has GFX_TEXT_CELL.
  * Transparent text needs a gfx_text_atlas of the style's font
  * (-KOS_EINVAL without one) and returns the count of glyphs outside
  * the atlas range, which draw nothing (0 when every glyph drew).  No
@@ -304,5 +312,34 @@ int gfx_upload_write(const void *data, uint16_t length);
 /* Finish the upload: 0 when the exact byte count was received, or
  * -KOS_EINVAL with the upload cancelled when bytes are missing. */
 int gfx_upload_end(void);
+
+#if defined(KOS_BOARD_MK2)
+#include "xmem.h"
+
+/* Zephyr-80 Mk2: stream `length` bytes of the
+ * XMEM object `src->handle` from byte `at` into the current upload, as
+ * gfx_upload_write streams a chunk, through a view in the data zone
+ * `src->zone`.  The view stays prepared between calls (closed: the zone
+ * shows what it showed before) and is prepared again only when `at`
+ * leaves it, so an object staged in steps costs one view per 8 KiB
+ * page; gfx_upload_xmem_free releases it.  The bytes written, or a
+ * negated error (the view's, or gfx_upload_write's). */
+struct gfx_xsrc {
+	unsigned int handle;
+	unsigned char zone;
+	uint32_t view_at;        /* the object offset the view starts at */
+	struct kview view;
+};
+
+int gfx_upload_xmem(struct gfx_xsrc *src, uint32_t at, uint16_t length);
+void gfx_upload_xmem_free(struct gfx_xsrc *src);
+#endif
+
+/* Decode one block of a KIMG LZ payload (tools/kimglz.py: independent
+ * 4 KiB blocks of byte-aligned LZ) from `block` into `buffer` (room for
+ * 4,096 bytes, apart from the block), then stream the decoded bytes as
+ * one gfx_upload_write: its result.  -KOS_EINVAL outside an upload,
+ * before anything is decoded. */
+int gfx_upload_lz(const void *block, void *buffer);
 
 #endif /* KOS_SDK_GFX_H */

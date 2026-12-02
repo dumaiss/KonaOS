@@ -82,7 +82,7 @@ GFX_SRC = os.path.join(ROOT, "user", "sdk", "gfx", "src")
 GFX_V9958 = os.path.join(GFX_SRC, "backends", "v9958")
 # The drawing modules: every routine that draws or moves pixels.
 GFX_DRAW_ASM = ("gfx_cmd.asm", "gfx_ellipse.asm", "gfx_text.asm",
-                "gfx_atlas_draw.asm", "gfx_upload.asm")
+                "gfx_atlas_draw.asm", "gfx_upload.asm", "gfx_upload_lz.asm")
 EXE_MK = os.path.join(ROOT, "user", "sdk", "exe.mk")
 GFX_H = os.path.join(ROOT, "user", "sdk", "include", "kos", "gfx.h")
 FONTPACK = os.path.join(ROOT, "tools", "fontpack.py")
@@ -288,6 +288,12 @@ class GfxHostTests(unittest.TestCase):
         for name in ("_gfx_upload_begin::", "_gfx_upload_write::",
                      "_gfx_upload_end::"):
             self.assertIn(name, upload)
+        # The LZ block upload is a member of its own: a program that
+        # streams plain pixels links no decoder.
+        self.assertIn("gfx_upload_lz.asm", exe_mk)
+        self.assertNotIn("_gfx_upload_lz", upload)
+        self.assertIn("_gfx_upload_lz::", read_text(
+            os.path.join(GFX_V9958, "gfx_upload_lz.asm")))
 
     def test_batch_and_primitives_surface(self):
         """The public header declares the batch and the rectangle
@@ -735,7 +741,8 @@ class TestGfxYae(GfxReplay):
     cover whole-group: the page is rebuilt here from the picture and
     each call's effect - a masked palette pixel (old & 07h) | (index <<
     4) | 08h, a whole-group HMMV byte (index << 4) | 08h, an XOR index
-    << 4, opaque text widened to its outer group edges - and compared
+    << 4, opaque text widened to its outer group edges, GFX_TEXT_CELL
+    text keeping bits 2-0 of the groups it covers in part - and compared
     byte for byte."""
 
     @staticmethod
@@ -785,6 +792,14 @@ class TestGfxYae(GfxReplay):
                     page[y][101 + 6 * index + bit] = cells[bit]
             for x in (113, 114, 115):
                 whole(x, y, 1)
+        for row in range(8):                 # cell "Hi" at 149..160
+            y = 170 + row
+            for index, code in enumerate(b"Hi"):
+                cells = g7_text_row(font, code, row, 0xF8, 0x18)
+                for bit in range(6):
+                    x = 149 + 6 * index + bit
+                    page[y][x] = cells[bit] if 152 <= x < 160 else \
+                        cells[bit] | (page[y][x] & 0x07)
         for row in range(8):                 # transparent "OK" at 30
             for index, code in enumerate(b"OK"):
                 ink = g7_text_row(font, code, row, 1, 0)
@@ -846,7 +861,7 @@ class TestGfxYae(GfxReplay):
                            SHELL_PROMPT in "".join(z.glyphs[since:]))
         self.settle(z, lambda z: z.vdp.regs[8] == 0x08)
         fresh = self.trace(z, since)
-        self.assertIn("gfxtest: yae 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 "
+        self.assertIn("gfxtest: yae 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 "
                       "-2 0 0 -6 -2 0", fresh)
         self.assertIn("gfxtest: yae done", fresh)
         self.assertNotIn("FAIL", fresh)
@@ -940,6 +955,56 @@ class TestGfxUpload(GfxReplay):
         self.assert_restored(z, before)
         self.assertEqual(self.exclusive(z), 0,
                          "the exclusive flag survived the run")
+
+
+class TestGfxUploadLz(GfxReplay):
+    """`gfxtest uploadlz`: one LZ block (literals and an overlapping
+    match) decoded and streamed into 16 full-width rows, the refusal
+    outside an upload and the decoded bytes refused past the end."""
+
+    def test_block_streams_and_refusals(self):
+        import kimglz
+        z = self.start()
+        before = self.snapshot(z)
+        ops = []
+        since = len(z.glyphs)
+        untouched = bytes(z.vdp.vram[400 * 256:400 * 256 + 2048])
+        z.hid.hid_queue.extend(b"/fs/gfxtest.exe uploadlz\r")
+        self.run_recording(z, ops, lambda z: OPS_RELEASE in ops)
+        pattern = bytes(upload_byte(i) for i in range(4096))
+        block = bytes([0xFF, 1]) + pattern[:16] + bytes([16, 0]) + \
+            bytes([0xFF] * 15 + [236, 0, 0, 0])
+        self.assertEqual(kimglz.decode_block(block), pattern)
+        start = 100 * 256
+        self.assertEqual(bytes(z.vdp.vram[start:start + 4096]), pattern)
+        self.assertEqual(bytes(z.vdp.vram[400 * 256:400 * 256 + 2048]),
+                         untouched, "the refused block wrote nothing")
+        self.run_recording(z, ops, lambda z:
+                           SHELL_PROMPT in "".join(z.glyphs[since:]))
+        self.settle(z, lambda z: z.vdp.regs[8] == 0x08)
+        fresh = self.trace(z, since)
+        self.assertIn("gfxtest: uploadlz 4096 -2 -2", fresh)
+        self.assertIn("gfxtest: uploadlz PASS", fresh)
+        self.assert_hold_sequence(ops)
+        self.assert_restored(z, before)
+
+
+class TestGfxLzRoundTrip(unittest.TestCase):
+    """tools/kimglz.py: encode and decode give the payload back, block
+    by block (a match overlapping its destination, long runs, data that
+    does not compress)."""
+
+    def test_round_trip(self):
+        import kimglz
+        import random
+        rng = random.Random(7)
+        noise = bytes(rng.randrange(256) for _ in range(5000))
+        runs = bytes([7] * 3000) + bytes(range(256)) * 20
+        for payload in (noise, runs, noise[:40] * 300, bytes(40704)):
+            data = kimglz.encode(payload)
+            self.assertEqual(kimglz.decode(data), payload)
+            self.assertEqual(len(kimglz.blocks(data)),
+                             (len(payload) + 4095) // 4096)
 
 
 class TestGfxReopen(GfxReplay):

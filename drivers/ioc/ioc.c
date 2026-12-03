@@ -293,6 +293,9 @@ static int ioc_command_inner(struct ioc_state *state,
 	ioc_x.unknown = IOC_RSP_UNKNOWN_CMD;
 	result = ioc_io_exchange(&ioc_x);
 	state->busy = 0u;
+	if (result != IOC_X_OK) {
+		state->recover = 1u;
+	}
 	if (result == IOC_X_BAD_FRAME) {
 		return KIOC_EBADFRAME;
 	}

@@ -52,12 +52,14 @@
 	.globl _snd_pcm_pred, _snd_pcm_hdr, _snd_pcm_ring_end, _snd_pcm_wr
 	.globl _snd_pcm_stage, _snd_pcm_head, _snd_pcm_tail, _snd_pcm_left
 	.globl _snd_pcm_report, _snd_pcm_seen_rd, _snd_pcm_seen_under
+	.globl _snd_pcm_closed
 	.globl _snd_pcm_pages_played
 
 ; The RT region (snd_pcm_rt.asm): rd's low and high bytes, the underruns.
 PCM_RD_LO	= 0xFC12
 PCM_RD_HI	= 0xFC13
 PCM_UNDER	= 0xFC04
+PCM_DRAIN	= 0xFC06
 PCM_RING_FIRST	= 0xF0
 ; struct snd_pcm_status: state, played, underruns, ...
 REP_PLAYED	= 1
@@ -202,22 +204,30 @@ ct_moved:
 	ld	a,(hl)
 	adc	a,#0
 	ld	(hl),a
-	; The underrun counter, read whole while the handler may step it.
-	ld	hl,#PCM_UNDER+1
-ct_under:
-	ld	a,(hl)
-	dec	hl
-	ld	e,(hl)
-	inc	hl
+	; One atomic byte snapshot, widened by the foreground on wrap.
+	; Service must observe it at least once per 256 replayed pages.
+	ld	a,(PCM_UNDER)
+	ld	e,a
+	ld	hl,#_snd_pcm_seen_under
 	cp	(hl)
-	jr	nz,ct_under
+	ld	a,(PCM_UNDER+1)
+	adc	a,#0
+	ld	(PCM_UNDER+1),a
 	ld	d,a
 	ld	hl,(_snd_pcm_seen_under)
 	ex	de,hl
 	ld	(_snd_pcm_seen_under),hl
 	or	a
 	sbc	hl,de
-	ex	de,hl			; DE = the new underruns, in pages
+	ex	de,hl			; DE = replayed pages since the last count
+	ld	a,(_snd_pcm_closed)
+	or	a
+	jr	z,ct_underrun
+	ld	hl,(PCM_DRAIN)
+	add	hl,de
+	ld	(PCM_DRAIN),hl
+	jr	ct_played
+ct_underrun:
 	ld	hl,#_snd_pcm_report+REP_UNDER+1
 	ld	a,(hl)
 	add	a,e
@@ -230,6 +240,7 @@ ct_under:
 	ld	a,(hl)
 	adc	a,#0
 	ld	(hl),a
+ct_played:
 	; played = the pages * 256 + rd's offset in its page.
 	ld	hl,(_snd_pcm_pages_played)
 	ld	(_snd_pcm_report+REP_PLAYED+1),hl

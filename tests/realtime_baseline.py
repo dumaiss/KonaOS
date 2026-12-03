@@ -112,7 +112,7 @@ VIEW_OPS = {1: 'OPEN', 2: 'CLOSE', 3: 'ENTER', 4: 'LEAVE', 5: 'REPLACE'}
 COMMON_PAGE = 0x7F
 RT_LO, RT_HI = 0xF000, 0xFD00
 RING_FIRST = 0xF0
-PCM_EOF, PCM_UNDER, PCM_DRAIN = 0xFC03, 0xFC04, 0xFC06
+PCM_UNDER, PCM_DRAIN = 0xFC04, 0xFC06
 RT_AT = 0xFC10
 GAP_EDGES_MS = (1, 2, 5, 10, 20, 40, 60, 80, 100, 120, 140, 160, 180, 200, 250, 280, 400)
 LONG_GAP_MS = 60
@@ -509,7 +509,9 @@ class Workload:
 
     def counters(self):
         z = self.z
-        return dict(under=z.rd16(PCM_UNDER), drain=z.rd16(PCM_DRAIN), eof=z.rd(PCM_EOF))
+        drain = z.rd16(PCM_DRAIN)
+        return dict(under=(z.rd16(PCM_UNDER) - drain) & 0xFFFF,
+                    drain=drain)
 
     # -- run ---------------------------------------------------------------------
     def run(self):

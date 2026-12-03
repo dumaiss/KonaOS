@@ -121,6 +121,79 @@ def stream(data, codec, rate=16000):
 
 
 @unittest.skipUnless(os.path.isfile(EXE), "run make")
+class TestPcmHandler(unittest.TestCase):
+    def machine(self):
+        from z80sim import Z80, read_symbols
+        syms = read_symbols(os.path.join(ROOT, 'build/user/sndpcm/sndpcm.map'))
+        import exepack
+        with open(EXE, 'rb') as source:
+            image = source.read()
+        header = exepack.parse_header(image)
+        at = header['primary_payload_offset']
+        payload = image[at:at + header['image_size']]
+        z = Z80(bytes(65536), bytes(65536))
+        z.latch = 0x08
+        z.bank0[0x100:0x100 + len(payload)] = payload
+        lo, hi = syms['_snd_pcm_rt_image'], syms['_snd_pcm_rt_image_end']
+        z.bank0[0xFC10:0xFC10 + hi - lo] = z.bank0[lo:hi]
+        return z, syms
+
+    def invoke(self, z, pc):
+        z.pc, z.sp = pc, 0x9000
+        z.push16(0x4000)
+        start = z.tstates
+        untaken = 0
+        for _ in range(1000):
+            if z.pc == 0x4000:
+                break
+            op = z.rd(z.pc)
+            # The core charges the 12 T taken cost to every conditional
+            # JR. This fragment's hardware count removes the extra 5 T.
+            condition = {0x20: not (z.f & 0x40), 0x28: bool(z.f & 0x40),
+                         0x30: not (z.f & 1), 0x38: bool(z.f & 1)}
+            if op in condition and not condition[op]:
+                untaken += 1
+            z.step()
+        self.assertEqual(z.pc, 0x4000)
+        self.assertEqual(z.sp, 0x9000)
+        return z.tstates - start - 5 * untaken
+
+    def test_sample_page_and_replay_preserve_registers_and_have_bounded_cost(self):
+        for low, wr, expected in ((0, 0xFB, 107), (255, 0xFB, 175),
+                                  (255, 0xF1, 197)):
+            with self.subTest(low=low, wr=wr):
+                z, syms = self.machine()
+                z.bank0[0xFC12:0xFC14] = bytes([low, 0xF0])
+                at = 0xFC10 + syms['_snd_pcm_rt_wr'] - syms['_snd_pcm_rt_image'] + 1
+                z.bank0[at] = wr
+                z.bank0[0xFC04] = 255
+                z.a, z.f, z.bc, z.de, z.hl = 0x12, 0x93, 0x3456, 0x789A, 0xBCDE
+                z.alt_a, z.alt_f = 0xA7, 0xB8
+                elapsed = self.invoke(z, 0xFC10)
+                self.assertEqual(elapsed + 11, expected)
+                self.assertEqual((z.a, z.f, z.bc, z.de, z.hl, z.alt_a, z.alt_f),
+                                 (0x12, 0x93, 0x3456, 0x789A, 0xBCDE, 0xA7, 0xB8))
+                self.assertEqual(z.bank0[0xFC04], 0 if wr == 0xF1 else 255)
+
+    def test_foreground_widens_replay_wrap_and_separates_drain(self):
+        z, syms = self.machine()
+        z.bank0[0xFC13] = 0xF0
+        z.bank0[syms['_snd_pcm_seen_rd']] = 0xF0
+        z.bank0[syms['_snd_pcm_ring_end']] = 0xFC
+        z.bank0[syms['_snd_pcm_seen_under']] = 250
+        z.bank0[0xFC04:0xFC08] = bytes([3, 0, 0, 0])
+        self.invoke(z, syms['_snd_pcm_count'])
+        self.assertEqual(z.bank0[0xFC05], 1)
+        report = syms['_snd_pcm_report']
+        self.assertEqual(int.from_bytes(z.bank0[report + 5:report + 9], 'little'), 9 * 256)
+        z.bank0[syms['_snd_pcm_closed']] = 1
+        z.bank0[0xFC04] = 5
+        self.invoke(z, syms['_snd_pcm_count'])
+        self.assertEqual(int.from_bytes(z.bank0[report + 5:report + 9], 'little'), 9 * 256)
+        self.assertEqual(int.from_bytes(z.bank0[0xFC06:0xFC08], 'little'), 2)
+
+
+@unittest.skipUnless(os.path.isfile(EXE), "run make")
 class TestSndPcm(SndReplay):
 
     def play(self, pcm, mode=""):
@@ -149,7 +222,7 @@ class TestSndPcm(SndReplay):
         # The lane never lost a byte, and the player asked for the gap that
         # covers its handler's page end.
         self.assertEqual(z.ioc_peer.a_overruns, 0)
-        self.assertEqual(z.ioc_peer.rt_requests[0], (16000, 28))
+        self.assertEqual(z.ioc_peer.rt_requests[0], (16000, 16))
 
     def assert_plays(self, data, codec, mode=""):
         z, text, dac = self.play(stream(data, codec), mode)

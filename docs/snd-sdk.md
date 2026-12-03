@@ -666,14 +666,14 @@ Host tests should use an output-capture backend with **deterministic per-tick tr
 |---|---|
 | `snd_pcm_open(reader, buffer, size)` | validates the header through a borrowed `kos_reader_t`, takes the caller's staging buffer (at least `SND_PCM_STAGE_MIN`, 1 KiB; 4 KiB suits 16 kHz) |
 | `snd_pcm_get_info` | codec, rate, samples, stored bytes, the CP850 name |
-| `snd_pcm_set_gap(us)` | the lane gap the next play asks for (default `SND_PCM_GAP_US`, 28 us) |
+| `snd_pcm_set_gap(us)` | the lane gap the next play asks for (default `SND_PCM_GAP_US`, 16 us) |
 | `snd_pcm_prepare` | installs the handler in the RT region and fills the ring (play does it too) |
 | `snd_pcm_play(flags)` | `rt_open` at the stream's rate; `SND_PCM_LOOP` restarts at the end forever |
 | `snd_pcm_service` | the foreground's share: at most one source read, then every page that fits decoded into the ring; returns the state |
 | `snd_pcm_stop`, `snd_pcm_close` | stop the RT interrupt and glide the DAC to its midpoint; close forgets the stream (`snd_close` closes an open stream too) |
 | `snd_pcm_get_status` | state, samples played, underrun ticks, loops, reads, the read error |
 
-The program calls `snd_pcm_service` often - every 100 ms is plenty, and `idle()` between calls is the intended pacing (its wait ends on a maskable interrupt, never on an RT tick). States: `IDLE`, `OPEN`, `READY` (the ring is full), `PLAYING`, `DONE` (played out or stopped; a finished stream stops the RT interrupt itself), `ERROR` (a read failed; the stream is stopped).
+The program calls `snd_pcm_service` with spacing S <= min(staging bytes / stored byte rate, ring time - worst read time) - margin. Use the stream's stored byte rate (codec 1 varies with its blocks), the configured ring size and a measured worst read time. With 1 KiB staging, 11,025 Hz u8 needs spacing below 93 ms before margin; at 16 kHz it needs below 64 ms. A 100 ms spacing is insufficient for those cases. `idle()` between calls is the intended pacing (its wait ends on a maskable interrupt, never on an RT tick). States: `IDLE`, `OPEN`, `READY` (the ring is full), `PLAYING`, `DONE` (played out or stopped; a finished stream stops the RT interrupt itself), `ERROR` (a read failed; the stream is stopped).
 
 ### 12.2 The stream: KPCM v1
 
@@ -705,9 +705,10 @@ A sample is unsigned: `00h` minimum, `80h` the midpoint (silence), `FFh` maximum
 
 ### 12.3 The real-time path
 
-- **The RT region** (`F000h-FCFFh`): the ring, 12 pages of 256 samples at `F000h-FBFFh`; the underrun and drain counters at `FC03h-FC07h`; the handler at `FC10h` (snd_pcm_rt.asm, copied there by prepare). The handler's code holds the ring state: its `LD A,(nn)` operand is the read pointer and its `CP n` operand the first page the foreground has not filled.
-- **The handler:** 107 T-states a sample (NMI acknowledge included), 175 at a page's end, where it checks the ring. When the next page is not filled it plays the page it finished again (an underrun, counted); after the stream's closing page of silence that replay is the drain, and service stops the interrupt.
-- **The lane gap** must cover the handler's longest path with the NMI's latency: the IO controller holds both lanes from its guard (10 us) before each tick to the gap after it, so the page end and the underrun path (195 and 253 T-states with the RT vector's jumps) need 28 us (`SND_PCM_GAP_US`). A gap below it overruns the host's receive FIFO during a card read (an I/O error, or a read cut short).
+- **The RT region** (`F000h-FCFFh`): the ring, 12 pages of 256 samples at `F000h-FBFFh`; the replay counter at `FC04h-FC05h` and drain counter at `FC06h-FC07h`; the handler at `FC10h` (snd_pcm_rt.asm, copied there by prepare). The handler's code holds the ring state: its `LD A,(nn)` operand is the read pointer and its `CP n` operand the first page the foreground has not filled.
+- **The handler:** 107 T-states a sample (NMI acknowledge included), 175 at a page's end, where it checks the ring, and 197 on a starved page end. When the next page is not filled it plays the page it finished again (an underrun, counted); after the stream's closing page of silence that replay is the drain, and service stops the interrupt. The handler increments one byte per replay and pushes only AF. The foreground widens the count and classifies replays using its closing state; it must sample within 256 replayed pages (2.73 s at 24 kHz), including when starved. Normal refill deadlines are much shorter.
+- **The lane window** uses a 6 us guard before each tick and a 16 us gap after it (`SND_PCM_GAP_US`). With the vector jumps, the page-end and starved paths take 195 and 217 T-states, plus the interrupted instruction's latency. The 48 T ready-byte receive loop has 12 T of slack against each 60 T wire byte, so it drains the bounded backlog after the handler returns. The 56 T command send loop feeds each paced slot inside the guard. Forced-starvation 64-read sweeps pass at 14 us at both 11,025 Hz and 16 kHz; 16 us gives 2 us of margin. Shorter gaps can overrun the FIFO: live byte waits expire in about 1 ms, and IOC-FAT recovers with LINK_SYNC and retries a read once. A persistent failure reaches the reader as an error. Custom handlers require their own timing bound and lane window.
+
 - **Loops** restart at the next page: a stream whose length is not a whole number of pages holds its final sample until the page ends (at most 255 samples).
 
 ### 12.4 Feeding it

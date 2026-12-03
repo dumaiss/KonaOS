@@ -87,7 +87,7 @@ class ReadRun:
             z.wr16(rb.RT_AT + 2, 0xF000)                 # rd
             z.wr(rb.RT_AT + self.wr_off + 1, 0xFB)       # wr: 11 pages to play
             z.wr(rb.RT_AT + self.end_off + 1, 0xFC)      # the ring's end
-            for at in (rb.PCM_EOF, rb.PCM_UNDER, rb.PCM_UNDER + 1, rb.PCM_DRAIN, rb.PCM_DRAIN + 1):
+            for at in (rb.PCM_UNDER, rb.PCM_UNDER + 1, rb.PCM_DRAIN, rb.PCM_DRAIN + 1):
                 z.wr(at, 0)
             z.wr(VECTOR, 0xC3)
             z.wr16(VECTOR + 1, rb.RT_AT)

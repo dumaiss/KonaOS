@@ -107,6 +107,8 @@ class TestRtReplay(HwtestReplay):
                          bytes([0xC3, RT_IDLE & 0xFF, RT_IDLE >> 8]))
         self.assertEqual(z.rt_hz, 0)
         self.assertEqual(z.ioc_peer.rt_requests[0], (16000, 16))
+        clock = next(r for r in z.ioc_peer.requests if r[0] == 0x50)
+        self.assertEqual(clock[3], bytes([0x80, 0x3E, 0, 6]))
         self.assertEqual(z.ioc_peer.rt_requests[-1][0], 0)
         # A later program can take it again.
         trace = self.run_command(z, "/fs/rt.exe nosupport",

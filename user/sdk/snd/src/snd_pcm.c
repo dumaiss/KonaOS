@@ -22,7 +22,6 @@
 #define PCM_RT_END       0xFD00u
 #define PCM_RD_LO        (*(volatile uint8_t *)0xFC12u)
 #define PCM_RD_HI        (*(volatile uint8_t *)0xFC13u)
-#define PCM_EOF          (*(volatile uint8_t *)0xFC03u)
 #define PCM_UNDER        ((volatile uint8_t *)0xFC04u)
 #define PCM_DRAIN        ((volatile uint8_t *)0xFC06u)
 #define PCM_RING_FIRST   0xF0u
@@ -57,7 +56,7 @@ static uint8_t pcm_state;
 static uint8_t pcm_flags;
 static uint8_t pcm_dac;
 static uint8_t pcm_rt_open;
-static uint8_t pcm_closed;            /* the closing silence page is in */
+uint8_t snd_pcm_closed;               /* the closing silence page is in */
 static int pcm_card;                  /* the card handle PCM holds, or 0 */
 static kos_reader_t pcm_reader;
 static uint8_t pcm_gap;               /* 0: SND_PCM_GAP_US */
@@ -96,19 +95,6 @@ static uint32_t pcm_u32(const uint8_t *at)
 {
 	return (uint32_t)at[0] | ((uint32_t)at[1] << 8) |
 	       ((uint32_t)at[2] << 16) | ((uint32_t)at[3] << 24);
-}
-
-/* A handler counter, read whole while the handler may step it. */
-static uint16_t pcm_word(volatile uint8_t *at)
-{
-	uint8_t hi;
-	uint8_t lo;
-
-	do {
-		hi = at[1];
-		lo = at[0];
-	} while (hi != at[1]);
-	return (uint16_t)(((uint16_t)hi << 8) | lo);
 }
 
 /* The next ring page is in place: publish it (one byte). */
@@ -220,8 +206,8 @@ static void pcm_close_stream(void)
 {
 	memset(pcm_page(), 0x80u, 256u);
 	pcm_publish();
-	PCM_EOF = 1u;
-	pcm_closed = 1u;
+	snd_pcm_count();
+	snd_pcm_closed = 1u;
 }
 
 /* Fill the ring: up to `reads` source reads.  0, or an error. */
@@ -231,7 +217,7 @@ static int pcm_fill(uint8_t reads)
 
 	/* snd_pcm_pages produces the whole pages staging holds, and is 0
 	 * when the ring is full; the rest of a pass is here. */
-	while (pcm_closed == 0u && snd_pcm_pages() != 0u) {
+	while (snd_pcm_closed == 0u && snd_pcm_pages() != 0u) {
 		if (snd_pcm_left == 0u) {
 			if ((pcm_flags & SND_PCM_LOOP) != 0u &&
 			    snd_pcm_hdr.samples != 0u) {
@@ -438,12 +424,11 @@ static int pcm_install(void)
 	*snd_pcm_wr = PCM_RING_FIRST;
 	PCM_RT_AT[(uint16_t)(snd_pcm_rt_end - snd_pcm_rt_image) + 1u] =
 		snd_pcm_ring_end;
-	PCM_EOF = 0u;
-	memset((void *)PCM_UNDER, 0, 4u);   /* UNDER, DRAIN */
+	memset((void *)PCM_UNDER, 0, 4u);   /* replay byte, foreground high byte and drain word */
 	snd_pcm_seen_rd = PCM_RING_FIRST;
 	snd_pcm_seen_under = 0u;
 	snd_pcm_pages_played = 0u;
-	pcm_closed = 0u;
+	snd_pcm_closed = 0u;
 	return 0;
 }
 
@@ -507,8 +492,8 @@ int snd_pcm_service(void)
 		return pcm_state;
 	}
 	snd_pcm_count();
-	if (pcm_closed != 0u) {
-		if (pcm_word(PCM_DRAIN) != 0u) {
+	if (snd_pcm_closed != 0u) {
+		if (((uint16_t)PCM_DRAIN[0] | ((uint16_t)PCM_DRAIN[1] << 8)) != 0u) {
 			(void)snd_pcm_stop();     /* the end has played */
 		}
 		return pcm_state;

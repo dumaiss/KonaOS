@@ -103,6 +103,11 @@
 	.globl _ioc_crc16
 	.globl _ioc_io_exchange
 
+; Empty polls only: about 1 ms per live byte, 2 ms for admission,
+; including the PCM NMI at the supported sample rates.
+IOC_BYTE_POLLS = 160
+IOC_ADMIT_POLLS = 240
+
 	.area _CODE
 
 ; ---------------------------------------------------------------------------
@@ -189,7 +194,9 @@ _ioc_io_tx::
 	ld	d,(hl)			; buf high  -> DE = packet
 	inc	hl			; block + 2
 	ld	b,(hl)			; B = packet length
-	inc	hl			; HL -> io->hunt (kept for the arm)
+	inc	hl			; HL -> io->hunt
+	push	hl
+	ex	de,hl			; HL = packet; DE = empty-poll budget
 
 	; Restore the documented idle programming: every previous
 	; transaction ended with WR5 = 00h (TX disabled).
@@ -201,10 +208,19 @@ _ioc_io_tx::
 	; PRELOAD, THEN GRANT.  Nothing shifts until the MCU clocks, so the
 	; preloaded A5 waits in the transmitter; asserting RTS against an
 	; empty transmitter would emit FFh underrun fill first.
-	ld	a,(de)
-	ld	c,a
-	call	ioc_put_byte
-	jp	c,ioc_tx_fail
+	ld	de,#IOC_BYTE_POLLS
+ioc_tx_preload:
+	in	a,(KOS_SIO1B_CTRL)
+	and	#KOS_SIO_RR0_TX_EMPTY
+	jr	nz,ioc_tx_preloaded
+	dec	de
+	ld	a,d
+	or	e
+	jr	nz,ioc_tx_preload
+	jp	ioc_tx_fail
+ioc_tx_preloaded:
+	ld	a,(hl)
+	out	(KOS_SIO1B_DATA),a
 
 	; First byte is buffered: reset the Tx Underrun/EOM latch so the
 	; transmitter leaves idle marking and shifts the preloaded byte.
@@ -217,25 +233,39 @@ _ioc_io_tx::
 	ld	a,#KOS_IOC_WR5_TX_RTS_ON
 	out	(KOS_SIO1B_CTRL),a
 
-	; The remaining packet bytes.
-	inc	de
+	; OUTI keeps the ready-byte path at 56 T.  Only empty polls spend
+	; the byte-wait budget; the paced transmitter stays fed across NMIs.
+	inc	hl
 	dec	b
+	ld	c,#KOS_SIO1B_DATA
 ioc_tx_body:
-	ld	a,(de)
-	ld	c,a
-	call	ioc_put_byte
-	jp	c,ioc_tx_fail
-	inc	de
-	djnz	ioc_tx_body
+	in	a,(KOS_SIO1B_CTRL)
+	rrca
+	rrca
+	rra
+	jr	nc,ioc_tx_empty
+ioc_tx_got:
+	outi
+	jp	nz,ioc_tx_body
 
-	; Two FFh trailers so the final frame byte has left the transmitter
-	; before the release disables it.
+	; Two FFh trailers let the final frame byte leave the transmitter.
 	ld	b,#KOS_IOC_SEND_TRAILER_BYTES
 ioc_tx_trailer:
-	ld	c,#KOS_IOC_SEND_TRAILER_FILL
-	call	ioc_put_byte
-	jp	c,ioc_tx_fail
+	ld	de,#IOC_BYTE_POLLS
+ioc_tx_trailer_wait:
+	in	a,(KOS_SIO1B_CTRL)
+	and	#KOS_SIO_RR0_TX_EMPTY
+	jr	nz,ioc_tx_trailer_got
+	dec	de
+	ld	a,d
+	or	e
+	jr	nz,ioc_tx_trailer_wait
+	jr	ioc_tx_fail
+ioc_tx_trailer_got:
+	ld	a,#KOS_IOC_SEND_TRAILER_FILL
+	out	(KOS_SIO1B_DATA),a
 	djnz	ioc_tx_trailer
+	pop	hl			; io->hunt
 
 	; Release RTS by disabling TX: an External-Sync transmitter never
 	; reports empty, so clearing only the RTS bit would latch /RTS low.
@@ -262,7 +292,19 @@ ioc_tx_arm:
 	xor	a
 	ret
 
+ioc_tx_empty:
+	ld	de,#IOC_BYTE_POLLS
+ioc_tx_wait:
+	in	a,(KOS_SIO1B_CTRL)
+	and	#KOS_SIO_RR0_TX_EMPTY
+	jr	nz,ioc_tx_got
+	dec	de
+	ld	a,d
+	or	e
+	jr	nz,ioc_tx_wait
+
 ioc_tx_fail:
+	pop	hl			; io->hunt, balanced on every timeout
 	; Release RTS exactly as the success path does, then report the
 	; bounded timeout.  The receiver is deliberately left alone: only a
 	; channel reset, a receiver disable, or Enter Hunt ends character
@@ -420,44 +462,12 @@ ioc_rx_body_timeout:
 	ret
 
 ; ---------------------------------------------------------------------------
-; Internal byte helpers.  Both preserve HL and B (the caller's scan/data
-; counter) across the call.
+; The command receive byte helper preserves HL and BC.
 ; ---------------------------------------------------------------------------
-
-; In: C = byte.  Out: carry set on timeout.  Clobbers AF, DE.
-ioc_put_byte:
-	push	de
-	push	bc
-	ld	b,#KOS_IOC_CMD_BYTE_OUTER
-ioc_pb_outer:
-	ld	de,#KOS_IOC_CMD_BYTE_TIMEOUT
-ioc_pb_wait:
-	in	a,(KOS_SIO1B_CTRL)
-	and	#KOS_SIO_RR0_TX_EMPTY
-	jr	nz,ioc_pb_ready
-	dec	de
-	ld	a,d
-	or	e
-	jr	nz,ioc_pb_wait
-	djnz	ioc_pb_outer
-	pop	bc
-	pop	de
-	scf
-	ret
-ioc_pb_ready:
-	pop	bc
-	ld	a,c
-	out	(KOS_SIO1B_DATA),a
-	pop	de
-	or	a
-	ret
 
 ; Out: carry set on timeout; else A = received byte.  Clobbers AF, DE.
 ioc_get_byte:
-	push	bc
-	ld	b,#KOS_IOC_CMD_BYTE_OUTER
-ioc_gb_outer:
-	ld	de,#KOS_IOC_CMD_BYTE_TIMEOUT
+	ld	de,#IOC_BYTE_POLLS
 ioc_gb_wait:
 	in	a,(KOS_SIO1B_CTRL)
 	and	#KOS_SIO_RR0_RX_AVAILABLE
@@ -466,13 +476,10 @@ ioc_gb_wait:
 	ld	a,d
 	or	e
 	jr	nz,ioc_gb_wait
-	djnz	ioc_gb_outer
-	pop	bc
 	scf
 	ret
 ioc_gb_ready:
 	in	a,(KOS_SIO1B_DATA)
-	pop	bc
 	or	a
 	ret
 
@@ -893,7 +900,7 @@ _ioc_io_bulk_read::
 	ld	a,l
 	ld	(_ioc_bulk_count),a
 	ld	a,h
-	ld	(_ioc_bulk_blocks),a
+	ex	af,af'			; full chunks, preserved by the NMI
 	ld	hl,(_ioc_bulk_buf)
 	ld	de,#-5
 	add	hl,de
@@ -939,7 +946,7 @@ ioc_br_drained:
 	; RX admission.  Auto Enables is off, so /DCDA is a software level:
 	; the controller asserts it, waits, and only then opens the clock
 	; gate, so no bit can arrive before this poll succeeds.
-	ld	bc,#0
+	ld	bc,#IOC_ADMIT_POLLS
 ioc_br_dcd_wait:
 	ld	a,#KOS_IOC_WR0_RESET_EXT_STATUS
 	out	(KOS_SIO1A_CTRL),a
@@ -982,17 +989,18 @@ ioc_br_admitted:
 	; The scan polls inline, like the header and payload loops: the
 	; controller streams from admission on at the wire rate, and a
 	; call per byte would leave the three-byte FIFO full before the
-	; payload begins.  DE is the scan's whole stall budget.
+	; payload begins. DE bounds each marker byte's empty polls.
 	ld	b,#KOS_IOC_BULK_SCAN_LIMIT
-	ld	de,#0
 ioc_br_scan0:
+	ld	de,#IOC_BYTE_POLLS
+ioc_br_scan0_wait:
 	in	a,(KOS_SIO1A_CTRL)
 	and	#KOS_SIO_RR0_RX_AVAILABLE
 	jr	nz,ioc_br_scan0_got
 	dec	de
 	ld	a,d
 	or	e
-	jr	nz,ioc_br_scan0
+	jr	nz,ioc_br_scan0_wait
 	jp	ioc_br_timeout
 ioc_br_scan0_got:
 	in	a,(KOS_SIO1A_DATA)
@@ -1017,6 +1025,7 @@ ioc_br_scan1:
 	neg
 	ld	(_ioc_phases + 10 + 5),a
 .endif
+	ld	de,#IOC_BYTE_POLLS
 ioc_br_scan1_wait:
 	in	a,(KOS_SIO1A_CTRL)
 	and	#KOS_SIO_RR0_RX_AVAILABLE
@@ -1038,10 +1047,8 @@ ioc_br_scan1_got:
 ioc_br_header:
 	; Header and payload: five bytes plus the admitted
 	; (READY-authoritative) length, never a length taken from the wire.
-	; INI forces the register budget: B is the counter, C the port, HL
-	; the destination (five below the payload buffer); DE carries on
-	; from the scan as the stall budget, and the 256-byte block count
-	; was split off before admission.
+	; B counts bytes, C is the data port, HL the destination.  A' holds
+	; the remaining 256-byte chunks: the NMI handler uses only AF.
 	ld	hl,(_ioc_bulk_dst)
 	ld	c,#KOS_SIO1A_DATA
 	ld	a,(_ioc_bulk_count)
@@ -1049,25 +1056,31 @@ ioc_br_header:
 	or	a
 	jr	nz,ioc_br_poll
 ioc_br_chunk:
-	ld	a,(_ioc_bulk_blocks)
+	ex	af,af'
 	or	a
-	jr	z,ioc_br_trailer
+	jp	z,ioc_br_trailer
 	dec	a
-	ld	(_ioc_bulk_blocks),a
-	ld	b,#0			; B = 0 means 256 bytes
+	ex	af,af'
+	; B is already zero after INI: the next chunk is 256 bytes.
 ioc_br_poll:
 	in	a,(KOS_SIO1A_CTRL)
-	and	#KOS_SIO_RR0_RX_AVAILABLE
-	jr	nz,ioc_br_got
-	dec	de
-	ld	a,d
-	or	e
-	jr	nz,ioc_br_poll
-	jp	ioc_br_timeout
+	rra
+	jr	nc,ioc_br_empty_start
 ioc_br_got:
 	ini
 	jp	nz,ioc_br_poll
 	jr	ioc_br_chunk
+ioc_br_empty_start:
+	ld	de,#IOC_BYTE_POLLS
+ioc_br_empty:
+	in	a,(KOS_SIO1A_CTRL)
+	rra
+	jr	c,ioc_br_got
+	dec	de
+	ld	a,d
+	or	e
+	jr	nz,ioc_br_empty
+	jp	ioc_br_timeout
 
 	; Two trailer bytes follow the payload.  The deployed pair bypasses
 	; bulk DATA CRC: the bytes are consumed so the next transfer starts
@@ -1096,7 +1109,7 @@ ioc_br_trailer:
 	; All bytes in: release RTS, then confirm the controller ended the
 	; phase (it holds /CTSA for the duration of the transfer).
 	call	ioc_bulk_rts_off
-	ld	de,#0
+	ld	de,#IOC_BYTE_POLLS
 ioc_br_cts_wait:
 	ld	a,#KOS_IOC_WR0_RESET_EXT_STATUS
 	out	(KOS_SIO1A_CTRL),a
@@ -1322,7 +1335,7 @@ _ioc_io_bulk_write::
 
 	; TX admission.  Auto Enables is off: /CTSA is sampled as a level
 	; and the clock gate stays closed until the controller is ready.
-	ld	de,#0
+	ld	de,#IOC_ADMIT_POLLS
 ioc_bw_cts_wait:
 	ld	a,#KOS_IOC_WR0_RESET_EXT_STATUS
 	out	(KOS_SIO1A_CTRL),a
@@ -1354,7 +1367,7 @@ ioc_bw_header:
 	inc	hl
 	djnz	ioc_bw_header
 
-	; Payload, OUTI-shaped, the same 56-T-state budget as the read loop.
+	; Payload, OUTI-shaped, with a 56-T-state ready-byte budget.
 	ld	hl,(_ioc_bulk_buf)
 	ld	de,(_ioc_bulk_len)
 	ld	a,d
@@ -1376,10 +1389,15 @@ ioc_bw_poll:
 	in	a,(KOS_SIO1A_CTRL)
 	and	#KOS_SIO_TX_READY
 	jr	nz,ioc_bw_got
+	ld	de,#IOC_BYTE_POLLS
+ioc_bw_empty:
+	in	a,(KOS_SIO1A_CTRL)
+	and	#KOS_SIO_TX_READY
+	jr	nz,ioc_bw_got
 	dec	de
 	ld	a,d
 	or	e
-	jr	nz,ioc_bw_poll
+	jr	nz,ioc_bw_empty
 	pop	af
 	jp	ioc_bw_stall
 ioc_bw_got:
@@ -1398,7 +1416,7 @@ ioc_bw_sent:
 
 	; Wait for the transmitter to run dry: RR0 D6 is the underrun flag
 	; and marks the moment the CRC starts going out.
-	ld	de,#0
+	ld	de,#IOC_BYTE_POLLS
 ioc_bw_eom_wait:
 	in	a,(KOS_SIO1A_CTRL)
 	and	#KOS_SIO_RR0_TX_UNDERRUN
@@ -1469,7 +1487,7 @@ ioc_bulk_rts_off:
 ioc_bulk_put:
 	push	bc
 	ld	c,a
-	ld	de,#0
+	ld	de,#IOC_BYTE_POLLS
 ioc_bput_wait:
 	in	a,(KOS_SIO1A_CTRL)
 	and	#KOS_SIO_TX_READY
@@ -1491,7 +1509,7 @@ ioc_bput_ready:
 ; Out: carry set on the bounded timeout; else A = received byte.
 ; Clobbers AF, DE.
 ioc_bulk_get:
-	ld	de,#0
+	ld	de,#IOC_BYTE_POLLS
 ioc_bget_wait:
 	in	a,(KOS_SIO1A_CTRL)
 	and	#KOS_SIO_RR0_RX_AVAILABLE
@@ -1518,6 +1536,7 @@ ioc_bulk_irq_restore:
 ;   The RT clock's operations (abi/kos/protocol.h):
 ;     KIOC_OP_RT_CLOCK  arg1 = rate Hz (0 stops), arg0 = the lane gap in
 ;                       microseconds (0: the controller's KIOC_RT_GAP_US);
+;                       payload[0] = guard microseconds (0: default);
 ;                       only while `/dev/rtclock`
 ;                       is held.  The frame becomes a CMD_RT_CLOCK request
 ;                       for ioc_driver_command; an older controller's
@@ -1566,6 +1585,7 @@ _ioc_driver_rt::
 	ld	(_ioc_rt_held),a
 	ld	de,#0			; rate 0: stop
 	ld	b,d			; gap 0
+	ld	c,d			; guard 0
 	jr	ioc_rt_send
 ioc_rt_acquire:
 	ld	a,(hl)
@@ -1595,6 +1615,8 @@ ioc_rt_clock:
 	ld	e,(hl)
 	inc	hl
 	ld	d,(hl)			; DE = arg1, the rate
+	inc	hl
+	ld	c,(hl)			; payload[0]: optional guard (0: default)
 	pop	hl
 	; HL = frame, DE = rate, B = gap: the CMD_RT_CLOCK request in the frame.
 ioc_rt_send:
@@ -1604,7 +1626,7 @@ ioc_rt_send:
 	inc	hl
 	ld	(hl),#IOC_RT_CMD	; arg0: the request type
 	inc	hl
-	ld	(hl),#3			; arg1: three DATA bytes
+	ld	(hl),#4			; arg1: four DATA bytes
 	inc	hl
 	ld	(hl),#0
 	inc	hl
@@ -1613,6 +1635,8 @@ ioc_rt_send:
 	ld	(hl),d
 	inc	hl
 	ld	(hl),b
+	inc	hl
+	ld	(hl),c
 	pop	hl
 	push	hl
 	call	_ioc_driver_command
@@ -1779,7 +1803,6 @@ _ioc_bulk_block:	.ds 2
 _ioc_bulk_buf:		.ds 2
 _ioc_bulk_len:		.ds 2
 _ioc_bulk_count:	.ds 1
-_ioc_bulk_blocks:	.ds 1
 _ioc_bulk_dst:		.ds 2
 _ioc_bulk_save:		.ds 5
 _ioc_rt_held:		.ds 1		; `/dev/rtclock` held

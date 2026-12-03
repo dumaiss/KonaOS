@@ -187,6 +187,7 @@ class TestZvmCore(unittest.TestCase):
     def target_epochs(self, tmp, static, inputs, count):
         replay = board_replay("mk2", {}, tmp)
         z = replay.make_cpu()
+        z.vdp_peer.frame_period = 10_000_000 // 60
         z.sound_peer = SoundPeer()
         z.hid.fs2_add("WOH.EXE", W.EXE.read_bytes())
         z.hid.fs2_add("WOH.KPR", W.ARCHIVE.read_bytes())

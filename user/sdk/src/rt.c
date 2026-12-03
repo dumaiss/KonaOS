@@ -25,6 +25,8 @@ static int rt_clock_rate(unsigned char handle, unsigned int rate_hz)
 	req.frame.desc = KOS_IPC_DESC_NONE;
 	req.frame.arg0 = rt_gap_us;
 	req.frame.arg1 = (uint16_t)rate_hz;
+	/* The inline command loop feeds a paced slot within 6 us. */
+	req.frame.payload[0] = 6u;
 	req.buffer = (void *)0;
 	req.length = 0u;
 	req.direction = KOS_IPC_DESC_IN;

@@ -29,7 +29,7 @@
 ; and never writes the page rd names.
 ;
 ; Cost (T-states, the NMI acknowledge's 11 included): a sample 107, a
-; sample that ends a page 175 (more on an underrun); the lane gap must
+; sample that ends a page 175, or 197 when replaying a starved page; the lane gap must
 ; cover the page's end (SND_PCM_GAP_US).  It pushes only AF
 ; (within KOS_RT_STACK_MAX) and touches no other register.
 ; -----------------------------------------------------------------------------
@@ -43,9 +43,7 @@
 SND_PCM_RT_AT   = 0xFC10        ; where the image runs
 PCM_RD_LO       = SND_PCM_RT_AT + 2     ; rd: the LD A,(nn) operand
 PCM_RD_HI       = SND_PCM_RT_AT + 3
-PCM_EOF         = 0xFC03        ; byte: non-zero once the stream is in
-PCM_UNDER       = 0xFC04        ; word: pages replayed before EOF
-PCM_DRAIN       = 0xFC06        ; word: pages replayed after EOF
+PCM_REPLAY      = 0xFC04        ; byte: pages replayed, widened by foreground
 PCM_RING_FIRST  = 0xF0          ; first ring page
 PCM_RING_END    = 0xFC          ; exclusive: the state page (patched)
 
@@ -78,26 +76,9 @@ rt_wr:
 	pop	af				; 10
 	retn					; 14
 rt_starved:
-	ld	a,(PCM_EOF)
-	or	a
-	jr	nz,rt_drain
-	ld	a,(PCM_UNDER)
+	ld	a,(PCM_REPLAY)
 	inc	a
-	ld	(PCM_UNDER),a
-	jr	nz,rt_done
-	ld	a,(PCM_UNDER+1)
-	inc	a
-	ld	(PCM_UNDER+1),a
-rt_done:
+	ld	(PCM_REPLAY),a
 	pop	af
 	retn
-rt_drain:
-	ld	a,(PCM_DRAIN)
-	inc	a
-	ld	(PCM_DRAIN),a
-	jr	nz,rt_done
-	ld	a,(PCM_DRAIN+1)
-	inc	a
-	ld	(PCM_DRAIN+1),a
-	jr	rt_done
 _snd_pcm_rt_image_end::

@@ -360,8 +360,8 @@ int snd_ztr_tables(struct snd_ztr_tables *out);
  * its own rate by the real-time interrupt (kos/rt.h): the samples reach
  * the DAC from a handler in the RT region, so nothing the program or the
  * system masks can delay one.  The program keeps the ring fed by calling
- * snd_pcm_service often (every 100 ms is plenty; the ring holds 176 ms
- * and the staging buffer more).  One PCM stream at a time.  It plays over
+ * snd_pcm_service within the staging and ring deadlines (snd-sdk.md 12.1;
+ * the ring holds 176 ms and the staging buffer adds headroom).  One PCM stream at a time.  It plays over
  * the session's card when snd_open came first, and otherwise holds
  * `/dev/sound` itself for the stream (so a PCM-only program links none of
  * the PSG engine; a program that wants both opens the session first).  It
@@ -380,7 +380,7 @@ int snd_ztr_tables(struct snd_ztr_tables *out);
 
 /* The lane gap snd_pcm_play asks for (rt_gap): the handler's longest path,
  * a page's end, with the NMI's latency, on the board. */
-#define SND_PCM_GAP_US       28u
+#define SND_PCM_GAP_US       16u
 
 /* The staging buffer's smallest size, bytes. */
 #define SND_PCM_STAGE_MIN    1024u

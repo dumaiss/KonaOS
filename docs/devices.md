@@ -140,7 +140,7 @@ enters Hunt only before its first verified packet and during recovery.
 **Link bring-up and recovery.** Up to four `CMD_LINK_SYNC` attempts, each
 clearing both lanes' sync flags and re-arming Hunt. The link is up only
 after a CRC-verified `RSP_LINK_SYNC`. The same bounded sequence recovers the
-whole link after any bulk-lane fault. A link that is down at init does not
+whole link after a command- or bulk-lane fault. A link that is down at init does not
 fail the driver: the next ordinary operation recovers it.
 
 **One command.** Malformed or oversize frames are refused before any lane
@@ -167,8 +167,8 @@ and arms recovery.
 **Bulk read:** keep the entry interrupt state; clear the error latch; Hunt
 only while the boundary is unproven; drain the FIFO; assert RTS; admit on
 `/DCDA`; scan for `A5 5A`; capture the header at wire speed; move the
-admitted length with the proven `INI` loop under a whole-transfer stall
-budget; consume the two trailer bytes (the deployed firmware does not check
+admitted length with a 48 T ready-byte `INI` loop and its chunk count in
+A'; the byte-wait budget is spent only on empty polls; consume the two trailer bytes (the deployed firmware does not check
 bulk DATA CRC in either direction); release RTS; confirm `/CTSA` is
 released; then validate the header against the stored READY.
 
@@ -182,7 +182,13 @@ long controller commit wait; confirm `/CTSA` is released.
 **Failures.** Every timeout and malformed packet releases RTS, restores the
 entry interrupt state, clears the busy guard and the admission, and arms
 whole-link recovery, so no stale READY survives a fault. A private busy
-guard refuses overlapping use with `KOS_EBUSY`.
+guard refuses overlapping use with `KOS_EBUSY`. Live-byte waits allow 160
+empty polls (about 1 ms with PCM NMIs), and bulk admission allows 240 polls
+(about 2 ms). The long first-reply wait stays interruptible when entered
+with interrupts enabled, and the write commit wait restores that entry
+state before waiting. IOC-FAT retries a failed read once at the same
+offset and destination; the IOC recovery gate runs LINK_SYNC before it.
+A persistent error is returned to the caller.
 
 | op | number | frame | result |
 |---|---|---|---|

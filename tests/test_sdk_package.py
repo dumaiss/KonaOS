@@ -130,6 +130,7 @@ SDK_FILES = {
     "tools/exeplace.py",
     "tools/ihx.py",
     "tools/kimg.py",
+    "tools/kimglz.py",
     "tools/pcmconv.py",
     "tools/exerun.py",
     "tools/kres",

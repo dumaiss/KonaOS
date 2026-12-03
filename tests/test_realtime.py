@@ -160,3 +160,69 @@ class TestWorkload(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+def forced_overrun_proof():
+    """Force starvation and gap 8 using the real handler and production
+    driver. No timing hook delays the CPU or changes the gap after failure.
+    """
+    import realtime_baseline as rb
+    import realtime_read as rr
+    import perf_os_sdk as perf
+    run = rr.ReadRun(rb.WohBuild(APP))
+    z, peer = run.z, run.z.hid
+    run.clock(16000)
+    peer.rt_gap_t, peer.rt_guard_t = 80, 60
+    z.wr(rb.RT_AT + run.wr_off + 1, 0xF1)
+    run.runner.seek(run.runner.large, 0)
+    events = []
+    pump, release, handle = peer.bulk_pump, peer._a_rts_release, peer._handle_request
+
+    def bulk_pump(at):
+        count = peer.a_overruns
+        pump(at)
+        if peer.a_overruns != count:
+            events.append(dict(kind='overrun', t=z.tstates, byte=peer.a_released))
+
+    def release_rts():
+        events.append(dict(kind='release', t=z.tstates))
+        release()
+
+    def request(kind, seq, data):
+        events.append(dict(kind='request', t=z.tstates, type=kind, seq=seq,
+                           data=bytes(data).hex()))
+        return handle(kind, seq, data)
+
+    peer.bulk_pump, peer._a_rts_release, peer._handle_request = bulk_pump, release_rts, request
+    for k in range(64):
+        result, *_ = run.measured(lambda: run.read(k * 512, seek=False))
+        assert result['status'] == 512 and not result['carry'], result
+        assert perf.get(z, 0xA000, 512) == perf.PATTERN[k * 512:(k + 1) * 512]
+        failures = [e for e in events if e['kind'] == 'overrun']
+        if failures:
+            failure = failures[0]
+            after = [e for e in events if e['t'] >= failure['t']]
+            end = next(e for e in after if e['kind'] == 'release')
+            sync = next(e for e in after if e['kind'] == 'request' and e['type'] == 0x0C)
+            retry = next(e for e in after if e['kind'] == 'request' and e['type'] == 0x36)
+            previous = [e for e in events if e['kind'] == 'request' and e['type'] == 0x36
+                        and e['t'] < failure['t']][-1]
+            return dict(rate=16000, gap=8, guard=6, read=k, status=result['status'],
+                        failure_to_release_t=end['t'] - failure['t'],
+                        failure_to_retry_t=retry['t'] - failure['t'],
+                        worst_mask=int(run.profile.state.mask_worst),
+                        overruns=peer.a_overruns, same_read=previous['data'] == retry['data'],
+                        overrun=failure, release=end, sync=sync, retry=retry,
+                        completed_t=z.tstates, events=events)
+    raise AssertionError('gap 8 did not force an overrun')
+
+
+@unittest.skipIf(woh_build() is not None, woh_build() or '')
+class TestForcedOverrun(unittest.TestCase):
+    def test_failure_is_bounded_and_the_same_read_recovers_without_changing_gap(self):
+        out = forced_overrun_proof()
+        self.assertLess(out['failure_to_release_t'], 15_000, out)
+        self.assertLess(out['worst_mask'], 100_000, out)
+        self.assertTrue(out['same_read'], out)
+        self.assertEqual(out['overruns'], 1, out)
+        self.assertEqual(out['status'], 512, out)

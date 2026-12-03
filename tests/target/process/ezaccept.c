@@ -222,7 +222,7 @@ int main(int argc, char **argv)
 		    &handler_view) == 0 &&
 	      notify(timer, on_timer) == 0 &&
 	      timer_event(timer, EZ_PERIOD) == 0);
-	for (i = 0u; i < 2000u && deliveries < 4u; ++i) {
+	for (i = 0u; i < 2000u && handler_opened < 4u; ++i) {
 		if (a_mix(1u, 2u, 3ul) != 8ul || c_token() != ez_tc) {
 			break;
 		}

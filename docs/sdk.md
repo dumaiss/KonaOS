@@ -1391,7 +1391,9 @@ rt_close();
   streams cannot overrun the Z80's three-byte receive FIFO while the
   handler runs. The gap must cover the handler's whole time on the board,
   from the NMI to its `RETN`, wait states included; `rt_gap` sets it for
-  the next `rt_open` (default 16 us). A gap that is too short shows as `-KOS_EIO` on reads while the
+  the next `rt_open` (default 16 us). The SDK asks for a 6 us guard
+  before each tick through KIOC_OP_RT_CLOCK payload[0] (zero selects the
+  controller's 10 us default). A gap that is too short shows as `-KOS_EIO` on reads while the
   clock runs.
 - **Errors:** `-KOS_EBUSY` (another program holds it, or this one already
   does), `-KOS_EINVAL` (a handler outside the region, a rate out of

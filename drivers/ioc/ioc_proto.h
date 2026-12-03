@@ -36,7 +36,8 @@
 #define IOC_RSP_XFER_STATUS     0x86u
 
 /* CMD_RT_CLOCK: DATA = rate in Hz (u16 LE; 0 stops the clock), then the
- * lane pause after each tick in microseconds.  A controller without the
+ * lane pause after each tick and the guard before it in microseconds
+ * (zero selects each default). A controller without the
  * RT clock answers RSP_UNKNOWN_COMMAND. */
 #define IOC_CMD_RT_CLOCK        0x50u
 #define IOC_RSP_RT_CLOCK        0xD0u

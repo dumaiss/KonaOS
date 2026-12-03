@@ -269,6 +269,19 @@ _iocfat_transfer::
 	ld	(_iocfat_frame + FRAME_PAYLOAD + READ_BUFFER),de
 	ld	hl,(_iocfat_request + RQ_LENGTH)
 	ld	(_iocfat_frame + FRAME_PAYLOAD + READ_CAPACITY),hl
+	; A failed read is safe to repeat at the same offset and buffer.  The
+	; IOC recovery gate runs LINK_SYNC before the repeated command.
+	push	bc
+	call	xf_read_once
+	pop	bc
+	ld	a,d
+	cp	#0xFF
+	ret	nz
+	ld	a,e
+	cp	#0xF6			; E_IO: transport or transfer error
+	ret	nz
+	; Exactly one retry; status errors other than E_IO pass through.
+xf_read_once:
 	ld	a,#OP_COMMAND_READ
 	call	xo_go
 	bit	7,d

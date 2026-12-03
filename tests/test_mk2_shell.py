@@ -1108,7 +1108,7 @@ class TestPage0DirectRead(FileCallHarness):
             peer.fs2_read_fault = fault
             self.stores.clear()
             status, reads, _ = self.read(self.s, 0, buffer, 512)
-            self.assertEqual((status, reads), (self.EIO, 1), fault)
+            self.assertEqual((status, reads), (self.EIO, 2), fault)
             self.assertEqual(self.bytes_at(buffer - 16, 600),
                              b"\xC3" * 600, fault)
             self.assertEqual(sum(self.stores.values()), 0, fault)
@@ -1132,7 +1132,7 @@ class TestPage0DirectRead(FileCallHarness):
             low = self.guarded(0x0200, 512)
             peer.read_fault = fault
             status, reads, _ = self.read(self.s, 512, 0x0200, 512)
-            self.assertEqual((status, reads), (self.EIO, 1), fault)
+            self.assertEqual((status, reads), (self.EIO, 2), fault)
             self.assert_guards(low, 0x0200, 512)
             peer.read_fault = None
             self.assertEqual(self.next_read(0x0200, 512), 512, fault)

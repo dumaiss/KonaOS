@@ -455,7 +455,8 @@
  *   KIOC_OP_RT_CLOCK    (7)  arg1 = rate in Hz (KOS_RT_RATE_MIN..
  *                            KOS_RT_RATE_MAX, abi/kos/rt.h), or 0 to
  *                            stop; arg0 = the lane gap in microseconds,
- *                            0 for KIOC_RT_GAP_US.  Starts the
+ *                            0 for KIOC_RT_GAP_US; payload[0] = guard
+ *                            microseconds, 0 for KIOC_RT_GUARD_US. Starts the
  *                            controller's RT clock: an NMI at that rate,
  *                            with both lanes' byte streams held from a
  *                            guard before each one (KIOC_RT_GUARD_US: the

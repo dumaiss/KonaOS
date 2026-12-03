@@ -140,6 +140,40 @@ def analyse(run_dir, rate):
     return dict(phases=phases, stretches=stretches, dac_writes=len(samples), period_us=round(period * 1e6, 3))
 
 
+def analyse_lane(run_dir):
+    """Account for every guest request against a CRC-valid reply read."""
+    import csv
+    path = run_dir / 'lane.tsv'
+    if not path.is_file():
+        return None
+    with path.open() as source:
+        rows = list(csv.DictReader(source, delimiter='\t'))
+    pending, delays, bad, orphan = [], [], [], []
+    requests = replies = 0
+    for row in rows:
+        row = dict(event=row['event'], time_s=float(row['time_s']),
+                   type=int(row['type'], 16), seq=int(row['seq'], 16),
+                   crc_ok=int(row['crc_ok']))
+        if not row['crc_ok']:
+            bad.append(row)
+        if row['event'] == 'request':
+            requests += 1
+            pending.append(row)
+        else:
+            replies += 1
+            matches = [r for r in pending if r['seq'] == row['seq'] and
+                       row['type'] in (r['type'] | 0x80, 0xFE)]
+            if not row['crc_ok'] or not matches:
+                orphan.append(row)
+                continue
+            request = matches[0]
+            pending.remove(request)
+            delays.append(row['time_s'] - request['time_s'])
+    return dict(path=str(path), requests=requests, replies=replies,
+                unmatched=pending, bad_crc=bad, orphan_replies=orphan,
+                max_reply_ms=round(max(delays, default=0) * 1000, 4))
+
+
 def compare(phases, sim):
     out = []
     by = {p['name']: p for p in sim['phases']}
@@ -182,6 +216,7 @@ def main():
     run_dir = Path(result['run_dir'])
     if (run_dir / 'phases.tsv').is_file() and (run_dir / 'dac.bin').is_file():
         out.update(analyse(run_dir, info['rate']))
+        out['lane'] = analyse_lane(run_dir)
         wav = Path(result['wav'])
         if wav.is_file():
             with wave.open(str(wav)) as w:

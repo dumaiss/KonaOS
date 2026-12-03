@@ -481,7 +481,7 @@ class TestIocSourceDiscipline(unittest.TestCase):
         self.assertIn("KOS_IOC_WR0_RESET_CHANNEL", self.bulk_init)
 
     def test_command_tx_ordering_is_preload_then_grant(self):
-        first_put = self.cmd_tx.index("call\tioc_put_byte")
+        first_put = self.cmd_tx.index("out\t(KOS_SIO1B_DATA),a")
         eom = self.cmd_tx.index("KOS_IOC_WR0_RESET_EOM")
         rts_on = self.cmd_tx.index("KOS_IOC_WR5_TX_RTS_ON")
         trailers = self.cmd_tx.index("KOS_IOC_SEND_TRAILER_BYTES")
@@ -620,6 +620,90 @@ class TestIocSourceDiscipline(unittest.TestCase):
         # the client-visible vocabulary: commands and payload offsets).
         self.assertIn("READY/DONE bulk admission state",
                       _read(IOC_PROTOCOL_H))
+
+
+def read_fault_proof(fault, transient, enabled):
+    """Production read + existing peer fault injection. Clearing a fault on
+    LINK_SYNC models one failed transfer, not card/firmware recovery timing.
+    The recovery itself runs drivers/ioc/ioc.c:ioc_link_bringup unchanged.
+    """
+    from perf_os_sdk import Runner, PATTERN, get
+    from simcore.core import Profile
+    r = Runner('mk2', profile=False)
+    z = r.boot()
+    r.fresh_cache()
+    r.open_large()
+    r.seek(r.large, 0)
+    peer = z.hid
+    peer.read_fault = fault
+    since = len(peer.requests)
+    handle_request = peer._handle_request
+
+    def request(kind, seq, data):
+        if transient and kind == peer.CMD_LINK_SYNC:
+            peer.read_fault = None
+        return handle_request(kind, seq, data)
+
+    peer._handle_request = request
+    releases, last_byte = [], [z.tstates]
+    read, release, grant = peer.bulk_data_read, peer._a_rts_release, peer._a_rts_assert
+
+    def data(tstates=None):
+        out = read(tstates)
+        last_byte[0] = z.tstates
+        return out
+
+    def assert_rts():
+        last_byte[0] = z.tstates
+        grant()
+
+    def release_rts():
+        releases.append(z.tstates - last_byte[0])
+        release()
+
+    peer.bulk_data_read, peer._a_rts_release, peer._a_rts_assert = data, release_rts, assert_rts
+    prof = Profile(z, 1).attach()
+    prof.state.enabled = 1
+    result = r.call(r.large, 0, 512, 0xA000, 1, enabled=enabled)
+    prof.state.enabled = 0
+    requests = [x[0] for x in peer.requests[since:]]
+    return dict(status=result['status'], carry=result['carry'],
+                reads=requests.count(peer.CMD_FS2_READ),
+                syncs=requests.count(peer.CMD_LINK_SYNC),
+                waits=releases, worst_mask=int(prof.state.mask_worst),
+                iff=(bool(z.iff1), bool(z.iff2)),
+                data_ok=get(z, 0xA000, 512) == PATTERN[:512])
+
+
+@unittest.skipUnless(os.path.isfile(os.path.join(ROOT, 'build-mk2', 'konaos-mk2.bin')),
+                     'make BOARD=mk2 builds the image')
+class TestIocReadRecovery(unittest.TestCase):
+    FAULTS = ('stall', 'no_dcd', 'header_type', 'header_seq', 'header_len', 'header_status')
+
+    def test_one_transient_fault_recovers_and_retries_once(self):
+        for fault in self.FAULTS:
+            for enabled in (False, True):
+                with self.subTest(fault=fault, enabled=enabled):
+                    out = read_fault_proof(fault, True, enabled)
+                    self.assertEqual((out['status'], out['carry'], out['syncs'], out['reads']),
+                                     (512, 0, 1, 2), out)
+                    self.assertTrue(out['data_ok'], out)
+                    self.assertEqual(out['iff'], (enabled, enabled), out)
+                    if enabled:
+                        self.assertLess(out['worst_mask'], 100_000, out)
+                    if fault in ('stall', 'no_dcd'):
+                        self.assertLess(out['waits'][0], 21_000, out)
+
+    def test_a_persistent_fault_returns_an_error_after_one_retry(self):
+        for fault in self.FAULTS:
+            for enabled in (False, True):
+                with self.subTest(fault=fault, enabled=enabled):
+                    out = read_fault_proof(fault, False, enabled)
+                    self.assertEqual((out['status'], out['carry'], out['syncs'], out['reads']),
+                                     (-10, 0, 1, 2), out)
+                    self.assertEqual(out['iff'], (enabled, enabled), out)
+                    if enabled:
+                        self.assertLess(out['worst_mask'], 100_000, out)
 
 
 if __name__ == "__main__":

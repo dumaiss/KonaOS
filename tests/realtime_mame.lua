@@ -57,6 +57,55 @@ local function probe()
              hash = w(23) | (w(25) << 16), title = b(31) }
 end
 
+-- Command lane traffic observed at the guest ports.  A completed host
+-- request must have a CRC-valid matching reply; a paced-slot underrun can
+-- corrupt the wire even when the guest writes a complete request.
+local lane
+if os.getenv("RT_LANE_LOG") == "1" then
+    lane = assert(lio.open(H.dir .. "/lane.tsv", "w"))
+    lane:write("event\ttime_s\ttype\tseq\tstatus\tdata\tcrc_ok\n")
+    local function crc(bytes, first, last)
+        local value = 0
+        for i = first, last do
+            value = value ~ (bytes[i] << 8)
+            for _ = 1, 8 do
+                value = ((value << 1) ~ ((value & 0x8000 ~= 0) and 0x1021 or 0)) & 0xFFFF
+            end
+        end
+        return value
+    end
+    local tx, rx = {}, {}
+    local function feed(bytes, value, event)
+        bytes[#bytes + 1] = value
+        while #bytes > 0 and bytes[1] ~= 0xA5 do table.remove(bytes, 1) end
+        if #bytes >= 2 and bytes[2] ~= 0x5A then
+            table.remove(bytes, 1)
+            return
+        end
+        if #bytes < 4 then return end
+        local length = bytes[3] | (bytes[4] << 8)
+        if length < 3 or length > 29 then
+            for i = #bytes, 1, -1 do bytes[i] = nil end
+            return
+        end
+        local total = length + 6
+        if #bytes < total then return end
+        local data = {}
+        for i = 8, total - 2 do data[#data + 1] = string.format("%02x", bytes[i]) end
+        local valid = crc(bytes, 3, total - 2) == ((bytes[total - 1] << 8) | bytes[total])
+        lane:write(string.format("%s\t%.7f\t%02x\t%02x\t%02x\t%s\t%d\n",
+            event, H.now(), bytes[5], bytes[6], bytes[7], table.concat(data), valid and 1 or 0))
+        lane:flush()
+        for i = #bytes, 1, -1 do bytes[i] = nil end
+    end
+    H.keep(H.io:install_write_tap(0x0000, 0xffff, "rt-command-tx", function(offset, data)
+        if offset & 0xff == 0x32 then feed(tx, data, "request") end
+    end))
+    H.keep(H.io:install_read_tap(0x0000, 0xffff, "rt-command-rx", function(offset, data)
+        if offset & 0xff == 0x32 then feed(rx, data, "reply") end
+    end))
+end
+
 -- The DAC stream, with the ring's level at each write.
 local out = assert(lio.open(H.dir .. "/dac.bin", "wb"))
 local buffer, writes, level_min = {}, 0, 1 << 30
@@ -83,6 +132,7 @@ local function mark(name, key)
     local s = probe() or { epoch = -1, room = -1, commands = -1, hash = 0 }
     local under = installed() and common16(0xFC04) or -1
     local drain = installed() and common16(0xFC06) or -1
+    if under >= 0 then under = (under - drain) & 0xFFFF end
     phases:write(string.format("%s\t%.6f\t%.6f\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n", name, H.now(),
         key or H.now(), under, drain, s.epoch, s.room, s.commands, s.hash, writes, level_min))
     phases:flush()
@@ -116,5 +166,6 @@ H.case_body("realtime", function()
     if #buffer > 0 then out:write(table.concat(buffer)) end
     out:close()
     phases:close()
+    if lane then lane:close() end
     return string.format("%d DAC writes", writes)
 end)

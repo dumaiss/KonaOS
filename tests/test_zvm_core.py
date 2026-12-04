@@ -158,7 +158,7 @@ class TestZvmCore(unittest.TestCase):
     def test_walkthrough_and_command_list_equal_the_oracle(self):
         for path in (W.IMAGE, W.EXE, W.MAP, W.ARCHIVE, STORY):
             if not path.is_file():
-                self.skipTest("build Mk2 and WestOfHouse/app first: %s" % path)
+                self.fail("build Mk2 and WestOfHouse/app first: %s" % path)
         data = STORY.read_bytes()
         static = (data[0x0E] << 8) | data[0x0F]
         inputs = WALK + COMMANDS

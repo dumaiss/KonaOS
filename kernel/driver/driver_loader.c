@@ -1,53 +1,13 @@
-/* KonaOS resident-driver loader and boot manifest reader.
+/* KonaOS Mk2 resident-driver loader and boot manifest reader.
  *
- * Architecture 5.2, 5.3 and 3.2.  This
- * cold-half nucleus loader turns the flat load plans the recovery store
- * carries into the bank-6 resident domain, in manifest order:
- *
- *   1. read the boot manifest (KOS_DRIVER_MANIFEST_NAME) with the
- *      bootstrap ROMFS reader: a flat DATA file of 24-byte ROMFS name
- *      records, the load order;
- *   2. read each image's flat plan (formats/include/mod.h) and
- *      iterate it: copy every segment image to its host-assigned base and
- *      zero its BSS through the common application-bank copy gate,
- *      install the host-built endpoint records into the nucleus endpoint
- *      table, install the publications and the resolved dependency
- *      numbers, run the boot entry once through the mode-10 gate with
- *      Q = 6, and run the hot init entry once through the fixed upcall
- *      shim with the boot bundle (interface table and dependency array)
- *      in HL.  A non-zero init status (the entrant's uint8_t return,
- *      published by the shim) refuses the image: a required driver that
- *      fails to initialize is a boot failure (5.3);
- *   3. keep the two architecture-9 ledgers in acceptance builds,
- *      `driver hot` (hot plus io bytes) and `driver boot/bulk` (boot plus
- *      bulk bytes); production takes them from the packer's report.
- *
- * The host computed everything: the container
- * carries no version, no module type, no relocation records and no
- * placement policy, and there is no magic check - the ROMFS entry's MOD
- * flag (validated by romfs_init) is what proves the file is a driver
- * image.  The loader reads each plan once and checks only the bounds that
- * protect the nucleus and the fixed driver-bank layout - the header's
- * table counts against the loader's tables, each segment's allocation
- * inside its tier, each called entry inside the region it will run in,
- * each dependency number against what the nucleus has installed, each
- * endpoint number nonzero and the dispatch entry inside the driver window
- * (ipc_install_endpoint).
- *
- * Boot-tier code runs with bank 7 unmapped (see kernel/driver/
- * driver_boot.asm): the boot entry may touch bank 6, the common region
- * and I/O ports, and it must not call the bootstrap interface.
- *
- * On Mk2 (KOS_BOARD_MK2, architecture 2.7.6) the driver domain is the
- * bank-6 layout on nucleus-owned pages (kos_driver_domain, kernel/ipc):
- * the loader allocates the page of every 8 KiB domain page a segment
- * touches the first time one does (page 0 gets the low entry stubs, which
- * a bulk-map span or a boot entry maps at 0000h), copies the segment
- * images from the store straight into those pages through the copy
- * windows, zeroes the BSS there, and runs the boot and init entries with
- * the domain mapped (ipc_driver_run).  The plans are the same images and
- * the same checks as Mk1's.
- */
+ * The recovery-store manifest orders flat host-built driver plans. The
+ * loader checks table and tier bounds, allocates nucleus-owned domain pages,
+ * installs low vectors in domain page zero, copies payloads through DAT
+ * windows and zeroes BSS. Endpoint/publication tables and dependencies are
+ * installed before boot/init run through ipc_driver_run.
+ * Logical hot, boot/bulk and mapped tiers retain their host-assigned
+ * addresses. A failed required driver prevents normal boot. Acceptance
+ * ledgers use KOS_DRIVER_TEST_EVIDENCE; production keeps error reporting. */
 
 #include "mod.h"
 #include "kos/errno.h"
@@ -57,11 +17,7 @@
 #include "romfs.h"
 
 #include "kernel/ipc/ipc.h"
-#if defined(KOS_BOARD_MK2)
 #include "kernel/memory/mk2/pages.h"
-#else
-#include "kernel/memory/upcall.h"
-#endif
 #include "kernel/syscall/diag.h"
 #include "kernel/vfs/vfs.h"
 
@@ -84,20 +40,10 @@
 #define DRIVER_HOT_END   0xE000u
 #define DRIVER_BOOT_END  0x6000u
 /* The mapped range (5.2): what a bulk-map span shows at 0000h-1FFFh, above
- * bank 6's reserved page zero. */
+ * the driver domain's reserved page zero. */
 #define DRIVER_MAPPED_BASE 0x0100u
 #define DRIVER_MAPPED_END  0x2000u
 
-#if !defined(KOS_BOARD_MK2)
-/* Bank 6 is the resident driver domain (revision 13: bank = KOS_BANK_MASK
- * - window page; the same derivation kernel/ipc/ipc.c uses). */
-#define DRIVER_BANK (uint8_t)(KOS_BANK_MASK - 1u)
-
-/* The boot gate (kernel/driver/driver_boot.asm) and the upcall shim's
- * fixed-core request block and entry point (kernel/memory/upcall.h). */
-extern uint8_t kos_driver_run_boot(uint16_t entry);
-extern struct kos_upcall_req kos_driver_upcall_block;
-#endif
 
 /* Manifest entry N's logical offset: 24 = 16 + 8, computed with shifts
  * because the kernel links no multiply runtime (kernel/romfs/romfs.c). */
@@ -206,7 +152,6 @@ static int driver_record(const romfs_file_t *file, uint16_t *at,
 	return MOD_OK;
 }
 
-#if defined(KOS_BOARD_MK2)
 /* --- the driver domain's pages ------------------------------------------- */
 
 /* The system page-0 image's page, the source of the low entry stubs a
@@ -274,75 +219,6 @@ static int driver_run_init(uint16_t entry)
 	return ipc_driver_run(entry, (uint16_t)driver_boot(), 0u) != 0u
 		? MOD_EINVAL : MOD_OK;
 }
-#else
-/* --- bank-6 access through the common copy gate -------------------------- */
-
-static uint8_t driver_bank_op(uint8_t op, uint16_t addr, uint16_t length)
-{
-	struct kos_bank_copy_req req;
-
-	req.bank = DRIVER_BANK;
-	req.op = op;
-	req.addr = addr;
-	req.buffer = kos_user_copy_staging;
-	req.length = length;
-	return kos_bank_copy(&req);
-}
-
-/* Copy `length` container bytes to bank-6 `dst` through the common
- * staging buffer and the gate (which validates the bank and restores the
- * exact latch, stack and interrupt state). */
-static int driver_place(const romfs_file_t *file, uint16_t offset,
-			 uint16_t dst, uint16_t length)
-{
-	uint16_t done = 0u;
-
-	while (done < length) {
-		uint16_t chunk = (uint16_t)(length - done);
-
-		if (chunk > KOS_SYSCALL_STAGE_SIZE) {
-			chunk = KOS_SYSCALL_STAGE_SIZE;
-		}
-		if (romfs_read(file, (uint16_t)(offset + done),
-			       kos_user_copy_staging, chunk) != (int)chunk) {
-			return MOD_EFORMAT;
-		}
-		if (driver_bank_op(KOS_BANK_OP_WRITE,
-				    (uint16_t)(dst + done), chunk) != 0u) {
-			return MOD_EFORMAT;
-		}
-		done = (uint16_t)(done + chunk);
-	}
-	return MOD_OK;
-}
-
-static int driver_zero(uint16_t dst, uint16_t length)
-{
-	return driver_bank_op(KOS_BANK_OP_ZERO, dst, length) != 0u
-		? MOD_ENOTSUP : MOD_OK;
-}
-
-static int driver_run_boot(uint16_t entry)
-{
-	return kos_driver_run_boot(entry) != 0u ? MOD_EINVAL : MOD_OK;
-}
-
-/* The mode-11 window shows bank 6 and the fixed core stays visible, so
- * the driver reads its boot bundle and claims its IRQs here.  The init's
- * uint8_t return is published by the upcall shim; a non-zero status
- * fails the image and the boot (5.3). */
-static int driver_run_init(uint16_t entry)
-{
-	kos_driver_upcall_block.page = KOS_UPCALL_PAGE_DRIVER;
-	kos_driver_upcall_block.entry = entry;
-	kos_driver_upcall_block.args = (void *)driver_boot();
-	if (kos_upcall(&kos_driver_upcall_block) != 0u ||
-	    kos_upcall_ret_a != 0u) {
-		return MOD_EINVAL;
-	}
-	return MOD_OK;
-}
-#endif /* KOS_BOARD_MK2 */
 
 /* The plan line the acceptance transcript pins: the roles in the order
  * tools/modpack.py's `drivers` command prints them, absent roles left
@@ -441,8 +317,8 @@ static int driver_load_image(const romfs_file_t *file,
 					       segment.bss_size);
 		}
 		if (segment.entry != MOD_NO_ENTRY) {
-			/* Only the boot role carries one, and it runs with
-			 * the whole bank 6 visible (mode 10, Q = 6). */
+			/* Only the boot role carries this entry. ipc_driver_run maps the
+			 * domain page zero and domain entries for the call. */
 			if (segment.role != MOD_SEGMENT_BOOT ||
 			    segment.entry >= DRIVER_BOOT_END) {
 				return MOD_EINVAL;
@@ -563,8 +439,8 @@ static int driver_load_image(const romfs_file_t *file,
 		}
 	}
 
-	/* The boot segment once, through the mode-10 gate, then the hot
-	 * init once, through the fixed upcall shim. */
+	/* Run the boot segment once, then the hot init, with the domain
+	 * mapped through ipc_driver_run. */
 	if (boot_entry != MOD_NO_ENTRY &&
 	    driver_run_boot(boot_entry) != MOD_OK) {
 		return MOD_EINVAL;

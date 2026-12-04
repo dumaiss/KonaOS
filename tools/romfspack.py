@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """KonaOS ROMFS v1 recovery-image packer, validator, and inspector.
 
-ROMFS is the tiny read-only recovery store placed in ROM pages 2-7 by
+ROMFS is the tiny read-only recovery store placed in ROM pages 08h-2Bh by
 tools/pack_image.py (see docs/romfs-format.md).  It is built from a JSON
 manifest:
 
@@ -21,10 +21,9 @@ The on-disk layout is little-endian:
                      logical_offset:u32, size:u32, flags:u16, reserved:u16=0
     payloads         packed in manifest order without alignment gaps
 
-`logical_offset` is measured across the concatenated 0000h-BFFFh windows
-of the configured recovery pages; the reader maps logical byte L to
-(page = first_page + L / window, offset = L % window).  The C000h-FFFFh
-half of each recovery page is never part of the stream.
+`logical_offset` is measured across the concatenated 8 KiB recovery
+pages; the reader maps logical byte L to (page = first_page + L / window,
+offset = L % window).  Each window occupies a whole physical page.
 
 Flags: MOD=1, EXE=2, DATA=3.
 
@@ -34,7 +33,7 @@ Usage:
     romfspack.py validate <recovery.romfs> [--memory-inc PATH]
     romfspack.py dump <recovery.romfs> [--memory-inc PATH]
 
-The default geometry comes from platform/zephyr80/private/memory.inc so the host
+The default geometry comes from platform/zephyr80mk2/private/memory.inc so the host
 tools and the target cannot drift.  Exit status: 0 success, 1 rejected
 image/manifest, 2 usage error.
 """
@@ -61,17 +60,17 @@ TYPE_FLAGS = {"MOD": FLAG_MOD, "EXE": FLAG_EXE, "DATA": FLAG_DATA}
 U32_MAX = 0xFFFFFFFF
 
 DEFAULT_MEMORY_INC = (
-    Path(__file__).resolve().parent.parent / "platform" / "zephyr80" /
+    Path(__file__).resolve().parent.parent / "platform" / "zephyr80mk2" /
     "private" / "memory.inc"
 )
 
 # Geometry defaults; overridden from the platform declarations.  The
-# values are declarative and must match platform/zephyr80/private/memory.h.
+# values are declarative and must match platform/zephyr80mk2/private/memory.h.
 DEFAULT_GEOMETRY = {
-    "page_size": 0x10000,
-    "first_page": 2,
-    "page_count": 6,
-    "window_size": 0xC000,
+    "page_size": 0x2000,
+    "first_page": 8,
+    "page_count": 36,
+    "window_size": 0x2000,
     "capacity": 0x48000,
 }
 
@@ -81,7 +80,7 @@ class RomfsError(Exception):
 
 
 def load_geometry(path=None):
-    """Read the ROMFS page geometry from platform/zephyr80/private/memory.inc."""
+    """Read the ROMFS page geometry from platform/zephyr80mk2/private/memory.inc."""
     geom = dict(DEFAULT_GEOMETRY)
     path = Path(path) if path else DEFAULT_MEMORY_INC
     if not path.exists():
@@ -92,8 +91,17 @@ def load_geometry(path=None):
         match = re.match(r"([A-Za-z_]\w*)\s+=\s+(0[xX][0-9a-fA-F]+|\d+)$", line)
         if match:
             values[match.group(1)] = int(match.group(2), 0)
+    hardware = path.parent.parent / "public" / "hardware.inc"
+    if not hardware.exists():
+        raise RomfsError("hardware geometry file not found: %s" % hardware)
+    for line in hardware.read_text().splitlines():
+        match = re.match(r"\s*(KOS_DAT_PAGE_SIZE)\s*=\s*(0[xX][0-9a-fA-F]+|\d+)", line)
+        if match:
+            values[match.group(1)] = int(match.group(2), 0)
+    if "KOS_DAT_PAGE_SIZE" not in values:
+        raise RomfsError("hardware.inc is missing KOS_DAT_PAGE_SIZE: %s" % hardware)
     try:
-        geom["page_size"] = values["KOS_ROM_PAGE_SIZE"]
+        geom["page_size"] = values["KOS_DAT_PAGE_SIZE"]
         geom["first_page"] = values["KOS_ROMFS_FIRST_PAGE"]
         geom["page_count"] = values["KOS_ROMFS_PAGE_COUNT"]
         geom["window_size"] = values["KOS_ROMFS_WINDOW_SIZE"]
@@ -102,8 +110,8 @@ def load_geometry(path=None):
         raise RomfsError("memory.inc is missing %s" % exc)
     if geom["capacity"] != geom["page_count"] * geom["window_size"]:
         raise RomfsError("ROMFS capacity does not match page count x window")
-    if geom["window_size"] >= geom["page_size"]:
-        raise RomfsError("ROMFS window must leave the C000h-FFFFh half unused")
+    if not 0 < geom["window_size"] <= geom["page_size"]:
+        raise RomfsError("ROMFS window must fit within its physical page")
     return geom
 
 
@@ -132,7 +140,7 @@ def format_physical(logical, size, geom):
     """Human-readable physical ROM placement of a logical range."""
     parts = []
     for page, offset, chunk in physical_ranges(logical, size, geom):
-        parts.append("page %d %04Xh-%04Xh" % (page, offset, offset + chunk - 1))
+        parts.append("page %02Xh %04Xh-%04Xh" % (page, offset, offset + chunk - 1))
     return ", ".join(parts) if parts else "(empty)"
 
 

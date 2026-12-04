@@ -2,7 +2,7 @@
 """Run a packed program in the Zephyr-80 emulator (`make run`).
 
 Stages the program and its assets into a card folder under valid 8.3
-names, starts MAME's zephyr80 machine on the chosen KonaOS image with that
+names, starts MAME's zephyr80mk2 machine on the chosen KonaOS image with that
 folder as the card and the `konaos` plugin loaded, and hands the plugin a
 session: wait for the shell prompt on the console, type
 `/fs/<NAME>.EXE [args]`, and report the screen lines the program printed
@@ -15,7 +15,7 @@ runs, and names what is missing (the binary, the image, the plugin).  The
 plugin ships with the emulator, in the `plugins/` directory beside the
 MAME binary; `--plugins` names another directory holding `konaos/`.
 `--mame` may name the emulator bundle's directory instead of a binary: its
-`mamepbitz`, `plugins/` and `konaos.bin` are then the defaults.
+`mamepbitz`, `plugins/` and `konaos-mk2.bin` are then the defaults.
 
 Usage:
     exerun.py --exe build/user/NAME.exe --card DIR --rundir DIR
@@ -87,7 +87,7 @@ def staging(program, assets):
 
 
 BUNDLE_MAME = "mamepbitz"
-BUNDLE_FLASH = "konaos.bin"
+BUNDLE_FLASH = "konaos-mk2.bin"
 
 
 def find_mame(mame):
@@ -104,7 +104,7 @@ def find_mame(mame):
         if found:
             return Path(found)
     raise RunError(
-        "the emulator %r is not found: set KOS_MAME to the zephyr80 MAME "
+        "the emulator %r is not found: set KOS_MAME to the zephyr80mk2 MAME "
         "binary (built in the Zephyr-80 checkout's Code/MODERN/Emulator/mame "
         "with `make SUBTARGET=pbitz`), or to the emulator bundle's directory" % mame)
 
@@ -134,7 +134,7 @@ def main(argv):
     parser.add_argument("--rundir", required=True, help="the session, capture and MAME directories")
     parser.add_argument("--mame", default="", help="the MAME binary (path or name on PATH)")
     parser.add_argument("--flash", default="", help="the KonaOS flash image")
-    parser.add_argument("--osmap", default="", help="the image's konaos.map (default: beside the image)")
+    parser.add_argument("--osmap", default="", help="the image's konaos-mk2.map (default: beside the image)")
     parser.add_argument("--map", default="", help="the program's link map (symbols)")
     parser.add_argument("--plugins", default="", help="the directory holding the konaos plugin")
     parser.add_argument("--asset", action="append", default=[], help="SRC or SRC=NAME to stage beside the program")
@@ -151,13 +151,13 @@ def main(argv):
         bundle = Path(args.mame) if args.mame and os.path.isdir(args.mame) else None
         flash_name = args.flash or (str(bundle / BUNDLE_FLASH) if bundle else "")
         if not flash_name:
-            raise RunError("set KOS_FLASH to the KonaOS flash image to run (konaos.bin)")
+            raise RunError("set KOS_FLASH to the KonaOS flash image to run (konaos-mk2.bin)")
         flash = Path(flash_name)
         if not flash.is_file():
             raise RunError("the flash image %s is missing" % flash)
         mame = find_mame(args.mame or "mamepbitz")
         plugins = find_plugins(mame, args.plugins)
-        osmap = Path(args.osmap) if args.osmap else flash.parent / "konaos.map"
+        osmap = Path(args.osmap) if args.osmap else flash.parent / "konaos-mk2.map"
         if args.osmap and not osmap.is_file():
             raise RunError("the OS map %s is missing" % osmap)
         # A bare symbol is the program's own; image:name names another
@@ -165,7 +165,7 @@ def main(argv):
         program_name = Path(args.exe).stem
         breaks = [b if ":" in b else "%s:%s" % (program_name, b) for b in args.breaks if b]
         if breaks and not osmap.is_file():
-            raise RunError("breakpoints need the OS map: set KOS_OSMAP (konaos.map of %s)" % flash)
+            raise RunError("breakpoints need the OS map: set KOS_OSMAP (konaos-mk2.map of %s)" % flash)
         if breaks and not args.map:
             raise RunError("breakpoints need the program's link map")
         card = Path(args.card)
@@ -191,7 +191,7 @@ def main(argv):
     result = rundir / "result.txt"
     if result.exists():
         result.unlink()
-    cmd = [str(mame), "zephyr80", "-flash", str(flash.resolve()), "-carddir", str(card.resolve()),
+    cmd = [str(mame), "zephyr80mk2", "-flash", str(flash.resolve()), "-carddir", str(card.resolve()),
            "-pluginspath", str(plugins.resolve()), "-plugin", PLUGIN, "-skip_gameinfo",
            "-cfg_directory", str(rundir / "cfg"), "-nvram_directory", str(rundir / "nvram"),
            "-state_directory", str(rundir / "sta"), "-snapshot_directory", str(rundir / "snap")]

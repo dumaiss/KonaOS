@@ -24,8 +24,8 @@
 #include "kos/kres.h"
 
 #if defined(KRES_TEST_XMEM)
-#include "kos/kres_konaos.h"
 #include "kos.h"
+#include "kos/kres_konaos.h"
 #endif
 
 static uint8_t ctx;

@@ -26,7 +26,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path[:0] = [str(HERE), str(ROOT / 'tools')]
 import modpack
-from test_mk2_shell import (Mk1ShellReplay, Mk2ShellReplay, CARD_PROMPT)
+from test_mk2_shell import (Mk2ShellReplay, CARD_PROMPT)
 from z80sim import Ctc, IocCommandPeer, SoundPeer, StopSet, read_symbols
 
 BUCKETS = ('sdk', 'entry_return', 'object_handle', 'ipc', 'mapping',
@@ -52,9 +52,7 @@ def command(*argv):
 
 def physical(z, address):
     """Read identity under the mapping in force, before the instruction."""
-    if z.mapper is not None:
-        return z.mapper.physical(address)
-    return 0x80000 + z.bank_of(address) * 65536 + address
+    return z.mapper.physical(address)
 
 
 def split_physical(mapper, address, size):
@@ -99,22 +97,19 @@ class Identity:
         self.symbols = {}
         self.checked_globals = 0
         self.by_page = collections.defaultdict(list)
-        build = ROOT / ('build-mk2' if board == 'mk2' else 'build')
+        build = ROOT / ('build-mk2')
         self.build = build
         self.syms = replay.syms
-        self.kernel_map = build / ('konaos-mk2.map' if board == 'mk2' else 'konaos.map')
+        self.kernel_map = build / ('konaos-mk2.map')
         for rel in sorted(build.glob('*.rel')):
             self.add_link_object(rel, self.syms, self.kernel_mapper)
-        if board == 'mk2':
-            self.add_link_object(build / 'link/cold_veneers.rel', self.syms,
-                                 self.kernel_mapper)
+        self.add_link_object(build / 'link/cold_veneers.rel', self.syms,
+                             self.kernel_mapper)
         modules = ROOT / replay.STORE
-        domain = self.kernel_bytes(z, '_kos_driver_domain', 8) if board == 'mk2' else None
+        domain = self.kernel_bytes(z, '_kos_driver_domain', 8)
         self.domain = list(domain) if domain else None
         def driver_mapper(addr):
-            if board == 'mk2':
-                return domain[addr >> 13] * 8192 + (addr & 8191)
-            return 0x80000 + 6 * 65536 + addr
+            return domain[addr >> 13] * 8192 + (addr & 8191)
         plan = json.loads((modules / 'drivers.plan.json').read_text())
         self.plan = plan
         self.reports = {}
@@ -143,11 +138,9 @@ class Identity:
             pmap = read_symbols(program / (program.name + '.map'))
             self.program_syms = pmap
             # Probe and SDK objects are in the ordinary home image.
-            home = list(z.mapper.entries[8:16]) if board == 'mk2' else z.latch & 7
+            home = list(z.mapper.entries[8:16])
             def app_mapper(addr):
-                if board == 'mk2':
-                    return home[addr >> 13] * 8192 + (addr & 8191)
-                return 0x80000 + home * 65536 + addr
+                return home[addr >> 13] * 8192 + (addr & 8191)
             # Link globals still identify library members. The SDK .rel
             # members are the same objects used by the EXE's archive.
             map_text = (program / (program.name + '.map')).read_text()
@@ -178,8 +171,6 @@ class Identity:
         self.entries = {}
 
     def kernel_mapper(self, addr):
-        if self.board == 'mk1':
-            return 0x80000 + (0 if (addr & 65535) >= 0xE000 else 7) * 65536 + (addr & 65535)
         if addr >= 0x10000:
             page = 0x43 + 2 * (addr >> 16) + (((addr & 65535) - 0x6000) >> 13)
         elif addr >= 0xE000:
@@ -190,10 +181,7 @@ class Identity:
 
     def kernel_bytes(self, z, symbol, size):
         address = self.kernel_mapper(self.syms[symbol])
-        if self.board == 'mk2':
-            return bytes(z.phys[address:address + size])
-        bank, offset = (address - 0x80000) >> 16, address & 65535
-        return bytes(z._sram(bank)[offset:offset + size])
+        return bytes(z.phys[address:address + size])
 
     def add_link_object(self, rel, syms, mapper, owner='kernel'):
         obj = modpack.parse_rel(rel.read_text(), str(rel))
@@ -335,7 +323,7 @@ class Span:
         if not interrupt:
             port = ext if op == 0xD3 else z.c if op == 0xED and ext & 0xC7 == 0x41 else None
             if port is not None and port <= (15 if z.mapper else 0):
-                self.counts['dat_writes' if z.mapper else 'latch_writes'] += 1
+                self.counts['dat_writes'] += 1
             if op == 0xF7:
                 self.counts['syscalls'] += 1
             if who[2] in ENTRY_POINTS and pa == self.identity.entry(who, pa):
@@ -403,12 +391,12 @@ def run_span(z, stop, identity=None):
     start = z.tstates
     peers = dict(z.hid.fs2_counts)
     # Aperture helpers may change P while retaining the caller mode and Q.
-    context = z.mapper.dat_bank if z.mapper else z.latch & 0x1F
+    context = z.mapper.dat_bank
     stop_physical = physical(z, stop)
 
     def at_stop():
         return (z.pc == stop
-                and (z.mapper.dat_bank if z.mapper else z.latch & 0x1F) == context
+                and (z.mapper.dat_bank) == context
                 and physical(z, stop) == stop_physical)
 
     span = Span(identity, z) if identity else None
@@ -487,7 +475,7 @@ def tool_flags(board):
 
 def memory_ledger(board, runner_replay):
     """Used and free bytes against the limits the build enforces."""
-    map_path = ROOT / ('build-mk2/konaos-mk2.map' if board == 'mk2' else 'build/konaos.map')
+    map_path = ROOT / ('build-mk2/konaos-mk2.map')
     areas = {}
     for line in map_path.read_text().splitlines():
         match = re.match(r'(\S+)\s+([0-9A-F]{8})\s+([0-9A-F]{8}) =\s+(\d+)\. bytes \((REL|ABS)', line)
@@ -501,16 +489,13 @@ def memory_ledger(board, runner_replay):
     limits = []
     fixed_end = end('_CODE', '_INITIALIZER', '_GSFINAL', '_DATA', '_INITIALIZED')
     limits.append(dict(name='fixed region 2000h-5CFFh', used=fixed_end - 0x2000, limit=0x5D00 - 0x2000))
-    if board == 'mk2':
-        limits.append(dict(name='common packed run (_COMMON + _COMMON_DATA)', used=size('_COMMON', '_COMMON_DATA'), limit=3072))
-        limits.append(dict(name='cold set 0 (_WINDOW + _WINDOW_DATA)', used=size('_WINDOW', '_WINDOW_DATA'), limit=16384))
-        limits.append(dict(name='cold set 1 (_COLD1 + _COLD1_DATA)', used=size('_COLD1', '_COLD1_DATA'), limit=16384))
-        plan = json.loads((ROOT / 'build-mk2/sys/modules/drivers.plan.json').read_text())['nucleus']
-        for kind in ('boot', 'hot', 'mapped'):
-            limits.append(dict(name='driver %s domain' % kind, used=plan['driver_%s_bytes' % kind],
-                               limit=plan['driver_%s_capacity_bytes' % kind]))
-    else:
-        limits.append(dict(name='cold half (_WINDOW + _WINDOW_DATA)', used=size('_WINDOW', '_WINDOW_DATA'), limit=0xE000 - 0x6000))
+    limits.append(dict(name='common packed run (_COMMON + _COMMON_DATA)', used=size('_COMMON', '_COMMON_DATA'), limit=3072))
+    limits.append(dict(name='cold set 0 (_WINDOW + _WINDOW_DATA)', used=size('_WINDOW', '_WINDOW_DATA'), limit=16384))
+    limits.append(dict(name='cold set 1 (_COLD1 + _COLD1_DATA)', used=size('_COLD1', '_COLD1_DATA'), limit=16384))
+    plan = json.loads((ROOT / 'build-mk2/sys/modules/drivers.plan.json').read_text())['nucleus']
+    for kind in ('boot', 'hot', 'mapped'):
+        limits.append(dict(name='driver %s domain' % kind, used=plan['driver_%s_bytes' % kind],
+                           limit=plan['driver_%s_capacity_bytes' % kind]))
     for item in limits:
         item['free'] = item['limit'] - item['used']
     ledger['limits'] = limits
@@ -528,14 +513,13 @@ def memory_ledger(board, runner_replay):
 class Runner:
     def __init__(self, board, profile):
         self.board, self.profile = board, profile
-        self.build = ROOT / ('build-mk2/sys' if board == 'mk2' else 'build')
+        self.build = ROOT / ('build-mk2/sys')
         self.probe = self.build / 'user/perf_probe.exe'
         self.rows = []
         self.proofs = {}
         self.stdio_states = {}
         self.small = self.other = self.large = None
-        self.replay = (Mk2ShellReplay.open('build-mk2', 'konaos-mk2.bin', 'konaos-mk2.map')
-                       if board == 'mk2' else Mk1ShellReplay.open('build', 'konaos.bin'))
+        self.replay = (Mk2ShellReplay.open('build-mk2', 'konaos-mk2.bin', 'konaos-mk2.map'))
 
     def boot(self, sdk=False, program='perf_probe'):
         """Boot to the prompt; with `sdk`, run the card EXE `program` (the
@@ -549,16 +533,13 @@ class Runner:
             files['PERF.EXE'] = (self.build / 'user' / (program + '.exe')).read_bytes()
         z.hid = z.ioc_peer = IocCommandPeer(fs2_media=True, fs2_files=files)
         z.sound_peer = SoundPeer()
-        if self.board == 'mk1':
-            Ctc().attach(z)
-            r.start_kernel(z)
         r.run_to(z, CARD_PROMPT)
         if sdk:
             self.ps = read_symbols(program_dir / (program + '.map'))
             z.hid.hid_queue.extend(b'/fs/PERF.EXE\r')
             ready = self.ps['_perf_ready']
             def at_ready(_):
-                return (z.mapper.dat_bank == 1 if z.mapper else z.latch & 0x18 == 0x10)
+                return (z.mapper.dat_bank == 1)
             assert r.drive(z, LIMIT, watch={ready}, hook=at_ready) is not None
         else:
             r.idle(z)
@@ -692,32 +673,15 @@ class Runner:
         self.add('raw.null_ipc', result, interrupt_mode='masked')
         sound = self.bind('/dev/sound', 0)
         self.small = self.other = self.large = None
-        # Mk1 raw mapping cases include an active far view through the
-        # public SYS_XMEM_MAP result and the latch.  Mk2 has no aperture:
-        # its buffers in an open view are the probe's sdk.view rows
-        # (sdk_rows; ROW_LINEAGE names the successors).
-        if self.board == 'mk1':
-            allocated = self.raw(0x20, struct.pack('<HH', 16384, 1))
-            assert not allocated['carry']
-            far_object = allocated['status']
-            mapped = self.raw(0x25, struct.pack('<HH', far_object, 0))
-            assert not mapped['carry']
-            far_token = mapped['status'] & 65535
-            far_address = self.z.rd16(BLOCK + 2)
-        # The XMEM rows move to an object that is never mapped, so the
-        # far-view buffer and the object cannot alias.
+        # Open-view buffer cases are the probe's sdk.view rows. These
+        # XMEM rows use an unmapped object so object and buffer cannot alias.
         unmapped = self.raw(0x20, struct.pack('<HH', 16384, 0))
         assert not unmapped['carry']
         xmem_object = unmapped['status']
         cases = [('page0', 0x200, 0x200), ('high', 0xA000, 0xA000), ('high_odd', 0xA001, 0xA001),
                  ('page_boundary', 0x7FC0, 0x7FF0)]
-        if self.board == 'mk1':
-            cases += [('far', far_address + 0x100, far_address + 0x100),
-                      ('far_boundary', far_address + 0x1FC0, far_address + 0x1FF0)]
         stream_at = [32768, 49152]
         for location, address, sound_address in cases:
-            if location.startswith('far'):
-                z.latch = far_token
             put(z, sound_address, bytes([4, 0x7F]) * 16)
             before = len(z.sound_peer.writes)
             result = self.call(sound, 1, 32, sound_address, 0)
@@ -763,15 +727,12 @@ class Runner:
                 put(z, address, PATTERN[:length])
                 for number, name in ((0x23, 'write'), (0x22, 'read')):
                     block = struct.pack('<HHHH', xmem_object, 0, address, length)
-                    if self.board == 'mk2':
-                        block += bytes(2)       # offset_high, reserved
+                    block += bytes(2)       # offset_high, reserved
                     result = self.raw(number, block)
                     assert result['status'] == length and not result['carry'], result
                     assert get(z, address, length) == PATTERN[:length]
                     self.add('raw.xmem.%s.%d.%s' % (name, length, location), result, buffer=location,
                              address=address, alignment=address % 512, length=length, interrupt_mode='masked')
-            if location == 'far_boundary':
-                z.latch = 0x10 | (z.latch & 7)
         self.fresh_cache()
         self.open_large()
         # Interrupt-enabled service evidence is a separate span; the CTC
@@ -902,8 +863,7 @@ class Runner:
             assert len(z.sound_peer.writes) - before == pairs
             self.add('sdk.sound.%d' % pairs, result, length=pairs * 2,
                      buffer='high', direction='IN', interrupt_mode='masked')
-        if self.board == 'mk2':
-            self.view_rows()
+        self.view_rows()
         self.sdk_identity = self.identity
         self.sdk_syms = self.replay.syms
 
@@ -1108,13 +1068,12 @@ ROW_LINEAGE = {
                              'sdk.fread.item512.view.page_boundary.cache_hit',
                              'sdk.fread.item512.view.page_boundary.populating_miss',
                              'sdk.fwrite.item512.view', 'sdk.fwrite.item512.view.page_boundary'])],
-    'mk1': [],
 }
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--board', required=True, choices=('mk1', 'mk2'))
+    parser.add_argument('--board', required=True, choices=('mk2',))
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--rows', help='regular expression: write only matching rows (every scenario still runs)')
     args = parser.parse_args()
@@ -1130,7 +1089,7 @@ def main():
         enabled['repeatability_delta'] = enabled['tstates'] - disabled['tstates']
     assert plain.proofs == observed.proofs
     build = observed.build
-    image = ROOT / ('build-mk2/konaos-mk2.bin' if args.board == 'mk2' else 'build/konaos.bin')
+    image = ROOT / ('build-mk2/konaos-mk2.bin')
     sdk = next(build.glob('kos-sdk-*.tar.gz'))
     diff = subprocess.check_output(['git', 'diff', '--binary', 'HEAD'], cwd=ROOT)
     unknown = [(row['buckets']['unknown'] / row['tstates'], row['name']) for row in b]

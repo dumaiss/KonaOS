@@ -21,7 +21,6 @@ bootstrap:
 	tar -xzf "$(KOS_SDK_ARCHIVE)" -C build
 	@touch "$(KOS_SDK_ROOT)"/lib/*
 	@printf '%s\n' "$(KOS_SDK_HASH)" > build/.kos-sdk-sha256
-	@printf '%s\n' "$(BOARD)" > build/.board
 	$(MAKE) --no-print-directory KOS_SDK_ROOT="$(abspath $(KOS_SDK_ROOT))" all
 
 test: bootstrap
@@ -45,13 +44,9 @@ EXE_CFLAGS += --opt-code-size --max-allocs-per-node 50000
 # On Zephyr-80 Mk2 the same split is a CODE zone over pages 4-5 with two
 # segments: `ui` takes what the placer moves out of permanent code, the
 # cold modules are `cold`.
-ifeq ($(KOS_BOARD),mk2)
 KE_ZONES := ZONES=exec=4+2/code
 KE_OVERLAYS := OVERLAYS=ui@exec:cold@exec
 KE_PLACE := PLACE=ke_file.c=cold:ke_widgets.c=cold:libtui.lib(tui_lifecycle.rel)=cold
-else
-KE_PLACE := PLACE=ke_file.c=far1:ke_widgets.c=far1:libtui.lib(tui_lifecycle.rel)=far1
-endif
 
 $(eval $(call exe_program,kedit,src,main.c ke_store.c ke_platform.c ke_history.c ke_text.c ke_file.c ke_widgets.c ke_view.c ke_ui.c,STACK=1024,LIBS=tui,$(KE_PLACE),$(KE_ZONES),$(KE_OVERLAYS)))
 

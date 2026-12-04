@@ -4,9 +4,8 @@
 Section 2.7.7 lists ten properties the Mk2 design must demonstrate on the
 emulator before a board exists.  ITEMS maps each one to the simulator
 tests that prove it, and each item's test here runs exactly those tests:
-the item passes when every one of them passes, and is skipped (never
-passed) when any of them is skipped because its image has not been
-built.  TestMap holds the map itself: ten items, each with tests, every
+the item passes when every one of them passes. Required images and
+programs must exist before the tests run.  TestMap holds the map itself: ten items, each with tests, every
 named test existing.
 
 The images: `make BOARD=mk2`, `make mk2boot mk2trans mk2proc`; the
@@ -55,7 +54,7 @@ ITEMS = (
         "boot copying follow the Mk2 model, not the Mk1 shadow decoder.",
      ("test_mk2_decoder.TestReset.test_pass_mode_shows_the_first_64k_of_rom",
       "test_mk2_decoder.TestTranslation.test_all_sixteen_entries_map_their_region",
-      "test_mk2_decoder.TestBoardSelection.test_mk2_has_no_mk1_latch",
+      "test_mk2_decoder.TestBoardSelection.test_machine_has_only_physical_memory",
       "test_mk2_boot.TestMk2Boot.test_mapping_switch_runs_in_rom_page_zero",
       "test_mk2_nucleus.TestBoot.test_handoff_state",
       "test_mk2_nucleus.TestRomfs")),
@@ -142,7 +141,7 @@ class TestPortSequence(unittest.TestCase):
                 "%s: %s" % (test.id(), trace.strip().splitlines()[-1])
                 for test, trace in problems)))
         if result.skipped:
-            self.skipTest("item %d not proved here: %s" % (number, "; ".join(
+            self.fail("item %d not proved here: %s" % (number, "; ".join(
                 sorted({reason for _, reason in result.skipped}))))
         self.assertEqual(result.testsRun, count(suite))
 

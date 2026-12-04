@@ -2,14 +2,13 @@
  *
  * The substrate itself is fixed-core code: the endpoint table, the call
  * machinery, the descriptor table, the copy resolvers and the IRQ
- * trampoline all execute, and are touched, while the window shows bank 6
+ * trampoline all execute, and are touched, while the window shows the driver domain
  * (architecture 4.2).  This header declares only what the cold side
  * (the syscall bodies) and the fixed assembly primitives expose.
  *
- * Cold callers run with the P-normalizing syscall gate's saved latch in
- * kos_gate_saved_latch (read through ipc_gate_latch, kernel/ipc/ipc_asm.asm);
- * every descriptor is captured from that latch, so the caller's bank and
- * page survive the gate's normalization.
+ * Descriptors retain the syscall gate's saved page-zero identity and the
+ * caller's current page list, including its open views. Fixed nucleus
+ * state remains visible while domain entries 3-6 are mapped.
  */
 
 #ifndef KONAOS_KERNEL_IPC_IPC_H
@@ -21,18 +20,10 @@
 
 #include "driver.h"
 
-#if defined(KOS_BOARD_MK2)
 /* Mk2: the caller's mapping value (its page-0 page), saved by the syscall
  * gate in common state (kernel/memory/mk2/banking.asm). */
 extern uint8_t kos_gate_saved_latch;
 #define ipc_gate_latch() (kos_gate_saved_latch)
-#else
-/* The syscall gate's saved caller latch (bank, mode and page), read from
- * common state (kernel/ipc/ipc_asm.asm).  The copy resolver and the
- * buffer-identity rule (kernel/syscall.c `kos_syscall_buffer_bank`) both
- * resolve caller addresses against it. */
-uint8_t ipc_gate_latch(void);
-#endif
 
 /* One host-built endpoint record (architecture 5.3), read from a
  * resident driver container by the loader and installed verbatim.  The
@@ -44,7 +35,7 @@ struct ipc_endpoint_record {
 	uint8_t version;
 	uint8_t flags;
 	uint8_t number;    /* host-assigned endpoint number */
-	uint16_t entry;    /* absolute bank-6 dispatch address */
+	uint16_t entry;    /* absolute driver-domain dispatch address */
 	uint16_t bulk_base;
 	uint16_t bulk_size;
 };
@@ -69,7 +60,6 @@ extern uint8_t kos_driver_deps[KOS_IPC_DRIVER_MAX_DEPS];
 /* The boot bundle the loader hands a driver's init entry in HL. */
 const struct driver_boot *driver_boot(void);
 
-#if defined(KOS_BOARD_MK2)
 /* The driver domain's pages by domain logical page (entry 7 the common
  * page): the loader allocates them as segments land. */
 extern uint8_t kos_driver_domain[];
@@ -78,13 +68,12 @@ extern uint8_t kos_driver_domain[];
  * system entry 0 too) or its init entry (HL = `arg`) with the domain
  * mapped; returns the entry's 8-bit result. */
 uint8_t ipc_driver_run(uint16_t entry, uint16_t arg, uint8_t boot);
-#endif
 
 /* --- in-process (nucleus) endpoints ------------------------------------
  *
  * Architecture 4.10: a namespace provider the nucleus serves itself -
  * the ROMFS FILE provider - exports an endpoint like any other; its
- * dispatch entry is a bank-7 function address and the call runs in place.
+ * dispatch entry is a nucleus function address and the call runs in place.
  * The flag bit is nucleus-internal and never comes from a host record. */
 #define IPC_EP_NUCLEUS 0x80u
 
@@ -106,7 +95,7 @@ int16_t ipc_call_object(uint8_t endpoint, uint8_t object, uint8_t handle,
 			struct kos_ipc_frame *frame);
 
 /* SYS_CALL body: validate and dispatch the caller's block.  The block is
- * in the caller window (visible while the gate dispatches with P = 0);
+ * in the caller page zero lent at system entry 0;
  * the reply frame, status and descriptor capture land back in it, and the
  * caller's bound handle resolved to `endpoint`/`object` by the syscall
  * body first (its handle entry, kernel/vfs/handles.c).  The return
@@ -117,7 +106,7 @@ int16_t ipc_syscall_call_object(struct kos_ipc_call_args *args,
 
 /* --- nucleus-side calls -------------------------------------------------- */
 
-/* Synchronous call into a driver from nucleus code (bank 7, no process
+/* Synchronous call into a driver from nucleus code (the nucleus, no process
  * and no syscall gate): the boot console probe.  No descriptor is issued -
  * only the syscall gate's latch names a caller buffer - so a caller that
  * has to move bytes uses ipc_nucleus_call_common() or the staged form
@@ -131,7 +120,6 @@ int16_t ipc_nucleus_call(uint8_t handle, struct kos_ipc_frame *frame);
 int16_t ipc_nucleus_call_gate(uint8_t handle, struct kos_ipc_frame *frame,
 			      uint16_t addr, uint16_t length, uint8_t dir);
 
-#if defined(KOS_BOARD_MK2)
 /* Nucleus call on endpoint `endpoint` for a bound instance (the
  * object/handle pair is set for an in-process provider that reads its
  * instance from it; 0/0 for a driver): with a nonzero `length`, one OUT
@@ -144,30 +132,11 @@ int16_t ipc_nucleus_call_pages(uint8_t endpoint, uint8_t object,
 			       uint8_t handle, struct kos_ipc_frame *frame,
 			       const uint8_t *map, uint16_t addr,
 			       uint16_t length);
-#else
-/* Nucleus call whose buffer is the common staging block, `length` bytes
- * (the cold loader's FILE reads, `length` at most
- * KOS_SYSCALL_STAGE_SIZE): path A in every mapping, so no bank-7 scratch
- * is ever named to a driver. */
-int16_t ipc_nucleus_call_common(uint8_t handle, struct kos_ipc_frame *frame,
-				uint16_t length, uint8_t dir);
-
-/* The same two forms for a bound instance: the object/handle pair is set
- * for an in-process provider that reads its instance from it (the cold
- * loader's reads on a ROMFS FILE handle). */
-int16_t ipc_nucleus_call_object(uint8_t endpoint, uint8_t object,
-				uint8_t handle, struct kos_ipc_frame *frame);
-int16_t ipc_nucleus_call_object_common(uint8_t endpoint, uint8_t object,
-				       uint8_t handle,
-				       struct kos_ipc_frame *frame,
-				       uint16_t length, uint8_t dir);
-#endif
 
 /* Descriptor copy for an in-process provider: `length` requested bytes
  * move between the caller buffer of descriptor `desc` (at `offset`) and
  * the common staging block, through the same checked copy resolver a
- * bank-6 driver uses. */
+ * driver-domain driver uses. */
 int16_t ipc_nucleus_copy_out(uint8_t desc, uint16_t offset, uint16_t length);
-int16_t ipc_nucleus_copy_in(uint8_t desc, uint16_t offset, uint16_t length);
 
 #endif /* KONAOS_KERNEL_IPC_IPC_H */

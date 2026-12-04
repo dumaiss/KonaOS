@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import sys
 import unittest
+from tests.required import require
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -107,7 +108,7 @@ def woh_build():
     return None
 
 
-@unittest.skipIf(woh_build() is not None, woh_build() or '')
+@require(woh_build() is None, woh_build() or '')
 class TestWorkload(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -217,7 +218,7 @@ def forced_overrun_proof():
     raise AssertionError('gap 8 did not force an overrun')
 
 
-@unittest.skipIf(woh_build() is not None, woh_build() or '')
+@require(woh_build() is None, woh_build() or '')
 class TestForcedOverrun(unittest.TestCase):
     def test_failure_is_bounded_and_the_same_read_recovers_without_changing_gap(self):
         out = forced_overrun_proof()

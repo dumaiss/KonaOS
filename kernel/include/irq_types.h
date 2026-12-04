@@ -28,8 +28,7 @@ enum {
 #define IRQ_EBUSY   -2
 #define IRQ_ENOENT  -3
 
-/* The executive lifecycle, the claim transaction (checkpoint, rollback,
- * owner), the dispatch diagnostics, the platform vector/quiesce/test
+/* The executive lifecycle, the dispatch diagnostics, the platform quiesce
  * hooks, and the interrupt-state lock are kernel-private and live in
  * kernel/irq/irq_private.h.  A resident driver uses only the bootstrap
  * interface's `irq_claim`/`irq_release` (drivers/include/driver.h). */

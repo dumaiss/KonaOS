@@ -436,7 +436,8 @@ def read_manifest_objects(manifest, path, objdir):
         obj_path = name if os.path.isabs(name) else os.path.join(resolve_dir,
                                                                  name)
         try:
-            text = open(obj_path).read()
+            with open(obj_path) as handle:
+                text = handle.read()
         except OSError as exc:
             raise ModError("cannot read object %s: %s" % (obj_path, exc))
         objects.append(parse_rel(text, obj_path))
@@ -1877,7 +1878,8 @@ def cmd_plan(args):
     seen_number = {}
     number_key = {}
     for path in containers:
-        data = open(path, "rb").read()
+        with open(path, "rb") as handle:
+            data = handle.read()
         info = parse_container(data, path)
         if info.get("module_type") != "driver":
             raise ModError("%s: not a driver image" % path)

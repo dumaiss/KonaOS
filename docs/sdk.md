@@ -1675,25 +1675,15 @@ The examples:
 ## 11. The standalone SDK
 
 ```sh
-make sdk             # build/kos-sdk-<version>/ and its .tar.gz
-make sdk BOARD=mk2   # build-mk2/sys/kos-sdk-<version>-mk2/ and its .tar.gz
+make sdk             # build-mk2/sys/kos-sdk-0.2.0-mk2/ and its .tar.gz
 ```
 
-**One SDK per board.** A program runs only on the CPU board it was built
-for: the SDK's mapping members map code the board's way
-(`src/xmemgate.asm` and `src/vcall.asm` write the Zephyr-80 latch,
-`src/mk2/vcall.asm` and `src/mk2/bcall.asm` enter and leave the Zephyr-80
-Mk2 CODE views through the view vector), and the loader refuses a program packed for the other board
-(`docs/exe-format.md`, the header's `board`).  `make sdk BOARD=mk2`
-builds the Mk2 SDK: its libraries carry the Mk2 members and are
-compiled with `-DKOS_BOARD_MK2`, and its `mk/board.mk` sets `KOS_BOARD :=
-mk2`, so `mk/kos.mk` compiles every program with the board's definitions
-and packs it with `exepack.py pack --board mk2`.  The headers, the
-program rule, the placement (zones, veneers, the `8000h` far link
-address) and every source are the same on both boards; a program that
-must know its board tests `KOS_BOARD_MK2`.  In the OS tree the build's
-`BOARD` selects the same (`user/sdk/exe.mk`), and `make BOARD=mk2`
-builds the Mk2 image's programs and store with it.
+The SDK targets Zephyr-80 Mk2. Its native mapping members enter and leave
+CODE views through the view vector. Libraries and clients are compiled
+with `-DKOS_BOARD_MK2`; `mk/board.mk` sets `KOS_BOARD := mk2`, and
+`mk/kos.mk` packs format 4, ABI 2, board 1 executables. Explicit
+`BOARD=mk2` remains supported. Other board selections are refused.
+Named CODE/DATA zones, segments and permanent placement control linking.
 
 The package holds everything a program needs and nothing from the tree it
 was built in. Repacking unchanged sources reproduces it byte for byte (the
@@ -1702,7 +1692,7 @@ order, times and ownership).
 
 ```text
 kos-sdk-<version>/
-  VERSION          "<version> abi <n>", n = the loader's EXE_ABI_VERSION
+  VERSION          "<version> abi <n>", n = the loader's EXE_MK2_ABI_VERSION
   include/         kos.h, tui.h, tui_widgets.h, kos/*.h, klibc/*.h,
                    abi/kos/*.h
   lib/             libkos.lib (the runtime object included), libtui.lib,

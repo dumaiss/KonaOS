@@ -27,11 +27,7 @@ class ProjectTests(unittest.TestCase):
                             listing, re.M)
         self.assertIsNotNone(address)
         at = int(address.group(1), 16)
-        board = (ROOT / "build/.board").read_text().strip()
-        if board == "mk2":
-            self.assertFalse(0x8000 <= at < 0xC000, hex(at))
-        else:
-            self.assertLess(at, 0x8000)
+        self.assertFalse(0x8000 <= at < 0xC000, hex(at))
 
     def test_local_and_remote_panes_and_fast_navigation_are_present(self):
         source = (ROOT / "src/kc_ui.c").read_text()

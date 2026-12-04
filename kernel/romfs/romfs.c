@@ -1,41 +1,19 @@
-/* KonaOS ROMFS kernel reader.
+/* KonaOS Mk2 ROMFS kernel reader.
  *
- * Allocation-free reader over the platform recovery ROM pages.  The full
- * header and directory are validated by `romfs_init()` before the
- * filesystem is published; a malformed image is rejected as a whole and
- * no read can then be driven by unvalidated metadata.
- *
- * `romfs_resource_size` / `romfs_resource_read` are name-resolved,
- * DATA-flag-only, 16-bit-bounded reads that never expose `romfs_file_t`
- * or the mutable filesystem state.
- *
- * Reads are staged in bounded chunks through the common ROM-access
- * primitive (`kernel/romfs/rom_access.asm`), which enters the mode-00
- * ROM window for one bounded copy and restores the exact caller state, so
- * reads may cross 48-KiB window boundaries without any bank-7 code or
- * stack ever seeing ROM.
- *
- * On Mk2 (KOS_BOARD_MK2) the store's 8 KiB ROM pages are read through the
- * nucleus's source copy window instead (kernel/memory/mk2/page_copy.asm):
- * a chunk maps its ROM page there and is copied straight to the caller's
- * buffer, a nucleus address outside the copy windows.  Nothing changes
- * mode and nothing is masked, so the store stays readable while a program
- * holds the real-time interrupt.
- *
- * All offset arithmetic is checked in 32-bit intermediates before it is
- * narrowed; 32-bit division is avoided (window index by repeated
- * subtraction) so the freestanding build needs no runtime library.
- */
+ * romfs_init validates the entire recovery-store header and directory
+ * before publication. Reads resolve 8 KiB ROM pages through the nucleus
+ * copy windows directly to the destination. Offset arithmetic is checked
+ * before narrowing; repeated subtraction avoids 32-bit division helpers.
+ * rom_access_copy fills bounded nucleus staging for boot diagnostics and
+ * directory parsing. The DATA-only resource wrappers retain their
+ * name-resolution, 16-bit size and bounds contract. */
 
 #include "kernel/syscall/rt.h"
 #include "romfs.h"
 
 #include "kernel/lib/name.h"
-#if defined(KOS_BOARD_MK2)
 #include "kernel/memory/mk2/pages.h"
-#endif
 
-#if defined(KOS_BOARD_MK2)
 /* The bounded staging buffer (formats/include/romfs.h): nucleus data on
  * Mk2, filled through the copy window. */
 uint8_t rom_access_staging[ROMFS_STAGING_SIZE];
@@ -62,11 +40,8 @@ uint8_t rom_access_copy(const struct rom_access_req *req)
 	kos_page_copy(&copy);
 	return 0u;
 }
-#else
-extern uint8_t rom_access_staging[];
-#endif
 
-/* Published filesystem state (bank-7 runtime data). */
+/* Published filesystem state (nucleus runtime data). */
 static uint8_t romfs_ready;
 static uint16_t romfs_file_count;
 static uint32_t romfs_image_size;
@@ -101,7 +76,6 @@ static int romfs_window(uint32_t logical, uint8_t *page, uint16_t *offset)
 	return 0;
 }
 
-#if defined(KOS_BOARD_MK2)
 /* Copy `length` bytes from a logical stream offset to `dst` through
  * `dst_map` (pages.h; 0: a nucleus address).  Each chunk is one ROM
  * page's part, moved straight from the source window to the destination
@@ -133,64 +107,13 @@ static int romfs_copy_pages(uint32_t logical, const uint8_t *dst_map,
 	}
 	return 0;
 }
-#endif
 
-/* Copy `length` (1..65535) staged bytes from a logical stream offset.
- * Splits at window boundaries and at the common staging size so the
- * ROM-access primitive is never asked for an out-of-window request. */
+/* Copy a logical stream range through the page-list reader, splitting
+ * at the 8 KiB ROM page boundaries. */
 static int romfs_copy_logical(uint32_t logical, uint8_t *dst, uint16_t length)
 {
-#if defined(KOS_BOARD_MK2)
 	return romfs_copy_pages(logical, (const uint8_t *)0, (uint16_t)dst,
 				length);
-#else
-	/* The ROM mode serves no NMI: while a program holds the real-time
-	 * interrupt (architecture 4.12) the store is busy. */
-	if (KOS_RT_ROUTED()) {
-		return -KOS_EBUSY;
-	}
-	while (length > 0) {
-		struct rom_access_req req;
-		uint16_t chunk = length;
-		uint32_t logical_end;
-		uint8_t status;
-		int result;
-
-		/* Every stream read stays inside the physical capacity; the
-		 * header/table/file validation above enforces the tighter
-		 * per-structure bounds. */
-		logical_end = logical + chunk;
-		if (logical_end < logical || logical_end > KOS_ROMFS_CAPACITY) {
-			return -KOS_EIO;
-		}
-		result = romfs_window(logical, &req.page, &req.offset);
-		if (result != 0) {
-			return result;
-		}
-		if (chunk > (uint16_t)(KOS_ROMFS_WINDOW_SIZE - req.offset)) {
-			chunk = (uint16_t)(KOS_ROMFS_WINDOW_SIZE - req.offset);
-		}
-		if (chunk > ROMFS_STAGING_SIZE) {
-			chunk = ROMFS_STAGING_SIZE;
-		}
-		req.length = chunk;
-		status = rom_access_copy(&req);
-		if (status != 0) {
-			return -(int)status;
-		}
-		{
-			uint16_t i;
-
-			for (i = 0; i < chunk; ++i) {
-				dst[i] = rom_access_staging[i];
-			}
-		}
-		dst += chunk;
-		logical += chunk;
-		length -= chunk;
-	}
-	return 0;
-#endif
 }
 
 /* Stored names are NUL-terminated and zero-padded inside 24 bytes. */
@@ -394,7 +317,6 @@ int romfs_entry_at(uint16_t index, romfs_file_t *out, char *name,
 	}
 	return 0;
 }
-#if defined(KOS_BOARD_MK2)
 int romfs_read_pages(const romfs_file_t *file, uint32_t offset,
 		     const uint8_t *dst_map, uint16_t dst, uint16_t length)
 {
@@ -428,35 +350,6 @@ int romfs_read(const romfs_file_t *file, uint32_t offset, void *dst,
 	return romfs_read_pages(file, offset, (const uint8_t *)0,
 				(uint16_t)dst, length);
 }
-#else
-int romfs_read(const romfs_file_t *file, uint32_t offset, void *dst,
-	       uint16_t length)
-{
-	int result;
-
-	if (romfs_ready == 0 || file == (const romfs_file_t *)0) {
-		return -KOS_EINVAL;
-	}
-	if (dst == (void *)0 && length != 0) {
-		return -KOS_EINVAL;
-	}
-	if (offset > file->size) {
-		return -KOS_EINVAL;
-	}
-	if ((uint32_t)length > (file->size - offset)) {
-		return -KOS_EINVAL; /* bounded: never read past EOF */
-	}
-	if (length == 0) {
-		return 0; /* clean EOF read */
-	}
-	result = romfs_copy_logical(file->offset + offset, (uint8_t *)dst,
-				    length);
-	if (result != 0) {
-		return result;
-	}
-	return (int)length;
-}
-#endif
 
 /* --- bootstrap resource reads -------------------------------------------
  * Narrow, kernel-owned wrappers: resolve by name, require exactly

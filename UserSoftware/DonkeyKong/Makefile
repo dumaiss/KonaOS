@@ -22,7 +22,6 @@ bootstrap:
 	tar -xzf "$(KOS_SDK_ARCHIVE)" -C build
 	@touch "$(KOS_SDK_ROOT)"/lib/*
 	@printf '%s\n' "$(KOS_SDK_HASH)" > build/.kos-sdk-sha256
-	@printf '%s\n' "$(BOARD)" > build/.board
 	$(MAKE) --no-print-directory KOS_SDK_ROOT="$(abspath $(KOS_SDK_ROOT))" all
 
 test: bootstrap
@@ -38,11 +37,7 @@ include $(KOS_SDK_ROOT)/mk/kos.mk
 # CODEBASE leaves 015Dh-1FFFh free for the run-time copy of OS-7.  The SDK
 # gate data remains at 0100h-015Ch; the native code and libkos start at 2000h.
 # On Zephyr-80 Mk2 the cartridge's 8000h-BFFFh is the data zone `cart`.
-ifeq ($(KOS_BOARD),mk2)
 $(eval $(call exe_program,dkkos,.,main.c native.asm,STACK=1024,CODEBASE=0x2000,INCLUDES=$(KOS_SDK_ROOT)/include/kos,ZONES=cart=4+2))
-else
-$(eval $(call exe_program,dkkos,.,main.c native.asm,STACK=1024,CODEBASE=0x2000,INCLUDES=$(KOS_SDK_ROOT)/include/kos))
-endif
 
 .PHONY: all clean test
 .DEFAULT_GOAL := all

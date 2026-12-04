@@ -45,15 +45,12 @@ extern const struct kres_cache kres_cache_xmem;
 struct kres_xspan {
 	unsigned int handle;
 	uint32_t base;
-#if defined(KOS_BOARD_MK2)
 	unsigned char zone;
 	struct kview view;
-#endif
 };
 
 extern const struct kres_span kres_span_xmem;
 
-#if defined(KOS_BOARD_MK2)
 extern const struct kres_span kres_span_xview;
 
 /* The stepwise loader into an XMEM object (Zephyr-80 Mk2): `length`
@@ -105,6 +102,5 @@ int kres_xload_show(struct kres_xload *x, uint16_t max,
  * negated error. */
 int kres_xget(kres_container *c, const char *name, unsigned int handle,
 	      uint32_t at, uint16_t max, unsigned char zone);
-#endif
 
 #endif /* KOS_KRES_KONAOS_H */

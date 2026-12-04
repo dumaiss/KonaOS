@@ -514,8 +514,7 @@ class DriverModel:
                                      listing=listing.exists()))
 
     def phys(self, logical):
-        if self.board == 'mk2':
-            return self.domain[logical >> 13] * 8192 + (logical & 8191)
+        return self.domain[logical >> 13] * 8192 + (logical & 8191)
         return 0x80000 + 6 * 65536 + logical
 
     def totals(self):
@@ -602,9 +601,8 @@ def extend_identity(identity, board, replay, z):
                 pa = model.phys(logical)
                 identity.data_pages[pa >> 13].append((pa, pa + (end - logical), 'driver:' + model.name, name, role))
     identity.cold_pages = set()
-    if board == 'mk2':
-        for addr in (0x6000, 0x8000, 0x16000, 0x18000):
-            identity.cold_pages.add(identity.kernel_mapper(addr) >> 13)
+    for addr in (0x6000, 0x8000, 0x16000, 0x18000):
+        identity.cold_pages.add(identity.kernel_mapper(addr) >> 13)
 
     def data_owner(pa):
         for lo, hi, owner, _, _ in identity.data_pages.get(pa >> 13, ()):
@@ -638,32 +636,27 @@ class Roles:
 
     def __init__(self, board, identity, trace):
         self.board = board
-        if board == 'mk2':
-            domain = identity.domain
-            self.cache = set(domain[0:3])
-            self.driver = set(domain[3:7])
-            self.cold = set(identity.cold_pages)
-            self.caller = set(trace['dat_start'][8:15]) if trace.get('dat_start') else set()
-            self.page0 = trace['dat_start'][8] if trace.get('dat_start') else None
-        else:
-            self.cache = {0x40 + 6 * 8 + i for i in range(3)}
-            self.driver = {0x40 + 6 * 8 + i for i in range(3, 8)}
+        domain = identity.domain
+        self.cache = set(domain[0:3])
+        self.driver = set(domain[3:7])
+        self.cold = set(identity.cold_pages)
+        self.caller = set(trace['dat_start'][8:15]) if trace.get('dat_start') else set()
+        self.page0 = trace['dat_start'][8] if trace.get('dat_start') else None
 
     def of(self, page):
-        if self.board == 'mk2':
-            if page == 0x7F:
-                return 'common'
-            if page in (0x40, 0x41, 0x42):
-                return 'nucleus'
-            if page in self.cold:
-                return 'nucleus'
-            if page in self.cache:
-                return 'cache'
-            if page in self.driver:
-                return 'driver'
-            if page in self.caller:
-                return 'caller'
-            return 'object'
+        if page == 0x7F:
+            return 'common'
+        if page in (0x40, 0x41, 0x42):
+            return 'nucleus'
+        if page in self.cold:
+            return 'nucleus'
+        if page in self.cache:
+            return 'cache'
+        if page in self.driver:
+            return 'driver'
+        if page in self.caller:
+            return 'caller'
+        return 'object'
         bank, sub = ((page - 0x40) >> 3), page & 7
         if bank == 6:
             return 'cache' if sub < 3 else 'driver'
@@ -935,19 +928,18 @@ def summarize_row(row, identity, board):
     row['driver_sp_low'] = trace['driver_sp_low']
     row['irq_functions'] = trace['irq_functions']
     row['api_entries'] = trace['api_entries']
-    if board == 'mk2':
-        end, bank = replay_events(trace['dat_start'], trace['dat_events'])
-        row['occupancy'] = occupancy(row, identity, roles)
-        total_states = sum(s['tstates'] for s in trace['states'])
-        row['dat_check'] = dict(
-            events=len(trace['dat_events']), instructions=trace['dat_instr'],
-            runner_dat_writes=row['counts'].get('dat_writes', 0),
-            replay_equals_machine=end == trace['dat_end'],
-            states_cover_span=total_states <= row['tstates'],
-            state_tstates=total_states, span_tstates=row['tstates'])
-        row['dat_events'] = [dict(e, chain=e['chain']) for e in trace['dat_events']]
-        row['entries_start'] = trace['dat_start'][:8]
-        row['entries_end'] = trace['dat_end'][:8]
+    end, bank = replay_events(trace['dat_start'], trace['dat_events'])
+    row['occupancy'] = occupancy(row, identity, roles)
+    total_states = sum(s['tstates'] for s in trace['states'])
+    row['dat_check'] = dict(
+        events=len(trace['dat_events']), instructions=trace['dat_instr'],
+        runner_dat_writes=row['counts'].get('dat_writes', 0),
+        replay_equals_machine=end == trace['dat_end'],
+        states_cover_span=total_states <= row['tstates'],
+        state_tstates=total_states, span_tstates=row['tstates'])
+    row['dat_events'] = [dict(e, chain=e['chain']) for e in trace['dat_events']]
+    row['entries_start'] = trace['dat_start'][:8]
+    row['entries_end'] = trace['dat_end'][:8]
     row['raw'] = dict(exec_len=trace['exec_len'], reads=trace['reads'], writes=trace['writes'])
     del row['trace']
 
@@ -1131,17 +1123,13 @@ def kernel_residency(identity, board):
     object, from the linked objects and their listings."""
     sets = ({'cold set 0': ('_WINDOW', '_WINDOW_DATA'), 'cold set 1': ('_COLD1', '_COLD1_DATA'),
              'common': ('_COMMON', '_COMMON_DATA'),
-             'fixed region': ('_CODE', '_DATA', '_INITIALIZED', '_INITIALIZER', '_GSINIT', '_GSFINAL', '_HOME')}
-            if board == 'mk2' else
-            {'cold half': ('_WINDOW', '_WINDOW_DATA'),
              'fixed region': ('_CODE', '_DATA', '_INITIALIZED', '_INITIALIZER', '_GSINIT', '_GSFINAL', '_HOME')})
     result = {name: dict(total=collections.Counter(), objects=[]) for name in sets}
-    # The linked inputs: Mk2 links the copies in link/ whose cold-set areas
-    # are named per set; Mk1 links the build directory's objects.
-    rels = sorted((identity.build / 'link').glob('*.rel')) if board == 'mk2' else sorted(identity.build.glob('*.rel'))
+    # The linked inputs in link/ have cold-set area names per set.
+    rels = sorted((identity.build / 'link').glob('*.rel'))
     for rel in rels:
         obj = modpack.parse_rel(rel.read_text(), str(rel))
-        if board == 'mk2' and not any(sym.kind == 'def' and sym.name in identity.syms for sym in obj.symbols):
+        if not any(sym.kind == 'def' and sym.name in identity.syms for sym in obj.symbols):
             continue                  # not an input of the linked image
         listing = rel.with_suffix('.lst')
         if not listing.exists():
@@ -1298,12 +1286,9 @@ class LedgerRunner(perf.Runner):
                  'PERF.EXE': self.probe.read_bytes()}
         z.hid = z.ioc_peer = perf.IocCommandPeer(fs2_media=True, fs2_files=files)
         z.sound_peer = perf.SoundPeer()
-        if self.board == 'mk1':
-            perf.Ctc().attach(z)
-            r.start_kernel(z)
         r.run_to(z, perf.CARD_PROMPT)
         z.hid.hid_queue.extend(b'/fs/PERF.EXE\r')
-        start = r.syms['__cold_process_prepare' if self.board == 'mk2' else '_process_prepare']
+        start = r.syms['__cold_process_prepare']
         stop = r.syms['_kos_process_launch']
         assert r.drive(z, perf.LIMIT, watch={start}, hook=lambda _: True) is not None
         self.z = z
@@ -1485,7 +1470,7 @@ def build_output(board, runner, perf_json=None):
     tier = sum(m.totals().get('io', {}).get('bss', 0) for m in identity.models.values())
     paths = {}
     for key, members in sorted(by_path.items()):
-        entry = union_path(members, identity, sizes) if board == 'mk2' else None
+        entry = union_path(members, identity, sizes)
         if entry is None:
             continue
         entry.pop('_functions')
@@ -1545,7 +1530,7 @@ def build_output(board, runner, perf_json=None):
     out = dict(format='kos-ledger/1', board=board, perf_check=perf_check,
                identity=dict(revision=perf.command('git', 'rev-parse', 'HEAD'),
                              dirty_status=perf.command('git', 'status', '--short'),
-                             image_sha256=sha(ROOT / ('build-mk2/konaos-mk2.bin' if board == 'mk2' else 'build/konaos.bin')),
+                             image_sha256=sha(ROOT / ('build-mk2/konaos-mk2.bin')),
                              sdk_sha256=sha(next(runner.build.glob('kos-sdk-*.tar.gz'))),
                              probe_sha256=sha(runner.probe),
                              peer='IocCommandPeer FS2, read_run false; Ctc; SoundPeer; V9958Peer (the runner\'s configuration)'),
@@ -1683,53 +1668,51 @@ def tables(out):
                   (g['logical_address'] or '-') + 'h', g['reason']] for g in r['ledger_groups'] if g['payload']]
         text += ['#### %s (%d T)\n' % (name, r['tstates']),
                  md_table(['class', 'passes', 'bytes', 'T', 'linked site', 'src>dst', 'link addr', 'reason'], lines), '']
-    if board == 'mk2':
-        text += ['### System-DAT occupancy by stage (page category held at each entry, by T-states)\n']
-        for stage in ('driver', 'copy', 'cold', 'nucleus'):
-            body = []
-            for name in CANONICAL:
-                r = rows.get(name)
-                if not r or stage not in r.get('occupancy', {}):
-                    continue
-                cells = []
-                for table in r['occupancy'][stage]:
-                    total = sum(table.values()) or 1
-                    ranked = sorted(table.items(), key=lambda kv: -kv[1])
-                    cells.append('/'.join(c for c, t in ranked if t * 20 >= total))
-                body.append([name] + cells)
-            text += ['#### stage: %s\n' % stage, md_table(['row'] + ['e%d' % i for i in range(8)], body), '']
-        text += ['### Working sets and candidate packing per path\n']
+    text += ['### System-DAT occupancy by stage (page category held at each entry, by T-states)\n']
+    for stage in ('driver', 'copy', 'cold', 'nucleus'):
         body = []
-        for key, p in out['paths'].items():
-            if not p['drivers']:
+        for name in CANONICAL:
+            r = rows.get(name)
+            if not r or stage not in r.get('occupancy', {}):
                 continue
-            pk = p['packing']
-            body.append([key, p['row_count'],
-                         ', '.join('%s %d/%d' % (o[7:], d['executed_instruction_bytes'], d['whole_function_bytes'])
-                                   for o, d in p['drivers'].items()),
-                         sum(v.get('read', 0) + v.get('write', 0) for v in p['state_bytes'].values()),
-                         ','.join(map(str, p['domain_entries_touched'])),
-                         pk['executed_function_code_bytes'], pk['whole_driver_code_bytes'],
-                         pk['entries_needed_executed_functions'], pk['entries_needed_whole_drivers'],
-                         'yes' if pk['borrow_entry_free_whole_drivers'] else 'no'])
-        text += [md_table(['path', 'rows', 'driver: executed B / whole-function B', 'state B touched',
-                           'entries touched now', 'code B (functions)', 'code B (whole drivers)',
-                           'entries (functions)', 'entries (whole drivers)', 'entry free (whole drivers)'], body), '']
-    if board == 'mk2':
-        text += ['### Entry displacement (current layout)\n']
-        body = []
-        for entry, d in sorted(out['displacement'].items()):
-            body.append([entry, d['holds'][:70],
-                         '; '.join('%s %dB code %dB state' % (c['driver'], c['code_bytes'], c['state_bytes'])
-                                   for c in d['contents']),
-                         ', '.join(d.get('untouched_by_paths', []))])
-        text += [md_table(['entry', 'holds', 'linked contents', 'driver paths that never touch it'], body), '']
+            cells = []
+            for table in r['occupancy'][stage]:
+                total = sum(table.values()) or 1
+                ranked = sorted(table.items(), key=lambda kv: -kv[1])
+                cells.append('/'.join(c for c, t in ranked if t * 20 >= total))
+            body.append([name] + cells)
+        text += ['#### stage: %s\n' % stage, md_table(['row'] + ['e%d' % i for i in range(8)], body), '']
+    text += ['### Working sets and candidate packing per path\n']
+    body = []
+    for key, p in out['paths'].items():
+        if not p['drivers']:
+            continue
+        pk = p['packing']
+        body.append([key, p['row_count'],
+                     ', '.join('%s %d/%d' % (o[7:], d['executed_instruction_bytes'], d['whole_function_bytes'])
+                               for o, d in p['drivers'].items()),
+                     sum(v.get('read', 0) + v.get('write', 0) for v in p['state_bytes'].values()),
+                     ','.join(map(str, p['domain_entries_touched'])),
+                     pk['executed_function_code_bytes'], pk['whole_driver_code_bytes'],
+                     pk['entries_needed_executed_functions'], pk['entries_needed_whole_drivers'],
+                     'yes' if pk['borrow_entry_free_whole_drivers'] else 'no'])
+    text += [md_table(['path', 'rows', 'driver: executed B / whole-function B', 'state B touched',
+                       'entries touched now', 'code B (functions)', 'code B (whole drivers)',
+                       'entries (functions)', 'entries (whole drivers)', 'entry free (whole drivers)'], body), '']
+    text += ['### Entry displacement (current layout)\n']
+    body = []
+    for entry, d in sorted(out['displacement'].items()):
+        body.append([entry, d['holds'][:70],
+                     '; '.join('%s %dB code %dB state' % (c['driver'], c['code_bytes'], c['state_bytes'])
+                               for c in d['contents']),
+                     ', '.join(d.get('untouched_by_paths', []))])
+    text += [md_table(['entry', 'holds', 'linked contents', 'driver paths that never touch it'], body), '']
     return '\n'.join(text) + '\n'
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--board', required=True, choices=('mk1', 'mk2'))
+    parser.add_argument('--board', required=True, choices=('mk2',))
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--tables', type=Path, help='also write the markdown tables of the JSON')
     parser.add_argument('--perf', type=Path, help='a perf_os_sdk.py JSON of the same tree to cross-check')

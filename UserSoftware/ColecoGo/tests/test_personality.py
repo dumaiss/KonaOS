@@ -71,8 +71,6 @@ def cartridge():
     return bytes(cart)
 
 
-@unittest.skipUnless(app_board() == "mk2",
-                     "the Zephyr-80 handoff is tests/test_handoff.py's")
 @unittest.skipUnless(EXE.is_file(), "make BOARD=mk2 builds colecogo.exe")
 class PersonalityLaunchTest(unittest.TestCase):
     def test_launch_reaches_the_cartridge_entry(self) -> None:

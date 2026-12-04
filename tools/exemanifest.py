@@ -12,13 +12,12 @@ No size is ever hand-entered:
 The stack size and scratch symbol come from the rule's options or the
 SDK defaults.  The output JSON uses the exact key set tools/exepack.py
 accepts.  `--segments FILE` merges a JSON list of auxiliary segment
-declarations (id/kind/input or area/bss_size; the packer resolves a DATA
-payload against the same objdir and reads a FAR_CODE segment out of the
-program's own linked IHX far area).  `--zones SPEC` is the program's
+declarations (native CODE/bound DATA linked areas or unbound DATA payload
+files resolved against the same objdir).  `--zones SPEC` is the program's
 `ZONES=` option (exepack.parse_zones): its zones become the manifest's
 `zones` list.
 
-On Zephyr-80 Mk2 (`--stack-top N`, the program's STACK_TOP=) the manifest
+With `--stack-top N` (the program's STACK_TOP=), the manifest
 carries `stack_top`; a Mk2 placement (tools/exeplace.py, board mk2)
 supplies the zones, the stack top and the CODE and bound DATA rows (id,
 kind, name, zone, area, bss_area) and its placed objects and permanent
@@ -54,7 +53,7 @@ class ManifestError(Exception):
 
 def build_manifest(map_path, name, entry, stack_size, scratch, input_name=None,
                    segments_path=None, placement_path=None, zones=None,
-                   stack_top=None, blobs=None):
+                   stack_top=STACK_TOP, blobs=None):
     text = Path(map_path).read_text()
     symbols = ihx.parse_map_symbols(text)
     for key in ("s__DATA", "l__DATA", "l__CODE"):
@@ -77,8 +76,6 @@ def build_manifest(map_path, name, entry, stack_size, scratch, input_name=None,
             "entry %s at %04Xh is outside the image" % (entry, symbols[entry]))
     if bss_size < 0:
         raise ManifestError("bss_size must be non-negative")
-    if stack_top is None and LOAD_BASE + image_size + bss_size > STACK_TOP:
-        raise ManifestError("image + BSS collide with the stack top")
     if stack_top is not None and \
             LOAD_BASE + image_size + bss_size > stack_top - int(stack_size):
         raise ManifestError("image + BSS (%04Xh-%04Xh) collide with the "
@@ -151,16 +148,7 @@ def build_manifest(map_path, name, entry, stack_size, scratch, input_name=None,
             manifest["stack_top"] = placement["stack_top"]
             zones = None
         elif placement is not None:
-            if segments_path is not None:
-                raise ManifestError("a placed program declares no segments "
-                                    "of its own")
-            manifest["segments"] = placement["segments"] or None
-            if not manifest["segments"]:
-                del manifest["segments"]
-            manifest["placement"] = {
-                "home_area": placement["home_area"] if placement["home"]
-                else None,
-                "objects": placement["objects"]}
+            raise ManifestError("placement board must be mk2")
     if zones:
         try:
             manifest["zones"] = exepack.parse_zones(zones)
@@ -188,7 +176,7 @@ def main(argv):
     parser.add_argument("--segments", default=None)
     parser.add_argument("--placement", default=None)
     parser.add_argument("--zones", default=None)
-    parser.add_argument("--stack-top", default=None,
+    parser.add_argument("--stack-top", default=STACK_TOP,
                         type=lambda text: int(text, 0))
     parser.add_argument("--blobs", default=None)
     args = parser.parse_args(argv)

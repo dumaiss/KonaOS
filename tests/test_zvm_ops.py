@@ -54,7 +54,7 @@ class Core(unittest.TestCase):
             if not shutil.which(tool):
                 raise unittest.SkipTest("%s not found" % tool)
         if not (Z.LIBZVM / "src/z80/zcore.asm").is_file():
-            raise unittest.SkipTest("libzvm not found: %s" % Z.LIBZVM)
+            raise AssertionError("libzvm not found: %s" % Z.LIBZVM)
         cls.tmp = tempfile.mkdtemp(prefix="zvm-ops-")
         cls.oracle = Z.build_oracle(cls.tmp)
         cls.target = Z.Target(cls.tmp)

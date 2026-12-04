@@ -1,120 +1,21 @@
 #!/usr/bin/env python3
-"""KonaOS EXE v2 native-executable packer, validator, and inspector.
+"""Pack, validate and inspect native format4 executables.
 
-EXE v2 is the only native executable container (architecture 6.7): a
-primary image loaded at logical 0100h plus zero or more auxiliary
-segments, all described by one up-front feasibility-checked header (see
-docs/exe-format.md and formats/include/exe.h):
-
-    00 magic[4]="KEX2"   04 format_version=3   05 abi_version=1
-    06 flags=0           07 board (0 Zephyr-80, 1 Zephyr-80 Mk2)
-    08 header_size=36    0A segment_count      0B total_segment_slots
-    0C primary_image_size  0E primary_bss_size 10 entry_offset
-    12 stack_size        14 segment_table_offset (u32)
-    18 primary_payload_offset (u32)  1C file_size (u32)  20 zones[4]
-
-then the primary payload, the segment table (count * 16-byte rows: id,
-kind, image size, BSS size, flags, u32 payload offset, u32 reserved) and
-the segment payloads.  Every file offset and the total size are
-32-bit, so a container may exceed 64 KiB.
-
-That is the Zephyr-80 container.  The Zephyr-80 Mk2 loader reads format 4
-(ABI 2): the same 36 bytes with 0B total_segment_pages, then
-24 stack_top and 26 reserved (40 bytes), and rows of id, kind (3 CODE,
-2 DATA), image size, BSS size, zone, flags, u32 payload offset, link base
-and reserved.  `validate` and `dump` judge a file as the loader of the
-board its header names, or of `--board`, check for check (validate_image,
-validate_fields, validate_segments_mk2).  `pack` writes format 3, or with
-`--board mk2` format 4 (pack_mk2): CODE and bound DATA rows from their
-linked area pairs at their zone bases, each byte of overlapping areas
-taken from the placed module that wrote it (area_streams), the stack below
-the manifest's `stack_top`.
-
-A program is linked as one contiguous primary image at 0100h:
-
-    _CODE = 0100h    code, constants, string literals (the image)
-    _DATA = 0100h+image_size   zero-initialized data (BSS)
-
-so the loader can copy the image byte-for-byte and zero the BSS without
-running a C startup.  Initialized writable data is not part of EXE v2:
-the packer rejects linked content outside the declared image and rejects
-initialized-data areas, keeping the load image deterministic.
-
-A `DATA` segment is emitted from a raw payload file; the loader copies it
-into a process-owned extended-memory object and zeroes its BSS
-(architecture 4.8/6.7).  A `FAR_CODE` segment is linked at `8000h`
-inside the program's own link (`--codeseg FAR_CODE` in the SDK rule) and
-becomes a bank slice executed in place through the aperture; its
-declaration names the linker `area` (for example `_FAR_CODE`) and this
-tool resolves `s__<area>`/`l__<area>` from the program's map and takes
-those IHX bytes (holes zero-filled).  The 7.2 link rule is enforced
-here: with any far-code segment the primary image, its BSS and the stack
-must stay outside `8000h-BFFFh`.
-
-Packing validates every geometry boundary before emitting a byte; the
-result codes match the kernel reader exactly (formats/include/exe.h).
-`--board` names the CPU board the program was built for (its SDK's
-mapping members): mk1 (the default) or mk2.  The header records it and a
-loader on the other board refuses the program (EXE_EXEC_ERR_BOARD); the
-segment geometry and the far link addresses are the same on both boards.
+The 40-byte KEX2 header carries ABI2, board1, primary image geometry,
+four zone bytes, stack_top and a reserved word. Sixteen-byte segment rows
+name CODE/DATA objects, their zone, payload, link base and zero flags.
+Checks mirror kernel/process/exec.c in validation order.
 
 Usage:
-    exepack.py pack <manifest.json> <out.exe> [--objdir DIR]
-                   [--report FILE] [--board mk1|mk2]
-    exepack.py validate <file.exe> [--board mk1|mk2]
-    exepack.py dump <file.exe> [--board mk1|mk2]
-    exepack.py get <manifest.json> <field>
-    exepack.py zones <ZONES-option> <zones.h> [--overlays SPEC]
-                    [--datasegs SPEC]
+    exepack.py pack MANIFEST OUTPUT [--objdir DIR] [--report FILE] [--board mk2]
+    exepack.py validate IMAGE [--board mk2]
+    exepack.py dump IMAGE [--board mk2]
+    exepack.py get MANIFEST image_size|bss_size|stack_size [--board mk2]
+    exepack.py zones SPEC HEADER [--overlays SPEC] [--datasegs SPEC]
 
-Manifest (exe-v2):
-
-    {
-      "format": "exe-v2",
-      "name": "exetest.exe",
-      "input": "exetest.ihx",
-      "map": "exetest.map",
-      "entry": "zt_entry",
-      "entry_offset": 0,
-      "image_size": 1792,
-      "bss_size": 512,
-      "stack_size": 256,
-      "scratch": {"symbol": "kos_scratch", "size": 16},
-      "segments": [
-        {"id": 1, "kind": "DATA", "input": "seg1.bin", "bss_size": 64},
-        {"id": 2, "kind": "FAR_CODE", "area": "_FAR_CODE", "bss_size": 0},
-        {"id": 3, "kind": "DATA", "flags": 1, "area": "_DATA1",
-         "bss_area": "_DATA1B"}
-      ],
-      "zones": [
-        {"id": 1, "name": "story", "first": 2, "pages": 3, "use": "data"}
-      ]
-    }
-
-`input`/`map`/DATA payloads resolve against --objdir (default: the
-manifest directory).  `scratch` is optional but required by the provided
-user runtime contract: it names the low-window syscall argument block and
-is rejected when it cannot fit in 0100h-1FFFh.  `zones` is optional (Mk2
-only: `--board mk1` refuses it): up to four zones, ids 1..N in list
-order, each a run of `pages` logical pages from page `first`, `use`
-`data` or `code` (the name is the build files'; the header carries the
-id, the page run and the use).  The packer
-applies the loader's zone checks Z1-Z4 (exe.h) and the zone link rule: no
-byte of a primary area with a size (code, constants, data, BSS, a placed
-program's home zone), no syscall scratch and no stack byte in a zone page.
-`zones` writes the header the build option
-`ZONES=name=FIRST+COUNT[/code|/data]:...` gives a program (ZONE_<NAME>,
-_BASE, _SIZE, _USE, and SEG_<NAME> for `--overlays`/`--datasegs`),
-refusing a malformed or overlapping item and page 7, which is common.  `segments` is optional; a
-DATA segment's `image_size` is the size of its payload file, a FAR_CODE
-segment's is the size of the linked area (`l__<area>`), whose `s__<area>`
-must be `8000h` and at most `SEG_MAX_FAR_SIZE`.  A DATA segment whose
-`flags` ask for `MAPPABLE` names a linked area pair instead: `area` (the
-`const` image, based at `8000h`) and `bss_area` (the zeroed tail, which
-the link must place immediately after the image), both from the map;
-`bss_size` and `input` do not apply to it.
-
-Exit status: 0 success, 1 rejected geometry/manifest, 2 usage error.
+Manifest format is exe-v2. Primary bytes come from linked IHX/map inputs;
+CODE and bound DATA segments come from linked areas, unbound DATA blobs
+from payload files. Named segment/zone declarations govern placement.
 """
 
 import argparse
@@ -129,13 +30,10 @@ sys.path.insert(0, str(TOOLS_DIR))
 import ihx  # noqa: E402  (parse_ihx, parse_map_symbols)
 
 MAGIC = b"KEX2"
-FORMAT_VERSION = 3
-ABI_VERSION = 1
 FLAGS_NONE = 0
 # The header's board field (formats/include/exe.h EXE_BOARD_*).
-BOARDS = {"mk1": 0, "mk2": 1}
+BOARDS = {"mk2": 1}
 BOARD_NAMES = {value: name for name, value in BOARDS.items()}
-HEADER_SIZE = 36
 SEGMENT_ENTRY_SIZE = 16
 LOAD_BASE = 0x0100
 STACK_TOP = 0xE000
@@ -143,21 +41,12 @@ MIN_STACK_SIZE = 2
 SYSCALL_WINDOW_END = 0x2000
 IMAGE_FILL = 0x00
 SEG_SLOT_SIZE = 0x2000
-SEG_MAX_SIZE = 0x8000
-SEG_MAX_FAR_SIZE = 0x4000
-FAR_BASE = 0x8000
-FAR_ID_MAX = 4
 # Data zones (formats/include/exe.h): one header byte per zone id 1..4,
 # bits 0-2 the first logical page, 3-5 the page count, 6-7 the use.
 ZONES_MAX = 4
 ZONE_PAGES = 6                  # logical pages 1..6 may hold a zone
 ZONE_USE_DATA = 1
-# The 7.2 link rule for a program with far-code segments: the primary
-# image, its BSS and the whole stack stay outside the aperture.
-FAR_IMAGE_END = 0x8000
-FAR_STACK_MIN = 0xC000
 MAX_SEGMENTS = 8
-MAX_TOTAL_SLOTS = 20
 # The Zephyr-80 Mk2 container (formats/include/exe.h EXE_MK2_*): format 4,
 # ABI 2, a 40-byte header ending in stack_top and a reserved word, rows
 # with a zone byte and a link base; CODE segments in CODE zones.
@@ -171,15 +60,9 @@ MAX_SEGMENT_PAGES = 128
 PAYLOAD_ALIGN = 4
 U32_MAX = 0xFFFFFFFF
 
-KIND_FAR_CODE = 1
 KIND_DATA = 2
 KIND_CODE = 3                   # Mk2 only
-KIND_BY_NAME = {"FAR_CODE": KIND_FAR_CODE, "DATA": KIND_DATA}
 
-# Segment-row flags (formats/include/exe.h): a DATA row of at most 16 KiB may
-# ask for the aperture, and the loader then places it at 8000h where its
-# `DATAn=` source was linked.
-SEG_FLAG_MAPPABLE = 0x0001
 
 # Result codes: kept value-identical with formats/include/exe.h; the
 # host parity test cross-checks the two so they cannot drift.
@@ -217,8 +100,6 @@ MANIFEST_KEYS = {
     "placement", "zones", "stack_top",
 }
 ZONE_MANIFEST_KEYS = {"id", "name", "first", "pages", "use"}
-SEGMENT_MANIFEST_KEYS = {"id", "kind", "input", "area", "bss_area", "bss_size",
-                        "flags"}
 # A Zephyr-80 Mk2 row: a CODE or bound DATA segment names its linked area
 # pair and its zone id; a blob names its payload file.
 MK2_SEGMENT_MANIFEST_KEYS = {"id", "kind", "name", "zone", "input", "area",
@@ -250,10 +131,7 @@ def align(value, boundary):
 # --- header construction / parsing ---------------------------------------
 
 def build_header(fields):
-    """Serialize a header dict (raw values, no validation): 36 bytes, or
-    the Mk2 format's 40 when the dict has a `stack_top` (its 0Bh field is
-    then `total_segment_pages`)."""
-    mk2 = "stack_top" in fields
+    """Serialize raw native header fields to 40 bytes without validation."""
     header = bytearray()
     header += fields["magic"]
     header.append(fields["format_version"] & 0xFF)
@@ -262,8 +140,7 @@ def build_header(fields):
     header.append(fields["board"] & 0xFF)
     header += (fields["header_size"] & 0xFFFF).to_bytes(2, "little")
     header.append(fields["segment_count"] & 0xFF)
-    header.append(fields["total_segment_pages" if mk2 else
-                         "total_segment_slots"] & 0xFF)
+    header.append(fields["total_segment_pages"] & 0xFF)
     header += (fields["image_size"] & 0xFFFF).to_bytes(2, "little")
     header += (fields["bss_size"] & 0xFFFF).to_bytes(2, "little")
     header += (fields["entry_offset"] & 0xFFFF).to_bytes(2, "little")
@@ -273,75 +150,49 @@ def build_header(fields):
                                                                     "little")
     header += (fields["file_size"] & U32_MAX).to_bytes(4, "little")
     header += bytes(fields["zones"])
-    if mk2:
-        header += (fields["stack_top"] & 0xFFFF).to_bytes(2, "little")
-        header += (fields["reserved"] & 0xFFFF).to_bytes(2, "little")
-    assert len(header) == (MK2_HEADER_SIZE if mk2 else HEADER_SIZE)
+    header += (fields["stack_top"] & 0xFFFF).to_bytes(2, "little")
+    header += (fields["reserved"] & 0xFFFF).to_bytes(2, "little")
+    assert len(header) == MK2_HEADER_SIZE
     return bytes(header)
 
 
 def build_segment_row(row):
-    """Serialize a segment row dict (raw values) to 16 bytes: the Mk2
-    layout when the dict has a `link_base`."""
+    """Serialize raw native segment fields to 16 bytes."""
     data = bytearray()
     data.append(row["id"] & 0xFF)
     data.append(row["kind"] & 0xFF)
     data += (row["image_size"] & 0xFFFF).to_bytes(2, "little")
     data += (row["bss_size"] & 0xFFFF).to_bytes(2, "little")
-    if "link_base" in row:
-        data.append(row["zone"] & 0xFF)
-        data.append(row["flags"] & 0xFF)
-        data += (row["payload_offset"] & U32_MAX).to_bytes(4, "little")
-        data += (row["link_base"] & 0xFFFF).to_bytes(2, "little")
-        data += (row["reserved"] & 0xFFFF).to_bytes(2, "little")
-        return bytes(data)
-    data += (row["flags"] & 0xFFFF).to_bytes(2, "little")
+    data.append(row["zone"] & 0xFF)
+    data.append(row["flags"] & 0xFF)
     data += (row["payload_offset"] & U32_MAX).to_bytes(4, "little")
-    data += (row["reserved1"] & U32_MAX).to_bytes(4, "little")
-    assert len(data) == SEGMENT_ENTRY_SIZE
+    data += (row["link_base"] & 0xFFFF).to_bytes(2, "little")
+    data += (row["reserved"] & 0xFFFF).to_bytes(2, "little")
     return bytes(data)
 
 
-def base_fields():
-    """A minimal well-formed field set (4-byte image: RET + 3 NOPs)."""
+def base_fields_mk2():
+    """A minimal native field set (RET + three NOPs, stack ending at E000h)."""
     return {
         "magic": MAGIC,
-        "format_version": FORMAT_VERSION,
-        "abi_version": ABI_VERSION,
+        "format_version": MK2_FORMAT_VERSION,
+        "abi_version": MK2_ABI_VERSION,
         "flags": FLAGS_NONE,
-        "board": BOARDS["mk1"],
-        "header_size": HEADER_SIZE,
+        "board": BOARDS["mk2"],
+        "header_size": MK2_HEADER_SIZE,
         "segment_count": 0,
-        "total_segment_slots": 0,
+        "total_segment_pages": 0,
         "image_size": 4,
         "bss_size": 4,
         "entry_offset": 0,
         "stack_size": 16,
-        "segment_table_offset": HEADER_SIZE + 4,
-        "primary_payload_offset": HEADER_SIZE,
-        "file_size": HEADER_SIZE + 4,
-        "zones": (0, 0, 0, 0),
-    }
-
-
-def base_fields_mk2():
-    """A minimal well-formed Mk2 field set (the 4-byte image of
-    base_fields, the stack ending at E000h)."""
-    fields = base_fields()
-    del fields["total_segment_slots"]
-    fields.update({
-        "format_version": MK2_FORMAT_VERSION,
-        "abi_version": MK2_ABI_VERSION,
-        "board": BOARDS["mk2"],
-        "header_size": MK2_HEADER_SIZE,
-        "total_segment_pages": 0,
         "segment_table_offset": MK2_HEADER_SIZE + 4,
         "primary_payload_offset": MK2_HEADER_SIZE,
         "file_size": MK2_HEADER_SIZE + 4,
+        "zones": (0, 0, 0, 0),
         "stack_top": STACK_TOP,
         "reserved": 0,
-    })
-    return fields
+    }
 
 
 def base_segment_row_mk2():
@@ -359,45 +210,21 @@ def base_segment_row_mk2():
     }
 
 
-def base_segment_row():
-    """A minimal well-formed row (1-byte payload at the file end)."""
-    return {
-        "id": 1,
-        "kind": KIND_DATA,
-        "image_size": 1,
-        "bss_size": 0,
-        "flags": 0,
-        "payload_offset": 0,
-        "reserved1": 0,
-    }
-
-
-def loader_board(data, board=None):
-    """The board whose loader judges `data`: `board` (a BOARDS name) when
-    given, else the board its header names (Zephyr-80's for any other
-    value, which that loader refuses as EXE_EXEC_ERR_BOARD)."""
-    if board is not None:
-        return BOARDS[board]
-    if len(data) > 7 and data[7] == BOARDS["mk2"]:
-        return BOARDS["mk2"]
-    return BOARDS["mk1"]
-
-
 def parse_header(data, board=None):
-    """Parse the header as `board`'s loader reads it (loader_board): the
-    first 36 bytes, or Mk2's 40; raises ExeError on a short file."""
-    mk2 = loader_board(data, board) == BOARDS["mk2"]
-    size = MK2_HEADER_SIZE if mk2 else HEADER_SIZE
-    if len(data) < size:
+    """Parse the native 40-byte header, refusing a shorter file first."""
+    require_board(board)
+    if len(data) < MK2_HEADER_SIZE:
         raise ExeError("EXE_EXEC_ERR_FILESIZE",
                        "file is %d bytes, shorter than the %d-byte header"
-                       % (len(data), size))
-    if mk2:
-        fields = parse_header(data[:HEADER_SIZE], "mk1")
-        fields["total_segment_pages"] = fields.pop("total_segment_slots")
-        fields["stack_top"] = data[36] | (data[37] << 8)
-        fields["reserved"] = data[38] | (data[39] << 8)
-        return fields
+                       % (len(data), MK2_HEADER_SIZE))
+    fields = parse_header_prefix(data)
+    fields["stack_top"] = data[36] | (data[37] << 8)
+    fields["reserved"] = data[38] | (data[39] << 8)
+    return fields
+
+
+def parse_header_prefix(data):
+    """Decode the common first 36 bytes after the complete-header size check."""
     return {
         "magic": bytes(data[0:4]),
         "format_version": data[4],
@@ -406,7 +233,7 @@ def parse_header(data, board=None):
         "board": data[7],
         "header_size": data[8] | (data[9] << 8),
         "segment_count": data[10],
-        "total_segment_slots": data[11],
+        "total_segment_pages": data[11],
         "image_size": data[12] | (data[13] << 8),
         "bss_size": data[14] | (data[15] << 8),
         "entry_offset": data[16] | (data[17] << 8),
@@ -418,89 +245,33 @@ def parse_header(data, board=None):
     }
 
 
-def parse_segment_row(data, offset=0, mk2=False):
+def parse_segment_row(data, offset=0):
     raw = data[offset:offset + SEGMENT_ENTRY_SIZE]
     if len(raw) < SEGMENT_ENTRY_SIZE:
         raise ExeError("EXE_EXEC_ERR_SEG_TABLE",
                        "segment table is truncated")
-    if mk2:
-        return {
-            "id": raw[0],
-            "kind": raw[1],
-            "image_size": raw[2] | (raw[3] << 8),
-            "bss_size": raw[4] | (raw[5] << 8),
-            "zone": raw[6],
-            "flags": raw[7],
-            "payload_offset": int.from_bytes(raw[8:12], "little"),
-            "link_base": raw[12] | (raw[13] << 8),
-            "reserved": raw[14] | (raw[15] << 8),
-        }
     return {
         "id": raw[0],
         "kind": raw[1],
         "image_size": raw[2] | (raw[3] << 8),
         "bss_size": raw[4] | (raw[5] << 8),
-        "flags": raw[6] | (raw[7] << 8),
+        "zone": raw[6],
+        "flags": raw[7],
         "payload_offset": int.from_bytes(raw[8:12], "little"),
-        "reserved1": int.from_bytes(raw[12:16], "little"),
+        "link_base": raw[12] | (raw[13] << 8),
+        "reserved": raw[14] | (raw[15] << 8),
     }
 
 
-def validate_fields(fields, file_size, board=None):
-    """Validate header fields against the total file size as `board`'s
-    loader does (default: the board the fields name, Zephyr-80's for any
-    other value).
+def require_board(board):
+    if board not in (None, "mk2"):
+        raise ExeError("EXE_EXEC_ERR_BOARD", "unknown board %r" % board)
 
-    Mirrors kernel/process/exec.c exe_validate_header() of that board
-    boundary by boundary and returns the EXE_EXEC_ERR_* name of the first
-    violation, or None when the header is valid.
-    """
-    if board is None:
-        board = "mk2" if fields["board"] == BOARDS["mk2"] else "mk1"
-    if board == "mk2":
-        return _validate_fields_mk2(fields, file_size)
-    if fields["magic"] != MAGIC:
-        return "EXE_EXEC_ERR_MAGIC"
-    if fields["format_version"] != FORMAT_VERSION:
-        return "EXE_EXEC_ERR_FORMAT"
-    if fields["abi_version"] != ABI_VERSION:
-        return "EXE_EXEC_ERR_ABI"
-    if fields["flags"] != FLAGS_NONE:
-        return "EXE_EXEC_ERR_FLAGS"
-    if fields["board"] != BOARDS["mk1"]:
-        return "EXE_EXEC_ERR_BOARD"
-    if fields["header_size"] != HEADER_SIZE:
-        return "EXE_EXEC_ERR_HEADER"
-    if any(fields["zones"]):
-        return "EXE_EXEC_ERR_ZONE"      # no zones on Zephyr-80
-    if fields["image_size"] == 0:
-        return "EXE_EXEC_ERR_IMAGE"
-    if file_size != fields["file_size"]:
-        return "EXE_EXEC_ERR_FILESIZE"
-    if fields["entry_offset"] >= fields["image_size"]:
-        return "EXE_EXEC_ERR_ENTRY"
-    if fields["stack_size"] < MIN_STACK_SIZE:
-        return "EXE_EXEC_ERR_STACK"
-    if (fields["segment_count"] > MAX_SEGMENTS or
-            fields["total_segment_slots"] > MAX_TOTAL_SLOTS):
-        return "EXE_EXEC_ERR_SEG_SLOTS"
-    table_end = fields["segment_table_offset"] + \
-        fields["segment_count"] * SEGMENT_ENTRY_SIZE
-    if table_end > file_size:
-        return "EXE_EXEC_ERR_SEG_TABLE"
-    payload_end = fields["primary_payload_offset"] + fields["image_size"]
-    if payload_end > U32_MAX or payload_end > file_size:
-        return "EXE_EXEC_ERR_FILESIZE"
-    image_end = LOAD_BASE + fields["image_size"]
-    if image_end > STACK_TOP:
-        return "EXE_EXEC_ERR_IMAGE_END"
-    bss_end = image_end + fields["bss_size"]
-    if bss_end > STACK_TOP:
-        return "EXE_EXEC_ERR_BSS_END"
-    stack_base = STACK_TOP - fields["stack_size"]
-    if stack_base < LOAD_BASE or bss_end > stack_base:
-        return "EXE_EXEC_ERR_COLLISION"
-    return None
+
+def validate_fields(fields, file_size, board=None):
+    """Return the native loader's first header violation, or None."""
+    require_board(board)
+    return _validate_fields_mk2(fields, file_size)
 
 
 def overlap(a, a_size, b, b_size):
@@ -568,7 +339,7 @@ def _validate_fields_mk2(fields, file_size):
 
 def validate_segments_mk2(fields, rows):
     """kernel/process/exec.c exe_validate_segments(): every Mk2 row
-    (parse_segment_row(..., mk2=True)) of a valid header, in order;
+    (parse_segment_row(...)) of a valid header, in order;
     the EXE_EXEC_ERR_* name of the first violation and the row's index,
     or (None, None)."""
     total = 0
@@ -887,25 +658,6 @@ def check_zone_link(zones, symbols, mem, segment_areas, segment_ranges,
                           stack_top - stack_size, stack_top - 1))
 
 
-def validate_segment_row(row, file_size):
-    """Mirror kernel/process/exec.c exe_validate_segment()."""
-    if row["kind"] not in (KIND_DATA, KIND_FAR_CODE):
-        return "EXE_EXEC_ERR_SEG_KIND"
-    if (row["image_size"] == 0 or row["flags"] & ~SEG_FLAG_MAPPABLE or
-            row["reserved1"] != 0):
-        return "EXE_EXEC_ERR_SEGMENT"
-    if row["flags"] != 0 and row["kind"] != KIND_DATA:
-        return "EXE_EXEC_ERR_SEGMENT"
-    limit = (SEG_MAX_FAR_SIZE
-             if row["kind"] == KIND_FAR_CODE or row["flags"] != 0
-             else SEG_MAX_SIZE)
-    if row["image_size"] + row["bss_size"] > limit:
-        return "EXE_EXEC_ERR_SEGMENT"
-    if row["payload_offset"] + row["image_size"] > file_size:
-        return "EXE_EXEC_ERR_SEGMENT"
-    return None
-
-
 def initialized_symbols(symbols, limit=4):
     """The names of the writable objects EXE v2 cannot load.
 
@@ -944,38 +696,21 @@ def validate_image(data, board=None):
     """Validate a complete .exe byte string as `board`'s loader does
     (default: the board its header names); returns (fields, geometry).
     A Mk2 image's fields carry its parsed rows as `rows`."""
-    target = BOARD_NAMES[loader_board(data, board)]
+    require_board(board)
+    target = "mk2"
     fields = parse_header(data, target)
     code = validate_fields(fields, len(data), target)
     if code is not None:
         raise ExeError(code, "%s (file %d bytes)" % (code, len(data)))
-    if target == "mk2":
-        rows = [parse_segment_row(data, fields["segment_table_offset"] +
-                                  index * SEGMENT_ENTRY_SIZE, mk2=True)
-                for index in range(fields["segment_count"])]
-        code, index = validate_segments_mk2(fields, rows)
-        if code is not None:
-            raise ExeError(code, "%s (%s)" % (
-                code, "page total" if index is None
-                else "segment %d" % (index + 1)))
-        fields["rows"] = rows
-        return fields, geometry(fields)
-    slots = 0
-    for index in range(fields["segment_count"]):
-        row = parse_segment_row(data, fields["segment_table_offset"] +
-                                index * SEGMENT_ENTRY_SIZE)
-        code = validate_segment_row(row, len(data))
-        if code is not None:
-            raise ExeError(code, "%s (segment %d)" % (code, index + 1))
-        if row["id"] != index + 1:
-            raise ExeError("EXE_EXEC_ERR_SEGMENT",
-                           "segment %d has id %d, expected %d"
-                           % (index + 1, row["id"], index + 1))
-        slots += segment_slots(row["image_size"], row["bss_size"])
-    if slots != fields["total_segment_slots"]:
-        raise ExeError("EXE_EXEC_ERR_SEG_SLOTS",
-                       "segments need %d slots, header says %d"
-                       % (slots, fields["total_segment_slots"]))
+    rows = [parse_segment_row(data, fields["segment_table_offset"] +
+                              index * SEGMENT_ENTRY_SIZE)
+            for index in range(fields["segment_count"])]
+    code, index = validate_segments_mk2(fields, rows)
+    if code is not None:
+        raise ExeError(code, "%s (%s)" % (
+            code, "page total" if index is None
+            else "segment %d" % (index + 1)))
+    fields["rows"] = rows
     return fields, geometry(fields)
 
 
@@ -990,7 +725,8 @@ def _non_negative_int(value):
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
-def load_manifest(path, board="mk1"):
+def load_manifest(path, board="mk2"):
+    require_board(board)
     try:
         manifest = json.loads(Path(path).read_text())
     except OSError as exc:
@@ -1024,19 +760,12 @@ def load_manifest(path, board="mk1"):
                 or scratch["size"] <= 0):
             raise ExeError("EXE_EXEC_ERR_ARG",
                            "manifest 'scratch' must be {symbol, size>0}")
-    if board == "mk2":
-        _validate_mk2_segment_manifest(manifest.get("segments"))
-        top = manifest.get("stack_top", STACK_TOP)
-        if not _non_negative_int(top):
-            raise ExeError("EXE_EXEC_ERR_ARG",
-                           "manifest 'stack_top' must be a non-negative "
-                           "integer")
-    else:
-        if "stack_top" in manifest:
-            raise ExeError("EXE_EXEC_ERR_ARG",
-                           "'stack_top' is Zephyr-80 Mk2 only; the "
-                           "Zephyr-80 stack ends at E000h")
-        _validate_segment_manifest(manifest.get("segments"))
+    _validate_mk2_segment_manifest(manifest.get("segments"))
+    top = manifest.get("stack_top", STACK_TOP)
+    if not _non_negative_int(top):
+        raise ExeError("EXE_EXEC_ERR_ARG",
+                       "manifest 'stack_top' must be a non-negative "
+                       "integer")
     _validate_zone_manifest(manifest.get("zones"))
     return manifest
 
@@ -1157,122 +886,6 @@ def zone_bytes(zones):
     return tuple(out)
 
 
-def _validate_segment_manifest(segments):
-    if segments is None:
-        return
-    if not isinstance(segments, list):
-        raise ExeError("EXE_EXEC_ERR_ARG",
-                       "manifest 'segments' must be a list")
-    if len(segments) > MAX_SEGMENTS:
-        raise ExeError("EXE_EXEC_ERR_SEG_SLOTS",
-                       "%d segments exceed the %d-row table"
-                       % (len(segments), MAX_SEGMENTS))
-    for index, segment in enumerate(segments):
-        if not isinstance(segment, dict):
-            raise ExeError("EXE_EXEC_ERR_ARG",
-                           "segment %d must be an object" % (index + 1))
-        unknown = set(segment) - SEGMENT_MANIFEST_KEYS
-        if unknown:
-            raise ExeError("EXE_EXEC_ERR_ARG",
-                           "unknown segment keys: %s"
-                           % ", ".join(sorted(unknown)))
-        for key in ("id", "kind"):
-            if key not in segment:
-                raise ExeError("EXE_EXEC_ERR_ARG",
-                               "segment %d is missing '%s'"
-                               % (index + 1, key))
-        flags = segment.get("flags", 0)
-        if flags not in (0, SEG_FLAG_MAPPABLE):
-            raise ExeError("EXE_EXEC_ERR_SEGMENT",
-                           "segment %d flags %r is neither 0 nor MAPPABLE"
-                           % (index + 1, flags))
-        if flags != 0 and segment["kind"] != "DATA":
-            raise ExeError("EXE_EXEC_ERR_SEGMENT",
-                           "segment %d: only a DATA row may be MAPPABLE"
-                           % (index + 1))
-        if (not _non_negative_int(segment["id"]) or segment["id"] < 1 or
-                segment["id"] > 255):
-            raise ExeError("EXE_EXEC_ERR_ARG",
-                           "segment %d id must be 1..255" % (index + 1))
-        linked = "area" in segment
-        if segment["kind"] == "FAR_CODE":
-            if segment["id"] > FAR_ID_MAX:
-                raise ExeError("EXE_EXEC_ERR_ARG",
-                               "segment %d: FAR_CODE id %d is over the %d "
-                               "far code segments FAR1=..FAR%d="
-                               % (index + 1, segment["id"], FAR_ID_MAX,
-                                  FAR_ID_MAX))
-            if segment["id"] != index + 1:
-                raise ExeError("EXE_EXEC_ERR_ARG",
-                               "segment %d: FAR_CODE id %d is not id %d; "
-                               "the far code segments are declared first, "
-                               "ids 1..k for the FAR1=..FARK= options used "
-                               ", and the DATA segments follow"
-                               % (index + 1, segment["id"], index + 1))
-            # Far code is linked at 8000h: the payload comes from the
-            # program's own IHX far area, named through `area`, not from a
-            # raw payload file.
-            if not isinstance(segment.get("area"), str) or not segment["area"]:
-                raise ExeError("EXE_EXEC_ERR_ARG",
-                               "segment %d kind FAR_CODE needs an 'area' "
-                               "name" % (index + 1))
-            if "input" in segment:
-                raise ExeError("EXE_EXEC_ERR_ARG",
-                               "segment %d kind FAR_CODE takes 'area', not "
-                               "'input'" % (index + 1))
-            # A placed far segment carries the data private to its code
-            # in a linked BSS area; a hand-declared one gives bss_size.
-            if "bss_area" not in segment and "bss_size" not in segment:
-                raise ExeError("EXE_EXEC_ERR_ARG",
-                               "segment %d kind FAR_CODE needs 'bss_size' "
-                               "or 'bss_area'" % (index + 1))
-        elif segment["kind"] == "DATA":
-            if linked:
-                # A linked far-data row: the `DATAn=` areas.
-                if not isinstance(segment["area"], str) or not segment["area"]:
-                    raise ExeError("EXE_EXEC_ERR_ARG",
-                                   "segment %d DATA area must be a name"
-                                   % (index + 1))
-                if (not isinstance(segment.get("bss_area"), str)
-                        or not segment["bss_area"]):
-                    raise ExeError("EXE_EXEC_ERR_ARG",
-                                   "segment %d kind DATA with an 'area' "
-                                   "needs the 'bss_area' of its zeroed "
-                                   "objects" % (index + 1))
-                if "input" in segment or "bss_size" in segment:
-                    raise ExeError("EXE_EXEC_ERR_ARG",
-                                   "segment %d: a linked DATA row takes "
-                                   "'area'/'bss_area'; the map supplies "
-                                   "its sizes" % (index + 1))
-            else:
-                if not isinstance(segment.get("input"), str) \
-                        or not segment["input"]:
-                    raise ExeError("EXE_EXEC_ERR_ARG",
-                                   "segment %d kind DATA needs 'input' (a "
-                                   "payload file) or an 'area' (a linked "
-                                   "DATAn= pair)" % (index + 1))
-                if "bss_area" in segment:
-                    raise ExeError("EXE_EXEC_ERR_ARG",
-                                   "segment %d kind DATA takes 'bss_area' "
-                                   "only with 'area'" % (index + 1))
-        else:
-            raise ExeError("EXE_EXEC_ERR_SEG_KIND",
-                           "segment %d kind %r is unknown"
-                           % (index + 1, segment["kind"]))
-        # `bss_size` is declared for the rows whose BSS is not linked: a
-        # FAR_CODE row (0 today) and a payload-file DATA row.  A linked
-        # DATA row takes both sizes from the map.
-        if not linked:
-            if "bss_size" not in segment:
-                raise ExeError("EXE_EXEC_ERR_ARG",
-                               "segment %d is missing 'bss_size'"
-                               % (index + 1))
-            if not _non_negative_int(segment["bss_size"]):
-                raise ExeError("EXE_EXEC_ERR_ARG",
-                               "segment %d bss_size must be non-negative"
-                               % (index + 1))
-
-
 def _resolve(raw, manifest_path, objdir):
     candidate = Path(raw)
     if candidate.is_absolute():
@@ -1282,434 +895,6 @@ def _resolve(raw, manifest_path, objdir):
 
 
 # --- packing ----------------------------------------------------------------
-
-def pack(manifest_path, out_path, objdir=None, report_path=None,
-         board="mk1"):
-    if board not in BOARDS:
-        raise ExeError("EXE_EXEC_ERR_BOARD", "unknown board %r" % board)
-    if board == "mk2":
-        return pack_mk2(manifest_path, out_path, objdir, report_path)
-    try:
-        raw = json.loads(Path(manifest_path).read_text())
-    except OSError as exc:
-        raise ExeError("EXE_EXEC_ERR_ARG", "cannot read manifest: %s" % exc)
-    except ValueError as exc:
-        raise ExeError("EXE_EXEC_ERR_ARG",
-                       "manifest is not valid JSON: %s" % exc)
-    manifest = load_manifest(manifest_path)
-    if manifest.get("zones") and BOARDS[board] != BOARDS["mk2"]:
-        raise ExeError("EXE_EXEC_ERR_ZONE",
-                       "data zones are Zephyr-80 Mk2 only; --board %s has "
-                       "none" % board)
-    ihx_path = _resolve(manifest["input"], manifest_path, objdir)
-    map_path = _resolve(manifest["map"], manifest_path, objdir)
-    if not ihx_path.is_file():
-        raise ExeError("EXE_EXEC_ERR_ARG", "input not found: %s" % ihx_path)
-    if not map_path.is_file():
-        raise ExeError("EXE_EXEC_ERR_ARG", "map not found: %s" % map_path)
-
-    try:
-        # Several far areas share 8000h, one per auxiliary bank, and the
-        # linker emits one record stream per area, so a linked address can
-        # carry one byte per area at that address.
-        mem = ihx.parse_ihx(ihx_path.read_text(), multi=True)
-    except ihx.LayoutError as exc:
-        raise ExeError("EXE_EXEC_ERR_ARG", "IHX rejected: %s" % exc)
-    symbols = ihx.parse_map_symbols(map_path.read_text())
-
-    image_size = manifest["image_size"]
-    bss_size = manifest["bss_size"]
-    stack_size = manifest["stack_size"]
-    image_end = LOAD_BASE + image_size
-
-    # Far-code segments come out of the program's own linked IHX: resolve
-    # each declared area to its map symbols (`s__<area>`/`l__<area>`) and
-    # take those bytes before the primary image is checked, because far
-    # bytes are linked above the image and are not part of it.  Holes in a
-    # linked area are zero-filled.
-    declared = manifest.get("segments") or []
-    # The linked areas in link order: ascending segment id, which is the
-    # order the FAR1=..FAR4= and DATA1=..DATA4= sources are linked and the
-    # order sdldz80 writes their record streams.  They all sit at 8000h -
-    # one aperture and one auxiliary bank per segment - so a linked address
-    # inside them carries one byte per covering area, in that same order.
-    # A far-data row also names the BSS area its zeroed objects went into;
-    # its size is free (no linked bytes) but it must start exactly where
-    # the image ends, or the loader's zero-fill would miss it.
-    far_entries = []
-    for index, segment in enumerate(declared):
-        if segment["kind"] == "FAR_CODE":
-            area = segment["area"]
-            if area != "_FAR%d" % segment["id"]:
-                raise ExeError("EXE_EXEC_ERR_ARG",
-                               "segment %d: FAR_CODE id %d is the far area "
-                               "`_FAR%d`, not %r (ids 1-4 are "
-                               "the far code segments)"
-                               % (index + 1, segment["id"], segment["id"],
-                                  area))
-            bss_area = segment.get("bss_area")
-        elif "area" in segment:
-            area = segment["area"]
-            bss_area = segment["bss_area"]
-        else:
-            continue
-        start = symbols.get("s_" + area)
-        length = symbols.get("l_" + area)
-        if start is None or length is None:
-            raise ExeError("EXE_EXEC_ERR_ARG",
-                           "segment %d: map has no s_%s/l_%s area"
-                           % (index + 1, area, area))
-        if start != FAR_BASE:
-            raise ExeError("EXE_EXEC_ERR_ARG",
-                           "segment %d: area %s is linked at %04Xh; a "
-                           "far-code or far-data segment is linked at %04Xh"
-                           % (index + 1, area, start, FAR_BASE))
-        if length > SEG_MAX_FAR_SIZE:
-            raise ExeError("EXE_EXEC_ERR_SEGMENT",
-                           "segment %d: area %s is %d bytes, over the "
-                           "%d-byte aperture"
-                           % (index + 1, area, length, SEG_MAX_FAR_SIZE))
-        if length == 0 and segment["kind"] != "FAR_CODE":
-            raise ExeError("EXE_EXEC_ERR_SEGMENT",
-                           "segment %d: area %s carries no const object; a "
-                           "far-data segment needs an initialized table "
-                           "(a segment of only zeroed objects has no image)"
-                           % (index + 1, area))
-        if bss_area is not None:
-            bss_start = symbols.get("s_" + bss_area)
-            bss_length = symbols.get("l_" + bss_area)
-            if bss_start is None or bss_length is None:
-                raise ExeError("EXE_EXEC_ERR_ARG",
-                               "segment %d: map has no s_%s/l_%s BSS area"
-                               % (index + 1, bss_area, bss_area))
-            if bss_start != start + length:
-                raise ExeError("EXE_EXEC_ERR_SEGMENT",
-                               "segment %d: BSS area %s starts at %04Xh, "
-                               "not at the image end %04Xh; the loader "
-                               "zeroes the BSS right after the image "
-                               "(%04Xh + %d)"
-                               % (index + 1, bss_area, bss_start,
-                                  start + length, FAR_BASE, length))
-            if length + bss_length > SEG_MAX_FAR_SIZE:
-                raise ExeError("EXE_EXEC_ERR_SEGMENT",
-                               "segment %d: %s + %s is %d bytes, over the "
-                               "%d-byte aperture"
-                               % (index + 1, area, bss_area,
-                                  length + bss_length, SEG_MAX_FAR_SIZE))
-        far_entries.append((segment["id"], index, area, start, length))
-    # A placed program's home zone: the primary bank's own 8000h-BFFFh,
-    # one more record stream at 8000h (linked before the far areas), its
-    # bytes copied into the primary image.
-    placement = manifest.get("placement")
-    home_area = placement.get("home_area") if placement else None
-    if home_area:
-        start = symbols.get("s_" + home_area)
-        length = symbols.get("l_" + home_area, 0)
-        if start != FAR_BASE:
-            raise ExeError("EXE_EXEC_ERR_ARG",
-                           "home area %s is linked at %04Xh, not %04Xh"
-                           % (home_area, start or 0, FAR_BASE))
-        far_entries.append((0, "home", home_area, start, length))
-    far_entries.sort(key=lambda entry: entry[0])
-    far_ranges = [(entry[3], entry[4]) for entry in far_entries]
-
-    # Which far areas cover each linked address, in link order: the
-    # position of an area here is the index of its byte in the address's
-    # value list.
-    far_owners = {}
-    for position, entry in enumerate(far_entries):
-        for addr in range(entry[3], entry[3] + entry[4]):
-            far_owners.setdefault(addr, []).append(position)
-
-    far_payloads = {}
-    for position, entry in enumerate(far_entries):
-        seg_id, index, area, start, length = entry
-        payload = bytearray(length)
-        for addr in range(start, start + length):
-            values = mem.get(addr)
-            owners = far_owners[addr]
-            if values is None:
-                continue  # a hole in this area's stream: zero-filled
-            if len(values) != len(owners):
-                raise ExeError(
-                    "EXE_EXEC_ERR_ARG",
-                    "segment %d: the link wrote %d byte stream(s) at %04Xh, "
-                    "but %d far area(s) cover it; far areas are one record "
-                    "stream per segment, in ascending id"
-                    % (index + 1, len(values), addr, len(owners)))
-            payload[addr - start] = values[owners.index(position)]
-        far_payloads[index] = bytes(payload)
-
-    def in_far(addr):
-        return any(start <= addr < start + length
-                   for start, length in far_ranges)
-
-    # Declared image: every linked byte is either inside 0100h..image_end
-    # or inside a declared far area.
-    outside = [addr for addr in sorted(mem)
-               if not in_far(addr)
-               and (addr < LOAD_BASE or addr >= image_end)]
-    if outside:
-        raise ExeError(
-            "EXE_EXEC_ERR_ARG",
-            "linked content at %04Xh lies outside the declared image "
-            "%04Xh-%04Xh%s"
-            % (outside[0], LOAD_BASE, image_end - 1,
-               " and the declared far areas" if far_ranges else ""))
-
-    # Entry symbol must resolve inside the image, exactly where the
-    # declared entry offset says (the manifest is the program-side
-    # layout contract; the map proves the link honored it).
-    entry_name = manifest["entry"]
-    entry_offset = manifest["entry_offset"]
-    if entry_offset >= image_size:
-        raise ExeError("EXE_EXEC_ERR_ENTRY",
-                       "declared entry_offset %d is outside the image"
-                       % entry_offset)
-    if entry_name not in symbols:
-        raise ExeError("EXE_EXEC_ERR_ARG",
-                       "map has no entry symbol %s" % entry_name)
-    entry = symbols[entry_name]
-    if entry != LOAD_BASE + entry_offset:
-        raise ExeError("EXE_EXEC_ERR_ARG",
-                       "entry %s is at %04Xh, declared offset says %04Xh"
-                       % (entry_name, entry, LOAD_BASE + entry_offset))
-
-    # BSS must begin exactly at the image end so the loader's zero-fill
-    # covers every writable static.  Initialized writable data has no
-    # startup support in EXE v2 and is rejected outright.
-    if symbols.get("s__DATA") != image_end:
-        raise ExeError("EXE_EXEC_ERR_ARG",
-                       "BSS base s__DATA is %04Xh, expected image end %04Xh"
-                       % (symbols.get("s__DATA", -1), image_end))
-    if symbols.get("l__DATA", 0) > bss_size:
-        raise ExeError("EXE_EXEC_ERR_ARG",
-                       "BSS is %d bytes, declared bss_size is %d"
-                       % (symbols.get("l__DATA", 0), bss_size))
-    if (symbols.get("l__INITIALIZED", 0) != 0
-            or symbols.get("l__INITIALIZER", 0) != 0):
-        names = initialized_symbols(symbols)
-        raise ExeError(
-            "EXE_EXEC_ERR_ARG",
-            "initialized writable data is not supported by EXE v2%s; a "
-            "program holds `const` tables and zeroed objects only, and "
-            "initializes writable data at run time"
-            % (": %s" % ", ".join(names) if names else
-               " (_INITIALIZED/_INITIALIZER are non-empty)"))
-
-    # Data zones: the segments' areas are their own banks' bytes; every
-    # other area, linked byte, the scratch and the stack stay off the
-    # zone pages.
-    segment_areas = set()
-    for segment in declared:
-        segment_areas.update(segment[key] for key in ("area", "bss_area")
-                             if segment.get(key))
-    check_zone_link(manifest.get("zones"), symbols, mem, segment_areas,
-                    [(entry[3], entry[4]) for entry in far_entries
-                     if entry[1] != "home"], manifest.get("scratch"),
-                    stack_size)
-
-    scratch = manifest.get("scratch")
-    if scratch is not None:
-        address = symbols.get(scratch["symbol"])
-        if address is None:
-            raise ExeError("EXE_EXEC_ERR_ARG",
-                           "map has no scratch symbol %s" % scratch["symbol"])
-        if not (LOAD_BASE <= address
-                and address + scratch["size"] <= SYSCALL_WINDOW_END):
-            raise ExeError("EXE_EXEC_ERR_ARG",
-                           "scratch %s at %04Xh (size %d) is not inside the "
-                           "syscall argument window 0100h-1FFFh"
-                           % (scratch["symbol"], address, scratch["size"]))
-
-    # The 7.2 link rule.  A placed program: the placer's zones are
-    # verified again from the placed objects' relocations, and the stack
-    # lies above C000h.  A hand-declared far program: the primary image,
-    # BSS and stack stay outside 8000h-BFFFh.
-    if placement:
-        import exeplace
-        stack_base = STACK_TOP - stack_size
-        if stack_base < FAR_STACK_MIN:
-            raise ExeError("EXE_EXEC_ERR_ARG",
-                           "a placed program's stack base %04Xh is below "
-                           "%04Xh" % (stack_base, FAR_STACK_MIN))
-        objects = [_resolve(path, manifest_path, objdir)
-                   for path in placement["objects"]]
-        problems = exeplace.verify([str(path) for path in objects])
-        if problems:
-            raise ExeError("EXE_EXEC_ERR_ARG",
-                           "the link rule: %s" % "; ".join(problems[:4]))
-    elif far_ranges:
-        bss_end = image_end + bss_size
-        stack_base = STACK_TOP - stack_size
-        if (image_end > FAR_IMAGE_END or bss_end > FAR_IMAGE_END or
-                stack_base < FAR_STACK_MIN):
-            raise ExeError(
-                "EXE_EXEC_ERR_ARG",
-                "far code needs the primary image, BSS and stack outside "
-                "8000h-BFFFh: image ends %04Xh, BSS ends %04Xh, stack base "
-                "%04Xh" % (image_end, bss_end, stack_base))
-
-    image = bytearray((IMAGE_FILL,) * image_size)
-    for addr, values in mem.items():
-        if in_far(addr):
-            continue
-        if len(values) != 1:
-            raise ExeError("EXE_EXEC_ERR_ARG",
-                           "linked content at %04Xh has %d definitions "
-                           "outside the declared far areas"
-                           % (addr, len(values)))
-        image[addr - LOAD_BASE] = values[0]
-    if home_area:
-        home = far_payloads["home"]
-        image[FAR_BASE - LOAD_BASE:FAR_BASE - LOAD_BASE + len(home)] = home
-    image = bytes(image)
-
-    # --- container layout -------------------------------------------------
-    # Primary payload at 0100h, then the table, then the payloads (4-byte
-    # aligned), then validate the built container exactly like the loader.
-    segments = []
-    payloads = []
-    total_slots = 0
-    for index, declared in enumerate(declared):
-        if declared["id"] != index + 1:
-            raise ExeError("EXE_EXEC_ERR_SEGMENT",
-                           "segment %d declares id %d; ids must be 1..N in "
-                           "order - the far code segments (FAR1=..FAR4=) "
-                           "first, then the DATA segments"
-                           % (index + 1, declared["id"]))
-        kind = KIND_BY_NAME[declared["kind"]]
-        linked_area = ("area" in declared
-                       and declared["kind"] != "FAR_CODE")
-        if kind == KIND_FAR_CODE:
-            payload = far_payloads[index]
-            row_bss = (symbols.get("l_" + declared["bss_area"], 0)
-                       if "bss_area" in declared else declared["bss_size"])
-        elif linked_area:
-            # A far-data row: the image is the linked `area`, the zeroed
-            # objects are the `bss_area` right after it.
-            payload = far_payloads[index]
-            row_bss = symbols.get("l_" + declared["bss_area"], 0)
-        else:
-            payload_path = _resolve(declared["input"], manifest_path, objdir)
-            if not payload_path.is_file():
-                raise ExeError("EXE_EXEC_ERR_ARG",
-                               "segment %d payload not found: %s"
-                               % (index + 1, payload_path))
-            payload = payload_path.read_bytes()
-            row_bss = declared["bss_size"]
-        if len(payload) == 0:
-            raise ExeError("EXE_EXEC_ERR_SEGMENT",
-                           "segment %d payload is empty" % (index + 1))
-        flags = declared.get("flags", 0)
-        limit = (SEG_MAX_FAR_SIZE
-                 if kind == KIND_FAR_CODE or flags != 0 else SEG_MAX_SIZE)
-        if len(payload) + row_bss > limit:
-            raise ExeError("EXE_EXEC_ERR_SEGMENT",
-                           "segment %d image + BSS is %d bytes, over the %d "
-                           "limit" % (index + 1, len(payload) + row_bss,
-                                      limit))
-        total_slots += segment_slots(len(payload), row_bss)
-        payloads.append(payload)
-        segments.append({
-            "id": declared["id"],
-            "kind": kind,
-            "image_size": len(payload),
-            "bss_size": row_bss,
-            "flags": flags,
-            "payload_offset": 0,
-            "reserved1": 0,
-        })
-    if total_slots > MAX_TOTAL_SLOTS:
-        raise ExeError("EXE_EXEC_ERR_SEG_SLOTS",
-                       "segments need %d slots, over the %d limit"
-                       % (total_slots, MAX_TOTAL_SLOTS))
-
-    segment_table_offset = HEADER_SIZE + image_size
-    payload_cursor = segment_table_offset + len(segments) * SEGMENT_ENTRY_SIZE
-    for index, segment in enumerate(segments):
-        payload_cursor = align(payload_cursor, PAYLOAD_ALIGN)
-        segment["payload_offset"] = payload_cursor
-        payload_cursor += segment["image_size"]
-    file_size = payload_cursor
-
-    fields = base_fields()
-    fields["board"] = BOARDS[board]
-    fields["segment_count"] = len(segments)
-    fields["total_segment_slots"] = total_slots
-    fields["image_size"] = image_size
-    fields["bss_size"] = bss_size
-    fields["entry_offset"] = entry_offset
-    fields["stack_size"] = stack_size
-    fields["segment_table_offset"] = segment_table_offset
-    fields["primary_payload_offset"] = HEADER_SIZE
-    fields["file_size"] = file_size
-    fields["zones"] = zone_bytes(manifest.get("zones"))
-
-    output = bytearray()
-    output += build_header(fields)
-    output += image
-    for segment in segments:
-        output += build_segment_row(segment)
-    for index, segment in enumerate(segments):
-        while len(output) < segment["payload_offset"]:
-            output += b"\x00"
-        output += payloads[index]
-    assert len(output) == file_size
-
-    code = validate_fields(fields, len(output))
-    if code is not None:
-        raise ExeError(code, "declared geometry rejected: %s" % code)
-    validate_image(bytes(output))
-
-    out = Path(out_path)
-    if out.parent and not out.parent.exists():
-        out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_bytes(output)
-
-    result = {
-        "tool": "exepack.py",
-        "format": "exe-v2",
-        "name": manifest["name"],
-        "output": str(out),
-        "size": len(output),
-        "sha256": hashlib.sha256(output).hexdigest(),
-        "header": {key: (value.hex() if key == "magic" else value)
-                   for key, value in sorted(fields.items())},
-        "image": {
-            "size": image_size,
-            "sha256": hashlib.sha256(image).hexdigest(),
-            "linked_bytes": len(mem),
-            "fill_bytes": image.count(IMAGE_FILL),
-        },
-        "bss": {"size": bss_size, "linked": symbols.get("l__DATA", 0)},
-        "stack": {"size": stack_size,
-                  "base": STACK_TOP - stack_size,
-                  "top": STACK_TOP},
-        "entry": {"symbol": entry_name, "address": entry,
-                  "offset": entry_offset},
-        "scratch": scratch,
-        "zones": manifest.get("zones") or [],
-        "segments": [
-            {
-                "id": segment["id"],
-                "kind": ("FAR_CODE" if segment["kind"] == KIND_FAR_CODE
-                         else "DATA"),
-                "image_size": segment["image_size"],
-                "bss_size": segment["bss_size"],
-                "flags": segment["flags"],
-                "payload_offset": segment["payload_offset"],
-                "sha256": hashlib.sha256(payloads[index]).hexdigest(),
-            }
-            for index, segment in enumerate(segments)
-        ],
-    }
-    if report_path is not None:
-        report = Path(report_path)
-        if report.parent and not report.parent.exists():
-            report.parent.mkdir(parents=True, exist_ok=True)
-        report.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n")
-    return result
 
 
 # --- the Zephyr-80 Mk2 container ---------------------------------------------
@@ -1864,10 +1049,12 @@ def _check_runs(runs, symbols, segment_areas):
                            % (an, bn, b0, min(a1, b1) - 1))
 
 
-def pack_mk2(manifest_path, out_path, objdir=None, report_path=None):
+def pack(manifest_path, out_path, objdir=None, report_path=None,
+         board="mk2"):
     """Pack a Zephyr-80 Mk2 program: format 4, the stack below its
     `stack_top`, CODE and bound DATA segments from their linked areas at
     their zone bases, blobs from payload files."""
+    require_board(board)
     manifest = load_manifest(manifest_path, "mk2")
     ihx_path = _resolve(manifest["input"], manifest_path, objdir)
     map_path = _resolve(manifest["map"], manifest_path, objdir)
@@ -2086,7 +1273,6 @@ def pack_mk2(manifest_path, out_path, objdir=None, report_path=None):
 def dump(path, board=None):
     data = Path(path).read_bytes()
     fields, geo = validate_image(data, board)
-    mk2 = "rows" in fields
     image = data[fields["primary_payload_offset"]:
                  fields["primary_payload_offset"] + fields["image_size"]]
     lines = [
@@ -2097,8 +1283,8 @@ def dump(path, board=None):
            fields["flags"]),
         "  header_size %d  segments %d/%d %s  image_size %d  bss_size %d"
         % (fields["header_size"], fields["segment_count"],
-           fields["total_segment_pages" if mk2 else "total_segment_slots"],
-           "pages" if mk2 else "slots", fields["image_size"],
+           fields["total_segment_pages"],
+           "pages", fields["image_size"],
            fields["bss_size"]),
         "  entry_offset %d  stack_size %d  board %s  zones %s"
         % (fields["entry_offset"], fields["stack_size"],
@@ -2122,20 +1308,11 @@ def dump(path, board=None):
             % (row["id"], "CODE" if row["kind"] == KIND_CODE else "DATA",
                row["zone"], row["link_base"], row["image_size"],
                row["bss_size"], row["payload_offset"]))
-    for index in range(0 if mk2 else fields["segment_count"]):
-        row = parse_segment_row(data, fields["segment_table_offset"] +
-                                index * SEGMENT_ENTRY_SIZE)
-        lines.append(
-            "  segment %d  kind %s  flags %d  image %d  bss %d  payload %08Xh"
-            % (row["id"],
-               "FAR_CODE" if row["kind"] == KIND_FAR_CODE else "DATA",
-               row["flags"], row["image_size"], row["bss_size"],
-               row["payload_offset"]))
     return "\n".join(lines)
 
 
-def get_field(manifest_path, field):
-    manifest = load_manifest(manifest_path)
+def get_field(manifest_path, field, board="mk2"):
+    manifest = load_manifest(manifest_path, board)
     if field not in ("image_size", "bss_size", "stack_size"):
         raise ExeError("EXE_EXEC_ERR_ARG",
                        "get supports image_size, bss_size, stack_size")
@@ -2154,19 +1331,20 @@ def main(argv):
                           help="base directory for manifest input paths")
     pack_cmd.add_argument("--report", default=None,
                           help="write a deterministic JSON report")
-    pack_cmd.add_argument("--board", default="mk1", choices=sorted(BOARDS),
+    pack_cmd.add_argument("--board", default="mk2", choices=sorted(BOARDS),
                           help="the CPU board the program is built for")
 
     for name in ("validate", "dump"):
         cmd = sub.add_parser(name, help="%s a .exe" % name)
         cmd.add_argument("image")
         cmd.add_argument("--board", default=None, choices=sorted(BOARDS),
-                         help="judge as this board's loader (default: "
-                              "the board the header names)")
+                         help="validate with the native Mk2 loader contract")
 
     get_cmd = sub.add_parser("get", help="read one manifest layout field")
     get_cmd.add_argument("manifest")
     get_cmd.add_argument("field")
+    get_cmd.add_argument("--board", default="mk2", choices=sorted(BOARDS),
+                         help="the manifest board (default: mk2)")
 
     zones_cmd = sub.add_parser("zones",
                                help="write zones.h for a ZONES= option")
@@ -2199,7 +1377,7 @@ def main(argv):
             write_zones_header(args.zones, args.header, args.overlays,
                                args.datasegs)
         else:
-            print(get_field(args.manifest, args.field))
+            print(get_field(args.manifest, args.field, args.board))
     except ExeError as exc:
         print("exepack: %s: %s" % (reported_name(exc.code), exc),
               file=sys.stderr)

@@ -11,12 +11,13 @@ from common code with a check value read through each map, and the IOC
 reset (CMD_RESET on the command lane) back to the pass-mode ROM view,
 where the second boot prints the banner again.
 
-Skipped when the image has not been built.
+The named native build artifacts are required prerequisites.
 """
 
 import os
 import sys
 import unittest
+from tests.required import require
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -46,7 +47,7 @@ TRANSCRIPT = (boot_lines(1) + "reboot\r\n" + boot_lines(2) +
               "done\r\n").encode("ascii")
 
 
-@unittest.skipUnless(os.path.isfile(IMAGE), "make mk2boot builds the image")
+@require(os.path.isfile(IMAGE), "make mk2boot builds the image")
 class TestMk2Boot(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

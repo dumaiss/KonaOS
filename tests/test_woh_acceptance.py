@@ -97,7 +97,7 @@ class TestWoH(unittest.TestCase):
     def test_turns_report_vm_render_and_overall(self):
         for path in (IMAGE, EXE, MAP, ARCHIVE):
             if not path.is_file():
-                self.skipTest("build Mk2 and WestOfHouse/app first: %s" % path)
+                self.fail("build Mk2 and WestOfHouse/app first: %s" % path)
         with tempfile.TemporaryDirectory(prefix="woh-acceptance-") as tmp:
             replay = board_replay("mk2", {}, tmp)
             z = replay.make_cpu()

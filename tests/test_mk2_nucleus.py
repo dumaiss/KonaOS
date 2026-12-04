@@ -17,14 +17,17 @@ taken and counted before the drivers claim the CTC, ROMFS reads against
 the packed image, and tools/mapcheck.py's Mk2 rules - the regions, the
 cold sets and their veneers - with their negative cases.
 
-Skipped when the image has not been built.
+The native image is a required prerequisite.
 """
 
+import json
 import os
+from pathlib import Path
 import re
 import sys
 import tempfile
 import unittest
+from tests.required import require
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -39,7 +42,6 @@ BUILD = os.path.join(ROOT, "build-mk2")
 IMAGE = os.path.join(BUILD, "konaos-mk2.bin")
 MAP = os.path.join(BUILD, "konaos-mk2.map")
 RESIDENCY = os.path.join(ROOT, "config", "residency-mk2.json")
-MK1_RESIDENCY = os.path.join(ROOT, "config", "residency.json")
 PLAN = os.path.join(BUILD, "sys", "modules", "drivers.plan.json")
 LIMIT = 4000000
 BOOT_LIMIT = 40000000
@@ -94,7 +96,7 @@ def cached(z):
     return z.phys[common(DAT_CACHED)] | (z.phys[common(DAT_CACHED) + 1] << 8)
 
 
-@unittest.skipUnless(os.path.isfile(IMAGE), "make BOARD=mk2 builds the image")
+@require(os.path.isfile(IMAGE), "make BOARD=mk2 builds the image")
 class Mk2NucleusCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -131,7 +133,7 @@ class Mk2NucleusCase(unittest.TestCase):
         self.run_to(z, "__cold_driver_load_all")
         return z
 
-    def call(self, z, name, hl=0, de=0, stack=()):
+    def call(self, z, name, hl=0, de=0, stack=(), a=None, observe=None):
         """Run one nucleus function from the halted machine: sdcccall(1)
         arguments in HL and DE, the rest on the stack, the return into a
         HALT in the free gate stack.  Returns DE."""
@@ -146,10 +148,22 @@ class Mk2NucleusCase(unittest.TestCase):
             z.phys[at + 1] = word >> 8
         z.sp = sp
         z.hl, z.de = hl, de
+        if a is not None:
+            z.a = a
         z.pc = self.syms[name]
         z.halted = False
-        reason, _ = z.run(LIMIT, stops=StopSet([stop]), check_first=False)
-        self.assertEqual(reason, "stop", "%s did not return" % name)
+        if observe is None:
+            reason, _ = z.run(LIMIT, stops=StopSet([stop]), check_first=False)
+            self.assertEqual(reason, "stop", "%s did not return" % name)
+        else:
+            for _ in range(LIMIT):
+                if z.pc == stop:
+                    break
+                flags = (z.iff1, z.iff2)
+                z.step()
+                observe(flags)
+            else:
+                self.fail("%s did not return" % name)
         return z.de
 
 
@@ -227,6 +241,80 @@ class TestBoot(Mk2NucleusCase):
         self.assertEqual(unexpected + unclaimed, delivered)
 
 
+class TestIrqRegistry(Mk2NucleusCase):
+    def test_claim_refuse_release_and_reclaim_restore_iff(self):
+        # irq.lst: sdcccall(1) source in A, handler in DE, context
+        # at 4(ix), immediately above the return address.
+        for flag in (False, True):
+            with self.subTest(iff=flag):
+                z = self.to_driver_load(self.machine())
+                out = self.syms["kos_gate_stack"]
+                handler = self.syms["_irq_diag_counters"]
+
+                def invoke(name, source, target=handler, context=out):
+                    z.iff1 = z.iff2 = flag
+                    result = self.call(z, name, a=source, de=target,
+                                       stack=(context,))
+                    self.assertEqual((z.iff1, z.iff2), (flag, flag))
+                    return result
+
+                for source, target in ((7, handler), (0, 0), (0, 0x1FFF),
+                                       (0, self.syms["_irq_kernel_code_end"])):
+                    self.assertEqual(invoke("_irq_claim", source, target),
+                                     0xFFFF)
+                self.assertEqual(invoke("_irq_release", 7), 0xFFFF)
+                self.assertEqual(invoke("_irq_claim", 0), 0)
+                self.assertEqual(invoke("_irq_claim", 0,
+                                        self.syms["_irq_release"],
+                                        out + 16), 0xFFFE)
+                # Dispatch the real snapshot handler: a refused duplicate
+                # must preserve both the first handler and its context.
+                z.phys[common(out):common(out) + 21] = bytes([0xAA]) * 21
+                z.phys[common(self.syms["_irq_active_source"])] = 0
+                self.call(z, "_irq_dispatch")
+                self.assertEqual(bytes(z.phys[common(out):common(out) + 5]),
+                                 bytes(5))
+                self.assertEqual(bytes(z.phys[common(out + 16):
+                                              common(out + 21)]),
+                                 bytes([0xAA]) * 5)
+                self.assertEqual(invoke("_irq_release", 0), 0)
+                self.assertEqual(invoke("_irq_release", 0), 0xFFFD)
+                self.assertEqual(invoke("_irq_claim", 0), 0)
+                self.assertEqual(invoke("_irq_release", 0), 0)
+
+    def test_counter_snapshot_is_masked_and_restores_iff(self):
+        z = self.to_driver_load(self.machine())
+        active = common(self.syms["_irq_active_source"])
+        # Actual dispatch creates both counter kinds, including carries.
+        for source, count in ((7, 257), (0, 258)):
+            z.phys[active] = source
+            for _ in range(count):
+                self.call(z, "_irq_dispatch")
+        out = self.syms["kos_gate_stack"]
+        base = common(out)
+        for flag in (False, True):
+            with self.subTest(iff=flag):
+                z.phys[base:base + 5] = bytes([0xAA]) * 5
+                previous = bytes(z.phys[base:base + 5])
+                written = set()
+
+                def observe(flags):
+                    nonlocal previous
+                    current = bytes(z.phys[base:base + 5])
+                    for index, (old, value) in enumerate(zip(previous, current)):
+                        if old != value:
+                            self.assertEqual(flags, (False, False))
+                            self.assertEqual((z.iff1, z.iff2), (False, False))
+                            written.add(index)
+                    previous = current
+
+                z.iff1 = z.iff2 = flag
+                self.call(z, "_irq_diag_counters", hl=out, observe=observe)
+                self.assertEqual(written, set(range(5)))
+                self.assertEqual(previous, bytes((1, 1, 2, 1, 0)))
+                self.assertEqual((z.iff1, z.iff2), (flag, flag))
+
+
 class TestRomfs(Mk2NucleusCase):
     def lookup(self, z, name):
         scratch = self.syms["kos_gate_stack"]
@@ -259,6 +347,55 @@ class TestRomfs(Mk2NucleusCase):
         # the mapping is untouched.
         self.assertEqual(fixed_entries(z), fixed_entries(None))
         self.assertEqual(mirror(z), hardware(z))
+
+    def test_data_resource_wrappers_preserve_bytes_and_refuse_invalid_imports(self):
+        import romfspack
+        from replay import splice_store
+        payload = bytes(range(64))
+        with tempfile.TemporaryDirectory(prefix="mk2-resources-") as tmp:
+            entries = []
+            for name, kind, data in (("resource.bin", "DATA", payload),
+                                     ("probe.exe", "EXE", b"EXE fixture"),
+                                     ("sio.mod", "MOD", b"MOD fixture")):
+                path = os.path.join(tmp, name)
+                with open(path, "wb") as handle:
+                    handle.write(data)
+                entries.append({"name": name, "type": kind, "path": path})
+            manifest = os.path.join(tmp, "store.json")
+            with open(manifest, "w") as handle:
+                json.dump({"files": entries}, handle)
+            stream, _ = romfspack.pack(manifest, os.path.join(tmp, "store.romfs"))
+        original = self.rom
+        try:
+            self.rom = splice_store(original, stream, board="mk2")
+            z = self.to_driver_load(self.machine())
+        finally:
+            self.rom = original
+        scratch = self.syms["kos_gate_stack"]
+        name, out, buf = scratch + 0x140, scratch + 0x120, scratch
+
+        def text(value):
+            data = value.encode() + b"\0"
+            z.phys[common(name):common(name) + len(data)] = data
+
+        text("RESOURCE.BIN")
+        self.assertEqual(self.call(z, "_romfs_resource_size", hl=name, de=out), 0)
+        size = int.from_bytes(z.phys[common(out):common(out) + 2], "little")
+        self.assertEqual(size, len(payload))
+        record, _, lookup_size = self.lookup(z, "resource.bin")
+        self.assertEqual(lookup_size, size)
+        self.assertEqual(bytes(z.phys[common(record) + 8:common(record) + 10]), b"\x03\x00")
+        for offset, count in ((0, 8), (size - 8, 8)):
+            self.assertEqual(self.call(z, "_romfs_resource_read", hl=name, de=offset, stack=(buf, count)), count)
+            actual = bytes(z.phys[common(buf):common(buf) + count])
+            self.assertEqual(actual, payload[offset:offset + count])
+            self.assertEqual(self.call(z, "_romfs_read", hl=record, stack=(offset, 0, buf + 16, count)), count)
+            self.assertEqual(actual, bytes(z.phys[common(buf + 16):common(buf + 16) + count]))
+        self.assertEqual(self.call(z, "_romfs_resource_read", hl=name, de=size, stack=(buf, 1)), 0xFFFE)
+        self.assertEqual(self.call(z, "_romfs_resource_read", hl=name, stack=(0, 1)), 0xFFFE)
+        for value, error in (("probe.exe", 0xFFFE), ("sio.mod", 0xFFFE), ("absent.bin", 0xFFFB)):
+            text(value)
+            self.assertEqual(self.call(z, "_romfs_resource_size", hl=name, de=out), error, value)
 
     def test_rom_access_copy_reads_a_store_page(self):
         z = self.to_driver_load(self.machine())
@@ -425,9 +562,8 @@ class TestMapcheck(Mk2NucleusCase):
         return mapcheck.load_mk2_residency(RESIDENCY)
 
     def check(self, map_text, residency=None, objdir=BUILD, plan=None):
-        tiers, _cold, _test = mapcheck.load_residency(MK1_RESIDENCY)
         return mapcheck.check_mk2(map_text, residency or self.residency(),
-                                  ROOT, objdir, tiers, plan_path=plan)
+                                  ROOT, objdir, plan_path=plan)
 
     def link(self, residency):
         with tempfile.TemporaryDirectory() as out:
@@ -441,7 +577,7 @@ class TestMapcheck(Mk2NucleusCase):
             self.assertGreaterEqual(room, 0)
         self.assertLessEqual(ledger["common_used"], ledger["common_ceiling"])
 
-    @unittest.skipUnless(os.path.isfile(PLAN), "make BOARD=mk2 plans the "
+    @require(os.path.isfile(PLAN), "make BOARD=mk2 plans the "
                          "driver set")
     def test_no_stack_lies_under_a_remap(self):
         """The driver copies run on the nucleus's own stack, so the V9958
@@ -492,11 +628,24 @@ class TestMapcheck(Mk2NucleusCase):
         with self.assertRaisesRegex(mapcheck.MapError, "KOS_ACT_MAX"):
             self.check(text)
 
-    def test_a_fixed_required_object_cannot_be_in_a_set(self):
-        residency = self.residency()
-        residency.sets[1].append("ipc")
-        with self.assertRaisesRegex(mapcheck.MapError, "fixed-required"):
-            self.check(self.map_text, residency, objdir=None)
+    def test_a_fixed_object_cannot_have_cold_area_bytes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for filename in os.listdir(BUILD):
+                if filename.endswith(".rel"):
+                    source = os.path.join(BUILD, filename)
+                    destination = os.path.join(directory, filename)
+                    if filename == "ipc.rel":
+                        text = Path(source).read_text()
+                        self.assertIn("A _CODE size ", text)
+                        text = text.replace("A _CODE size ",
+                                            "A _WINDOW size ")
+                        with open(destination, "w") as handle:
+                            handle.write(text)
+                    else:
+                        os.symlink(source, destination)
+            with self.assertRaisesRegex(mapcheck.MapError,
+                                        "fixed object ipc has cold-area bytes"):
+                self.check(self.map_text, objdir=directory)
 
     def test_a_set_past_its_pages_fails(self):
         start = self.syms["s__COLD1"]

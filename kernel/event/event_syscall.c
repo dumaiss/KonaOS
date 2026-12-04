@@ -1,7 +1,7 @@
 /* KonaOS device events: the syscall and teardown bodies (kernel/event).
  *
  * Cold-half code like the rest of the syscall dispatcher: SYS_NOTIFY and
- * SYS_EVENT_RETURN are entered with the window on bank 7 (the gate
+ * SYS_EVENT_RETURN are entered with the window on the nucleus (the gate
  * normalizes the page field), so the process table, the namespace resolver
  * and the endpoint flags are reachable, and so is the common event table.
  *
@@ -29,9 +29,7 @@
 #include "kernel/irq/irq_private.h"
 #include "kernel/syscall/diag.h"
 #include "kernel/vfs/vfs.h"
-#if defined(KOS_BOARD_MK2)
 #include "kernel/memory/mk2/view.h"
-#endif
 
 #include "mod.h"
 #include "platform.h"
@@ -169,11 +167,9 @@ void kos_event_return(void)
 	 * and the unwind would hand the program the nucleus's mapping.  The
 	 * enter and the unwind both leave with EI, so nothing restores this. */
 	(void)irq_arch_lock();
-#if defined(KOS_BOARD_MK2)
 	/* The views the handler left open close; the interrupted code gets
 	 * its exact zones back with the frame. */
 	kos_view_handler_close(pid);
-#endif
 	kos_event_in_handler[pid] = 0u;
 	frame = kos_event_return_frame();
 	kos_event_frame[pid] = frame;

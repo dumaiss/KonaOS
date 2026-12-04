@@ -15,12 +15,13 @@ from the card (tests/target/process/persona.c, build-mk2/sys/user):
   first and last 256 bytes), interrupts are masked, IM 1; and in the
   image's `EI; JR $` loop no NMI or maskable interrupt arrives.
 
-Skipped when the image or the probe has not been built.
+The named native build artifacts are required prerequisites.
 """
 
 import os
 import sys
 import unittest
+from tests.required import require
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -39,7 +40,7 @@ def tag(n):
     return (0xA1 + n * 0x11) & 0xFF
 
 
-@unittest.skipUnless(built("persona"), "make BOARD=mk2 builds the programs")
+@require(built("persona"), "make BOARD=mk2 builds the programs")
 class TestPersonality(Mk2ProgramCase):
     def boot_probe(self):
         return self.boot({"PERSONA.EXE": program("persona")})

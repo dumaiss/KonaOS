@@ -48,8 +48,6 @@ void kos_pages_free(uint8_t pid, const uint8_t *pages, uint8_t count);
 /* Release every page `pid` owns; returns how many. */
 uint8_t kos_pages_release(uint8_t pid);
 
-uint8_t kos_pages_free_count(void);
-
 /* --- moving bytes (page_copy.asm) ---------------------------------------- */
 
 #define KOS_PAGE_ZEROES 0x80u /* page_copy.asm: zero-fill the chunk     */

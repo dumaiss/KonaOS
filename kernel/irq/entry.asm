@@ -1,6 +1,5 @@
-; Common IM2 source stubs and the non-nested mode-crossing, P-normalizing
-; gate (revision 13).  Assembled for Mk2, the gate saves the mapping value
-; and runs the dispatcher in the system DAT bank (architecture 2.7.6).
+; Common IM2 source stubs and the non-nested Mk2 DAT interrupt gate.
+; The gate saves the mapping value and dispatches in the system context.
 	.module irq_entry
 	.include "hardware.inc"
 	.include "memory.inc"
@@ -72,15 +71,8 @@ irq_common_entry::
 
 	KOS_MAP_CURRENT
 	ld	(irq_saved_latch),a
-	; Revision 13: the IRQ gate normalizes the page field.  The whole
-	; latch (Q, mode, P) is saved in the gate's own slot above; dispatch
-	; then runs with P = 0, the interrupted bank and OS mode, so
-	; nucleus-owned handlers -- including drivers still linked into the
-	; arena in the cold half -- see the fixed core and the whole bank-7
-	; decode.  The exit path below restores the saved latch exactly, so
-	; an interrupted window call (4.5) finds its page selection
-	; untouched.
-	KOS_MAP_BANK_OF
+	; Dispatch in the system context; preserve the exact interrupted
+	; mapping value for the common return path.
 	KOS_MAP_SYSTEM
 	ld	(irq_common_sp),sp
 	ld	sp,#irq_isr_stack_top

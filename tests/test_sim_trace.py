@@ -1,12 +1,12 @@
 """The simulator's Z80 core against its recorded behaviour.
 
 An opcode fuzz runs on the C core (tests/simcore): random single
-instructions, on every opcode page, from random register, memory, latch
+instructions, on every opcode page, from random register, SRAM-page mapping, memory
 and interrupt states (IFF1/IFF2, a pending interrupt, HALT, the EI delay).
 Every step's outcome, whole register state and port accesses, and the
 memory at each refresh, fold into one SHA-256 that
 tests/fixtures/sim_trace.json records.  The workload uses no OS image, so
-only a change to the core changes the digest.
+the mapping inputs and core behavior determine the digest.
 
 A deliberate core change regenerates the record:
 KOS_SIM_TRACE_UPDATE=1 python3 -m unittest tests.test_sim_trace (review
@@ -20,21 +20,24 @@ import os
 import random
 import sys
 import unittest
+from tests.required import require
 
 sys.path.insert(0, os.path.dirname(__file__))
 
 import z80sim  # noqa: E402
+from cpu_fixture import flat_machine
 from simcore import core  # noqa: E402
 
 FIXTURE = os.path.join(os.path.dirname(__file__), "fixtures", "sim_trace.json")
 UPDATE = os.environ.get("KOS_SIM_TRACE_UPDATE") == "1"
 FUZZ_COUNT = 200000
-STATE = (core.REGISTERS + core.FLAGS + core.COUNTERS +
-         ("cycles", "tstates"))
+STATE = core.REGISTERS + core.FLAGS + core.COUNTERS + ("cycles", "tstates")
 
 
 def state_of(z):
-    return tuple(getattr(z, name) for name in STATE)
+    return (tuple(getattr(z, name) for name in STATE) +
+            tuple(z.mapper.entries) +
+            (z.mapper.dat_bank, z.mapper.map_enable))
 
 
 def logged(z, log):
@@ -66,8 +69,7 @@ def outcome(z):
 
 def memory_digest(z):
     h = hashlib.sha256()
-    for bank in range(8):
-        h.update(z._sram(bank))
+    h.update(z.phys[0x80000:])
     return h.hexdigest()
 
 
@@ -98,19 +100,14 @@ def check(test, name, digest, steps):
     test.assertEqual(entry, want, "%s: the core's behaviour changed" % name)
 
 
-@unittest.skipUnless(os.path.isfile(core.LIBRARY),
+@require(os.path.isfile(core.LIBRARY),
                      "the C core is not built (make sim-core)")
 class OpcodeFuzzTrace(unittest.TestCase):
     """Random single instructions, folded into one digest."""
 
     PAGES = (None, 0xCB, 0xED, 0xDD, 0xFD, (0xDD, 0xCB), (0xFD, 0xCB))
-    LATCHES = (0x08, 0x09, 0x0E, 0x18, 0x19, 0x1E, 0x38, 0x58, 0xF8,
-               0x10, 0x13, 0x30, 0xF0)
-
     def machine(self, rng, digest):
-        z = z80sim.Z80(rng.randbytes(0x10000), rng.randbytes(0x10000))
-        for bank in range(1, 7):
-            z.banks[bank][:] = rng.randbytes(0x10000)
+        z = flat_machine(rng.randbytes(0x80000), mapper_strict=False)
         log = []
         logged(z, log)
         return z, log
@@ -131,7 +128,8 @@ class OpcodeFuzzTrace(unittest.TestCase):
                           im=rng.choice((0, 1, 2)))
             if rng.random() < 0.9:
                 values["b"] = rng.choice((0, 0, 1, 2))
-            latch = rng.choice(self.LATCHES)
+            pages = rng.sample(range(0x40, 0x80), 16)
+            bank = rng.randrange(2)
             flags = {"iff1": rng.random() < 0.5, "iff2": rng.random() < 0.5,
                      "halted": rng.random() < 0.02,
                      "int_pending": rng.random() < 0.05,
@@ -145,7 +143,12 @@ class OpcodeFuzzTrace(unittest.TestCase):
             else:
                 prefix = bytes((page,))
             code = prefix + bytes(rng.getrandbits(8) for _ in range(4))
-            z.latch = latch
+            # Each trial is an independent fragment after an expected opcode
+            # exception; Mk2 memory writes also report the core error field.
+            z._c.err = core.CORE_OK
+            z.mapper.entries[:] = pages
+            z.mapper.dat_bank = bank
+            z.mapper.map_enable = 1
             for name, value in values.items():
                 setattr(z, name, value)
             for name, value in flags.items():

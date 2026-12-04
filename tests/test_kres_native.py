@@ -5,7 +5,7 @@ Boots the production image with a writable card, runs krestest and
 kresread from the shell and checks their printed outcomes, then reads
 the containers the runs left on the card back with the host tool:
 
-- host to native: a container packed by `build/host/kres pack` is read
+- host to native: a container packed by `build-mk2/sys/host/kres pack` is read
   by `krestest read`, and its checksums match;
 - native build: `krestest build` makes a sealed container the host
   tool verifies, byte for byte;
@@ -31,13 +31,13 @@ the containers the runs left on the card back with the host tool:
   relocate the catalog each time, the host tool verifies and reads the
   result, and on-card compaction reclaims the abandoned areas.
 
-- the catalog cache and the stepwise loader (kresload, on both boards):
+- the catalog cache and the stepwise loader (native kresload):
   a host-packed container's catalog cached in an XMEM object, a sorted
   walk, every resource by name with no adapter read during the lookups
   and its bytes checked; one resource loaded in steps of 1 byte to
-  4 KiB into memory and, on Zephyr-80 Mk2, into an XMEM object through
+  4 KiB into memory and into an XMEM object through
   views (byte for byte, no view left), a cancel mid-load leaving nothing
-  to step; on Mk2 the cached lookup's cost in a catalog of West of
+  to step; the cached lookup's cost in a catalog of West of
   House's shape, against the 5 ms target, and the loader's 2 KiB step
   beside kres_read_direct (informational).
 
@@ -53,6 +53,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from tests.required import require
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -64,12 +65,12 @@ from test_mk2_shell import (CARD_PROMPT, MK2_DIR, MK2_IMAGE,  # noqa: E402
                             MK2_MAP, Mk2ShellReplay)
 from z80sim import IocCommandPeer, read_symbols  # noqa: E402
 
-TOOL = os.path.join(ROOT, "build", "host", "kres")
-KRESTEST_EXE = os.path.join(ROOT, "build", "user", "krestest.exe")
-KRESREAD_EXE = os.path.join(ROOT, "build", "user", "kresread.exe")
-KRESREAD_MAP = os.path.join(ROOT, "build", "user", "kresread",
+TOOL = os.path.join(ROOT, "build-mk2", "sys", "host", "kres")
+KRESTEST_EXE = os.path.join(ROOT, "build-mk2", "sys", "user", "krestest.exe")
+KRESREAD_EXE = os.path.join(ROOT, "build-mk2", "sys", "user", "kresread.exe")
+KRESREAD_MAP = os.path.join(ROOT, "build-mk2", "sys", "user", "kresread",
                             "kresread.map")
-KRESLOAD_EXE = os.path.join(ROOT, "build", "user", "kresload.exe")
+KRESLOAD_EXE = os.path.join(ROOT, "build-mk2", "sys", "user", "kresload.exe")
 MK2_USER = os.path.join(ROOT, MK2_DIR, "sys", "user")
 KRESLOAD_MK2_EXE = os.path.join(MK2_USER, "kresload.exe")
 KRESLOAD_MK2_MAP = os.path.join(MK2_USER, "kresload", "kresload.map")
@@ -150,7 +151,7 @@ class KresReplay(HwtestReplay):
         self.load_image()
         for path in (KRESTEST_EXE, KRESREAD_EXE):
             if not os.path.exists(path):
-                self.skipTest("%s missing; run make" % path)
+                self.fail("%s missing; run make" % path)
 
     def start(self, files):
         """Boot to the card shell with `files` on the card plus the
@@ -265,9 +266,9 @@ def cache_container():
 
 
 class CacheChecks:
-    """The cache mode's printed outcome, the same on both boards."""
+    """The native cache mode's memory and view-loader outcomes."""
 
-    def check_cache_trace(self, trace, xmem):
+    def check_cache_trace(self, trace):
         values = {}
         loads = []
         xloads = []
@@ -299,26 +300,23 @@ class CacheChecks:
         # The cancel: the step before it loaded 512 bytes; after it
         # nothing is left to step and nothing is read.
         self.assertEqual(values["cache-cancel"], [512, 0, 0])
-        if xmem:
-            self.assertGreaterEqual(values["cache-xobject"][0], 1)
-            # (step, bytes, last result, mismatches, view id left)
-            self.assertEqual(xloads, [(4096, BIG_BYTES, 0, 0, 0),
-                                      (2048, BIG_BYTES, 0, 0, 0),
-                                      (8192, BIG_BYTES, 0, 0, 0),
-                                      (7, 700, 0, 0, 0),
-                                      (512, 1000, 0, 0, 0)])
-            # Kept view: (step, bytes, last result, mismatches read
-            # through the view after each step, kept after the last,
-            # view id after the cancel).
-            self.assertEqual(values["cache-xkeep"],
-                             [2048, BIG_BYTES, 0, 0, 1, 0])
-            self.assertEqual(values["cache-xcancel"], [4096, 0, 0])
-            # A whole resource into the object: its size and bytes;
-            # longer than max; missing.
-            self.assertEqual(values["cache-xget"],
-                             [BIG_BYTES, 0, -6, -5])
-        else:
-            self.assertNotIn("cache-xobject", values)
+        self.assertGreaterEqual(values["cache-xobject"][0], 1)
+        # (step, bytes, last result, mismatches, view id left)
+        self.assertEqual(xloads, [(4096, BIG_BYTES, 0, 0, 0),
+                                  (2048, BIG_BYTES, 0, 0, 0),
+                                  (8192, BIG_BYTES, 0, 0, 0),
+                                  (7, 700, 0, 0, 0),
+                                  (512, 1000, 0, 0, 0)])
+        # Kept view: (step, bytes, last result, mismatches read
+        # through the view after each step, kept after the last,
+        # view id after the cancel).
+        self.assertEqual(values["cache-xkeep"],
+                         [2048, BIG_BYTES, 0, 0, 1, 0])
+        self.assertEqual(values["cache-xcancel"], [4096, 0, 0])
+        # A whole resource into the object: its size and bytes;
+        # longer than max; missing.
+        self.assertEqual(values["cache-xget"],
+                         [BIG_BYTES, 0, -6, -5])
         self.assertEqual(values["cache-close"], [0])
 
 
@@ -633,12 +631,12 @@ class TestKresNative(KresReplay):
 
 
 class TestKresCache(KresReplay, CacheChecks):
-    """kresload on the Zephyr-80 production image: the catalog cache in
+    """kresload on the Mk2 production image: the catalog cache in
     XMEM and the memory loader."""
 
     def test_cached_catalog_and_memory_loads(self):
         if not os.path.exists(KRESLOAD_EXE):
-            self.skipTest("%s missing; run make" % KRESLOAD_EXE)
+            self.fail("%s missing; run make" % KRESLOAD_EXE)
         with open(KRESLOAD_EXE, "rb") as handle:
             program = handle.read()
         image = cache_container()
@@ -647,7 +645,7 @@ class TestKresCache(KresReplay, CacheChecks):
         self.run_command(z, "/fs/kresload.exe cache %d" % CACHE_N,
                          "kresload: cache-close", since,
                          limit=400_000_000)
-        self.check_cache_trace(self.trace(z, since), xmem=False)
+        self.check_cache_trace(self.trace(z, since))
         self.assertEqual(self.card_bytes(z, "CACHE.KPR"), image)
 
 
@@ -678,7 +676,7 @@ def woh_shape():
     return files
 
 
-@unittest.skipUnless(os.path.exists(KRESLOAD_MK2_EXE),
+@require(os.path.exists(KRESLOAD_MK2_EXE),
                      "make BOARD=mk2 builds kresload")
 class TestKresCacheMk2(Mk2ShellReplay, unittest.TestCase, CacheChecks):
     """kresload on the Zephyr-80 Mk2 production image: the catalog
@@ -701,7 +699,7 @@ class TestKresCacheMk2(Mk2ShellReplay, unittest.TestCase, CacheChecks):
         z.hid.hid_queue.extend(b"/fs/kresload.exe cache %d\r" % CACHE_N)
         self.run_to_pattern(z, r"\n/> $", limit=1_500_000_000,
                             since=since)
-        self.check_cache_trace(self.trace(z, since), xmem=True)
+        self.check_cache_trace(self.trace(z, since))
         pool = self.nucleus(self.syms["_kos_views"])
         self.assertEqual([z.phys[pool + 13 * i] & 7 for i in range(16)],
                          [0] * 16, "no view left prepared")

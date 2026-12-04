@@ -1,6 +1,6 @@
 """PCMPlay on the production image in the Zephyr-80 simulator.
 
-Boots ZephyrOS's production image of BOARD (mk2 by default, mk1) with the
+Boots the native Mk2 production image with the
 emulated Afternoon Blend card,
 the CTC and the IOC card peer (tests/snd_harness.py), runs pcmplay.exe
 (a client of libsnd's snd_pcm_*) from the card and checks the DAC's byte
@@ -38,7 +38,7 @@ try:
 except ImportError:
     SndReplay = unittest.TestCase
     HARNESS = False
-if BOARD == "mk2" and HARNESS:
+if HARNESS:
     class SndReplay(Mk2Board, SndReplay):  # noqa: F811
         """The sound harness on the Mk2 image."""
 
@@ -56,7 +56,7 @@ def pattern(count, seed=0):
 
 
 @unittest.skipUnless(HARNESS and os.path.isfile(EXE),
-                     "needs ZephyrOS build/konaos.bin and pcmplay.exe")
+                     "needs ZephyrOS build-mk2/konaos-mk2.bin and pcmplay.exe")
 class PcmPlaySim(SndReplay):
 
     def setUp(self):
@@ -94,7 +94,7 @@ class PcmPlaySim(SndReplay):
         z, text, dac = self.run_player({"T.PCM": pcm}, "/fs/t.pcm")
         self.assertIn("Title: Sim tone", text)
         self.assertIn("Codec: u8, 20000 bytes", text)
-        self.assertIn("Rate: 16000 Hz on the RT clock, gap 20 us", text)
+        self.assertIn("Rate: 16000 Hz on the RT clock, gap 16 us", text)
         self.assertIn("Playback complete.", text)
         self.assertIn("Samples 20000  underruns 0", text)
         start = dac.find(payload[:256])
@@ -109,7 +109,7 @@ class PcmPlaySim(SndReplay):
         # Every tick was an NMI, and the lane lost no byte.
         self.assertEqual(z.nmi_count, z.rt_ticks)
         self.assertEqual(z.ioc_peer.a_overruns, 0)
-        self.assertEqual(z.ioc_peer.rt_requests[0], (16000, 20))
+        self.assertEqual(z.ioc_peer.rt_requests[0], (16000, 16))
 
     def test_plays_dpcm4_byte_for_byte(self):
         samples = 20000

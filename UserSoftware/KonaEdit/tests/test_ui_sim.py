@@ -1,5 +1,4 @@
-"""Focused KonaEdit TUI replay on the production image of BOARD (mk2 by
-default, mk1)."""
+"""Focused KonaEdit TUI replay on the native Mk2 production image."""
 
 import json
 import shutil
@@ -17,6 +16,7 @@ sys.path.insert(0, str(OS_ROOT / "tools"))
 from replay import (BOARDS, app_board, board_replay, in_driver,  # noqa: E402
                     process_here, shell_process, v9958_screen)
 from z80sim import read_symbols  # noqa: E402
+import exepack  # noqa: E402
 
 
 BOARD = app_board()
@@ -112,7 +112,7 @@ class KonaEditTuiSmoke(unittest.TestCase):
 
     @staticmethod
     def render_length(replay, z, dispatch):
-        if z.pc != dispatch or not in_driver(replay, z) or z.rd(z.hl) != 6:
+        if z.pc != dispatch or not in_driver(z, replay.syms, dispatch) or z.rd(z.hl) != 6:
             return None
         return z.rd16((z.hl + 4) & 0xFFFF)
 
@@ -121,10 +121,8 @@ class KonaEditTuiSmoke(unittest.TestCase):
         getkey = symbols["_tui_getkey"]
         main = symbols["_main"]
         executable = PROGRAM.read_bytes()
-        # The header is 36 bytes on Zephyr-80, 40 on Mk2 (its board byte,
-        # 07h, is 1); the primary payload follows it from 0100h.
-        header = 40 if executable[7] == 1 else 36
-        offset = header + main - 0x0100
+        fields, _geometry = exepack.validate_image(executable)
+        offset = fields["primary_payload_offset"] + main - 0x0100
         signature = executable[offset:offset + 24]
         found = {"process": None}
 

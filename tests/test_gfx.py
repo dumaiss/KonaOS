@@ -54,17 +54,18 @@ sys.path.insert(0, os.path.join(ROOT, "tools"))
 
 from test_hwtest_sim import KEEP_CONTENT, KEEP_NAME, HwtestReplay  # noqa: E402
 from test_ioc import struct_member_order  # noqa: E402
-from replay import SHELL_PROMPT, not_built_for  # noqa: E402
+from replay import SHELL_PROMPT, not_built_for, shell_process, process_here  # noqa: E402
+from cpu_fixture import flat_machine  # noqa: E402
 import z80sim  # noqa: E402
 from z80sim import IocCommandPeer, read_symbols  # noqa: E402
 
-GFXTEST_EXE = os.path.join(ROOT, "build", "user", "gfxtest.exe")
-GFXTEST_MAP = os.path.join(ROOT, "build", "user", "gfxtest", "gfxtest.map")
+GFXTEST_EXE = os.path.join(ROOT, "build-mk2", "sys", "user", "gfxtest.exe")
+GFXTEST_MAP = os.path.join(ROOT, "build-mk2", "sys", "user", "gfxtest", "gfxtest.map")
 PVIEW_EXE = os.path.join(ROOT, "UserSoftware", "PView", "build", "user",
                          "pview.exe")
 GFXDEMO_EXE = os.path.join(ROOT, "UserSoftware", "GfxDemo", "build",
                            "user", "gfxdemo.exe")
-GFXMOUSE_EXE = os.path.join(ROOT, "build", "user", "gfx_mouse.exe")
+GFXMOUSE_EXE = os.path.join(ROOT, "build-mk2", "sys", "user", "gfx_mouse.exe")
 FIXTURES = os.path.join(ROOT, "tests", "gfx", "fixtures")
 FONT_ASSET = os.path.join(ROOT, "drivers", "v9958", "assets",
                           "font_cp850_6x8.inc")
@@ -74,7 +75,7 @@ DEV_NAME = "GFXTEST.EXE"
 PVIEW_DEV = "PVIEW.EXE"
 GFXDEMO_DEV = "GFXDEMO.EXE"
 GFXMOUSE_DEV = "GFXMOUSE.EXE"
-MODULE_DIR = os.path.join(ROOT, "build", "modules")
+MODULE_DIR = os.path.join(ROOT, "build-mk2", "sys", "modules")
 PROTOCOL_H = os.path.join(ROOT, "abi", "kos", "protocol.h")
 KVIDEO_H = os.path.join(ROOT, "abi", "kos", "kvideo.h")
 MAKEFILE = os.path.join(ROOT, "Makefile")
@@ -374,9 +375,9 @@ class GfxHostTests(unittest.TestCase):
         libgfx member references them: a program that never calls
         gfx_pointer_* links no pointer code.  The state the mode set
         clears lives in the port layer."""
-        build = os.path.join(ROOT, "build", "user", "sdk", "gfx")
+        build = os.path.join(ROOT, "build-mk2", "sys", "user", "sdk", "gfx")
         if not os.path.isdir(build):
-            self.skipTest("%s missing; run make" % build)
+            self.fail("%s missing; run make" % build)
         entries = ("_gfx_pointer_show", "_gfx_pointer_hide",
                    "_gfx_pointer_shape", "_gfx_pointer_install")
         members = {}
@@ -420,9 +421,8 @@ class VdpClockUnit(unittest.TestCase):
     duration model keeps CE busy for the modeled T-states."""
 
     def test_register_write_timestamps_are_tstates(self):
-        z = z80sim.Z80(bytearray(0x10000), bytearray(0x10000))
+        z = flat_machine()
         z.vdp_peer = z80sim.V9958Peer()
-        z.latch = 0x08  # flat SRAM: writes and fetches hit bank 0
         # ld a,2Eh (7) ; out (A1h),a (11) ; ld a,AEh (7) ;
         # out (A1h),a (11) = one R#2E write, 36 T-states;
         # three nops (12), the same write again: exactly 48 apart.
@@ -474,7 +474,7 @@ class GfxReplay(HwtestReplay):
     def setUp(self):
         self.load_image()
         if not os.path.exists(GFXTEST_EXE):
-            self.skipTest("%s missing; run make" % GFXTEST_EXE)
+            self.fail("%s missing; run make" % GFXTEST_EXE)
         with open(os.path.join(MODULE_DIR, "v9958.report.json"),
                   encoding="utf-8") as handle:
             self.dispatch = json.load(handle)["endpoints"][0]["dispatch"]
@@ -524,14 +524,9 @@ class GfxReplay(HwtestReplay):
         the sdcccall(0) argument), recording the op of every hit, until
         `until(z)` is true."""
         for step in range(limit):
-            # The driver runs in OS mode (11) from bank 6; a program's own
-            # code at the same address (a placed program's home zone or
-            # far segment, 8000h-BFFFh) or the nucleus's (bank 7) is not
-            # a dispatch.
-            if (z.pc == self.dispatch and (z.latch & 0x18) == 0x18 and
-                    z.bank_of(z.pc) == 6):
+            # The physical driver domain qualifies the shared address.
+            if z.pc == self.dispatch and self.driver_here(z, self.dispatch):
                 ops.append(z.rd(z.hl))
-            self.skip_delay(z)
             self.feed(z)
             self.step(z)
             if step % 0x1FF == 0:
@@ -617,7 +612,6 @@ class GfxReplay(HwtestReplay):
         for _ in range(limit):
             if until(z):
                 return
-            self.skip_delay(z)
             self.feed(z)
             self.step(z)
         self.fail("the peer never settled (PC=%04X)" % z.pc)
@@ -695,7 +689,7 @@ class GfxReplay(HwtestReplay):
         base = {"hot": entry["hot_base"], "io": entry["io_base"] or 0,
                 "boot": entry["boot_base"]}[role]
         address = base + report["symbols"]["_v9958_state"]
-        return z.banks[6][address + 20]
+        return z.phys[self.driver_physical(z, address + 20)]
 
 
 class TestDirectInfo(GfxReplay):
@@ -819,7 +813,6 @@ class TestGfxYae(GfxReplay):
         steady = 0
         count = 0
         for _step in range(EXEC_BUDGET * 4):
-            self.skip_delay(z)
             self.feed(z)
             self.step(z)
             now = len(z.vdp.commands)
@@ -896,15 +889,14 @@ class TestGfxUpload(GfxReplay):
         def watch(z):
             if not app:
                 if OPS_ACQUIRE in ops:  # the program's bank from here
-                    app.append(z.bank_of(0x0100))
+                    app.append(shell_process(self, z))
             elif open_call:
                 length, start, sp, back = open_call[0]
                 if z.pc == back and z.sp == sp + 2:
                     streams.append((length, z.tstates - start -
                                     self.irq_time(start, z.tstates)))
                     del open_call[:]
-            elif z.pc == stream and (z.latch & 0x18) in (0x10, 0x18) and \
-                    z.bank_of(z.pc) == app[0]:
+            elif z.pc == stream and process_here(self, z) == app[0]:
                 open_call.append((z.de, z.tstates, z.sp,
                                   z.rd(z.sp) | (z.rd(z.sp + 1) << 8)))
             return OPS_RELEASE in ops
@@ -1092,10 +1084,10 @@ class TestPView(GfxReplay):
 
     def setUp(self):
         super().setUp()
-        reason = not_built_for(PVIEW_EXE, "mk1",
-                               "make -C UserSoftware/PView BOARD=mk1")
+        reason = not_built_for(PVIEW_EXE, "mk2",
+                               "make -C UserSoftware/PView BOARD=mk2")
         if reason:
-            self.skipTest(reason)
+            self.fail(reason)
 
     def pview_keyed(self, z, ops, card_file):
         """Run pview on `card_file`; stop at the key block, where the
@@ -1673,7 +1665,6 @@ class TestGfxShapes(GfxReplay):
         steady = 0
         count = 0
         for _step in range(EXEC_BUDGET * 3):
-            self.skip_delay(z)
             self.feed(z)
             self.step(z)
             now = len(draws())
@@ -1758,7 +1749,6 @@ class TestGfxShapes(GfxReplay):
         steady = 0
         count = 0
         for _step in range(EXEC_BUDGET * 3):
-            self.skip_delay(z)
             self.feed(z)
             self.step(z)
             now = len(draws())
@@ -2014,7 +2004,6 @@ class TestGfxPages(GfxReplay):
             steady = 0
             seen = 0
             for _step in range(EXEC_BUDGET * 3):
-                self.skip_delay(z)
                 self.feed(z)
                 self.step(z)
                 now = len(draws())
@@ -2456,7 +2445,6 @@ class TestGfxAtlas(GfxReplay):
             steady = 0
             seen = 0
             for _step in range(EXEC_BUDGET * 3):
-                self.skip_delay(z)
                 self.feed(z)
                 self.step(z)
                 now = len(draws())
@@ -2474,7 +2462,6 @@ class TestGfxAtlas(GfxReplay):
             between the keys are transient: the program never parks
             there, so no quiet window)."""
             for _step in range(EXEC_BUDGET):
-                self.skip_delay(z)
                 self.feed(z)
                 self.step(z)
                 if len(draws()) >= count:
@@ -3000,7 +2987,7 @@ class TestGfxMouse(GfxReplay):
     def setUp(self):
         super().setUp()
         if not os.path.exists(GFXMOUSE_EXE):
-            self.skipTest("%s missing; run make" % GFXMOUSE_EXE)
+            self.fail("%s missing; run make" % GFXMOUSE_EXE)
 
     def test_pointer_follows_paints_and_switches(self):
         with open(GFXMOUSE_EXE, "rb") as handle:
@@ -3062,7 +3049,7 @@ class TestGfxDemo(GfxReplay):
     def setUp(self):
         super().setUp()
         if not os.path.exists(GFXDEMO_EXE):
-            self.skipTest("%s missing; run make -C UserSoftware/GfxDemo"
+            self.fail("%s missing; run make -C UserSoftware/GfxDemo"
                           % GFXDEMO_EXE)
 
     def test_demo_draws_and_restores(self):

@@ -1,67 +1,13 @@
-; -----------------------------------------------------------------------------
-; KonaOS device-event delivery core (kernel/event, architecture 4.5/4.10).
-;
-; An application subscribes to events on a bound device handle (SYS_NOTIFY)
-; and the nucleus delivers them signal-style: the driver keeps its interrupt
-; and only calls event_post(); the delivery happens when the process the
-; event belongs to is running its own code again, never while it is inside a
-; syscall, an IPC call or another handler.
-;
-; Everything here is common memory, and it has to be.  The delivery and the
-; unwind run with the *application's* latch in force (mode 10 over its bank),
-; where bank 7 - fixed core and cold half alike - is mapped only by accident.
-; The state below is read from driver-interrupt context too (event_post),
-; where the window shows bank 6 and the bank-7 data area is unmapped.
-;
-; The frame is on the program's own stack, from the new SP upward.  On
-; Mk1 it is 24 bytes:
-;
-;   +0   latch, 0        the exact latch the interruption saved (page too)
-;   +2   HL', DE', BC', AF'     the alternate set
-;   +10  IY, IX, HL, DE, BC, AF the main set
-;   +22  PC                     the resume address
-;
-; On Mk2 (KOS_MAP_DAT) it is 22 bytes, the same without the first word:
-;
-;   +0   HL', DE', BC', AF'     the alternate set
-;   +8   IY, IX, HL, DE, BC, AF the main set
-;   +20  PC                     the resume address
-;
-; so the unwind pops it in reverse - on Mk1 the (latch, 0) pair first -
-; the three alternate pairs, AF', then the main set, and returns to the PC
-; the frame holds.  SP is exactly what the interrupted code had: the frame
-; was built *below* it.
-;
-; The frame must never be written where the application's own latch does not
-; show it: the program stack is a mode-10 address, so it may not sit in the
-; 8000h-BFFFh aperture (docs/sdk.md; the SDK's stack reservation and the far
-; link rule keep it below it).  On Mk2 the stack is permanent pages, which
-; no zone covers.
-;
-; On Mk2 the latch is the mapping value (architecture 2.7.6): the owner
-; check (the program's page 0) and the restore go through the mapping
-; operations, which the build selects per board.  The handler runs in the
-; interrupted context exactly: every zone keeps the view or activation it
-; showed (the handler is permanent code), and SYS_EVENT_RETURN closes the
-; views the handler opened before the frame is unwound or used again
-; (kernel/syscall/xmem.c kos_view_handler_close), so the interrupted code
-; gets its exact zones back with its registers.
-
-; Three entry points:
-;
-;   kos_event_irq_exit()      IRQ exit, after the interrupted latch is
-;                             restored and before the transition stack is
-;                             popped (the saved registers are still there)
-;   kos_event_syscall_exit()  syscall exit, after the caller latch and SP are
-;                             restored and before the result is rebuilt
-;   kos_event_return()        the SYS_EVENT_RETURN body (cold half): either
-;                             delivers again through the same frame or
-;                             unwinds it
-;
-; The two exit checks return when nothing is deliverable and never return
-; when something is: the delivery leaves through RETI to the libkos
-; trampoline, which calls the handler and re-enters through SYS_EVENT_RETURN.
-; -----------------------------------------------------------------------------
+; KonaOS Mk2 common device-event delivery core.
+; The handler runs in the interrupted working context with its exact zones.
+; SYS_EVENT_RETURN closes handler-owned views before restoring registers.
+; The 22-byte program-stack frame contains HL'/DE'/BC'/AF' at +0, the main
+; IY/IX/HL/DE/BC/AF set at +8, and PC at +20. The stack uses permanent pages
+; outside every zone. Delivery builds below the interrupted SP.
+; IRQ and syscall exits deliver only while returning to the owning process;
+; otherwise they return to their gate. The trampoline returns through
+; SYS_EVENT_RETURN; unwind restores the frame and leaves through EI; RET.
+; Common state remains visible in working, system and driver contexts.
 
 	.module event_common
 	.include "hardware.inc"
@@ -97,21 +43,16 @@ EVENT_OFF_PENDING = 2
 EVENT_OFF_TRAMPOLINE = 6
 EVENT_OFF_HANDLER = 8
 
-; The frame (above): the 18 saved register bytes, AF and PC, and on Mk1
-; the latch word.
+; Eighteen saved register bytes, AF and PC.
 EVENT_SAVED_REGS = 18
-	.ifdef	KOS_MAP_DAT
 EVENT_FRAME_SIZE = 22
-	.else
-EVENT_FRAME_SIZE = 24
-	.endif
 
 	.area _COMMON
 
 ; ---------------------------------------------------------------------------
 ; uint16_t kos_event_pick(void);
 ; The C view of the scan below: DE = the row to deliver, 0 = none.  The
-; cold half reaches it while the window is on bank 7, so it is the only
+; cold half reaches it while the window is on the nucleus, so it is the only
 ; entry point that may leave the C convention.
 ; Clobbers: AF, DE, HL, IX.
 ; ---------------------------------------------------------------------------
@@ -160,7 +101,6 @@ _kos_event_pick_core::
 	xor	a
 	ld	(_kos_event_maybe),a
 	ld	a,(_kos_event_latch)
-	KOS_MAP_BANK_OF
 	ld	c,a
 	ld	ix,#_kos_event_table
 	ld	b,#EVENT_MAX
@@ -202,13 +142,9 @@ event_pick_none:
 ; Entry: kos_event_row = the row to deliver; kos_event_latch = the latch of
 ; the interrupted code; kos_event_frame[owner] = the frame already built.
 ;
-; Marks the handler active, snapshots and clears both counters, selects the
-; application latch - on Mk1 with the page field cleared (the trampoline is
-; program image code, so it runs in the primary mapping), on Mk2 exactly
-; (the trampoline and the handler are permanent code) - moves SP to the
-; frame and
-; RETIs to the trampoline with BC = handler, HL = count, DE = missed.  The
-; trampoline's return address lands directly below the frame.
+; Mark the handler active, save its mapping value, restore the exact
+; working context and RETI to the permanent trampoline with BC/HL/DE
+; carrying handler/count/missed.
 ; Clobbers: everything (the frame is the application's state now).
 ; ---------------------------------------------------------------------------
 _kos_event_enter::
@@ -223,11 +159,7 @@ _kos_event_enter::
 	ld	a,(_kos_event_latch)	; the exact latch, for EVENT_RETURN
 	ld	(hl),a
 	ld	a,(_kos_event_latch)
-	.ifdef	KOS_MAP_DAT
 	KOS_MAP_RESTORE
-	.else
-	KOS_MAP_HOME
-	.endif
 	sla	e			; the frame array is one word per process
 	rl	d
 	ld	hl,#_kos_event_frame
@@ -266,9 +198,6 @@ _kos_event_unwind::
 	ld	a,(_kos_event_latch)
 	KOS_MAP_RESTORE
 	ld	sp,hl
-	.ifndef	KOS_MAP_DAT
-	pop	hl			; the (latch, 0) pair
-	.endif
 	exx
 	pop	hl			; HL'
 	pop	de			; DE'
@@ -289,13 +218,9 @@ _kos_event_unwind::
 ; ---------------------------------------------------------------------------
 ; uint8_t kos_event_post_bank(uint8_t in_irq);
 ;
-; The bank of the process the current context runs for.  Inside an interrupt
-; that is the interrupted code's bank when it was application code (mode 10
-; names one process, whether it runs in its own bank or through an aperture
-; call); everything else - a driver body, or an interrupt that interrupted
-; the nucleus - is serving the syscall in progress, whose caller latch the
-; gate holds.  A posted event is pending exactly when that bank is the
-; subscriber's.
+; The page-zero identity of the process served by this context: the
+; interrupted process for a working-context IRQ, otherwise the syscall
+; caller saved by the gate.
 ; Clobbers: AF.
 ; ---------------------------------------------------------------------------
 _kos_event_post_bank::
@@ -309,7 +234,6 @@ _kos_event_post_bank::
 event_post_bank_gate:
 	ld	a,(kos_gate_saved_latch)
 event_post_bank_have:
-	KOS_MAP_BANK_OF
 	ld	l,a
 	ret
 
@@ -351,13 +275,6 @@ _kos_event_irq_exit::
 	ld	hl,(irq_saved_sp)
 	ld	de,#-(EVENT_FRAME_SIZE - 4)
 	add	hl,de			; HL = the frame
-	.ifndef	KOS_MAP_DAT
-	ld	a,(_kos_event_latch)
-	ld	(hl),a			; +0: the latch
-	inc	hl
-	ld	(hl),#0			; +1
-	inc	hl			; HL = the copy target, frame + 2
-	.endif
 	ex	de,hl
 	ld	hl,(irq_common_sp)	; the saved registers, HL' first
 	ld	bc,#EVENT_SAVED_REGS
@@ -409,32 +326,26 @@ _kos_event_syscall_exit::
 	; return address is already at the top of it (the frame's PC).  This
 	; call's own return address goes first, so that the RST return
 	; address is exactly the frame's PC and the unwind leaves SP at the
-	; caller's SP (as the IRQ path does).  Offsets: Mk1's (Mk2: 2 less).
+	; caller's SP (as the IRQ path does).  Offsets are relative to the 22-byte frame.
 	pop	hl
 	ld	a,(kos_gate_result_c)
 	rra				; the result flag -> carry
 	ld	a,(kos_gate_result_a)
-	push	af			; +20: AF, as the syscall returns it
-	push	bc			; +18
-	push	de			; +16
+	push	af			; +18: AF, as the syscall returns it
+	push	bc			; +16
+	push	de			; +14
 	ld	hl,(kos_gate_result_hl)
-	push	hl			; +14: the primary result
-	push	ix			; +12
-	push	iy			; +10
+	push	hl			; +12: the primary result
+	push	ix			; +10
+	push	iy			; +8
 	ex	af,af'
-	push	af			; +8: AF', unspecified across a syscall
+	push	af			; +6: AF', unspecified across a syscall
 	ex	af,af'
 	exx
-	push	bc			; +6
-	push	de			; +4
-	push	hl			; +2
+	push	bc			; +4
+	push	de			; +2
+	push	hl			; +0
 	exx
-	.ifndef	KOS_MAP_DAT
-	ld	a,(_kos_event_latch)
-	ld	l,a
-	ld	h,#0
-	push	hl			; +0: the latch byte, then 0
-	.endif
 	; Record the frame for its owner: SP is the frame.
 	ld	hl,#0
 	add	hl,sp

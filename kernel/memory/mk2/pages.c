@@ -81,8 +81,3 @@ uint8_t kos_pages_release(uint8_t pid)
 	page_free = (uint8_t)(page_free + released);
 	return released;
 }
-
-uint8_t kos_pages_free_count(void)
-{
-	return page_free;
-}

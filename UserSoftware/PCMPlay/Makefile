@@ -23,7 +23,6 @@ bootstrap:
 	tar -xzf "$(KOS_SDK_ARCHIVE)" -C build
 	@touch "$(KOS_SDK_ROOT)"/lib/*
 	@printf '%s\n' "$(KOS_SDK_HASH)" > build/.kos-sdk-sha256
-	@printf '%s\n' "$(BOARD)" > build/.board
 	$(MAKE) --no-print-directory KOS_SDK_ROOT="$(abspath $(KOS_SDK_ROOT))" all
 
 test: bootstrap

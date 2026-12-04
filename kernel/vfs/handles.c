@@ -168,19 +168,6 @@ void vfs_handle_release(struct vfs_handle_entry *entry)
 	}
 }
 
-uint8_t vfs_handle_active_count(void)
-{
-	uint8_t fd;
-	uint8_t count = 0;
-
-	for (fd = 0; fd < VFS_HANDLE_MAX; ++fd) {
-		if (vfs_handles[fd].owner != VFS_FD_NONE) {
-			++count;
-		}
-	}
-	return count;
-}
-
 /* --- CWD pool and process lifecycle ----------------------------------- */
 
 const char *vfs_cwd_for(uint8_t pid)

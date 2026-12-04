@@ -79,16 +79,16 @@ boot/                 reset, ROM-to-RAM copy, handoff to the kernel;
                       mk2/: the Mk2 bootstrap
 kernel/               the nucleus
   include/            nucleus-private headers
-  driver/             the resident-driver loader and boot gate
+  driver/             the resident-driver loader
   ipc/                endpoints, frames, descriptors, copy paths
   irq/                the interrupt executive and its platform quiesce
   lib/                small shared helpers
-  memory/             banking, window and gate copies, upcall shims;
-                      mk2/: the Mk2 mapping operations, DAT state, page
+  memory/             native memory mechanisms;
+                      mk2/: DAT mapping operations, state, page
                       allocator, page copy, entry mapping, cold-set
                       veneer runtime, views and activations
   process/            the process table, exec, launch
-  romfs/              the ROM store reader and the ROM-access stub
+  romfs/              the ROM store reader and page-copy staging
   runtime/            compiler helper routines
   syscall/            the syscall gate, dispatcher and bodies
   vfs/                the namespace router, the providers, handles
@@ -97,9 +97,8 @@ drivers/              resident drivers, one directory each
   runtime/            the shared driver runtime object
 formats/include/      on-media formats: ROMFS, EXE, MOD
 abi/kos/              the public native ABI (one copy of every header)
-platform/zephyr80/    machine description: public/ (drivers may use),
+platform/zephyr80mk2/ machine description: public/ (drivers may use),
                       private/ (nucleus only), config.mk
-platform/zephyr80mk2/ the Mk2 CPU board's description (2.7), same shape
 systems/              one system file per image
 config/               residency and SDK configuration
 linker/               the link script
@@ -114,15 +113,15 @@ tests/                host tests, simulator replays, target test code
 
 Ownership rules:
 
-- `platform/zephyr80/` and `platform/zephyr80mk2/` hold **constants and
+- `platform/zephyr80mk2/` holds **constants and
   configuration only**: port
   numbers, register masks, memory regions, mode values, IRQ wiring, build
   variables. It contains no `.c` or `.asm` file and no instruction-emitting
   macro. A file that emits bytes that run on the Z80 does not belong there.
 - `boot/` owns the code that runs before the kernel environment exists.
 - `kernel/` owns operating-system mechanisms. A mechanism stays kernel code
-  even when it is Zephyr-specific: the fact that the latch is port `00h` is
-  platform data; the routine that changes it safely is kernel code.
+  even when it is Zephyr-specific: DAT port assignments are platform data;
+  routines that change the mapping safely are kernel code.
 - `drivers/` owns active device behaviour: register programming,
   initialization, polling, interrupt handling after dispatch, protocol
   operations and driver-private state.
@@ -134,20 +133,16 @@ Ownership rules:
 
   | audience | include roots |
   |---|---|
-  | nucleus | `abi`, `kernel/include`, `drivers/include`, `formats/include`, `platform/zephyr80/public`, `platform/zephyr80/private` |
-  | drivers | `abi`, `drivers/include`, `platform/zephyr80/public`, the driver's own directory |
+  | nucleus | `abi`, `kernel/include`, `drivers/include`, `formats/include`, `platform/zephyr80mk2/public`, `platform/zephyr80mk2/private` |
+  | drivers | `abi`, `drivers/include`, `platform/zephyr80mk2/public`, the driver's own directory |
   | programs | `abi` and the SDK include root only |
 
-  A driver cannot include a nucleus header. The nucleus's assembly adds
-  its board's mapping operations: `kernel/memory` for Mk1;
-  `BOARD=mk2` uses `platform/zephyr80mk2/`'s platform roots instead
-  and adds `kernel/memory/mk2`. The Mk2 `hardware.h`/`.inc` include the
-  Mk1 board's for the peripheral cards, which leave their latch out on a
-  board with the DAT. The Mk2 nucleus is the board's source list in the
-  Makefile: the Mk1-only sources (the latch gates, the mode-00 ROM
-  access, the Mk1 copy and upcall primitives, the bank-6 driver crossing
-  and `boot/start.asm`) are not in it, and shared C sources carry their
-  Mk2 branches behind `KOS_BOARD_MK2`.
+  A driver cannot include a nucleus header. Nucleus assembly uses
+  `kernel/memory/mk2/map_ops.inc` as its single mapping authority. The
+  Makefile's native source lists select the DAT bootstrap, page copies,
+  common gates and cold veneers. Kernel C/ASM has one native implementation;
+  `KOS_BOARD_MK2` remains an external SDK feature fact. Current include
+  roots use `platform/zephyr80mk2/public` and `platform/zephyr80mk2/private`.
 
 ### 1.4 Toolchain
 
@@ -649,17 +644,18 @@ return must recover the interrupted DAT and SP, including interrupts
 taken in the system or service context. Bounded interrupt-masking rules
 from sections 4.3–4.5 still apply.
 
-**Boot exception:** the bootstrap programs the DAT before any RAM exists,
-so it writes the mirror after its `OUT`s. This is safe only because of the
-IOC invariant (2.7.5: no NMI before the bootstrap has a RAM stack); after
-the handoff the mirror is always valid and the rule below holds.
+**Bootstrap:** DAT operations retain mirror-before-`OUT` ordering while
+installing the initial mappings. Mirrors become meaningful after RAM is
+visible and the final system/working images are installed. The IOC
+invariant prevents NMI before bootstrap has a RAM stack (2.7.5); at
+handoff every mirror describes the installed mapping.
 
-**The transitions** (the syscall gate, the IRQ executive, the event core)
-are the Mk1 sources, assembled for Mk2 through the Mk2 mapping
-operations. The byte Mk1 keeps as the latch is the **mapping value**:
+**The transitions** (the syscall gate, IRQ executive and event core)
+use the native DAT mapping operations directly. Existing latch-named
+fields hold the **mapping value**:
 `00h` while the system bank is active, otherwise the page of the working
 bank's logical page 0, the program's page-0 image, which also names the
-program (the event core's owner check uses it where Mk1 uses the bank).
+program and supplies the event core's owner check.
 The DAT state in common memory holds the mirrors of both banks and of the
 control register and the identity of the 8-byte image the working bank
 holds (none once an entry is remapped). The gate saves the caller's
@@ -677,14 +673,14 @@ exact DAT. An event is delivered in the interrupted context exactly:
 every zone keeps the view or CODE activation it shows (the handler is
 permanent code and cannot ENTER or LEAVE), so the Mk2 event frame has no
 mapping word - 22 bytes (`HL' DE' BC' AF'` at +0, `IY IX HL DE BC AF` at
-+8, the resume PC at +20) against Mk1's 24 with the latch first.
++8, the resume PC at +20).
 `EVENT_RETURN` closes the views the handler left open, patching only
 their zones, before it delivers again through the frame or unwinds it
 (`tests/test_mk2_processes.py`, `tests/test_mk2_transitions.py`). A Mk2
 syscall round trip costs about 1,520 T-states without the body, against
 1,130 for Mk1's gate on the same harness (`tests/test_mk2_transitions.py`).
 
-**NMI rule** (the Mk2 counterpart of "an NMI never changes the latch"):
+**NMI rule**:
 an NMI handler never changes `DAT_BANK`, a DAT entry or a software
 mirror; it runs on whatever mapping is active, from common memory. Since
 the hardware is not read back and an NMI cannot be masked, code that
@@ -765,11 +761,10 @@ edge. Their caller's stack lies outside the windows; a driver's call
 uses `kos_driver_copy`, the same copy on the driver copy stack, which
 puts the windows back as it found them, mirror first.
 
-**Page-zero NMI shadow store:** an NMI fetches `0066h` only through the
-current mapping's logical page 0. Pages of an extended-memory object are
-never seen there by an NMI unless the object is mapped at `0000h`, so the
-Mk1 shadow store for objects starting at slot 0 (`kos_aux_copy`, section
-4.12) has no Mk2 counterpart; only mapped page-0 images need the entry stub.
+**Page-zero NMI entries:** NMI fetches `0066h` through the current
+logical page zero. Bootstrap, process and driver page-zero images carry
+`JP KOS_RT_VECTOR`. Object copies use DAT copy windows and do not map
+object pages at logical zero; no object-byte rescue store is needed.
 
 **The view vector.** Every program page-0 image carries
 `JP kos_view_entry` at `0028h` (`RST 28h`,

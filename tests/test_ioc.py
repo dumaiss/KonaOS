@@ -31,6 +31,7 @@ import os
 import re
 import sys
 import unittest
+from tests.required import require
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -62,8 +63,8 @@ MANIFEST = os.path.join(ROOT, "drivers", "ioc", "ioc.json")
 PRODUCTION_SYSTEM = os.path.join(ROOT, "systems", "production.json")
 MAIN_C = os.path.join(ROOT, "kernel", "main.c")
 MAKEFILE = os.path.join(ROOT, "Makefile")
-MOD = os.path.join(ROOT, "build", "modules", "ioc.mod")
-MAP = os.path.join(ROOT, "build", "konaos.map")
+MOD = os.path.join(ROOT, "build-mk2", "sys", "modules", "ioc.mod")
+MAP = os.path.join(ROOT, "build-mk2", "konaos-mk2.map")
 
 
 def _read(path, mode="r"):
@@ -414,7 +415,7 @@ class TestIocDriverArtifact(unittest.TestCase):
 
     def test_production_map_has_no_linked_ioc_symbols(self):
         if not os.path.exists(MAP):
-            self.skipTest("build/konaos.map missing; build first")
+            self.fail("build/konaos.map missing; build first")
         syms = modpack_symbols(MAP)
         # The one `_ioc_`-prefixed family the nucleus owns is the class
         # shim that publishes the driver to a bank-7 module; the driver
@@ -442,12 +443,12 @@ class TestMapcheckRules(unittest.TestCase):
     def test_ioc_symbols_are_module_only(self):
         self.assertIn("_ioc_", mapcheck.STATIC_IOC_PREFIXES)
         with self.assertRaises(mapcheck.MapError):
-            mapcheck.check_symbols({}, {"_ioc_ops": 0x2000})
+            mapcheck.check_symbol_exclusions({"_ioc_ops": 0x2000})
 
     def test_production_rejects_acceptance_symbols(self):
         self.assertIn("_m8", mapcheck.PRODUCTION_FORBIDDEN)
         with self.assertRaises(mapcheck.MapError):
-            mapcheck.check_symbols({}, {"_ace_ioc_selftest_result": 0x2000},
+            mapcheck.check_symbol_exclusions({"_ace_ioc_selftest_result": 0x2000},
                                    production=True)
 
 
@@ -471,7 +472,7 @@ class TestIocSourceDiscipline(unittest.TestCase):
     def test_one_channel_reset_per_lane_in_init_only(self):
         # Command lane: exactly one reset, in the boot tier's ioc_hw_init
         # (the boot segment is where the one-shot lane programming runs,
-        # through the mode-10 gate).
+        # through the native syscall gate).
         self.assertEqual(self.boot.count("KOS_IOC_WR0_RESET_CHANNEL"), 1)
         hw_init = self.boot.split("void ioc_hw_init")[1].split(
             "void ioc_boot_entry")[0]
@@ -567,9 +568,9 @@ class TestIocSourceDiscipline(unittest.TestCase):
         # The endpoint is declared by the image metadata; the host packer
         # assigns its number and the resident loader installs the record
         # (architecture 5.3), so no driver code registers anything.
-        self.assertIn("ipc_install_endpoint",
-                      open(os.path.join(ROOT, "kernel", "driver",
-                                        "driver_loader.c")).read())
+        with open(os.path.join(ROOT, "kernel", "driver",
+                               "driver_loader.c")) as handle:
+            self.assertIn("ipc_install_endpoint", handle.read())
         self.assertNotIn("register_ep", self.proto)
         self.assertIn("KOS_CLASS_IOC", self.proto)
         self.assertIn("KOS_PROTOCOL_VERSION", self.proto)
@@ -675,7 +676,7 @@ def read_fault_proof(fault, transient, enabled):
                 data_ok=get(z, 0xA000, 512) == PATTERN[:512])
 
 
-@unittest.skipUnless(os.path.isfile(os.path.join(ROOT, 'build-mk2', 'konaos-mk2.bin')),
+@require(os.path.isfile(os.path.join(ROOT, 'build-mk2', 'konaos-mk2.bin')),
                      'make BOARD=mk2 builds the image')
 class TestIocReadRecovery(unittest.TestCase):
     FAULTS = ('stall', 'no_dcd', 'header_type', 'header_seq', 'header_len', 'header_status')

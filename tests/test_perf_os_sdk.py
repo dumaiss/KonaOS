@@ -13,6 +13,7 @@ import sys
 import tempfile
 import types
 import unittest
+from tests.required import require
 import warnings
 from unittest.mock import patch
 from pathlib import Path
@@ -23,9 +24,9 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 
 import perf_os_sdk as perf  # noqa: E402
+from cpu_fixture import flat_machine, flat_memory
 from z80sim import Z80  # noqa: E402
 
-MK1 = os.path.isfile(os.path.join(ROOT, "build", "konaos.bin"))
 MK2 = os.path.isfile(os.path.join(ROOT, "build-mk2", "konaos-mk2.bin"))
 
 
@@ -63,7 +64,7 @@ class TestListing(unittest.TestCase):
         self.assertEqual(found, [("_CODE", 0, "_iocfat_first"),
                                  ("_CODE", 0x2A, "_iocfat_hidden")])
 
-    @unittest.skipUnless(MK2, "make BOARD=mk2")
+    @require(MK2, "make BOARD=mk2")
     def test_driver_static_function_has_its_own_range(self):
         listing = Path(ROOT, "build-mk2/sys/modules/iocfat.lst")
         names = {name for _, _, name in perf.lst_functions(listing)}
@@ -72,12 +73,11 @@ class TestListing(unittest.TestCase):
 
 class TestAccounting(unittest.TestCase):
     def machine(self, code):
-        z = Z80(bytes(65536), bytes(65536))
+        z = flat_machine()
         z.hid = types.SimpleNamespace(fs2_counts={})
         z.sound_peer = types.SimpleNamespace(writes=[])
         for i, value in enumerate(code):
-            z.bank0[0x100 + i] = value
-        z.latch = 0x10  # application mode over bank 0
+            flat_memory(z)[0x100 + i] = value
         z.pc = 0x100
         z.sp = 0x8000
         return z
@@ -99,26 +99,25 @@ class TestAccounting(unittest.TestCase):
 
     def test_a_stop_in_another_bank_is_not_the_callers_return(self):
         for profile in (False, True):
-            for return_latch in (0x10, 0x30):
-                with self.subTest(profile=profile, return_latch=return_latch):
-                    z = self.machine(b"")
-                    # Common code reaches the stop in OS bank 7 first.
-                    z.bank0[0xE200:0xE207] = bytes([0x3E, 0x18, 0xD3, 0,
-                                                  0xC3, 0, 0x30])
-                    z.bank7[0x3000:0x3007] = bytes([0x3E, return_latch, 0xD3, 0,
-                                                  0xC3, 0, 0x30])
-                    # A valid aperture change alters P, retaining mode and Q.
-                    z.bank0[0x3004:0x3007] = bytes([0xC3, 0, 0x30])
-                    z.pc = 0xE200
-                    with patch.object(perf, "LIMIT", 64):
-                        result = perf.run_span(z, 0x3000,
-                                               FakeIdentity() if profile else None)
-                        self.assertEqual(z.latch, return_latch)
-                        self.assertEqual(z.pc, 0x3000)
-                        self.assertGreater(result["tstates"], 0)
-                        again = perf.run_span(z, 0x3000,
-                                             FakeIdentity() if profile else None)
-                        self.assertEqual(again["tstates"], 0)
+            with self.subTest(profile=profile):
+                z = self.machine(b"")
+                z.mapper.entries[1] = 0x48
+                z.mapper.dat_bank = 1
+                # Common switches to system, which reaches the same logical
+                # stop before switching back to the caller's working bank.
+                flat_memory(z)[0xE200:0xE20A] = bytes([
+                    0x01, 0x0F, 0x80, 0x3E, 2, 0xED, 0x79, 0xC3, 0, 0x30])
+                z.phys[0x48 * 8192 + 0x1000:0x48 * 8192 + 0x1007] = bytes([
+                    0x3E, 3, 0xED, 0x79, 0xC3, 0, 0x30])
+                flat_memory(z)[0x3004:0x3007] = bytes([0xC3, 0, 0x30])
+                z.pc = 0xE200
+                with patch.object(perf, "LIMIT", 64):
+                    identity = FakeIdentity() if profile else None
+                    result = perf.run_span(z, 0x3000, identity)
+                    self.assertEqual(z.mapper.dat_bank, 1)
+                    self.assertEqual(z.pc, 0x3000)
+                    self.assertGreater(result["tstates"], 0)
+                    self.assertEqual(perf.run_span(z, 0x3000, identity)["tstates"], 0)
 
     def test_an_unrolled_ldi_sequence_is_one_run(self):
         # LD BC,10; LD HL,2000h; LD DE,3000h; LDI x4; NOP
@@ -228,7 +227,7 @@ class BoardCase:
         self.assertLess(seen["cache_hit"]["tstates"], seen["populating_miss"]["tstates"])
 
 
-@unittest.skipUnless(MK2 and os.path.isfile(os.path.join(ROOT, "build-mk2/sys/modules/drivers.plan.json")),
+@require(MK2 and os.path.isfile(os.path.join(ROOT, "build-mk2/sys/modules/drivers.plan.json")),
                      "make BOARD=mk2")
 class TestMk2(BoardCase, unittest.TestCase):
     board = "mk2"
@@ -251,12 +250,3 @@ class TestMk2(BoardCase, unittest.TestCase):
 
     def test_every_global_in_an_object_agrees_on_its_base(self):
         self.assertGreater(self.runner(True).identity.checked_globals, 100)
-
-
-@unittest.skipUnless(MK1, "make")
-class TestMk1(BoardCase, unittest.TestCase):
-    board = "mk1"
-
-
-if __name__ == "__main__":
-    unittest.main()

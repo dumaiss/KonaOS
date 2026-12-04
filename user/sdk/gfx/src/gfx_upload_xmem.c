@@ -5,7 +5,6 @@
 #include "kos.h"
 #include "gfx_internal.h"
 
-#if defined(KOS_BOARD_MK2)
 
 void gfx_upload_xmem_free(struct gfx_xsrc *src)
 {
@@ -57,5 +56,3 @@ int gfx_upload_xmem(struct gfx_xsrc *src, uint32_t at, uint16_t length)
 	}
 	return done;
 }
-
-#endif /* KOS_BOARD_MK2 */

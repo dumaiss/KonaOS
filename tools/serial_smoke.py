@@ -7,15 +7,6 @@ captures output with a bounded timeout, and verifies the expected output:
     --mode normal    the production boot contract: the banner, the
                      console-driver line, the monitor banner and its
                      prompt (optional-module diagnostics tolerated)
-    --mode subsystem  the subsystem acceptance image: the banner, the
-    --mode process    console-driver line, the image's mechanism group
-    --mode exe2       (`romfs selftest: OK`; `process selftest: OK`; the
-                     EXE v2 outcomes and `process selftest: OK`) and no
-                     FAIL/PANIC marker, then the interactive monitor
-                     step: when `Z80> ` appears the tool sends `Q` over
-                     the link and the mode finishes on the launcher's
-                     exit line.  The boot log is printed once, so start
-                     this tool first and reset the board.
     --mode console-serial  the console-serial variant image: the
                      production driver set with the SERIAL
                      console, so the whole dynamic transcript - banner,
@@ -74,28 +65,13 @@ import time
 
 BANNER = (
     b"KonaOS 0.0\r\n"
-    b"platform: Zephyr-80\r\n"
+    b"platform: Zephyr-80 Mk2\r\n"
     b"kernel entry: OK\r\n"
     b"serial: OK\r\n"
 )
 CONSOLE_DRIVER_OK = b"console: driver OK\r\n"
 
-# --- subsystem, process and exe2 acceptance images --------------------------
-# Each image exercises its mechanism group on the current VFS/ROMFS boot
-# path.  The transcript constants are the group markers the target code
-# prints; the process markers are emitted by tests/target/process/
-# (process_test.c and the programs it runs).
-SUBSYS_ROMFS_OK = b"romfs selftest: OK\r\n"
-SUBSYS_PROCESS_OK = b"process selftest: OK\r\n"
-SUBSYS_EXE2_OK = b"process selftest: exe v2 outcomes OK\r\n"
-# Each mode's group markers.
-SUBSYS_GROUPS = {
-    "subsystem": (SUBSYS_ROMFS_OK,),
-    "process": (SUBSYS_PROCESS_OK,),
-    "exe2": (SUBSYS_EXE2_OK, SUBSYS_PROCESS_OK),
-}
-SUBSYS_FAIL = b"selftest: FAIL"
-SUBSYS_PROMPT = b"Z80> "
+MONITOR_PROMPT = b"Z80> "
 MONITOR_BANNER = b"KonaOS native monitor"
 
 # Production boot contract: the console driver must bind and the monitor
@@ -112,11 +88,10 @@ MODULE_UNAVAILABLE = b": unavailable 0x"
 
 # The card was absent, write-protected or unreadable: the acceptance image
 # takes that as a documented outcome rather than a failure.
-SUBSYS_EXIT = b"boot: /system/monitor.exe exit 0"
 
 # --- console-serial variant --------------------------------------------------
 CONSOLE_SERIAL_SYSINFO = \
-    b"system: abi 01 app 10 os 18 common E000 kernel-bank 07 romfs 02\r\n"
+    b"system: abi 01 app 00 os 00 common E000 kernel-bank 00 romfs 00\r\n"
 
 
 def _serial_result(data):
@@ -127,7 +102,7 @@ def _serial_result(data):
                                for marker in PRODUCTION_CONSOLE_FAIL):
         return False
     return (BANNER in data and CONSOLE_DRIVER_OK in data and
-            MONITOR_BANNER in data and SUBSYS_PROMPT in data and
+            MONITOR_BANNER in data and MONITOR_PROMPT in data and
             CONSOLE_SERIAL_SYSINFO in data)
 
 
@@ -145,7 +120,7 @@ def _production_strong(data):
     dynamic console to this lane, so it prints the console-driver line,
     the monitor banner and the prompt."""
     return all(needle in data for needle in
-               (BANNER, CONSOLE_DRIVER_OK, MONITOR_BANNER, SUBSYS_PROMPT))
+               (BANNER, CONSOLE_DRIVER_OK, MONITOR_BANNER, MONITOR_PROMPT))
 
 
 def _production_result(data, quiet_elapsed):
@@ -166,27 +141,13 @@ def _production_result(data, quiet_elapsed):
 # Host sync the smoke image waits for before the banner (bench quirk: the
 # board's reset line also resets the USB bridge, so the board must not
 # print until the host has reopened its port).  Mirrors
-# KOS_SMOKE_HOST_SYNC_FIRST/SECOND in platform/zephyr80/public/
+# KOS_SMOKE_HOST_SYNC_FIRST/SECOND in platform/zephyr80mk2/public/
 # hardware.{h,inc}).
 IOC_HOST_SYNC = b"\xaa\x55"
 
 
-def _subsys_result(data, mode):
-    """True when the acceptance image's serial sections completed: the
-    banner, the console-driver line and the mode's group markers, with no
-    FAIL/PANIC marker anywhere in the transcript."""
-    if SUBSYS_FAIL in data or b"PANIC" in data:
-        return False
-    for needle in (BANNER, CONSOLE_DRIVER_OK) + SUBSYS_GROUPS[mode]:
-        if needle not in data:
-            return False
-    return True
 
 
-def _subsys_complete(data, mode):
-    """The serial portion plus the interactive monitor step: the mode
-    sends `Q` at the prompt and waits for the launcher's exit line."""
-    return _subsys_result(data, mode) and SUBSYS_EXIT in data
 
 
 
@@ -526,8 +487,7 @@ def main(argv):
     parser.add_argument(
         "--baud", type=int, default=int(os.environ.get("KOS_SERIAL_BAUD", "115200"))
     )
-    parser.add_argument("--mode", choices=("normal", "subsystem",
-                                           "process", "exe2",
+    parser.add_argument("--mode", choices=("normal",
                                            "console-serial",
                                            "fs", "hwtest", "shell"),
                         default="normal")
@@ -585,12 +545,6 @@ def main(argv):
 
     print("serial_smoke: listening on %s at %d 8N1 (mode=%s, timeout=%gs)"
           % (args.port, args.baud, args.mode, args.timeout))
-    if args.mode in SUBSYS_GROUPS:
-        print("serial_smoke: mode %s checks the boot log and the "
-              "interactive monitor step; power-cycle the board or press "
-              "RESET now so the boot is captured; the tool sends Q once "
-              "the Z80> prompt appears and finishes on the launcher's "
-              "exit line" % args.mode)
     if args.mode == "console-serial":
         print("serial_smoke: mode console-serial checks the console-serial "
               "variant boot log; power-cycle the board or press RESET now "
@@ -681,19 +635,7 @@ def main(argv):
                 continue
             if chunk:
                 data += chunk
-                if args.mode in SUBSYS_GROUPS:
-                    # The monitor step is interactive: send Q once the
-                    # prompt appears, then finish on the exit line (the
-                    # launcher relaunches the monitor after a normal exit,
-                    # so wait only for the first exit line).
-                    if SUBSYS_PROMPT in data and not rx_byte_sent:
-                        link.write(b"Q")
-                        link.flush()
-                        rx_byte_sent = True
-                        print("serial_smoke: sent Q at the monitor prompt")
-                    if _subsys_complete(data, args.mode):
-                        break
-                elif args.mode == "fs":
+                if args.mode == "fs":
                     # Read past the verdict: the monitor prompt is part of
                     # the contract for this image.
                     if _fs_image_result(data) or FS_IMAGE_FAIL in data or \
@@ -702,7 +644,7 @@ def main(argv):
                 elif args.mode == "console-serial":
                     # The dynamic console is the serial lane: type `r` at
                     # the prompt and finish on the monitor's system row.
-                    if SUBSYS_PROMPT in data and not rx_byte_sent:
+                    if MONITOR_PROMPT in data and not rx_byte_sent:
                         try:
                             link.write(b"r\r")
                             link.flush()
@@ -787,14 +729,6 @@ def main(argv):
             print("serial_smoke: operator step: confirm on the V9958 the "
                   "monitor banner, the status line and the 'Z80>' prompt, "
                   "then type a key")
-    elif args.mode in SUBSYS_GROUPS:
-        ok = _subsys_complete(data, args.mode)
-        expected = ("the banner, the console-driver line, the image's "
-                    "group markers (%s) with no FAIL/PANIC marker, and one "
-                    % b", ".join(m.strip() for m in
-                                 SUBSYS_GROUPS[args.mode]).decode() +
-                    "interactive monitor step ending on the launcher's "
-                    "'boot: /system/monitor.exe exit 0' line")
     elif args.mode == "fs":
         ok = _fs_image_result(data)
         expected = ("the banner, one OK line per outcome (the /fs create, "
@@ -869,24 +803,7 @@ def _explain_wrong_image(mode, data):
     --mode otherwise fails with an unexplained timeout on the wrong
     transcript.
     """
-    if mode in SUBSYS_GROUPS:
-        if not BANNER in data:
-            print("serial_smoke: hint: no boot log was captured.  The "
-                  "boot lines (banner and group markers) print once at "
-                  "boot; start this tool first, then power-cycle the "
-                  "board or press RESET while it waits, and rerun",
-                  file=sys.stderr)
-        elif not _subsys_result(data, mode):
-            print("serial_smoke: hint: the captured boot log is "
-                  "incomplete (one or more mechanism groups did not "
-                  "report OK); the capture may have started mid-boot or "
-                  "the wrong image is flashed", file=sys.stderr)
-        else:
-            print("serial_smoke: hint: the groups completed but the "
-                  "interactive monitor step did not finish; the "
-                  "transcript above shows how far it got (the tool sends "
-                  "Q at the Z80> prompt)", file=sys.stderr)
-    elif mode == "normal":
+    if mode == "normal":
         if b"PANIC" in data or any(marker in data
                                    for marker in PRODUCTION_CONSOLE_FAIL):
             print("serial_smoke: hint: the production boot reported a "

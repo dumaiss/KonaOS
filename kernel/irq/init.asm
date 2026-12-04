@@ -7,13 +7,9 @@
 	.include "map_ops.inc"
 	.globl _irq_arch_init, irq_ctc0_stub, irq_ctc2_stub, irq_ctc3_stub, irq_ff_unexpected
 
-	.ifdef KOS_MAP_DAT
 ; irq_init calls this with the system bank selected.  Entries 1-2 stay
 ; mapped throughout vector setup and the final interrupt enable.
 	.area _CODE
-	.else
-	.area _COMMON
-	.endif
 _irq_arch_init::
 	di
 	; Seed the vector page with deterministic alternating target bytes.

@@ -29,8 +29,8 @@
 	.include "memory.inc"
 	.include "irq.inc"
 	.include "map_ops.inc"
-	; The peripheral cards are the Mk1 board's.
-	.include "platform/zephyr80/public/hardware.inc"
+	; Peripheral card register definitions.
+	.include "platform/zephyr80mk2/public/hardware.inc"
 
 	.globl	kos_syscall_entry
 	.globl	_irq_arch_init, _irq_arch_lock, _irq_arch_unlock

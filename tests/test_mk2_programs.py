@@ -35,7 +35,7 @@ docs/exe-format.md):
 * a card file too short for its header is refused with the header's
   error code, and the refusal leaves no page or slot held.
 
-Skipped when the images or programs have not been built.
+The named native build artifacts are required prerequisites.
 """
 
 import os
@@ -46,6 +46,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from tests.required import require
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -58,11 +59,10 @@ import gen_exe_fixtures as fixtures  # noqa: E402
 import pcmconv  # noqa: E402
 from replay import STEP_LIMIT  # noqa: E402
 from test_mk2_shell import (CARD_PROMPT, MK2_DIR, MK2_IMAGE,  # noqa: E402
-                            MK2_MAP, Mk1ShellReplay, Mk2ShellReplay)
+                            MK2_MAP, Mk2ShellReplay)
 from z80sim import IocCommandPeer, SoundPeer, read_symbols  # noqa: E402
 
 USER = os.path.join(ROOT, MK2_DIR, "sys", "user")
-MK1_USER = os.path.join(ROOT, "build", "user")
 SDK_TARBALL = os.path.join(ROOT, MK2_DIR, "sys", "kos-sdk-0.2.0-mk2.tar.gz")
 SDK_NAME = "kos-sdk-0.2.0-mk2"
 PCMPLAY = os.path.join(ROOT, "UserSoftware", "PCMPlay")
@@ -157,14 +157,14 @@ class Mk2ProgramReplay(Mk2ShellReplay):
         return free
 
 
-@unittest.skipUnless(os.path.isfile(os.path.join(ROOT, MK2_DIR, MK2_IMAGE)),
+@require(os.path.isfile(os.path.join(ROOT, MK2_DIR, MK2_IMAGE)),
                      "make BOARD=mk2 builds the image")
 class Mk2ProgramCase(Mk2ProgramReplay, unittest.TestCase):
     def setUp(self):
         self.load_image(MK2_DIR, MK2_IMAGE, MK2_MAP)
 
 
-@unittest.skipUnless(built("hello", "exetest", "exe2probe", "exe2seg",
+@require(built("hello", "exetest", "exe2probe", "exe2seg",
                            "exe2big"), "make BOARD=mk2 builds the programs")
 class TestPrograms(Mk2ProgramCase):
     def test_hello_prints_and_exits_zero(self):
@@ -235,7 +235,7 @@ XOBJECT_CHECKS = (
     "bytes-56k-end", "bytes-over-56k")
 
 
-@unittest.skipUnless(built("xobject"), "make BOARD=mk2 builds the programs")
+@require(built("xobject"), "make BOARD=mk2 builds the programs")
 class TestLargeObjects(Mk2ProgramCase):
     def test_a_96k_object_moves_bytes_past_64k_and_refuses_overruns(self):
         """A 12-unit object: INFO in units, a whole fill and read back
@@ -303,7 +303,7 @@ ZVIEW_CHECKS = (
     "vfree")
 
 
-@unittest.skipUnless(built("hello"), "make BOARD=mk2 builds the programs")
+@require(built("hello"), "make BOARD=mk2 builds the programs")
 class TestZones(Mk2ProgramCase):
     """Data zones in the EXE header (docs/exe-format.md): the loader's
     checks and the plan it records."""
@@ -406,7 +406,7 @@ class TestZones(Mk2ProgramCase):
         self.assertIn("boot: /fs/ZT.EXE failed %d\n" % ZONE_ERR,
                       self.refusal("Z3"))
 
-    @unittest.skipUnless(built("xzone"), "make BOARD=mk2 builds xzone")
+    @require(built("xzone"), "make BOARD=mk2 builds xzone")
     def test_file_io_resolves_buffers_through_an_open_view(self):
         """xzone: with a view open on zone 1, card reads and a card write
         (driver IPC) move the bytes the program addresses - in the view,
@@ -432,7 +432,7 @@ class TestZones(Mk2ProgramCase):
         self.assertNotIn(bytes(XZONE_ZONES),
                          bytes(z.phys[rows:rows + 56]))
 
-    @unittest.skipUnless(built("zview"), "make BOARD=mk2 builds zview")
+    @require(built("zview"), "make BOARD=mk2 builds zview")
     def test_a_placed_program_with_a_zone_links_and_runs(self):
         """zview (ZONES=buf=2+1:exec=4+2/code, its helpers the CODE
         segment `home`): the first permanent run ends below the data zone,
@@ -468,7 +468,7 @@ class TestZones(Mk2ProgramCase):
         self.assertEqual([z.phys[pool + 13 * i] & 7 for i in range(16)],
                          [0] * 16)
 
-    @unittest.skipUnless(built("zview"), "make BOARD=mk2 builds zview")
+    @require(built("zview"), "make BOARD=mk2 builds zview")
     def test_vopen_and_vclose_are_register_only_vector_calls(self):
         """The SDK's vopen and vclose reach RST 28h with H = the operation
         and L = the view id, and return without any syscall (RST 30h)."""
@@ -511,7 +511,7 @@ class TestZones(Mk2ProgramCase):
         self.assertIn("zview: PASS", self.trace(z, since))
 
 
-@unittest.skipUnless(built("zaccept"), "make BOARD=mk2 builds zaccept")
+@require(built("zaccept"), "make BOARD=mk2 builds zaccept")
 class TestZoneWorkload(Mk2ProgramCase):
     def test_two_widths_share_a_96k_object_and_restore_nested_views(self):
         """Two SDK-declared zones, direct accesses, nested views and file
@@ -654,7 +654,7 @@ class TestExerciser(Mk2ProgramCase):
         self.assertNotIn("HWTEST", listing.upper())
 
 
-@unittest.skipUnless(os.path.isfile(SDK_TARBALL) and
+@require(os.path.isfile(SDK_TARBALL) and
                      shutil.which("make") is not None,
                      "make sdk BOARD=mk2 builds the Mk2 SDK")
 class TestStandaloneSdk(Mk2ProgramCase):
@@ -754,7 +754,7 @@ class TestStandaloneSdk(Mk2ProgramCase):
         self.assertEqual(z.rt_hz, 0)
 
 
-@unittest.skipUnless(built("hello"), "make BOARD=mk2 builds the programs")
+@require(built("hello"), "make BOARD=mk2 builds the programs")
 class TestShortFile(Mk2ProgramCase):
     """The header read of a card file shorter than the header."""
 
@@ -805,71 +805,19 @@ class TestBoardCheck(unittest.TestCase):
     KOS_EINVAL, and its own format naming the other board KOS_EBOARD."""
 
     def test_the_header_names_the_board(self):
-        if not (built("hello") and
-                os.path.isfile(os.path.join(MK1_USER, "hello.exe"))):
-            self.skipTest("make and make BOARD=mk2 build the programs")
         self.assertEqual(exepack.parse_header(program("hello"))["board"], 1)
-        self.assertEqual(exepack.parse_header(
-            program("hello", MK1_USER))["board"], 0)
 
-    def test_a_mk1_program_is_refused_on_mk2(self):
-        if not (os.path.isfile(os.path.join(ROOT, MK2_DIR, MK2_IMAGE)) and
-                os.path.isfile(os.path.join(MK1_USER, "hello.exe"))):
-            self.skipTest("make and make BOARD=mk2 build the image and "
-                          "the program")
+    def test_foreign_format_and_board_are_refused_on_mk2(self):
+        foreign = bytearray(program("hello"))
+        foreign[4] = 3
         replay = Mk2ProgramReplay.open(MK2_DIR, MK2_IMAGE, MK2_MAP)
-        z = replay.boot({"HELLO.EXE": program("hello", MK1_USER),
+        z = replay.boot({"HELLO.EXE": bytes(foreign),
                          "WRONG.EXE": other_board(program("hello"))})
         fresh = replay.run_line(z, "/fs/hello.exe")
         self.assertIn("/fs/hello.exe: invalid argument", fresh)
         self.assertNotIn("Hello", fresh)
         fresh = replay.run_line(z, "/fs/wrong.exe")
         self.assertIn("/fs/wrong.exe: built for another board", fresh)
-        self.assertNotIn("Hello", fresh)
-
-    def test_view_syscalls_are_unassigned_on_mk1(self):
-        if not os.path.isfile(os.path.join(ROOT, "build", "konaos.bin")):
-            self.skipTest("make builds the Mk1 image")
-        replay = Mk1ShellReplay.open("build", "konaos.bin")
-        z = replay.make_cpu()
-        z.hid = z.ioc_peer = IocCommandPeer(fs2_media=True)
-        replay.start_kernel(z)
-        replay.run_to(z, CARD_PROMPT)
-        replay.idle(z)
-        for number in (0x2E, 0x2F):
-            with self.subTest(number=number):
-                _, carry, _ = replay.syscall(z, number, 0x0100)
-                self.assertEqual((carry, z.a), (1, 1))  # KOS_ENOSYS
-
-    def test_a_mk2_program_is_refused_on_mk1(self):
-        self.mk2_program_on_mk1(lambda: program("hello"), "invalid argument")
-
-    def test_a_zoned_mk2_program_is_refused_on_mk1(self):
-        self.mk2_program_on_mk1(lambda: zoned_hello(HELLO_ZONES),
-                                "invalid argument")
-
-    def test_a_mk1_format_naming_mk2_is_refused_on_mk1(self):
-        self.mk2_program_on_mk1(
-            lambda: other_board(program("hello", MK1_USER)),
-            "built for another board")
-
-    def mk2_program_on_mk1(self, make, why):
-        if not (os.path.isfile(os.path.join(ROOT, "build", "konaos.bin")) and
-                built("hello")):
-            self.skipTest("make and make BOARD=mk2 build the image and "
-                          "the program")
-        data = make()
-        replay = Mk1ShellReplay.open("build", "konaos.bin")
-        z = replay.make_cpu()
-        z.hid = z.ioc_peer = IocCommandPeer(
-            fs2_media=True, fs2_files={"HELLO.EXE": data})
-        replay.start_kernel(z)
-        replay.run_to(z, CARD_PROMPT)
-        since = len(z.glyphs)
-        z.hid.hid_queue.extend(b"/fs/hello.exe\r")
-        replay.run_to_pattern(z, r"\n/> $", since=since)
-        fresh = replay.trace(z, since)
-        self.assertIn("/fs/hello.exe: " + why, fresh)
         self.assertNotIn("Hello", fresh)
 
 

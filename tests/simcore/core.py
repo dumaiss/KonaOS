@@ -3,11 +3,11 @@
 `make_core_class(Machine, Ctc, tables)` returns `z80sim.Z80`: a subclass of
 the board class `z80sim.Machine` whose registers and counters live in the
 C `struct core` (z80core.h) and whose `step()` and `run()` run the C core.  Memory stays the Python bytearrays: the core
-writes through their buffers, so `z.bank0[...]` and `z.rd()` see the same
-bytes.  A board="mk2" instance keeps its mapper state (16 entries, the
+writes through their buffers, so `z.phys[...]` and `z.rd()` see the same
+bytes. The instance keeps its mapper state (16 entries, the
 control bits) in the C struct and the 1 MiB physical array in `z.phys`;
 `z.mapper` is a view that reads and writes that state, and translates
-through the C core.  Ports other than the latch's model call the instance's `io_in` /
+through the C core.  Ports other than the mapper call the instance's `io_in` /
 `io_out` attributes, so wrappers installed on an instance (the CTC's, a
 test's) keep working.  An attached CTC moves its counting state into C;
 the V9958 frame clock calls back into Python while its period is set.
@@ -21,7 +21,7 @@ import os
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 LIBRARY = os.path.join(ROOT, "build", "sim", "libz80core.so")
 
-CORE_OK, CORE_PYERR, CORE_EXIT, CORE_KEYERR, CORE_INDEXERR = range(5)
+CORE_OK, CORE_PYERR, CORE_EXIT, CORE_INDEXERR = range(4)
 RUN_REASONS = ("limit", "stop", "out", "halt")
 
 IO_IN = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_int)
@@ -34,7 +34,7 @@ REGISTERS = ("a", "f", "b", "c", "d", "e", "h", "l",
              "alt_d", "alt_e", "alt_h", "alt_l",
              "pc", "sp", "ix", "iy", "i", "im")
 FLAGS = ("iff1", "iff2", "halted", "int_pending")
-COUNTERS = ("int_vector", "ei_delay", "latch")
+COUNTERS = ("int_vector", "ei_delay")
 
 
 class CtcChannelState(ctypes.Structure):
@@ -61,13 +61,9 @@ class CoreState(ctypes.Structure):
     _fields_ = ([(name, ctypes.c_int32) for name in REGISTERS] +
                 [(name, ctypes.c_int32) for name in
                  ("iff1", "iff2", "halted", "int_pending", "int_vector",
-                  "ei_delay", "latch", "revision")] +
+                  "ei_delay")] +
                 [("cycles", ctypes.c_int64),
                  ("tstates", ctypes.c_int64),
-                 ("bank", ctypes.c_void_p * 8),
-                 ("bank_len", ctypes.c_int64 * 8),
-                 ("rom", ctypes.c_void_p * 8),
-                 ("rom_len", ctypes.c_int64 * 8),
                  ("one_t", ctypes.c_int32 * 256),
                  ("ed_t", ctypes.c_int32 * 256),
                  ("dd_t", ctypes.c_int32 * 256),
@@ -93,7 +89,6 @@ class CoreState(ctypes.Structure):
                  ("rt_acc", ctypes.c_int64),
                  ("rt_ticks", ctypes.c_int64),
                  ("nmi_count", ctypes.c_int64),
-                 ("board", ctypes.c_int32),
                  ("dat_bank", ctypes.c_int32),
                  ("map_enable", ctypes.c_int32),
                  ("dat_strict", ctypes.c_int32),
@@ -143,8 +138,6 @@ class Profile:
     addresses.  Detached it costs the core one test a step."""
 
     def __init__(self, z, nctx):
-        if z.board != "mk2":
-            raise ValueError("the profiler models the Mk2 board only")
         total = nctx + 2
         if total > PROF_CTX_MAX:
             raise ValueError("at most %d host contexts" % (PROF_CTX_MAX - 2))
@@ -206,7 +199,6 @@ def library():
         lib.core_accept.restype = ctypes.c_int
         lib.core_run.argtypes = [ctypes.POINTER(CoreState), ctypes.c_int64,
                                  ctypes.c_char_p, ctypes.c_int, ctypes.c_int,
-                                 ctypes.c_int, ctypes.c_int,
                                  ctypes.POINTER(ctypes.c_int64)]
         lib.core_run.restype = ctypes.c_int
         lib.core_rd.argtypes = [ctypes.POINTER(CoreState), ctypes.c_int]
@@ -227,20 +219,6 @@ def _register(name):
 
     def put(self, value):
         setattr(self._c, name, int(value))
-    return property(get, put)
-
-
-def _mk1_only(prop):
-    """The Mk1 banking latch: absent on a Mk2 instance."""
-    def get(self):
-        if self.board == "mk2":
-            raise AttributeError("latch")
-        return prop.fget(self)
-
-    def put(self, value):
-        if self.board == "mk2":
-            raise AttributeError("latch")
-        prop.fset(self, value)
     return property(get, put)
 
 
@@ -402,11 +380,9 @@ def make_core_class(Machine, Ctc, tables):
 
         CORE = "c"
 
-        def __init__(self, page0, page1, rom_pages=None,
-                     decoder_revision=13, board="mk1", mapper_seed=1,
+        def __init__(self, page0, page1, board="mk2", mapper_seed=1,
                      mapper_strict=True):
             c = CoreState()
-            c.board = 1 if board == "mk2" else 0
             object.__setattr__(self, "_c", c)
             object.__setattr__(self, "_ctc", None)
             object.__setattr__(self, "_exc", None)
@@ -417,7 +393,6 @@ def make_core_class(Machine, Ctc, tables):
                 c.dd_t[n] = dd_t.get(n, 4)
                 c.ed_block[n] = 1 if n in ed_block else 0
             c.interrupt_tstates = interrupt_tstates
-            c.revision = decoder_revision
             c.stop_out_port = -1
 
             def io_in(port):
@@ -455,20 +430,19 @@ def make_core_class(Machine, Ctc, tables):
                          ACCEPT(accept))
             object.__setattr__(self, "_callbacks", callbacks)
             c.io_in, c.io_out, c.clock, c.accept = callbacks
-            super().__init__(page0, page1, rom_pages, decoder_revision,
-                             board, mapper_seed, mapper_strict)
+            super().__init__(page0, page1, board, mapper_seed, mapper_strict)
             self._bind_memory()
 
         def _make_mapper(self, seed, strict):
             return MapperView(self, seed, strict)
 
-        def _rd_mk2(self, addr):
+        def rd(self, addr):
             value = lib.core_rd(ctypes.byref(self._c), int(addr) & 0xFFFF)
             if self._c.err:
                 self._raise(self._c.err)
             return value
 
-        def _wr_mk2(self, addr, v):
+        def wr(self, addr, v):
             lib.core_wr(ctypes.byref(self._c), int(addr) & 0xFFFF,
                         int(v) & 0xFF)
             if self._c.err:
@@ -476,31 +450,10 @@ def make_core_class(Machine, Ctc, tables):
 
         def _bind_memory(self):
             c = self._c
-            views = []
-            if self.board == "mk2":
-                view = (ctypes.c_char * len(self.phys)).from_buffer(
-                    self.phys)
-                c.phys = ctypes.addressof(view)
-                c.phys_len = len(self.phys)
-                object.__setattr__(self, "_views", [view])
-                return
-            for bank in range(8):
-                data = self._sram(bank)
-                view = (ctypes.c_char * len(data)).from_buffer(data)
-                views.append(view)
-                c.bank[bank] = ctypes.addressof(view)
-                c.bank_len[bank] = len(data)
-            for page in range(8):
-                data = self.rom.get(page)
-                if data is None:
-                    c.rom[page] = None
-                    c.rom_len[page] = 0
-                    continue
-                view = (ctypes.c_char * len(data)).from_buffer(data)
-                views.append(view)
-                c.rom[page] = ctypes.addressof(view)
-                c.rom_len[page] = len(data)
-            object.__setattr__(self, "_views", views)
+            view = (ctypes.c_char * len(self.phys)).from_buffer(self.phys)
+            c.phys = ctypes.addressof(view)
+            c.phys_len = len(self.phys)
+            object.__setattr__(self, "_views", [view])
 
         # -- attached models ------------------------------------------
         @property
@@ -551,8 +504,6 @@ def make_core_class(Machine, Ctc, tables):
                 raise exc
             if err == CORE_EXIT:
                 raise SystemExit(c.msg.decode("ascii"))
-            if err == CORE_KEYERR:
-                raise KeyError(c.err_arg)
             raise IndexError("bytearray index out of range")
 
         def step(self):
@@ -568,24 +519,21 @@ def make_core_class(Machine, Ctc, tables):
             if self._c.err:
                 self._raise(self._c.err)
 
-        def run(self, limit, stops=None, delay=None, check_first=True,
+        def run(self, limit, stops=None, check_first=True,
                 out_port=None, halt=False):
             """Up to `limit` iterations of: a stop check (PC in the
             StopSet `stops`; not on the first iteration unless
-            `check_first`), the serial-connect skip (`delay` = (address,
-            latch), Mk1 only), then one step.  After the step the run also
+            `check_first`), then one step.  After the step the run also
             ends when it wrote `out_port`, or when `halt` is set and the CPU
             is halted.  Returns (reason, iterations done): "limit", "stop"
             (before that iteration), "out" or "halt" (after it)."""
             self._sync()
             c = self._c
             done = ctypes.c_int64(0)
-            delay_addr, delay_latch = delay if delay else (-1, 0)
             c.stop_out_port = -1 if out_port is None else out_port
             reason = lib.core_run(ctypes.byref(c), limit,
                                   stops.bits if stops is not None else None,
-                                  1 if check_first else 0, delay_addr,
-                                  delay_latch, 1 if halt else 0,
+                                  1 if check_first else 0, 1 if halt else 0,
                                   ctypes.byref(done))
             c.stop_out_port = -1
             if reason < 0:
@@ -594,7 +542,6 @@ def make_core_class(Machine, Ctc, tables):
 
     for name in REGISTERS + COUNTERS:
         setattr(CZ80, name, _register(name))
-    CZ80.latch = _mk1_only(CZ80.latch)
     for name in FLAGS:
         setattr(CZ80, name, _flag(name))
     for name in ("cycles", "tstates", "nmi_pending", "rt_hz", "rt_acc",

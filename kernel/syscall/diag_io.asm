@@ -7,7 +7,7 @@
 ; mode, stack, or interrupt state: the exact active latch is trivially
 ; unchanged.  The diagnostic syscall bodies that reach them run with
 ; P = 0 (the syscall gate clears the page field), so the helpers live in
-; the cold half with the rest of the syscall side (config/residency.json).
+; the cold half with the rest of the syscall side (config/residency-mk2.json).
 ;
 ;   struct kos_diag_hw_port { uint8_t port; uint8_t value; };
 ;   uint8_t kos_diag_hw_in(const struct kos_diag_hw_port *port);

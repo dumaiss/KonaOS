@@ -1,39 +1,12 @@
-; -----------------------------------------------------------------------------
-; KonaOS native syscall gate and dispatch boundary.
-;
-; Native entry is RST 30h; page zero at 0030h holds JP kos_syscall_entry
-; (see page_zero.asm).  Everything on the crossing path is in permanent
-; common memory; the dispatcher boundary and the dispatcher itself are in
-; bank 7.
-;
-; Entry state (documented ABI, docs/abi.md):
-;   mode 10 active
-;   A  = syscall number
-;   HL = pointer to the argument block (must lie in 0000h-1FFFh)
-;   SP = caller stack, possibly in 2000h-DFFFh (hidden by mode 11)
-;
-; The caller's interrupt state is snapshotted at entry and restored for the
-; body (the crossing's own steps stay masked), then restored to the caller
-; on return; see the comments at both points.
-;
-; Return state:
-;   carry set, A = error code, HL = primary result (carry clear: success)
-;   BC, DE, IX, IY preserved; SP and the selected bank restored;
-;   mode 10 restored; other flags unspecified
-;
-; The text above is the Mk1 board's.  Assembled for Mk2 (the mapping
-; operations of kernel/memory/mk2/map_ops.inc), the caller runs in the
-; working DAT bank, the body in the system bank with the caller's page 0
-; as system entry 0, and "latch" reads "mapping value" (architecture
-; 2.7.6).
-;
-; Single-entry and non-reentrant; the common transition state is
-; single-depth.  SYS_EXIT never takes this return path: the C dispatcher
-; tears the process down and resumes the parent through the process gate.
-;
-; Register clobbers are documented per routine.  Nothing here exposes SDCC
-; calling conventions to syscall callers.
-; -----------------------------------------------------------------------------
+; KonaOS Mk2 native syscall gate and dispatch boundary.
+; RST 30h enters from the working context: A is the syscall number, HL the
+; page-zero argument block and SP the caller stack. The gate saves exact
+; IFF/SP/mapping state, switches to its common stack before selecting the
+; system context and lends the caller page zero at system entry 0.
+; Return restores the caller's exact image, SP and IFF, preserves BC/DE/IX/IY
+; and publishes A/error, HL/result and carry. Enabled return uses EI; RET.
+; SYS_EXIT instead tears down the child and resumes its saved parent.
+; All crossing instructions and state remain in common memory.
 
 	.module syscall_entry
 	.include "hardware.inc"
@@ -66,7 +39,7 @@
 ;
 ; An RST has already pushed the return PC on the caller's stack, which may
 ; be anywhere in the selected application bank and may disappear above
-; 1FFFh once mode 11 is entered.  The gate therefore never pushes before
+; 1FFFh once system context is entered.  The gate therefore never pushes before
 ; switching stacks.
 ;
 ; Clobbers: none observable (see ABI); internally AF/HL/C/SP.
@@ -108,14 +81,8 @@ entry_iff1:
 	ld	a,(kos_gate_saved_a)
 	push	af			; syscall number for the dispatcher
 
-	; Save the caller's exact mapping and enter the system mapping with
-	; the caller's low page visible (the argument block).  A caller that
-	; is not a program takes the defined common-resident fatal path
-	; rather than returning through an unsafe mapping.  Mk1: mode 10 over
-	; an application bank 0-6, then OS mode over that bank with the page
-	; field cleared, so the whole bank-7 decode is visible (architecture
-	; 4.2: the gate is P-normalizing).  Mk2: the working bank, its page 0
-	; mapped as system entry 0 (architecture 2.7.3).
+	; Preserve the caller image and lend its page zero at system entry 0.
+	; A system-context caller takes the common fatal path.
 	KOS_MAP_GATE_ENTER kos_gate_saved_latch, __kos_mode_fault
 
 	; The body runs under the caller's interrupt state: the CTC holds one
@@ -131,7 +98,7 @@ entry_iff1:
 	ei
 003$:
 
-	; Restore the syscall inputs; bank 7 is visible at 2000h-DFFFh.
+	; Restore the syscall inputs; the nucleus is visible at 2000h-DFFFh.
 	pop	af
 	pop	hl
 
@@ -197,7 +164,7 @@ entry_iff1:
 	.area _CODE
 
 ; ---------------------------------------------------------------------------
-; kos_syscall_dispatch - bank-7 boundary that converts the stable register
+; kos_syscall_dispatch - nucleus boundary that converts the stable register
 ; ABI to the internal (private) C calling convention.
 ;
 ; In:  A = syscall number, HL = argument block pointer.

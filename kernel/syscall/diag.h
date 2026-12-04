@@ -1,18 +1,6 @@
-/* KonaOS diagnostic syscalls (kernel-internal interface).
- *
- * The stable syscall numbers are declared in abi/kos/syscall.h; this
- * header is the private contract between
- * the dispatcher (kernel/syscall.c), the diagnostic bodies
- * (kernel/syscall/diag.c), and the bank-7 port helpers
- * (kernel/syscall/diag_io.asm).  It is not part of the native ABI.
- *
- * Every driver validates its complete argument block before touching
- * caller memory or device state, publishes its result through the common
- * dispatcher result state, and leaves failures side-effect free.  Memory
- * transfers reuse the checked copy gate (kernel/memory/user_copy.asm),
- * which restores the exact active latch, SP, and IFF state; the port
- * helpers do not modify the latch at all.
- */
+/* Diagnostic syscalls validate complete argument blocks before touching
+ * state. Memory transfers use kernel/memory/mk2/page_copy.asm and the
+ * caller page list; port helpers leave mapping unchanged. */
 
 #ifndef KONAOS_KERNEL_SYSCALL_DIAG_H
 #define KONAOS_KERNEL_SYSCALL_DIAG_H
@@ -25,15 +13,9 @@ uint8_t kos_syscall_block_ok(uint16_t addr, uint16_t len);
 void kos_syscall_success(uint16_t result);
 void kos_syscall_error(uint8_t err);
 
-/* Copy-gate helpers shared with every syscall body that moves caller
- * bytes.  They move one bounded chunk between the caller buffer and the
- * common-resident staging buffer; the driver owns the chunking.  The
- * buffer's bank follows the buffer-identity rule (kernel/syscall.c
- * `kos_syscall_buffer_bank`), so an address behind the mode-10 aperture
- * reads or writes the far bank.  `kos_syscall_buffer_ok` checks the
- * 0100h-DFFFh user-buffer window and refuses a buffer crossing the
- * aperture boundary.  KOS_SYSCALL_STAGE_SIZE mirrors
- * kernel/memory/user_copy.asm. */
+/* Bounded transfer helpers between caller pages and nucleus staging.
+ * kos_syscall_buffer_ok checks 0100h-DFFFh and arithmetic bounds. The
+ * caller page list preserves buffer identity across DATA/CODE zones. */
 #define KOS_SYSCALL_STAGE_SIZE 64u
 uint8_t kos_syscall_bank_read(uint16_t user_src, uint16_t length);
 uint8_t kos_syscall_bank_write(uint16_t user_dst, uint16_t length);

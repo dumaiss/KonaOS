@@ -498,24 +498,59 @@ class TestStrictEntryWrites(unittest.TestCase):
         self.assertEqual(loose.entries[5], 0x45)
 
 
-class TestBoardSelection(unittest.TestCase):
-    def test_mk1_is_the_default_and_keeps_its_latch(self):
-        z = Z80(bytes(0x10000), bytes(0x10000))
-        self.assertEqual(z.board, "mk1")
-        self.assertIsNone(z.mapper)
-        self.assertEqual(z.latch, 0)
+class TestMapperParity(unittest.TestCase):
+    def test_python_and_c_dat_ports_reset_and_memory_agree(self):
+        # Python board operations mirror the LS612; C executes OUT (C),A.
+        # Keep instruction fetch in pass-mode ROM for each independent write.
+        py = z80sim.Machine(bytes(OUT_C_A), b"", mapper_strict=False)
+        z = Z80(bytes(OUT_C_A), b"", mapper_strict=False)
+        for reset in range(3):
+            py.board_reset()
+            z.board_reset()
+            self.assertEqual(list(py.mapper.entries), list(z.mapper.entries))
+            for port in range(0x10000):
+                if port & 0xFF > 0x0F:
+                    continue
+                value = (port * 37 + reset) & 0xFF
+                py.mapper.map_enable = z.mapper.map_enable = 0
+                py.io_high = port >> 8
+                py.io_out(port, value)
+                z.pc, z.bc, z.a = 0, port, value
+                z.step()
+                self.assertEqual(list(py.mapper.entries), list(z.mapper.entries))
+                self.assertEqual((py.mapper.dat_bank, py.mapper.map_enable),
+                                 (z.mapper.dat_bank, z.mapper.map_enable))
+            for bank in range(2):
+                py.mapper.dat_bank = z.mapper.dat_bank = bank
+                for enabled in range(2):
+                    py.mapper.map_enable = z.mapper.map_enable = enabled
+                    for la in range(0, 0x10000, 127):
+                        self.assertEqual(py.mapper.translate(la), z.mapper.translate(la))
+                        py.wr(la, la & 0xFF)
+                        z.wr(la, la & 0xFF)
+                        self.assertEqual(py.rd(la), z.rd(la))
+            self.assertEqual(py.phys, z.phys)
 
-    def test_mk2_has_no_mk1_latch(self):
+
+class TestBoardSelection(unittest.TestCase):
+    def test_machine_has_only_physical_memory(self):
         z = make(HALT)
         self.assertFalse(hasattr(z, "latch"))
         self.assertFalse(hasattr(z, "decoder"))
-        with self.assertRaises(SystemExit):
-            z.bank_of(0)
+        self.assertFalse(hasattr(z, "bank_of"))
+        self.assertFalse(hasattr(z, "banks"))
         # Port 00h is mapper entry 0 here, never a latch.
         z = make(ld_a(0x21) + out_n(0x00) + HALT)
         go(z)
         self.assertEqual(z.mapper.entries[0], 0x21)
         self.assertFalse(hasattr(z, "latch"))
+
+    def test_mk2_is_the_default(self):
+        z = Z80(b"\x76", b"")
+        self.assertEqual(z.board, "mk2")
+        self.assertEqual(z.mapper.map_enable, 0)
+        self.assertEqual(z.rd(0), 0x76)
+        self.assertEqual(z.run(1, halt=True), ("halt", 1))
 
     def test_unknown_board_is_rejected(self):
         with self.assertRaises(ValueError):

@@ -4,7 +4,7 @@
 ; leaves it: the TMS-era register baseline (R#8 64K DRAM, R#25 with the
 ; WAIT state), the 16-entry ColecoVision palette and, last, the board's
 ; VDP interrupt routed to the NMI.  It returns with interrupts masked; the
-; console must not draw afterwards.  Both handoffs call it before the
+; console must not draw afterwards.  The personality handoff calls it before the
 ; memory switch.
 
 	.module colecogo_video

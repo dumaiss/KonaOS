@@ -17,9 +17,6 @@ in without the NMI.  Every boundary of every sequence also satisfies the
 NMI rule's ordering: a mirror differs from the hardware only by the value
 the next mapper write installs.
 
-The Mk1 gate harness (mk1gate.ihx: the same gate sources assembled for
-Mk1) runs the same null call for the gate measurement.
-
 The executable-zone pair (build-mk2trans/exec, the Exec classes) is the
 same kernel sources around the production view and activation operations
 with an SDCC-compiled program, the SDK's veneer engine and three CODE
@@ -27,13 +24,14 @@ overlays: conventions, nesting, refusals, lifetimes, NMI, IRQ and event
 injection at every instruction, the low-stack layouts and the owner's R1
 limits (proof.json, written by `make mk2trans`).
 
-Skipped when the images have not been built.
+The named native build artifacts are required prerequisites.
 """
 
 import os
 import re
 import sys
 import unittest
+from tests.required import require
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -49,8 +47,6 @@ from z80sim import Ctc, StopSet, Z80  # noqa: E402
 BUILD = os.path.join(ROOT, "build-mk2trans")
 IMAGE = os.path.join(BUILD, "mk2trans.bin")
 MAP = os.path.join(BUILD, "mk2trans.map")
-MK1_IHX = os.path.join(BUILD, "mk1gate.ihx")
-MK1_MAP = os.path.join(BUILD, "mk1gate.map")
 LIMIT = 4000000
 
 PAGE = 0x2000
@@ -81,7 +77,7 @@ EINVAL, EBUSY = 0x02, 0x04
 VIEW_OPEN = 0x80
 
 # The Mk2 event frame (kernel/event/event_common.asm EVENT_FRAME_SIZE;
-# Mk1's is 24, tests/test_events.py).
+# tests/test_events.py).
 FRAME_SIZE = 22
 SYS_SUM, SYS_FAIL, SYS_LOAD, SYS_EVENT_RETURN = 1, 2, 3, 4
 SYS_SPIN, SYS_REMAP, SYS_POST, SYS_NOP = 5, 6, 7, 8
@@ -117,7 +113,7 @@ def snapshot(z):
     return regs, hardware(z), mirror(z), cached(z)
 
 
-@unittest.skipUnless(os.path.isfile(IMAGE), "make mk2trans builds the image")
+@require(os.path.isfile(IMAGE), "make mk2trans builds the image")
 class Mk2Case(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -691,13 +687,11 @@ class TestNmiInjection(Mk2Case):
                     self.assertEqual(self.final(z), expect)
 
 
-@unittest.skipUnless(os.path.isfile(IMAGE) and os.path.isfile(MK1_IHX),
-                     "make mk2trans builds the images")
 class TestGateCost(Mk2Case):
-    """The null call's round trip on both boards, on one harness: the
+    """The native null call's round trip: the
     T-states from the caller's RST 30h to its next instruction, less the
-    dispatcher body (the same stub on both).  Informational numbers; the
-    test checks that both gates return exactly."""
+    dispatcher body (the stub dispatcher).  Informational numbers; the
+    test checks that the gate returns exactly."""
 
     def body_and_total(self, z, call, back, syms):
         dispatch = syms["_kernel_syscall_dispatch"]
@@ -712,39 +706,17 @@ class TestGateCost(Mk2Case):
         self.assertEqual(z.pc, back)
         return z.tstates - start - body
 
-    def mk1_board(self):
-        image = bytearray(0x10000)
-        with open(MK1_IHX) as handle:
-            for line in handle:
-                count = int(line[1:3], 16)
-                addr = int(line[3:7], 16)
-                if int(line[7:9], 16) == 0:
-                    image[addr:addr + count] = bytes.fromhex(
-                        line[9:9 + 2 * count])
-        bank0 = bytearray(0x10000)
-        bank0[0x0000:0x2000] = image[0x0000:0x2000]
-        bank0[0xE000:] = image[0xE000:]
-        bank7 = bytearray(0x10000)
-        bank7[0x2000:0xE000] = image[0x2000:0xE000]
-        z = Z80(bytes(bank0), bytes(bank7))
-        z.latch = 0x10                 # mode 10 over bank 0
-        z.sp = 0xC000
-        z.iff1 = z.iff2 = True
-        return z
-
-    def test_both_gates_round_trip(self):
+    def test_gate_round_trip(self):
         z = self.boot()
         self.set_regs(z, 1)
         z.a, z.h, z.l = SYS_NOP, ARGS >> 8, ARGS & 0xFF
         z.iff1 = z.iff2 = True
+        caller_sp = z.sp
         mk2 = self.body_and_total(z, self.sym("p_call"),
                                   self.sym("p_return"), self.syms)
-        mk1syms = z80sim.read_symbols(MK1_MAP)
-        z1 = self.mk1_board()
-        mk1 = self.body_and_total(z1, mk1syms["m1_call"],
-                                  mk1syms["m1_return"], mk1syms)
-        self.assertEqual((z1.latch, z1.sp), (0x10, 0xC000))
-        self.assertGreater(mk2, mk1)
+        self.assertGreater(mk2, 0)
+        self.assertEqual(z.sp, caller_sp)
+        self.assertEqual((z.mapper.dat_bank, z.mapper.map_enable), (1, 1))
 
 
 # ---- the executable-zone pair (build-mk2trans/exec) -----------------------
@@ -783,7 +755,7 @@ def function(text, name):
     return match.group(1)
 
 
-@unittest.skipUnless(xpsim.built(), "make mk2trans builds the images")
+@require(xpsim.built(), "make mk2trans builds the images")
 class ExecCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

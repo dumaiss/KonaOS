@@ -6,7 +6,7 @@ Two builds of one script interpreter (tests/zvm/harness.c):
   test` does), run as a process;
 * the target: the Z80 assembly core (libzvm/src/z80/*.asm) linked with
   the interpreter and tests/zvm/target_rt.asm at fixed addresses, run in
-  tests/z80sim.py in the flat 64 KiB mode.  The test performs the story
+  tests/z80sim.py with an explicit Mk2 SRAM map.  The test performs the story
   backend's byte and page callbacks at their stops: the page callback
   lends 8 KiB regions of the story at C000h (one window, like West of
   House's story zone) and counts the switches.  The view vector (RST 28h
@@ -37,7 +37,8 @@ ROOT = HERE.parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
 sys.path.insert(0, str(ROOT / "tools"))
 import ihx  # noqa: E402
-from z80sim import StopSet, Z80  # noqa: E402
+from cpu_fixture import flat_machine, flat_memory
+from z80sim import StopSet  # noqa: E402
 
 LIBZVM = Path(os.environ.get("WOH_LIBZVM", ROOT.parent / "WestOfHouse/libzvm"))
 SDCC_LIB = Path(os.environ.get("SDCC_Z80_LIB", "/usr/share/sdcc/lib/z80"))
@@ -124,8 +125,7 @@ class Run:
         mem[SCRIPT_AT:SCRIPT_AT + len(script)] = script
         flat = story[:WINDOW - STORY_AT]
         mem[STORY_AT:STORY_AT + len(flat)] = flat
-        z = Z80(bytes(mem), bytes(0x10000))
-        z.latch = 0x08
+        z = flat_machine(mem)
         z.pc = s["_start"]
         self.z = z
         self.story = bytearray(story)
@@ -139,13 +139,13 @@ class Run:
         self.enters = self.leaves = 0
         self.cookie = 0x80
         if resident:
-            z.bank0[RES_BASE:RES_BASE + resident] = bytes([JUNK]) * resident
+            flat_memory(z)[RES_BASE:RES_BASE + resident] = bytes([JUNK]) * resident
         stops = StopSet([s["_hb_read"], s["_hb_write"], s["_hb_page"],
                          s["_hb_close"], s["_hb_dump"], 0x0028])
         gen, scope = s["_hb_gen"], s["_hb_scope"]
         again = False   # continue at a stop that returns by itself
         while True:
-            reason, _ = z.run(limit, stops, None, not again, None, True)
+            reason, _ = z.run(limit, stops, check_first=not again, halt=True)
             again = False
             if reason == "halt" or z.halted:
                 break
@@ -192,7 +192,7 @@ class Run:
                     if region != self.shown:
                         self._writeback()
                         data = bytes(self.story[region * REGION:(region + 1) * REGION])
-                        z.bank0[WINDOW:WINDOW + REGION] = data.ljust(REGION, b"\0")
+                        flat_memory(z)[WINDOW:WINDOW + REGION] = data.ljust(REGION, b"\0")
                         self.shown = region
                         self.switches += 1
                     z.wr(gen, region)
@@ -202,7 +202,7 @@ class Run:
             z.sp = (z.sp + 2 + pop) & 0xFFFF
         self.tstates = z.tstates
         n = z.rd16(s["_result_n"])
-        self.raw = bytes(z.bank0[RESULT_AT:RESULT_AT + n])
+        self.raw = bytes(flat_memory(z)[RESULT_AT:RESULT_AT + n])
         self.records = parse(self.raw, self.internal)
         if self.shown is not None:
             self._writeback()
@@ -220,7 +220,7 @@ class Run:
         n = len(self.resident or b"")
         was = self._shown()
         if was and n:
-            self.resident[:] = z.bank0[RES_BASE:RES_BASE + n]
+            self.resident[:] = flat_memory(z)[RES_BASE:RES_BASE + n]
         if h == 3:
             if l not in (RES_VIEW, COLD_VIEW):
                 raise AssertionError("ENTER of view %d" % l)
@@ -237,7 +237,7 @@ class Run:
         else:
             raise AssertionError("view operation %d" % h)
         if n:
-            z.bank0[RES_BASE:RES_BASE + n] = (bytes(self.resident) if self._shown()
+            flat_memory(z)[RES_BASE:RES_BASE + n] = (bytes(self.resident) if self._shown()
                                               else bytes([JUNK]) * n)
         z.f &= ~1
 
@@ -246,7 +246,7 @@ class Run:
             return
         base = self.shown * REGION
         n = min(REGION, len(self.story) - base)
-        self.story[base:base + n] = bytes(self.z.bank0[WINDOW:WINDOW + n])
+        self.story[base:base + n] = bytes(flat_memory(self.z)[WINDOW:WINDOW + n])
 
     def read_internal(self, target):
         """The core's state in the oracle's form."""

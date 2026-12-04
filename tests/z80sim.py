@@ -3,16 +3,8 @@
 model (`Machine`, its memory and device peers) around the C Z80 core
 (`Z80`, tests/simcore).
 
-Models the banking latch (MEM_DECODER rev 12):
-  mode 00: 0000-FFFF reads from the selected ROM page; writes target the
-           selected SRAM bank (reset copier and ROM-access stub);
-  mode 08: flat view of the selected SRAM bank over the whole 64 KiB;
-           no ROM and no forced bank (MEM_MODE_FLAT);
-  mode 10: 0000-DFFF = bankN, E000+ = bank0 (application);
-  mode 11: 0000-1FFF = bankN, 2000-DFFF = bank7, E000+ = bank0 (OS).
-
-Boot pages 0/1 come from the provided images; the recovery pages 2-7
-are supplied separately (rom_pages) when a replay exercises ROMFS boot.
+Models the LS612 DAT, its reset/pass mode and one 1 MiB physical
+memory array: the lower half is ROM and the upper half is SRAM.
 """
 
 import os
@@ -1597,7 +1589,7 @@ class SerialLink:
     untimed `sio_rx`/`sio_tx` model).
 
     Mirrors the Z80 SIO channel B as the board wires it (Zilog Z80 SIO
-    product specification; `platform/zephyr80/public/hardware.h`): a
+    product specification; `platform/zephyr80mk2/public/hardware.h`): a
     3-byte receive FIFO filled from the receive shift register, a 1-byte
     transmit buffer in front of the transmit shift register, RR0 D0 "a
     byte is received" and D2 "the transmit buffer is empty", and WR5 D1
@@ -2543,101 +2535,6 @@ class Ctc:
                 return
 
 
-class MemoryDecoder:
-    """MEM_DECODER PLD model, revisions 12 and 13.
-
-    Revision 12: mode 11 shows bank 7 at 2000h-DFFFh.  The latch page
-    field D7-D5 only selects the ROM page in mode 00.
-
-    Revision 13 (the programmed baseline, architecture section 2.2): the
-    board bodge wires the same D7-D5 bits to the PLD's PAGE0-PAGE2 inputs.
-    In mode 11 the 6000h-DFFFh window shows the bank selected by the
-    *inverted* page field (page 0 -> bank 7, page 1 -> bank 6, ... page 7
-    -> bank 0), 2000h-5FFFh stays forced to bank 7 and 0000h-1FFFh keeps
-    the bank field.  In mode 10 the 8000h-BFFFh aperture opens only when
-    the page field is non-zero and shows bank 7 - page.  P = 0 is
-    revision 12 in every mode (proven by tests/test_decoder_rev13.py);
-    the simulator therefore defaults to revision 13, and revision 12
-    remains only as the reference the equivalence is proven against.
-
-    The equations below are a direct transcription of the decoder PLD,
-    which lives with its WinCUPL simulation vectors in the hardware
-    project.
-    """
-
-    WINDOW_BASE = 0x6000
-    WINDOW_END = 0xE000
-    APERTURE_BASE = 0x8000
-    APERTURE_END = 0xC000
-
-    def __init__(self, revision=13):
-        if revision not in (12, 13):
-            raise ValueError("unsupported decoder revision %r" % (revision,))
-        self.revision = revision
-
-    def ram_bits(self, addr, latch):
-        """Return (RAM_A16, RAM_A17, RAM_A18) as 0/1, from the equations."""
-        a13 = (addr >> 13) & 1
-        a14 = (addr >> 14) & 1
-        a15 = (addr >> 15) & 1
-        m0 = (latch >> 3) & 1
-        m1 = (latch >> 4) & 1
-        q0 = latch & 1
-        q1 = (latch >> 1) & 1
-        q2 = (latch >> 2) & 1
-        p0 = (latch >> 5) & 1
-        p1 = (latch >> 6) & 1
-        p2 = (latch >> 7) & 1
-
-        if self.revision == 12:
-            common_8k = a15 & a14 & a13
-            os_body = (a13 & (1 - a14)) | (a14 & (1 - a15)) | \
-                      (a15 & (1 - a13))
-            force_bank0 = m1 & common_8k
-            force_b7 = m1 & m0 & os_body
-            a16 = (q0 & (1 - force_bank0)) | force_b7
-            a17 = (q1 & (1 - force_bank0)) | force_b7
-            a18 = (q2 & (1 - force_bank0)) | force_b7
-            return a16, a17, a18
-
-        # Revision 13: the mode-10 aperture overrides the application view.
-        if m1 and not m0 and a15 and not a14 and (p0 | p1 | p2):
-            return 1 - p0, 1 - p1, 1 - p2
-        common_8k = a15 & a14 & a13
-        os_body = (a13 & (1 - a14)) | (a14 & (1 - a15)) | \
-                  (a15 & (1 - a13))
-        window = m1 & m0 & (((1 - a15) & a14 & a13) |
-                            (a15 & (1 - (a14 & a13))))
-        force_bank0 = m1 & common_8k
-        force_b7 = m1 & m0 & os_body & (1 - window)
-        a16 = (q0 & (1 - force_bank0) & (1 - window)) | force_b7 | \
-              ((1 - p0) & window)
-        a17 = (q1 & (1 - force_bank0) & (1 - window)) | force_b7 | \
-              ((1 - p1) & window)
-        a18 = (q2 & (1 - force_bank0) & (1 - window)) | force_b7 | \
-              ((1 - p2) & window)
-        return a16, a17, a18
-
-    def bank_of(self, addr, latch):
-        """SRAM bank backing `addr` in the RAM-only modes (10h/18h)."""
-        a16, a17, a18 = self.ram_bits(addr, latch)
-        return (a18 << 2) | (a17 << 1) | a16
-
-    def window_span(self):
-        """(base, end) of the mode-11 window."""
-        return self.WINDOW_BASE, self.WINDOW_END
-
-    def chip_selects(self, mreq, rd, wr, latch):
-        """(ROM_CS, SRAM_CS) as 1 = selected, from the equations."""
-        m0 = (latch >> 3) & 1
-        m1 = (latch >> 4) & 1
-        rom_read = (1 - m1) & (1 - m0)
-        rom_cs = 1 if (mreq == 0 and rd == 0 and rom_read) else 0
-        sram_cs = 1 if (mreq == 0 and
-                        (wr == 0 or (rd == 0 and not rom_read))) else 0
-        return rom_cs, sram_cs
-
-
 class Mk2Mapper:
     """Zephyr-80 Mk2 memory mapper: the 74LS612 DAT (architecture 2.7).
 
@@ -3197,52 +3094,30 @@ def opcode_cost(z):
 
 
 class Machine:
-    """The simulated board around the CPU: memory (Mk1 banks and ROM pages,
-    or the Mk2 physical array and mapper), the device peers and the port
-    model.  The CPU itself is the C core (tests/simcore): `Z80`, below, is
-    this class with the core's registers, stepping, interrupts and clock.
+    """The Mk2 physical memory, LS612 mapper, device peers and ports.
+
+    The CPU is the C core (tests/simcore): `Z80` supplies its registers,
+    stepping, interrupts and clock.
     """
     Mapper = Mk2Mapper
 
-    def __init__(self, page0, page1, rom_pages=None, decoder_revision=13,
-                 board="mk1", mapper_seed=1, mapper_strict=True):
-        """`board` "mk1" (default): page0/page1 are the 64 KiB boot images
-        and the banking latch decodes memory.  "mk2": the LS612 board;
-        page0 is the ROM content from physical 0 (up to 512 KiB, the rest
-        reads FFh), page1 the SRAM content from physical 80000h (up to
-        512 KiB, the rest FFh); rom_pages is unused and the instance has
-        a `mapper` and `phys` but no latch, banks or decoder;
-        `mapper_strict` is the mapper's strict mode (Mk2Mapper)."""
-        if board not in ("mk1", "mk2"):
+    def __init__(self, page0, page1, board="mk2", mapper_seed=1,
+                 mapper_strict=True):
+        """ROM content at physical 0 and SRAM at 80000h, each up to
+        512 KiB; unspecified bytes read FFh. `mapper_strict` checks
+        wiring-agnostic DAT writes (Mk2Mapper)."""
+        if board != "mk2":
             raise ValueError("unsupported board %r" % (board,))
         self.board = board
-        # The bus byte on A8-A15 during the current IN/OUT (OUT (n),A
-        # drives A there, (C) forms drive B); the Mk2 mapper decodes it.
+        # A8-A15 during IN/OUT: A for (n) forms, B for (C) forms.
         self.io_high = 0
-        if board == "mk2":
-            if rom_pages:
-                raise ValueError("board mk2 takes no rom_pages")
-            half = Mk2Mapper.SRAM_BASE
-            if len(page0) > half or len(page1) > half:
-                raise ValueError("board mk2: image over 512 KiB")
-            self.phys = bytearray([FILL] * Mk2Mapper.PHYS_SIZE)
-            self.phys[0:len(page0)] = page0
-            self.phys[half:half + len(page1)] = page1
-            self.mapper = self._make_mapper(mapper_seed, mapper_strict)
-            self.rd = self._rd_mk2
-            self.wr = self._wr_mk2
-        else:
-            self.mapper = None
-            self.bank0 = bytearray(page0)
-            self.bank7 = bytearray(page1)
-            self.banks = {n: bytearray([FILL] * SZ) for n in range(1, 7)}
-            # ROM images for the ROM-read modes.  Page 0/1 mirror the
-            # boot images; recovery pages are provided by the caller.
-            self.rom = {0: bytearray(page0), 1: bytearray(page1)}
-            if rom_pages:
-                for number, data in rom_pages.items():
-                    self.rom[number] = bytearray(data)
-            self.latch = 0x00
+        half = Mk2Mapper.SRAM_BASE
+        if len(page0) > half or len(page1) > half:
+            raise ValueError("board mk2: image over 512 KiB")
+        self.phys = bytearray([FILL] * Mk2Mapper.PHYS_SIZE)
+        self.phys[0:len(page0)] = page0
+        self.phys[half:half + len(page1)] = page1
+        self.mapper = self._make_mapper(mapper_seed, mapper_strict)
         self.pc = 0
         self.sp = 0
         self.a = self.f = 0
@@ -3278,11 +3153,6 @@ class Machine:
         self.im = 0
         self.int_pending = False
         self.int_vector = 0
-        # Banking-latch decoder model (MEM_DECODER revision 13; revision
-        # 12 remains as the reference the P = 0 equivalence is proven
-        # against).  Mk2 has the mapper instead.
-        if board == "mk1":
-            self.decoder = MemoryDecoder(decoder_revision)
         # SIO0/B emulation (ports 22h data / 23h control).  Bytes written
         # to the data port are captured in sio_tx; bytes queued in sio_rx
         # are returned by data-port reads and make RR0's RX-available bit
@@ -3316,11 +3186,8 @@ class Machine:
     def io_in(self, port):
         """Read one I/O port (the single port model for IN forms)."""
         port &= 0xFF
-        if self.mapper is not None:
-            if port <= Mk2Mapper.CONTROL_LOW:
-                return 0xFF          # the mapper has no readback
-        elif port == 0x00:
-            return self.latch
+        if port <= Mk2Mapper.CONTROL_LOW:
+            return 0xFF              # the mapper has no readback
         if self.vdp_peer is not None and 0xA0 <= port <= 0xA4:
             self.vdp_peer.now = self.tstates
             if port == V9958Peer.PORT_DATA:
@@ -3362,10 +3229,8 @@ class Machine:
         value &= 0xFF
         if port == self._stop_out_port:
             self._out_hit = True
-        if self.mapper is not None and port <= Mk2Mapper.CONTROL_LOW:
+        if port <= Mk2Mapper.CONTROL_LOW:
             self.mapper.io_write((self.io_high << 8) | port, value)
-        elif port == 0x00 and self.mapper is None:
-            self.latch = value
         elif self.vdp_peer is not None and 0xA0 <= port <= 0xA4:
             self.vdp_peer.now = self.tstates
             if port == V9958Peer.PORT_DATA:
@@ -3415,9 +3280,7 @@ class Machine:
     def board_reset(self):
         """The Z80 /RESET: PC, I, IM and both IFFs zero, HALT left,
         pending INT and NMI dropped, the RT clock stopped, and the CPU
-        board's memory decode back to its reset view (Mk2: the mapper's
-        reset, architecture 2.7.5; Mk1: latch 00h, docs/boot.md section
-        2).  The other registers keep their values (undefined after a
+        mapper back to its reset view (architecture 2.7.5).  The other registers keep their values (undefined after a
         reset).  Not modelled: R, and the reset of the peripheral cards."""
         self.pc = 0
         self.i = 0
@@ -3430,10 +3293,7 @@ class Machine:
         self.nmi_pending = False
         self.rt_hz = 0
         self.rt_acc = 0
-        if self.mapper is not None:
-            self.mapper.reset()
-        else:
-            self.latch = 0x00
+        self.mapper.reset()
 
     # ---- interrupts ----
     def assert_int(self, vector):
@@ -3448,58 +3308,19 @@ class Machine:
 
 
     # ---- memory mapping ----
-    def _sram(self, bank):
-        if bank == 0:
-            return self.bank0
-        if bank == 7:
-            return self.bank7
-        return self.banks[bank]
-
     def _make_mapper(self, seed, strict):
         return Mk2Mapper(seed, strict)
 
-    def _rd_mk2(self, addr):
+    def rd(self, addr):
         return self.phys[self.mapper.physical(addr)]
 
-    def _wr_mk2(self, addr, v):
+    def wr(self, addr, v):
         pa = self.mapper.physical(addr)
         if pa >= Mk2Mapper.SRAM_BASE:      # ROM writes are ignored
             self.phys[pa] = v & 0xFF
 
-    def bank_of(self, addr):
-        """SRAM bank backing `addr` in the RAM-only modes (10h/18h)."""
-        if self.mapper is not None:
-            raise SystemExit("sim: bank_of is Mk1 only; use mapper.translate")
-        mode = self.latch & 0x18
-        bank = self.latch & 0x07
-        if addr >= 0xE000:
-            return 0
-        if mode in (0x10, 0x18):
-            # Application and OS modes: the decoder answers, so the
-            # mode-10 far aperture and the mode-11 window are modelled.
-            return self.decoder.bank_of(addr, self.latch)
-        raise SystemExit("sim: bank_of unsupported mode %02Xh" % mode)
-
-    def rd(self, addr):
-        mode = self.latch & 0x18
-        if mode == 0x00:
-            # ROM access: every read (including instruction fetch) is the
-            # selected ROM page; writes still land in the selected bank.
-            return self.rom[(self.latch >> 5) & 0x07][addr]
-        if mode == 0x08:
-            # Flat SRAM: the selected bank over the whole address space.
-            return self._sram(self.latch & 0x07)[addr]
-        return self._sram(self.bank_of(addr))[addr]
-
     def rd16(self, addr):
         return self.rd(addr) | (self.rd((addr + 1) & 0xFFFF) << 8)
-
-    def wr(self, addr, v):
-        mode = self.latch & 0x18
-        if mode in (0x00, 0x08):
-            self._sram(self.latch & 0x07)[addr] = v & 0xFF
-            return
-        self._sram(self.bank_of(addr))[addr] = v & 0xFF
 
     def wr16(self, addr, v):
         self.wr(addr, v & 0xFF)
@@ -3566,11 +3387,6 @@ class Machine:
 
 
 
-# The nucleus mapping (mode 11, page field zero) the serial connect delay
-# is written for; see skip_serial_connect_delay().
-SERIAL_CONNECT_DELAY_LATCH = 0x18
-
-
 class StopSet:
     """PC stops for `Z80.run`: the addresses, and their 65536-bit map
     for the C core."""
@@ -3587,25 +3403,6 @@ class StopSet:
 
     def __bool__(self):
         return bool(self.addresses)
-
-
-def skip_serial_connect_delay(cpu, delay_address):
-    """Skip the kernel's ~1 s serial connect spin; True when it fired.
-
-    `_kernel_serial_connect_delay` is a pure CPU spin (no I/O), and every
-    replay returns from it instead of burning the wall-clock delay.  The
-    address is only that spin while the nucleus is mapped: latch 18h is
-    mode 11 with the page field at zero, which puts bank 7 in the
-    6000h-DFFFh window.  With bank 6 in the window - the mode-10 driver
-    boot gate and the mode-11 driver calls - the same PC is
-    mid-instruction of a resident-driver image, so the skip must not
-    fire there; popping the stack in the middle of driver code corrupts
-    the loader.
-    """
-    if cpu.latch == SERIAL_CONNECT_DELAY_LATCH and cpu.pc == delay_address:
-        cpu.pc = cpu.pop16()
-        return True
-    return False
 
 
 # The CPU: the C core (tests/simcore, built by `make` or `make sim-core`)

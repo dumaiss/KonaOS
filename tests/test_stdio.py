@@ -96,6 +96,9 @@ STRING_ASM = [_source(os.path.join("klibc", "strlen.asm")),
               _source(os.path.join("klibc", "memcpy.asm"))]
 
 
+from cpu_fixture import flat_machine
+
+
 class SdkProbe:
     """One probe program: SDK members + the probe's own sources + an
     entry, linked and run in the host Z80."""
@@ -149,13 +152,7 @@ class SdkProbe:
         mem = bytearray(0x10000)
         for address, byte in image.items():
             mem[address] = byte
-        # Mode 11 maps 0x0000-0x1FFF to bank 0 and the rest of the RAM
-        # window to bank 7, so the linked image (code from 0x015D, data
-        # after it) is handed to both: every address lands in the bank the
-        # machine reads it from.
-        flat = bytes(mem)
-        z = Z80(flat, flat)
-        z.latch = 0x18    # mode 11
+        z = flat_machine(bytes(mem))
         z.sp = 0xE000
         z.pc = self.syms["_start"]
         for _ in range(limit):
@@ -165,28 +162,22 @@ class SdkProbe:
         self.machine = z
         return self
 
-    def ram(self, name):
-        address = self.syms[name]
-        return self.machine._sram(self.machine.bank_of(address))
-
     def byte(self, name):
-        return self.ram(name)[self.syms[name]]
+        return self.machine.rd(self.syms[name])
 
     def word(self, name):
         base = self.syms[name]
-        bank = self.ram(name)
-        return bank[base] | (bank[base + 1] << 8)
+        return self.machine.rd(base) | (self.machine.rd(base + 1) << 8)
 
     def long(self, name):
-        bank = self.ram(name)
         base = self.syms[name]
-        return (bank[base] | (bank[base + 1] << 8) |
-                (bank[base + 2] << 16) | (bank[base + 3] << 24))
+        return sum(self.machine.rd(base + index) << (8 * index)
+                   for index in range(4))
 
     def text(self, name, length_name):
-        bank = self.ram(name)
         base = self.syms[name]
-        return bytes(bank[base:base + self.word(length_name)])
+        return bytes(self.machine.rd(base + index)
+                     for index in range(self.word(length_name)))
 
 
 class ProbeTestBase(unittest.TestCase):
@@ -196,10 +187,7 @@ class ProbeTestBase(unittest.TestCase):
 
     def labels(self, probe):
         """The probe's case log: {label: passed}."""
-        bank = probe.ram("_probe_log")
-        base = probe.syms["_probe_log"]
-        length = probe.word("_probe_log_len")
-        text = bytes(bank[base:base + length]).decode("ascii")
+        text = probe.text("_probe_log", "_probe_log_len").decode("ascii")
         result = {}
         for line in text.splitlines():
             label, mark = line[:-1], line[-1]

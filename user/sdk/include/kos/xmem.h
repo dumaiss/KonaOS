@@ -1,24 +1,8 @@
-/* KonaOS SDK: extended-memory objects, views and the far aperture.
+/* KonaOS SDK: extended-memory objects and views.
  *
- * The native family is the ABI's kos/xmem.h (SYS_XMEM_ALLOC / _FREE / _READ /
- * _WRITE / _INFO, Zephyr-80 _MAP, Mk2 VIEW_PREPARE / _RELEASE).  These
- * wrappers return a non-negative result or the negated native error code,
- * exactly like the other libkos clients.
- *
- * On Zephyr-80 Mk2 a program shows an object through views in its data
- * zones (below); there is no aperture.  On Zephyr-80 a mappable object
- * can be opened through the far aperture (8000h-BFFFh):
- * `xmap` returns the token and the object's address, and
- * `aperture_open` opens the aperture onto the token and returns the
- * token in force before, which `aperture_close` restores.  The token is
- * the latch value.  While the aperture is open, plain pointer
- * accesses in 8000h-BFFFh reach the object - and every syscall buffer in
- * that range belongs to the object too (the buffer-identity rule), so a
- * path or read/write buffer inside the aperture names the object, not
- * the program's own memory.
- *
- * Ordinary programs that never map anything keep their whole 56 KiB and
- * need none of this.
+ * The native allocation/copy/info and view wrappers return a non-negative
+ * result or the negated native error code. Views show object pages in the
+ * program's declared data zones; buffer identity follows the current mapping.
  */
 
 #ifndef KOS_SDK_XMEM_H
@@ -44,26 +28,14 @@ int xfree(unsigned int handle);
  * an object of up to 128 KiB is reachable (a larger offset is
  * -KOS_EINVAL); a request that leaves the object is -KOS_EINVAL before
  * any byte moves. */
-#if defined(KOS_BOARD_MK2)
 int xread(unsigned int handle, unsigned long offset, void *buffer,
 		  unsigned int length);
 int xwrite(unsigned int handle, unsigned long offset,
 		   const void *buffer, unsigned int length);
-#else
-int xread(unsigned int handle, unsigned int offset, void *buffer,
-		  unsigned int length);
-int xwrite(unsigned int handle, unsigned int offset,
-		   const void *buffer, unsigned int length);
-#endif
 
 /* The object's logical description into `out`.  Returns 0 or -errno. */
 int xinfo(unsigned int handle, struct kos_xmem_info *out);
 
-#if !defined(KOS_BOARD_MK2)
-/* Map a mappable object: returns the aperture token or -errno, and
- * `*address` receives the object's address in the aperture. */
-int xmap(unsigned int handle, unsigned int *address);
-#endif
 
 /* Hand the machine to another personality (Zephyr-80 Mk2): the 64 KiB
  * space becomes `count` (KOS_PERSONALITY_PAGES) object pages, record n
@@ -71,20 +43,13 @@ int xmap(unsigned int handle, unsigned int *address);
  * masked and IM 1, KonaOS's interrupt and NMI sources stopped.  It does
  * not return; leaving takes a reset.  A refused list returns -KOS_EINVAL
  * with KonaOS intact (a wrong count, a freed or foreign handle, a page
- * past its object); Mk1 returns -KOS_ENOSYS.  Video is the program's: it
+ * past its object). Video is the program's: it
  * leaves the display as the personality needs it before the call,
  * and nothing may draw on the console after that. */
 int personality(const struct kos_personality_page *pages, unsigned char count,
 		unsigned int entry);
 
-#if !defined(KOS_BOARD_MK2)
-/* Open the aperture onto a mapped object: returns the token in force
- * before.  Close restores that mapping exactly.  Both keep DE and HL. */
-unsigned char aperture_open(unsigned char token);
-void aperture_close(unsigned char previous);
-#endif
 
-#if defined(KOS_BOARD_MK2)
 /* Views (Zephyr-80 Mk2): a range of one of the program's objects shown in
  * one of its data zones (ZONES=, the generated zones.h names them).
  * `xview` prepares the view of `length` bytes from `offset` in zone
@@ -130,6 +95,5 @@ int vopen(const struct kview *v);
 int vclose(const struct kview *v);
 int vreplace(const struct kview *top, const struct kview *v);
 int vfree(struct kview *v);
-#endif
 
 #endif /* KOS_SDK_XMEM_H */

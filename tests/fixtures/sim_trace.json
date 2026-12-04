@@ -1,6 +1,6 @@
 {
   "opcode-fuzz": {
-    "sha256": "5c73b6ea7603a0a61139e9d42f9816a0f802a45c543e30200c6cebcdd95e1750",
+    "sha256": "7b1cb36ae00dab1c8cdc7dba3b8bd9fccf8fc84f1ff932658787bfe6480a25b0",
     "steps": 200000
   }
 }

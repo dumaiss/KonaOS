@@ -1,5 +1,4 @@
-"""Focused KonaCommander TUI/navigation smoke on the production image of
-BOARD (mk2 by default, mk1)."""
+"""Focused KonaCommander TUI replay on the native Mk2 production image."""
 
 import importlib.util
 import json
@@ -145,13 +144,13 @@ class CommanderTuiSmoke(unittest.TestCase):
 
     @staticmethod
     def write_length(replay, z, dispatch):
-        if z.pc != dispatch or not in_driver(replay, z) or z.rd(z.hl) != 0:
+        if z.pc != dispatch or not in_driver(z, replay.syms, dispatch) or z.rd(z.hl) != 0:
             return None
         return z.rd16((z.hl + 4) & 0xFFFF)
 
     @staticmethod
     def render_length(replay, z, dispatch):
-        if z.pc != dispatch or not in_driver(replay, z) or z.rd(z.hl) != 6:
+        if z.pc != dispatch or not in_driver(z, replay.syms, dispatch) or z.rd(z.hl) != 6:
             return None
         return z.rd16((z.hl + 4) & 0xFFFF)
 

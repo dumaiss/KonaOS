@@ -6,7 +6,7 @@
 # image boots the very programs the standalone SDK ships, so a broken
 # example fails this image too.
 #
-#   make build/user/hello.exe     build the demo in the production tree
+#   make build-mk2/sys/user/hello.exe     build the demo in the production tree
 #   make helloworld-image         boot it as /system/hello.exe
 #
 # STAGE=1 copies the packed program into $(MODULES) so the selected
@@ -15,14 +15,8 @@
 
 $(eval $(call exe_program,hello,user/sdk/examples,hello.c,STACK=256,STAGE=1))
 
-# Far-code demo: fardemo_far.c is linked at 8000h as segment 1 - on
-# Zephyr-80 the _FAR1 area, one FAR_CODE segment; on Zephyr-80 Mk2 the
-# CODE segment `far` of the CODE zone `exec`.
-ifeq ($(BOARD),mk2)
+# Far-code demo: fardemo_far.c is linked at 8000h as segment 1,
+# the CODE segment `far` of the CODE zone `exec`.
 $(eval $(call exe_program,fardemo,user/sdk/examples,\
 	fardemo.c fardemo_far.c,STACK=256,STAGE=1,\
 	ZONES=exec=4+2/code,OVERLAYS=far@exec,PLACE=fardemo_far.c=far))
-else
-$(eval $(call exe_program,fardemo,user/sdk/examples,fardemo.c,\
-	FAR1=fardemo_far.c,STACK=256,STAGE=1))
-endif

@@ -36,6 +36,7 @@ import tarfile
 import tempfile
 import shutil
 import unittest
+from tests.required import require
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -68,7 +69,7 @@ RETIRED_SYMBOLS = re.compile(
     r"farunmap|kos_far_\w+|kos_dat_home|kos_xmem_map|kos_seg_map)\b")
 
 
-@unittest.skipUnless(built("ezaccept", "ezlow"),
+@require(built("ezaccept", "ezlow"),
                      "make BOARD=mk2 builds the ezaccept programs")
 class TestExecZones(Mk2ProgramCase):
     def pools(self, z):
@@ -125,7 +126,7 @@ class TestExecZones(Mk2ProgramCase):
         self.assertIn("ezaccept: PASS",
                       self.run_line(z, "/fs/ezaccept.exe", limit=BUDGET))
 
-    @unittest.skipUnless(built("ezdyn"), "make BOARD=mk2 builds ezdyn")
+    @require(built("ezdyn"), "make BOARD=mk2 builds ezdyn")
     def test_a_data_only_segment_is_entered_by_permanent_code(self):
         header = exepack.parse_header(program("ezdyn"))
         self.assertEqual(header["zones"][0],
@@ -205,7 +206,7 @@ DKKOS = os.path.join(ROOT, "UserSoftware", "DonkeyKong", "build", "user",
                      "dkkos.exe")
 
 
-@unittest.skipUnless(os.path.isfile(DKKOS),
+@require(os.path.isfile(DKKOS),
                      "make -C UserSoftware/DonkeyKong BOARD=mk2 builds dkkos")
 class TestDonkeyKongCartridge(Mk2ProgramCase):
     """DonkeyKongKos's cartridge at 8000h-BFFFh is one view of the
@@ -255,7 +256,7 @@ class TestDonkeyKongCartridge(Mk2ProgramCase):
 class TestRetirement(unittest.TestCase):
     """The Mk2 interface carries one mapping model: no far window."""
 
-    @unittest.skipUnless(os.path.isfile(SDK_TARBALL),
+    @require(os.path.isfile(SDK_TARBALL),
                          "make sdk BOARD=mk2 builds the Mk2 SDK")
     def test_the_mk2_sdk_has_no_far_window(self):
         tmp = tempfile.mkdtemp(prefix="kos-ez-sdk-")
@@ -286,7 +287,7 @@ class TestRetirement(unittest.TestCase):
         self.assertIn("_vreplace", names)
         self.assertIn("kos_seg_start", names)
 
-    @unittest.skipUnless(os.path.isdir(USER), "make BOARD=mk2 builds")
+    @require(os.path.isdir(USER), "make BOARD=mk2 builds")
     def test_no_mk2_link_names_the_far_window(self):
         maps = [os.path.join(ROOT, MK2_DIR, "konaos-mk2.map")]
         for name in sorted(os.listdir(USER)):

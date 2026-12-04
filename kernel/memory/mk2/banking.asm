@@ -1,7 +1,7 @@
 ; -----------------------------------------------------------------------------
 ; KonaOS mapping state and gates: the Zephyr-80 Mk2 implementation.
 ;
-; The Mk2 counterpart of kernel/memory/banking.asm: the syscall gate's
+; The syscall gate's
 ; common state, the DAT state (mirrors, control, the working bank's image),
 ; the processes' DAT images, the DAT routines the mapping operations call,
 ; and the fatal path.  Transition state is common memory (logical
@@ -228,7 +228,7 @@ _kos_str_mode_fault:
 
 ; ---------------------------------------------------------------------------
 ; Gate state (common RAM).  Single-depth: the gate runs masked and never
-; nests.  The first block is the Mk1 gate's; the second is the DAT state
+; nests. The first block holds register/IFF state; the second is DAT state
 ; the syscall crossing saves (KOS_MAP_GATE_ENTER) and puts back
 ; (kos_dat_restore).
 ; ---------------------------------------------------------------------------

@@ -1,17 +1,13 @@
 #!/usr/bin/env python3
 """Each application launched from the shell of the production image.
 
-The image is the one of BOARD (mk2 by default, mk1; tests/replay.py).  The
-application's EXE, built for that board by `make -C UserSoftware/<app>
-BOARD=<board>`, sits on the card with its data files; the test types the
-command line at the shell and checks what a person would see: the first
-screen, the reaction to one input, and the return to the prompt.  No
-internals of the application or the OS are asserted, so the same steps
-run on both boards.
+The native Mk2 EXE built by `make -C UserSoftware/<app> BOARD=mk2`
+sits on the card with its data files. The test types its command line
+at the production shell and checks the first screen, one input and the
+return to the prompt.
 
-`APPS=KonaEdit,PView` limits the run to those applications.  An
-application whose EXE is missing or built for the other board is skipped
-with the reason.
+`APPS=KonaEdit,PView` limits the run to those applications. Every selected
+application must have its native EXE built before this suite runs.
 """
 
 import os
@@ -172,11 +168,11 @@ class Launch(unittest.TestCase):
     def setUp(self):
         path = program_path(self.app)
         if not os.path.isfile(path):
-            self.skipTest("%s is not built (make -C UserSoftware/%s "
+            self.fail("%s is not built (make -C UserSoftware/%s "
                           "BOARD=%s)" % (path, self.app.name, BOARD))
         board = exepack.parse_header(read(path))["board"]
         if board != exepack.BOARDS[BOARD]:
-            self.skipTest("%s is built for another board" % path)
+            self.fail("%s is built for another board" % path)
 
     @staticmethod
     def state(z):

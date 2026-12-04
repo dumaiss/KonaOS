@@ -3,8 +3,8 @@
 
 `make sdk` runs this tool; it lays out
 
-    build/kos-sdk-<version>/
-      VERSION          "<version> abi <n>", n = EXE_ABI_VERSION
+    build-mk2/sys/kos-sdk-<version>-mk2/
+      VERSION          "<version> abi <n>", n = EXE_MK2_ABI_VERSION
       include/         kos.h, tui.h, kos/*.h, klibc/*.h, and every abi/kos/
                        header they include (copied with their include
                        paths: "kos/…" and "klibc/…" resolve inside the
@@ -21,7 +21,7 @@
                        (KOS_BOARD): every program is packed for it
       template/        Makefile + hello.c
       examples/        hello, fardemo (__banked), files (open/read/list),
-                       fardata (DATA1= + FAR1=, far data and a banked call),
+                       fardata (bound DATA and independent CODE views),
                        tui_demo, tui_keys, tui_dialog, tui_mouse, gfx_mouse
       docs/            sdk.md, tui.md, exe-format.md
 
@@ -31,7 +31,7 @@ they are exempt), and the header closure is proved complete by resolving
 every quoted include the way SDCC will.
 
 Usage:
-    sdkpack.py --version V [--board mk1|mk2] --libkos FILE --libtui FILE
+    sdkpack.py --version V [--board mk2] --libkos FILE --libtui FILE
                --libtui-wide FILE --libtui-widgets FILE --libgfx FILE
                --libkres FILE --crt0 FILE --kres FILE [--root DIR]
                [--out DIR] [--tar FILE]
@@ -50,7 +50,7 @@ import sys
 import tarfile
 from pathlib import Path
 
-BOARDS = ("mk1", "mk2")
+BOARDS = ("mk2",)
 TOOL_FILES = ("exepack.py", "exemanifest.py", "exeplace.py", "ihx.py", "kimg.py", "kimglz.py",
               "exerun.py", "pcmconv.py")
 DOC_FILES = ("sdk.md", "tui.md", "exe-format.md")
@@ -63,7 +63,7 @@ ABI_ROOT = "abi"
 FORBIDDEN = ("abi/", "user/sdk")
 
 INCLUDE_RE = re.compile(r'#\s*include\s+"([^"]+)"')
-ABI_RE = re.compile(r"^\s*#define\s+EXE_ABI_VERSION\s+(\d+)\s*u?\s*$", re.M)
+ABI_RE = re.compile(r"^\s*#define\s+EXE_MK2_ABI_VERSION\s+(\d+)\s*u?\s*$", re.M)
 
 
 class PackError(Exception):
@@ -71,10 +71,10 @@ class PackError(Exception):
 
 
 def abi_version(header_text):
-    """EXE_ABI_VERSION from formats/include/exe.h, never copied by hand."""
+    """EXE_MK2_ABI_VERSION from formats/include/exe.h, never copied by hand."""
     match = ABI_RE.search(header_text)
     if match is None:
-        raise PackError("formats/include/exe.h defines no EXE_ABI_VERSION")
+        raise PackError("formats/include/exe.h defines no EXE_MK2_ABI_VERSION")
     return int(match.group(1))
 
 
@@ -185,7 +185,7 @@ def board_mk(board):
 
 def build_tree(root, out, version, libkos, libtui, libtui_wide,
                libtui_widgets, libgfx, libkres, libsnd, crt0, kres,
-               board="mk1"):
+               board="mk2"):
     """Lay out the SDK tree under `out`; returns the destination list."""
     if board not in BOARDS:
         raise PackError("unknown board %r" % board)
@@ -261,7 +261,7 @@ def pack_tar(tree, tarball):
 def main(argv):
     parser = argparse.ArgumentParser(prog="sdkpack.py")
     parser.add_argument("--version", required=True)
-    parser.add_argument("--board", default="mk1", choices=BOARDS,
+    parser.add_argument("--board", default="mk2", choices=BOARDS,
                         help="the CPU board the libraries are built for")
     parser.add_argument("--libkos", required=True)
     parser.add_argument("--libtui", required=True)

@@ -35,9 +35,7 @@
 #include "kernel/lib/name.h"
 #include "kernel/ipc/ipc.h"
 #include "kernel/syscall/diag.h"
-#if defined(KOS_BOARD_MK2)
 #include "kernel/memory/mk2/pages.h"
-#endif
 
 #include "kernel.h"
 #include "kos/errno.h"
@@ -127,9 +125,6 @@ int vfs_emit(uint8_t bank, uint16_t out, uint16_t slot,
 		   const char *name, uint16_t name_length, uint8_t type,
 		   uint8_t flags)
 {
-#if !defined(KOS_BOARD_MK2)
-	struct kos_bank_copy_req req;
-#endif
 	struct kos_ns_entry entry;
 	uint8_t i;
 
@@ -143,26 +138,11 @@ int vfs_emit(uint8_t bank, uint16_t out, uint16_t slot,
 	for (i = 0; i < KOS_NS_NAME_MAX; ++i) {
 		entry.name[i] = (i < name_length) ? name[i] : '\0';
 	}
-#if defined(KOS_BOARD_MK2)
 	(void)bank;
 	kos_pages_copy((const uint8_t *)0, (uint16_t)&entry, kos_caller_map(),
 		       (uint16_t)(out + slot * KOS_NS_ENTRY_SIZE),
 		       KOS_NS_ENTRY_SIZE);
 	return 0;
-#else
-	for (i = 0; i < KOS_NS_ENTRY_SIZE; ++i) {
-		kos_user_copy_staging[i] = ((const uint8_t *)&entry)[i];
-	}
-	req.bank = bank;
-	req.op = KOS_BANK_OP_WRITE;
-	req.addr = (uint16_t)(out + slot * KOS_NS_ENTRY_SIZE);
-	req.buffer = kos_user_copy_staging;
-	req.length = KOS_NS_ENTRY_SIZE;
-	if (kos_bank_copy(&req) != 0u) {
-		return -KOS_EFAULT;
-	}
-	return 0;
-#endif
 }
 
 /* Room for one more entry in this batch?  The kernel links no arithmetic
@@ -294,7 +274,6 @@ int vfs_fs_namespace_op(uint8_t op, const char *norm,
 	return result;
 }
 
-#if defined(KOS_BOARD_MK2)
 /* One nucleus-side FILE call on a bound handle (the cold loader): a read's
  * bytes land at `addr` through `map`.  The `/fs` provider is a driver,
  * called with no instance pair. */
@@ -323,38 +302,6 @@ int16_t vfs_ns_file_call(uint8_t handle, uint8_t object,
 	return ipc_nucleus_call_pages(endpoint, object, handle, frame, map,
 				      addr, length);
 }
-#else
-/* One nucleus-side FILE call on a bound handle (the cold loader). */
-int16_t vfs_ns_file_call(uint8_t handle, uint8_t object,
-			 struct kos_ipc_frame *frame, uint16_t length,
-			 uint8_t dir)
-{
-	struct vfs_handle_entry *entry;
-
-	entry = vfs_handle_find(vfs_owner_current(), handle);
-
-	if (entry == (struct vfs_handle_entry *)0) {
-		return -KOS_EINVAL;
-	}
-	if (entry->endpoint == VFS_NS_FS_ENDPOINT) {
-		if (vfs_ns_fs_endpoint == 0u) {
-			return -KOS_ENODEV;
-		}
-		if (length == 0u) {
-			frame->payload[0] = object;
-			return ipc_nucleus_call(vfs_ns_fs_endpoint, frame);
-		}
-		return ipc_nucleus_call_common(vfs_ns_fs_endpoint, frame,
-					       length, dir);
-	}
-	if (length == 0u) {
-		return ipc_nucleus_call_object(entry->endpoint, object, handle,
-					       frame);
-	}
-	return ipc_nucleus_call_object_common(entry->endpoint, object, handle,
-					      frame, length, dir);
-}
-#endif
 
 /* `chdir` asks the owning provider whether `norm` is traversable. */
 int vfs_ns_dir_check(const char *norm, uint8_t *ok)

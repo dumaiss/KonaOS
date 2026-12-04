@@ -1,22 +1,10 @@
-/* KonaOS kernel entry.
+/* KonaOS Mk2 kernel entry.
  *
- * Preconditions established by boot/start.asm:
- *   - interrupts disabled,
- *   - memory mode 11 (OS mode over bank 0), bank 7 visible at 2000h-DFFFh,
- *   - valid common stack,
- *   - SDCC C runtime state initialized,
- *   - early console initialized,
- *   - boot-time latch assertion passed.
- *
- * On Mk2 (KOS_BOARD_MK2) boot/mk2/start.asm establishes the same with the
- * system DAT in force (architecture 2.7.6); kernel_main() checks the DAT
- * mirrors instead of the latch and reserves the nucleus's pages.
- *
- * kernel_main() first re-validates the latch state that the bank-7 body
- * depends on, exercises the banking primitives and prints the banner
- * (validation itself is silent), then brings up the IRQ executive, the
- * VFS and the drivers and runs the boot launcher.  It does not return.
- */
+ * boot/mk2/start.asm enters with interrupts disabled, the system DAT
+ * selected, a valid common stack, initialized C runtime and early console.
+ * kernel_main checks the DAT mirrors, reserves nucleus pages, initializes
+ * events, real-time routing and IRQs, then starts VFS, drivers and the
+ * boot launcher. It does not return. */
 
 #include "kernel/syscall/rt.h"
 #include "kernel.h"
@@ -33,24 +21,7 @@
 #include "kernel/ipc/ipc.h"
 #include "kernel/vfs/vfs.h"
 #include "kernel/irq/irq_private.h"
-#if defined(KOS_BOARD_MK2)
 #include "kernel/memory/mk2/pages.h"
-#else
-#include "kernel/memory/banking.h"
-#endif
-
-/* Single integration seam for target acceptance builds; the runner and
- * the acceptance-group selection live in tests/target/support/target_test.c. */
-#ifndef KOS_TARGET_TEST_BUILD
-#define KOS_TARGET_TEST_BUILD 0
-#endif
-
-#if KOS_TARGET_TEST_BUILD
-/* TEST-ONLY HOOK: target acceptance runner; implementation and group
- * selection live in tests/target/support/target_test.c (acceptance images
- * only).  It runs after console binding. */
-void kos_target_test_late(void);
-#endif
 
 /* Hardware-smoke host sync.  Diagnostic images built with
  * KOS_SMOKE_HOST_SYNC=1 (the smoke-tested images) replace the blind
@@ -83,14 +54,9 @@ static void romfs_diagnose(int result)
 	early_console_puts("romfs: init failed, code 0x");
 	early_console_putc(hex[(code >> 4) & 0x0F]);
 	early_console_putc(hex[code & 0x0F]);
-#if defined(KOS_BOARD_MK2)
 	/* The mapper control register's mirror: 02h is the system bank. */
 	latch = *(volatile const uint8_t *)KOS_DAT_CONTROL;
 	early_console_puts(", control 0x");
-#else
-	latch = platform_memctl_read();
-	early_console_puts(", latch 0x");
-#endif
 	early_console_putc(hex[(latch >> 4) & 0x0F]);
 	early_console_putc(hex[latch & 0x0F]);
 
@@ -134,12 +100,12 @@ static void kernel_driver_manifest_failed(int result)
  * dependency resolver).  The nucleus initializes the namespace (the ROMFS
  * reader, the handle table and the in-process FILE endpoint), reads the
  * boot manifest and hands it to the resident driver loader, which places
- * every driver the manifest lists into bank 6 and runs their boot tiers
+ * every driver the manifest lists into the driver domain and runs their boot tiers
  * and inits in dependency order (architecture 4.1).  The store's manifest
  * is what the image boots: production lists the five driver drivers (the
  * selected filesystem driver among them, publishing `/fs`), and an image
  * that needs the serial-only fallback lists a subset.  The drivers are
- * the whole bank-6 population: there is no separate module pass.
+ * the whole driver-domain population: there is no separate module pass.
  */
 static uint8_t kernel_boot_drivers(void)
 {
@@ -182,7 +148,6 @@ void kernel_serial_connect_delay(void)
 	);
 }
 
-#if defined(KOS_BOARD_MK2)
 /* The nucleus's SRAM pages (the bootstrap, boot/mk2/start.asm): the
  * page-0 image, the nucleus pages and the common page, 00h-terminated
  * (kernel/memory/mk2/pages.h kos_pages_init). */
@@ -214,38 +179,6 @@ static void kernel_assert_os_mode(void)
 		}
 	}
 }
-#else
-static void kernel_assert_os_mode(void)
-{
-	uint8_t latch = platform_memctl_read();
-
-	if ((latch & (KOS_MODE_MASK | KOS_BANK_MASK)) != KOS_MODE_OS) {
-		panic("mode 11 not active at kernel entry");
-	}
-}
-
-/* Exercise the banking primitives.  Mode 11 keeps bank 7 visible at
- * 2000h-DFFFh regardless of the bank field, so bank updates are safe
- * here and must preserve the mode/page bits and reject bank 7. */
-static void kernel_exercise_banking(void)
-{
-	uint8_t bank = platform_bank_get();
-	uint8_t other = (bank == 0) ? 1 : 0;
-
-	platform_bank_set(other);
-	if (platform_bank_get() != other) {
-		panic("bank update failed");
-	}
-	platform_bank_set(bank);
-	if (platform_bank_get() != bank) {
-		panic("bank restore failed");
-	}
-	platform_bank_set(7);
-	if (platform_bank_get() != bank) {
-		panic("bank 7 not rejected");
-	}
-}
-#endif /* KOS_BOARD_MK2 */
 
 /* --- native boot launcher -------------------------------------------
  *
@@ -478,7 +411,7 @@ static void kernel_boot_launcher(void)
 }
 #if KOS_SMOKE_HOST_SYNC
 /* TEST-ONLY HOOK: hold the first banner byte until the host is listening.
- * The SIO0/B receiver is live from early_console_init (boot/start.asm);
+ * The SIO0/B receiver is live from early_console_init (boot/mk2/start.asm);
  * the channel reset that follows a board reset clears any stale bytes, so
  * the wait is only entered on a fresh boot.  The two-state scan discards
  * every byte that does not continue the sequence, which makes repeated
@@ -520,13 +453,9 @@ void kernel_main(void)
 	kernel_serial_connect_delay();
 #endif
 	kernel_assert_os_mode();
-#if defined(KOS_BOARD_MK2)
 	/* Page ownership before anything allocates: the nucleus's pages are
 	 * reserved, every other SRAM page is free. */
 	kos_pages_init(kos_nucleus_pages);
-#else
-	kernel_exercise_banking();
-#endif
 	/* The common region arrives as the reset copier wrote it: FFh for
 	 * everything the ROM image does not carry, and the image carries no
 	 * _COMMON_DATA bytes, so the event table and the per-process flags
@@ -545,11 +474,7 @@ void kernel_main(void)
 	irq_init();
 
 	early_console_puts("KonaOS 0.0\r\n");
-#if defined(KOS_BOARD_MK2)
 	early_console_puts("platform: Zephyr-80 Mk2\r\n");
-#else
-	early_console_puts("platform: Zephyr-80\r\n");
-#endif
 	early_console_puts("kernel entry: OK\r\n");
 	early_console_puts("serial: OK\r\n");
 
@@ -583,11 +508,6 @@ void kernel_main(void)
 			}
 		}
 	}
-
-#if KOS_TARGET_TEST_BUILD
-	/* TEST-ONLY HOOK: the acceptance images' late phases (target_test.c). */
-	kos_target_test_late();
-#endif
 
 	/* Native boot launcher: exec the configured program through the
 	 * process path; normal exits are reported and the program is

@@ -1,68 +1,13 @@
-; -----------------------------------------------------------------------------
-; KonaOS process launch/resume gates (common-resident).
-;
-; The kernel-side lifecycle (kernel/process/process.c, exec.c) runs in mode
-; 11; entering the child and coming back both change the memory mapping, so
-; every instruction here is permanent common memory.
-;
-; The state in _COMMON_DATA below is permanent common memory for the same
-; reason: the resume gate copies the saved gate frame back and restores
-; SP/latch/IFF *while* it is switching the mapping, so it must reach that
-; state from whatever mapping is live at each step.  Common memory is not
-; isolated from mode 10 (there is no protection; an application bank sees
-; it), so this is reachability, not safety: state that is only touched in
-; mode 11 belongs in bank 7 (the SYS_EXEC path now travels in the VFS
-; workspace's fixed-core path view, so the cold half holds no buffer a
-; bank-6 provider could be handed).
-;
-; The launcher keeps a bounded continuation stack indexed by nesting
-; depth (KOS_EXEC_MAX_DEPTH levels):
-;
-;   index 0        kernel launcher on the boot stack (no gate frame)
-;   index 1..3     a user parent suspended in its SYS_EXEC handler; the
-;                  parent's gate-stack frame is copied to frame save
-;                  (index - 1) at launch and restored at resume
-;
-; The common launch gate saves the launcher's SP/latch/IFF into
-; kos_proc_cont/kos_proc_latch/kos_proc_iff[index], copies the gate frame
-; ([SP, kos_gate_stack_top)) into kos_proc_frames[index-1] when the parent
-; is a user process, switches to mode 10 over the child bank and RETs into
-; the child entry with the common return trap beneath it.
-;
-; The syscall gate's transition state (kos_gate_saved_sp/latch/iff) is
-; single-depth: every syscall of the running process overwrites it.  A
-; nested exec therefore shadows the launcher's copy at the same depth
-; (kos_proc_gate_*) on launch and puts it back on resume, so the resuming
-; process returns through the gate with its own stack pointer, bank and
-; interrupt state instead of the child's.  Depth 0 is the kernel launcher,
-; which never returns through the gate and needs no shadow.
-;
-; Launch:
-;   kos_process_launch(req)   HL = const struct kos_process_launch_req *
-;     layout (packed): +0 bank (0-6), +1..2 entry, +3 index; Mk2 also
-;     +4..5 stack_top, the child's exclusive stack top
-;
-; Resume:
-;   kos_process_resume(req)   HL = const struct kos_process_resume_req *
-;     layout (packed): +0..1 child exit status, +2 index
-;     Called from bank-7 teardown code with interrupts disabled.  Discards
-;     its own return address: the restored SP points at the launch call
-;     site's return address, and the RET below resumes the launcher there.
-;
-; The whole resume path from the start of the LDIR until SP is restored
-; performs no CALL, PUSH, POP or interrupt enable of its own: every value
-; it needs (saved SP, saved latch, saved IFF, frame source and the child's
-; exit status) is already in registers or common state before the copy
-; begins.  A mapping operation that calls a common routine (Mk2) runs with
-; SP below the restored frame, so its pushes land in the free part.
-;
-; The text above is the Mk1 board's.  Assembled for Mk2 (the mapping
-; operations of kernel/memory/mk2/map_ops.inc), "latch" reads "mapping
-; value" and "bank" the child's page-0 page: the child is entered through
-; its DAT image (_kos_dat_running, loaded into the working bank unless the
-; bank holds it), and the syscall gate's DAT block is kept per depth with
-; the rest of the gate state (architecture 2.7.6).
-; -----------------------------------------------------------------------------
+; KonaOS Mk2 common process launch/resume gates.
+; The system-context launcher keeps SP, IX, mapping value, IFF and the
+; single-depth syscall gate's DAT state per exec depth. User parents keep
+; their gate frames in common memory; depth zero uses the boot stack.
+; Launch requests contain +0 page-zero identity, +1..2 entry, +3 depth,
+; +4..5 stack_top. The child enters its DAT image with the raw-return trap
+; below its entry. Resume restores the exact parent image and continuation.
+; Before restoring a gate frame, SP moves below it so NMI pushes cannot
+; write into its live bytes. DAT restore calls use this free stack space.
+; Common state stays reachable across system/working selection.
 
 	.module process_launch
 	.include "hardware.inc"
@@ -100,7 +45,7 @@
 ; ---------------------------------------------------------------------------
 ; _kos_process_launch - enter one child process (C name kos_process_launch).
 ;
-; Entry: mode 11 (kernel context), HL = launch request.
+; Entry: system context (kernel context), HL = launch request.
 ; ---------------------------------------------------------------------------
 _kos_process_launch::
 	; Read the request before any state change.  Bank 7 is not a
@@ -116,13 +61,11 @@ _kos_process_launch::
 	inc	hl
 	ld	a,(hl)
 	ld	(kos_proc_index),a
-	.ifdef	KOS_MAP_DAT
 	inc	hl
 	ld	e,(hl)
 	inc	hl
 	ld	d,(hl)
 	ld	(kos_proc_stack_top),de
-	.endif
 
 	; Snapshot IFF2 before DI clears it, then mask IRQs.
 	; IFF2 is read up to three times: on the board an interrupt
@@ -149,7 +92,7 @@ launch_iff1:
 	add	hl,sp
 	ld	(kos_proc_sp_tmp),hl
 
-	; Save the launcher latch; reject a caller that is not in OS mode.
+	; Save the launcher latch; reject a caller that is not in system context.
 	KOS_MAP_CURRENT
 	ld	(kos_proc_latch_tmp),a
 	KOS_MAP_IS_SYSTEM
@@ -290,20 +233,16 @@ launch_iff1:
 	pop	de			; DE = destination
 	ldir
 003$:
-	; Enter mode 10 over the child bank; everything after this OUT is
+	; Enter working context over the child bank; everything after this OUT is
 	; fetched from common memory.
 	ld	a,(kos_proc_bank)
 	KOS_MAP_APP
 
-	; Build the child stack: SP = its top (Mk1: E000h; Mk2: the request's
-	; stack_top), the trap below it, the entry on top.  The first push
+	; Build the child stack: SP = the request's
+	; stack_top, the trap below it, the entry on top.  The first push
 	; lands at top-2..top-1 inside the child's pages, so the reserved
 	; stack is [top-stack_size, top) and the entry sees SP = top - 2.
-	.ifdef	KOS_MAP_DAT
 	ld	sp,(kos_proc_stack_top)
-	.else
-	ld	sp,#KOS_COMMON_BASE
-	.endif
 	ld	hl,#kos_process_return_trap
 	push	hl
 	ld	hl,(kos_proc_entry)
@@ -320,10 +259,10 @@ launch_iff1:
 ; ---------------------------------------------------------------------------
 ; kos_process_return_trap - a process entry returned instead of exiting.
 ;
-; Entered via RET on the child stack in mode 10.  A raw entry return is
+; Entered via RET on the child stack in working context.  A raw entry return is
 ; a process fault: exit through the kernel teardown path with
 ; KOS_EFAULT.  The switch to the common gate stack happens before the
-; mapping change, and the bank-7 continuation is called only in mode 11.
+; mapping change, and the nucleus continuation is called only in system context.
 ; ---------------------------------------------------------------------------
 kos_process_return_trap::
 	di
@@ -337,7 +276,7 @@ kos_process_return_trap::
 ; _kos_process_resume - restore the suspended launcher exactly (C name
 ; kos_process_resume).
 ;
-; Entry: mode 11 (bank-7 teardown), interrupts disabled, HL = resume
+; Entry: system context (nucleus teardown), interrupts disabled, HL = resume
 ; request.  Never returns to its caller.
 ; ---------------------------------------------------------------------------
 _kos_process_resume::
@@ -552,7 +491,7 @@ kos_proc_latch_tmp::
 	.ds	1
 kos_proc_sp_tmp::
 	.ds	2
-; The resume's IX scratch; on Mk2 also the launch's stack top, read from
+; The resume's IX scratch; also the launch's stack top, read from
 ; the request and used before the child runs (never live together).
 kos_proc_ix_tmp::
 kos_proc_stack_top::

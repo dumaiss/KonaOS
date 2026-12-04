@@ -57,49 +57,6 @@ static int popcount8(int v)
 
 /* ---- memory --------------------------------------------------------- */
 
-static int decoder_bank(struct core *c, int addr, int latch)
-{
-	int a13 = (addr >> 13) & 1, a14 = (addr >> 14) & 1;
-	int a15 = (addr >> 15) & 1;
-	int m0 = (latch >> 3) & 1, m1 = (latch >> 4) & 1;
-	int q0 = latch & 1, q1 = (latch >> 1) & 1, q2 = (latch >> 2) & 1;
-	int p0 = (latch >> 5) & 1, p1 = (latch >> 6) & 1;
-	int p2 = (latch >> 7) & 1;
-	int a16, a17, a18;
-	int common_8k, os_body, window, force_bank0, force_b7;
-
-	if (c->revision == 12) {
-		common_8k = a15 & a14 & a13;
-		os_body = (a13 & (1 - a14)) | (a14 & (1 - a15)) |
-			  (a15 & (1 - a13));
-		force_bank0 = m1 & common_8k;
-		force_b7 = m1 & m0 & os_body;
-		a16 = (q0 & (1 - force_bank0)) | force_b7;
-		a17 = (q1 & (1 - force_bank0)) | force_b7;
-		a18 = (q2 & (1 - force_bank0)) | force_b7;
-		return (a18 << 2) | (a17 << 1) | a16;
-	}
-	if (m1 && !m0 && a15 && !a14 && (p0 | p1 | p2)) {
-		a16 = 1 - p0;
-		a17 = 1 - p1;
-		a18 = 1 - p2;
-		return (a18 << 2) | (a17 << 1) | a16;
-	}
-	common_8k = a15 & a14 & a13;
-	os_body = (a13 & (1 - a14)) | (a14 & (1 - a15)) | (a15 & (1 - a13));
-	window = m1 & m0 & (((1 - a15) & a14 & a13) |
-			    (a15 & (1 - (a14 & a13))));
-	force_bank0 = m1 & common_8k;
-	force_b7 = m1 & m0 & os_body & (1 - window);
-	a16 = (q0 & (1 - force_bank0) & (1 - window)) | force_b7 |
-	      ((1 - p0) & window);
-	a17 = (q1 & (1 - force_bank0) & (1 - window)) | force_b7 |
-	      ((1 - p1) & window);
-	a18 = (q2 & (1 - force_bank0) & (1 - window)) | force_b7 |
-	      ((1 - p2) & window);
-	return (a18 << 2) | (a17 << 1) | a16;
-}
-
 /* Mk2Mapper.physical */
 int core_translate(struct core *c, int la)
 {
@@ -169,79 +126,9 @@ static int mk2_io_write(struct core *c, int port, int value)
 	return 0;
 }
 
-/* Z80.bank_of: 0 and the bank, or nonzero after a SystemExit. */
-int core_bank_of(struct core *c, int addr, int *bank)
-{
-	int mode = c->latch & 0x18;
-
-	if (c->board) {
-		core_exit(c, "sim: bank_of is Mk1 only; use mapper.translate");
-		return 1;
-	}
-	if (addr >= 0xE000) {
-		*bank = 0;
-		return 0;
-	}
-	if (mode == 0x10 || mode == 0x18) {
-		*bank = decoder_bank(c, addr, c->latch);
-		return 0;
-	}
-	{
-		char msg[64];
-
-		snprintf(msg, sizeof(msg), "sim: bank_of unsupported mode %02Xh",
-			 mode);
-		core_exit(c, msg);
-	}
-	return 1;
-}
-
-static uint8_t *sram_cell(struct core *c, int bank, int addr)
-{
-	if (c->bank[bank] == NULL || addr >= c->bank_len[bank]) {
-		if (!c->err) {
-			c->err = CORE_INDEXERR;
-			c->err_arg = addr;
-		}
-		return NULL;
-	}
-	return &c->bank[bank][addr];
-}
-
 int core_rd(struct core *c, int addr)
 {
-	int mode = c->latch & 0x18;
-	int bank;
-	uint8_t *cell;
-
-	addr &= 0xFFFF;
-	if (c->board) return mk2_rd(c, addr);
-	if (mode == 0x00) {
-		int page = (c->latch >> 5) & 0x07;
-
-		if (c->rom[page] == NULL) {
-			if (!c->err) {
-				c->err = CORE_KEYERR;
-				c->err_arg = page;
-			}
-			return 0;
-		}
-		if (addr >= c->rom_len[page]) {
-			if (!c->err) {
-				c->err = CORE_INDEXERR;
-				c->err_arg = addr;
-			}
-			return 0;
-		}
-		return c->rom[page][addr];
-	}
-	if (mode == 0x08) {
-		cell = sram_cell(c, c->latch & 0x07, addr);
-		return cell ? *cell : 0;
-	}
-	if (core_bank_of(c, addr, &bank)) return 0;
-	cell = sram_cell(c, bank, addr);
-	return cell ? *cell : 0;
+	return mk2_rd(c, addr & 0xFFFF);
 }
 
 static int rd(struct core *c, int addr)
@@ -258,23 +145,7 @@ static int rd16(struct core *c, int addr)
 
 static void wr(struct core *c, int addr, int v)
 {
-	int mode = c->latch & 0x18;
-	int bank;
-	uint8_t *cell;
-
-	addr &= 0xFFFF;
-	if (c->board) {
-		mk2_wr(c, addr, v);
-		return;
-	}
-	if (mode == 0x00 || mode == 0x08) {
-		cell = sram_cell(c, c->latch & 0x07, addr);
-		if (cell) *cell = (uint8_t)(v & 0xFF);
-		return;
-	}
-	if (core_bank_of(c, addr, &bank)) return;
-	cell = sram_cell(c, bank, addr);
-	if (cell) *cell = (uint8_t)(v & 0xFF);
+	mk2_wr(c, addr & 0xFFFF, v);
 }
 
 void core_wr(struct core *c, int addr, int v)
@@ -386,7 +257,7 @@ static int io_in(struct core *c, int port)
 {
 	int v;
 
-	if (c->board && (port & 0xFF) <= 0x0F) return 0xFF;
+	if ((port & 0xFF) <= 0x0F) return 0xFF;
 	v = c->io_in(port & 0xFF);
 
 	if (v < 0) {
@@ -402,7 +273,7 @@ static int io_in(struct core *c, int port)
 static void io_out(struct core *c, int hi, int port, int value)
 {
 	if ((port & 0xFF) == c->stop_out_port) c->out_hit = 1;
-	if (c->board && (port & 0xFF) <= 0x0F) {
+	if ((port & 0xFF) <= 0x0F) {
 		mk2_io_write(c, ((hi & 0xFF) << 8) | (port & 0xFF), value & 0xFF);
 		return;
 	}
@@ -1675,12 +1546,12 @@ int core_step(struct core *c)
 {
 	struct core_prof *p = c->prof;
 
-	if (p != NULL && p->enabled && c->board) return prof_step(c, p);
+	if (p != NULL && p->enabled) return prof_step(c, p);
 	return step_one(c);
 }
 
 int core_run(struct core *c, int64_t limit, const uint8_t *stops,
-	     int check_first, int delay_addr, int delay_latch, int halt,
+	     int check_first, int halt,
 	     int64_t *done)
 {
 	int64_t n;
@@ -1690,15 +1561,6 @@ int core_run(struct core *c, int64_t limit, const uint8_t *stops,
 		    (stops[c->pc >> 3] & (1u << (c->pc & 7)))) {
 			*done = n;
 			return 1;
-		}
-		if (delay_addr >= 0 && !c->board && c->latch == delay_latch &&
-		    c->pc == delay_addr) {
-			c->err = CORE_OK;
-			c->pc = pop16(c);
-			if (c->err) {
-				*done = n;
-				return -1;
-			}
 		}
 		c->out_hit = 0;
 		if (core_step(c) != CORE_OK) {

@@ -98,9 +98,6 @@ int main(void)
 		zt_fail(KOS_PCST_ZT_FAIL_GETINFO);
 	}
 	if (info.size != KOS_GETINFO_SIZE || info.abi != KOS_GETINFO_ABI ||
-#if !defined(KOS_BOARD_MK2)
-	    info.bank > 6u ||
-#endif
 	    info.pid > 6u ||
 	    (info.flags & KOS_PROCESS_FLAG_KERNEL_PARENT) == 0u) {
 		zt_fail(KOS_PCST_ZT_FAIL_GETINFO);

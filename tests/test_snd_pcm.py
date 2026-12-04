@@ -11,6 +11,7 @@ import os
 import re
 import sys
 import unittest
+from tests.required import require
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -20,7 +21,7 @@ sys.path.insert(0, os.path.join(ROOT, "tools"))
 import pcmconv  # noqa: E402
 from snd_harness import SndReplay  # noqa: E402
 
-EXE = os.path.join(ROOT, "build", "user", "sndpcm.exe")
+EXE = os.path.join(ROOT, "build-mk2", "sys", "user", "sndpcm.exe")
 DAC = 0xE4
 RT_VECTOR = 0xEF08
 RT_IDLE = 0xEF0B
@@ -120,22 +121,24 @@ def stream(data, codec, rate=16000):
                                len(payload)) + payload
 
 
-@unittest.skipUnless(os.path.isfile(EXE), "run make")
+from cpu_fixture import flat_machine, flat_memory
+
+
+@require(os.path.isfile(EXE), "run make")
 class TestPcmHandler(unittest.TestCase):
     def machine(self):
-        from z80sim import Z80, read_symbols
-        syms = read_symbols(os.path.join(ROOT, 'build/user/sndpcm/sndpcm.map'))
+        from z80sim import read_symbols
+        syms = read_symbols(os.path.join(ROOT, 'build-mk2/sys/user/sndpcm/sndpcm.map'))
         import exepack
         with open(EXE, 'rb') as source:
             image = source.read()
         header = exepack.parse_header(image)
         at = header['primary_payload_offset']
         payload = image[at:at + header['image_size']]
-        z = Z80(bytes(65536), bytes(65536))
-        z.latch = 0x08
-        z.bank0[0x100:0x100 + len(payload)] = payload
+        z = flat_machine(bytes(65536))
+        flat_memory(z)[0x100:0x100 + len(payload)] = payload
         lo, hi = syms['_snd_pcm_rt_image'], syms['_snd_pcm_rt_image_end']
-        z.bank0[0xFC10:0xFC10 + hi - lo] = z.bank0[lo:hi]
+        flat_memory(z)[0xFC10:0xFC10 + hi - lo] = flat_memory(z)[lo:hi]
         return z, syms
 
     def invoke(self, z, pc):
@@ -163,37 +166,37 @@ class TestPcmHandler(unittest.TestCase):
                                   (255, 0xF1, 197)):
             with self.subTest(low=low, wr=wr):
                 z, syms = self.machine()
-                z.bank0[0xFC12:0xFC14] = bytes([low, 0xF0])
+                flat_memory(z)[0xFC12:0xFC14] = bytes([low, 0xF0])
                 at = 0xFC10 + syms['_snd_pcm_rt_wr'] - syms['_snd_pcm_rt_image'] + 1
-                z.bank0[at] = wr
-                z.bank0[0xFC04] = 255
+                flat_memory(z)[at] = wr
+                flat_memory(z)[0xFC04] = 255
                 z.a, z.f, z.bc, z.de, z.hl = 0x12, 0x93, 0x3456, 0x789A, 0xBCDE
                 z.alt_a, z.alt_f = 0xA7, 0xB8
                 elapsed = self.invoke(z, 0xFC10)
                 self.assertEqual(elapsed + 11, expected)
                 self.assertEqual((z.a, z.f, z.bc, z.de, z.hl, z.alt_a, z.alt_f),
                                  (0x12, 0x93, 0x3456, 0x789A, 0xBCDE, 0xA7, 0xB8))
-                self.assertEqual(z.bank0[0xFC04], 0 if wr == 0xF1 else 255)
+                self.assertEqual(flat_memory(z)[0xFC04], 0 if wr == 0xF1 else 255)
 
     def test_foreground_widens_replay_wrap_and_separates_drain(self):
         z, syms = self.machine()
-        z.bank0[0xFC13] = 0xF0
-        z.bank0[syms['_snd_pcm_seen_rd']] = 0xF0
-        z.bank0[syms['_snd_pcm_ring_end']] = 0xFC
-        z.bank0[syms['_snd_pcm_seen_under']] = 250
-        z.bank0[0xFC04:0xFC08] = bytes([3, 0, 0, 0])
+        flat_memory(z)[0xFC13] = 0xF0
+        flat_memory(z)[syms['_snd_pcm_seen_rd']] = 0xF0
+        flat_memory(z)[syms['_snd_pcm_ring_end']] = 0xFC
+        flat_memory(z)[syms['_snd_pcm_seen_under']] = 250
+        flat_memory(z)[0xFC04:0xFC08] = bytes([3, 0, 0, 0])
         self.invoke(z, syms['_snd_pcm_count'])
-        self.assertEqual(z.bank0[0xFC05], 1)
+        self.assertEqual(flat_memory(z)[0xFC05], 1)
         report = syms['_snd_pcm_report']
-        self.assertEqual(int.from_bytes(z.bank0[report + 5:report + 9], 'little'), 9 * 256)
-        z.bank0[syms['_snd_pcm_closed']] = 1
-        z.bank0[0xFC04] = 5
+        self.assertEqual(int.from_bytes(flat_memory(z)[report + 5:report + 9], 'little'), 9 * 256)
+        flat_memory(z)[syms['_snd_pcm_closed']] = 1
+        flat_memory(z)[0xFC04] = 5
         self.invoke(z, syms['_snd_pcm_count'])
-        self.assertEqual(int.from_bytes(z.bank0[report + 5:report + 9], 'little'), 9 * 256)
-        self.assertEqual(int.from_bytes(z.bank0[0xFC06:0xFC08], 'little'), 2)
+        self.assertEqual(int.from_bytes(flat_memory(z)[report + 5:report + 9], 'little'), 9 * 256)
+        self.assertEqual(int.from_bytes(flat_memory(z)[0xFC06:0xFC08], 'little'), 2)
 
 
-@unittest.skipUnless(os.path.isfile(EXE), "run make")
+@require(os.path.isfile(EXE), "run make")
 class TestSndPcm(SndReplay):
 
     def play(self, pcm, mode=""):
@@ -215,8 +218,8 @@ class TestSndPcm(SndReplay):
         return [int(v) for v in found.groups()]
 
     def assert_released(self, z, dac):
-        self.assertEqual(z.bank0[RT_VECTOR + 1] |
-                         (z.bank0[RT_VECTOR + 2] << 8), RT_IDLE)
+        self.assertEqual(z.rd(RT_VECTOR + 1) |
+                         (z.rd(RT_VECTOR + 2) << 8), RT_IDLE)
         self.assertEqual(z.rt_hz, 0)
         self.assertEqual(dac[-1], 0x80)
         # The lane never lost a byte, and the player asked for the gap that

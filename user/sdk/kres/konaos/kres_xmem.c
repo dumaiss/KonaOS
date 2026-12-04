@@ -20,12 +20,8 @@
 
 #include "kres_internal.h"
 
-/* The object offset: 24 bits on Zephyr-80 Mk2, 16 on Zephyr-80. */
-#if defined(KOS_BOARD_MK2)
+/* Object offsets use the native 24-bit copy/view contract. */
 #define XSPAN_AT(x, offset) ((unsigned long)((x)->base + (offset)))
-#else
-#define XSPAN_AT(x, offset) ((unsigned int)((x)->base + (offset)))
-#endif
 
 static int span_xmem_get(void *ctx, uint32_t offset, void *dst,
 			 uint16_t len)
@@ -48,7 +44,6 @@ static int span_xmem_put(void *ctx, uint32_t offset, const void *src,
 const struct kres_span kres_span_xmem = { span_xmem_get, span_xmem_put,
 					  0, 0 };
 
-#if defined(KOS_BOARD_MK2)
 
 /* The object's bytes shown through a view in the span's zone, prepared
  * and opened by the map, closed and freed by the unmap. */
@@ -194,5 +189,3 @@ int kres_xget(kres_container *c, const char *name, unsigned int handle,
 	(void)kres_rclose(&r);
 	return result;
 }
-
-#endif /* KOS_BOARD_MK2 */

@@ -23,7 +23,6 @@ bootstrap:
 	tar -xzf "$(KOS_SDK_ARCHIVE)" -C build
 	@touch "$(KOS_SDK_ROOT)"/lib/*
 	@printf '%s\n' "$(KOS_SDK_HASH)" > build/.kos-sdk-sha256
-	@printf '%s\n' "$(BOARD)" > build/.board
 	$(MAKE) --no-print-directory KOS_SDK_ROOT="$(abspath $(KOS_SDK_ROOT))" all
 
 test: bootstrap
@@ -36,12 +35,7 @@ else
 
 include $(KOS_SDK_ROOT)/mk/kos.mk
 
-# The Zephyr-80 handoff switches the memory latch itself (handoff.asm);
-# the Mk2 board's is SYS_PERSONALITY.
-COLECOGO_SRC.mk1 := colecogo.c video.asm handoff.asm
-COLECOGO_SRC.mk2 := colecogo.c video.asm
-
-$(eval $(call exe_program,colecogo,.,$(COLECOGO_SRC.$(KOS_BOARD)),\
+$(eval $(call exe_program,colecogo,.,colecogo.c video.asm,\
 	STACK=512,INCLUDES=$(KOS_SDK_ROOT)/include/kos))
 
 .PHONY: all test clean

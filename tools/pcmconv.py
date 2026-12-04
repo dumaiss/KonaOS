@@ -319,7 +319,8 @@ def ffmpeg_stream(path, rate):
             yield floats
     finally:
         proc.stdout.close()
-        err = proc.stderr.read().decode("utf-8", "replace").strip()
+        with proc.stderr:
+            err = proc.stderr.read().decode("utf-8", "replace").strip()
         code = proc.wait()
     if code != 0:
         raise ConvError("ffmpeg could not decode %s: %s"

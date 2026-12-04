@@ -1,37 +1,12 @@
-/* KonaOS native syscall dispatcher (bank 7).
+/* KonaOS Mk2 native syscall dispatcher.
  *
- * The stable register ABI (docs/abi.md) is converted to internal C state
- * by the assembly boundary kos_syscall_dispatch (kernel/syscall/entry.asm);
- * SDCC calling conventions never cross the syscall boundary.
- *
- * Process bodies here: SYS_EXIT, SYS_GETINFO and SYS_EXEC.  Console I/O is
- * not a syscall: the SDK's console functions are clients of the console
- * driver (abi/kos/protocol.h, class KOS_CLASS_CONSOLE) through SYS_CALL,
- * so the nucleus keeps no console binding at all.  Every caller byte is still validated against
- * the documented windows before it is touched:
- *
- *   - argument blocks must lie in 0100h-1FFFh (read while mode 11 is
- *     active, where only the caller window is visible);
- *   - read/write buffers may occupy 0100h-DFFFh and are transferred
- *     through the common-resident copy gates;
- *   - bank 7 and arithmetic wrap are rejected.
- *
- * On Mk2 (KOS_BOARD_MK2) a buffer resolves through the caller's current
- * mapping and moves through the nucleus's copy windows (architecture
- * 2.7.6, buffer identity); GETINFO's bank field is the caller's page-0
- * page.
- *
- * The diagnostic set (SYS_DIAG_*) is implemented in
- * kernel/syscall/diag.c, the object and namespace family in
- * kernel/syscall/object.c, extended memory in kernel/syscall/xmem.c and
- * the Mk2 personality handoff in kernel/syscall/personality.c;
- * this file owns the dispatch switch and the shared result/window
- * helpers.
- *
- * Failure returns A = KOS_E* with carry set and HL = 0; success returns
- * carry clear with HL = primary result.  Process bookkeeping is never
- * damaged by a failed operation.
- */
+ * The assembly gate converts the public register ABI to private C state.
+ * Argument blocks occupy 0100h-1FFFh in the caller's page zero, mapped at
+ * system entry 0. Buffers occupy 0100h-DFFFh and resolve through the caller
+ * page list, including zones; DAT copy windows transfer their bytes.
+ * GETINFO keeps the caller's page-0 identity in its bank field.
+ * Failure returns A = KOS_E*, carry set and HL = 0; success clears carry
+ * and returns the primary result in HL. Reserved calls return ENOSYS. */
 
 #include "kos/rt.h"
 #include "memory.h"
@@ -41,18 +16,12 @@
 #include "kos/ipc.h"
 #include "kos/seg.h"
 #include "process.h"
-#if defined(KOS_BOARD_MK2)
 #include "kos/protocol.h"
 #include "ioc_protocol.h"
-#endif
 
 #include "kernel/event/event.h"
 #include "kernel/ipc/ipc.h"
-#if defined(KOS_BOARD_MK2)
 #include "kernel/memory/mk2/pages.h"
-#else
-#include "kernel/memory/banking.h"
-#endif
 #include "kernel/vfs/vfs.h"
 
 #include "kernel/irq/irq_private.h"
@@ -68,7 +37,6 @@ uint8_t kos_syscall_result_a;
 uint8_t kos_syscall_result_c;
 uint16_t kos_syscall_result_hl;
 
-#if defined(KOS_BOARD_MK2)
 /* The staging block the bodies fill and drain.  On Mk2 it is nucleus
  * data: a chunk moves between it and the caller's pages through the copy
  * windows, so it never has to be visible from the caller's mapping. */
@@ -91,39 +59,6 @@ uint8_t kos_syscall_bank_write(uint16_t user_dst, uint16_t length)
 		       kos_caller_map(), user_dst, length);
 	return 0u;
 }
-#else
-/* Common-resident copy gate and its staging block. */
-extern uint8_t kos_user_copy_staging[];
-
-/* One transfer chunk against the caller bank, through the common gate.
- * The bank follows the buffer-identity rule, so the same helper serves a
- * buffer in the primary bank and one behind the mode-10 aperture.  The
- * staging buffer is common-resident, so it survives the mapping
- * switch and stays valid while mode 10 is active. */
-uint8_t kos_syscall_bank_read(uint16_t user_src, uint16_t length)
-{
-	struct kos_bank_copy_req req;
-
-	req.bank = kos_syscall_buffer_bank(user_src);
-	req.op = KOS_BANK_OP_READ;
-	req.addr = user_src;
-	req.buffer = kos_user_copy_staging;
-	req.length = length;
-	return kos_bank_copy(&req);
-}
-
-uint8_t kos_syscall_bank_write(uint16_t user_dst, uint16_t length)
-{
-	struct kos_bank_copy_req req;
-
-	req.bank = kos_syscall_buffer_bank(user_dst);
-	req.op = KOS_BANK_OP_WRITE;
-	req.addr = user_dst;
-	req.buffer = kos_user_copy_staging;
-	req.length = length;
-	return kos_bank_copy(&req);
-}
-#endif /* KOS_BOARD_MK2 */
 
 static uint16_t read_le16(const uint8_t *p)
 {
@@ -161,7 +96,6 @@ uint8_t kos_syscall_block_ok(uint16_t addr, uint16_t len)
 #define syscall_error	kos_syscall_error
 #define block_ok	kos_syscall_block_ok
 
-#if defined(KOS_BOARD_MK2)
 /* Read/write buffer: 0100h-DFFFh, no length wrap.  A buffer resolves page
  * by page through the caller's mapping, so it may cross a zone's edges. */
 uint8_t kos_syscall_buffer_ok(uint16_t addr, uint16_t len)
@@ -180,58 +114,6 @@ uint8_t kos_syscall_buffer_bank(uint16_t addr)
 	(void)addr;
 	return process_current_bank();
 }
-#else
-/* Read/write buffer: 0100h-DFFFh, no length wrap, and under a nonzero
- * saved page never across the aperture boundary (the two sides of
- * 8000h-BFFFh are different banks). */
-uint8_t kos_syscall_buffer_ok(uint16_t addr, uint16_t len)
-{
-	uint8_t latch;
-
-	if (addr < KOS_USER_BUFFER_BASE || addr >= KOS_USER_BUFFER_END) {
-		return 0;
-	}
-	if (len > (uint16_t)(KOS_USER_BUFFER_END - addr)) {
-		return 0;
-	}
-	latch = ipc_gate_latch();
-	if ((latch & KOS_MODE_MASK) == KOS_MODE_APPLICATION &&
-	    (latch & KOS_ROM_PAGE_MASK) != 0u) {
-		uint16_t end = (uint16_t)(addr + len);
-
-		if (addr < KOS_XMEM_APERTURE_BASE +
-				   KOS_XMEM_APERTURE_SIZE &&
-		    end > KOS_XMEM_APERTURE_BASE &&
-		    !(addr >= KOS_XMEM_APERTURE_BASE &&
-		      end <= KOS_XMEM_APERTURE_BASE +
-			     KOS_XMEM_APERTURE_SIZE)) {
-			return 0;
-		}
-	}
-	return 1;
-}
-
-/* The bank a caller buffer address resolves to (architecture 4.9/7.2,
- * buffer identity): inside the mode-10 far aperture under a nonzero saved
- * page it is the far bank 7 - P, everywhere else the running process's
- * primary bank.  Descriptor capture (kernel/ipc) applies the same rule to
- * the buffers a driver names. */
-uint8_t kos_syscall_buffer_bank(uint16_t addr)
-{
-	uint8_t latch = ipc_gate_latch();
-
-	if ((latch & KOS_MODE_MASK) == KOS_MODE_APPLICATION &&
-	    (latch & KOS_ROM_PAGE_MASK) != 0u &&
-	    addr >= KOS_XMEM_APERTURE_BASE &&
-	    addr < (uint16_t)(KOS_XMEM_APERTURE_BASE +
-			      KOS_XMEM_APERTURE_SIZE)) {
-		return (uint8_t)(KOS_BANK_MASK -
-				 (uint8_t)((latch & KOS_ROM_PAGE_MASK) >>
-					   KOS_ROM_PAGE_SHIFT));
-	}
-	return process_current_bank();
-}
-#endif /* KOS_BOARD_MK2 */
 
 static void syscall_exit(uint16_t block)
 {
@@ -283,7 +165,6 @@ static void syscall_getinfo(uint16_t block)
  * never returns and no caller block is read. */
 static void syscall_reboot(void)
 {
-#if defined(KOS_BOARD_MK2)
 	/* The Mk2 board reboots through the IOC (architecture 2.7.5): the
 	 * IOC driver sends RESET, the controller holds the Z80 in reset,
 	 * stops the RT clock and releases it into the pass-mode ROM view
@@ -305,17 +186,6 @@ static void syscall_reboot(void)
 	frame.arg1 = 0u;
 	(void)ipc_nucleus_call(ioc, &frame);
 	syscall_error(KOS_EIO);
-#else
-	/* The reset path runs the ROM mode, which serves no NMI: a program
-	 * holding the real-time interrupt must release it first. */
-	if (KOS_RT_ROUTED()) {
-		syscall_error(KOS_EBUSY);
-		return;
-	}
-	__asm__("di");
-	platform_ctc_quiesce_all();
-	platform_reboot_now();
-#endif
 }
 
 /* SYS_EXEC 05h.  Thin composition of the one process machinery: the
@@ -366,7 +236,7 @@ static void syscall_exec(uint16_t block)
 	}
 	/* The caller's path is staged in the VFS workspace's path view by
 	 * the namespace family's own gate (`object_normalize_path`, exactly
-	 * what `bind` uses): the address travels to a bank-6 provider in
+	 * what `bind` uses): the address travels to a driver-domain provider in
 	 * the bind frame, and a provider reads it while the window shows
 	 * its own bank, so it must name fixed core - never the cold half
 	 * (4.2's buffer rule).  No other buffer is involved: the loader
@@ -404,13 +274,11 @@ static void syscall_exec(uint16_t block)
 
 void kernel_syscall_dispatch(void)
 {
-#if defined(KOS_BOARD_MK2)
 	/* The dispatcher is fixed code and the outermost nucleus frame of
 	 * the call: each body is reached through its cold set's veneer
 	 * (kernel/memory/mk2/cold_call.asm), and a body that left without
 	 * returning (an event return, an exit) left its frame behind. */
 	kos_cold_reset();
-#endif
 	/* Default: an unassigned number returns KOS_ENOSYS. */
 	syscall_error(KOS_ENOSYS);
 
@@ -425,24 +293,17 @@ void kernel_syscall_dispatch(void)
 	/* Extended-memory family: alloc, free, read, write, info, map,
 	 * segment info and segment map (20h-27h, architecture 4.8-6.7); on
 	 * Mk2 20h-26h, where 25h is KOS_ENOSYS and 27h unassigned. */
-#if defined(KOS_BOARD_MK2)
 	if (kos_syscall_number >= KOS_SYSCALL_XMEM_ALLOC &&
 	    kos_syscall_number <= KOS_SYSCALL_SEG_INFO) {
-#else
-	if (kos_syscall_number >= KOS_SYSCALL_XMEM_ALLOC &&
-	    kos_syscall_number <= KOS_SYSCALL_SEG_MAP) {
-#endif
 		kos_xmem_dispatch(kos_syscall_number, kos_syscall_args);
 		return;
 	}
-#if defined(KOS_BOARD_MK2)
 	/* The view calls (2Eh-2Fh) are the family's too on Mk2. */
 	if (kos_syscall_number == KOS_SYSCALL_VIEW_PREPARE ||
 	    kos_syscall_number == KOS_SYSCALL_VIEW_RELEASE) {
 		kos_xmem_dispatch(kos_syscall_number, kos_syscall_args);
 		return;
 	}
-#endif
 
 	switch (kos_syscall_number) {
 	case KOS_SYSCALL_EXIT:
@@ -490,11 +351,9 @@ void kernel_syscall_dispatch(void)
 	case KOS_SYSCALL_RT_INFO:
 		kos_rt_info(kos_syscall_args);
 		break;
-#if defined(KOS_BOARD_MK2)
 	case KOS_SYSCALL_PERSONALITY:
 		kos_personality_enter(kos_syscall_args);
 		break;
-#endif
 	default:
 		break;
 	}

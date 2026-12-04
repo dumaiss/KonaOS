@@ -37,7 +37,7 @@ KRES_SRC = os.path.join(ROOT, "user", "sdk", "kres", "src")
 KRES_INC = os.path.join(ROOT, "user", "sdk", "include")
 KRES_HOST_INC = os.path.join(ROOT, "user", "sdk", "kres", "host")
 ABI_INC = os.path.join(ROOT, "abi")
-TOOL = os.path.join(ROOT, "build", "host", "kres")
+TOOL = os.path.join(ROOT, "build-mk2", "sys", "host", "kres")
 TOOL_SRC = os.path.join(ROOT, "tools", "kres", "main.c")
 FIXTURES = os.path.join(ROOT, "tests", "kres", "fixtures")
 TESTS_KRES = os.path.join(ROOT, "tests", "kres")
@@ -118,7 +118,11 @@ def build_host_test(name, xmem=False):
     output = os.path.join(ROOT, "build", "host",
                           name + ("_xmem" if xmem else ""))
     os.makedirs(os.path.dirname(output), exist_ok=True)
-    extra_inc = ["-DKRES_TEST_XMEM", "-I" + XMEM_SHIM] if xmem else []
+    # These host cases use the copy span. Native mapped destinations are
+    # exercised by test_kres_native; discard their unused sections here.
+    extra_inc = (["-DKRES_TEST_XMEM", "-I" + XMEM_SHIM,
+                  "-ffunction-sections", "-fdata-sections",
+                  "-Wl,--gc-sections"] if xmem else [])
     extra_src = ([os.path.join(XMEM_SHIM, "xmem_shim.c"), XMEM_STORE,
                   XMEM_SPAN] if xmem else [])
     command = (

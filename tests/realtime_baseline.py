@@ -668,7 +668,7 @@ class Workload:
         z, stops = self.z, self.stops
         check_first = True
         for _ in range(LIMIT):
-            reason, _n = z.run(LIMIT, stops, None, check_first)
+            reason, _n = z.run(LIMIT, stops, check_first=check_first)
             if reason != 'stop':
                 raise AssertionError(('run ended', reason, hex(z.pc), self.phase))
             check_first = False

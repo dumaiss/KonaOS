@@ -1,29 +1,18 @@
-/* KonaOS process lifecycle (bank-7 kernel code).
+/* KonaOS Mk2 process lifecycle.
  *
- * Owns the fixed seven-entry process table, the deterministic
- * lowest-free-bank allocator (including test/acceptance reservations),
- * and the teardown path that resumes the suspended launcher.
- *
- * The table is process metadata only: the child's memory lives in its
- * application bank and its saved launcher context lives in common state
- * (kernel/process/launch.asm).  A failed load never leaves a slot or a
- * bank reserved; process_prepare() in exec.c performs the loading and
- * rolls back through process_slot_release() below.
- *
- * Single-tasking contract: at most one process is RUNNING, and one
- * synchronous exec chain of at most KOS_EXEC_MAX_DEPTH processes may be
- * suspended at once.
- */
+ * Owns the fixed seven-entry process table and synchronous exec teardown.
+ * Memory is owned through the page allocator; launch.asm saves the exact
+ * parent continuation in common state. Failed loads release views, objects
+ * and pages through process_slot_release before the slot is reused.
+ * At most one process is RUNNING, with KOS_EXEC_MAX_DEPTH nested processes. */
 
 #include "kernel/syscall/rt.h"
 #include "process.h"
 #include "kernel.h"
 #include "kernel/vfs/vfs.h"
 #include "kernel/syscall/xmem.h"
-#if defined(KOS_BOARD_MK2)
 #include "kernel/memory/mk2/pages.h"
 #include "kernel/memory/mk2/view.h"
-#endif
 
 /* Common-resident gates (kernel/process/launch.asm). */
 void kos_process_launch(const struct kos_process_launch_req *req);
@@ -33,257 +22,10 @@ struct process process_table[PROCESS_TABLE_SIZE];
 uint16_t process_last_status;
 uint8_t process_running_pid = PROCESS_NO_PROCESS;
 
-/* Mk2 (KOS_BOARD_MK2): a process's memory is pages, owned through the
- * page allocator (kernel/memory/mk2/pages.c); the bank allocator and the
- * auxiliary slots below are the Mk1 board's. */
-#if !defined(KOS_BOARD_MK2)
-static uint8_t process_bank_reserved; /* bit N set = bank N reserved */
+/* Process memory is owned through kernel/memory/mk2/pages.c. */
 
-static int process_bank_in_use(uint8_t bank)
-{
-	uint8_t i;
-
-	for (i = 0; i < PROCESS_TABLE_SIZE; ++i) {
-		if (process_table[i].state != PROCESS_FREE &&
-		    process_table[i].bank == bank) {
-			return 1;
-		}
-	}
-	return 0;
-}
-
-/* --- auxiliary bank slots (architecture 4.8) -------
- *
- * One owner byte per slot (pid + 1, 0 = free); the bank states of 4.8
- * are derived: PRIMARY while a table entry owns the bank, AUXILIARY while
- * any slot is owned, FREE otherwise.  A bank reservation also excludes
- * auxiliary use: it is held for a primary allocation. */
-static uint8_t aux_owner[PROCESS_BANK_COUNT][KOS_AUX_SLOT_COUNT];
-
-uint8_t process_aux_live(uint8_t bank)
-{
-	uint8_t slot;
-
-	if (bank >= PROCESS_BANK_COUNT) {
-		return 0u;
-	}
-	for (slot = 0u; slot < KOS_AUX_SLOT_COUNT; ++slot) {
-		if (aux_owner[bank][slot] != 0u) {
-			return 1u;
-		}
-	}
-	return 0u;
-}
-
-/* A bank the auxiliary allocator may touch at all: neither reserved for a
- * primary allocation nor held by a live table entry. */
-static uint8_t aux_bank_open(uint8_t bank)
-{
-	if (bank >= PROCESS_BANK_COUNT) {
-		return 0u;
-	}
-	if ((process_bank_reserved & (uint8_t)(1u << bank)) != 0u) {
-		return 0u;
-	}
-	return (uint8_t)(process_bank_in_use(bank) ? 0u : 1u);
-}
-
-static uint8_t aux_run_free(uint8_t bank, uint8_t first, uint8_t slots)
-{
-	uint8_t i;
-
-	for (i = 0u; i < slots; ++i) {
-		if (aux_owner[bank][(uint8_t)(first + i)] != 0u) {
-			return 0u;
-		}
-	}
-	return 1u;
-}
-
-static void aux_run_take(uint8_t pid, uint8_t bank, uint8_t first,
-			 uint8_t slots)
-{
-	uint8_t i;
-
-	for (i = 0u; i < slots; ++i) {
-		aux_owner[bank][(uint8_t)(first + i)] = (uint8_t)(pid + 1u);
-	}
-}
-
-/* The candidate runs for one allocation, as first-slot values in
- * preference order (architecture 4.8): a far-code segment - or a
- * mappable DATA segment - is linked at 8000h so it takes slot 4
- * (slots 4-5 when it is over 8 KiB), which is what keeps one of them per
- * auxiliary bank; a mappable object lives in the aperture slice, slots
- * 4-5; a non-mappable object prefers the window-speed slots 3 and 6, then
- * slots 0-2.  Returns the candidate count, 0 when the size cannot be
- * placed at all. */
-static uint8_t aux_candidates(uint8_t place, uint8_t slots,
-			      uint8_t *firsts)
-{
-	if (place == KOS_AUX_PLACE_FAR) {
-		if (slots == 1u || slots == 2u) {
-			firsts[0] = 4u;
-			return 1u;
-		}
-		return 0u;
-	}
-	if (place == KOS_AUX_PLACE_MAPPABLE) {
-		if (slots == 1u) {
-			firsts[0] = 4u;
-			firsts[1] = 5u;
-			return 2u;
-		}
-		if (slots == 2u) {
-			firsts[0] = 4u;
-			return 1u;
-		}
-		return 0u;
-	}
-	switch (slots) {
-	case 1u:
-		firsts[0] = 3u;
-		firsts[1] = 6u;
-		firsts[2] = 0u;
-		firsts[3] = 1u;
-		firsts[4] = 2u;
-		return 5u;
-	case 2u:
-		firsts[0] = 2u; /* slots 2-3: the run with slot 3 */
-		firsts[1] = 0u;
-		firsts[2] = 1u;
-		return 3u;
-	case 3u:
-		firsts[0] = 1u; /* slots 1-3: the run with slot 3 */
-		firsts[1] = 0u;
-		return 2u;
-	case 4u:
-		firsts[0] = 0u; /* slots 0-3 */
-		return 1u;
-	default:
-		return 0u;
-	}
-}
-
-/* The preferred free run of this class and size in `bank`, if any. */
-static uint8_t aux_bank_run(uint8_t bank, uint8_t place, uint8_t slots,
-			    uint8_t *first)
-{
-	uint8_t firsts[5];
-	uint8_t count;
-	uint8_t i;
-
-	count = aux_candidates(place, slots, firsts);
-	for (i = 0u; i < count; ++i) {
-		if (aux_run_free(bank, firsts[i], slots) != 0u) {
-			*first = firsts[i];
-			return 1u;
-		}
-	}
-	return 0u;
-}
-
-int process_aux_alloc(uint8_t pid, uint8_t slots, uint8_t place,
-		      uint8_t *bank, uint8_t *slot)
-{
-	uint8_t b;
-	uint8_t first;
-
-	if (pid >= PROCESS_TABLE_SIZE || bank == (uint8_t *)0 ||
-	    slot == (uint8_t *)0 || slots == 0u ||
-	    slots > KOS_AUX_SLOT_COUNT ||
-	    place > KOS_AUX_PLACE_FAR) {
-		return -KOS_EINVAL;
-	}
-	/* Pack an existing auxiliary bank first (4.8), highest first. */
-	for (b = PROCESS_BANK_COUNT; b-- > 0;) {
-		if (!aux_bank_open(b) || !process_aux_live(b)) {
-			continue;
-		}
-		if (aux_bank_run(b, place, slots, &first) != 0u) {
-			aux_run_take(pid, b, first, slots);
-			*bank = b;
-			*slot = first;
-			return 0;
-		}
-	}
-	/* Otherwise open the highest completely free bank. */
-	for (b = PROCESS_BANK_COUNT; b-- > 0;) {
-		if (!aux_bank_open(b) || process_aux_live(b)) {
-			continue;
-		}
-		if (aux_bank_run(b, place, slots, &first) != 0u) {
-			aux_run_take(pid, b, first, slots);
-			*bank = b;
-			*slot = first;
-			return 0;
-		}
-	}
-	return -KOS_ENOSPC;
-}
-
-void process_aux_free(uint8_t pid, uint8_t bank, uint8_t slot, uint8_t slots)
-{
-	uint8_t i;
-	uint8_t owner = (uint8_t)(pid + 1u);
-
-	if (bank >= PROCESS_BANK_COUNT || slots == 0u ||
-	    slot >= KOS_AUX_SLOT_COUNT) {
-		return;
-	}
-	for (i = 0u; i < slots && (uint8_t)(slot + i) < KOS_AUX_SLOT_COUNT;
-	     ++i) {
-		if (aux_owner[bank][(uint8_t)(slot + i)] == owner) {
-			aux_owner[bank][(uint8_t)(slot + i)] = 0u;
-		}
-	}
-}
-
-/* Lowest bank 0-5 that is neither reserved, held by a table entry, nor
- * auxiliary (architecture 4.8: a bank with any live slot cannot become
- * a primary bank). */
-int process_alloc_bank(void)
-{
-	uint8_t bank;
-
-	for (bank = 0; bank < PROCESS_BANK_COUNT; ++bank) {
-		if ((process_bank_reserved & (uint8_t)(1u << bank)) != 0) {
-			continue;
-		}
-		if (process_bank_in_use(bank)) {
-			continue;
-		}
-		if (process_aux_live(bank)) {
-			continue;
-		}
-		return (int)bank;
-	}
-	return -KOS_ENOSPC;
-}
-
-int process_bank_reserve(void)
-{
-	int bank = process_alloc_bank();
-
-	if (bank < 0) {
-		return bank;
-	}
-	process_bank_reserved |= (uint8_t)(1u << (uint8_t)bank);
-	return bank;
-}
-
-void process_bank_release(uint8_t bank)
-{
-	if (bank >= PROCESS_BANK_COUNT) {
-		return; /* bank 7 is never reservable */
-	}
-	process_bank_reserved &= (uint8_t)~(uint8_t)(1u << bank);
-}
-#endif /* !KOS_BOARD_MK2 */
-
-/* Reserve a table slot for a load in progress (state SUSPENDED).  The
- * bank field is invalidated so bank_in_use() cannot mistake this
- * half-built entry for an owner of application bank 0. */
+/* Reserve the lowest free process slot for a load in progress. The page-0
+ * identity remains invalid until its pages are allocated. */
 int process_slot_alloc(void)
 {
 	uint8_t pid;
@@ -291,10 +33,8 @@ int process_slot_alloc(void)
 	for (pid = 0; pid < PROCESS_TABLE_SIZE; ++pid) {
 		if (process_table[pid].state == PROCESS_FREE) {
 			process_table[pid].state = PROCESS_SUSPENDED;
-			process_table[pid].pid = pid;
 			process_table[pid].bank = PROCESS_NO_PROCESS;
 			process_table[pid].parent = PROCESS_KERNEL_PARENT;
-			process_table[pid].exit_status = 0;
 			process_table[pid].flags = 0;
 			return (int)pid;
 		}
@@ -313,17 +53,12 @@ void process_slot_release(uint8_t pid)
 	 * CODE segment's view names the segment's object), then its objects
 	 * and its pages. */
 	vfs_process_exit(pid);
-#if defined(KOS_BOARD_MK2)
 	kos_view_release_process(pid);
-#endif
 	kos_xmem_release_process(pid);
 	kos_rt_release_process(pid);
-#if defined(KOS_BOARD_MK2)
 	(void)kos_pages_release(pid);
-#endif
 	process_table[pid].state = PROCESS_FREE;
 	process_table[pid].bank = PROCESS_NO_PROCESS;
-	process_table[pid].exit_status = 0;
 }
 
 uint8_t process_active_count(void)
@@ -339,29 +74,6 @@ uint8_t process_active_count(void)
 	return count;
 }
 
-#if !defined(KOS_BOARD_MK2)
-/* Banks in the FREE state of architecture 4.8: neither held by a table
- * entry (primary) nor carrying a live auxiliary slot.  A reservation
- * (`process_bank_reserve`) is a hold for a future primary allocation, not
- * a bank state, so it does not subtract here.  The subsystem acceptance
- * test reads it after every lifecycle case. */
-uint8_t process_free_banks(void)
-{
-	uint8_t bank;
-	uint8_t count = 0;
-
-	for (bank = 0; bank < PROCESS_BANK_COUNT; ++bank) {
-		if (process_bank_in_use(bank)) {
-			continue;
-		}
-		if (process_aux_live(bank)) {
-			continue;
-		}
-		++count;
-	}
-	return count;
-}
-#endif /* !KOS_BOARD_MK2 */
 
 uint8_t process_current_pid(void)
 {
@@ -384,13 +96,11 @@ void process_launch(const struct process_child *child)
 	struct kos_process_launch_req req;
 	uint8_t index = (uint8_t)(process_active_count() - 1u);
 
-#if defined(KOS_BOARD_MK2)
 	/* The parent keeps its exact mapping, zones included (the gate keeps
 	 * its DAT block per depth); the child runs on its own image with no
 	 * zone shown.  The launch gate loads the image unless the bank holds
 	 * it. */
 	kos_dat_running = kos_dat_images[child->pid];
-#endif
 	/* The launching process (when any) is suspended at this depth; the
 	 * continuation index is its depth.  The kernel launcher runs at
 	 * depth 0 on the boot stack and needs no gate frame. */
@@ -399,16 +109,12 @@ void process_launch(const struct process_child *child)
 	}
 	process_table[child->pid].state = PROCESS_RUNNING;
 	process_running_pid = child->pid;
-#if defined(KOS_BOARD_MK2)
 	kos_view_home();
-#endif
 
 	req.bank = child->bank;
 	req.entry = child->entry;
 	req.index = index;
-#if defined(KOS_BOARD_MK2)
 	req.stack_top = child->stack_top;
-#endif
 	/* Suspension point.  Everything the launcher can still need is either
 	 * its own stack frame on the common gate stack (which the gate saves
 	 * per depth) or common state: the child's SYS_EXEC path went through
@@ -470,7 +176,6 @@ void process_exit(uint16_t status)
 	if (pid >= PROCESS_TABLE_SIZE) {
 		panic("process exit without a running process");
 	}
-	process_table[pid].exit_status = status;
 	parent = process_table[pid].parent;
 	process_table[pid].state = PROCESS_FREE;
 	process_running_pid = PROCESS_NO_PROCESS;
@@ -479,14 +184,11 @@ void process_exit(uint16_t status)
 	 * extended-memory objects (4.10/4.8: exit frees every object
 	 * after the handles are unbound). */
 	vfs_process_exit(pid);
-#if defined(KOS_BOARD_MK2)
 	/* Every view the child owned is free again before its objects (a
 	 * later process on its pid cannot open its view ids). */
 	kos_view_release_process(pid);
-#endif
 	kos_xmem_release_process(pid);
 	kos_rt_release_process(pid);
-#if defined(KOS_BOARD_MK2)
 	/* Its pages are free and the working bank's identity is dropped:
 	 * the child's image row is reused by the next child, so a cached
 	 * copy of it is never trusted.  The parent's image is the running
@@ -495,7 +197,6 @@ void process_exit(uint16_t status)
 	kos_dat_cache_drop();
 	kos_dat_running = (parent < PROCESS_TABLE_SIZE)
 		? kos_dat_images[parent] : (uint8_t *)0;
-#endif
 	/* After the child is released the active count is the parent's
 	 * depth, which is also the continuation index saved at its launch. */
 	req.status = status;
@@ -504,9 +205,7 @@ void process_exit(uint16_t status)
 		process_table[parent].state = PROCESS_RUNNING;
 		process_running_pid = parent;
 	}
-#if defined(KOS_BOARD_MK2)
 	kos_view_home();
-#endif
 	kos_process_resume(&req);
 	for (;;) {
 		/* kos_process_resume never returns. */

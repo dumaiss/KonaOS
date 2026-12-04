@@ -1,9 +1,8 @@
 /* The simulator's Z80 core in C: the opcode chain, the flag results
  * (z80core.c lists where they differ from silicon), block instructions
  * as one step costed up front, the T-state tables (handed in by Python),
- * IM2 interrupts, HALT and the EI delay, the MEM_DECODER revisions 12
- * and 13, the latch port, the Zephyr-80 Mk2 mapper (board 1: the
- * LS612 DAT, a 1 MiB physical array, the mapper's I/O decode) and the
+ * IM2 interrupts, HALT and the EI delay, the Zephyr-80 Mk2 mapper
+ * (LS612 DAT, a 1 MiB physical array, the mapper's I/O decode) and the
  * CTC.  Every other port, and the V9958
  * frame clock, call back into Python.  tests/simcore/core.py is the
  * ctypes side; struct layouts here and there must match.
@@ -19,8 +18,7 @@ enum {
 	CORE_OK = 0,
 	CORE_PYERR = 1,     /* a Python callback raised; Python re-raises */
 	CORE_EXIT = 2,      /* SystemExit(msg) */
-	CORE_KEYERR = 3,    /* KeyError(arg): a missing ROM page */
-	CORE_INDEXERR = 4   /* IndexError: an access past a bank's end */
+	CORE_INDEXERR = 3   /* IndexError: access beyond physical memory */
 };
 
 typedef int (*core_io_in_fn)(int port);             /* 0..255, <0 error */
@@ -105,13 +103,7 @@ struct core {
 	int32_t alt_a, alt_f, alt_b, alt_c, alt_d, alt_e, alt_h, alt_l;
 	int32_t pc, sp, ix, iy, i, im;
 	int32_t iff1, iff2, halted, int_pending, int_vector, ei_delay;
-	int32_t latch, revision;
 	int64_t cycles, tstates;
-	/* memory: SRAM banks 0-7 and ROM pages 0-7 (NULL: absent) */
-	uint8_t *bank[8];
-	int64_t bank_len[8];
-	uint8_t *rom[8];
-	int64_t rom_len[8];
 	/* T-state tables */
 	int32_t one_t[256];
 	int32_t ed_t[256];
@@ -146,10 +138,8 @@ struct core {
 	int64_t rt_acc;
 	int64_t rt_ticks;
 	int64_t nmi_count;
-	/* board 0 = Mk1 (latch, banks, ROM pages above); board 1 = Mk2:
-	 * 16 DAT entries, the control bits, one 1 MiB physical array
-	 * (00000h-7FFFFh ROM, written never; 80000h-FFFFFh SRAM) */
-	int32_t board;
+	/* 16 DAT entries and one 1 MiB physical array:
+	 * 00000h-7FFFFh ROM, 80000h-FFFFFh SRAM. */
 	int32_t dat_bank;
 	int32_t map_enable;
 	int32_t dat_strict;  /* nonzero: an entry write's data must be A8-A14 */
@@ -163,22 +153,20 @@ int core_step(struct core *c);
 /* Z80._accept_interrupt: take the pending interrupt now. */
 int core_accept(struct core *c);
 void core_clock(struct core *c, int64_t tstates);
-int core_bank_of(struct core *c, int addr, int *bank);
 int core_rd(struct core *c, int addr);
 void core_wr(struct core *c, int addr, int v);
 /* Mk2: the 20-bit physical address backing logical address `la`. */
 int core_translate(struct core *c, int la);
 
-/* Run up to `limit` iterations of: [stop check] [delay skip] step.
+/* Run up to `limit` iterations of: [stop check] step.
  * `stops` is a 65536-bit map (NULL: none), skipped on the first
- * iteration when `check_first` is zero.  `delay_addr` < 0 disables the
- * serial-connect skip.  After a step, the run also stops when the step
+ * iteration when `check_first` is zero. After a step, the run stops when it
  * wrote c->stop_out_port, or when `halt` is set and the CPU is halted.
  * Returns 0 (limit), 1 (a PC stop, before the iteration), 2 (an OUT
  * stop) or 3 (a halt stop), both after it, or -1 (an error, c->err
  * set); *done is the iterations completed. */
 int core_run(struct core *c, int64_t limit, const uint8_t *stops,
-	     int check_first, int delay_addr, int delay_latch, int halt,
+	     int check_first, int halt,
 	     int64_t *done);
 
 #endif

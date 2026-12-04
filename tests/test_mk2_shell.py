@@ -17,12 +17,11 @@ the IOC back to the pass-mode ROM view and a second boot, and the page
 counts after a program ran ten times.  TestCacheDelivery pins an IOC-FAT
 cache hit's single copy from the cache to the caller and the coherence
 around it; TestDriverCopyStack a render the V9958 driver copies from its
-private stack, inside the copy windows; TestLoaderCacheHits the EXE loader's cache hits on both
-boards.  TestIpcCost runs one null call and
-one 512-byte driver read on the Mk1 and Mk2 production images on the same
+private stack, inside the copy windows; TestLoaderCacheHits the EXE loader's cache hits.  TestIpcCost runs one null call and
+one 512-byte driver read on the native production image with the same
 harness (the T-states are informational; the test checks the results).
 
-Skipped when the image has not been built.
+The named native build artifacts are required prerequisites.
 """
 
 import collections
@@ -30,6 +29,7 @@ import os
 import struct
 import sys
 import unittest
+from tests.required import require
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -161,7 +161,7 @@ class Mk2ShellReplay(Mk2Board, ShellReplay):
         return z.de
 
 
-@unittest.skipUnless(os.path.isfile(os.path.join(ROOT, MK2_DIR, MK2_IMAGE)),
+@require(os.path.isfile(os.path.join(ROOT, MK2_DIR, MK2_IMAGE)),
                      "make BOARD=mk2 builds the image")
 class Mk2ShellCase(Mk2ShellReplay, unittest.TestCase):
     def setUp(self):
@@ -1301,30 +1301,15 @@ class TestPage0DirectRead(FileCallHarness):
         self.assertEqual(self.bytes_at(0x0200, 512), self.want[:512])
 
 
-class Mk1ShellReplay(ShellReplay):
-    """The Mk1 production image on the same harness (TestIpcCost)."""
-
-    STORE = os.path.join("build", "modules")
-
-    def start(self):
-        z = self.make_cpu()
-        z.hid = z.ioc_peer = IocCommandPeer(fs2_media=True)
-        self.start_kernel(z)
-        self.run_to(z, CARD_PROMPT)
-        return z
-
-
 class TestIpcCost(unittest.TestCase):
     """One null application call (KJOY_OP_READ: the joystick driver reads
     one latch, no descriptor) and one 512-byte read the IOC-FAT driver
     copies to the caller (a file block it has cached), from the shell's
-    page 0 with interrupts masked, on both production images.  The
-    T-states are informational (work records); the test checks that both
-    boards return the file's bytes."""
+    page 0 with interrupts masked. The test checks exact file bytes,
+    successful null calls and the ordering of their measured costs."""
 
     def measure(self, replay):
-        z = replay.start() if isinstance(replay, Mk1ShellReplay) else \
-            replay.start(card=True)
+        z = replay.start(card=True)
         replay.type_line(z, "cp /system/shell.exe /fs/S.EXE", CARD_PROMPT)
         replay.idle(z)
         joy = replay.bind(z, "/dev/input/joy/0")
@@ -1345,24 +1330,17 @@ class TestIpcCost(unittest.TestCase):
         self.assertEqual(bytes(z.rd(buffer + i) for i in range(512)), want)
         return null_call, reads[1]
 
-    def test_both_boards_on_one_harness(self):
-        mk1 = os.path.join(ROOT, "build", "konaos.bin")
-        mk2 = os.path.join(ROOT, MK2_DIR, MK2_IMAGE)
-        if not (os.path.isfile(mk1) and os.path.isfile(mk2)):
-            self.skipTest("make and make BOARD=mk2 build the images")
-        for replay in (Mk1ShellReplay.open("build", "konaos.bin"),
-                       Mk2ShellReplay.open(MK2_DIR, MK2_IMAGE, MK2_MAP)):
-            null_call, read = self.measure(replay)
-            self.assertGreater(null_call, 0)
-            self.assertGreater(read, null_call)
+    def test_native_calls_return_the_exact_file_bytes(self):
+        replay = Mk2ShellReplay.open(MK2_DIR, MK2_IMAGE, MK2_MAP)
+        null_call, read = self.measure(replay)
+        self.assertGreater(null_call, 0)
+        self.assertGreater(read, null_call)
 
 
 class TestLoaderCacheHits(unittest.TestCase):
     """The EXE loader reads a card program into the nucleus's common
     staging block; the second run of a program the IOC-FAT cache holds is
-    delivered from the cache straight into that block (bulk_copy_out):
-    on Mk2 through the copy windows, on Mk1 in one aperture pass over
-    bank 6, the staging block being the destination itself."""
+    delivered from the cache into that block through the copy windows."""
 
     def run_counting(self, replay, z, line, expect):
         hits = []
@@ -1386,29 +1364,11 @@ class TestLoaderCacheHits(unittest.TestCase):
             replay.type_line(z, "Q", CARD_PROMPT)
         return counts
 
-    def test_a_cached_program_loads_from_the_cache_on_both_boards(self):
-        mk1 = os.path.join(ROOT, "build", "konaos.bin")
-        mk2 = os.path.join(ROOT, MK2_DIR, MK2_IMAGE)
-        if not (os.path.isfile(mk1) and os.path.isfile(mk2)):
-            self.skipTest("make and make BOARD=mk2 build the images")
+    def test_a_cached_program_loads_from_the_cache(self):
         replay = Mk2ShellReplay.open(MK2_DIR, MK2_IMAGE, MK2_MAP)
         first, second = self.runs(replay, replay.start(card=True))
         self.assertEqual(first, 0)
         self.assertGreaterEqual(second, 8)
-        replay = Mk1ShellReplay.open("build", "konaos.bin")
-        z = replay.start()
-        replay.type_line(z, "cp /system/monitor.exe /fs/M.EXE", CARD_PROMPT)
-        self.run_counting(replay, z, "/M.EXE", "Z80> ")
-        replay.type_line(z, "Q", CARD_PROMPT)
-        before = {name: replay.read16(z, name) for name in
-                  ("_ipc_copy_aperture", "_ipc_copy_slow")}
-        second = self.run_counting(replay, z, "/M.EXE", "Z80> ")
-        after = {name: replay.read16(z, name) - before[name]
-                 for name in before}
-        self.assertGreaterEqual(second, 8)
-        # Every one an aperture pass; none staged.
-        self.assertGreaterEqual(after["_ipc_copy_aperture"], second)
-        self.assertEqual(after["_ipc_copy_slow"], 0)
 
 
 if __name__ == "__main__":

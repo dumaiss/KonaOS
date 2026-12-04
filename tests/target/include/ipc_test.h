@@ -87,7 +87,6 @@
  *   CALL    call answers -KOS_EBUSY;
  *   COPY    copy_in answers -KOS_EBUSY;
  *   BULK    bulk_read answers -KOS_EBUSY;
- *   LATCH   the latch bank field is 6 inside, the caller's after unmap;
  *   AFTER   after bulk_unmap the same copy_in succeeds.
  * ECHO_LEAK opens a span and returns without closing it; the endpoint
  * return path must close it and count one fault (_ipc_bulk_faults).
@@ -102,9 +101,8 @@
 #define IPC_SPAN_CALL   0x08u
 #define IPC_SPAN_COPY   0x10u
 #define IPC_SPAN_BULK   0x20u
-#define IPC_SPAN_LATCH  0x40u
 #define IPC_SPAN_AFTER  0x80u
-#define IPC_SPAN_ALL    0xFFu
+#define IPC_SPAN_ALL    0xBFu
 #define IPC_SPAN_IRQ_OK 0x5Au
 
 /* The bulk_copy_out probe (architecture 4.9).  The fat driver's bulk

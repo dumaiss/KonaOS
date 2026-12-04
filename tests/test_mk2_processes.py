@@ -12,13 +12,14 @@ program's fragments - a syscall, the view vector, a copy through plain
 pointers - and read the machine back: registers, SP,
 both DAT banks, the mirrors, the cached-image identity, the page owners.
 
-Skipped when the image has not been built.
+The named native build artifacts are required prerequisites.
 """
 
 import os
 import re
 import sys
 import unittest
+from tests.required import require
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -105,7 +106,7 @@ def pattern(seed, length):
     return bytes((seed + i * 7 + (i >> 8)) & 0xFF for i in range(length))
 
 
-@unittest.skipUnless(os.path.isfile(IMAGE), "make mk2proc builds the image")
+@require(os.path.isfile(IMAGE), "make mk2proc builds the image")
 class Mk2ProcCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -1231,7 +1232,7 @@ class TestViewReplace(ViewCase):
         self.assertEqual(self.record(z, va)[0] & 0xC0, 0x80)
 
 
-PROCESS_SIZE = 8                      # kernel/include/process.h struct process
+PROCESS_SIZE = 5                      # kernel/include/process.h struct process
 XMEM_ENTRY, XMEM_OBJECTS = 26, 32     # kernel/syscall/xmem.c
 SEG_INFO_SIZE = 12                    # abi/kos/seg.h, Mk2
 VIEW_CODE = 0x08                      # view.h KOS_VIEW_CODE
@@ -1310,7 +1311,7 @@ class LoaderCase(ViewCase):
         view pool and every DAT image byte for byte (a load refused before
         it reserved anything); else the slot states, the running process's
         table entry and image and the live view records (a released record
-        keeps its generation, a free slot its last image and status)."""
+        keeps its generation, a free slot its last image)."""
         table = self.kbytes(z, "_process_table", PROCESS_SIZE * 7)
         pool = self.pool(z)
         images = self.kbytes(z, "_kos_dat_images", 56)
@@ -1513,7 +1514,7 @@ class TestExeLoader(LoaderCase):
     def test_old_mk2_containers_and_other_boards_are_refused(self):
         z = self.boot()
         old = self.fixtures["mk2-format-3.exe"]["data"]
-        self.assertEqual(exepack.parse_header(old, "mk1")["format_version"],
+        self.assertEqual(old[4],
                          3)
         self.refuse(z, old, code_of("EXE_EXEC_ERR_FORMAT"))
         self.refuse(z, self.fixtures["mk2-board-mk1.exe"]["data"],

@@ -2,12 +2,11 @@
 ; KonaOS mapping operations: the Zephyr-80 Mk2 implementation (the LS612
 ; DAT mapper, architecture 2.7).
 ;
-; The Mk2 counterpart of kernel/memory/map_ops.inc: the same purposes under
-; the same names where the purpose exists on this board, plus the DAT
-; operations.  A source assembled for Mk2 finds this file through the Mk2
-; include path; no other kernel source names a mapper port.
+; The single nucleus/driver mapping authority. Sources find these named
+; DAT operations through the native include path; other kernel sources
+; do not name mapper ports.
 ;
-; The mapping value (the byte Mk1 keeps as the latch) names the context in
+; The mapping value names the context in
 ; force: 00h is the system bank; any other value is the working bank, and
 ; the value is the page of its logical page 0 - the program's page-0
 ; image, an SRAM page (40h-7Fh), which also names the program.  The
@@ -26,8 +25,6 @@
 ;
 ;   KOS_MAP_CURRENT        A = the current mapping value.  F, HL.
 ;                          9 bytes, 38 T.
-;   KOS_MAP_BANK_OF        A = mapping -> A = the caller's page 0: the
-;                          value itself.  0 bytes.
 ;   KOS_MAP_IS_PROGRAM     A = mapping -> Z set when it names a program
 ;                          context.  A, F.  4 bytes, 15 T.
 ;   KOS_MAP_IS_SYSTEM      A = mapping -> Z set when it is the system
@@ -117,9 +114,6 @@
 ;                          return.  8 bytes.
 ; -----------------------------------------------------------------------------
 
-; Defined by this board's operations: a source shared with the Mk1 board
-; assembles its Mk1-only parts under .ifndef KOS_MAP_DAT.
-KOS_MAP_DAT = 1
 
 	.globl	kos_dat_restore
 	.globl	kos_dat_load_working
@@ -137,9 +131,6 @@ KOS_MAP_DAT = 1
 	rra				; carry = DAT_BANK
 	sbc	a,a			; FFh working, 00h system
 	and	(hl)			; the working bank's page 0
-	.endm
-
-	.macro	KOS_MAP_BANK_OF
 	.endm
 
 	.macro	KOS_MAP_IS_PROGRAM

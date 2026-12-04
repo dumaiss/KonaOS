@@ -23,10 +23,12 @@ DATA = 0x9000
 S, Z, H, PV, N, C = 0x80, 0x40, 0x10, 0x04, 0x02, 0x01
 
 
+from cpu_fixture import flat_machine
+
+
 def machine():
-    """A board with RAM under every address (mode 11)."""
-    z = Z80(bytearray(0x10000), bytearray(0x10000))
-    z.latch = 0x18
+    """A Mk2 board with SRAM under every address."""
+    z = flat_machine(bytes(0x10000))
     z.sp = 0xF000
     return z
 
@@ -151,6 +153,7 @@ class TestEdPage(unittest.TestCase):
 
     def test_in_r_c(self):
         z = machine()
+        z.bc = 0x0020  # peripheral I/O, outside the write-only DAT ports
         z.io_in = lambda port: 0x81
         for i, byte in enumerate([0xED, 0x78]):
             z.wr(CODE + i, byte)

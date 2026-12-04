@@ -41,8 +41,8 @@ import test_mk2_shell as shell  # noqa: E402
 MODULE_DIR = os.path.join(ROOT, "drivers", "iocfat")
 MODULE_SRC = os.path.join(MODULE_DIR, "iocfat.c")
 MANIFEST = os.path.join(ROOT, "drivers", "iocfat", "iocfat.json")
-BUILT_MOD = os.path.join(ROOT, "build", "modules", "iocfat.mod")
-DRIVER_PLAN = os.path.join(ROOT, "build", "modules", "drivers.plan.json")
+BUILT_MOD = os.path.join(ROOT, "build-mk2", "sys", "modules", "iocfat.mod")
+DRIVER_PLAN = os.path.join(ROOT, "build-mk2", "sys", "modules", "drivers.plan.json")
 READ_ASM = os.path.join(ROOT, "drivers", "iocfat", "iocfat_read.asm")
 PRODUCTION = os.path.join(ROOT, "systems", "production.json")
 IMAGE_SYSTEM = os.path.join(ROOT, "systems", "fs.json")
@@ -168,7 +168,7 @@ class TestIocFatManifest(IocFatStaticBase):
 
     def test_packed_driver_keeps_the_hot_tier_room(self):
         if not os.path.exists(BUILT_MOD):
-            self.skipTest("build/modules/iocfat.mod missing; run make")
+            self.fail("build/modules/iocfat.mod missing; run make")
         with open(BUILT_MOD, "rb") as handle:
             blob = handle.read()
         info = modpack.parse_container(blob, "iocfat.mod")
@@ -245,17 +245,17 @@ class TestIocFatIntegration(IocFatStaticBase):
         # and the DATA file they read are store files too.
         self.assertEqual(system["store"],
                          ["monitor.exe", "fs_selftest.exe", "fs_child.exe",
-                          "events.exe", "far_data.exe", "banks.exe",
+                          "events.exe", "far_data.exe",
                           "known.bin", "iobench.exe", "iomix.exe",
                           "iomix_child.exe", "iostream.exe"])
         self.assertEqual(system["boot"], "/system/fs_selftest.exe")
 
     def test_the_acceptance_seam_is_not_extended(self):
         text = read(MAIN_C)
-        # The module load is a production path: it carries no acceptance
-        # switch, and the acceptance image only changes the boot set.
+        # Filesystem acceptance changes the boot set; main has no
+        # acceptance hook or filesystem-test switch.
         self.assertNotIn("KOS_FS_SELFTEST", text)
-        self.assertIn("KOS_TARGET_TEST_BUILD", text)
+        self.assertNotIn("KOS_TARGET_TEST_BUILD", text)
 
 
 class TestFsAcceptancePrograms(unittest.TestCase):

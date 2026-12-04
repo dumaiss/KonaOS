@@ -8,7 +8,7 @@
  *     the bind flags and the per-process handle number.  The two standard
  *     handles sit at the fixed numbers 1 and 2 of every process;
  *   - the per-process CWD pool: one canonical path per active process;
- *   - the bank-7 workspace the syscall bodies use for pathname scratch and
+ *   - the nucleus workspace the syscall bodies use for pathname scratch and
  *     result staging;
  *   - the one path normalizer.
  *
@@ -43,7 +43,7 @@
 int vfs_init(void);
 uint8_t vfs_phase(void);
 
-/* --- bank-7 VFS workspace ---------------------------------------------
+/* --- nucleus VFS workspace ---------------------------------------------
  *
  * One 512-byte static workspace, owned by kernel/vfs/ and kernel-private
  * (never visible to modules or applications).  It has two mutually
@@ -206,9 +206,6 @@ uint8_t vfs_owner_current(void);
 /* Return a bound entry to the pool.  No provider call. */
 void vfs_handle_release(struct vfs_handle_entry *entry);
 
-/* Number of allocated handles (acceptance/leak queries). */
-uint8_t vfs_handle_active_count(void);
-
 /* CWD lifecycle.  vfs_process_start() gives the child the parent's CWD
  * (or the constant `/` when `parent_pid` is PROCESS_KERNEL_PARENT / an
  * unknown/missing parent) and fails with -KOS_ENOSPC when no slot is
@@ -248,7 +245,7 @@ int vfs_cwd_store(const char *norm);
  * this module resolves names to objects and fills or releases the pool
  * entries.  Two objects are nucleus-served: `vfs_ns_file_dispatch()` is
  * the in-process FILE endpoint the ROMFS provider binds (installed as a
- * nucleus endpoint, reached through the same handle-call path as a bank-6
+ * nucleus endpoint, reached through the same handle-call path as a driver-domain
  * endpoint), and the FS provider's own operations are C entry points the
  * SYS_CALL/SYS_UNBIND/SYS_NS_ENUM bodies call at the outermost call level
  * (`vfs_ns_fs_call`, `vfs_ns_release`, `vfs_ns_enum`), so a driver they
@@ -369,22 +366,12 @@ void vfs_ns_fs_release(uint8_t type, uint8_t object);
  * negative KOS_E* value. */
 int vfs_ns_dir_check(const char *norm, uint8_t *ok);
 
-/* One nucleus-side FILE call on a bound FILE handle (the cold loader):
- * `frame` carries the operation, `object` the instance the handle
- * resolved to.  A nonzero `length` moves `length` bytes of FILE data:
- * on Mk2 a read straight to `addr` through the page list `map`
- * (ipc_nucleus_call_pages), on Mk1 through the common staging block in
- * direction `dir`; length 0 is the descriptor-less form (metadata, seek,
- * sync).  Returns the call status. */
-#if defined(KOS_BOARD_MK2)
+/* One nucleus-side FILE call on a bound handle. Nonzero length reads
+ * directly to addr through map with ipc_nucleus_call_pages; length zero
+ * is descriptor-less metadata, seek or sync. Returns call status. */
 int16_t vfs_ns_file_call(uint8_t handle, uint8_t object,
 			 struct kos_ipc_frame *frame, const uint8_t *map,
 			 uint16_t addr, uint16_t length);
-#else
-int16_t vfs_ns_file_call(uint8_t handle, uint8_t object,
-			 struct kos_ipc_frame *frame, uint16_t length,
-			 uint8_t dir);
-#endif
 
 /* --- the ROMFS FILE provider (kernel/vfs/system.c) ------------------- */
 

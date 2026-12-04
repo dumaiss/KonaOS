@@ -313,7 +313,6 @@ int gfx_upload_write(const void *data, uint16_t length);
  * -KOS_EINVAL with the upload cancelled when bytes are missing. */
 int gfx_upload_end(void);
 
-#if defined(KOS_BOARD_MK2)
 #include "xmem.h"
 
 /* Zephyr-80 Mk2: stream `length` bytes of the
@@ -333,7 +332,6 @@ struct gfx_xsrc {
 
 int gfx_upload_xmem(struct gfx_xsrc *src, uint32_t at, uint16_t length);
 void gfx_upload_xmem_free(struct gfx_xsrc *src);
-#endif
 
 /* Decode one block of a KIMG LZ payload (tools/kimglz.py: independent
  * 4 KiB blocks of byte-aligned LZ) from `block` into `buffer` (room for

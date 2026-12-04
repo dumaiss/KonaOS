@@ -14,6 +14,7 @@ import tempfile
 import types
 import unittest
 import warnings
+from unittest.mock import patch
 from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -95,6 +96,29 @@ class TestAccounting(unittest.TestCase):
                          [(1, 40)])
         # 39 repeats at 21 T and the last at 16 T.
         self.assertEqual(result["buckets"]["byte_movement"], 39 * 21 + 16)
+
+    def test_a_stop_in_another_bank_is_not_the_callers_return(self):
+        for profile in (False, True):
+            for return_latch in (0x10, 0x30):
+                with self.subTest(profile=profile, return_latch=return_latch):
+                    z = self.machine(b"")
+                    # Common code reaches the stop in OS bank 7 first.
+                    z.bank0[0xE200:0xE207] = bytes([0x3E, 0x18, 0xD3, 0,
+                                                  0xC3, 0, 0x30])
+                    z.bank7[0x3000:0x3007] = bytes([0x3E, return_latch, 0xD3, 0,
+                                                  0xC3, 0, 0x30])
+                    # A valid aperture change alters P, retaining mode and Q.
+                    z.bank0[0x3004:0x3007] = bytes([0xC3, 0, 0x30])
+                    z.pc = 0xE200
+                    with patch.object(perf, "LIMIT", 64):
+                        result = perf.run_span(z, 0x3000,
+                                               FakeIdentity() if profile else None)
+                        self.assertEqual(z.latch, return_latch)
+                        self.assertEqual(z.pc, 0x3000)
+                        self.assertGreater(result["tstates"], 0)
+                        again = perf.run_span(z, 0x3000,
+                                             FakeIdentity() if profile else None)
+                        self.assertEqual(again["tstates"], 0)
 
     def test_an_unrolled_ldi_sequence_is_one_run(self):
         # LD BC,10; LD HL,2000h; LD DE,3000h; LDI x4; NOP

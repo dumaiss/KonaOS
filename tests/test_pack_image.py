@@ -36,6 +36,35 @@ def make_ihx(segments, eof=True):
     return "\n".join(lines) + "\n"
 
 
+class TestCommonSymbolLedger(unittest.TestCase):
+    def test_object_boundaries_prefixes_and_aliases_count_each_byte_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            first = os.path.join(tmp, "first.rel")
+            second = os.path.join(tmp, "second.rel")
+            with open(first, "w") as handle:
+                handle.write("A _COMMON size 8 flags 0 addr 0\n"
+                             "S entry Def00000002\n"
+                             "S alias Def00000002\n"
+                             "S end Def00000008\n"
+                             "A _COMMON_DATA size 4 flags 0 addr 0\n"
+                             "S state Def00000000\n")
+            with open(second, "w") as handle:
+                handle.write("A _COMMON size 3 flags 0 addr 0\n")
+            text = ("0000E000 s__COMMON\n0000000B l__COMMON\n"
+                    "0000E00B s__COMMON_DATA\n00000004 l__COMMON_DATA\n"
+                    + first + " [ first ]\n" + second + " [ second ]\n")
+            rows = pack_image.common_symbol_ledger(text)
+            self.assertEqual(sum(row["bytes"] for row in rows), 15)
+            self.assertEqual([(r["address"], r["bytes"], r["symbols"])
+                              for r in rows],
+                             [(0xE000, 2, []), (0xE002, 6, ["alias", "entry"]),
+                              (0xE008, 0, ["end"]), (0xE00B, 4, ["state"]),
+                              (0xE008, 3, [])])
+            with self.assertRaisesRegex(ihx.LayoutError, "sizes disagree"):
+                pack_image.common_symbol_ledger(text.replace(
+                    "0000000B l__COMMON", "0000000C l__COMMON"))
+
+
 class MinimalImageCase:
     """A synthetic, contract-compliant image."""
 

@@ -119,6 +119,11 @@ stack is at `5D00h–5EFFh`; the ISR stack is at `5F00h–5FFFh`. The IRQ
 vector page, guard, state and transition stack are described by
 `platform/zephyr80mk2/private/irq.inc` and `irq.h`.
 
+The image packer prints each common object and global-symbol interval and
+writes `build-mk2/konaos-mk2.common.json`. Aliases share one byte count;
+unlabelled prefixes retain their object owner. The combined counts equal
+the linked `_COMMON` and `_COMMON_DATA` sizes.
+
 ### 2.2 Linker areas and runtime initialization
 
 `Makefile` links the Mk2 image with `_CODE=2000h`, `_WINDOW=6000h`,
@@ -151,7 +156,7 @@ pages are never allocated. Other SRAM pages begin free and can be
 allocated to a process; allocation is all-or-none and takes the lowest
 available pages. Process exit releases its owned pages and objects.
 
-Each process has one eight-byte working DAT image in common state. Entries
+Each process has one eight-byte working DAT image in fixed state. Entries
 0–6 map its seven primary pages; entry 7 maps the common page. The image
 can be restored from the software copy when the working DAT cache does
 not already hold it. A caller's current mapping, including an open far

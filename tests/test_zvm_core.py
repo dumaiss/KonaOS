@@ -213,8 +213,7 @@ class TestZvmCore(unittest.TestCase):
             if 0x8000 <= z.pc < 0xC000:
                 return True
             at = replay.syms["_kos_dat_images"] + 8 * pid + (z.pc >> 13)
-            physical = 0x7F * W.PAGE + (at - 0xE000)
-            return z.mapper.entries[8 + (z.pc >> 13)] == z.phys[physical]
+            return z.mapper.entries[8 + (z.pc >> 13)] == nucleus(at)[0]
 
         state = TargetState(z, syms, nucleus, replay.syms["_kos_views"])
         tap, key = syms["_game_output"], syms["_key_pending"]

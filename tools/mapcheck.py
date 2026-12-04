@@ -1767,7 +1767,7 @@ MK2_VENEER_PREFIX = "__cold"
 MK2_TABLES = (
     ("_kos_dat_images", "_kos_dat_images_end", "kernel/include/process.h",
      "PROCESS_TABLE_SIZE", 8),
-    ("kos_dat_gate_shadow", "_kos_dat_images", "abi/kos/process.h",
+    ("kos_dat_gate_shadow", "kos_dat_gate_shadow_end", "abi/kos/process.h",
      "KOS_EXEC_MAX_DEPTH", 12),
     ("_kos_views", "_kos_views_end", "kernel/memory/mk2/view.h",
      "KOS_VIEW_MAX", 13),

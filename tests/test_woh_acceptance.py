@@ -31,7 +31,7 @@ EXE = APP / "build/target/user/woh.exe"
 MAP = APP / "build/target/user/woh/woh.map"
 PLACEMENT = APP / "build/target/user/woh/place/placement.json"
 ARCHIVE = APP / "build/WestOfHouse/WOH.KPR"
-SCENES = APP.parent / "assets/runtime/scenes"
+SCENES = APP.parent / "build/assets/runtime/scenes"
 IMAGE = ROOT / "build-mk2/konaos-mk2.bin"
 PAGE = 0x2000
 LIMIT = 400_000_000
@@ -131,7 +131,7 @@ class TestWoH(unittest.TestCase):
             probe = syms["_woh_probe"]
 
             def nucleus(name, size=1):
-                at = replay.syms[name]
+                at = replay.syms[name] if isinstance(name, str) else name
                 base = (z.mapper.entries[at >> 13] << 13) | (at & 0x1FFF)
                 return bytes(z.phys[base:base + size])
 
@@ -154,8 +154,7 @@ class TestWoH(unittest.TestCase):
                     return True
                 # Elsewhere the PC is the app's own permanent page.
                 at = replay.syms["_kos_dat_images"] + 8 * pid + (z.pc >> 13)
-                physical = 0x7F * PAGE + (at - 0xE000)
-                return z.mapper.entries[8 + (z.pc >> 13)] == z.phys[physical]
+                return z.mapper.entries[8 + (z.pc >> 13)] == nucleus(at)[0]
 
             def state():
                 b = bytes(z.rd(probe + i) for i in range(32))

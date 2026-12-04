@@ -1413,6 +1413,13 @@ class TestExecNmiInjection(ExecInjectionCase):
                     for _ in range(k):
                         z.step()
                     resume, sp = z.pc, z.sp
+                    # Adjacent reservations can share this address: an
+                    # empty gate stack has SP at the map stack's base.
+                    # Keep a genuine map-body SP at its base in the test.
+                    if (sp == low_bound == self.P.k("kos_gate_stack_top")
+                            and self.P.k("kos_syscall_entry") <= resume
+                            < self.P.k("irq_ctc0_stub")):
+                        continue
                     z.nmi_pending = True
                     low = sp
                     while True:

@@ -4,8 +4,9 @@
 ; The Mk2 counterpart of kernel/memory/banking.asm: the syscall gate's
 ; common state, the DAT state (mirrors, control, the working bank's image),
 ; the processes' DAT images, the DAT routines the mapping operations call,
-; and the fatal path.  Everything is common memory (logical E000h-FFFFh,
-; the page entries 7 and 15 share), reachable from both banks.
+; and the fatal path.  Transition state is common memory (logical
+; E000h-FFFFh, shared by entries 7 and 15).  Process images and suspended
+; gate blocks are fixed data, accessed only with the system bank selected.
 ;
 ; Each process has one 8-byte DAT image (_kos_dat_images, indexed by pid):
 ; entry 0 is its page-0 page, entries 1-6 its other pages, entry 7 the
@@ -266,13 +267,19 @@ kos_gate_stack::
 kos_gate_stack_top::
 
 ; The gate's DAT block per exec depth (KOS_EXEC_MAX_DEPTH, abi/kos/
-; process.h; depth 0 unused).
+; process.h; depth 0 unused).  Both suspend and resume run in the system
+; bank; no working-bank path reads the saved blocks.
+	.area _DATA
 kos_dat_gate_shadow::
 	.ds	4 * KOS_GATE_DAT_SIZE
+kos_dat_gate_shadow_end::
 
 ; One DAT image per process (PROCESS_TABLE_SIZE, kernel/include/
 ; process.h), indexed by pid, and the running process's image (0 while
-; the nucleus runs no program).
+; the nucleus runs no program).  Readers run in the system bank: the
+; lifecycle, view body and personality path, and kos_dat_enter before it
+; selects the working bank.  Cached identities may point here, but the
+; image is dereferenced only by kos_dat_load_working in the system bank.
 _kos_dat_images::
 	.ds	7 * KOS_DAT_ENTRIES
 _kos_dat_images_end::

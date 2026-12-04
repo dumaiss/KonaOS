@@ -467,7 +467,8 @@ $(BUILD)/irq_vectors.rel: kernel/irq/vectors.asm \
 	$(SDASZ80) $(ASFLAGS) -o $@ $<
 
 $(BUILD)/platform_irq.rel: kernel/irq/init.asm \
-		platform/zephyr80/private/irq.inc | $(BUILD)
+		platform/zephyr80/private/irq.inc \
+		platform/zephyr80/public/hardware.inc $(MAP_OPS_INC) | $(BUILD)
 	$(SDASZ80) $(ASFLAGS) -o $@ $<
 
 $(BUILD)/sdcc_helpers.rel: kernel/runtime/sdcc_helpers.asm | $(BUILD)

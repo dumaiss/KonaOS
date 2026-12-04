@@ -402,17 +402,31 @@ def run_span(z, stop, identity=None):
     way, report the peer commands the span issued."""
     start = z.tstates
     peers = dict(z.hid.fs2_counts)
+    # Aperture helpers may change P while retaining the caller mode and Q.
+    context = z.mapper.dat_bank if z.mapper else z.latch & 0x1F
+    stop_physical = physical(z, stop)
+
+    def at_stop():
+        return (z.pc == stop
+                and (z.mapper.dat_bank if z.mapper else z.latch & 0x1F) == context
+                and physical(z, stop) == stop_physical)
+
     span = Span(identity, z) if identity else None
     if span:
         for _ in range(LIMIT):
-            if z.pc == stop:
+            if at_stop():
                 break
             span.step(z)
         else:
             raise AssertionError(('span limit', hex(z.pc)))
     else:
-        reason, _ = z.run(LIMIT, stops=StopSet([stop]))
-        assert reason == 'stop', (reason, hex(z.pc))
+        remaining = LIMIT
+        stops = StopSet([stop])
+        while not at_stop():
+            assert remaining, ('span limit', hex(z.pc))
+            reason, used = z.run(remaining, stops=stops, check_first=False)
+            remaining -= used
+            assert reason == 'stop', (reason, hex(z.pc))
     result = span.finish(z) if span else {'tstates': z.tstates - start}
     result['peer_commands'] = {hex(k): v - peers.get(k, 0) for k, v in z.hid.fs2_counts.items() if v != peers.get(k, 0)}
     return result

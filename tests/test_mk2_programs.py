@@ -142,7 +142,7 @@ class Mk2ProgramReplay(Mk2ShellReplay):
         return tuple(z.mapper.entries[12:14])
 
     def running_image(self, z):
-        at = common(self.kword(z, "_kos_dat_running"))
+        at = self.nucleus(self.kword(z, "_kos_dat_running"))
         return bytes(z.phys[at:at + 8])
 
     def dirty_free_pages(self, z):
@@ -346,7 +346,7 @@ class TestZones(Mk2ProgramCase):
         # zone is one of the process's own, at the entry it names.
         owned = self.pages_owned(z, pid)
         self.assertEqual(len(owned), len(plain))
-        images = common(self.syms["_kos_dat_images"]) + 8 * pid
+        images = self.nucleus(self.syms["_kos_dat_images"]) + 8 * pid
         working = list(z.phys[images:images + 8])
         self.assertEqual(working[:7], owned)
         for byte in HELLO_ZONES:

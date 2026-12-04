@@ -33,12 +33,14 @@ H.check(sram, "no :sram share")
 local function phys(pa) return sram:read_u8(pa - 0x80000) end
 local function common(addr) return phys(0x7F * PAGE + (addr - 0xE000)) end
 local function common16(addr) return common(addr) | (common(addr + 1) << 8) end
+-- Fixed nucleus entries 1-2 retain their boot SRAM pages in the system DAT.
+local function fixed(addr) return phys((0x40 + (addr >> 13)) * PAGE + (addr & 0x1FFF)) end
 
 -- WoH's probe: the process whose DAT image page shows 'WOH0' there.
 local probe_pa
 local function find_probe()
     for pid = 1, 15 do
-        local page = common(DAT + 8 * pid + (PROBE >> 13))
+        local page = fixed(DAT + 8 * pid + (PROBE >> 13))
         if page >= 0x40 and page < 0x80 then
             local pa = page * PAGE + (PROBE & 0x1FFF)
             if phys(pa) == 0x57 and phys(pa + 1) == 0x4F and phys(pa + 2) == 0x48 and phys(pa + 3) == 0x30 then

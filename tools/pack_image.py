@@ -569,6 +569,54 @@ def common_usage(symbols):
     return code, data, code + data, capacity
 
 
+def common_symbol_ledger(map_text):
+    """Attribute each common byte to its linked object and symbol interval.
+
+    Relocatable objects appear in link order in the map's Files Linked
+    section.  Their area sizes preserve boundaries absent from the global
+    symbol table (including unlabelled prefixes and zero-byte end labels).
+    Aliases at one address share one interval, counted once.
+    """
+    symbols = parse_map_symbols(map_text)
+    objects = re.findall(r"^(.+\.rel)\s+\[\s*\S+\s*\]\s*$",
+                         map_text, re.MULTILINE)
+    positions = {area: symbols["s_" + area]
+                 for area in ("_COMMON", "_COMMON_DATA")}
+    rows = []
+    for filename in objects:
+        area, size, names = None, 0, {}
+
+        def emit():
+            if area not in positions or not size:
+                return
+            base = positions[area]
+            names.setdefault(0, [])
+            starts = sorted(names)
+            for index, offset in enumerate(starts):
+                end = starts[index + 1] if index + 1 < len(starts) else size
+                if offset > size or end > size:
+                    raise LayoutError("%s symbol leaves %s" % (filename, area))
+                rows.append(dict(area=area, address=base + offset,
+                                 bytes=end - offset, object=filename,
+                                 symbols=sorted(names[offset])))
+            positions[area] += size
+
+        for line in Path(filename).read_text().splitlines():
+            match = re.match(r"A (\S+) size ([0-9A-Fa-f]+) ", line)
+            if match:
+                emit()
+                area, size, names = match[1], int(match[2], 16), {}
+            elif area in positions:
+                match = re.match(r"S (\S+) Def([0-9A-Fa-f]+)$", line)
+                if match:
+                    names.setdefault(int(match[2], 16), []).append(match[1])
+        emit()
+    for area, end in positions.items():
+        if end != symbols["s_" + area] + symbols["l_" + area]:
+            raise LayoutError("common ledger object sizes disagree with %s" % area)
+    return rows
+
+
 def load_driver_plan(build_dir):
     """The bank-6 driver set's ledger from <build_dir>/modules/
     drivers.plan.json (tools/modpack.py drivers), or None for a
@@ -1082,20 +1130,28 @@ def main_mk2(argv):
     if len(argv) != 5:
         print(main_mk2.__doc__, file=sys.stderr)
         return 2
-    ihx_path, _map_path, romfs_path, out_path, memory_inc = argv
+    ihx_path, map_path, romfs_path, out_path, memory_inc = argv
     try:
         image, facts = pack_mk2(Path(ihx_path).read_text(),
                                 Path(romfs_path).read_bytes(), memory_inc)
+        ledger = common_symbol_ledger(Path(map_path).read_text())
     except LayoutError as exc:
         print("pack_image.py: layout error: %s" % exc, file=sys.stderr)
         return 1
     Path(out_path).write_bytes(image)
+    Path(out_path).with_suffix(".common.json").write_text(
+        json.dumps(ledger, indent=2) + "\n")
     print("pack_image.py: mk2 %d bytes, sha256 %s"
           % (len(image), hashlib.sha256(image).hexdigest()))
     print("pack_image.py: mk2 romfs %d bytes in ROM pages %02Xh-%02Xh "
           "(capacity %d)" % (facts["romfs_bytes"], facts["romfs_first_page"],
                              facts["romfs_last_page"],
                              facts["romfs_capacity"]))
+    for row in ledger:
+        print("common-symbol: %s %04Xh +%d %s %s" % (
+            row["area"], row["address"], row["bytes"],
+            Path(row["object"]).stem,
+            ",".join(row["symbols"]) or "<unlabelled prefix>"))
     return 0
 
 

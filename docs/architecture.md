@@ -707,7 +707,7 @@ reserved, and the driver loader takes the driver domain's pages as the
 nucleus's; ROM pages are never allocated. An allocation takes any number of pages, lowest
 free first, all or none; exit releases every page the process owns.
 
-**Processes.** Each process has one 8-byte DAT image in common memory,
+**Processes.** Each process has one 8-byte DAT image in fixed memory,
 indexed by pid: entries 0-6 are its own pages (the primary-bank layout of
 4.8: page zero, the image and BSS from `0100h`, the stack down from
 `E000h`) and entry 7 is the common page. The nucleus names the running

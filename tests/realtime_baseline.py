@@ -176,7 +176,7 @@ class WohBuild:
         # libzvm's beside the app tree, else the WoH checkout's (a copied
         # build's objects are checked against them, _listing_for).
         roots = [self.app / 'build/target/user/woh', SDK.parent / 'user/sdk',
-                 self.app.parent / 'libzvm/build/optimized', WOH / 'libzvm/build/optimized']
+                 self.app.parent / 'libzvm/build/target/libzvm', WOH / 'libzvm/build/target/libzvm']
         for root in roots:
             if root.is_dir():
                 yield from sorted(root.rglob(module + '.lst'))
@@ -405,7 +405,7 @@ class Workload:
     # -- where the PC is --------------------------------------------------------
     def nucleus(self, name, size=1):
         z = self.z
-        at = self.replay.syms[name]
+        at = self.replay.syms[name] if isinstance(name, str) else name
         base = (z.mapper.entries[at >> 13] << 13) | (at & 0x1FFF)
         return bytes(z.phys[base:base + size])
 
@@ -415,8 +415,7 @@ class Workload:
 
     def dat_image(self):
         at = self.replay.syms['_kos_dat_images'] + 8 * self.pid
-        base = COMMON_PAGE * PAGE + (at - 0xE000)
-        return list(self.z.phys[base:base + 8])
+        return list(self.nucleus(at, 8))
 
     def shows(self, entry):
         """Entry `entry` (segment, address, signature) is what the PC sees."""

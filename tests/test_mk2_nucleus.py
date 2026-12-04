@@ -413,6 +413,14 @@ class TestPageCopy(Mk2NucleusCase):
 
 
 class TestMapcheck(Mk2NucleusCase):
+    def test_system_only_state_and_irq_setup_are_fixed(self):
+        for name in ("kos_dat_gate_shadow", "kos_dat_gate_shadow_end",
+                     "_kos_dat_images", "_kos_dat_images_end",
+                     "_kos_dat_running", "_irq_arch_init"):
+            with self.subTest(symbol=name):
+                self.assertGreaterEqual(self.syms[name], 0x2000)
+                self.assertLess(self.syms[name], 0x5D00)
+
     def residency(self):
         return mapcheck.load_mk2_residency(RESIDENCY)
 

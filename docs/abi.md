@@ -4,13 +4,31 @@
 
 This is the assembly-facing register/crossing reference for native programs. [Public ABI headers](../abi/kos/syscall.h) own selectors and packed records; SDK headers own C signatures. The C compiler's private calling convention is not the syscall ABI.
 
+The ABI is the point at which an independently built program asks the operating system to perform an operation. Its definition must remain meaningful even when the caller and nucleus were compiled with different internal layouts. It describes the selector, registers, byte layout of arguments, result convention and state that survives the crossing. In contrast, an ordinary SDCC function call depends on the compiler's convention for passing parameters, saving registers and returning values.
+
+An SDK function is the bridge between those two contracts. It can accept ordinary C arguments, construct a packed native request, invoke the register ABI and translate the result back to the C interface. An assembly program can construct the same request without using the C wrapper. Neither program needs to know the nucleus's link address, internal C signature or current cold-set placement.
+
+The Z80's RST instruction is useful for such a boundary because its entry address is fixed. KonaOS installs a low-page trampoline in each executable context rather than requiring the nucleus to occupy the application's ordinary address space. The native ABI is thus independent of the physical pages that contain either computation.
+
 ## System entry from a working map
 
 RST 30h transfers from a working process map through common code to the system context. The gate lends the process's page zero at system entry 0 so low argument blocks stay visible. A nonzero working identity identifies page zero, not a bank-number/latch-mode encoding. [Memory](memory.md) owns DAT details.
 
+### Why syscall records live in low memory
+
+A system call changes the logical-to-physical map. If the dispatcher tried to follow an arbitrary C pointer after switching contexts, that pointer could refer to nucleus or driver memory instead of the application bytes. KonaOS reserves a stable crossing convention: the request record lies in the ordinary caller's low page, and the gate lends that page to the system context. The record's logical address remains useful during dispatch.
+
+A larger buffer named by the record need not occupy this low page. Its meaning is recovered from the map captured on entry. The distinction allows a small stable request record to describe data located in a higher primary page or an active DATA zone. Provider-facing descriptors express the resulting bounded physical access without passing a raw process pointer into the driver domain.
+
+The low vectors and startup block are not ordinary syscall scratch. Use the admitted argument and buffer ranges listed below. These are architectural requirements for the crossing, not merely SDK implementation preferences.
+
 ## Gate and dispatcher
 
 The common gate saves/restores crossing state. The fixed dispatcher validates selectors and enters cold implementations through fixed veneers. Namespace/IPC routing produces typed provider results. SDK wrappers marshal into serialized low data and translate carried errors into their documented C return values.
+
+The gate has to preserve an interrupted computation while another execution environment uses the same CPU. Its tasks are more extensive than saving registers in a conventional subroutine: it must retain the return address, preserve the actual mapping, choose a stack that remains accessible, establish the nucleus's mapping and reconstruct the caller's context when the operation ends.
+
+Dispatch takes place in fixed nucleus code, so it can select cold code or a driver domain when needed. A syscall's selector determines the operation; a CALL request then identifies a typed object and protocol operation. Those are two separate dispatch levels. The syscall itself does not need a selector for every operation offered by every device.
 
 ## Registers and results
 
@@ -27,6 +45,27 @@ The common gate saves/restores crossing state. The fixed dispatcher validates se
 Nonreturning lifecycle operations and event transfer use their own continuation/frame paths rather than the ordinary return row.
 
 CALL's [32-byte frame](../abi/kos/ipc.h) has a six-byte prefix, 24-byte payload and signed status at frame offset 30. Its 44-byte argument block has the frame at offset 10 and a separate status at offset 42. Completed endpoint calls write frame status; CALL separately writes block status. Early refusal can retain either incoming value. Carry clear is not a promise that a provider returned nonnegative status.
+
+### Interpreting the result of a service request
+
+There are two questions after CALL: did the native crossing and request dispatch succeed, and what did the provider report about its operation? A malformed argument record or invalid handle may prevent the system from reaching the endpoint. A valid, dispatched READ can still return a negative I/O error from the provider. These cases must not be treated as interchangeable.
+
+```text
+ RST 30h
+    |
+    +-- carry set     native errno in A
+    |                 do not trust provider output as a completed result
+    |
+    +-- carry clear   HL contains the primary result
+                         |
+                         +-- CALL: signed provider result
+                             negative = protocol error
+                             nonnegative = operation-specific result
+```
+
+CALL also has status fields in its frame and enclosing argument block. An early refusal may leave incoming bytes unchanged, so a wrapper cannot blindly examine an old payload or status value before interpreting the actual result. For a read, a positive count is progress, not necessarily the full request. For a failed device write, a negative status does not certify that no earlier bytes were emitted.
+
+This distinction lets one native gate carry many protocol vocabularies while retaining a consistent structural failure convention. The exact binary records follow.
 
 ### RST 30h selector inventory
 
@@ -103,6 +142,12 @@ Startup at `0080h` is [process ABI data](../abi/kos/process.h). Program low stub
 
 HL points at 0080h. Byte 0 is version 1, byte 1 is the raw tail length (0–125), and byte 2 begins the tail followed by NUL. An empty tail still gets a valid block. The loader supplies a return trap on the permanent stack. Returning directly to that trap reports EFAULT. Use EXIT to return an application status. Copy low startup bytes into ordinary caller storage before naming them as a syscall buffer.
 
+### Native startup is a separate ABI boundary
+
+The loader supplies a new program with a permanent stack, an entry point and a startup block containing its raw argument tail. It does not call the program's C main as if it were a linked nucleus function. The SDK startup code interprets that block and establishes the C application environment before transferring control to the application's entry routine.
+
+An ordinary return instruction is not the native process-exit protocol. Returning into the loader's trap is a fault; the EXIT operation provides the status that the retained parent continuation expects. This is what allows the shell to resume the EXEC operation that created the child without requiring the shell and child to share a C stack.
+
 ## Entry, dispatch and return
 
 After the CPU pushes the RST return PC, the gate captures SP without further pushes, moves to its common gate stack, saves preserved registers, captures the exact caller map and selects system context. The dispatcher runs with the caller's saved interrupt state. Return masks IRQs before using saved crossing state, restores registers/map before caller SP, offers event delivery and rebuilds the result. The ordinary enabled path ends with EI/RET.
@@ -111,11 +156,46 @@ RST 28h accepts the DATA open/close/replace and CODE enter/leave operations docu
 
 A child launch is synchronous; exit returns status through the retained parent continuation. Valid EVENT_RETURN unwinds/redelivers through its retained event frame; an invalid invocation returns `EINVAL`. Personality takeover is explicitly nonreturning.
 
+### Worked crossing: reading into a DATA view from a CODE segment
+
+Consider a native program whose CODE zone currently exposes a loaded decoder and whose DATA zone exposes part of an image object. The decoder issues a file read into a DATA-zone pointer. Its permanent SDK wrapper builds the CALL block in the low argument area. At entry the logical addresses of both the decoder and the image depend on active views.
+
+```text
+                     process map                    gate/system map
+ 1 RST 30h           active CODE + DATA              --
+   CPU pushes PC     permanent process stack         --
+ 2 common entry      save SP / capture exact map     shared common stack
+ 3 select system     inactive but retained           fixed nucleus + lent low page
+ 4 dispatch FILE     saved DATA page list            driver or ROMFS copy operation
+ 5 return            restore CODE + DATA entries     common return code
+ 6 resume            original SP and PC               --
+```
+
+At step 2 it is not sufficient to identify the process by its page zero. That identifies the working context, not the whole map. At step 4 the destination pointer must be interpreted using the saved DATA-zone entries, even though the physical pages visible at that logical address in the system context are now different. The descriptor copy mechanism supplies that interpretation.
+
+At step 5, restoring the home image rather than the captured image could put the return PC into a different CODE segment or hide the data just read. Likewise restoring SP before restoring its backing would risk reading the wrong return address. The ordering ensures the original execution resumes with the bytes and instructions it expected.
+
+If an eligible deferred event is delivered during return, it uses the retained foreground context and permanent event path. Event-scoped mapping restrictions prevent the handler from dismantling the interrupted CODE activation or its previously opened DATA views. When the event returns, the original computation can continue.
+
+### The two RST gates
+
+The native syscall gate and the view gate solve related but different problems. RST 30h performs ordinary system services, including allocation and preparation of view metadata. RST 28h is the narrow mapping transition for already prepared views and CODE activations. It changes the selected zone while preserving the permanent execution environment. The distinction permits a program to arrange the expensive work before a view transition instead of combining object allocation, validation and mapping in every OPEN or ENTER.
+
+A caller of either gate must retain its permanent stack and code across the operation. Neither is a mechanism for running arbitrary code from an address that the operation itself will make disappear.
+
 ## Interrupt state and permanent storage
 
 Argument blocks, marshaling scratch, event trampolines and stack must remain permanently mapped. Shared SDK requests are serialized; event entry saves the designated low-data region rather than making every library reentrant. Callback code must obey its own residency rules.
 
 The gate's IFF sampling compensates for the documented LD A,I interrupt sampling race with up to three reads. NMI remains possible during DI regions and must not remap. Do not derive a whole-call stack bound from the gate reservation.
+
+### Preserving the interrupt state is part of the ABI
+
+A caller may enter with maskable interrupts enabled or disabled. The gate needs to perform sensitive state transitions without allowing an ordinary IRQ to observe an unusable stack or incomplete context. The dispatcher must nevertheless operate under the saved caller state, rather than silently enabling interrupts for callers that entered with them disabled or extending a short critical section through all provider work.
+
+The return contract includes the saved IFF state as well as SP, preserved registers and mapping. The exact sampling and final instruction sequence matter because a Z80 can take an interrupt at a boundary between instructions. NMI is a separate case: it cannot be suppressed by the gate's DI sequence. The common-resident RT path must therefore obey the constraints on mapping and stack use explained in the [memory chapter](memory.md#reachability-during-interruptions).
+
+An SDK event callback is not an independent thread with its own full copy of the process's scratch state. Its designated marshaling backup allows the native boundary to preserve certain interrupted requests, but does not make unrelated library singletons, file cursors or device streams generally reentrant.
 
 ## Error channels
 

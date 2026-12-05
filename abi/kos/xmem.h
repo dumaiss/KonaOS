@@ -1,19 +1,15 @@
-/* KonaOS native extended-memory ABI (public native ABI).
- *
- * Process-owned objects occupy whole 8 KiB units and are reached by checked
- * copies or views in declared data zones. A byte-sized allocation is at most
- * 56 KiB; KOS_XMEM_FLAG_UNITS permits up to sixteen units (128 KiB).
- * Placement is private. Contents are undefined until the caller writes them.
- * Loader segment objects are released only at process exit.
- *
- * READ/WRITE use a 24-bit object offset and a ten-byte argument block.
- * Caller buffers follow the current mapping, including open views and CODE
- * activations, and may straddle zone edges. Every range and ownership check
- * completes before any byte moves. Argument blocks lie in 0100h-1FFFh;
- * buffers and info records lie in 0100h-DFFFh.
- *
- * SYS_VIEW_PREPARE/RELEASE manage views; RST 28h opens/closes/replaces them
- * or enters/leaves CODE activations. Syscall 25h is reserved (KOS_ENOSYS).
+/**
+ * Native object/view/personality ABI. Runtime objects own rounded8KiB physical
+ * pages; requested logical size and allocated capacity differ.24-bit offsets
+ * resolve object pages; buffer identity follows CURRENT caller DAT mapping,
+ * including open DATA views/CODE activations. Prepared view metadata is
+ * distinct from temporary OPEN/ENTER mapping activation; preparing alone
+ * changes no map. Free refuses loader SEGMENT objects and OPEN referring
+ * views, then invalidates closed descriptors before pages. Id generations
+ * wrap. Personality validates eight object-page rows then performs one-way
+ * takeover; controller release/reset requests are attempted with ignored
+ * results, not confirmed universal quiesce. Packed requests and register
+ * operations below define exact values.
  */
 
 #ifndef KOS_XMEM_H
@@ -22,12 +18,30 @@
 #include "kos/types.h"
 #include "kos/errno.h"
 
-/* --- native syscall numbers (docs/abi.md section 8.1) -------------------- */
-
+/**
+ * RST30 selector for xmem alloc; native syscall input/output blocks and
+ * carry/primary-result rules are documented in this header. This is the current native selector; it allocates no storage.
+ */
 #define KOS_SYSCALL_XMEM_ALLOC 0x20u
+/**
+ * RST30 selector for xmem free; native syscall input/output blocks and
+ * carry/primary-result rules are documented in this header. This is the current native selector; it allocates no storage.
+ */
 #define KOS_SYSCALL_XMEM_FREE  0x21u
+/**
+ * RST30 selector for xmem read; native syscall input/output blocks and
+ * carry/primary-result rules are documented in this header. This is the current native selector; it allocates no storage.
+ */
 #define KOS_SYSCALL_XMEM_READ  0x22u
+/**
+ * RST30 selector for xmem write; native syscall input/output blocks and
+ * carry/primary-result rules are documented in this header. This is the current native selector; it allocates no storage.
+ */
 #define KOS_SYSCALL_XMEM_WRITE 0x23u
+/**
+ * RST30 selector for xmem info; native syscall input/output blocks and
+ * carry/primary-result rules are documented in this header. This is the current native selector; it allocates no storage.
+ */
 #define KOS_SYSCALL_XMEM_INFO  0x24u
 
 /* --- allocation flags --------------------------------------------------- */
@@ -43,33 +57,38 @@
 /* The largest object with `KOS_XMEM_FLAG_UNITS`: sixteen pages. */
 #define KOS_XMEM_MAX_UNITS     16u
 
-/* SYS_XMEM_ALLOC 20h {size:u16, flags:u16} -> HL = handle (>= 1).
- * A zero size or an unknown flag is
- * KOS_EINVAL; a size over the largest object (in
- * units with `UNITS`), an exhausted object table or a free region without
- * a fitting run is KOS_ENOSPC.  Contents are undefined. */
+/**
+ * Four-byte size/flags request; bytes by default,8KiB units under UNITS.
+ * Undefined-content rounded pages belong to returned runtime object; this
+ * request owns no pages. Native SDCC layout is packed without inserted field
+ * padding; multibyte fields are little-endian. Size/offset assertions pin layout where present. This record owns no allocation.
+ */
 struct kos_xmem_alloc_args {
 	uint16_t size;
 	uint16_t flags;
 };
 
-/* SYS_XMEM_FREE 21h {handle:u16} -> HL = 0.  A handle that is not live,
- * not this process's, or stale (a reused entry) is KOS_EINVAL, and so is
- * a loader-created `KOS_XMEM_TYPE_SEGMENT` object: a EXE data segment is
- * released only at exit (architecture 4.8). */
+/**
+ * Two-byte runtime-object release request. Invalid/stale/foreign/SEGMENT gives
+ * EINVAL; any open referring view gives EBUSY before invalidation/free,
+ * preserving ownership. Closed descriptors invalidate on success. Native SDCC
+ * layout is packed without inserted field padding; multibyte fields are
+ * little-endian. Size/offset assertions pin the layout where present. This
+ * record owns no allocation.
+ */
 struct kos_xmem_free_args {
 	uint16_t handle;
 };
 
-/* SYS_XMEM_READ 22h / SYS_XMEM_WRITE 23h
- * {handle:u16, offset:u16, buffer:u16, length:u16
- *  offset_high:u8, reserved:u8} -> HL = bytes moved.
- * The transfer is between the object and the caller's buffer at `buffer`
- * (its bank follows the buffer-identity rule above).  The block is
- * 10 bytes and the object offset is `offset_high << 16 | offset`.  A bad
- * block or handle, a nonzero reserved byte, an offset/length outside the
- * object or a buffer outside the caller window is KOS_EINVAL, refused
- * before any byte moves; a copy-gate failure is KOS_EFAULT. */
+/**
+ * Ten-byte object transfer block:
+ * handle,low16offset,buffer,length,high8offset,reserved0. Offset is24bits and
+ * bounds use allocated page capacity. length0 can use exact end and ignore
+ * buffer; shared copy windows require serialization. Native SDCC layout is
+ * packed without inserted field padding; multibyte fields are little-endian.
+ * Size/offset assertions pin the layout where present. This record owns no
+ * allocation.
+ */
 struct kos_xmem_io_args {
 	uint16_t handle;
 	uint16_t offset;
@@ -79,8 +98,12 @@ struct kos_xmem_io_args {
 	uint8_t  reserved;
 };
 
-/* SYS_XMEM_INFO 24h {handle:u16, buffer:u16} -> the 8-byte record below at
- * `buffer`, HL = 0.  Never reports a bank or slot. */
+/**
+ * Eight-byte object snapshot: requested and rounded allocation in bytes or
+ * UNITS,flags,type,reserved0. Caller owns copy; object handle/generation and
+ * prepared mappings are separate state. Native SDCC layout is packed without
+ * inserted field padding; multibyte fields are little-endian. Size/offset assertions pin layout where present. This record owns no allocation.
+ */
 struct kos_xmem_info {
 	uint16_t requested; /* bytes asked for at allocation (UNITS: units) */
 	uint16_t allocated; /* bytes reserved, whole slots (UNITS: units)   */
@@ -92,29 +115,38 @@ struct kos_xmem_info {
 #define KOS_XMEM_TYPE_RUNTIME 1u /* SYS_XMEM_ALLOC object           */
 #define KOS_XMEM_TYPE_SEGMENT 2u /* loader-created EXE data segment */
 
+/**
+ * Four-byte handle/output-pointer INFO request borrowing writable native
+ * record. No object ownership transfer or mapping activation. Native SDCC
+ * layout is packed without inserted field padding; multibyte fields are
+ * little-endian. Size/offset assertions pin the layout where present. This
+ * record owns no allocation.
+ */
 struct kos_xmem_info_args {
 	uint16_t handle;
 	uint16_t buffer;
 };
 
-
+/**
+ * RST30 selector for view prepare; native syscall input/output blocks and
+ * carry/primary-result rules are documented in this header. This is the current native selector; it allocates no storage.
+ */
 #define KOS_SYSCALL_VIEW_PREPARE 0x2Eu
+/**
+ * RST30 selector for view release; native syscall input/output blocks and
+ * carry/primary-result rules are documented in this header. This is the current native selector; it allocates no storage.
+ */
 #define KOS_SYSCALL_VIEW_RELEASE 0x2Fu
 
-/* SYS_VIEW_PREPARE 2Eh -> HL = the view id (H = 0, never 0).
- * The view shows object offset `offset_high << 16 | offset` in zone
- * `zone` (1-4): the zone's first page shows the object page holding that
- * offset and the following zone pages the object pages after it; a zone
- * page past the object's end keeps the program's own page.  `address`
- * is where the offset appears (the zone base + offset & 1FFFh) and `span`
- * how many bytes from there are valid: at most `length`, the end of the
- * zone and the end of the object.  Nothing is mapped yet.  A bad block, a
- * handle that is not one of the caller's live objects, a zone the
- * program did not declare, a CODE zone (it shows the loader's views of
- * the program's CODE segments), an offset outside the object (any
- * `offset_high` of 2 or more: past 128 KiB) or a zero length is
- * KOS_EINVAL; no free view (KOS_VIEW_MAX system-wide) is KOS_ENOSPC.
- * Nothing changes on an error. */
+/**
+ * Twelve-byte DATA-view request: owned object,24-bit offset,declared DATA
+ * zone,positive length and output address/span. Success owns descriptor
+ * metadata but does not map it; span clamps request to zone/object capacity.
+ * Object free invalidates closed views; OPEN prevents free. Native SDCC layout
+ * is packed without inserted field padding; multibyte fields are
+ * little-endian. Size/offset assertions pin the layout where present. This
+ * record owns no allocation.
+ */
 struct kos_view_prepare_args {
 	uint16_t handle;      /* the caller's object */
 	uint16_t offset;      /* object offset, bits 0-15 */
@@ -125,10 +157,12 @@ struct kos_view_prepare_args {
 	uint16_t span;        /* out */
 };
 
-/* SYS_VIEW_RELEASE 2Fh {view:u8, reserved:u8} -> HL = 0.  A view id that
- * is not one of the caller's live views or a nonzero reserved byte is
- * KOS_EINVAL; an open view is KOS_EBUSY (close it first), and so is a
- * CODE segment's view, which stays until the program exits. */
+/**
+ * Two-byte prepared-view release request {view,reserved0}. Open DATA or pinned
+ * CODE descriptor returns EBUSY, invalid ownership/id EINVAL. Success frees
+ * metadata only, not object pages. Native SDCC layout is packed without
+ * inserted field padding; multibyte fields are little-endian. Size/offset assertions pin layout where present. This record owns no allocation.
+ */
 struct kos_view_release_args {
 	uint8_t view;
 	uint8_t reserved;
@@ -170,29 +204,33 @@ struct kos_view_release_args {
 #define KOS_VIEW_OP_LEAVE   0x04u
 #define KOS_VIEW_OP_REPLACE 0x05u
 
-/* SYS_PERSONALITY 0Fh {list:u16, count:u8, reserved:u8, entry:u16} - the
- * Mk2 board's one-way handoff to another machine personality (docs/abi.md
- * section 8.4); it does not return.  `list` addresses `count` page
- * records in the caller buffer window; record n names the object page
- * that becomes logical page n (n * 2000h) of the personality's 64 KiB space, so
- * `count` is KOS_PERSONALITY_PAGES.  Every record is checked before
- * anything changes: a bad block, a wrong count, a nonzero reserved byte,
- * a handle that is not one of the caller's live objects (freed, stale,
- * foreign), a page past the object's end, or an entry whose two bytes
- * below it hold the nucleus's switch code is KOS_EINVAL and KonaOS stays
- * intact.  Then the nucleus stops its interrupt and NMI sources, maps
- * the eight pages as the whole working mapping and jumps to `entry` with
- * interrupts masked and IM 1; leaving takes a reset.  No physical page
- * number crosses the ABI. */
+/**
+ * RST30 selector for personality; native syscall input/output blocks and
+ * carry/primary-result rules are documented in this header. This is the current native selector; it allocates no storage.
+ */
 #define KOS_SYSCALL_PERSONALITY 0x0Fu
 #define KOS_PERSONALITY_PAGES   8u
 
+/**
+ * Four-byte borrowed takeover page selector {owned object,page
+ * index,reserved0}. Eight rows provide complete logical0..7 map, physical
+ * identities stay private. Caller holds list/object lifetime through validated
+ * one-way handoff. Native SDCC layout is packed without inserted field
+ * padding; multibyte fields are little-endian. Size/offset assertions pin layout where present. This record owns no allocation.
+ */
 struct kos_personality_page {
 	uint16_t handle;   /* the caller's object                  */
 	uint8_t  page;     /* its 8 KiB page: object offset >> 13  */
 	uint8_t  reserved; /* 0                                    */
 };
 
+/**
+ * Six-byte low-window takeover request pointing to eight page
+ * records,count8,reserved0,entry. Accepted transition abandons KonaOS with no
+ * return/rollback; controller stop requests are attempted without
+ * acknowledgement guarantee. Native SDCC layout is packed without inserted
+ * field padding; multibyte fields are little-endian. Size/offset assertions pin layout where present. This record owns no allocation.
+ */
 struct kos_personality_args {
 	uint16_t list;     /* count kos_personality_page records */
 	uint8_t  count;    /* KOS_PERSONALITY_PAGES              */

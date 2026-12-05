@@ -3,7 +3,6 @@
  * This is the single source of every error value a native syscall can
  * return in A.  The kernel includes it as "kos/errno.h"; user programs
  * include it through the SDK (docs/sdk.md).  Errors that are never
- * syscall-visible (the IOC transport-class codes) live in the
  * syscall-visible (the IOC transport-class codes) live in the IOC class
  * header drivers/include/ioc.h.
  *

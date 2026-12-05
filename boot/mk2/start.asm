@@ -4,7 +4,8 @@
 ;
 ; The linked image's logical page L is ROM page L (tools/pack_image.py):
 ; ROM page 00h is the reset and boot view, 01h-04h the nucleus (the fixed
-; region and cold set 0), 05h-06h cold set 1, 07h the common page.  At reset the mapper is in pass mode: logical 0000h-FFFFh
+; region and cold set 0), 05h-06h cold set 1, 07h the common page.  At reset the
+; mapper is in pass mode: logical 0000h-FFFFh
 ; reads ROM 00000h-0FFFFh and nothing is writable, so the bootstrap is
 ; stackless until the common page is in SRAM:
 ;
@@ -77,24 +78,101 @@
 
 	.area _MK2_BOOT (ABS)
 	.org	0x0000
+
+; ----------------------------------------------------------------------
+; Routine: reset@0x0000
+; Purpose:
+;   Fixed reset entry, stackless ROM handoff.
+; Entry:
+;   CPU reset/pass mapping; IOC RT clock stopped.
+; Exit:
+;   JP boot_pass with IRQs masked.
+; Clobbers:
+;   IFF1/IFF2; no general registers written.
+; Stack:
+;   No push/call; no writable RAM required.
+; Mapping:
+;   Pass-mode ROM 0000h must contain this vector.
+; Interrupts:
+;   DI does not mask NMI; RT source remains stopped until a stack exists.
+; Implementation walkthrough:
+;   1. Mask IRQs at reset. 2. Tail-jump into the stackless DAT/copy
+;   bootstrap; no return or cleanup.
+; ----------------------------------------------------------------------
+	; Phase 1: mask IRQs without touching a nonexistent RAM stack.
 	di
+	; Phase 2: continue stackless bootstrap in the reset ROM view.
 	jp	boot_pass
 
 ; The NMI entry of the boot view (architecture 2.7.3).
 	.org	KOS_NMI_ENTRY
+
+; ----------------------------------------------------------------------
+; Routine: nmi@KOS_NMI_ENTRY
+; Purpose:
+;   Fixed NMI forwarding entry copied to page-zero images.
+; Entry:
+;   CPU NMI entry already pushed PC on the interrupted stack.
+; Exit:
+;   JP KOS_RT_VECTOR; owner/idle path ultimately RETN.
+; Clobbers:
+;   No general register or flag change in this JP.
+; Stack:
+;   Interrupted writable stack must accept the CPU PC push; no local push.
+; Mapping:
+;   Vector and EF08h target must remain executable in current mapping.
+; Interrupts:
+;   NMI acceptance manages IFF; this stub does not DI/EI or remap. Boot
+;   relies on stopped RT source before stack setup.
+; Implementation walkthrough:
+;   1. Preserve hardware NMI entry state by doing no local work. 2. Forward
+;   to the common RT vector; returning/RETN belongs to that target.
+; ----------------------------------------------------------------------
+	; Phase 1: forward hardware-owned NMI state; common target owns RETN.
 	jp	KOS_RT_VECTOR
 
 	.org	KOS_PAGE_ZERO_END
 
-; One pass-mode entry write from the table at HL (the page on D0-D6 and
-; A8-A14: OUT (n),A); the mirror store hits ROM and is lost.
+; Macro: BOOT_ENTRY
+; Pass-mode boot expansion: n=DAT entry0..15, HL=ROM table cursor; load page,
+; advance HL, then KOS_DAT_SET. AF/HL clobbered; no stack or alternate-
+; register use. Mirror stores are ineffective before RAM exists; only
+; stackless boot uses this exception.
 	.macro	BOOT_ENTRY n
 	ld	a,(hl)
 	inc	hl
 	KOS_DAT_SET n
 	.endm
 
+; ----------------------------------------------------------------------
+; Routine: boot_pass
+; Purpose:
+;   Install DAT from ROM, copy SRAM image and form system page zero.
+; Entry:
+;   Reset DI; pass mapping, no stack, RT clock stopped.
+; Exit:
+;   JP boot_common_entry after nucleus/common copies and page-zero stubs
+;   exist.
+; Clobbers:
+;   AF, BC, DE, HL and alternate BC/DE/HL via EXX. IX/IY and alternate AF
+;   untouched.
+; Stack:
+;   No CALL/PUSH/POP; not an ordinary returning routine.
+; Mapping:
+;   Boot entry0 remains ROM across enabling system mapping. Copy windows5/6
+;   may change; common7 becomes copied SRAM.
+; Interrupts:
+;   IRQ stays masked; NMI source must remain stopped. Pass-mode mirror
+;   stores hit ROM and are intentionally ineffective.
+; Implementation walkthrough:
+;   1. Load all 16 DAT entries and select mapped system context without
+;   hiding ROM entry0. 2. Walk sentinel ROM/SRAM page pairs and copy each
+;   full page with EXX retaining the list cursor. 3. Zero low system-page0
+;   bytes, copy RST30/NMI stubs and tail-jump to copied common code. No
+;   recoverable error path or rollback.
+; ----------------------------------------------------------------------
 boot_pass:
+	; Phase 1: load both contexts while the instruction stream stays in ROM.
 	ld	hl,#boot_dat
 	BOOT_ENTRY 0
 	BOOT_ENTRY 1
@@ -115,6 +193,7 @@ boot_pass:
 	ld	a,#KOS_DAT_CTL_SYSTEM
 	KOS_DAT_SELECT
 	; Mapped, system bank: entry 7 is the SRAM common page.
+	; Phase 2: copy nucleus/cold/common pages through the two windows.
 	ld	hl,#boot_copies
 boot_copy:
 	ld	a,(hl)
@@ -132,6 +211,7 @@ boot_copy:
 	ldir
 	exx
 	jr	boot_copy
+	; Phase 3: construct low RAM stubs before abandoning ROM entry zero.
 boot_page0:
 	ld	a,#KOS_SYSTEM_PAGE0
 	KOS_DAT_SET KOS_DAT_COPY_DST_ENTRY
@@ -198,14 +278,44 @@ _kos_nucleus_pages::
 
 	.area _COMMON
 
-; A final entry, mirror first (KOS_DAT_SET).
+; Macro: FINAL_ENTRY
+; Final bootstrap/CRT expansion: n=entry, pg=physical page immediate; AF
+; clobbered, no stack/alternate use. Store software mirror before OUT. Caller
+; executes outside changed entry with IRQs masked; common bootstrap is safe
+; before SP exists.
 	.macro	FINAL_ENTRY n, pg
 	ld	a,#pg
 	KOS_DAT_SET n
 	.endm
 
+; ----------------------------------------------------------------------
+; Routine: boot_common_entry
+; Purpose:
+;   Publish final mirrors/mapping, create common stack and start the kernel.
+; Entry:
+;   System mapped; common code copied; no usable caller frame.
+; Exit:
+;   Calls kernel_main; unexpected return panics and otherwise halts if panic
+;   returns.
+; Clobbers:
+;   AF, BC, DE, HL plus callees; no general preservation contract at
+;   startup.
+; Stack:
+;   Installs SP=KOS_STACK_INIT_SP only after common RAM/mapping exist.
+; Mapping:
+;   Runs in common while replacing entries0..15; copy windows cleared, cold
+;   set0 selected, working placeholder has no image identity.
+; Interrupts:
+;   IRQ remains masked until later initialization; boot RT source stopped.
+; Implementation walkthrough:
+;   1. Rewrite final system entries mirror-first from common. 2.
+;   Invalidate/publish empty working identity and install placeholder
+;   entries. 3. Select system, establish SP, initialize console/CRT/cold
+;   state, call kernel. Fatal return does not unwind startup.
+; ----------------------------------------------------------------------
 boot_common_entry:
 	; Entry 0 changes under no code: this runs in common.
+	; Phase 1: publish final system entries from copied common code.
 	FINAL_ENTRY 0, KOS_SYSTEM_PAGE0
 	FINAL_ENTRY 1, KOS_NUCLEUS_FIRST_PAGE+0
 	FINAL_ENTRY 2, KOS_NUCLEUS_FIRST_PAGE+1
@@ -215,6 +325,7 @@ boot_common_entry:
 	FINAL_ENTRY KOS_DAT_COPY_DST_ENTRY, 0x00
 	FINAL_ENTRY 7, KOS_COMMON_PAGE
 	; The working bank: the placeholder, holding no process image.
+	; Phase 2: invalidate identity before installing working placeholder.
 	xor	a
 	ld	(KOS_DAT_CACHED + 1),a
 	FINAL_ENTRY 8, KOS_SYSTEM_PAGE0
@@ -229,6 +340,7 @@ boot_common_entry:
 	ld	(KOS_DAT_CACHED),hl
 	ld	a,#KOS_DAT_CTL_SYSTEM
 	KOS_DAT_SELECT
+	; Phase 3: claim common stack only after mapping/mirrors are complete.
 	ld	sp,#KOS_STACK_INIT_SP
 	call	_early_console_init
 	call	boot_crt0
@@ -244,17 +356,39 @@ boot_stop:
 boot_str_returned:
 	.asciz	"kernel_main returned"
 
-; The C runtime: zero _DATA, cold set 0's _WINDOW_DATA and, with set 1
-; mapped at entries 3-4 for the store, set 1's _COLD1_DATA (the linker
-; truncates its address to the 16 bits the set runs at), copy
-; _INITIALIZER to _INITIALIZED, run _GSINIT.  Clobbers AF, BC, DE, HL.
+; ----------------------------------------------------------------------
+; Routine: boot_crt0
+; Purpose:
+;   Initialize fixed and both cold data runs, then execute linked
+;   initializers.
+; Entry:
+;   Common stack/system context, cold set0 selected, IRQs masked.
+; Exit:
+;   Through boot_gsinit/GSFINAL returns to caller; set0 restored.
+; Clobbers:
+;   AF, BC, DE, HL; linked GSINIT fragments follow compiler initialization
+;   convention.
+; Stack:
+;   Uses existing common stack; no SP replacement.
+; Mapping:
+;   Common code can remap entries3/4 to zero cold set1; initializer
+;   source/destination remain in fixed region.
+; Interrupts:
+;   Caller owns masked boot state; no DI/EI here.
+; Implementation walkthrough:
+;   1. Zero fixed and set0 data. 2. Select set1, zero its data, restore
+;   set0. 3. Copy nonempty initialized run and tail-jump to linked
+;   GSINIT/GSFINAL. Zero lengths skip stores; no allocation or rollback.
+; ----------------------------------------------------------------------
 boot_crt0:
+	; Phase 1: zero fixed and default cold-set data.
 	ld	hl,#s__DATA
 	ld	bc,#l__DATA
 	call	boot_zero
 	ld	hl,#s__WINDOW_DATA
 	ld	bc,#l__WINDOW_DATA
 	call	boot_zero
+	; Phase 2: select set1 for its data, then restore set0.
 	FINAL_ENTRY KOS_COLD_FIRST_ENTRY, KOS_COLD_FIRST_PAGE+2
 	FINAL_ENTRY KOS_COLD_FIRST_ENTRY+1, KOS_COLD_FIRST_PAGE+3
 	ld	hl,#s__COLD1_DATA
@@ -262,6 +396,7 @@ boot_crt0:
 	call	boot_zero
 	FINAL_ENTRY KOS_COLD_FIRST_ENTRY, KOS_COLD_FIRST_PAGE
 	FINAL_ENTRY KOS_COLD_FIRST_ENTRY+1, KOS_COLD_FIRST_PAGE+1
+	; Phase 3: copy initialized data, skipping empty run, then GSINIT.
 	ld	bc,#l__INITIALIZER
 	ld	a,b
 	or	a,c
@@ -272,7 +407,23 @@ boot_crt0:
 boot_crt0_init:
 	jp	boot_gsinit
 
-; HL = start, BC = length (may be 0).
+; ----------------------------------------------------------------------
+; Routine: boot_zero
+; Purpose:
+;   Zero a possibly empty linked data run.
+; Entry:
+;   HL=start, BC=length; writable visible span.
+; Exit:
+;   Empty returns without store; otherwise run is zeroed.
+; Clobbers:
+;   AF, BC, DE, HL; IX/IY and alternate sets untouched.
+; Stack:
+;   Existing common CALL frame, no stack switch.
+; Mapping:
+;   Caller keeps entire range visible across LDIR.
+; Interrupts:
+;   No IFF change; startup callers mask IRQs.
+; ----------------------------------------------------------------------
 boot_zero:
 	ld	a,b
 	or	a,c
@@ -289,7 +440,34 @@ boot_zero:
 	ret
 
 	.area _GSINIT
+
+; ----------------------------------------------------------------------
+; Routine: boot_gsinit
+; Purpose:
+;   Linked C static-initializer execution chain.
+; Entry:
+;   JP from boot_crt0 with its return PC still on common stack.
+; Exit:
+;   Falls through linked _GSINIT fragments into _GSFINAL RET.
+; Clobbers:
+;   Generated fragments determine register effects; no standalone
+;   preservation guarantee.
+; Stack:
+;   Consumes boot_crt0 caller frame only at GSFINAL RET.
+; Mapping:
+;   Fixed initializer run executes in system mapping; fragments require
+;   initialized data and set0.
+; Interrupts:
+;   Startup IRQs masked; no enable in this entry.
+; Implementation walkthrough:
+;   1. Enter _GSINIT after explicit data zero/copy. 2. Execute linker-
+;   ordered compiler fragments, not an empty local function. 3. _GSFINAL
+;   supplies the single return to common boot continuation. No local
+;   rollback.
+; ----------------------------------------------------------------------
 boot_gsinit:
+	; Phase 1: enter the linked GSINIT chain after data initialization.
+	; Phase 2: linker-ordered GSINIT fragments fall into this shared return.
 
 	.area _GSFINAL
 	ret

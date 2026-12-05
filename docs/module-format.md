@@ -12,6 +12,30 @@ Drivers execute in a shared mapped domain while fixed/common nucleus callbacks r
 
 [System generation](../tools/systemgen.py) selects load order/dependencies. [Module packing](../tools/modpack.py) links final logical bases, numbers endpoints and emits the plan. [The loader](../kernel/driver/driver_loader.c) validates protective bounds, allocates/copies domain pages and invokes entries. [IPC](../kernel/ipc/ipc.c) owns runtime call/descriptor/stack state.
 
+### What the host resolves before boot
+
+A driver may contain the implementation of several protocol endpoints, publish several names and require services from other drivers. These relationships cannot be inferred from the machine addresses of its functions. The host constructs a system-wide plan assigning endpoint identities, selecting dependencies and arranging the driver domain's logical addresses. The MOD file carries the portion of that plan that the loader needs.
+
+Consider a storage provider that depends on the controller transport. The dependency names a required service class and instance and carries the endpoint number selected for that dependency. The provider receives the resolved number at initialization rather than searching for a transport on each disk operation. Its own publication, in turn, allows the namespace to resolve a device or provider name into an endpoint and object identity. Neither number is an application handle: the application obtains its own binding at runtime.
+
+```text
+ driver manifest + system configuration
+                │
+                ▼
+ host placement / endpoint assignment / dependency resolution
+                │
+                ▼
+ MOD: segment images + endpoints + dependencies + publications
+                │
+                ▼
+ boot loader: allocate domain, copy/clear, install, initialize
+                │
+                ▼
+ synchronous IPC / IRQ dispatch into resident domain
+```
+
+The absence of relocation and import tables follows from this design. The payloads have already been linked for their planned logical positions. The target must check that their extents and entry addresses are acceptable and establish physical backing, but it is not expected to implement a general-purpose dynamic linker. Selecting a different collection of drivers is consequently a system construction operation, not a request to hot-load arbitrary modules into a running machine.
+
 ## Binary records
 
 The canonical stream has a 16-byte header, segment rows (12 bytes), endpoint rows (8), dependency rows (4), publication rows (20), then concatenated payloads. Header `payload_offset` is exactly the table end; `total_size` is the exact container length. [The format header](../formats/include/mod.h) owns all field offsets and maxima.

@@ -12,6 +12,29 @@ The host links and places permanent code plus named CODE/DATA segments, then pac
 
 [The packer](../tools/exepack.py) encodes/validates containers. [The placer](../tools/exeplace.py) assigns module/callback closure. [The loader](../kernel/process/exec.c) validates bytes, allocates process/objects and copies payload/BSS. [The process layer](../kernel/process/process.c) owns launch/teardown; [views](memory.md#changing-visibility) own activation.
 
+### Reading a container as an execution plan
+
+An executable describes two things that are easy to confuse: the bytes stored in the file and the logical environment in which those bytes will execute. The primary payload is linked for the ordinary application entry region. Its BSS describes additional storage to clear, not additional bytes to read. Segment rows describe independently backed images. A CODE segment is linked for the logical base of its declared zone even though its physical backing will not be known until the loader allocates pages.
+
+```text
+ EXE file                         Running process
+ ┌─────────────────────┐          ┌────────────────────────┐
+ │ header              │          │ low stubs / startup    │
+ │ primary payload     │ ───────► │ primary image at 0100h │
+ │ segment table       │          │ primary BSS / stack    │
+ │ segment A payload   │ ──┐      │ declared CODE zone     │
+ │ segment B payload   │ ──┼──┐   │ declared DATA zone     │
+ └─────────────────────┘   │  │   └────────────────────────┘
+                           ▼  ▼
+                       separately owned segment pages
+```
+
+The arrows into segment backing do not imply that both segments must be visible when the process starts. Their zone associations describe where they may appear. The loader installs their backing and the descriptors necessary to use it; generated SDK code establishes the required CODE activation when a function is called.
+
+Consider a program with two groups of rarely used functions, both linked for the same CODE zone. Their file extents and physical allocations are distinct, although their link bases can be identical. A branch address within one group cannot identify which group is intended by itself. The veneer identifies the segment, establishes the corresponding mapping and restores the predecessor on return. That behavior is why a segment table records more than a list of bytes to append to the primary image.
+
+An unbound DATA blob is different: it supplies owned data but has no declared execution or view address in the image. The application can access it through the extended-memory mechanisms described in [memory](memory.md). It should not interpret the blob's file offset as a runtime pointer.
+
 ## Header and segment records
 
 The file contains a 40-byte header, a primary image, a table of 16-byte segment rows and segment payloads located by absolute 32-bit file offsets. The loader validates extents and pairwise payload/table/header disjointness; canonical host output places primary payload, then segment table, then segment payloads. Do not infer general section order beyond validated extents.

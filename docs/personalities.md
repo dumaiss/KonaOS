@@ -8,6 +8,21 @@ A personality takeover hands all eight logical pages to an image assembled by th
 
 Ordinary [process execution](architecture.md#5-from-shell-to-child-and-back) preserves a parent continuation. A personality caller instead builds its machine image in owned object pages and accepts abandonment of OS process, object, driver and console state.
 
+### A compatibility environment is more than a memory image
+
+A Z80 binary can assume a particular arrangement of memory, interrupt vectors, I/O ports and service entry points. The fact that its instructions are valid on this CPU does not establish that those assumptions are satisfied. A personality supplies an environment in which the binary's assumptions have meaning.
+
+The implemented takeover provides the low-level change of address space needed to establish such an environment. It does not interpret guest instructions or provide the operating-system services expected by a guest program. A native launcher must prepare the target image, including the guest code and data, before invoking the syscall. Once the switch succeeds, the target is responsible for whatever services it requires.
+
+```text
+ native EXEC:      parent ──► native child ──► parent resumes
+
+ takeover:         native launcher ──► eight-page destination
+                                       (no native return)
+```
+
+The difference matters to application designers. An ordinary EXE can be used as a utility because the shell retains a continuation and the nucleus still owns the process and its resources. The takeover changes the environment in which the whole machine executes. The existing native mappings and ownership records are no longer a usable return contract. A launcher should finish any necessary native preparation before crossing that boundary.
+
 ## Preparing the target image
 
 The caller owns the eight page records and target image. The cold syscall body validates and resolves physical pages while the OS is intact. The fixed mapper switch remains executable while selecting the takeover map and entering the supplied address. RT/IOC/sound/CTC paths provide limited shutdown attempts.

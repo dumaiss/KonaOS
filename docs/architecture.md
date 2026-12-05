@@ -113,14 +113,13 @@ The nucleus has seven ordinary process slots. A separate depth limit admits up t
 A synchronous EXEC is more closely related to a call with an independently owned address space than to the creation of a competing task. Suppose the shell opens a directory and launches a viewer. The directory cursor and the shell's pages remain the shell's resources even though the viewer becomes the running process. The viewer's standard streams and newly opened file belong to the viewer. A service call made by the viewer must therefore resolve its handles against the viewer, not against the shell whose continuation is waiting.
 
 ```text
-                     prepare B
- A running ──────────────────────► B allocated, A still current
-     ▲                                  │
-     │                          successful admission
-     │                                  ▼
- A resumed ◄──── release B ─────── B running; A suspended
-     ▲                                  │
-     └──── preparation failure ────────┘  (before entry)
+ A running ── EXEC ──► prepare B; A still current
+     ▲                         │
+     │                         ├── failure: reclaim B, return error to A
+     │                         │
+     │                         └── success: enter B, suspend A
+     │                                            │
+     └──────── resume A ◄──── reclaim B ◄────── B exits
 ```
 
 The preparation failure path in this illustration does not run the child. Once the child has been entered, its exit path is instead responsible for reclaiming its resources before the parent is resumed. In both cases the shell can continue, but the observable effects need not be identical: a child that actually ran may already have changed a file or written to a device.

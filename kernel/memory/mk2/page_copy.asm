@@ -1,3 +1,9 @@
+; State ownership: pages_req/maps/addresses/remaining/mode are one fixed-data
+; operation context, shared by every wrapper. A second copy, including IRQ copy,
+; would overwrite live state. driver_copy_sp owns the abandoned caller stack
+; until windows restore; its private fixed stack is a reservation, not proof
+; of an arbitrary callback or whole-system stack maximum.
+
 ; -----------------------------------------------------------------------------
 ; KonaOS page copy: the Zephyr-80 Mk2 nucleus's one byte mover between
 ; physical pages.
@@ -73,7 +79,32 @@ KOS_PAGE_DIRECT = 0xFF
 
 	.area _CODE
 
+; ----------------------------------------------------------------------
+; Routine: _kos_page_copy
+; Purpose:
+;   Copy one physical/direct chunk or zero-fill destination.
+; Entry:
+;   HL=borrowed packed request, length1..2000h within pages; system context.
+; Exit:
+;   Bytes moved forward; windows may remain remapped.
+; Clobbers:
+;   AF, BC, DE, HL; IX/IY and alternate sets untouched.
+; Stack:
+;   Request and current stack outside entries5/6; local saved source/length
+;   on current stack.
+; Mapping:
+;   Destination remapped first, source only if physical; DIRECT operands
+;   remain outside windows.
+; Interrupts:
+;   No DI/EI; serialized nonreentrant window owner, no IRQ copy path.
+; Implementation walkthrough:
+;   1. Decode entire request before changing windows. 2. Resolve destination
+;   then physical/direct/zero source. 3. Use FASTCOPY or seed one zero then
+;   forward copy remaining bytes. ZEROES length0 underflows and is
+;   prohibited; no range/error checks, restoration belongs to caller.
+; ----------------------------------------------------------------------
 _kos_page_copy::
+	; Phase 1: decode entire request while its storage remains visible.
 	ld	c,(hl)			; C = src_page
 	inc	hl
 	ld	b,(hl)			; B = dst_page
@@ -92,6 +123,7 @@ _kos_page_copy::
 	ld	h,(hl)
 	ld	l,a
 	push	hl			; stack: src, length
+	; Phase 2: resolve destination before optional source window remap.
 	ld	a,b
 	cp	#KOS_PAGE_DIRECT
 	jr	z,page_dst_ready
@@ -116,9 +148,11 @@ page_dst_ready:
 page_src_ready:
 	pop	bc
 	pop	hl
+	; Phase 3: forward move with zero-safe FASTCOPY for validated chunk.
 page_move:
 	KOS_FASTCOPY
 	ret
+	; Phase 3 alternative: seed destination, then copy remaining zero bytes.
 page_zero:
 	pop	bc
 	pop	hl
@@ -141,7 +175,32 @@ REQ_SRC      = 2
 REQ_DST      = 4
 REQ_LENGTH   = 6
 
+; ----------------------------------------------------------------------
+; Routine: _kos_pages_zero
+; Purpose:
+;   Initialize shared chunk state for zero fill.
+; Entry:
+;   HL=dst_map, DE=dst, stack length.
+; Exit:
+;   Tail-enters pages_start, removes stack arguments; zero length returns
+;   without copy.
+; Clobbers:
+;   AF, BC, DE, HL in shared loop; IX/IY and alternate sets untouched.
+; Stack:
+;   Keeps caller stack after removing arguments; it must be outside windows.
+; Mapping:
+;   Maps/lists and direct buffers remain visible in system context; windows
+;   left changed.
+; Interrupts:
+;   Caller IFF unchanged; shared fixed scratch forbids reentrancy/IRQ use.
+; Implementation walkthrough:
+;   1. Store register and stack arguments into fixed scratch. 2. Set
+;   zero/copy mode and transfer to pages_start. 3. Common loop
+;   resolves/clamps chunks, stops before a zero-length raw request. No local
+;   validation or cleanup.
+; ----------------------------------------------------------------------
 _kos_pages_zero::			; HL = dst_map, DE = dst, stack: length
+	; Phase 1: consume zero-fill arguments into exclusive fixed scratch.
 	ld	(pages_dst_map),hl
 	ld	(pages_dst),de
 	pop	bc
@@ -150,8 +209,35 @@ _kos_pages_zero::			; HL = dst_map, DE = dst, stack: length
 	ld	a,#KOS_PAGE_ZEROES
 	ld	(pages_req + REQ_SRC_PAGE),a
 	ld	a,#1
+	; Phase 2: join shared loop; it filters zero length before raw request.
 	jr	pages_start
+
+; ----------------------------------------------------------------------
+; Routine: _kos_pages_copy
+; Purpose:
+;   Initialize shared chunk state for page-list copy.
+; Entry:
+;   HL=src_map, DE=src, stack dst_map,dst,length.
+; Exit:
+;   Tail-enters pages_start, removes stack arguments; zero length returns
+;   without copy.
+; Clobbers:
+;   AF, BC, DE, HL in shared loop; IX/IY and alternate sets untouched.
+; Stack:
+;   Keeps caller stack after removing arguments; it must be outside windows.
+; Mapping:
+;   Maps/lists and direct buffers remain visible in system context; windows
+;   left changed.
+; Interrupts:
+;   Caller IFF unchanged; shared fixed scratch forbids reentrancy/IRQ use.
+; Implementation walkthrough:
+;   1. Store register and stack arguments into fixed scratch. 2. Set
+;   zero/copy mode and transfer to pages_start. 3. Common loop
+;   resolves/clamps chunks, stops before a zero-length raw request. No local
+;   validation or cleanup.
+; ----------------------------------------------------------------------
 _kos_pages_copy::			; HL = src_map, DE = src,
+	; Phase 1: consume copy arguments before windows can hide stack.
 	ld	(pages_src_map),hl	; stack: dst_map, dst, length
 	ld	(pages_src),de
 	pop	bc
@@ -161,8 +247,37 @@ _kos_pages_copy::			; HL = src_map, DE = src,
 	ld	(pages_dst),hl
 	pop	hl			; HL = length
 	push	bc
+	; Phase 2: choose copy mode and fall through shared chunk loop.
 	xor	a
+
+; ----------------------------------------------------------------------
+; Routine: pages_start
+; Purpose:
+;   Execute page-boundary chunk loop shared by zero/copy/driver wrappers.
+; Entry:
+;   A=zero flag, HL=remaining; validated shared maps/addresses.
+; Exit:
+;   All chunks complete or zero-length immediate return; windows retain last
+;   pages.
+; Clobbers:
+;   AF, BC, DE, HL; IX/IY and alternate sets untouched.
+; Stack:
+;   Current stack outside copy windows; nested raw-copy temporary frame, no
+;   SP switch.
+; Mapping:
+;   Fixed scratch and lists survive remaps; direct buffers outside both
+;   windows.
+; Interrupts:
+;   No IFF change; one non-IRQ caller owns scratch/windows until completion.
+; Implementation walkthrough:
+;   1. Store operation mode and reject empty remaining length before
+;   building request. 2. Resolve destination and optional source, clamp
+;   length to both page ends. 3. Copy chunk, advance both addresses/debit
+;   remaining and repeat. No allocation, validation or rollback; wrappers
+;   own restoration.
+; ----------------------------------------------------------------------
 pages_start:			; A = zero-fill, HL = length
+	; Phase 1: establish mode, then test remaining bytes before dereferencing maps.
 	ld	(pages_zero),a
 pages_loop:				; HL = the bytes left
 	ld	a,h
@@ -170,6 +285,7 @@ pages_loop:				; HL = the bytes left
 	ret	z
 	ld	(pages_left),hl
 	ld	(pages_req + REQ_LENGTH),hl
+	; Phase 2: resolve destination/source and clamp to nearest page boundary.
 	ld	de,(pages_dst)
 	ld	hl,(pages_dst_map)
 	call	pages_side
@@ -185,6 +301,7 @@ pages_loop:				; HL = the bytes left
 	ld	(pages_req + REQ_SRC_PAGE),a
 	ld	(pages_req + REQ_SRC),de
 	call	pages_clamp
+	; Phase 3: copy one nonzero chunk and advance/debit for next iteration.
 pages_move:
 	ld	hl,#pages_req
 	call	_kos_page_copy
@@ -200,7 +317,36 @@ pages_move:
 	sbc	hl,de
 	jr	pages_loop
 
+; ----------------------------------------------------------------------
+; Routine: _kos_driver_copy
+; Purpose:
+;   Copy page lists safely when caller stack lies in copy windows.
+; Entry:
+;   HL=src_map, DE=src, stack dst_map,dst,length; validated serialized
+;   system-context call.
+; Exit:
+;   Both copy-window pages and original SP restored; stack arguments
+;   consumed.
+; Clobbers:
+;   AF, BC, DE, HL; IX/IY and alternate sets untouched.
+; Stack:
+;   Extract arguments before saving SP and switching to fixed private stack.
+;   Current caller return remains on original stack; no writes below it
+;   after switch.
+; Mapping:
+;   Private stack and scratch outside windows; maps/direct buffers survive
+;   changes, driver domain restored mirror-first.
+; Interrupts:
+;   No IFF change, no IRQ/reentrant callers; IRQ stub/NMI may use reserved
+;   local headroom under their own contracts.
+; Implementation walkthrough:
+;   1. Consume arguments and save caller SP before first remap. 2. Select
+;   private stack, save both window mirrors and run chunk loop. 3. Restore
+;   both entries before restoring SP and RET. Zero length still takes
+;   save/restore path; no recoverable copy error.
+; ----------------------------------------------------------------------
 _kos_driver_copy::			; HL = src_map, DE = src,
+	; Phase 1: extract arguments while caller stack is still visible.
 	ld	(pages_src_map),hl	; stack: dst_map, dst, length
 	ld	(pages_src),de
 	pop	bc
@@ -210,12 +356,14 @@ _kos_driver_copy::			; HL = src_map, DE = src,
 	ld	(pages_dst),hl
 	pop	hl			; HL = length
 	push	bc
+	; Phase 2: claim fixed stack and save both windows before any remap.
 	ld	(driver_copy_sp),sp
 	ld	sp,#kos_driver_copy_stack_top
 	ld	bc,(KOS_DAT_SYSTEM + KOS_DAT_COPY_SRC_ENTRY)
 	push	bc			; C, B = the windows' pages
 	xor	a
 	call	pages_start
+	; Phase 3: restore windows before switching back to caller SP.
 	pop	bc
 	ld	a,c
 	KOS_DAT_SET KOS_DAT_COPY_SRC_ENTRY
@@ -224,9 +372,24 @@ _kos_driver_copy::			; HL = src_map, DE = src,
 	ld	sp,(driver_copy_sp)
 	ret
 
-; One side of a chunk: HL = its map (0: a nucleus address), DE = the
-; address.  Returns A = the page (KOS_PAGE_DIRECT), DE = the offset in it
-; (the address) and HL = the room left in that page (FFFFh).
+; ----------------------------------------------------------------------
+; Routine: pages_side
+; Purpose:
+;   Resolve a logical/object address through a page list.
+; Entry:
+;   HL=map or0 for direct, DE=address, caller checked map index.
+; Exit:
+;   A=page or DIRECT; DE=offset or original direct address; HL=room to page
+;   end or FFFFh direct.
+; Clobbers:
+;   AF, DE, HL; BC/IX/IY and alternate sets untouched.
+; Stack:
+;   Ordinary CALL/RET, no SP switch.
+; Mapping:
+;   Map readable in fixed system context; no DAT write.
+; Interrupts:
+;   No IFF change; used by exclusive shared chunk loop.
+; ----------------------------------------------------------------------
 pages_side:
 	ld	a,h
 	or	l
@@ -254,7 +417,23 @@ pages_direct:
 	ld	hl,#0xFFFF
 	ret
 
-; The chunk's length, no more than HL (the room on one side).
+; ----------------------------------------------------------------------
+; Routine: pages_clamp
+; Purpose:
+;   Clamp shared request length to one resolved side.
+; Entry:
+;   HL=room to page end; pages_req.length initialized.
+; Exit:
+;   Request length=min(old,room), no returned status.
+; Clobbers:
+;   F, DE, HL; A/BC/IX/IY and alternate sets untouched.
+; Stack:
+;   Ordinary CALL/RET, no SP switch.
+; Mapping:
+;   Fixed request scratch in system context; no remap.
+; Interrupts:
+;   No IFF change; shared loop owns request.
+; ----------------------------------------------------------------------
 pages_clamp:
 	ld	de,(pages_req + REQ_LENGTH)
 	or	a

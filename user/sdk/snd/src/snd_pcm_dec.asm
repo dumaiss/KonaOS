@@ -68,7 +68,26 @@ REP_READS	= 11
 
 	.area _CODE
 
+; Routine: _snd_pcm_pages
+; Purpose: Fill available common ring pages while staging has complete blocks and at least256
+; samples remain. Entry: installed handler operands, valid staging codec data. Exit: A=0 only
+; when ring full, A=1 for C fallback/end/read needs; AF/BC/DE/HL modified. Sample bytes and
+; remaining/head state precede atomic write-page publication.
+; Entry: installed handler operands, valid staging codec data.
+; Exit: A=0 only when ring full, A=1 for C fallback/end/read needs; AF/BC/DE/HL modified.
+; Preserves: IX, IY and alternate registers.
+; Clobbers: AF, BC, DE, HL.
+; Stack: Current caller stack; balanced temporary saves and CALL/RET frames, no SP switch.
+; Mapping: No DAT writes. Caller keeps code, referenced arrays and current stack mapped; direct
+; ports require live exclusive card.
+; Interrupts: No local DI/EI; serialized shared foreground/tick state, no reentrant use.
+; Implementation walkthrough:
+; 1. Admit one free page, leaving an empty page between producer and consumer.
+; 2. Require whole256-sample debt and complete staged block.
+; 3. Account staging and decode/copy into unconsumed page.
+; 4. Decrement sample debt before atomic producer-page publication; repeat.
 _snd_pcm_pages::
+; Phase 1: Admit one free page, leaving an empty page between producer and consumer.
 pg_next:
 	; The ring has room while the page after wr is not rd's.
 	ld	hl,(_snd_pcm_wr)
@@ -87,6 +106,7 @@ pg_room:
 	jp	z,pg_full
 	push	bc
 	; The pass owes 256 samples or more.
+; Phase 2: Require whole256-sample debt and complete staged block.
 	ld	hl,#_snd_pcm_left+1
 	ld	a,(hl)
 	inc	hl
@@ -127,6 +147,7 @@ pg_kind:
 	inc	bc
 	inc	bc
 	inc	a			; A = 1: decode
+; Phase 3: Account staging and decode/copy into unconsumed page.
 pg_have:
 	; BC = the bytes the page takes, A = 0 to copy, 1 to decode.
 	ex	de,hl
@@ -164,6 +185,7 @@ pg_made:
 	jr	nc,pg_publish
 	inc	hl
 	dec	(hl)
+; Phase 4: Decrement sample debt before atomic producer-page publication; repeat.
 pg_publish:
 	pop	bc
 	ld	hl,(_snd_pcm_wr)
@@ -177,6 +199,20 @@ pg_full:
 	xor	a
 	ret
 
+; Routine: _snd_pcm_count
+; Purpose: Accumulate consumer page movement and widened replay-byte deltas into report. Entry:
+; installed common ring and frequent foreground observations (before full ring/replay counter
+; wrap). Exit: AF/BC/DE/HL modified; counters wrap and live rd bytes are not one atomic16-bit
+; snapshot.
+; Entry: installed common ring and frequent foreground observations (before full ring/replay
+; counter wrap).
+; Exit: AF/BC/DE/HL modified; counters wrap and live rd bytes are not one atomic16-bit snapshot.
+; Preserves: IX, IY and alternate registers.
+; Clobbers: AF, BC, DE, HL.
+; Stack: Current caller stack; balanced temporary saves and CALL/RET frames, no SP switch.
+; Mapping: No DAT writes. Caller keeps code, referenced arrays and current stack mapped; direct
+; ports require live exclusive card.
+; Interrupts: No local DI/EI; serialized shared foreground/tick state, no reentrant use.
 _snd_pcm_count::
 	ld	a,(PCM_RD_HI)
 	ld	b,a
@@ -250,7 +286,26 @@ ct_played:
 	ld	(_snd_pcm_report+REP_PLAYED),a
 	ret
 
+; Routine: _snd_pcm_want
+; Purpose: Compact unread staging below its source, compute whole512-byte room capped by
+; payload, then count nonzero request. Entry: valid staging head<=tail<=capacity. Exit:
+; DE=request bytes or0; AF/BC/HL modified. Avoid zero-count LDIR and preserve remaining staged
+; bytes.
+; Entry: valid staging head<=tail<=capacity.
+; Exit: DE=request bytes or0; AF/BC/HL modified.
+; Preserves: IX, IY and alternate registers.
+; Clobbers: AF, BC, DE, HL.
+; Stack: Current caller stack; balanced temporary saves and CALL/RET frames, no SP switch.
+; Mapping: No DAT writes. Caller keeps code, referenced arrays and current stack mapped; direct
+; ports require live exclusive card.
+; Interrupts: No local DI/EI; serialized shared foreground/tick state, no reentrant use.
+; Implementation walkthrough:
+; 1. Return zero when payload exhausted.
+; 2. Compact retained bytes downward and avoid zero-count LDIR.
+; 3. Round free capacity to512-byte units and cap at remaining payload.
+; 4. Count request before reader invocation, including later failed/EOF attempts.
 _snd_pcm_want::
+; Phase 1: Return zero when payload exhausted.
 	ld	hl,#_snd_pcm_unread
 	ld	a,(hl)
 	inc	hl
@@ -261,6 +316,7 @@ _snd_pcm_want::
 	or	(hl)
 	jr	z,rw_none
 	; Staging's rest to its start (dest below the source: LDIR is safe).
+; Phase 2: Compact retained bytes downward and avoid zero-count LDIR.
 	ld	de,(_snd_pcm_head)
 	ld	a,d
 	or	e
@@ -281,6 +337,7 @@ _snd_pcm_want::
 rw_moved:
 	ld	hl,#0
 	ld	(_snd_pcm_head),hl
+; Phase 3: Round free capacity to512-byte units and cap at remaining payload.
 rw_room:
 	; DE = the room behind the tail, in whole 512-byte units.
 	ld	hl,(_snd_pcm_stage_size)
@@ -301,6 +358,7 @@ rw_room:
 	sbc	hl,de			; carry clear (OR above)
 	jr	nc,rw_count
 	ld	de,(_snd_pcm_unread)
+; Phase 4: Count request before reader invocation, including later failed/EOF attempts.
 rw_count:
 	ld	hl,(_snd_pcm_report+REP_READS)
 	inc	hl
@@ -311,6 +369,19 @@ rw_none:
 	ld	e,a
 	ret
 
+; Routine: _snd_pcm_got
+; Purpose: Account a trusted positive reader count. Entry: HL=got<=request and unread extent;
+; Exit: staging tail/cursor advance and unread decreases, AF/DE/HL modified. No bounds
+; validation or buffer copy here.
+; Entry: HL=got<=request and unread extent; Exit: staging tail/cursor advance and unread
+; decreases, AF/DE/HL modified.
+; Exit: staging tail/cursor advance and unread decreases, AF/DE/HL modified.
+; Preserves: BC, IX, IY and alternate registers.
+; Clobbers: AF, DE, HL.
+; Stack: Current caller stack; balanced temporary saves and CALL/RET frames, no SP switch.
+; Mapping: No DAT writes. Caller keeps code, referenced arrays and current stack mapped; direct
+; ports require live exclusive card.
+; Interrupts: No local DI/EI; serialized shared foreground/tick state, no reentrant use.
 _snd_pcm_got::
 	ex	de,hl
 	ld	hl,(_snd_pcm_tail)
@@ -334,7 +405,26 @@ rg_cursor:
 	ld	(_snd_pcm_unread+2),hl
 	ret
 
+; Routine: _snd_pcm_dpcm4
+; Purpose: Decode exactly256 samples from high-nibble-first trusted DPCM4 body. Entry: HL=body,
+; preceding length byte readable, DE=page with E0. Exit: predictor updated, AF/BC/DE/HL
+; modified. Length127 selects escape-free unrolled loop; other lengths decode escapes without
+; validating source extent.
+; Entry: HL=body, preceding length byte readable, DE=page with E0.
+; Exit: predictor updated, AF/BC/DE/HL modified.
+; Preserves: IX, IY and alternate registers.
+; Clobbers: AF, BC, DE, HL.
+; Stack: Current caller stack; balanced temporary saves and CALL/RET frames, no SP switch.
+; Mapping: No DAT writes. Caller keeps code, referenced arrays and current stack mapped; direct
+; ports require live exclusive card.
+; Interrupts: No local DI/EI; serialized shared foreground/tick state, no reentrant use.
+; Implementation walkthrough:
+; 1. Load predictor and select length127 escape-free path.
+; 2. Unrolled deltas write256 samples by destination low-byte wrap.
+; 3. General loop tests high/low escape nibbles and reconstructs absolute samples.
+; 4. Publish final predictor; source validity was caller-proved.
 _snd_pcm_dpcm4::
+; Phase 1: Load predictor and select length127 escape-free path.
 	ld	a,(_snd_pcm_pred)
 	ld	c,a
 	dec	hl
@@ -343,6 +433,7 @@ _snd_pcm_dpcm4::
 	cp	#127
 	jr	nz,dp_byte
 ; The escape-free body: two bytes (four samples) a pass.
+; Phase 2: Unrolled deltas write256 samples by destination low-byte wrap.
 dp_fast:
 	ld	a,(hl)
 	inc	hl
@@ -386,6 +477,7 @@ dp_fast:
 	ld	(_snd_pcm_pred),a
 	ret
 
+; Phase 3: General loop tests high/low escape nibbles and reconstructs absolute samples.
 dp_byte:
 	ld	b,(hl)
 	inc	hl
@@ -416,6 +508,7 @@ dp_low:
 	ld	(de),a
 	inc	e
 	jr	nz,dp_byte
+; Phase 4: Publish final predictor; source validity was caller-proved.
 dp_done:
 	ld	a,c
 	ld	(_snd_pcm_pred),a

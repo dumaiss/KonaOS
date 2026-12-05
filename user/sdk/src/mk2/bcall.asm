@@ -1,30 +1,4 @@
-; -----------------------------------------------------------------------------
-; KonaOS libkos: the banked-call adapter, Zephyr-80 Mk2.
-;
-; A program marks a function in a CODE segment `__banked` and calls it
-; like any other.  SDCC then emits
-;
-;	ld	e, #b_<fn>	; the bank ordinal of the definition's segment
-;	ld	hl, #_<fn>	; the entry, linked at its zone's base
-;	call	___sdcc_bcall_ehl
-;
-; with every argument on the stack.  A `__banked` definition reads its
-; arguments at fixed offsets from its entry stack pointer: SP+0..1 is the
-; address its RET pops, SP+2 and SP+3..4 are reserved, and the first
-; argument starts at SP+5.  The adapter therefore spends exactly three
-; bytes between its entry and the transfer: the one-byte slot holds the
-; activation's cookie, the two-byte slot is the return address of the
-; jump.  Results come back in A (8 bits), DE (16) and DEHL (32) with the
-; flags; the caller clears the arguments.
-;
-; Ordinal 0 is a definition in permanent code: a plain call, no view, no
-; lookup.  Ordinal n is the CODE view cached for it at startup
-; (vcall.asm kos_vcall_init, from the placer's _kos_bank_segments), and
-; the call is the veneer engine's ENTER and LEAVE (RST 28h, docs/abi.md
-; section 8.3): one activation per call, the caller's return address in
-; the two bytes above the cookie.  An ordinal with no view or a refused
-; ENTER or LEAVE runs no target: the fatal exit of vcall.asm.
-; -----------------------------------------------------------------------------
+; bcall.asm: native SDK entry contracts and ordered implementation below.
 
 	.module kos_bcall
 
@@ -41,8 +15,52 @@ VC_SEGMENTS = 8
 
 	.area _CODE
 
-; E = the bank ordinal, HL = the entry.
+; ----------------------------------------------------------------------
+; Routine: ___sdcc_bcall_ehl
+; Purpose:
+;   Adapt compiler banked call using one activation cookie and banked stack
+;   shape.
+; Entry:
+;   E=bank ordinal0..8,HL=target; __banked arguments on permanent caller
+;   stack.
+; Exit:
+;   Target results A/flags/DE/HL preserved across successful LEAVE; fatal raw
+;   EXIT on invalid/enter/leave refusal.
+; Clobbers:
+;   BC and internal scratch; target clobbers per ABI
+; Stack:
+;   Permanent process stack survives CODE-zone remaps. Software veneer frames
+;   retain caller return/cookie; __banked adapter adds exactly three bytes
+;   below its argument frame.
+; Mapping:
+;   RST28 ENTER/LEAVE changes zone mapping and restores vector-entry IFF.
+;   Permanent adapter/epilogue and stack remain executable; LEAVE precedes
+;   hidden-caller fetch.
+; Interrupts:
+;   No local normal-path DI/EI. Target owns its own IFF effects. Event
+;   handlers and callees stay permanent and never call veneers; shared
+;   scratch is not asynchronously reentrant. Fatal unexpected return traps
+;   DI/HALT.
+; Invariants:
+;   Permanent adapter and cache initialized before use. Three extra stack
+;   bytes match banked ABI:cookie1+CALL return2; ordinal0 spends same shape
+;   without activation. ENTER before target, LEAVE before caller fetch. LEAVE
+;   refusal occurs AFTER target effects. Shared entry scratch not
+;   event-reentrant.
+; Implementation walkthrough:
+;   1. Select ordinal0 plain path or validate cached CODE view for
+;   ordinal1..8.
+;   2. ENTER before target, refusing fatal errors without a target call.
+;   3. Place one-byte cookie plus two-byte CALL return below caller
+;   arguments.
+;   4. Recover cookie, preserve target result, LEAVE before caller code is
+;   fetched.
+;   5. Plain target uses same three-byte banked stack shape without
+;   activation.
+; ----------------------------------------------------------------------
 ___sdcc_bcall_ehl::
+	; Phase 1 — Select ordinal0 plain path or validate cached CODE view for
+	; ordinal1..8.
 	ld	a,e
 	or	a
 	jr	z,bcall_plain
@@ -58,15 +76,21 @@ ___sdcc_bcall_ehl::
 	ld	a,(hl)
 	or	a
 	jp	z,kos_vc_bad_segment
+	; Phase 2 — ENTER before target, refusing fatal errors without a target
+	; call.
 	ld	l,a
 	ld	h,#OP_ENTER
 	rst	0x28
 	jp	c,kos_vc_enter_refused
+	; Phase 3 — Place one-byte cookie plus two-byte CALL return below caller
+	; arguments.
 	ld	a,l
 	push	af
 	inc	sp			; the one-byte slot: the cookie
 	ld	hl,(kos_vc_target)
 	call	bcall_jump		; the two-byte slot: this return
+	; Phase 4 — Recover cookie, preserve target result, LEAVE before caller
+	; code is fetched.
 	dec	sp
 	pop	bc			; B = the cookie
 	push	af			; the result: A, the flags, DE, HL
@@ -82,11 +106,36 @@ ___sdcc_bcall_ehl::
 	ret
 
 ; Ordinal 0: the same three bytes, a plain call.
+	; Phase 5 — Plain target uses same three-byte banked stack shape without
+	; activation.
 bcall_plain:
 	dec	sp
 	call	bcall_jump
 	inc	sp
 	ret
 
+; ----------------------------------------------------------------------
+; Routine: bcall_jump
+; Purpose:
+;   Tail-jump to visible target without altering arguments.
+; Entry:
+;   HL=target visible in active code map; valid caller/argument stack.
+; Exit:
+;   Tail JP(HL); target RET returns to adapter.
+; Clobbers:
+;   Only target ABI clobbers
+; Stack:
+;   Uses caller CALL/return stack; no local stack selection. Local pushes and
+;   callee cleanup are described in Entry/Exit and adjacent code.
+; Mapping:
+;   Code, referenced data and stack must be visible in current process
+;   mapping; no local DAT writes.
+; Interrupts:
+;   No local DI/EI or IM instruction; called target/service may have its own
+;   interrupt contract. Alternate registers are not locally touched.
+; Invariants:
+;   No local state/flags/mapping/IFF/SP change. Internal indirect execution
+;   entry reached by CALL from bcall adapter.
+; ----------------------------------------------------------------------
 bcall_jump:
 	jp	(hl)

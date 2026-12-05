@@ -41,15 +41,51 @@
 	.globl _process_abort
 
 	.area _COMMON
-
-; ---------------------------------------------------------------------------
-; _kos_process_launch - enter one child process (C name kos_process_launch).
-;
-; Entry: system context (kernel context), HL = launch request.
-; ---------------------------------------------------------------------------
+; ----------------------------------------------------------------------
+; Routine: _kos_process_launch
+; Purpose:
+;   Save one synchronous launcher continuation and enter prepared child.
+; Entry:
+;   HL=stable six-byte request (+0 identity,+1 entry,+3 index,+4 stack top),
+;   system selected, valid running child image and serialized lifecycle.
+;   index0..3, live saved-frame length <=48 and safe stack room are caller
+;   preconditions; no local depth/frame bounds check is made.
+; Exit:
+;   Child starts enabled at entry with HL=0080h, SP=top-2 and return trap.
+;   After later resume, execution returns to original launch CALL site.
+; Preserves:
+;   Launcher IX is explicitly saved per depth/restored by resume; IY and
+;   alternate sets are untouched locally, not saved against child changes.
+; Clobbers:
+;   AF/BC/DE/HL during transition; child code owns its own register state.
+; Stack:
+;   Capture entry SP before pushes, including original CALL return word.
+;   index0 retains boot stack; user gate-frame bytes [savedSP,gateTop) are
+;   copied to 48-byte per-depth storage. Temporaries/CALLs use lower stack.
+;   Switch to child top only after working mapping selected; push trap then
+;   entry, EI/RET consumes entry and retains trap at top-2. No whole-path
+;   stack maximum is asserted by these local facts.
+; Mapping:
+;   Common code/state/stack remain visible. Shadow parent DAT gate state
+;   before closing crossing; select child working image through map runtime.
+; Interrupts:
+;   Sample launcher IFF2 up to three times before DI, retain sampled token.
+;   Child always enters enabled. Resume restores sampled launcher IFF;
+;   user launcher bodies are not categorically masked. NMI is not disabled.
+; Errors:
+;   Zero child identity or non-system launcher jumps to mode fault; all other
+;   bounds/ownership checks belong to C preflight/loader, no rollback here.
+; Callers:
+;   process_launch; returns through _kos_process_resume after child teardown.
+; Implementation walkthrough:
+;   1. Read request, sample IFF and capture original continuation SP.
+;   2. Save per-depth mapping/IFF and gate/DAT state before child reuse.
+;   3. Save SP/IX and copy user gate frame; boot continuation needs no copy.
+;   4. Select child map, establish its stack, and enter enabled via RET.
+; ----------------------------------------------------------------------
 _kos_process_launch::
-	; Read the request before any state change.  Bank 7 is not a
-	; process bank.
+	; Phase 1: read request before state changes, then capture IFF/SP.
+	; Nonzero identity is necessary, not a physical-page ownership check.
 	ld	a,(hl)
 	KOS_MAP_PROGRAM_CHECK __kos_mode_fault
 	ld	(kos_proc_bank),a
@@ -98,7 +134,8 @@ launch_iff1:
 	KOS_MAP_IS_SYSTEM
 	jp	nz,__kos_mode_fault
 
-	; saved_latch[index] = latch
+	; Phase 2: save per-depth launcher and syscall-gate transition state.
+	; saved_latch[index] = mapping value
 	ld	hl,#kos_proc_latch
 	ld	a,(kos_proc_index)
 	ld	e,a
@@ -162,6 +199,7 @@ launch_iff1:
 	; kept for this depth; the child starts with no open crossing.
 	KOS_MAP_GATE_SUSPEND
 
+	; Phase 3: retain continuation SP/IX and copy user gate frame.
 	; saved_sp[index] = captured SP
 	ld	hl,#kos_proc_cont
 	ld	a,(kos_proc_index)
@@ -233,6 +271,7 @@ launch_iff1:
 	pop	de			; DE = destination
 	ldir
 003$:
+	; Phase 4: select child mapping before building its private stack.
 	; Enter working context over the child bank; everything after this OUT is
 	; fetched from common memory.
 	ld	a,(kos_proc_bank)
@@ -255,31 +294,80 @@ launch_iff1:
 	ld	hl,#0x0080
 	ei
 	ret
-
-; ---------------------------------------------------------------------------
-; kos_process_return_trap - a process entry returned instead of exiting.
-;
-; Entered via RET on the child stack in working context.  A raw entry return is
-; a process fault: exit through the kernel teardown path with
-; KOS_EFAULT.  The switch to the common gate stack happens before the
-; mapping change, and the nucleus continuation is called only in system context.
-; ---------------------------------------------------------------------------
+; ----------------------------------------------------------------------
+; Routine: kos_process_return_trap
+; Purpose:
+;   Convert raw program RET into process_exit(KOS_EFAULT).
+; Entry:
+;   Working child mapping, trap entered by RET on child stack (SP=top).
+; Exit:
+;   No return; teardown resumes parent or fatal mode fault handles anomaly.
+; Clobbers:
+;   AF/BC/HL/DE and child SP may be destroyed by teardown; no register
+;   restoration contract to abandoned child, alternates/IY untouched locally.
+; Stack:
+;   DI then switch to common gate stack before selecting system or CALL.
+; Mapping:
+;   Common code/state execute across working-to-system selection.
+; Interrupts:
+;   DI masks IRQs; NMI remains possible and needs current common stack.
+; Errors:
+;   Unexpected process_abort return jumps to fatal mode fault.
+; Callers:
+;   Child entry RET through stack word installed by launch.
+; Implementation walkthrough:
+;   1. Mask IRQs and abandon child SP for common gate stack.
+;   2. Select system and call fixed process-abort teardown; no child return.
+; ----------------------------------------------------------------------
 kos_process_return_trap::
+	; Phase 1: mask and move to common stack before system selection.
 	di
 	ld	a,(kos_proc_bank)
 	ld	sp,#kos_gate_stack_top
 	KOS_MAP_SYSTEM
+	; Phase 2: system teardown abandons this trap continuation.
 	call	_process_abort
 	jp	__kos_mode_fault	; process_abort does not return
-
-; ---------------------------------------------------------------------------
-; _kos_process_resume - restore the suspended launcher exactly (C name
-; kos_process_resume).
-;
-; Entry: system context (nucleus teardown), interrupts disabled, HL = resume
-; request.  Never returns to its caller.
-; ---------------------------------------------------------------------------
+; ----------------------------------------------------------------------
+; Routine: _kos_process_resume
+; Purpose:
+;   Abandon exited child and resume the saved launcher CALL continuation.
+; Entry:
+;   HL=stable packed status/index request, system selected; live saved index
+;   and bounded frame were established by lifecycle. IRQs are masked here.
+; Exit:
+;   Never to caller: RET resumes original launch with HL=status, carry clear,
+;   saved launcher SP/IX and sampled IFF restored.
+; Preserves:
+;   Restores saved launcher IX; IY/alternate sets untouched locally but not
+;   recovered from child. Not a full user register-save operation.
+; Clobbers:
+;   AF/BC/DE/HL and abandoned child SP; HL receives status on resumed path.
+; Stack:
+;   Recover saved SP in IX; index>0 moves SP to saved-frame base before LDIR.
+;   Restored bytes lie at/above SP, so CALL words and NMI pushes use free
+;   lower stack. KOS_MAP_RESTORE and KOS_MAP_GATE_RESUME do CALL: this region
+;   is not stackless. Finally set SP=IX and restore saved IX without pushes.
+; Mapping:
+;   Common code/state and fixed DAT shadows survive. Restore launcher
+;   context then parent syscall-gate state/DAT block before final RET.
+; Interrupts:
+;   DI covers restoration. Restore actual sampled IFF, with optional EI
+;   followed by result setup before RET; an IRQ can be accepted after that
+;   setup instruction. Mapping/stack/IX are valid before enabling. NMI stays
+;   possible and must not remap or corrupt restored-frame bytes.
+; Errors:
+;   No request/index/frame validation or recoverable failure in this gate.
+; Callers:
+;   process_exit after resources released and parent identity/home selected.
+; Implementation walkthrough:
+;   1. Mask and read request, locate saved continuation SP.
+;   2. Restore user gate bytes with SP below live frame; index0 skips copy.
+;   3. Restore mapping and per-depth gate/DAT state using free lower stack.
+;   4. Restore SP/IX, status and sampled launcher IFF, then RET to launcher.
+; ----------------------------------------------------------------------
 _kos_process_resume::
+	; Phase 1: capture request and locate live saved continuation.
 	di
 	ld	e,(hl)
 	inc	hl
@@ -303,9 +391,9 @@ _kos_process_resume::
 	push	hl
 	pop	ix
 
-	; Restore the gate frame for a user parent (index >= 1).  The LDIR
-	; begins the stackless window: nothing below touches the stack until
-	; SP is restored.  SP moves to the frame's base first: an NMI (the
+	; Phase 2: restore user gate bytes while keeping SP below live frame.
+	; Restore the gate frame for a user parent (index >= 1).
+	; SP moves to the frame's base first: an NMI (the
 	; real-time interrupt, 4.12) is not masked and pushes wherever SP
 	; points, so it must point below the bytes being restored - into the
 	; gate stack's free part - never inside them.
@@ -344,7 +432,8 @@ _kos_process_resume::
 	ldir
 
 004$:
-	; Restore the launcher latch (no stack access).
+	; Phase 3: restore mapping and parent gate state; macros CALL below frame.
+	; Restore the launcher mapping value through common map runtime.
 	ld	hl,#kos_proc_latch
 	ld	a,(kos_proc_index)
 	ld	e,a
@@ -355,7 +444,7 @@ _kos_process_resume::
 
 	; Put the resumed process's own syscall-gate transition state back;
 	; the child's last syscalls left theirs in the common single-depth
-	; copy.  Still inside the stackless window (plain loads and stores).
+	; copy.  Plain field copies do not push; gate-resume macro below CALLs.
 	ld	a,(kos_proc_index)
 	or	a
 	jr	z,006$
@@ -394,6 +483,7 @@ _kos_process_resume::
 	; crossing open again; at depth 0 the child's last one closed).
 	KOS_MAP_GATE_RESUME
 
+	; Phase 4: finish SP/IX/result restoration before restoring sampled IFF.
 	; Restore the launcher SP; the next RET returns to the launch call
 	; site.  From here to RET there is no stack access.
 	ld	sp,ix
@@ -415,9 +505,8 @@ _kos_process_resume::
 	ld	hl,(kos_proc_status)
 	or	a			; carry clear: SYS_EXEC success
 
-	; Restore the launcher IFF exactly.  User parents were suspended by
-	; the syscall gate with interrupts masked, so this is only set for
-	; the kernel launcher.
+	; Restore the launcher IFF sampled before launch DI. Either a kernel
+	; or user launcher can have entered with IRQs enabled.
 	ld	a,(kos_proc_index)
 	ld	e,a
 	ld	d,#0
@@ -431,15 +520,30 @@ _kos_process_resume::
 	ld	hl,(kos_proc_status)
 	or	a
 	ret
-
-; ---------------------------------------------------------------------------
-; _kos_process_continuation_size - gate-stack bytes in use by the caller.
-;
-; C name kos_process_continuation_size.  Returns HL = kos_gate_stack_top
-; minus the caller's SP (the caller's frame on the gate stack).  Called
-; from the same SYS_EXEC frame for the preflight and immediately before
-; the launch, so the two measurements must match.
-; ---------------------------------------------------------------------------
+; ----------------------------------------------------------------------
+; Routine: _kos_process_continuation_size
+; Purpose:
+;   Measure gate-stack use for SYS_EXEC preflight.
+; Entry:
+;   Caller on common gate stack; no runtime stack-membership test.
+; Exit:
+;   DE=unsigned gateTop-(entrySP+2), SDCC 16-bit result. Not HL. Another
+;   stack yields arithmetic difference, not a guaranteed zero.
+; Preserves:
+;   BC/IX/IY, alternate sets and IFF; same SP after ordinary RET.
+; Clobbers:
+;   AF/DE/HL; carry cleared before subtraction then reflects subtraction.
+; Stack:
+;   No local pushes or SP switch; +2 excludes this CALL return word.
+; Mapping:
+;   Common code/constant, no DAT operations.
+; Interrupts:
+;   IFF unchanged; caller serializes gate-stack measurement.
+; Errors:
+;   No validation, bounds check or recoverable refusal.
+; Callers:
+;   syscall_exec; deeper launch copy includes caller-preflighted slack.
+; ----------------------------------------------------------------------
 _kos_process_continuation_size::
 	ld	hl,#0
 	add	hl,sp
@@ -461,10 +565,11 @@ _kos_process_page_zero_vector::
 	.db	0xC3			; JP kos_syscall_entry
 	.dw	kos_syscall_entry
 
-; Continuation state (common RAM, kernel-lifetime).  The C side selects a
-; depth and reads/writes only through these arrays.  All of it is read by
-; the resume gate inside the stackless window, between the frame LDIR and
-; the latch restore, while the mapping is still the child's.
+; Continuation state (common RAM, kernel-lifetime). Assembly owns and
+; reads/writes these arrays; C selects depth in the launch/resume request.
+; All of it is read by
+; the resume gate during restoration; common storage survives each map
+; change. Temporary calls/NMI pushes use free stack below the saved frame.
 kos_proc_cont::
 	.ds	8			; saved SP per depth (2 * KOS_EXEC_MAX_DEPTH)
 kos_proc_ix::

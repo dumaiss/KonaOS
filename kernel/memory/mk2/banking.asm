@@ -1,3 +1,9 @@
+; State ownership: common gate registers/DAT block are single-depth syscall
+; transition state; nested exec explicitly shadows the 12 DAT bytes in fixed
+; data per depth. The gate stack is common, image tables/shadows system data.
+; Mirror/control/cache cells have fixed addresses and kernel lifetime; no page
+; allocator may own them. Cached high byte zero invalidates identity, not pages.
+
 ; -----------------------------------------------------------------------------
 ; KonaOS mapping state and gates: the Zephyr-80 Mk2 implementation.
 ;
@@ -39,19 +45,33 @@ KOS_GATE_DAT_SIZE = 12
 
 	.area _COMMON
 
-; ---------------------------------------------------------------------------
-; kos_dat_restore - KOS_MAP_RESTORE: install the mapping value in A.
-;
-; 00h selects the system bank.  Any other value selects the working bank;
-; when a syscall crossing is open (the gate entered and has not left), the
-; working bank first gets the caller's image back if the body loaded
-; another one, and system entry 0 gets back the page the gate replaced
-; with the caller's page 0.  The interrupted or calling context always
-; runs from common memory, so no step hides the code or the stack.
-;
-; Interrupts masked.  Clobbers: AF.
-; ---------------------------------------------------------------------------
+; ----------------------------------------------------------------------
+; Routine: kos_dat_restore
+; Purpose:
+;   Restore abstract mapping value and close a program syscall crossing.
+; Entry:
+;   A=0 system or nonzero working; common code/stack, IRQs masked.
+; Exit:
+;   System selected for zero; nonzero restores saved caller image/page0 when
+;   gate open, selects working and closes gate.
+; Clobbers:
+;   AF only observable; BC/HL saved locally, DE/IX/IY and alternate sets
+;   untouched.
+; Stack:
+;   Existing common stack supports local saves/calls; no SP switch.
+; Mapping:
+;   Common remains mapped while system entry0 changes; image
+;   dereference/load requires system context on open crossing.
+; Interrupts:
+;   No DI/EI; caller owns exclusion and restoration. NMI never remaps.
+; Implementation walkthrough:
+;   1. Zero selects system immediately. 2. For program return with open
+;   gate, compare saved image identity and reload working if needed. 3.
+;   Select working before restoring system page0, then clear open flag.
+;   Closed crossings only select working; no validation/rollback.
+; ----------------------------------------------------------------------
 kos_dat_restore::
+	; Phase 1: split system selection from returning to a program.
 	or	a
 	jr	nz,dat_restore_program
 	push	bc
@@ -67,6 +87,7 @@ dat_restore_program:
 	KOS_DAT_SELECT
 	pop	bc
 	ret
+	; Phase 2: restore saved working image only when cache differs.
 dat_restore_close:
 	push	hl
 	ld	hl,(kos_gate_saved_image)
@@ -78,6 +99,7 @@ dat_restore_close:
 	jr	z,dat_restore_loaded
 dat_restore_load:
 	call	kos_dat_load_working
+	; Phase 3: select working before returning system page0 and closing gate.
 dat_restore_loaded:
 	pop	hl
 	ld	a,#KOS_DAT_CTL_WORKING
@@ -89,24 +111,46 @@ dat_restore_loaded:
 	pop	bc
 	ret
 
-; ---------------------------------------------------------------------------
-; kos_dat_load_working - KOS_DAT_LOAD_WORKING: HL = an 8-byte image.
-;
-; Loads entries 8-15 one at a time, mirror first; the working bank holds
-; no image until the last entry is in, then holds HL's.  The working bank
-; must not be selected (its entries change under the program otherwise).
-;
-; Interrupts masked.  Clobbers: AF.
-; ---------------------------------------------------------------------------
+; Macro: DAT_LOAD_ENTRY
+; Loader expansion: n=working slot0..7, HL=image cursor. AF clobbered, HL
+; unchanged. KOS_DAT_SET writes entry8+n mirror before OUT; caller invalidates
+; cached identity before all eight expansions and publishes after them. System
+; mapping and masked IRQs required.
 	.macro	DAT_LOAD_ENTRY n
 	ld	a,(hl)
 	KOS_DAT_SET KOS_DAT_ENTRIES+n
 	.endm
 
+; ----------------------------------------------------------------------
+; Routine: kos_dat_load_working
+; Purpose:
+;   Install eight working pages and publish their cached identity last.
+; Entry:
+;   HL=valid readable image[8], system selected, IRQs masked.
+; Exit:
+;   Entries8..15 match image; KOS_DAT_CACHED=entry HL.
+; Clobbers:
+;   AF; preserves HL, BC, DE, IX/IY and alternate registers.
+; Stack:
+;   One saved HL word beyond CALL frame locally; not a whole-path/NMI
+;   maximum.
+; Mapping:
+;   Working context must not be selected; image, code, stack remain visible.
+; Interrupts:
+;   No IFF change; caller masks IRQs; mirrors precede OUT for instruction-
+;   boundary NMI.
+; Implementation walkthrough:
+;   1. Save HL and clear cache high byte. 2. Install ascending entries
+;   through DAT_LOAD_ENTRY, mirror before each OUT. 3. Restore HL and
+;   publish full pointer after entry15. No validation or recoverable
+;   refusal.
+; ----------------------------------------------------------------------
 kos_dat_load_working::
+	; Phase 1: retain source identity and invalidate it before writes.
 	push	hl
 	xor	a
 	ld	(KOS_DAT_CACHED + 1),a
+	; Phase 2: install all eight slots in order, mirror first.
 	DAT_LOAD_ENTRY 0
 	inc	hl
 	DAT_LOAD_ENTRY 1
@@ -122,18 +166,36 @@ kos_dat_load_working::
 	DAT_LOAD_ENTRY 6
 	inc	hl
 	DAT_LOAD_ENTRY 7
+	; Phase 3: publish pointer only after final hardware entry write.
 	pop	hl
 	ld	(KOS_DAT_CACHED),hl
 	ret
 
-; ---------------------------------------------------------------------------
-; kos_dat_enter - KOS_MAP_APP: enter the running program's context.
-;
-; The working bank gets the running image unless it holds it already (the
-; cached-image shortcut), then is selected.  System bank selected,
-; interrupts masked.  Clobbers: AF.
-; ---------------------------------------------------------------------------
+; ----------------------------------------------------------------------
+; Routine: kos_dat_enter
+; Purpose:
+;   Select running home image as working context.
+; Entry:
+;   System selected, _kos_dat_running valid, IRQs masked, common code/stack.
+; Exit:
+;   Working selected; cached identity is running image.
+; Clobbers:
+;   AF; HL and BC saved, DE/IX/IY and alternate sets untouched.
+; Stack:
+;   Existing common frame, temporary saves and nested loader call; no
+;   switch.
+; Mapping:
+;   Compare full identity before reload; executing code/stack must survive
+;   selecting working.
+; Interrupts:
+;   Caller owns DI/EI; no IFF change here.
+; Implementation walkthrough:
+;   1. Read running-image pointer and compare cache. 2. Reload all pages
+;   only on mismatch. 3. Restore registers and select working. No NULL/page
+;   validation or rollback.
+; ----------------------------------------------------------------------
 kos_dat_enter::
+	; Phase 1: compare full running-image identity with installed cache.
 	push	hl
 	ld	hl,(_kos_dat_running)
 	ld	a,(KOS_DAT_CACHED)
@@ -142,8 +204,10 @@ kos_dat_enter::
 	ld	a,(KOS_DAT_CACHED + 1)
 	cp	h
 	jr	z,dat_enter_loaded
+	; Phase 2: fill working entries only when identity differs.
 dat_enter_load:
 	call	kos_dat_load_working
+	; Phase 3: recover caller registers before selecting working.
 dat_enter_loaded:
 	pop	hl
 	push	bc
@@ -152,30 +216,38 @@ dat_enter_loaded:
 	pop	bc
 	ret
 
-; ---------------------------------------------------------------------------
-; kos_dat_gate_suspend - KOS_MAP_GATE_SUSPEND; kos_dat_gate_resume -
-; KOS_MAP_GATE_RESUME.  The gate's DAT block (saved page 0, saved image,
-; open flag, gate image: kos_gate_dat, KOS_GATE_DAT_SIZE bytes) is single-
-; depth like the rest of the gate state, so a parent suspended in SYS_EXEC
-; keeps its copy per depth (kos_dat_gate_shadow) and gets it back, its
-; crossing open again, before its SYS_EXEC returns.  The child starts with
-; the crossing closed: system entry 0 is the system page-0 image again and
-; no restore reloads the parent's image under it.  At depth 0 (the kernel
-; launcher) nothing is kept: the resume closes the crossing the exited
-; child's SYS_EXIT left open.
-;
-; System bank, interrupts masked; the resume runs in the launch gate's
-; stackless window with SP below the frame it restored, so the CALL and
-; the routine's use of the stack stay in the gate stack's free part.
-; Entry: A = the depth.  Clobbers: AF, BC, DE, HL.
-; ---------------------------------------------------------------------------
+; ----------------------------------------------------------------------
+; Routine: kos_dat_gate_suspend
+; Purpose:
+;   Shadow parent DAT gate state and close crossing for child launch.
+; Entry:
+;   A=validated exec depth; system selected, IRQs masked.
+; Exit:
+;   Nonzero depth stores 12-byte DAT block; open crossing restores system
+;   page0 and closes.
+; Clobbers:
+;   AF, BC, DE, HL; IX/IY and alternate sets untouched.
+; Stack:
+;   Caller stack remains; launch window must leave room below saved frame.
+; Mapping:
+;   System fixed shadow storage readable, common DAT block visible.
+; Interrupts:
+;   No IFF change; serialized launch state.
+; Implementation walkthrough:
+;   1. Resolve depth shadow. 2. At nonzero depth copy full gate DAT block
+;   before mutation. 3. If open, restore system page0 mirror-first and clear
+;   open. Depth0 skips snapshot; no rollback/validation.
+; ----------------------------------------------------------------------
 kos_dat_gate_suspend::
+	; Phase 1: resolve depth before modifying open crossing state.
 	call	dat_gate_shadow		; HL = the depth's copy, Z at depth 0
 	jr	z,dat_gate_close
+	; Phase 2: snapshot all DAT gate bytes for a suspended parent.
 	ex	de,hl
 	ld	hl,#kos_gate_dat
 	ld	bc,#KOS_GATE_DAT_SIZE
 	ldir
+	; Phase 3: restore system page0 then close crossing; shared depth0 cleanup.
 dat_gate_close:
 	ld	a,(kos_gate_open)
 	or	a
@@ -186,18 +258,60 @@ dat_gate_close:
 	ld	(kos_gate_open),a
 	ret
 
+; ----------------------------------------------------------------------
+; Routine: kos_dat_gate_resume
+; Purpose:
+;   Restore suspended parent DAT crossing or close exited child crossing.
+; Entry:
+;   A=validated exec depth; system selected, IRQs masked.
+; Exit:
+;   Nonzero restores 12-byte DAT block and lends parent page0; zero closes
+;   current open crossing.
+; Clobbers:
+;   AF, BC, DE, HL; IX/IY and alternate sets untouched.
+; Stack:
+;   CALL/temporary work uses launch gate free stack below restored frame; no
+;   SP switch.
+; Mapping:
+;   Fixed shadow readable and common state visible; system entry0 changes.
+; Interrupts:
+;   Caller owns masked launch window.
+; Implementation walkthrough:
+;   1. Locate depth shadow. 2. Nonzero copies block before remapping parent
+;   page0 from saved latch. 3. Depth0 shares close path with suspend,
+;   restoring system page0 only if open. No bounds check or independent
+;   cleanup.
+; ----------------------------------------------------------------------
 kos_dat_gate_resume::
+	; Phase 1: depth0 closes child crossing through shared cleanup.
 	call	dat_gate_shadow
 	jr	z,dat_gate_close
+	; Phase 2: recover full parent DAT state before lending its page0.
 	ld	de,#kos_gate_dat
 	ld	bc,#KOS_GATE_DAT_SIZE
 	ldir
+	; Phase 3: publish parent page0 mirror before hardware remap.
 	ld	a,(kos_gate_saved_latch)	; the parent's page 0
 	KOS_DAT_REMAP 0
 	ret
 
-; A = the depth -> HL = kos_dat_gate_shadow + KOS_GATE_DAT_SIZE * A; Z
-; set at depth 0.  Clobbers: F, DE.
+; ----------------------------------------------------------------------
+; Routine: dat_gate_shadow
+; Purpose:
+;   Resolve fixed per-depth DAT shadow slot.
+; Entry:
+;   A=depth.
+; Exit:
+;   HL=kos_dat_gate_shadow+12*A; Z iff A=0, A unchanged.
+; Clobbers:
+;   F, DE, HL; BC/IX/IY and alternate sets untouched.
+; Stack:
+;   Ordinary CALL/RET on current stack.
+; Mapping:
+;   System fixed shadow storage; does not dereference or remap it.
+; Interrupts:
+;   No IFF change; caller serializes depth state.
+; ----------------------------------------------------------------------
 dat_gate_shadow:
 	ld	l,a
 	ld	h,#0
@@ -212,15 +326,34 @@ dat_gate_shadow:
 	or	a
 	ret
 
-; ---------------------------------------------------------------------------
-; __kos_mode_fault - a gate received a context it cannot serve (a syscall
-; from the system bank).  Runs from common memory: the boot stack, the
-; early console, the panic path.
-; ---------------------------------------------------------------------------
+; ----------------------------------------------------------------------
+; Routine: __kos_mode_fault
+; Purpose:
+;   Fatal common path for unsupported system-context gate entry.
+; Entry:
+;   Common executable, common RAM writable.
+; Exit:
+;   Tail-enters panic with mapping assertion string; no return expected.
+; Clobbers:
+;   SP, HL and console/panic callees; no preservation contract.
+; Stack:
+;   Replaces SP with common boot stack, abandoning old continuation.
+; Mapping:
+;   Common code/string/stack remain visible; does not repair DAT.
+; Interrupts:
+;   Faulting gate has masked IRQs; panic masks before halt, NMI is separate.
+; Implementation walkthrough:
+;   1. Abandon unusable gate stack ownership by selecting common boot SP. 2.
+;   Initialize early serial path. 3. Pass common diagnostic to panic; no
+;   attempted gate unwind.
+; ----------------------------------------------------------------------
 __kos_mode_fault::
+	; Phase 1: abandon gate continuation and claim common boot stack.
 	ld	sp,#KOS_STACK_INIT_SP
+	; Phase 2: establish resident diagnostics before fatal tail transfer.
 	call	_early_console_init
 	ld	hl,#_kos_str_mode_fault
+	; Phase 3: no recovery or return to unsupported crossing.
 	jp	_panic
 
 _kos_str_mode_fault:

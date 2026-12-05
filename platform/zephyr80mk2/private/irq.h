@@ -1,5 +1,8 @@
-/* Zephyr-80 Mk2 IRQ/vector mapping constants (C visible): the peripheral
- * cards and the common page keep the Mk1 board's IRQ layout.
+/* IRQ executive owns these fixed common reservations for the kernel lifetime.
+ * Their geometry matches irq.inc; stack capacities are not proofs of complete
+ * handler/NMI nesting bounds. Only installed IM2 vectors are valid entries. */
+
+/* Zephyr-80 Mk2 IRQ/vector mapping constants (C visible).
  *
  * IM2 vector-page geometry, the common IRQ transition state/stack
  * reservations, and the kernel-owned I-register value.  Keep this file

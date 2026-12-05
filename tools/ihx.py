@@ -33,19 +33,28 @@ class LayoutError(Exception):
 
 
 def parse_ihx(text, multi=False, top=MEM_TOP):
-    """Parse Intel HEX text into a dict of address -> byte.
+    """Parse Intel HEX text into an address-to-byte mapping.
 
-    Raises LayoutError for records at or above `top` (0000h-FFFFh unless a
-    caller links areas above 64 KiB on purpose), bad checksums, and
-    conflicting writes to the same address (bytes the packer would
-    otherwise silently discard or place ambiguously).
-
-    With `multi`, a second write to an address is kept instead of being
-    rejected and every value becomes a list of bytes in record order: a
-    program with several far-code areas linked at 8000h emits one record
-    stream per area (`_FAR1`, `_FAR2`, ... in link order), so the n-th
-    value of an address is the n-th area's byte.
-    """
+    Args:
+        text: Borrowed record text; blank lines are ignored, EOF ends parsing.
+        multi: If true, values are lists preserving every write in record order;
+            otherwise identical writes coalesce and conflicting writes fail.
+        top: Exclusive absolute byte-address bound, default 10000h. Extended
+            linear-address records contribute high 16 bits before this check.
+    Returns:
+        dict: New sparse address mapping; no gap filling or input mutation.
+    Raises:
+        LayoutError: Non-record/malformed hex, length/checksum mismatch,
+            unsupported record type, out-of-bound or conflicting data address.
+        IndexError: A decoded record is empty or a type 04payload is too short;
+            record structure is indexed before those special lengths are checked.
+    Algorithm:
+        Strip and decode records in input order, then verify length/checksum
+        before interpreting type. Data records apply the current high address
+        and enforce per-byte bounds before merging/appending bytes. Type 04
+        changes the high address; type 01 stops without requiring physical EOF.
+        Failure abandons local state; no files or caller buffers are changed."""
+    # Phase 1: Initialize sparse output and extended-linear-address state.
     mem = {}
     upper = 0
     for lineno, line in enumerate(text.splitlines(), start=1):
@@ -54,6 +63,7 @@ def parse_ihx(text, multi=False, top=MEM_TOP):
             continue
         if not line.startswith(":"):
             raise LayoutError("IHX line %d: not an Intel HEX record" % lineno)
+        # Phase 2: Decode and checksum the record before using its payload.
         try:
             raw = bytes.fromhex(line[1:])
         except ValueError:
@@ -67,6 +77,7 @@ def parse_ihx(text, multi=False, top=MEM_TOP):
         check = raw[4 + length]
         if (sum(raw[:-1]) + check) & 0xFF != 0:
             raise LayoutError("IHX line %d: checksum mismatch" % lineno)
+        # Phase 3: Merge data or update/terminate record interpretation.
         if rectype == 0x00:
             for i, byte in enumerate(data):
                 addr = upper + offset + i
@@ -95,10 +106,11 @@ def parse_ihx(text, multi=False, top=MEM_TOP):
 
 
 def parse_map_symbols(text):
-    """Collect {name: address} from an sdldz80 wide map.
+    """Return a new name-to-integer-address map from sdldz 80 wide-map text.
 
-    The trailing defining-module column is optional: the linker-synthesized
-    symbols (`s__DATA`, `l__DATA`, ...) carry no defining module."""
+    text is borrowed and unchanged. Accept eight-hex-digit address/name rows
+    with optional module column; ignore unmatched lines. Repeated symbol names
+    keep the last recognized address. There are no file or subprocess effects."""
     symbols = {}
     for line in text.splitlines():
         match = SYMBOL_RE.match(line)

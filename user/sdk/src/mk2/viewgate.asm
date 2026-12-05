@@ -1,14 +1,4 @@
-; -----------------------------------------------------------------------------
-; KonaOS libkos: opening, closing and replacing a view, Zephyr-80 Mk2.
-;
-; A prepared view (xview, SYS_VIEW_PREPARE) is opened and closed through
-; the view vector every program page zero carries (RST 28h, docs/abi.md
-; section 8.3) with H = the operation and L = the view id (REPLACE: E =
-; the open view it replaces): no syscall, no argument block.  The CODE views' operations (ENTER, LEAVE) belong to
-; the veneer engine (vcall.asm, bcall.asm).  The vector maps exactly the zone's pages
-; and returns carry clear, or carry set with A = the error and nothing
-; changed.  It clobbers AF, BC, DE and HL.
-; -----------------------------------------------------------------------------
+; viewgate.asm: native SDK entry contracts and ordered implementation below.
 
 	.module kos_viewgate
 
@@ -19,15 +9,59 @@
 
 	.area _CODE
 
-; int vopen(const struct kview *v);  HL = v, the id its first byte.
-; Returns DE = 0 or -errno (KOS_EBUSY, KOS_EINVAL).
+; ----------------------------------------------------------------------
+; Routine: _vopen
+; Purpose:
+;   Open prepared DATA descriptor as zone top.
+; Entry:
+;   HL=nonnull accessible kview whose first byte is prepared DATA id.
+; Exit:
+;   DE=0 or negative carried errno; map changes only on success.
+; Clobbers:
+;   AF, BC, DE, HL
+; Stack:
+;   Uses caller CALL/return stack; no local stack selection. Local pushes and
+;   callee cleanup are described in Entry/Exit and adjacent code.
+; Mapping:
+;   Code, referenced data and stack must be visible in current process
+;   mapping; no local DAT writes.
+; Interrupts:
+;   No local DI/EI or IM instruction; called target/service may have its own
+;   interrupt contract. Alternate registers are not locally touched.
+; Invariants:
+;   Permanent code/stack remain visible across zone change. RST28 preserves
+;   caller IFF; no allocation, descriptor free or CODE activation. IX/IY not
+;   locally modified.
+; ----------------------------------------------------------------------
 _vopen::
 	ld	l,(hl)
 	ld	h,#0x01			; KOS_VIEW_OP_OPEN
 	jr	view_op
 
-; int vreplace(const struct kview *top, const struct kview *v);
-; HL = top, DE = v.
+; ----------------------------------------------------------------------
+; Routine: _vreplace
+; Purpose:
+;   Replace DATA zone top without separate close/open.
+; Entry:
+;   HL=top descriptor,DE=replacement descriptor, both nonnull/readable.
+; Exit:
+;   DE=0 or negative carried errno; old top closed and replacement shown on
+;   success.
+; Clobbers:
+;   AF, BC, DE, HL
+; Stack:
+;   Uses caller CALL/return stack; no local stack selection. Local pushes and
+;   callee cleanup are described in Entry/Exit and adjacent code.
+; Mapping:
+;   Code, referenced data and stack must be visible in current process
+;   mapping; no local DAT writes.
+; Interrupts:
+;   No local DI/EI or IM instruction; called target/service may have its own
+;   interrupt contract. Alternate registers are not locally touched.
+; Invariants:
+;   Pass E=oldid,L=newid,H=REPLACE. Code/stack must survive zone map; vector
+;   restores caller IFF. No object or descriptor ownership transfer.
+; ----------------------------------------------------------------------
 _vreplace::
 	ld	a,(hl)			; E = the replaced view
 	ex	de,hl
@@ -36,7 +70,30 @@ _vreplace::
 	ld	h,#0x05			; KOS_VIEW_OP_REPLACE
 	jr	view_op
 
-; int vclose(const struct kview *v);  HL = v.
+; ----------------------------------------------------------------------
+; Routine: _vclose
+; Purpose:
+;   Close DATA zone top and restore predecessor/home pages.
+; Entry:
+;   HL=nonnull accessible kview whose first byte is prepared DATA id.
+; Exit:
+;   DE=0 or negative carried errno; map changes only on success.
+; Clobbers:
+;   AF, BC, DE, HL
+; Stack:
+;   Uses caller CALL/return stack; no local stack selection. Local pushes and
+;   callee cleanup are described in Entry/Exit and adjacent code.
+; Mapping:
+;   Code, referenced data and stack must be visible in current process
+;   mapping; no local DAT writes.
+; Interrupts:
+;   No local DI/EI or IM instruction; called target/service may have its own
+;   interrupt contract. Alternate registers are not locally touched.
+; Invariants:
+;   Permanent code/stack remain visible across zone change. RST28 preserves
+;   caller IFF; no allocation, descriptor free or CODE activation. IX/IY not
+;   locally modified.
+; ----------------------------------------------------------------------
 _vclose::
 	ld	l,(hl)
 	ld	h,#0x02			; KOS_VIEW_OP_CLOSE

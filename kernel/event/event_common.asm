@@ -49,13 +49,23 @@ EVENT_FRAME_SIZE = 22
 
 	.area _COMMON
 
-; ---------------------------------------------------------------------------
-; uint16_t kos_event_pick(void);
-; The C view of the scan below: DE = the row to deliver, 0 = none.  The
-; cold half reaches it while the window is on the nucleus, so it is the only
-; entry point that may leave the C convention.
-; Clobbers: AF, DE, HL, IX.
-; ---------------------------------------------------------------------------
+; ----------------------------------------------------------------------
+; Routine: _kos_event_pick
+; Purpose:
+;   C ABI wrapper for common delivery scan.
+; Entry:
+;   IRQs masked, kos_event_latch set, common table initialized.
+; Exit:
+;   DE=row address or0 (sdcccall(1)); kos_event_row agrees.
+; Clobbers:
+;   AF, DE, HL; BC/IX/IY saved; alternate sets untouched.
+; Stack:
+;   Three saved register words plus scan CALL; no SP switch.
+; Mapping:
+;   Common code/state only; no DAT change.
+; Interrupts:
+;   Caller serializes scan/post and owns DI/EI.
+; ----------------------------------------------------------------------
 _kos_event_pick::
 	push	bc
 	push	ix
@@ -67,13 +77,23 @@ _kos_event_pick::
 	ex	de,hl
 	ret
 
-; ---------------------------------------------------------------------------
-; void kos_event_pick_keep(void);
-; The same scan for the two exit checks, which run with the caller's
-; ABI-preserved registers (BC, DE, IX, IY) live and with no register to
-; spare: everything is saved, and the result is read from kos_event_row.
-; Clobbers: AF, HL.
-; ---------------------------------------------------------------------------
+; ----------------------------------------------------------------------
+; Routine: _kos_event_pick_keep
+; Purpose:
+;   Scan while preserving gate ABI-live registers.
+; Entry:
+;   IRQs masked, kos_event_latch set.
+; Exit:
+;   kos_event_row=deliverable row or0.
+; Clobbers:
+;   AF, HL; BC/DE/IX/IY preserved; alternate sets untouched.
+; Stack:
+;   Four saved words and scan CALL; current gate/transition stack.
+; Mapping:
+;   Common code/state only.
+; Interrupts:
+;   No IFF change; called by masked IRQ/syscall exits.
+; ----------------------------------------------------------------------
 _kos_event_pick_keep::
 	push	bc
 	push	de
@@ -86,12 +106,34 @@ _kos_event_pick_keep::
 	pop	bc
 	ret
 
-; The scan itself.  Every syscall and interrupt exit runs it, so it ends
-; at once while kos_event_maybe is clear: a post sets it, and the scan
-; clears it first and sets it again for any row still holding pending
-; events (a post during the scan sets it too), so nothing is lost.
-; Clobbers: AF, BC, DE, HL, IX.
+; ----------------------------------------------------------------------
+; Routine: _kos_event_pick_core
+; Purpose:
+;   Select lowest deliverable pending row and rebuild advisory hint.
+; Entry:
+;   kos_event_latch describes target return context, IRQs masked; valid live
+;   owner pids.
+; Exit:
+;   HL and kos_event_row=row or0; hint set if examined row has pending,
+;   cleared/rebuilt on full scan.
+; Clobbers:
+;   AF, BC, DE, HL, IX; IY/alternate sets untouched.
+; Stack:
+;   One local PUSH IX/POP HL on success; no SP switch.
+; Mapping:
+;   Common code/table; no context select.
+; Interrupts:
+;   No DI/EI; callers mask IRQs, no nested handler delivery.
+; Implementation walkthrough:
+;   1. Return without scanning for system context or already-zero hint.
+;   2. Otherwise clear hint,
+;   visit live rows with pending, set hint before testing identity/handler
+;   flag. 3. Publish first matching row or zero after exhaustion. Early
+;   success leaves hint set for later draining; no counters consumed or
+;   rollback.
+; ----------------------------------------------------------------------
 _kos_event_pick_core::
+	; Phase 1: return for system context or zero hint; otherwise clear/rebuild.
 	ld	a,(_kos_event_latch)
 	KOS_MAP_IS_PROGRAM
 	jr	nz,event_pick_none
@@ -104,6 +146,7 @@ _kos_event_pick_core::
 	ld	c,a
 	ld	ix,#_kos_event_table
 	ld	b,#EVENT_MAX
+	; Phase 2: rebuild hint for pending rows before matching identity/nonnesting.
 event_pick_row:
 	ld	a,0(ix)			; owner: 0 marks a free row
 	or	a
@@ -123,6 +166,7 @@ event_pick_row:
 	ld	a,(hl)
 	or	a
 	jr	nz,event_pick_next
+	; Phase 3: publish first deliverable row; otherwise shared zero exit.
 	push	ix
 	pop	hl
 	ld	(_kos_event_row),hl
@@ -136,18 +180,35 @@ event_pick_none:
 	ld	(_kos_event_row),hl
 	ret
 
-; ---------------------------------------------------------------------------
-; void kos_event_enter(void);  never returns.
-;
-; Entry: kos_event_row = the row to deliver; kos_event_latch = the latch of
-; the interrupted code; kos_event_frame[owner] = the frame already built.
-;
-; Mark the handler active, save its mapping value, restore the exact
-; working context and RETI to the permanent trampoline with BC/HL/DE
-; carrying handler/count/missed.
-; Clobbers: everything (the frame is the application's state now).
-; ---------------------------------------------------------------------------
+; ----------------------------------------------------------------------
+; Routine: _kos_event_enter
+; Purpose:
+;   Commit delivery and transfer to process trampoline.
+; Entry:
+;   Selected kos_event_row, kos_event_latch and owner frame valid, IRQs
+;   masked.
+; Exit:
+;   Handler active, counters cleared; BC=handler,HL=pending,DE=missed,
+;   EI/RETI to trampoline.
+; Clobbers:
+;   Main AF/BC/DE/HL/IX/SP internally; interrupted state belongs to frame;
+;   IY/alternate sets not directly modified.
+; Stack:
+;   Restore mapping before moving SP to owner frame; push trampoline
+;   immediately below frame for RETI.
+; Mapping:
+;   Common code/row visible, working image and permanent frame pages
+;   restored before stack access.
+; Interrupts:
+;   Caller masks; EI directly precedes RETI, so handler runs enabled.
+; Implementation walkthrough:
+;   1. Mark owner active and save page-zero identity per pid. 2. Restore
+;   target mapping before frame SP. 3. Push trampoline, snapshot/drain both
+;   counters and load handler pointer, EI/RETI. Frame survives below handler
+;   stack until EVENT_RETURN; no validation or local unwind.
+; ----------------------------------------------------------------------
 _kos_event_enter::
+	; Phase 1: mark handler active and retain mapping identity per owner.
 	ld	ix,(_kos_event_row)
 	ld	e,0(ix)
 	ld	d,#0
@@ -159,6 +220,7 @@ _kos_event_enter::
 	ld	a,(_kos_event_latch)	; the exact latch, for EVENT_RETURN
 	ld	(hl),a
 	ld	a,(_kos_event_latch)
+	; Phase 2: restore frame visibility before switching SP to its process.
 	KOS_MAP_RESTORE
 	sla	e			; the frame array is one word per process
 	rl	d
@@ -172,6 +234,7 @@ _kos_event_enter::
 	ld	l,EVENT_OFF_TRAMPOLINE(ix)
 	ld	h,EVENT_OFF_TRAMPOLINE+1(ix)
 	push	hl			; the RETI target, below the frame
+	; Phase 3: snapshot/drain counters and transfer through adjacent EI/RETI.
 	ld	l,EVENT_OFF_PENDING(ix)
 	ld	h,EVENT_OFF_PENDING+1(ix)
 	ld	e,EVENT_OFF_PENDING+2(ix)
@@ -186,18 +249,38 @@ _kos_event_enter::
 	ei
 	reti
 
-; ---------------------------------------------------------------------------
-; void kos_event_unwind(uint16_t frame);  never returns.
-;
-; Entry: HL = the frame; kos_event_latch = the exact latch it was built
-; under (mode, bank and page).  Restore that latch (the program stack is
-; visible again), pop the frame in reverse and return to the interrupted PC
-; with interrupts enabled.
-; ---------------------------------------------------------------------------
+; ----------------------------------------------------------------------
+; Routine: _kos_event_unwind
+; Purpose:
+;   Consume saved delivery frame and resume interrupted program.
+; Entry:
+;   HL=valid 22-byte frame, kos_event_latch set, IRQs masked.
+; Exit:
+;   Primary/alternate register sets restored, PC consumed, IRQs enabled.
+; Clobbers:
+;   Frame supplies all restored registers; no separate register-preservation
+;   promise.
+; Stack:
+;   Mapping restored before SP=frame; pop alternate then primary words and
+;   RET consumes PC.
+; Mapping:
+;   Common code survives; frame permanent process pages visible in restored
+;   working context.
+; Interrupts:
+;   EI immediately before RET; NMI may arrive at any boundary and never
+;   remaps.
+; Implementation walkthrough:
+;   1. Restore working mapping and select frame stack. 2. Pop HL/DE/BC
+;   alternate and AF alternate, then main IY/IX/HL/DE/BC/AF. 3. EI/RET
+;   consumes interrupted PC. No frame validation, disabled-IFF preservation
+;   or cleanup beyond frame consumption.
+; ----------------------------------------------------------------------
 _kos_event_unwind::
+	; Phase 1: mapping must precede frame SP.
 	ld	a,(_kos_event_latch)
 	KOS_MAP_RESTORE
 	ld	sp,hl
+	; Phase 2: consume saved alternate set before primary register words.
 	exx
 	pop	hl			; HL'
 	pop	de			; DE'
@@ -212,18 +295,35 @@ _kos_event_unwind::
 	pop	de
 	pop	bc
 	pop	af
+	; Phase 3: restore enabled execution only after full frame is consumed.
 	ei
 	ret
 
-; ---------------------------------------------------------------------------
-; uint8_t kos_event_post_bank(uint8_t in_irq);
-;
-; The page-zero identity of the process served by this context: the
-; interrupted process for a working-context IRQ, otherwise the syscall
-; caller saved by the gate.
-; Clobbers: AF.
-; ---------------------------------------------------------------------------
+; ----------------------------------------------------------------------
+; Routine: _kos_event_post_bank
+; Purpose:
+;   Resolve served process identity for driver posting.
+; Entry:
+;   A=in_irq; common IRQ/gate saved identities coherent.
+; Exit:
+;   A=L=served working page-zero identity; fallback is gate saved latch.
+; Clobbers:
+;   AF, L; H/BC/DE/IX/IY and alternate sets untouched.
+; Stack:
+;   Ordinary current CALL frame, no SP switch.
+; Mapping:
+;   Reads common saved state; no DAT select despite context predicate macro.
+; Interrupts:
+;   No IFF change; nonnested IRQ uses interrupted identity only for working
+;   context.
+; Implementation walkthrough:
+;   1. Non-IRQ goes directly to gate fallback. 2. IRQ checks whether
+;   interrupted mapping names program. 3. Return interrupted identity if so,
+;   otherwise active gate identity. No independent owner validation or
+;   mapping repair.
+; ----------------------------------------------------------------------
 _kos_event_post_bank::
+	; Phase 1: non-IRQ chooses gate; IRQ tests interrupted context.
 	or	a
 	jr	z,event_post_bank_gate
 	ld	a,(irq_saved_latch)
@@ -231,17 +331,31 @@ _kos_event_post_bank::
 	jr	nz,event_post_bank_gate
 	ld	a,(irq_saved_latch)
 	jr	event_post_bank_have
+	; Phase 2 fallback: system IRQ is attributed to active gate caller.
 event_post_bank_gate:
 	ld	a,(kos_gate_saved_latch)
+	; Phase 3: expose chosen identity in byte-return registers.
 event_post_bank_have:
 	ld	l,a
 	ret
 
-; ---------------------------------------------------------------------------
-; uint16_t kos_event_return_frame(void);
-; The frame the trampoline's RST 30h left below it: kos_gate_saved_sp is the
-; SP after the RST pushed its return address, so the frame is two bytes up.
-; ---------------------------------------------------------------------------
+; ----------------------------------------------------------------------
+; Routine: _kos_event_return_frame
+; Purpose:
+;   Resolve trampoline frame above its syscall RST return.
+; Entry:
+;   Active gate saved SP points to RST return PC.
+; Exit:
+;   DE=kos_gate_saved_sp+2 (sdcccall(1)).
+; Clobbers:
+;   F, DE, HL; A/BC/IX/IY and alternate sets untouched.
+; Stack:
+;   Reads saved SP, no SP switch.
+; Mapping:
+;   Common saved state; pointer returned without frame dereference.
+; Interrupts:
+;   No IFF change; caller validates delivery state.
+; ----------------------------------------------------------------------
 _kos_event_return_frame::
 	ld	hl,(kos_gate_saved_sp)
 	ld	de,#2
@@ -249,15 +363,35 @@ _kos_event_return_frame::
 	ex	de,hl			; sdcccall(1): a 16-bit result is in DE
 	ret
 
-; ---------------------------------------------------------------------------
-; void kos_event_irq_exit(void);  returns when nothing is deliverable.
-;
-; Called from kernel/irq/entry.asm after the interrupted latch is back and
-; while the transition stack still holds the saved registers.  The frame is
-; built below the interrupted SP: the stub's [AF][PC] pair at irq_saved_sp
-; completes it, and the 18 saved register bytes move under it.
-; ---------------------------------------------------------------------------
+; ----------------------------------------------------------------------
+; Routine: _kos_event_irq_exit
+; Purpose:
+;   Build event frame from IRQ transition saves before program return.
+; Entry:
+;   Restored interrupted mapping, IRQs masked; irq_saved_sp holds AF/PC and
+;   irq_common_sp register block.
+; Exit:
+;   When no event is deliverable, returns; otherwise transfers through
+;   _kos_event_enter.
+; Clobbers:
+;   AF, DE, HL on no-delivery path, BC/IX on transfer; gate restores frame-
+;   owned registers. Alternate sets untouched locally.
+; Stack:
+;   Copy18 register bytes below foreground AF/PC creates22-byte frame;
+;   current transition stack retained until enter.
+; Mapping:
+;   Common code/state and foreground permanent stack visible; reject PC high
+;   byte at/above common.
+; Interrupts:
+;   Masked throughout frame construction, enter owns EI/RETI.
+; Implementation walkthrough:
+;   1. Reject nonapplication return PC and scan against saved mapping. 2.
+;   Copy transition register block below foreground AF/PC. 3. Publish frame
+;   pointer for selected owner then JP enter; no-delivery keeps transition
+;   frame for ordinary IRQ cleanup.
+; ----------------------------------------------------------------------
 _kos_event_irq_exit::
+	; Phase 1: accept only application PC and a selected deliverable row.
 	ld	hl,(irq_saved_sp)
 	ld	de,#3
 	add	hl,de
@@ -277,12 +411,14 @@ _kos_event_irq_exit::
 	add	hl,de			; HL = the frame
 	ex	de,hl
 	ld	hl,(irq_common_sp)	; the saved registers, HL' first
+	; Phase 2: copy saved eighteen bytes below existing AF/PC pair.
 	ld	bc,#EVENT_SAVED_REGS
 	ldir
 	; Record the frame for its owner, then enter.
 	ld	hl,(irq_saved_sp)
 	ld	de,#-(EVENT_FRAME_SIZE - 4)
 	add	hl,de
+	; Phase 3: publish process-owned frame before nonreturning enter.
 	push	hl
 	ld	ix,(_kos_event_row)
 	ld	e,0(ix)
@@ -297,16 +433,36 @@ _kos_event_irq_exit::
 	ld	(hl),d
 	jp	_kos_event_enter
 
-; ---------------------------------------------------------------------------
-; void kos_event_syscall_exit(void);  returns when nothing is deliverable.
-;
-; Called from kernel/syscall/entry.asm after the caller's latch and SP are
-; restored and before the result registers are rebuilt.  The frame is built
-; below the caller's RST return address and carries the syscall's result
-; registers, so the handler returns into the instruction after the syscall
-; with the result intact.
-; ---------------------------------------------------------------------------
+; ----------------------------------------------------------------------
+; Routine: _kos_event_syscall_exit
+; Purpose:
+;   Build delivery frame carrying syscall results.
+; Entry:
+;   Caller mapping/SP restored, IRQs masked, saved IFF/result globals valid,
+;   preserved ABI registers live.
+; Exit:
+;   No-delivery returns to gate; delivery never returns and transfers to
+;   trampoline.
+; Clobbers:
+;   AF, HL on no-delivery path; transfer saves main/alternate registers into
+;   frame and uses BC/DE/IX as scratch.
+; Stack:
+;   Remove this helper CALL return so RST PC is frame top, push
+;   result/register words below it, publish SP.
+; Mapping:
+;   Common code/state, permanent program stack pages visible, return PC
+;   below common.
+; Interrupts:
+;   Disabled original IFF refuses delivery; enabled path still masked until
+;   enter EI/RETI.
+; Implementation walkthrough:
+;   1. Require saved enabled IFF and application PC, then scan. 2. Discard
+;   helper return and push syscall AF/HL plus ABI/alternate state below RST
+;   PC. 3. Publish owner frame and JP enter. No delivery leaves helper CALL
+;   frame for RET; no duplicated result publication.
+; ----------------------------------------------------------------------
 _kos_event_syscall_exit::
+	; Phase 1: require enabled application return and deliverable row.
 	ld	a,(kos_gate_saved_iff)
 	or	a
 	ret	z			; the caller had interrupts masked
@@ -327,6 +483,7 @@ _kos_event_syscall_exit::
 	; call's own return address goes first, so that the RST return
 	; address is exactly the frame's PC and the unwind leaves SP at the
 	; caller's SP (as the IRQ path does).  Offsets are relative to the 22-byte frame.
+	; Phase 2: discard helper return so RST PC caps reconstructed result frame.
 	pop	hl
 	ld	a,(kos_gate_result_c)
 	rra				; the result flag -> carry
@@ -347,6 +504,7 @@ _kos_event_syscall_exit::
 	push	hl			; +0
 	exx
 	; Record the frame for its owner: SP is the frame.
+	; Phase 3: publish frame SP for selected owner before enter.
 	ld	hl,#0
 	add	hl,sp
 	push	hl

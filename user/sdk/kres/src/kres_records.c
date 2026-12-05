@@ -3,6 +3,12 @@
  * the kos_reader callbacks) links none of it. */
 #include "kres_internal.h"
 
+/**
+ * Read resource-relative records up to allocation/used EOF, allowing a
+ * partial final record. Copy staged bytes directly to caller output; errors
+ * can follow an output prefix. Resource cursor is unchanged and target
+ * total must fit signed int.
+ */
 int kres_read_records(kres_resource *r, uint16_t first_record,
 		      uint16_t record_count, void *dst)
 {

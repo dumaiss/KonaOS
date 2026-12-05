@@ -48,12 +48,48 @@ STACK_TOP = 0xE000
 
 
 class ManifestError(Exception):
+    """Manifest derivation refusal, reported by the CLI before output publication.
+
+    Ordinary Exception message state is owned for the exception's lifetime."""
     pass
 
 
 def build_manifest(map_path, name, entry, stack_size, scratch, input_name=None,
                    segments_path=None, placement_path=None, zones=None,
                    stack_top=STACK_TOP, blobs=None):
+    """Derive an exe-v2 manifest dictionary from linked geometry and placement.
+
+    Args:
+        map_path: Readable wide-map path; its basename is retained in the result.
+        name: Program name used for metadata and the default IHX basename.
+        entry: Linker symbol whose offset is relative to 0100h.
+        stack_size: Byte count converted with int; geometry must fit below stack_top.
+        scratch: Optional SYMBOL:SIZE text, with base-0 byte size and low-window address.
+        input_name: Optional IHX name; a false value derives it from name.
+        segments_path: Optional JSON list of auxiliary rows, retained without deep validation.
+        placement_path: Optional placement JSON; null leaves ordinary layout intact.
+        zones: Optional ZONES declaration text, ignored when Mk2 placement supplies zones.
+        stack_top: Exclusive logical stack top, default E000h; None suppresses this check/key.
+        blobs: Optional colon-separated file paths appended as unbound DATA rows.
+    Returns:
+        dict: New manifest; nested placement/list rows may share parsed JSON values.
+    Raises:
+        ManifestError: Missing/bad linked geometry, scratch, segment/placement input or zones.
+        OSError: Map read fails.
+        ValueError: stack_size conversion fails.
+        KeyError/TypeError: A placement row lacks its expected schema.
+    Side effects:
+        Reads input files; writes no manifest or payload.
+    Algorithm:
+        Validate map-derived primary/entry/BSS geometry before constructing metadata.
+        Add optional scratch and explicit rows, then merge Mk2 placement as authority
+        for zones/stack/segments, refusing competing explicit segments. Parse remaining
+        zones, append blobs in declaration order and remove an empty segment list.
+        Failures discard local dictionaries; caller owns filesystem publication.
+
+    The format string exe-v2 names the manifest schema; the packed native container
+    is format 4. See docs/exe-format.md and docs/sdk.md for architecture/placement."""
+    # Phase 1: Derive and check primary/entry/BSS geometry from the map.
     text = Path(map_path).read_text()
     symbols = ihx.parse_map_symbols(text)
     for key in ("s__DATA", "l__DATA", "l__CODE"):
@@ -83,6 +119,7 @@ def build_manifest(map_path, name, entry, stack_size, scratch, input_name=None,
                             % (LOAD_BASE, LOAD_BASE + image_size + bss_size
                                - 1, int(stack_size), stack_top))
 
+    # Phase 2: Construct metadata and admit optional scratch/explicit segment rows.
     manifest = {
         "format": "exe-v2",
         "name": name,
@@ -125,6 +162,7 @@ def build_manifest(map_path, name, entry, stack_size, scratch, input_name=None,
     # A placed program (tools/exeplace.py): its far segments and home zone
     # come from the placement; `null` there means the program fits its
     # bank and links as written.
+    # Phase 3: Let accepted Mk2 placement supply segments, runs, zones and stack.
     if placement_path is not None:
         try:
             placement = json.loads(Path(placement_path).read_text())
@@ -155,6 +193,7 @@ def build_manifest(map_path, name, entry, stack_size, scratch, input_name=None,
         except exepack.ExeError as exc:
             raise ManifestError(str(exc))
     # BLOBS= payloads: plain DATA rows after every declared segment.
+    # Phase 4: Append unbound DATA payload declarations after placed rows.
     for blob in [b for b in (blobs or "").split(":") if b]:
         rows = manifest.setdefault("segments", [])
         rows.append({"id": len(rows) + 1, "kind": "DATA", "input": blob,
@@ -165,6 +204,12 @@ def build_manifest(map_path, name, entry, stack_size, scratch, input_name=None,
 
 
 def main(argv):
+    """Read argv without program name, derive a manifest and write output JSON.
+
+    Return 1 with stderr diagnostic for ManifestError/OSError/ValueError during
+    derivation, otherwise 0. Argparse errors exit 2. The final write is outside
+    the handler and propagates errors; it can truncate an existing output and
+    is neither atomic nor rolled back. No parent directory is created."""
     parser = argparse.ArgumentParser(prog="exemanifest.py")
     parser.add_argument("map")
     parser.add_argument("output")

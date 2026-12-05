@@ -1,10 +1,13 @@
+; Layout ownership: boot seeds permanent pages/mirrors; lifecycle owns process
+; images, crossing engines own stacks. Sizes are reservations, not whole-path
+; stack bounds. KOS_DAT_ENTRIES (hardware.inc) is eight per context, sixteen total.
+
 ; -----------------------------------------------------------------------------
 ; Zephyr-80 Mk2 memory-map constants (assembly visible).
 ;
 ; The common page (architecture 2.7.2): DAT entries 7 and 15 name the same
 ; SRAM page, so logical E000h-FFFFh is the same memory in the system and
-; the working bank.  It keeps the Mk1 common layout (architecture 2.4) and
-; adds the DAT state: the software mirrors of both banks and the control
+; the working bank. DAT state holds the software mirrors of both banks and the control
 ; register, and the identity of the image the working bank holds.  IM2
 ; vector-page and IRQ transition constants live in irq.inc.
 ;
@@ -19,9 +22,10 @@ KOS_NMI_ENTRY           = 0x0066
 KOS_VIEW_VECTOR         = 0x0028
 
 ; The system DAT after the boot (architecture 2.7.6): entry 0 the system
-; page-0 image (a caller's page 0 for a syscall crossing), entries 1-4 the
-; nucleus pages, never remapped, entries 5-6 the copy windows below,
-; entry 7 the common page.  The nucleus links inside KOS_NUCLEUS_BASE-
+; page-0 image (a caller's page 0 for a syscall crossing), entries 1-2 fixed
+; nucleus pages, entries 3-4 selected cold code or driver domain, entries 5-6
+; copy windows (also driver domain), entry 7 the common page.  The nucleus links
+; inside KOS_NUCLEUS_BASE-
 ; KOS_NUCLEUS_END; SRAM KOS_NUCLEUS_FIRST_PAGE + n backs its logical page
 ; KOS_NUCLEUS_FIRST_ENTRY + n.
 KOS_NUCLEUS_BASE        = 0x2000
@@ -55,8 +59,8 @@ KOS_COLD_FIRST_ENTRY    = 3
 KOS_COLD_FIRST_ROM_PAGE = 0x03
 KOS_COLD_FIRST_PAGE     = 0x43
 
-; The driver domain: the resident drivers' memory, the bank-6 layout of
-; architecture 5.2 on up to KOS_DRIVER_DOMAIN_PAGES allocated pages
+; The driver domain: resident drivers' logical layout on up to
+; KOS_DRIVER_DOMAIN_PAGES allocated pages
 ; (domain logical page n holds the linked addresses n * 2000h).  A driver
 ; call, handler or init maps domain pages 3-6 at system entries
 ; KOS_DRIVER_DOMAIN_FIRST_ENTRY onwards (the hot tier 6000h-DFFFh as
@@ -65,7 +69,7 @@ KOS_DRIVER_DOMAIN_PAGES = 7
 KOS_DRIVER_DOMAIN_FIRST_ENTRY = 3
 KOS_DRIVER_DOMAIN_ENTRIES = 4
 
-; The driver stack: every driver call runs on it, below the ISR stack.
+; Fixed driver-call stack below ISR stack; IPC may use per-driver private stacks.
 KOS_DRIVER_STACK_BASE   = 0x5D00
 KOS_DRIVER_STACK_TOP    = 0x5F00
 KOS_DRIVER_STACK_SIZE   = 0x0200
@@ -84,7 +88,7 @@ KOS_COMMON_CEILING      = 0x0C00
 ; SP 0000h), above the IRQ transition reservation (irq.inc).
 KOS_STACK_INIT_SP       = 0x0000
 
-; The syscall gate stack in the common data area (the Mk1 size).
+; The syscall gate stack in the common data area.
 KOS_GATE_STACK_SIZE     = 384
 
 ; The real-time interrupt: 0066h of every page-0 image jumps to the

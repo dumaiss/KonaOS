@@ -3,6 +3,10 @@
  * so a kos_reader callback makes only this streaming path resident. */
 #include "kres_internal.h"
 
+/**
+ * Clear an open logical descriptor's flag; NULL/already closed returns
+ * EINVAL. No backing handle closes or pending mutation flushes here.
+ */
 int kres_rclose(kres_resource *r)
 {
 	if (r == (kres_resource *)0 || r->open == 0u) {
@@ -12,6 +16,11 @@ int kres_rclose(kres_resource *r)
 	return 0;
 }
 
+/**
+ * Set an open logical resource cursor to any uint 32 offset, including past
+ * EOF. Subsequent reads return EOF; byte writes reject a cursor beyond used
+ * length.
+ */
 int kres_seek(kres_resource *r, uint32_t offset)
 {
 	if (r == (kres_resource *)0 || r->open == 0u) {
@@ -21,6 +30,11 @@ int kres_seek(kres_resource *r, uint32_t offset)
 	return 0;
 }
 
+/**
+ * Read bounded chunks through shared staging, advancing cursor after each
+ * positive read. Zero len/NULL/closed input is EINVAL. A later error
+ * retains copied bytes and cursor progress; a short read ends the call.
+ */
 int kres_read(kres_resource *r, void *dst, uint16_t len)
 {
 	uint32_t at;
@@ -70,6 +84,12 @@ int kres_read(kres_resource *r, void *dst, uint16_t len)
 	return got;
 }
 
+/**
+ * Seek once and continue positive short reads directly into caller storage
+ * up to used EOF. Cursor advances only after the whole loop exits normally;
+ * a later error leaves changed destination bytes with the old cursor.
+ * Adapter writes must be valid for the current destination mapping.
+ */
 int kres_read_direct(kres_resource *r, void *dst, uint16_t len)
 {
 	uint32_t at;

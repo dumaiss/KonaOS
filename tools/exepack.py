@@ -107,31 +107,52 @@ MK2_SEGMENT_MANIFEST_KEYS = {"id", "kind", "name", "zone", "input", "area",
 
 
 class ExeError(Exception):
-    """A EXE image or build violates the v2 contract.
+    """Native executable refusal with a mutable EXE_EXEC_ERR_* boundary name.
 
-    Carries the boundary name (a EXE_EXEC_ERR_* key) so the packer, the
-    validator, and the target tests all report the same reason.
-    """
+    code and the Exception message live with the exception. Host pack/validate
+    callers use code for target-parity reporting; no automatic status conversion."""
 
     def __init__(self, code, message):
+        """Retain code and initialize the exception with message; neither is validated."""
         super().__init__(message)
         self.code = code
 
 
 def segment_slots(image_size, bss_size):
-    """Whole 8-KiB slots one segment's image + BSS occupies."""
+    """Return ceiling((image_size+bss_size)/8192) for byte-size integers.
+
+    No sign/range validation is performed; callers validate representable sizes."""
     total = image_size + bss_size
     return (total + SEG_SLOT_SIZE - 1) // SEG_SLOT_SIZE
 
 
 def align(value, boundary):
+    """Return value rounded upward to a multiple of positive integer boundary.
+
+    Zero boundary raises ZeroDivisionError; inputs are not range-checked."""
     return (value + boundary - 1) // boundary * boundary
 
 
 # --- header construction / parsing ---------------------------------------
 
 def build_header(fields):
-    """Serialize raw native header fields to 40 bytes without validation."""
+    """Serialize fields into the 40-byte little-endian native header.
+
+    Args:
+        fields: Borrowed complete header mapping; magic is four bytes and zones
+            is four byte-valued integers. Other numeric fields are masked to
+            their wire widths (8/16/32 bits), not semantically validated.
+    Returns:
+        bytes: New header; no input mutation.
+    Raises:
+        KeyError: A required key is absent.
+        ValueError: A zone is not a byte.
+        AssertionError: Combined magic/zones length does not produce 40 bytes.
+    Algorithm:
+        Append identity/byte fields, then little-endian primary/table geometry,
+        then zone bytes and stack/reserved tail. Assert final size only after
+        serialization; validate_fields owns admission rather than this encoder."""
+    # Phase 1: Emit identity and primary geometry at fixed wire offsets.
     header = bytearray()
     header += fields["magic"]
     header.append(fields["format_version"] & 0xFF)
@@ -149,6 +170,7 @@ def build_header(fields):
     header += (fields["primary_payload_offset"] & U32_MAX).to_bytes(4,
                                                                     "little")
     header += (fields["file_size"] & U32_MAX).to_bytes(4, "little")
+    # Phase 2: Append zone/stack tail, then require the complete header width.
     header += bytes(fields["zones"])
     header += (fields["stack_top"] & 0xFFFF).to_bytes(2, "little")
     header += (fields["reserved"] & 0xFFFF).to_bytes(2, "little")
@@ -157,7 +179,11 @@ def build_header(fields):
 
 
 def build_segment_row(row):
-    """Serialize raw native segment fields to 16 bytes."""
+    """Return a 16-byte little-endian row from borrowed row fields.
+
+    Requires id,kind,image_size,bss_size,zone,flags,payload_offset,link_base,
+    reserved; masks each integer to its wire width without semantic validation.
+    Missing keys raise KeyError; no caller state or file is changed."""
     data = bytearray()
     data.append(row["id"] & 0xFF)
     data.append(row["kind"] & 0xFF)
@@ -172,7 +198,10 @@ def build_segment_row(row):
 
 
 def base_fields_mk2():
-    """A minimal native field set (RET + three NOPs, stack ending at E000h)."""
+    """Return a fresh minimal native-header field dictionary.
+
+    Geometry describes a four-byte image and four-byte BSS, no rows/zones, and
+    a 16-byte stack ending at E000h; this does not return actual payload bytes."""
     return {
         "magic": MAGIC,
         "format_version": MK2_FORMAT_VERSION,
@@ -196,7 +225,9 @@ def base_fields_mk2():
 
 
 def base_segment_row_mk2():
-    """A minimal well-formed Mk2 row: a 1-byte unbound DATA blob."""
+    """Return a fresh one-byte unbound DATA row with zero payload offset.
+
+    The caller must assign a real nonoverlapping file offset before validation."""
     return {
         "id": 1,
         "kind": KIND_DATA,
@@ -211,7 +242,11 @@ def base_segment_row_mk2():
 
 
 def parse_header(data, board=None):
-    """Parse the native 40-byte header, refusing a shorter file first."""
+    """Return native header fields decoded from borrowed data bytes.
+
+    board must be None or mk2; unknown values raise EXE_EXEC_ERR_BOARD. Fewer
+    than 40 bytes raise EXE_EXEC_ERR_FILESIZE before indexing. Other header
+    values are decoded without validation. Inputs are unchanged."""
     require_board(board)
     if len(data) < MK2_HEADER_SIZE:
         raise ExeError("EXE_EXEC_ERR_FILESIZE",
@@ -224,7 +259,11 @@ def parse_header(data, board=None):
 
 
 def parse_header_prefix(data):
-    """Decode the common first 36 bytes after the complete-header size check."""
+    """Return fields from the first 36 bytes, decoding integers little-endian.
+
+    The caller supplies a complete header (parse_header checks length). Short
+    inputs can raise IndexError or yield shortened slice-derived fields. No
+    identity/geometry validation or mutation occurs here."""
     return {
         "magic": bytes(data[0:4]),
         "format_version": data[4],
@@ -246,6 +285,11 @@ def parse_header_prefix(data):
 
 
 def parse_segment_row(data, offset=0):
+    """Decode one 16-byte little-endian segment row at byte offset (default 0).
+
+    data is borrowed and unchanged. Raise ExeError(EXE_EXEC_ERR_SEG_TABLE) for
+    a truncated slice. Values are not semantically validated; return a new dict.
+    Offset uses ordinary Python slicing, so callers provide a nonnegative index."""
     raw = data[offset:offset + SEGMENT_ENTRY_SIZE]
     if len(raw) < SEGMENT_ENTRY_SIZE:
         raise ExeError("EXE_EXEC_ERR_SEG_TABLE",
@@ -264,23 +308,47 @@ def parse_segment_row(data, offset=0):
 
 
 def require_board(board):
+    """Return None for board None/mk2; otherwise raise EXE_EXEC_ERR_BOARD."""
     if board not in (None, "mk2"):
         raise ExeError("EXE_EXEC_ERR_BOARD", "unknown board %r" % board)
 
 
 def validate_fields(fields, file_size, board=None):
-    """Return the native loader's first header violation, or None."""
+    """Return the first native header violation name, or None when admitted.
+
+    fields is a borrowed decoded mapping; file_size is actual byte length.
+    board None/mk2 selects the same native checks; another value raises ExeError.
+    No field mutation; missing keys/type mismatches propagate ordinary errors."""
     require_board(board)
     return _validate_fields_mk2(fields, file_size)
 
 
 def overlap(a, a_size, b, b_size):
-    """Two nonempty file extents share a byte (exec.c exe_overlap)."""
+    """Return whether nonempty half-open extents [a,a+a_size),[b,b+b_size) meet.
+
+    Inputs are caller-validated integer offsets/sizes; no overflow or sign check."""
     return bool(a_size and b_size and a < b + b_size and b < a + a_size)
 
 
 def _validate_fields_mk2(fields, file_size):
-    """kernel/process/exec.c exe_validate_header() of the Mk2 board."""
+    """Return the target-ordered first header refusal, or None.
+
+    Args:
+        fields: Borrowed complete decoded native header mapping.
+        file_size: Actual container size in bytes.
+    Returns:
+        str or None: EXE_EXEC_ERR_* key; does not raise ExeError itself.
+    Invariants:
+        File offsets are unsigned 32-bit wire values; stack/entry addresses are
+        logical bytes. Primary starts at 0100h. A zone is a whole 8-KiB page run.
+    Algorithm:
+        Check identity, basic sizes and counts first to preserve refusal order.
+        Validate table/primary file extents and disjointness before logical stack,
+        image/BSS and zone checks. Refuse stack-zone overlap before entry-zone
+        overlap. No dictionary mutation, allocation ownership or cleanup occurs.
+
+    This assumes decoded wire ranges; it is not a general arbitrary-int sanitizer."""
+    # Phase 1: Preserve target identity/basic-header refusal order.
     if fields["magic"] != MAGIC:
         return "EXE_EXEC_ERR_MAGIC"
     if fields["format_version"] != MK2_FORMAT_VERSION:
@@ -304,6 +372,7 @@ def _validate_fields_mk2(fields, file_size):
     if (fields["segment_count"] > MAX_SEGMENTS or
             fields["total_segment_pages"] > MAX_SEGMENT_PAGES):
         return "EXE_EXEC_ERR_SEG_SLOTS"
+    # Phase 2: Establish bounded, disjoint file metadata and primary extents.
     table = fields["segment_table_offset"]
     table_size = fields["segment_count"] * SEGMENT_ENTRY_SIZE
     if table + table_size > U32_MAX or table + table_size > file_size:
@@ -316,6 +385,7 @@ def _validate_fields_mk2(fields, file_size):
     if (overlap(table, table_size, 0, MK2_HEADER_SIZE) or
             overlap(table, table_size, primary, fields["image_size"])):
         return "EXE_EXEC_ERR_SEG_TABLE"
+    # Phase 3: Check permanent image/BSS against logical stack ownership.
     top, size = fields["stack_top"], fields["stack_size"]
     if top > STACK_TOP:
         return "EXE_EXEC_ERR_STACK"
@@ -326,6 +396,7 @@ def _validate_fields_mk2(fields, file_size):
         return "EXE_EXEC_ERR_IMAGE_END"
     if LOAD_BASE + fields["image_size"] + fields["bss_size"] > stack_base:
         return "EXE_EXEC_ERR_BSS_END"
+    # Phase 4: Refuse reserved/overlapping zones and hidden stack/entry pages.
     pages = zone_pages(fields["zones"])
     if pages is None:
         return "EXE_EXEC_ERR_ZONE"
@@ -338,10 +409,23 @@ def _validate_fields_mk2(fields, file_size):
 
 
 def validate_segments_mk2(fields, rows):
-    """kernel/process/exec.c exe_validate_segments(): every Mk2 row
-    (parse_segment_row(...)) of a valid header, in order;
-    the EXE_EXEC_ERR_* name of the first violation and the row's index,
-    or (None, None)."""
+    """Return (first refusal,row_index), or (None,None) for admitted rows.
+
+    Args:
+        fields: Borrowed header already accepted by validate_fields.
+        rows: Borrowed decoded rows in table order, matching header row count.
+    Returns:
+        tuple: EXE_EXEC_ERR_* and zero-based index; total-page mismatch has None index.
+    Invariants:
+        IDs ascend from 1; each payload is nonempty; image+BSS <= FFFFh.
+        Header/table/primary/prior payload extents cannot overlap. CODE requires
+        a CODE zone; unbound DATA has zero zone/base; bound rows fit their zone.
+    Algorithm:
+        Validate each row's identity/extent before comparing already-owned file
+        spans. Then validate zone binding and link base before accumulating rounded
+        8-KiB pages. Compare total only after every row passes. Inputs stay unchanged;
+        ordinary missing-key/type errors propagate rather than becoming refusals."""
+    # Phase 1: Check each row identity and nonempty bounded payload.
     total = 0
     for index, row in enumerate(rows):
         size = row["image_size"] + row["bss_size"]
@@ -355,6 +439,7 @@ def validate_segments_mk2(fields, rows):
                 size > SEG_MAX_BYTES or end > U32_MAX or
                 end > fields["file_size"]):
             return "EXE_EXEC_ERR_SEGMENT", index
+        # Phase 2: Compare against metadata, primary and previously owned payloads.
         own = [(0, MK2_HEADER_SIZE),
                (fields["segment_table_offset"],
                 fields["segment_count"] * SEGMENT_ENTRY_SIZE),
@@ -364,6 +449,7 @@ def validate_segments_mk2(fields, rows):
         if any(overlap(start, row["image_size"], at, length)
                for at, length in own):
             return "EXE_EXEC_ERR_SEGMENT", index
+        # Phase 3: Bind type/base/size to a zone or admit an unbound DATA blob.
         if row["zone"] == 0:
             if row["kind"] != KIND_DATA or row["link_base"] != 0:
                 return "EXE_EXEC_ERR_SEGMENT", index
@@ -379,18 +465,24 @@ def validate_segments_mk2(fields, rows):
                     size > ((byte >> 3) & 7) * SEG_SLOT_SIZE):
                 return "EXE_EXEC_ERR_SEGMENT", index
         total += segment_slots(row["image_size"], row["bss_size"])
+    # Phase 4: Compare aggregate rounded pages only after every row passes.
     if total != fields["total_segment_pages"]:
         return "EXE_EXEC_ERR_SEG_SLOTS", None
     return None, None
 
 
 def zone_byte(first, pages, use=ZONE_USE_DATA):
-    """One header zone byte."""
+    """Return first|(pages<<3)|(use<<6), without range checks or masking.
+
+    Arguments are caller-validated logical page start/count and zone-use integer;
+    use defaults to DATA. Serialization/admission validates the encoded byte."""
     return first | (pages << 3) | (use << 6)
 
 
 def zone_text(byte):
-    """A zone byte as `first+count/use`, `-` for none."""
+    """Return '-' for byte zero, otherwise first+count/use diagnostic text.
+
+    Decode low 3 bits/start, next 3/count and high use bits; unknown use prints '?'."""
     if byte == 0:
         return "-"
     return "%d+%d/%s" % (byte & 7, (byte >> 3) & 7,
@@ -399,10 +491,18 @@ def zone_text(byte):
 
 
 def zone_pages(zones):
-    """The logical pages 1..6 the Mk2 zone bytes cover, one bit per page,
-    or None when a nonzero byte is not a DATA or CODE zone of 1..6 pages
-    inside pages 1..6 or two zones share a page; mirrors
-    kernel/process/exec.c exe_zone_pages()."""
+    """Return covered logical-page bitmask, or None for an invalid/overlapping zone.
+
+    Args:
+        zones: Borrowed sequence of encoded zone integers; zero entries are unused.
+    Returns:
+        int or None: Bits 1..6 for valid DATA/CODE runs, 0 for no active zones.
+    Algorithm:
+        Decode start/count/use in sequence order, rejecting empty or out-of-range
+        runs before building their masks. Reject overlap against the cumulative
+        mask, then merge. Inputs are unchanged; sequence length is not checked here.
+        No files/resources or cleanup paths are involved."""
+    # Phase 1: Start an empty mask; zero bytes carry no zone.
     used = 0
     for byte in zones:
         if byte == 0:
@@ -411,6 +511,7 @@ def zone_pages(zones):
         if (use not in (ZONE_USE_DATA, ZONE_USE_CODE) or first == 0 or
                 count == 0 or first + count > ZONE_PAGES + 1):
             return None
+        # Phase 2: Merge only valid, nonoverlapping logical-page runs.
         bits = ((1 << count) - 1) << first
         if used & bits:
             return None
@@ -419,7 +520,9 @@ def zone_pages(zones):
 
 
 def zone_label(zone):
-    """A manifest zone for a message: id, name, pages and addresses."""
+    """Return id/name/page-run/inclusive-address text for a manifest zone dict.
+
+    Requires id,name,first,pages; address units are bytes at 8192 bytes per page."""
     first, count = zone["first"], zone["pages"]
     pages = ("page %d" % first if count == 1 else
              "pages %d-%d" % (first, first + count - 1))
@@ -429,7 +532,9 @@ def zone_label(zone):
 
 
 def zone_hit(zones, start, end):
-    """The first manifest zone whose pages meet [start, end), or None."""
+    """Return the first borrowed manifest zone meeting half-open [start,end), or None.
+
+    zones None is empty; start/end are logical byte addresses. Inputs are unchanged."""
     for zone in zones or ():
         low = zone["first"] * SEG_SLOT_SIZE
         high = (zone["first"] + zone["pages"]) * SEG_SLOT_SIZE
@@ -439,13 +544,19 @@ def zone_hit(zones, start, end):
 
 
 def parse_zones(text):
-    """The build option `ZONES=name=FIRST+COUNT[/code|/data]:...` as the
-    manifest's `zones` list (ids 1..N in the order given).  Each zone is a
-    run of COUNT logical pages from page FIRST inside pages 1-6: page 0
-    holds the vectors and the syscall window, page 7 is common.  An
-    unsuffixed item is a DATA zone.  The stack is checked against the
-    zones where its top is known (check_stack).  Raises ExeError naming
-    the item."""
+    """Parse ZONES name=FIRST+COUNT[/code|/data]:... into fresh manifest rows.
+
+    Args:
+        text: Optional declaration string; empty/None yields an empty list.
+    Returns:
+        list[dict]: IDs 1..N in declaration order, with name,first,pages,use.
+    Raises:
+        ExeError: EXE_EXEC_ERR_ZONE for more than four rows, malformed/duplicate
+            names, invalid page runs or overlapping zones.
+
+    Names are lowercase C identifiers of at most eight characters. Runs occupy
+    logical pages 1..6; omitted use means DATA. Empty colon items are ignored.
+    Stack/entry placement is checked elsewhere; no files or inputs are modified."""
     zones = []
     items = [item for item in text.split(":") if item] if text else []
     if len(items) > ZONES_MAX:
@@ -487,13 +598,25 @@ def parse_zones(text):
 
 
 def parse_segments(overlays, datasegs, zones, blobs=0):
-    """The build options `OVERLAYS=name@zone:...` (CODE segments) and
-    `DATASEGS=name@zone:...` (bound DATA segments; an item naming a CODE
-    zone is a data-only CODE segment) as a list of
-    {id, name, kind, zone, base, width, data_only}: ids in declaration
-    order, the CODE segments first, then the data-only CODE segments, then
-    the DATA segments, then `blobs` BLOBS rows (at most 8 rows in all).
-    Raises ExeError naming the item."""
+    """Parse OVERLAYS/DATASEGS declarations into ordered placement segment rows.
+
+    Args:
+        overlays: Optional colon-separated name@zone CODE declarations.
+        datasegs: Optional name@zone declarations; CODE zones produce data-only CODE.
+        zones: Borrowed parsed zone rows, indexed by name.
+        blobs: Number of later unbound DATA rows for the eight-row limit, default 0.
+    Returns:
+        list[dict]: New rows with id,name,kind,zone,base,width,data_only. Blob rows
+            are counted only; this routine does not append them.
+    Raises:
+        ExeError: Bad/reserved/duplicate segment names, missing/incompatible zones
+            or combined row count over eight.
+    Algorithm:
+        Parse options in declaration order and bind names to declared zones.
+        Partition ordinary CODE, data-only CODE and DATA while preserving order
+        within each partition. Assign IDs only after partitioning, then check blob
+        capacity. No input mutation or file publication occurs."""
+    # Phase 1: Parse and bind declarations before assigning container IDs.
     parsed = []
     by_name = {zone["name"]: zone for zone in zones or ()}
     for option, text in (("OVERLAYS", overlays), ("DATASEGS", datasegs)):
@@ -531,11 +654,13 @@ def parse_segments(overlays, datasegs, zones, blobs=0):
                            "base": zone["first"] * SEG_SLOT_SIZE,
                            "width": zone["pages"] * SEG_SLOT_SIZE,
                            "data_only": data_only})
+    # Phase 2: Partition CODE/data-only/DATA while retaining each declaration order.
     out = [s for s in parsed if s["kind"] == "CODE" and not s["data_only"]]
     out += [s for s in parsed if s["data_only"]]
     out += [s for s in parsed if s["kind"] == "DATA"]
     for index, segment in enumerate(out):
         segment["id"] = index + 1
+    # Phase 3: Include later blob rows in the final table-capacity check.
     if len(out) + blobs > MAX_SEGMENTS:
         raise ExeError("EXE_EXEC_ERR_SEG_SLOTS",
                        "%d segments and %d BLOBS rows exceed the %d-row "
@@ -544,9 +669,11 @@ def parse_segments(overlays, datasegs, zones, blobs=0):
 
 
 def check_stack(zones, stack_top, stack_size):
-    """The flexible stack (STACK_TOP=, STACK=): the interval
-    [stack_top - stack_size, stack_top) lies in permanent RAM, above
-    0100h, at or below E000h and on no zone page.  Raises ExeError."""
+    """Validate the half-open logical stack span; return None on acceptance.
+
+    zones is a borrowed manifest list. stack_top is exclusive, at most E000h
+    and above 0100h; stack_size is at least two bytes and must stay above 0100h.
+    Raise ExeError for bad top/size or any zone overlap. No caller state changes."""
     if not LOAD_BASE < stack_top <= STACK_TOP:
         raise ExeError("EXE_EXEC_ERR_STACK",
                        "stack top %04Xh is not in 0101h-E000h" % stack_top)
@@ -563,7 +690,11 @@ def check_stack(zones, stack_top, stack_size):
 
 
 def zones_header(zones, segments=()):
-    """The text of a program's generated zones.h."""
+    """Return generated zones.h text for borrowed zone and segment rows.
+
+    Rows supply names/ids; zones also supply page start/count/use. Emit constants
+    in input order, byte-address bases/sizes and uppercase names. No validation
+    or file writes; segments defaults to empty. See docs/sdk.md#71-zones."""
     lines = ["/* The program's zones and segments, from its ZONES=, "
              "OVERLAYS= and",
              " * DATASEGS= options (docs/sdk.md section 7.1): ZONE_<NAME> "
@@ -593,8 +724,11 @@ def zones_header(zones, segments=()):
 
 
 def write_if_changed(path, content):
-    """Write `content` to `path` unless the file already holds it, so
-    that nothing depending on an unchanged generated file rebuilds."""
+    """Write content text to path only if it differs; return whether written.
+
+    Create parent directories as needed. Reading/writing OSError propagates;
+    a failed write may truncate existing contents. No atomic replace/rollback.
+    An unchanged file is left untouched to avoid dependent rebuilds."""
     out = Path(path)
     if out.is_file() and out.read_text() == content:
         return False
@@ -604,9 +738,10 @@ def write_if_changed(path, content):
 
 
 def write_zones_header(text, path, overlays="", datasegs=""):
-    """Write zones.h for the ZONES= option `text` (and the OVERLAYS= and
-    DATASEGS= declarations), leaving an unchanged file untouched so that
-    nothing depending on it rebuilds."""
+    """Parse text ZONES plus overlays/datasegs and write path only if changed.
+
+    Optional declarations default empty. Return None; ExeError from parsing and
+    filesystem errors propagate. Directory creation/publication is write_if_changed's."""
     zones = parse_zones(text)
     write_if_changed(path, zones_header(
         zones, parse_segments(overlays, datasegs, zones)))
@@ -614,11 +749,24 @@ def write_zones_header(text, path, overlays="", datasegs=""):
 
 def check_zone_link(zones, symbols, mem, segment_areas, segment_ranges,
                     scratch, stack_size, stack_top=STACK_TOP):
-    """The link rule for data zones (sdk.md): no byte of a primary area
-    with a size (code, constants, data, BSS, a placed program's home
-    zone), no linked byte outside the segments, no syscall scratch and no
-    stack byte lies in a zone page.  Raises ExeError naming the zone and
-    what lies in it."""
+    """Refuse primary areas/bytes, scratch or stack occupying declared zone pages.
+
+    Args:
+        zones: Borrowed manifest zone list; empty skips all checks.
+        symbols: Borrowed map name/address/size dictionary.
+        mem: Borrowed linked-byte address mapping.
+        segment_areas: Names excluded from primary-area checks.
+        segment_ranges: (logical byte start,length) spans excluded from byte checks.
+        scratch: Optional symbol/size dict; a missing symbol is checked elsewhere.
+        stack_size: Stack byte count.
+        stack_top: Exclusive logical stack top, default E000h.
+    Returns:
+        None.
+    Raises:
+        ExeError: First offending area (sorted name), byte (sorted address), scratch
+            or stack span, in that order.
+
+    No inputs are changed and no files are accessed; basic geometry is caller-owned."""
     if not zones:
         return
     for key in sorted(symbols):
@@ -659,15 +807,12 @@ def check_zone_link(zones, symbols, mem, segment_areas, segment_ranges,
 
 
 def initialized_symbols(symbols, limit=4):
-    """The names of the writable objects EXE v2 cannot load.
+    """Return diagnostic names inside the linked initialized-writable area.
 
-    SDCC puts the initial values of writable statics in the `_INITIALIZED`
-    area and a copy loop in `_INITIALIZER`: the program has no startup
-    support for either, so any content there is refused.  The names come
-    out of the map so the refusal points at the object to fix - a
-    far-data source must hold `const` tables and zeroed objects only
-   .
-    """
+    symbols is a borrowed map dictionary. limit (default 4) bounds underscore
+    names selected after lexical sorting; a final '(+N more)' counts all other
+    inside symbols. Missing/empty area gives an empty list. No mutation. Native
+    startup does not copy _INITIALIZER into _INITIALIZED; pack refuses either."""
     names = []
     start = symbols.get("s__INITIALIZED")
     length = symbols.get("l__INITIALIZED", 0)
@@ -681,6 +826,9 @@ def initialized_symbols(symbols, limit=4):
 
 
 def geometry(fields):
+    """Return primary/entry/stack logical-byte geometry from borrowed header fields.
+
+    No validation; stack_top defaults to E000h when absent, entry adds 0100h."""
     top = fields.get("stack_top", STACK_TOP)
     return {
         "image_size": fields["image_size"],
@@ -693,15 +841,24 @@ def geometry(fields):
 
 
 def validate_image(data, board=None):
-    """Validate a complete .exe byte string as `board`'s loader does
-    (default: the board its header names); returns (fields, geometry).
-    A Mk2 image's fields carry its parsed rows as `rows`."""
+    """Validate borrowed complete native bytes and return (fields,geometry).
+
+    board None/mk2 accepts the same native format; other values raise ExeError.
+    fields is new and includes parsed rows. ExeError carries the first target
+    header/row refusal; inputs remain unchanged. No payload decoding or file I/O.
+    Algorithm:
+        Require a supported board and complete header before decoding/checking it.
+        Only after header extents pass, parse rows in table order and check their
+        pairwise ownership/page totals. Attach rows and derive geometry on success;
+        failures abandon local metadata without external effects."""
+    # Phase 1: Decode and admit header before trusting its table geometry.
     require_board(board)
     target = "mk2"
     fields = parse_header(data, target)
     code = validate_fields(fields, len(data), target)
     if code is not None:
         raise ExeError(code, "%s (file %d bytes)" % (code, len(data)))
+    # Phase 2: Decode and validate ordered rows and their aggregate page count.
     rows = [parse_segment_row(data, fields["segment_table_offset"] +
                               index * SEGMENT_ENTRY_SIZE)
             for index in range(fields["segment_count"])]
@@ -710,22 +867,35 @@ def validate_image(data, board=None):
         raise ExeError(code, "%s (%s)" % (
             code, "page total" if index is None
             else "segment %d" % (index + 1)))
+    # Phase 3: Publish parsed metadata only after complete admission.
     fields["rows"] = rows
     return fields, geometry(fields)
 
 
 def reported_name(code):
-    """Human-readable boundary name for a EXE_EXEC_ERR_* key."""
+    """Return code unchanged for an EXE_ prefix, otherwise str(code).
+
+    code must support startswith; non-string objects can raise AttributeError."""
     return code if code.startswith("EXE_") else str(code)
 
 
 # --- manifest handling -----------------------------------------------------
 
 def _non_negative_int(value):
+    """Return true only for an int >=0 that is not bool."""
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
 def load_manifest(path, board="mk2"):
+    """Read path JSON and return the native exe-v2 manifest after shape checks.
+
+    board defaults mk2 and permits None. Reads one file; writes none. ExeError
+    wraps read/JSON errors and rejects unknown/missing keys, nonnegative-integer
+    geometry, invalid scratch, segment/zone shapes and stack_top type. Scratch
+    size accepts positive bool because its check uses isinstance(int). Zone page
+    relationships and complete linked geometry are deferred to pack. Returned
+    JSON containers are newly owned by the caller; name/input/map/entry types
+    are not fully validated here."""
     require_board(board)
     try:
         manifest = json.loads(Path(path).read_text())
@@ -771,10 +941,16 @@ def load_manifest(path, board="mk2"):
 
 
 def _validate_mk2_segment_manifest(segments):
-    """A Mk2 manifest's rows: ids 1..N in order (at most 8); kind CODE
-    with `zone` and the linked `area`/`bss_area` pair, or DATA with either
-    that pair and a `zone` (a bound DATA segment) or a payload `input` and
-    `bss_size` (a blob, no zone)."""
+    """Validate borrowed optional segment declarations without changing them.
+
+    Return None; None means no rows. Raise ExeError for non-list, more than eight
+    rows, bad/unknown keys, nonsequential IDs or incompatible CODE/DATA shapes.
+    Algorithm:
+        Check collection size before rows. Validate identity/kind first, then
+        choose linked area/BSS/zone admission or unbound payload/BSS admission.
+        Linked sizes are supplied later by the map; blob size/content is checked
+        after reading its file. Failure leaves the input unchanged."""
+    # Phase 1: Admit collection type/count before inspecting rows.
     if segments is None:
         return
     if not isinstance(segments, list):
@@ -784,6 +960,7 @@ def _validate_mk2_segment_manifest(segments):
         raise ExeError("EXE_EXEC_ERR_SEG_SLOTS",
                        "%d segments exceed the %d-row table"
                        % (len(segments), MAX_SEGMENTS))
+    # Phase 2: Validate schema/identity before choosing linked versus blob shape.
     for index, segment in enumerate(segments):
         label = "segment %d" % (index + 1)
         if not isinstance(segment, dict):
@@ -805,6 +982,7 @@ def _validate_mk2_segment_manifest(segments):
                                    "; FAR_CODE is the Zephyr-80 far layout "
                                    "(declare OVERLAYS=)"
                                    if kind == "FAR_CODE" else ""))
+        # Phase 3: Require linked area/zone metadata or unbound payload/BSS inputs.
         if "area" in segment or kind == "CODE":
             for key in ("area", "bss_area"):
                 if not isinstance(segment.get(key), str) or not segment[key]:
@@ -835,8 +1013,17 @@ def _validate_mk2_segment_manifest(segments):
 
 
 def _validate_zone_manifest(zones):
-    """The manifest's zone declarations: their shape and encodability.  The
-    page rules (Z1-Z4) are the header's, checked when it is built."""
+    """Validate optional manifest zone shapes and byte encodability.
+
+    zones is None or a borrowed list of at most four dicts. Return None or raise
+    ExeError for missing/unknown keys, nonsequential ID, malformed name, unknown
+    use or first/pages outside integer 0..7. Duplicate names, empty/overlapping
+    runs and reserved pages are not checked here.
+    Algorithm:
+        Check collection type/count, then row schema/identity, name/use and numeric
+        fields in order. Defer actual page geometry to zone_pages during pack.
+        No input mutation, file access or cleanup occurs."""
+    # Phase 1: Admit optional collection and count without mutating it.
     if zones is None:
         return
     if not isinstance(zones, list):
@@ -845,6 +1032,7 @@ def _validate_zone_manifest(zones):
         raise ExeError("EXE_EXEC_ERR_ZONE",
                        "%d zones exceed the %d zone ids"
                        % (len(zones), ZONES_MAX))
+    # Phase 2: Require schema, ordered identity and encodable name/use.
     for index, zone in enumerate(zones):
         label = "zone %d" % (index + 1)
         if not isinstance(zone, dict):
@@ -870,6 +1058,7 @@ def _validate_zone_manifest(zones):
             raise ExeError("EXE_EXEC_ERR_ZONE",
                            "%s use %r is not one of %s"
                            % (label, zone["use"], ", ".join(ZONE_USES)))
+        # Phase 3: Check numeric fields; actual run geometry is deferred.
         for key in ("first", "pages"):
             if not _non_negative_int(zone[key]) or zone[key] > 7:
                 raise ExeError("EXE_EXEC_ERR_ZONE",
@@ -878,7 +1067,10 @@ def _validate_zone_manifest(zones):
 
 
 def zone_bytes(zones):
-    """The header's four zone bytes for a manifest's declarations."""
+    """Return four encoded header-zone bytes from borrowed manifest rows.
+
+    None means all zero. Rows need validated id 1..4/use/first/pages; duplicate
+    IDs overwrite earlier output positions and ordinary key/index errors propagate."""
     out = [0] * ZONES_MAX
     for zone in zones or ():
         out[zone["id"] - 1] = zone_byte(zone["first"], zone["pages"],
@@ -887,6 +1079,10 @@ def zone_bytes(zones):
 
 
 def _resolve(raw, manifest_path, objdir):
+    """Resolve raw path against objdir or the resolved manifest directory.
+
+    Absolute raw paths pass through. A false objdir uses manifest_path's parent;
+    return a Path without checking existence or restricting traversal."""
     candidate = Path(raw)
     if candidate.is_absolute():
         return candidate
@@ -900,18 +1096,28 @@ def _resolve(raw, manifest_path, objdir):
 # --- the Zephyr-80 Mk2 container ---------------------------------------------
 
 def area_streams(mem, symbols, objects=None):
-    """The linked bytes of each area: {area: {address: byte}}.
+    """Separate linked multi-write bytes into new per-area address dictionaries.
 
-    Several areas share an address when segments share a zone, and the
-    linker writes one byte per area there, module by module in link
-    order.  With `objects` (the placed objects in link order) each written
-    byte is given to the area of the module that wrote it: the module's
-    offset in its area is the size of that area in the objects before it,
-    its T lines say which bytes it writes, and the n-th byte the link
-    wrote at an address is the n-th writer's.  Without them, an address
-    must lie in exactly one linked area.  Raises ExeError naming the
-    address when the link and the owners disagree."""
+    Args:
+        mem: Borrowed address-to-byte-list map from ihx.parse_ihx(multi=True).
+        symbols: Borrowed linked s_/l_ area map.
+        objects: Optional placed .rel paths in link order; default None.
+    Returns:
+        dict: Area name (or None for an uncovered byte without objects) to sparse
+            logical-address/byte maps. Inputs are unchanged.
+    Raises:
+        ExeError: Missing area base, writer/value count mismatch or ambiguous
+            address ownership without placed objects.
+        OSError: A placed object cannot be read.
+    Algorithm:
+        With objects, accumulate each area's preceding module sizes and use
+        per-module written offsets to enumerate writers in link order. Match
+        nth IHX value to nth writer at each address; byte counts must agree.
+        Without objects, derive map extents and require one value and at most one
+        covering area. Uncovered bytes use key None. Errors discard local streams;
+        file contexts close promptly and no output file is written."""
     streams = {}
+    # Phase 1: Prefer module ownership when linked areas can share addresses.
     if objects:
         import exeplace
         writers = {}
@@ -933,6 +1139,7 @@ def area_streams(mem, symbols, objects=None):
                                    % (path, name, name))
                 for at in written:
                     writers.setdefault(base + start + at, []).append(name)
+        # Phase 2: Pair nth recorded byte with nth module writer at each address.
         for addr in sorted(set(mem) | set(writers)):
             values = mem.get(addr, [])
             owners = writers.get(addr, [])
@@ -947,6 +1154,7 @@ def area_streams(mem, symbols, objects=None):
             for name, byte in zip(owners, values):
                 streams.setdefault(name, {})[addr] = byte
         return streams
+    # Alternate path: without objects, permit only unambiguous map ownership.
     extents = [(key[2:], symbols["s_" + key[2:]], length)
                for key, length in symbols.items()
                if key.startswith("l__") and length and
@@ -967,8 +1175,12 @@ def area_streams(mem, symbols, objects=None):
 
 
 def _check_primary(manifest, symbols, image_size):
-    """The entry, BSS and initialized-data rules of the primary image
-    (the scratch is _check_scratch's, after the zone rule)."""
+    """Validate primary manifest/map agreement; return None or raise ExeError.
+
+    manifest supplies entry/name offset and BSS byte count; symbols supplies
+    linked entry, s__DATA and area sizes; image_size is primary bytes from 0100h.
+    Entry must agree and lie inside image, BSS must begin at image end and fit
+    declared size; initialized writable areas are refused. Inputs stay unchanged."""
     entry_name = manifest["entry"]
     entry_offset = manifest["entry_offset"]
     image_end = LOAD_BASE + image_size
@@ -1005,7 +1217,10 @@ def _check_primary(manifest, symbols, image_size):
 
 
 def _check_scratch(scratch, symbols):
-    """The syscall scratch lies in the argument window 0100h-1FFFh."""
+    """Validate optional scratch symbol/byte extent inside 0100h..1FFFh.
+
+    scratch None skips; otherwise symbols must contain its symbol and size must
+    fit before 2000h. Return None or raise ExeError; no mutation or file access."""
     if scratch is None:
         return
     address = symbols.get(scratch["symbol"])
@@ -1021,8 +1236,12 @@ def _check_scratch(scratch, symbols):
 
 
 def _check_runs(runs, symbols, segment_areas):
-    """A placed program's link accounting: every primary area with bytes
-    lies inside one permanent run, and no two of them share a byte."""
+    """Check primary map areas fit permanent runs and do not overlap.
+
+    runs contains half-open logical-byte start/end dicts; symbols is borrowed
+    map metadata; segment_areas are excluded names. Ignore empty/unbased areas.
+    Return None or raise ExeError, checking sorted area names before sorted span
+    intersections. Inputs remain unchanged; no guarantee covers unlabelled bytes."""
     spans = []
     for key in sorted(symbols):
         if not key.startswith("l__") or not symbols[key]:
@@ -1051,9 +1270,39 @@ def _check_runs(runs, symbols, segment_areas):
 
 def pack(manifest_path, out_path, objdir=None, report_path=None,
          board="mk2"):
-    """Pack a Zephyr-80 Mk2 program: format 4, the stack below its
-    `stack_top`, CODE and bound DATA segments from their linked areas at
-    their zone bases, blobs from payload files."""
+    """Build, validate and publish a native format-4 executable plus optional report.
+
+    Args:
+        manifest_path: exe-v2 schema JSON path.
+        out_path: Output executable path; parent directories are created.
+        objdir: Optional input base; otherwise use manifest directory.
+        report_path: Optional JSON report path, published after executable.
+        board: mk2/None; any other value is refused.
+    Returns:
+        dict: Deterministic geometry/hash/report facts (including output path).
+    Raises:
+        ExeError: Manifest, linked geometry, placement, row or final container refusal.
+        OSError: Input/placed-object read or output/directory operation fails.
+        KeyError/TypeError: Structurally unchecked manifest/placement values fail.
+    Side effects:
+        Reads manifest/IHX/map, placed .rel objects and blob payloads. Creates output
+        parents; overwrites executable, then report. Writes are not atomic and
+        later report/result construction failure can leave a published executable.
+    Invariants:
+        Primary payload starts at file offset 40 and logical 0100h. Table follows
+        primary; each segment payload is aligned to four file bytes with zero fill.
+        Linked area holes and primary holes are zero-filled; BSS is size-only.
+    Algorithm:
+        Validate input/zone/stack metadata, separate overlapping IHX streams using
+        object ownership, then build linked or unbound segment payloads in declared
+        order. Collect remaining primary bytes and enforce entry/BSS/scratch/zone/
+        permanent/relocation rules before serializing. Assign absolute payload
+        offsets and rounded page totals, emit header/table/payloads, then validate
+        the complete bytes before any output write. Publish executable first and
+        optional report last; no filesystem rollback is attempted.
+
+    See docs/exe-format.md for architecture and docs/sdk.md#71-zones for placement."""
+    # Phase 1: Read and validate manifest, linked inputs, zone and stack geometry.
     require_board(board)
     manifest = load_manifest(manifest_path, "mk2")
     ihx_path = _resolve(manifest["input"], manifest_path, objdir)
@@ -1091,6 +1340,7 @@ def pack(manifest_path, out_path, objdir=None, report_path=None,
 
     # The segments: a linked row's area starts at its zone base, its BSS
     # area right after it, both inside the zone.
+    # Phase 2: Build segment payloads, retaining declaration order and zone ownership.
     rows, payloads = [], []
     for index, row in enumerate(declared):
         label = "segment %d%s" % (index + 1, " '%s'" % row["name"]
@@ -1173,6 +1423,7 @@ def pack(manifest_path, out_path, objdir=None, report_path=None,
 
     # The primary image: every other linked byte, inside 0100h..image end
     # and on no zone page.
+    # Phase 3: Admit all remaining primary bytes and permanent relocation closure.
     image_end = LOAD_BASE + image_size
     primary = {}
     for area, stream in streams.items():
@@ -1206,6 +1457,7 @@ def pack(manifest_path, out_path, objdir=None, report_path=None,
         image[addr - LOAD_BASE] = byte
     image = bytes(image)
 
+    # Phase 4: Assign absolute aligned file offsets and serialize canonical sections.
     table = MK2_HEADER_SIZE + image_size
     cursor = table + len(rows) * SEGMENT_ENTRY_SIZE
     for row in rows:
@@ -1231,8 +1483,10 @@ def pack(manifest_path, out_path, objdir=None, report_path=None,
         output += bytes(row["payload_offset"] - len(output))
         output += payload
     assert len(output) == cursor
+    # Phase 5: Apply loader parity checks to complete bytes before publication.
     validate_image(bytes(output), "mk2")
 
+    # Phase 6: Write executable first; later report failure does not roll it back.
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_bytes(output)
@@ -1271,6 +1525,10 @@ def pack(manifest_path, out_path, objdir=None, report_path=None,
 
 
 def dump(path, board=None):
+    """Read and validate path, then return a multiline geometry/hash report string.
+
+    board None/mk2 selects native checks. ExeError/OSError propagate; no file is
+    written and no output printed here. Rows retain table order in the report."""
     data = Path(path).read_bytes()
     fields, geo = validate_image(data, board)
     image = data[fields["primary_payload_offset"]:
@@ -1312,6 +1570,10 @@ def dump(path, board=None):
 
 
 def get_field(manifest_path, field, board="mk2"):
+    """Read manifest_path and return image_size/bss_size/stack_size as an int.
+
+    board defaults mk2; invalid field raises EXE_EXEC_ERR_ARG after manifest
+    validation. Read errors are translated by load_manifest; no output writes."""
     manifest = load_manifest(manifest_path, board)
     if field not in ("image_size", "bss_size", "stack_size"):
         raise ExeError("EXE_EXEC_ERR_ARG",
@@ -1320,6 +1582,13 @@ def get_field(manifest_path, field, board="mk2"):
 
 
 def main(argv):
+    """Run pack/validate/dump/get/zones for argv without the program name.
+
+    Return 0 after command completion, 1 with stderr boundary diagnostic for
+    ExeError. Argparse exits 2 for bad CLI input; filesystem and other unexpected
+    errors propagate. Commands may write executable/report/header as documented
+    by their helpers. The executable CLI description literal is retained even
+    though it says EXE v2; native output is format 4, manifest schema exe-v2."""
     parser = argparse.ArgumentParser(
         prog="exepack.py", description="KonaOS EXE v2 packer/validator")
     sub = parser.add_subparsers(dest="mode", required=True)

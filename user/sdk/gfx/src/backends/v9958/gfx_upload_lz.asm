@@ -22,6 +22,29 @@
 ; gfx_upload_lz: HL = the block, DE = the buffer.  The block decodes into
 ; the buffer, then the decoded bytes stream as one gfx_upload_write (its
 ; result; outside an upload -KOS_EINVAL before anything is decoded).
+; Routine: _gfx_upload_lz
+; Purpose:
+;   Require active upload, decode trusted HL block into DE buffer, then
+; tail-call upload_write with decoded byte extent. Buffer mutation occurs
+; before upload length admission; malformed inputs are not validated.
+; Entry:
+;   HL=trusted block,DE=writable separate decode buffer.
+; Exit:
+;   DE/status and state effects follow the Purpose contract; void begin has
+; no result.
+; Clobbers:
+;   AF, BC, DE, HL; text paths also use alternate BC/DE/HL. IX/IY have no
+; local assignments; any C callee follows its compiler ABI.
+; Stack:
+;   Compiler stack arguments are consumed according to the entry layout;
+; caller return is retained. Temporary saves/calls stay on the caller stack,
+; except the separately documented CELL48-byte frame.
+; Interrupts:
+;   No local DI/EI; preserve entry IFF unless a command-submission path
+; below is reached. Caller serializes VDP latches and shared scratch.
+; Mapping:
+;   Live code, shared data, arguments and stack remain mapped across every
+; direct access; no DAT mapping transition occurs in these assembly bodies.
 _gfx_upload_lz::
 	ld	a,(_gfx_upload_active)
 	or	a
@@ -39,6 +62,28 @@ _gfx_upload_lz::
 ; Token: literal count (bits 7-4), match length - 4 (bits 3-0), a nibble
 ; of 15 continued by bytes (255 continues); the literals; a 16-bit offset
 ; back into the output (0 ends the block); the match length's bytes.
+; Routine: lz_block
+; Purpose:
+;   Decode token literals and backward matches from HL into DE until zero
+; offset; DE ends past output. Caller proves compressed input extent,
+; terminated token stream, valid match history and output capacity; no
+; malformed-stream refusal exists.
+; Entry:
+;   HL=trusted terminated compressed input,DE=writable nonoverlapping output
+; with valid match history.
+; Exit:
+;   DE ends past decoded output; no malformed-stream error status exists.
+; Clobbers:
+;   AF, BC, DE, HL. Alternate registers are untouched by this assembly path.
+; IX/IY have no local assignments; any C callee follows its compiler ABI.
+; Stack:
+;   Token/count/source words pushed locally; matched EX(SP),HL uses live
+; saved words and recursive token iteration is JP, not recursive CALL.
+; Interrupts:
+;   IFF unchanged through decoder/lz_more; no DI/EI.
+; Mapping:
+;   Live code, shared data, arguments and stack remain mapped across every
+; direct access; no DAT mapping transition occurs in these assembly bodies.
 lz_block:
 	ld	a,(hl)
 	inc	hl
@@ -96,6 +141,26 @@ lz_long:
 	jp	lz_block
 
 ; BC += the continuation bytes at HL (each 255 continues).
+; Routine: lz_more
+; Purpose:
+;   Add continuation bytes at HL into BC, continuing on 255. Input
+; readability, termination and nonoverflow are caller obligations; HL
+; advances past consumed bytes.
+; Entry:
+;   HL=readable continuation bytes,BC=initial count.
+; Exit:
+;   BC accumulates continuation bytes modulo 16 bits; HL advances. DE
+; unchanged.
+; Clobbers:
+;   AF, BC, HL. Alternate registers are untouched by this assembly path.
+; IX/IY have no local assignments; any C callee follows its compiler ABI.
+; Stack:
+;   RET only.
+; Interrupts:
+;   IFF unchanged; no calls or DI/EI.
+; Mapping:
+;   Live code, shared data, arguments and stack remain mapped across every
+; direct access; no DAT mapping transition occurs in these assembly bodies.
 lz_more:
 	ld	a,(hl)
 	inc	hl

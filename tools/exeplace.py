@@ -46,13 +46,25 @@ CONST_AREA = "_RCONST"
 
 
 class PlaceError(Exception):
+    """Placement/relocation refusal with ordinary Exception message lifetime."""
     pass
 
 
 class Module(object):
-    """One relocatable module: its areas, symbols and references."""
+    """Mutable parsed ASxxxx XL4 object and its relocation-derived ownership facts.
+
+    name/origin identify module and source; text retains immutable input. areas
+    and symbols own mutable parsed rows. refs/words are coarse relocation facts;
+    exact_refs/code_words/bcall_sites/images derive emitted offsets after byte
+    relocation compression. Constructor parses immediately without full format
+    validation; malformed trusted objects can raise ordinary indexing/match errors.
+    Consumers borrow these containers for the module lifetime; no file handles owned."""
 
     def __init__(self, name, origin, text):
+        """Retain name/origin/text, initialize owned metadata containers and parse text.
+
+        origin is path or archive-member identity. Parsing errors may leave a partially
+        initialized instance; caller provides trusted XL4 text. No files read/written."""
         self.name = name
         self.origin = origin          # "path" or "lib.lib(member)"
         self.text = text
@@ -67,6 +79,19 @@ class Module(object):
         self._parse()
 
     def _parse(self):
+        """Populate area/symbol/reference facts from retained XL4 object text.
+
+        Return None; mutate this module's lists/images via _exact. Assumes A/S matches,
+        XL4 four-byte addresses and complete relocation tuples; malformed inputs may
+        raise AttributeError/IndexError/ValueError. Does not reset existing state.
+        Algorithm:
+            Track area/symbol tables and pending T bytes in source order. On R, pair
+            pending text with its area, collect coarse emitted bytes and distinguish
+            symbol versus area references. Classify CALL/JP operands from preceding
+            opcode, then invoke exact-offset decoding to account for byte relocations.
+            Clear pending T only after R processing. No external state/files; partial
+            module metadata remains on error."""
+        # Phase 1: Track XL4 area/symbol tables and pending text records.
         current_area = -1
         images = {}
         last_t = None
@@ -88,6 +113,7 @@ class Module(object):
                                      int(m.group(3), 16)])
             elif tag == "T":
                 last_t = [int(x, 16) for x in line[2:].split()]
+            # Phase 2: Pair relocation rows with pending bytes and classify coarse edges.
             elif tag == "R":
                 items = [int(x, 16) for x in line[2:].split()]
                 area = items[2] | (items[3] << 8)
@@ -127,21 +153,31 @@ class Module(object):
                     self.refs.append((symbol, kind,
                                       self.areas[area][0]
                                       if area < len(self.areas) else "?"))
+                # Phase 3: Derive exact emitted offsets after byte-field compression.
                 self._exact(area, base, data, items)
                 last_t = None
 
     def _exact(self, area, base, data, items):
-        """The bytes a T line emits, at their exact area offsets, and its
-        references classified from them (exact_refs, code_words).  An XL4
-        T line carries a byte relocation as its full 4-byte value, of
-        which the link emits one byte, so the line's later bytes sit
-        three offsets lower than their position in the line."""
+        """Decode one T/R pair into exact emitted offsets and classified references.
+
+        area is area index, base is area-relative byte address, data is borrowed T
+        payload bytes and items is R tuple bytes. Mutate self.images/exact_refs/
+        code_words/bcall_sites; return None. Caller supplies valid XL4 structure.
+        Algorithm:
+            Index relocations by T position, then emit one byte for a four-byte byte-
+            relocation field while advancing source by four. Record target operands
+            at resulting offsets. Classify CALL/JP, relative/byte/address references;
+            retain area-relative code-address loads and banked adapter call sites.
+            These facts support pointer escape checks. Errors leave partial metadata;
+            no filesystem effects or rollback."""
+        # Phase 1: Index relocation fields by their uncompressed T-record positions.
         relocs = {}
         for k in range(4, len(items), 4):
             relocs[items[k + 1] - 4] = (items[k], items[k + 2] |
                                         (items[k + 3] << 8))
         img = self.images.setdefault(area, {})
         at, i, fields = base, 0, []
+        # Phase 2: Emit exact bytes; a four-byte byte-relocation field emits one.
         while i < len(data):
             if i in relocs:
                 fields.append((at, relocs[i]))
@@ -153,6 +189,7 @@ class Module(object):
                 i += 1
                 at += 1
         name = self.areas[area][0] if area < len(self.areas) else "?"
+        # Phase 3: Classify exact operand references and banked adapter sites.
         for offset, (mode, index) in fields:
             op = img.get(offset - 1)
             branch = "call" if op in CALL_OPS else (
@@ -173,26 +210,31 @@ class Module(object):
             self.exact_refs.append((self.symbols[index][0], kind, name))
 
     def static_code_addresses(self):
-        """The module's own code labels whose address its code loads as
-        a value (a static function's address, LD HL,#fn): [(area, offset)].
-        A C switch's own dispatch table is not an escaping address: the
-        code loads the table's address (a table of JP instructions, or of
-        words naming labels of the module), and the table's words name
-        labels of the module.  Nor is a `__banked` call of the module's own
-        function (LD HL,#fn; CALL ___sdcc_bcall_ehl): the adapter's target
-        operand."""
+        """Return own-code address values that may escape, as (area_name,offset) rows.
+
+        Read parsed code_words/images without mutation. Recognize contiguous word
+        jump tables, targets that name another recorded word, JP dispatch and the
+        LD HL target immediately before banked CALL; do not treat those as escapes.
+        Algorithm:
+            Group address fields by area and find word-table positions. Traverse sorted
+            fields, filter table/JP/banked-call operands, then retain unresolved address
+            values for permanent-root policy. This is relocation/opcode recognition,
+            not full instruction/pointer-flow analysis; no external effects."""
+        # Phase 1: Group recorded code-address operands by target area.
         out = []
         for index in sorted(set(i for i, _t, _a in self.code_words)):
             fields = dict((at, target) for i, target, at in self.code_words
                           if i == index)
             img = self.images.get(index, {})
             tables = set()
+            # Phase 2: Recognize contiguous local dispatch-table words.
             for target in fields.values():
                 if target in fields:
                     at = target
                     while at in fields:
                         tables.add(at)
                         at += 2
+            # Phase 3: Exclude table/JP/banked operands before retaining escaping values.
             for at, target in sorted(fields.items()):
                 if at in tables or target in fields or \
                         img.get(target) == 0xC3:
@@ -204,28 +246,38 @@ class Module(object):
         return out
 
     def defs(self):
+        """Return fresh defined symbol names except .__.ABS., retaining parse order."""
         return [s[0] for s in self.symbols if s[1] and s[0] != ".__.ABS."]
 
     def undefined(self):
+        """Return fresh Ref symbol names in parse order, duplicates retained."""
         return [s[0] for s in self.symbols if not s[1]]
 
     def size(self, kinds):
+        """Return total area byte sizes whose names occur in borrowed kinds collection."""
         return sum(a[1] for a in self.areas if a[0] in kinds)
 
     def code_size(self):
+        """Return bytes outside data/constant/SDK-low area classes; no mutation."""
         return sum(a[1] for a in self.areas
                    if a[0] not in DATA_AREAS and
                    a[0] not in (CONST_AREA, "_KOS_SDK_DATA"))
 
     def const_size(self):
+        """Return _RCONST area byte total; no mutation."""
         return sum(a[1] for a in self.areas if a[0] == CONST_AREA)
 
     def data_size(self):
+        """Return DATA_AREAS byte total, including initialized data/initializer bytes."""
         return sum(a[1] for a in self.areas if a[0] in DATA_AREAS)
 
 
 def read_archive(path):
-    """The members of an `ar` archive as (member name, text)."""
+    """Read path ar archive and return ordered (member_name,latin1_text) pairs.
+
+    Require archive magic or PlaceError. Skip symbol tables, resolve GNU longname
+    references, honor even-byte member padding. Header/body/trailer bounds are not
+    fully validated; ValueError/IndexError/OSError can propagate. No file writes."""
     with open(path, "rb") as handle:
         blob = handle.read()
     if not blob.startswith(b"!<arch>\n"):
@@ -252,9 +304,9 @@ def read_archive(path):
 
 
 def unique_members(members):
-    """Archive members with distinct names: a second member of the same
-    name (libgfx has a C and an assembly gfx_pointer.rel) is named
-    <name>#2, so each is its own module."""
+    """Return fresh archive pairs with duplicate names suffixed #2,#3,... in order.
+
+    Borrow members (name,text); retain text values unchanged. No file effects."""
     seen = {}
     out = []
     for name, text in members:
@@ -265,7 +317,11 @@ def unique_members(members):
 
 
 def parse_link_script(path):
-    """(objects, libraries, bases) from an sdldz80 -f script."""
+    """Read path sdldz80 script; return (object_paths,libraries,ordered area bases).
+
+    Ignore blank/known flags and other leading-dash options. Parse -l and -b;
+    other lines are object paths. Paths remain as written, relative to process
+    cwd rather than computed script root. OSError/ValueError propagate. No writes."""
     objects, libraries, bases = [], [], OrderedDict()
     root = os.path.dirname(os.path.abspath(path))
     with open(path) as handle:
@@ -286,10 +342,18 @@ def parse_link_script(path):
 
 
 def resolve(objects, libraries, seeds=()):
-    """The modules a link of `objects` + `libraries` takes, in sdldz80's
-    way: every object, then library members that define a still-undefined
-    symbol, the libraries searched in order and again until nothing more
-    resolves."""
+    """Return (ordered Module list,unresolved symbol set) for linker inputs.
+
+    objects/libraries are borrowed path lists; seeds defaults empty and forces
+    symbol demand. Read all explicit objects first and parse archive members.
+    Algorithm:
+        Gather explicit definitions before unresolved demand, add seeds, then scan
+        libraries/members in caller order repeatedly. Take each member identity once
+        when it defines demand; merge definitions and remaining references until no
+        member is added. Unresolved symbols are returned, not automatically refused.
+        Inputs stay unchanged; reads only. Malformed object/archive and I/O errors
+        propagate. Origin identity uses archive basename/member, as implemented."""
+    # Phase 1: Load explicit objects and establish definition/demand sets.
     modules = []
     for path in objects:
         with open(path, "rb") as handle:
@@ -303,6 +367,7 @@ def resolve(objects, libraries, seeds=()):
     for module in modules:
         undefined.update(s for s in module.undefined() if s not in defined)
     undefined.update(s for s in seeds if s not in defined)
+    # Phase 2: Parse archives in search order before fixed-point member extraction.
     members = [(lib, [Module(re.search(r"^M (\S+)", text, re.M).group(1),
                              "%s(%s)" % (os.path.basename(lib), member),
                              text)
@@ -310,6 +375,7 @@ def resolve(objects, libraries, seeds=()):
                for lib in libraries]
     taken = set()
     found = True
+    # Phase 3: Take demand-satisfying members until a complete pass adds none.
     while found:
         found = False
         for lib, mods in members:
@@ -329,7 +395,10 @@ def resolve(objects, libraries, seeds=()):
 
 
 def graph(modules):
-    """owner: symbol -> module; edges: module -> {module: [kinds]}."""
+    """Return (symbol_owner,ordered module-edge map) from borrowed modules.
+
+    Later definitions overwrite symbol owners. Edges retain relocation order and
+    (symbol,kind) pairs; omit unresolved/self edges. No module mutation or I/O."""
     owner = {}
     for module in modules:
         for name in module.defs():
@@ -346,6 +415,10 @@ def graph(modules):
 
 
 def analyze(script):
+    """Read link script/objects and print module sizes, unresolved names and edge counts.
+
+    Return (modules,edges). Sort size report descending with stable input ties;
+    unresolved names sort lexically. Read/parse errors propagate; no files written."""
     objects, libraries, _bases = parse_link_script(script)
     modules, undefined = resolve(objects, libraries)
     owner, edges = graph(modules)
@@ -386,20 +459,28 @@ SDK_LOW = 0x005D       # _KOS_SDK_DATA before _CODE
 
 
 def unit_of(module, area):
+    """Return (module.origin,const/data/code) ownership unit for borrowed area name."""
     if area == CONST_AREA:
         return (module.origin, "const")
     return (module.origin, "data" if area in DATA_AREAS else "code")
 
 
 def unit_edges(modules, exact=False):
-    """unit -> OrderedDict(target unit -> [(symbol, kind)]).  `exact`
-    classifies the references from their exact emitted offsets
-    (Module.exact_refs)."""
+    """Return ordered unit-to-target maps with (symbol,kind) relocation lists.
+
+    modules is borrowed; exact defaults false and selects exact_refs when true.
+    Algorithm:
+        Map defined symbols with valid areas to units, then seed code/data/const
+        rows per module. Add nonself resolved edges from selected references.
+        Add own code-pointer edges for address words from noncode areas. Later
+        symbol owners win; no caller state mutation, file access or cleanup."""
+    # Phase 1: Resolve valid symbol definitions into code/data/constant units.
     owner = {}
     for module in modules:
         for name, defined, area, _value in module.symbols:
             if defined and name != ".__.ABS." and 0 <= area < len(module.areas):
                 owner[name] = unit_of(module, module.areas[area][0])
+    # Phase 2: Collect direct references and own-code pointer edges without mutation.
     edges = OrderedDict()
     for module in modules:
         for kind in ("code", "data", "const"):
@@ -423,12 +504,11 @@ def unit_edges(modules, exact=False):
 
 
 def pointed_units(modules, edges, declared):
-    """Code units whose address is stored in data: unit -> why, a list of
-    (source unit or None, what).  The address of code may be read from any
-    zone, so such code is resident.  A data or constant area holding it is
-    seen in the relocations; an SDK library compiled without a constant
-    area keeps its tables in its code, so the SDK declares those members
-    (`declared`, module origins)."""
+    """Return ordered code-unit pointer-root reasons from data/constant edges.
+
+    Borrow modules/edges/declared origins. Retain the first reference name per
+    source-target reason; add known SDK-declared origins in sorted order with
+    (None,None). Code-only address escapes are handled separately. No mutation."""
     pointed = OrderedDict()
     for source, targets in edges.items():
         if source[1] not in ("data", "const"):
@@ -459,17 +539,25 @@ PLACEABLE_RUNTIME = ("libkos.lib(key.rel)", "libkos.lib(key_get.rel)",
 
 
 def fits_bank(modules, stack, top=STACK_TOP):
-    """Whether the program links as one run from 0100h up to the stack."""
+    """Return whether borrowed module byte totals plus SDK-low fit below stack.
+
+    stack is bytes, top defaults E000h; include code/data/constants from 0100h.
+    No zone/veneer/code-gap/geometry validation or file effects."""
     total = sum(m.code_size() + m.data_size() + m.const_size()
                 for m in modules)
     return LOW_BASE + SDK_LOW + total <= top - stack
 
 
 def veneer_name(symbol):
+    """Return '__vn'+symbol without validating assembler-name collisions."""
     return "__vn" + symbol
 
 
 def assemble(source, workdir):
+    """Run sdasz80 synchronously on source with cwd=workdir; return expected .rel path.
+
+    Discard stdout, retain stderr. CalledProcessError/OSError propagate. Assembler
+    may leave generated files on failure; no cleanup or output-existence check."""
     subprocess.run(["sdasz80", "-plosgff", source], cwd=workdir, check=True,
                    stdout=subprocess.DEVNULL)
     return os.path.join(workdir, os.path.splitext(
@@ -499,12 +587,20 @@ MK1_ZONES = re.compile(r"^(resident|home|far\d+)$")
 
 
 class Mk2Plan(object):
-    """Where every unit goes on Zephyr-80 Mk2: PERMANENT or a segment
-    name.  `segments`: OrderedDict name -> exepack.parse_segments row;
-    `runs`: the permanent intervals [start, end) below the stack base,
-    outside every zone."""
+    """Mutable placement state for permanent runs and named native segments.
+
+    zones is borrowed; segments is an owned ordered name map retaining input rows.
+    stack/stack_top are byte geometry, auto permits generated overlays, runs owns
+    nonzone permanent intervals. where,size,why,run own unit assignment/accounting
+    maps; bcall starts false, code_gap snapshots module-global CODEBASE reserve.
+    Planning helpers add banked and mutate assignments/segments. Inputs must already
+    have valid geometry; no locking, serialization or resource handles."""
 
     def __init__(self, zones, segments, stack, stack_top, auto=False):
+        """Initialize plan from borrowed zones/segment rows and stack byte geometry.
+
+        auto defaults false. Build permanent intervals below stack_top-stack, retain
+        rows by name, initialize assignments and capture current _code_gap. No validation."""
         self.zones = zones
         self.segments = OrderedDict((s["name"], s) for s in segments)
         self.stack = stack
@@ -521,20 +617,25 @@ class Mk2Plan(object):
         self.code_gap = _code_gap[0]
 
     def used(self, where, kind=None):
+        """Return assigned byte total at where, optionally restricted to unit kind."""
         return sum(self.size[u] for u, w in self.where.items()
                    if w == where and (kind is None or u[1] == kind))
 
     def segment_kind(self, where):
+        """Return None for permanent, otherwise declared segment kind; unknown name raises KeyError."""
         return None if where == PERMANENT else self.segments[where]["kind"]
 
     def data_only(self, where):
+        """Return whether where names a data-only segment; permanent is false."""
         return where != PERMANENT and \
             bool(self.segments[where].get("data_only"))
 
 
 def permanent_runs(zones, stack_base):
-    """The permanent intervals of pages 0-6: [start, end) from 0100h up to
-    the stack base, cut by the zones."""
+    """Return merged nonzone half-open byte intervals from 0100h to stack_base.
+
+    Borrow zones (None empty), each with first/pages. Consider logical pages 0..6;
+    exclude zone pages and empty spans. Return new tuples without validation/mutation."""
     zoned = set()
     for zone in zones or ():
         zoned.update(range(zone["first"], zone["first"] + zone["pages"]))
@@ -552,11 +653,10 @@ def permanent_runs(zones, stack_base):
 
 
 def banked_calls(modules):
-    """{(module origin, symbol)}: the `__banked` call targets a module
-    names.  SDCC calls one as LD E,#b_<fn>; LD HL,#_fn; CALL
-    ___sdcc_bcall_ehl: the address operand is the call's target, handed
-    to the SDK's banked adapter with the bank ordinal, not an escaping
-    pointer."""
+    """Return set of (module.origin,target_symbol) recognized as banked-call operands.
+
+    Borrow exact refs; a symbol is recognized when paired with 'b'+symbol in the
+    same module. This is naming metadata recognition, not instruction-flow proof."""
     out = set()
     for module in modules:
         refs = set(symbol for symbol, _kind, _area in module.exact_refs)
@@ -567,11 +667,11 @@ def banked_calls(modules):
 
 
 def held_members(declared, pins, plan):
-    """The SDK-declared pointer members a pin holds in a CODE segment:
-    origin -> (segment, callers).  A member the SDK declares with the
-    members that call through its pointers (MEMBER@CALLER+CALLER) may be
-    pinned to a CODE segment: its pointers are then called only from
-    that segment, with its callers (mk2_place_once proves it)."""
+    """Return ordered origin:(CODE_segment,declared_callers) for pinned pointer members.
+
+    Borrow declared map,pins,plan. Nonmapping declared gives no rows; require
+    nonempty callers and actual code-holding segment. Later placement validates
+    caller co-location; this helper does not move anything."""
     held = OrderedDict()
     for origin, callers in getattr(declared, "items", lambda: ())():
         where = pins.get(origin)
@@ -583,14 +683,18 @@ def held_members(declared, pins, plan):
 
 def mk2_roots(modules, edges, declared, permanent_sources, pins,
               held=()):
-    """The permanent roots: unit -> why.  The runtime (crt0 and libkos
-    outside PLACEABLE_RUNTIME), the PERMANENT= sources and pins, and
-    every code unit whose address is a value: stored in data, declared by
-    the SDK (KOS_POINTER_MEMBERS), named by another module's code as an
-    operand (LD rr,#fn) or, in a program source, a static label loaded
-    the same way.  A member `held` in a segment is no root: its declared
-    callers share its segment and an address of it taken from another
-    segment is refused (mk2_veneers)."""
+    """Return ordered permanent-code root reasons for borrowed module/placement inputs.
+
+    modules/edges supply relocations; declared names SDK pointer members,
+    permanent_sources explicit roots, pins maps origin to destination and held
+    exempts members with constrained callers. Inputs stay unchanged.
+    Algorithm:
+        Root nonplaceable runtime and explicit permanent sources/pins. Add data/
+        constant pointer roots and nonbanked address-taking from code. Inspect own
+        static address loads only for program modules. Held members avoid selected
+        escape roots because final crossing checks enforce their caller segment.
+        Root reasons keep first insertion; no file writes or rollback."""
+    # Phase 1: Retain runtime and explicit permanent source/pin roots.
     roots = OrderedDict()
     for module in modules:
         o = module.origin
@@ -604,6 +708,7 @@ def mk2_roots(modules, edges, declared, permanent_sources, pins,
             roots.setdefault((o, "code"), "PERMANENT= source")
         elif pins.get(o) == PERMANENT:
             roots.setdefault((o, "code"), "pinned permanent")
+    # Phase 2: Add data/constant pointer roots and nonbanked address-taking.
     for unit, why in pointed_units(modules, edges, declared).items():
         source, what = why[0]
         roots.setdefault(unit, "the SDK declares it reached through "
@@ -625,6 +730,7 @@ def mk2_roots(modules, edges, declared, permanent_sources, pins,
                         not symbol.startswith(("s__", "l__")):
                     roots.setdefault(target, "%s takes the address of %s"
                                      % (source[0], symbol))
+    # Phase 3: Inspect program-local static address values; library declarations own theirs.
     for module in modules:
         if ".lib(" in module.origin:
             continue
@@ -638,9 +744,11 @@ def mk2_roots(modules, edges, declared, permanent_sources, pins,
 
 
 def mk2_closure(roots, edges):
-    """The permanent closure: unit -> the root it is reached from.  The
-    runtime's calls out (crt0 to main) are not followed: they run with
-    the default mapping."""
+    """Return code-only permanent reach map unit->root using borrowed roots/edges.
+
+    Walk a LIFO stack; first visited root wins shared paths. Do not follow outgoing
+    edges from roots labelled runtime (startup calls run under default mapping).
+    Ignore data/constant targets; no input mutation."""
     reach = OrderedDict()
     stack = [(u, u) for u, why in roots.items()]
     while stack:
@@ -657,8 +765,9 @@ def mk2_closure(roots, edges):
 
 
 def run_areas(index, last):
-    """(code, const, data) area names of permanent run `index`; the last
-    run's data is the image's BSS tail `_DATA`."""
+    """Return code/constant/data area names for run index; last run uses _DATA BSS.
+
+    index and last are caller-valid indices; no range checking."""
     if index == 0:
         code, const, data = "_CODE", CONST_AREA, "_RDATA"
     else:
@@ -668,6 +777,7 @@ def run_areas(index, last):
 
 
 def segment_areas(segment):
+    """Return image/BSS area names from borrowed segment kind/id; CODE uses _XSEG."""
     if segment["kind"] == "CODE":
         return "_XSEG%d" % segment["id"], "_XSEG%dB" % segment["id"]
     return "_DSEG%d" % segment["id"], "_DSEG%dB" % segment["id"]
@@ -678,23 +788,25 @@ _code_gap = [0]
 
 
 def code_segment(segment):
-    """A CODE segment that holds code (not a data-only one)."""
+    """Return true for CODE row without truthy data_only; no mutation."""
     return segment["kind"] == "CODE" and not segment.get("data_only")
 
 
 def has_code_segments(plan):
+    """Return whether borrowed plan contains any code-holding CODE segment."""
     return any(code_segment(s) for s in plan.segments.values())
 
 
 def links_bcall(modules):
-    """Whether the link takes the SDK's __banked adapter."""
+    """Return whether any borrowed module defines the SDK banked adapter symbol."""
     return any(BCALL in m.defs() for m in modules)
 
 
 def fixed_bytes(plan, nveneers):
-    """The generated bytes in run 0: the SDK low area, the veneers, the
-    compiler bank table (CODE segments or the __banked adapter linked)
-    and the segment start hook (CODE segments)."""
+    """Return run-0 overhead bytes for plan and distinct veneer count nveneers.
+
+    Include SDK low/code gap, six bytes per veneer, eight-byte ordinal table when
+    CODE or bcall exists and three-byte startup hook when code-holding CODE exists."""
     table = BANK_TABLE_BYTES if (has_code_segments(plan) or
                                  plan.bcall) else 0
     hook = SEG_START_BYTES if has_code_segments(plan) else 0
@@ -703,9 +815,16 @@ def fixed_bytes(plan, nveneers):
 
 
 def pack_runs(plan, nveneers, reserve=0):
-    """Assign the permanent units to the runs: {unit: run index}, or None
-    when they do not fit.  The runtime goes first into run 0 (crt0's
-    entry starts _CODE); the rest first-fit, largest first."""
+    """Return fresh permanent unit->run map, or None if units cannot fit.
+
+    Borrow plan; nveneers controls generated overhead, reserve adds run-0 bytes
+    (default 0). No plan mutation or files.
+    Algorithm:
+        Compute free interval bytes and deduct generated/reserved run-0 storage.
+        Place runtime-labelled nonempty units in run 0 first. Sort remaining units
+        by descending size then unit identity and first-fit across runs. Return
+        None immediately if any placement fails; partial local assignments vanish."""
+    # Phase 1: Deduct generated and reserved bytes before placing any unit.
     free = [end - start for start, end in plan.runs]
     if not free:
         return None
@@ -714,10 +833,12 @@ def pack_runs(plan, nveneers, reserve=0):
         return None
     units = [u for u, w in plan.where.items()
              if w == PERMANENT and plan.size[u]]
+    # Phase 2: Order runtime first, then largest remaining permanent units.
     first = [u for u in units if plan.why.get(u) == "runtime"]
     rest = sorted((u for u in units if u not in first),
                   key=lambda u: (-plan.size[u], u))
     out = {}
+    # Phase 3: First-fit runtime only in run zero, other units across all runs.
     for unit in first + rest:
         for index in range(1 if unit in first else len(free)):
             if plan.size[unit] <= free[index]:
@@ -730,10 +851,16 @@ def pack_runs(plan, nveneers, reserve=0):
 
 
 def mk2_veneers(plan, edges):
-    """The veneers and the violations of a plan.  need: symbol -> target
-    segment; bad: (source unit, symbol, kind, from, to, why).  A
-    `__banked` call goes through the SDK's banked adapter with its bank
-    ordinal and needs no veneer."""
+    """Return (ordered symbol->target_segment,violation_rows) for borrowed plan/edges.
+
+    Violations are source,symbol,kind,from,to,reason tuples. No plan mutation.
+    Algorithm:
+        Ignore empty sources, permanent targets and same-segment edges. Exempt bank
+        ordinal bytes, allowed banked calls, bound DATA reads and noncall data-only
+        access. Request veneers only for code CALL/JP crossings; reject relative
+        branches, escaping CODE addresses and other illegal cross-segment pointers.
+        Traversal order defines diagnostics; no rewrites or output files here."""
+    # Phase 1: Inspect only nonempty sources and actual segment crossings.
     need, bad = OrderedDict(), []
     banked = getattr(plan, "banked", set())
     for source, targets in edges.items():
@@ -748,12 +875,14 @@ def mk2_veneers(plan, edges):
             for symbol, kind in refs:
                 if kind == "byte" and symbol.startswith("b_"):
                     continue    # a bank ordinal, an absolute constant
+                # Phase 2: Handle data-only access before executable crossing rules.
                 if plan.data_only(wt):
                     if kind in ("call", "jump", "relative"):
                         bad.append((source, symbol, kind, ws, wt,
                                     "a %s into data-only segment '%s': it "
                                     "holds no code" % (kind, wt)))
                     continue    # the program ENTERs its view to read it
+                # Phase 3: Request CALL/JP veneers; refuse unsafe address/relative edges.
                 if (tkind == "CODE" and target[1] == "code" and
                         source[1] == "code" and kind in ("call", "jump")):
                     need.setdefault(symbol, wt)
@@ -781,12 +910,18 @@ def mk2_veneers(plan, edges):
 
 
 def describe_bad(item):
+    """Return readable placement crossing text from a six-field violation tuple."""
     source, symbol, kind, ws, wt, why = item
     return ("%s (%s, %s): %s %s from %s into %s: %s"
             % (source[0], source[1], ws, kind, symbol, ws, wt, why))
 
 
 def mk2_report(plan, edges, runs_of=None):
+    """Return multiline plan/run/segment/veneer report without publishing files.
+
+    Borrow plan/edges and optional runs_of. Without assignments, try pack_runs and
+    use empty map on failure; report can contain negative room/VIOLATION lines.
+    Units sort by descending size then identity; no plan mutation."""
     out = []
     need, bad = mk2_veneers(plan, edges)
     if runs_of is None:
@@ -826,7 +961,13 @@ def mk2_report(plan, edges, runs_of=None):
 
 def mk2_place(modules, stack, stack_top, zones, segments, permanent_sources,
               pins, declared=(), headroom=HEADROOM, auto=False, private=()):
-    """Place every unit on Zephyr-80 Mk2.  Returns (plan, edges)."""
+    """Return (plan,edges) after up to eight veneer-reserve placement attempts.
+
+    modules,zones,segments,permanent_sources,pins,declared/private are borrowed.
+    stack/stack_top/headroom are byte geometry; auto permits overlays. Increase
+    reserve if optional fill leaves inadequate headroom; final fit ignores headroom
+    but must physically fit. Raise PlaceError on refusal. New plans own mutations;
+    no filesystem effects; module globals are read via plan constructor."""
     reserve = 0
     for _attempt in range(8):
         plan, edges = mk2_place_once(modules, stack, stack_top, zones,
@@ -844,6 +985,10 @@ def mk2_place(modules, stack, stack_top, zones, segments, permanent_sources,
 
 
 def mk2_overflow(plan, edges, nveneers):
+    """Return permanent-overflow diagnostic text for borrowed plan/edges/nveneers.
+
+    edges is accepted but unused. Include byte accounting, largest unit and up to
+    12 mandatory roots; no validation, plan mutation or file effects."""
     room = sum(end - start for start, end in plan.runs)
     used = plan.used(PERMANENT) + fixed_bytes(plan, nveneers)
     kept = [u for u in plan.size if plan.where.get(u) == PERMANENT and
@@ -869,6 +1014,30 @@ def mk2_overflow(plan, edges, nveneers):
 def mk2_place_once(modules, stack, stack_top, zones, segments,
                    permanent_sources, pins, declared, headroom, reserve,
                    auto, private=()):
+    """Construct one native placement attempt and return (mutable plan,exact edges).
+
+    Args:
+        modules: Borrowed parsed link-order objects.
+        stack/stack_top: Stack byte count/exclusive logical top.
+        zones/segments: Borrowed admitted declarations.
+        permanent_sources/pins: Explicit source roots and origin destinations.
+        declared: Pointer-member/caller metadata.
+        headroom/reserve: Byte margins for optional permanent filling.
+        auto: Whether undeclared overlay capacity may be created.
+        private: Optional origins whose data/constants follow pinned CODE.
+    Raises:
+        PlaceError: Unknown/contradictory pins, illegal DATA source, unavailable
+            capacity or private/held-caller visibility refusal.
+    Algorithm:
+        Size units and exact edges, validate pins and root permanent code closure.
+        Assign bound/data-only sources and default data/constants, then pinned/held
+        code and explicit private state. Fill optional code by reference count only
+        while runs plus estimated veneers/margins fit. Group leftovers into CODE
+        segments. Validate every private-state referrer and held caller after full
+        assignment; if still over permanent capacity, move eligible single-segment
+        private-library data. Local plans may be partially assigned on failure;
+        no caller module mutation, file I/O or runtime mapping occurs."""
+    # Phase 1: Size exact units, validate pins and establish permanent closure.
     plan = Mk2Plan(zones, segments, stack, stack_top, auto)
     plan.banked = banked_calls(modules)
     plan.bcall = links_bcall(modules)
@@ -904,6 +1073,7 @@ def mk2_place_once(modules, stack, stack_top, zones, segments,
             raise PlaceError(
                 "%s: pinned to segment '%s', but its code is permanent: %s"
                 % (unit[0], where, plan.why[unit]))
+    # Phase 2: Assign bound sources, default data/constants and explicit private state.
     # Bound DATA segments: their sources' constants and zeroed objects.
     for origin, where in pins.items():
         if where == PERMANENT or code_segment(plan.segments[where]):
@@ -952,8 +1122,9 @@ def mk2_place_once(modules, stack, stack_top, zones, segments,
         for kind in ("const", "data"):
             plan.where[(origin, kind)] = where
             plan.why[(origin, kind)] = "private to %s" % where
+    # Phase 3: Fill optional permanent code only while veneers and margins fit.
     # Free code: permanent while it fits with its veneers and the
-    # headroom, most-called first.
+    # headroom, most-referenced first.
     callers = {}
     for source, targets in edges.items():
         for target, refs in targets.items():
@@ -986,6 +1157,7 @@ def mk2_place_once(modules, stack, stack_top, zones, segments,
             % (sum(plan.size[u] for u in rest), ", ".join(
                 "%04Xh-%04Xh" % (s, e - 1) for s, e in plan.runs),
                mk2_overflow(plan, edges, 0)))
+    # Phase 4: Place remaining reference groups before checking private/held visibility.
     assign_segments(plan, edges, rest)
     for origin in private:
         for source, targets in sorted(edges.items()):
@@ -1010,6 +1182,7 @@ def mk2_place_once(modules, stack, stack_top, zones, segments,
     # Data only one segment's code touches, of a library whose data is
     # private, may move into that segment while the permanent image is
     # over.
+    # Phase 5: If still over capacity, move eligible single-segment library data.
     need, _bad = mk2_veneers(plan, edges)
     if pack_runs(plan, len(need)) is None:
         users = {}
@@ -1036,9 +1209,9 @@ def mk2_place_once(modules, stack, stack_top, zones, segments,
 
 
 def fill_veneers(plan, edges):
-    """The veneers the permanent code needs whatever the rest of the
-    placement does: one per distinct symbol it calls or jumps to in code
-    not (yet) permanent."""
+    """Return distinct call/JP target count from nonempty permanent code to nonpermanent code.
+
+    Borrow plan/edges; targets not yet assigned also count. No plan mutation."""
     symbols = set()
     for source, targets in edges.items():
         if plan.where.get(source) != PERMANENT or not plan.size.get(source):
@@ -1051,9 +1224,19 @@ def fill_veneers(plan, edges):
 
 
 def assign_segments(plan, edges, rest):
-    """Group the code that is not permanent along the call graph and give
-    each group a CODE segment by call affinity; an automatic plan adds
-    overlays as it needs them."""
+    """Mutate plan to group remaining code/rest into CODE segments; return None.
+
+    edges/rest are borrowed; groups include same-library units and qualifying
+    private-library data. PlaceError reports a group fitting no declared/generated
+    capacity; earlier plan assignments can remain on failure.
+    Algorithm:
+        Count undirected reference-edge affinity and seed groups, initially joining library
+        units. Derive data exclusive to each group. Merge highest-affinity fitting
+        groups with deterministic sorted ties, then place largest groups into fitting
+        segments by affinity. Auto mode may add overlays up to eight rows. Assign
+        group code and owned data only after selecting a segment; no file writes.
+    Affinity counts all recorded refs, including non-call edges."""
+    # Phase 1: Build reference-edge weights, seed library groups and data-user ownership.
     weight = {}
     for source, targets in edges.items():
         for target, refs in targets.items():
@@ -1077,13 +1260,18 @@ def assign_segments(plan, edges, rest):
                 data_users.setdefault(target, set()).add(source)
 
     def own_data(g):
+        """Return nonempty private-data units whose captured users are entirely inside g.
+
+        Read captured data_users/plan; g is borrowed group sequence, inputs unchanged."""
         members = set(g)
         return [d for d, users in data_users.items()
                 if users and users <= members and plan.size[d]]
 
     def gsize(g):
+        """Return group code bytes plus captured exclusively owned data bytes; no mutation."""
         return (sum(plan.size[u] for u in g) +
                 sum(plan.size[d] for d in own_data(g)))
+    # Phase 2: Merge fitting high-affinity groups under declared/automatic width.
     code_widths = [s["width"] for s in plan.segments.values()
                    if code_segment(s)]
     if plan.auto:
@@ -1106,6 +1294,7 @@ def assign_segments(plan, edges, rest):
         merged = tuple(sorted(best[1] + best[2]))
         for u in merged:
             group[u] = merged
+    # Phase 3: Place largest groups by affinity, adding overlays only in auto mode.
     groups = sorted(set(group.values()), key=lambda g: (-gsize(g), g))
     for g in groups:
         chosen, score = None, None
@@ -1143,6 +1332,9 @@ def assign_segments(plan, edges, rest):
 
 
 def migration_pin(origin, where):
+    """Return diagnostic guidance for unsupported resident/home/far placement text.
+
+    origin/where are display strings only; no rewriting or acceptance change."""
     if where == "resident":
         return ("%s=resident is the Zephyr-80 layout: on Zephyr-80 Mk2 write "
                 "PLACE=%s=permanent (or PERMANENT=<source>)" % (origin,
@@ -1154,10 +1346,17 @@ def migration_pin(origin, where):
 
 
 def rewrite_mk2(module, areas, renames, ordinal=None):
-    """The module's text with its _CODE, _RCONST and _DATA areas renamed
-    (`areas`: {old: new}), the references in `renames` renamed, and, for
-    a module of CODE segment `ordinal`, every `__banked` bank symbol
-    b_<fn> set to that ordinal."""
+    """Return module text with mapped areas, cross-reference names and optional bank ordinal.
+
+    Borrow module, areas old->new mapping and renames symbol mapping; ordinal None
+    leaves bank definitions unchanged. Raise PlaceError for unhandled nonempty areas
+    except SDK-low. Malformed object rows can raise ordinary match/parse errors.
+    Algorithm:
+        Traverse original lines, rename known areas retaining size/flags, reject
+        unknown storage, then rename Ref symbols and optional b_ Def values. Preserve
+        all other text/order; only return rewritten string. File publication is caller-
+        owned, so failure has no external rollback."""
+    # Phase 1: Traverse original rows, refusing unhandled nonempty area storage.
     out = []
     for line in module.text.splitlines():
         if line.startswith("A "):
@@ -1169,6 +1368,7 @@ def rewrite_mk2(module, areas, renames, ordinal=None):
                 raise PlaceError("%s: area %s (%d bytes) cannot be placed"
                                  % (module.origin, name, size))
             line = "A %s %s" % (name, rest)
+        # Phase 2: Rewrite selected external references and bank ordinals only.
         elif line.startswith("S "):
             m = re.match(r"S (\S+) (Ref.*)$", line)
             if m and m.group(1) in renames:
@@ -1177,11 +1377,16 @@ def rewrite_mk2(module, areas, renames, ordinal=None):
             if m and ordinal is not None:
                 line = "S %s Def%08X" % (m.group(1), ordinal)
         out.append(line)
+    # Phase 3: Return text for caller-owned publication; no file has been touched.
     return "\n".join(out) + "\n"
 
 
 def mk2_declaration(plan, pins, permanent_sources):
-    """The complete build declaration of a plan, as the options."""
+    """Return ordered make-option reconstruction from borrowed plan assignments.
+
+    pins/permanent_sources are accepted but unused. Include zones, code/data-only
+    segments, nonpermanent code-unit PLACE entries and stack geometry; no private/
+    headroom declaration reconstruction. No mutation or file effects."""
     zones = ":".join("%s=%d+%d/%s" % (z["name"], z["first"], z["pages"],
                                       z["use"]) for z in plan.zones)
     overlays = ":".join("%s@%s" % (n, zone_name(plan, s))
@@ -1203,23 +1408,25 @@ def mk2_declaration(plan, pins, permanent_sources):
 
 
 def unit_name(origin):
-    """A module as a PLACE= item names it: a program source by its object
-    name, a library member as lib<name>.lib(<member>.rel)."""
+    """Return origin unchanged for archive members, otherwise basename for PLACE text."""
     return origin if ".lib(" in origin else os.path.basename(origin)
 
 
 def zone_name(plan, segment):
+    """Return zone name matching borrowed segment zone id; absent match raises IndexError."""
     return [z["name"] for z in plan.zones if z["id"] == segment["zone"]][0]
 
 
 def write_text(path, text):
-    """Write a generated file only when its text changes."""
+    """Return exepack.write_if_changed(path,text)'s written flag; propagate I/O errors."""
     return exepack.write_if_changed(path, text)
 
 
 def assemble_once(source, workdir, text):
-    """Write and assemble `source` unless its text and object are
-    unchanged."""
+    """Write source text under workdir and assemble only if text changed or .rel absent.
+
+    Return expected .rel path. Existing object freshness beyond source text is not
+    checked; assembler errors propagate and generated files remain. No cleanup."""
     path = os.path.join(workdir, source)
     rel = os.path.splitext(path)[0] + ".rel"
     if write_text(path, text) or not os.path.exists(rel):
@@ -1230,12 +1437,15 @@ def assemble_once(source, workdir, text):
 def placed_link_mk2(script, outdir, stack, permanent_sources, pins,
                     pointers=(), headroom=HEADROOM, zones=(), overlays="",
                     datasegs="", stack_top=exepack.STACK_TOP, private=()):
-    """The Zephyr-80 Mk2 placed link (docs/sdk.md 3): every unit
-    permanent or in a declared segment, the permanent units in the
-    permanent runs below the stack, each segment linked at its zone base,
-    a veneer for each call that crosses segments.  Writes OUTDIR/placed.lk,
-    placement.json and placement.txt; a program that fits one permanent
-    run with nothing declared links as written (placement.json null)."""
+    """Plan/rewrite native link and return placement dict, or None for direct-fit link.
+
+    script/outdir identify input/output; stack/headroom/stack_top are bytes.
+    permanent_sources,pins,pointers/private carry root/placement metadata; zones,
+    overlays/datasegs define geometry. Defaults use no declarations and E000h stack.
+    Read script bases, set global _code_gap during delegated placement and reset it
+    in finally even on failure (not thread-reentrant). Publish placed.lk/metadata/
+    objects through _placed_link_mk2, with partial-output semantics there. See
+    docs/sdk.md#71-zones and docs/exe-format.md; no actual final linker invocation."""
     objects, libraries, bases_in = parse_link_script(script)
     _code_gap[0] = max(0, bases_in.get("_CODE", LOW_BASE + SDK_LOW) -
                        (LOW_BASE + SDK_LOW))
@@ -1251,6 +1461,33 @@ def placed_link_mk2(script, outdir, stack, permanent_sources, pins,
 def _placed_link_mk2(script, outdir, stack, permanent_sources, pins,
                      pointers, headroom, zones, overlays, datasegs,
                      stack_top, objects, libraries, private):
+    """Resolve, place and publish a native link using already parsed object/library lists.
+
+    script/outdir/stack/permanent_sources/pins/pointers/headroom/zones/overlays/
+    datasegs/stack_top/private follow placed_link_mk2; objects/libraries are borrowed
+    ordered paths. Return placement dict or None on plain direct-fit path.
+    Raises PlaceError/ExeError for unresolved/unsupported/illegal geometry, closure
+    or crossings; read/write/assembler/type errors propagate.
+    Algorithm:
+        Resolve symbols and reject unsupported areas before selecting direct fit or
+        explicit/automatic geometry. Direct fit copies script and publishes JSON null,
+        optionally assembling bank table; it does not refresh placement.txt. Otherwise
+        seed vcall, place and retry without it if unused. Validate crossings, lay out
+        permanent code/constants/data runs and per-segment image/BSS. Reorder data-only
+        modules by pins, rewrite objects and assemble permanent veneers/ordinal table/
+        startup hook plus area-order object. Publish placed.lk, placement.txt and
+        placement.json in that order after object generation; no final link is run.
+        Six-byte veneers CALL kos_vcall then store segment byte and target word.
+        The callee consumes metadata and owns activation/return; generated:native_veneers
+        is this supplemental emitted entry family, not a missing Python function.
+    Side effects:
+        Create outdir/placed, overwrite text/objects and invoke sdasz80. Failures can
+        leave partial/stale artifacts at any publication phase; no cleanup/rollback.
+        No mutation of caller modules/declarations is intended; local plan owns changes.
+    When startup hook skips a SEG_START-defining module, final units metadata
+    still zips paths with unfiltered modules; later rows can name the wrong
+    module assignment. This conditional metadata limitation is not repaired here."""
+    # Phase 1: Resolve demand and reject unsupported storage before planning.
     modules, undefined = resolve(objects, libraries)
     undefined = [u for u in undefined if not u.startswith(("s__", "l__"))
                  and u != BANK_TABLE]
@@ -1271,6 +1508,7 @@ def _placed_link_mk2(script, outdir, stack, permanent_sources, pins,
     segments = exepack.parse_segments(overlays, datasegs, zones)
     declared_any = bool(zones or segments or pins or permanent_sources)
     stack_base = stack_top - stack
+    # Phase 2: Preserve a fitting plain link, adding only a required bank table.
     if not declared_any and fits_bank(modules, stack, stack_top):
         with open(script) as src:
             text = src.read()
@@ -1291,6 +1529,7 @@ def _placed_link_mk2(script, outdir, stack, permanent_sources, pins,
         write_text(lk, text)
         write_text(os.path.join(outdir, "placement.json"), "null\n")
         return None
+    # Phase 3: Select explicit/automatic geometry and seed vcall only as needed.
     auto = not zones and not segments and not any(
         w != PERMANENT for w in pins.values())
     if auto and permanent_runs((), stack_base) and fits_permanent(
@@ -1318,6 +1557,7 @@ def _placed_link_mk2(script, outdir, stack, permanent_sources, pins,
             modules, plan, edges, need, bad = alone, plan2, edges2, need2, bad2
     if bad:
         raise PlaceError("\n".join(describe_bad(b) for b in bad))
+    # Phase 4: Assign permanent and segment image/BSS bases from admitted plan.
     runs_of = pack_runs(plan, len(need))
     last = max([r for r in runs_of.values()] or [0])
     # Run bases: each run's code, then its constants, then its data.
@@ -1369,6 +1609,7 @@ def _placed_link_mk2(script, outdir, stack, permanent_sources, pins,
                          if w == name and u[1] == "code" and
                          (plan.size[u] or plan.size[(u[0], "const")] or
                           plan.size[(u[0], "data")])])]))
+    # Phase 5: Preserve data-only pin order while writing relocated module streams.
     # A data-only segment's sources link in PLACE= order.
     pinned = [o for o, w in pins.items() if plan.data_only(w)]
     slots = [i for i, m in enumerate(modules) if m.origin in pinned]
@@ -1406,6 +1647,7 @@ def _placed_link_mk2(script, outdir, stack, permanent_sources, pins,
         path = os.path.join(workdir, "%03d_%s.rel" % (index, module.name))
         write_text(path, rewrite_mk2(module, areas, renames, ordinal))
         paths.append(path)
+    # Phase 6: Emit permanent veneer metadata, ordinal table and startup hook.
     lines = ["\t.module kos_veneers"]
     if need:
         lines.append("\t.globl kos_vcall")
@@ -1433,6 +1675,7 @@ def _placed_link_mk2(script, outdir, stack, permanent_sources, pins,
                   "\tjp\t_kos_vcall_init"]
     veneer_rel = assemble_once("veneers.asm", workdir,
                                "\n".join(lines) + "\n")
+    # Phase 7: Assemble area-order object and publish link/report/JSON in order.
     order = ["\t.module kos_place_order", "\t.area _KOS_SDK_DATA"]
     for info in run_info:
         order += ["\t.area %s" % info[k]
@@ -1483,7 +1726,10 @@ def _placed_link_mk2(script, outdir, stack, permanent_sources, pins,
 
 def fits_permanent(modules, stack, stack_top, permanent_sources, pins,
                    pointers, headroom):
-    """Whether a plain program fits one permanent run with no zone."""
+    """Return whether all module units fit no-zone permanent runs with zero veneers.
+
+    stack/stack_top define geometry. permanent_sources,pins,pointers/headroom are
+    accepted but unused; no headroom margin is enforced. Construct local plan only."""
     plan = Mk2Plan((), [], stack, stack_top)
     for module in modules:
         for kind, size in (("code", module.code_size()),
@@ -1495,7 +1741,9 @@ def fits_permanent(modules, stack, stack_top, permanent_sources, pins,
 
 
 def mk2_area_segment(area):
-    """(kind, id) of a placed Mk2 area's segment, or None if permanent."""
+    """Return (CODE/DATA,id) for _XSEGn/_DSEGn optional B areas, otherwise None.
+
+    Recognizes one decimal digit only; no segment-id range validation."""
     m = re.match(r"^_(X|D)SEG(\d)B?$", area)
     if not m:
         return None
@@ -1503,13 +1751,17 @@ def mk2_area_segment(area):
 
 
 def verify(paths, board="mk2", data_only=()):
-    """The link rule over placed objects: a reference is direct only to a
-    resident (Mk2: permanent) target or within its own zone (Mk2:
-    segment); Mk2 code may also read a bound DATA segment, and any module
-    may address a data-only CODE segment (ids `data_only`) other than by a
-    call or jump.  The veneer
-    module is the sanctioned crossing.  Returns the violations, empty when
-    it holds."""
+    """Read placed object paths and return crossing violation strings in traversal order.
+
+    board must be mk2 or PlaceError; data_only defaults empty IDs. Reads/parses
+    objects; I/O/object errors propagate. Unknown symbol owners are ignored.
+    Algorithm:
+        Build exact references and symbol area owners, then inspect every module
+        except kos_veneers. Allow permanent/same-segment and banked targets, CODE/
+        permanent reads of bound DATA, and noncall access to data-only CODE. Report
+        remaining crossings without rewriting inputs. This does not prove full
+        pointer flow or actual emitted veneer runtime behavior."""
+    # Phase 1: Parse placed modules and resolve exact symbol-area ownership.
     if board != "mk2":
         raise PlaceError("board must be mk2")
     modules = []
@@ -1525,6 +1777,7 @@ def verify(paths, board="mk2", data_only=()):
         for name, defined, area, _value in module.symbols:
             if defined and name != ".__.ABS." and 0 <= area < len(module.areas):
                 owner[name] = where(module.areas[area][0])
+    # Phase 2: Check every nonveneer reference against sanctioned crossing forms.
     problems = []
     for module in modules:
         if module.name == "kos_veneers":
@@ -1549,12 +1802,14 @@ def verify(paths, board="mk2", data_only=()):
                                "%s segment %d" % source,
                                target[0], target[1]))
             continue
+    # Phase 3: Return ordered violations without changing placed object files.
     return problems
 
 
 def option_args(args):
-    """({name: value} of the --NAME=VALUE options zones, overlays,
-    datasegs, stack-top, private and board, the other arguments)."""
+    """Return (recognized --name=value dict,remaining list) from borrowed args.
+
+    Last value wins except repeated private values join with colon; no validation."""
     keys = ("--zones=", "--overlays=", "--datasegs=", "--stack-top=",
             "--private=", "--board=")
     opts = {}
@@ -1573,10 +1828,10 @@ def option_args(args):
 
 
 def declared_member(item):
-    """(origin, callers) of a --declared= item: MODULE, or
-    MODULE@CALLER+CALLER naming the modules that call through its
-    pointers; in the library form lib<name>.lib(<member>@<caller>+...)
-    the callers are members of the same library."""
+    """Return (origin,caller_tuple) from MODULE[@CALLER+...] declaration text.
+
+    Archive syntax expands member/callers into same library identities; no existence
+    or syntax validation beyond optional archive wrapper. Empty caller items ignored."""
     m = re.match(r"^(.*\.lib)\((.*)\)$", item)
     lib, body = (m.group(1), m.group(2)) if m else (None, item)
     member, _at, callers = body.partition("@")
@@ -1588,9 +1843,11 @@ def declared_member(item):
 
 
 def split_args(args):
-    """(resident sources, pins, declared members, headroom) from the
-    trailing arguments: PATH, MODULE=ZONE, --declared=MODULE[@CALLERS]
-    and --headroom=BYTES.  The declared members are {origin: callers}."""
+    """Return (permanent_source_set,pins_dict,declared_map,headroom_bytes) from args.
+
+    Parse --declared/--headroom, last duplicate wins; base-0 headroom may raise
+    ValueError. Remaining '=' separates module/destination, bare items are sources.
+    No path validation or input mutation."""
     declared = OrderedDict(declared_member(a[len("--declared="):])
                            for a in args if a.startswith("--declared="))
     heads = [a for a in args if a.startswith("--headroom=")]
@@ -1603,6 +1860,11 @@ def split_args(args):
 
 
 def main(argv):
+    """Run analyze/link for argv including program name; return 0/1/2.
+
+    Link catches PlaceError/ExeError and prints stderr with status 1; usage prints
+    preserved module docstring and returns 2. Analyze errors and ordinary I/O/int/
+    subprocess errors propagate. Link can publish partial files; no cleanup."""
     if len(argv) == 3 and argv[1] == "analyze":
         analyze(argv[2])
         return 0

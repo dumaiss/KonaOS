@@ -1,9 +1,14 @@
+/* Layout ownership: kernel boot initializes mirrors and permanent page0/common
+ * regions; lifecycle owns process images; DAT/IRQ/driver gates own reserved
+ * stacks. Sizes below are reservations, not measured call-chain maxima.
+ * KOS_DAT_ENTRIES is eight per context (hardware.h), sixteen slots total. */
+
 /* Zephyr-80 Mk2 memory-map constants (C visible).
  *
  * The common page (architecture 2.7.2): DAT entries 7 and 15 name the
  * same SRAM page, so logical E000h-FFFFh is the same memory in the system
- * and the working bank.  It keeps the Mk1 common layout (architecture
- * 2.4) and adds the DAT state (see memory.inc).  Keep this file
+ * and the working bank. Common memory includes DAT state (see memory.inc).
+ * Keep this file
  * value-identical with memory.inc (parity-tested).
  */
 
@@ -18,8 +23,9 @@
 #define KOS_VIEW_VECTOR             0x0028u
 
 /* The system DAT after the boot: entry 0 the system page-0 image (a
- * caller's page 0 for a syscall crossing), entries 1-4 the nucleus pages,
- * never remapped, entries 5-6 the copy windows, entry 7 the common page
+ * caller's page 0 for a syscall crossing), entries 1-2 fixed nucleus pages,
+ * entries 3-4 selected cold code (or driver domain), entries 5-6 copy windows,
+ * entry 7 the common page
  * (see memory.inc). */
 #define KOS_NUCLEUS_BASE            0x2000u
 #define KOS_NUCLEUS_END             0xA000u
@@ -49,7 +55,7 @@
 #define KOS_COLD_FIRST_ROM_PAGE     0x03u
 #define KOS_COLD_FIRST_PAGE         0x43u
 
-/* The driver domain: the bank-6 layout on up to KOS_DRIVER_DOMAIN_PAGES
+/* The driver domain: logical driver layout on up to KOS_DRIVER_DOMAIN_PAGES
  * allocated pages, its pages 3-6 mapped at system entries
  * KOS_DRIVER_DOMAIN_FIRST_ENTRY onwards for a driver's code (see
  * memory.inc). */
@@ -57,7 +63,7 @@
 #define KOS_DRIVER_DOMAIN_FIRST_ENTRY 3u
 #define KOS_DRIVER_DOMAIN_ENTRIES   4u
 
-/* The driver stack: every driver call runs on it, below the ISR stack. */
+/* Fixed driver-call stack below ISR stack; IPC may use per-driver private stacks. */
 #define KOS_DRIVER_STACK_BASE       0x5D00u
 #define KOS_DRIVER_STACK_TOP        0x5F00u
 #define KOS_DRIVER_STACK_SIZE       0x0200u

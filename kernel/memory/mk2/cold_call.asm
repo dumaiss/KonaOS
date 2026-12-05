@@ -1,3 +1,7 @@
+; State ownership: cold_a/hl/target/ret are transient fixed scratch, cold_sp
+; and depth own eight four-byte software frames. Nested targets use frames in
+; LIFO order; IRQ paths never use the scratch. These are not Z80 stack frames.
+
 ; -----------------------------------------------------------------------------
 ; KonaOS cold-set calls: the Zephyr-80 Mk2 veneer runtime (architecture
 ; 2.7.6, config/residency-mk2.json).
@@ -49,7 +53,39 @@ COLD_DEPTH = 8
 
 	.area _CODE
 
+; ----------------------------------------------------------------------
+; Routine: kos_cold_call
+; Purpose:
+;   Execute generated cold descriptor and restore caller cold pages/results.
+; Entry:
+;   System context; veneer CALL return points to target word + two page
+;   bytes; caller A/HL/DE and stack arguments live.
+; Exit:
+;   Target A/DE/HL returned, entries3/4 restored, outer caller return
+;   consumed normally.
+; Clobbers:
+;   AF, BC, HL internally; target may clobber its normal ABI registers;
+;   IX/IY follow target convention, alternate sets unused by runtime.
+; Stack:
+;   Removes veneer descriptor PC and caller return, stores return in fixed
+;   4-byte frame, leaves stack arguments at direct-call positions. Does not
+;   switch SP.
+; Mapping:
+;   Runtime and frame state fixed, never in entries3/4; both remaps mirror-
+;   first.
+; Interrupts:
+;   Target inherits caller IFF; runtime does not DI/EI. IRQ paths must not
+;   use veneer scratch/frames; NMI never remaps.
+; Implementation walkthrough:
+;   1. Decode descriptor, save caller inputs/return and enforce depth<8
+;   (overflow panics). 2. Push return/pages to fixed veneer frame, map
+;   target set and call through cold_enter. 3. Save A/HL result, restore
+;   pages in reverse, pop frame/depth, rebuild caller return and restore
+;   result. DE is untouched by runtime; nonreturning targets rely on next
+;   dispatcher reset, no local unwind.
+; ----------------------------------------------------------------------
 kos_cold_call::
+	; Phase 1: decode veneer descriptor and save caller continuation/inputs.
 	ld	(cold_a),a
 	ld	(cold_hl),hl
 	pop	hl			; the veneer's target and pages
@@ -64,6 +100,7 @@ kos_cold_call::
 	pop	hl			; the caller's return address
 	ld	(cold_ret),hl
 	ld	a,(cold_depth)
+	; Phase 2: reject capacity overflow before claiming a frame.
 	cp	#COLD_DEPTH
 	jr	nc,cold_overflow
 	inc	a
@@ -82,15 +119,18 @@ kos_cold_call::
 	ld	(hl),a
 	inc	hl
 	ld	(cold_sp),hl
+	; Phase 3: map target pair only after caller return/pages are in fixed frame.
 	ld	a,c
 	KOS_DAT_SET KOS_COLD_FIRST_ENTRY
 	ld	a,b
 	KOS_DAT_SET KOS_COLD_FIRST_ENTRY+1
 	ld	a,(cold_a)
 	ld	hl,(cold_hl)
+	; Phase 4: target sees caller arguments; its return resumes fixed runtime.
 	call	cold_enter
 	ld	(cold_a),a
 	ld	(cold_hl),hl
+	; Phase 5: restore old pair in reverse and reconstruct caller return.
 	ld	hl,(cold_sp)
 	dec	hl
 	ld	a,(hl)
@@ -110,7 +150,25 @@ kos_cold_call::
 	ld	hl,(cold_hl)
 	ret
 
-; The target, entered with the caller's A and HL: only BC is used.
+; ----------------------------------------------------------------------
+; Routine: cold_enter
+; Purpose:
+;   Turn fixed target pointer into a RET-based indirect call.
+; Entry:
+;   cold_target valid, A/HL/DE caller inputs live.
+; Exit:
+;   Target sees direct-call argument layout; target RET resumes
+;   kos_cold_call.
+; Clobbers:
+;   BC only locally; target owns its ABI effects; alternate sets untouched.
+; Stack:
+;   Push target then RET consumes it; existing runtime CALL continuation
+;   remains below target stack arguments.
+; Mapping:
+;   Fixed entry, target set already mapped at entries3/4.
+; Interrupts:
+;   No IFF change or remap.
+; ----------------------------------------------------------------------
 cold_enter:
 	ld	bc,(cold_target)
 	push	bc
@@ -123,8 +181,23 @@ cold_overflow:
 cold_str_overflow:
 	.asciz	"cold-set calls nested too deep"
 
-; void kos_cold_reset(void);  empty the veneer stack (the syscall
-; dispatcher's entry).  Clobbers: AF, HL.
+; ----------------------------------------------------------------------
+; Routine: _kos_cold_reset
+; Purpose:
+;   Discard fixed veneer stack state at a nonreturning-chain boundary.
+; Entry:
+;   System mapping; no cold call expected to return.
+; Exit:
+;   cold_sp=base, cold_depth=0.
+; Clobbers:
+;   AF, HL; BC/DE/IX/IY and alternate sets untouched.
+; Stack:
+;   No SP switch; clears software frame ownership only.
+; Mapping:
+;   Fixed data and code remain visible.
+; Interrupts:
+;   No IFF change; not callable from IRQ/nested cold chain.
+; ----------------------------------------------------------------------
 _kos_cold_reset::
 	ld	hl,#cold_stack
 	ld	(cold_sp),hl

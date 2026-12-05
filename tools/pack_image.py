@@ -42,7 +42,7 @@ RST30_VECTOR = 0x0030
 # Budget ledger formats (tools/modpack.py prints the identical lines; a
 # host test pins the two against each other and against the linked map).
 # Architecture 9: nucleus fixed (required, overflow, stacks, room),
-# nucleus cold, the two bank-6 driver tiers and the
+# nucleus cold, native driver-domain tiers and the
 # common line for the permanently mapped window.
 DRIVER_HOT_LEDGER_LINE = "driver hot: %d bytes of %d"
 DRIVER_BOOT_LEDGER_LINE = "driver boot/bulk: %d bytes of %d"
@@ -50,7 +50,17 @@ DRIVER_MAPPED_LEDGER_LINE = "driver mapped: %d bytes of %d"
 
 
 def verify_rst30_stub(mem, symbols):
-    """Verify the page-zero vector: exactly JP kos_syscall_entry at 0030h."""
+    """Check the 0030h vector symbol and its JP-to-syscall bytes.
+
+    Args:
+        mem: Borrowed address-to-byte mapping; absent bytes read asFFh.
+        symbols: Borrowed linker symbol mapping, with kos_syscall_entry target.
+    Returns:
+        None after the vector address and all three bytes match.
+    Raises:
+        LayoutError: Vector symbol, target presence or little-endian JP differs.
+
+    Neither mapping is mutated; target bytes are masked to 16 bits."""
     vector = symbols.get("_kos_rst30_vector")
     if vector != RST30_VECTOR:
         raise LayoutError(
@@ -71,7 +81,13 @@ def verify_rst30_stub(mem, symbols):
 
 
 def verify_im2_guard(mem, symbols):
-    """FDFFh/FE00h must encode the linked irq_ff_unexpected address."""
+    """Check the linked IM2 page, guard and straddling unexpected-vector word.
+
+    mem is a borrowed address-to-byte map (missing bytes useFFh); symbols is
+    the borrowed linker symbol map. Return None when irq_vector_page=FD00h,
+    irq_vector_guard=FE00h and the little-endian word atFDFFh equals
+    irq_ff_unexpected. Raise LayoutError for any mismatch/missing symbol.
+    No input is mutated."""
     if symbols.get("irq_vector_page") != IRQ_VECTOR_BASE:
         raise LayoutError("irq_vector_page is not at FD00h")
     if symbols.get("irq_vector_guard") != 0xFE00:
@@ -86,12 +102,12 @@ def verify_im2_guard(mem, symbols):
 
 
 def common_usage(symbols):
-    """(code, data, used, capacity) bytes of packed permanent common memory.
+    """Return common (code,data,used,capacity) byte counts, or None if absent.
 
-    The two `l__` area sizes are the linked `_COMMON` and `_COMMON_DATA`
-    run; the fixed absolute reservations above it are declared separately
-    (docs/memory.md section 4).  Returns None when the map does not carry
-    them (synthetic host maps)."""
+    symbols is a borrowed wide-map symbol dictionary; s__COMMON, l__COMMON
+    and l__COMMON_DATA must all exist to produce a tuple. Raise LayoutError
+    if code+data exceeds theE000h..FCFFh capacity or COMMON_CEILING. This
+    checks sizes, not placement of the supplied base. Inputs remain unchanged."""
     base = symbols.get("s__COMMON")
     code = symbols.get("l__COMMON")
     data = symbols.get("l__COMMON_DATA")
@@ -112,28 +128,55 @@ def common_usage(symbols):
 
 
 def common_symbol_ledger(map_text):
-    """Attribute each common byte to its linked object and symbol interval.
+    """Attribute common bytes to linked objects and symbol intervals.
 
-    Relocatable objects appear in link order in the map's Files Linked
-    section.  Their area sizes preserve boundaries absent from the global
-    symbol table (including unlabelled prefixes and zero-byte end labels).
-    Aliases at one address share one interval, counted once.
-    """
+    Args:
+        map_text: Wide-map text including Files Linked and common area symbols.
+    Returns:
+        list[dict]: Area, logical address, byte count, object path and sorted
+            symbol aliases per interval, retaining object/area traversal order.
+    Raises:
+        LayoutError: A symbol offset leaves its area or object sizes disagree
+            with linked common totals.
+        KeyError: Required common base/size map symbols are missing.
+        OSError: A referenced .rel file cannot be read.
+    Side effects:
+        Reads .rel paths exactly as recorded, relative to the process directory.
+    Algorithm:
+        Seed per-area positions from the map, then read linked objects in order.
+        Flush each .rel area at its successor/end, partitioning sorted offsets
+        into intervals; aliases share an interval and zero prefixes are retained.
+        Compare final per-area positions with map totals before returning rows.
+        Failure discards the local ledger; no output file is written."""
+    # Phase 1: Establish map bases and link-order object ownership.
     symbols = parse_map_symbols(map_text)
     objects = re.findall(r"^(.+\.rel)\s+\[\s*\S+\s*\]\s*$",
                          map_text, re.MULTILINE)
     positions = {area: symbols["s_" + area]
                  for area in ("_COMMON", "_COMMON_DATA")}
     rows = []
+    # Phase 2: Read each object and flush its common-area intervals.
     for filename in objects:
         area, size, names = None, 0, {}
 
         def emit():
+            """Append intervals for the enclosing object's current common area.
+
+            Reads filename,area,size,names and mutates captured rows, positions and
+            names (adding offset 0). Skips other/empty areas. Symbol aliases are sorted,
+            zero-byte end labels remain rows, and positions advances by size only after
+            all intervals append. LayoutError on out-of-area offsets may leave local
+            rows partially populated; the enclosing routine then abandons them.
+            Algorithm:
+                Establish base and prefix boundary, emit sorted adjacent intervals, then
+                advance the area's next-object base; no filesystem operation occurs."""
             if area not in positions or not size:
                 return
+            # Phase 1: Include the unlabelled prefix before sorting boundaries.
             base = positions[area]
             names.setdefault(0, [])
             starts = sorted(names)
+            # Phase 2: Emit each alias group once, checking interval bounds.
             for index, offset in enumerate(starts):
                 end = starts[index + 1] if index + 1 < len(starts) else size
                 if offset > size or end > size:
@@ -141,6 +184,7 @@ def common_symbol_ledger(map_text):
                 rows.append(dict(area=area, address=base + offset,
                                  bytes=end - offset, object=filename,
                                  symbols=sorted(names[offset])))
+            # Phase 3: Advance only after the whole area has been attributed.
             positions[area] += size
 
         for line in Path(filename).read_text().splitlines():
@@ -153,6 +197,7 @@ def common_symbol_ledger(map_text):
                 if match:
                     names.setdefault(int(match[2], 16), []).append(match[1])
         emit()
+    # Phase 3: Refuse a ledger whose object totals differ from the link map.
     for area, end in positions.items():
         if end != symbols["s_" + area] + symbols["l_" + area]:
             raise LayoutError("common ledger object sizes disagree with %s" % area)
@@ -160,9 +205,19 @@ def common_symbol_ledger(map_text):
 
 
 def load_driver_plan(build_dir):
-    """The bank-6 driver set's ledger from <build_dir>/modules/
-    drivers.plan.json (tools/modpack.py drivers), or None for a
-    synthetic build without one (the driver ledger then reports zeros)."""
+    """Read a driver-set plan from build_dir/modules/drivers.plan.json.
+
+    Args:
+        build_dir: Build directory path, or None for synthetic maps.
+    Returns:
+        dict or None: Parsed plan; None for absent directory argument or file.
+    Raises:
+        LayoutError: nucleus omits a hot/boot usage or capacity field.
+        OSError: Reading an existing file fails.
+        ValueError: JSON is malformed.
+
+    The file is closed after parsing; no schema/type validation beyond required
+    nucleus fields and no output writes are performed."""
     if build_dir is None:
         return None
     path = Path(build_dir) / "modules" / "drivers.plan.json"
@@ -179,11 +234,10 @@ def load_driver_plan(build_dir):
 
 
 def _z80_length_table():
-    """Primary opcode lengths shared with tests/ledger_copy_residency.py.
+    """Return 256 immutable primary-opcode lengths in bytes.
 
-    Its native instruction trace resolves prefixes and indexed displacement
-    bytes separately, using this table and _INDEX_DISPLACEMENT.
-    """
+    Unknown/default entries are 1; immediate forms are 2 or 3. Prefix and indexed
+    displacement decoding is a consumer responsibility, not included here."""
     lengths = bytearray(1 for _ in range(256))
     for op in (0x01, 0x11, 0x21, 0x31, 0x22, 0x2A, 0x32, 0x3A,
                0xC2, 0xC3, 0xC4, 0xCA, 0xCC, 0xCD, 0xD2, 0xD4, 0xDA,
@@ -228,6 +282,19 @@ MK2_PAGE = 0x2000
 
 
 def mk2_layout(memory_inc):
+    """Read numeric memory.inc assignments and return their name/value mapping.
+
+    Args:
+        memory_inc: Readable path with decimal/0x numeric assignments; text after
+            semicolon is ignored. Expressions are not evaluated.
+    Raises:
+        LayoutError: One of the required image/store/nucleus/copy/cold names is absent.
+        OSError: Input cannot be read.
+        ValueError: A recognized numeric prefix cannot be parsed with base 0.
+
+    The expression is matched by numeric prefix, not anchored at line end.
+    Later recognized assignments overwrite earlier values. Required names are
+    checked, but geometry relationships are validated by pack_mk2."""
     values = {}
     for line in Path(memory_inc).read_text().splitlines():
         match = re.match(r"\s*([A-Za-z_]\w*)\s*=\s*(0[xX][0-9a-fA-F]+|\d+)",
@@ -247,7 +314,36 @@ def mk2_layout(memory_inc):
 
 
 def pack_mk2(ihx_text, map_text, romfs, memory_inc):
-    """The Mk2 512 KiB image and its layout facts (a dict)."""
+    """Build an FFh-filled physical ROM image and return (bytes,layout_facts).
+
+    Args:
+        ihx_text: Intel HEX text; high 16 address bits identify cold sets.
+        map_text: Wide-map text containing fixed vector symbols.
+        romfs: Borrowed nonempty recovery container bytes, at least 16 bytes; its
+            full content is validated by romfspack, not this routine.
+        memory_inc: Path providing numeric ROM/layout declarations.
+    Returns:
+        tuple: Immutable image bytes and a dict of linked/recovery byte counts,
+            recovery first/last physical pages and capacity bytes.
+    Raises:
+        LayoutError: Layout/vector/address/copy-window/recovery extent refusal.
+        OSError: memory_inc cannot be read.
+        ValueError: Layout integer parsing fails.
+        IndexError: Malformed short IHX or inconsistent ROM geometry reaches
+            indexed data/image access before a later layout check.
+    Side effects:
+        Reads memory_inc; writes no output file and mutates no supplied input.
+    Invariants:
+        Physical pages are 2000h bytes. Set 0 addresses retain their ROM offsets;
+        cold set n >= 1 uses (cold_first_rom_page+2*n+logical_page-cold_first_entry).
+        Unwritten bytes remain FFh. Recovery begins at first_page*2000h.
+    Algorithm:
+        Validate layout and fixed vectors before establishing loaded pages. Place
+        linked bytes in ascending address order, rejecting unowned logical pages.
+        Check cold-page copy-window bounds before accepting recovery extents.
+        Copy recovery bytes only after all size/overlap checks; return local
+        buffers as immutable data. Failure has no filesystem rollback to perform."""
+    # Phase 1: Validate geometry and fixed vectors before placing bytes.
     lay = mk2_layout(memory_inc)
     if lay["KOS_ROMFS_WINDOW_SIZE"] != MK2_PAGE:
         raise LayoutError("the Mk2 store window is one 8 KiB page")
@@ -260,6 +356,7 @@ def pack_mk2(ihx_text, map_text, romfs, memory_inc):
         raise LayoutError("reset vector must begin with DI")
     if symbols.get("_kos_rst30_end") != RST30_VECTOR + 3:
         raise LayoutError("RST 30h vector must be exactly 3 bytes")
+    # Phase 2: Place sorted linked addresses in owned physical ROM pages.
     loaded = {0, lay["KOS_DAT_COPY_DST_ENTRY"] + 1}
     loaded |= set(range(lay["KOS_NUCLEUS_FIRST_ENTRY"],
                         lay["KOS_NUCLEUS_FIRST_ENTRY"] +
@@ -290,6 +387,7 @@ def pack_mk2(ihx_text, map_text, romfs, memory_inc):
         raise LayoutError("the linked image reaches ROM page %02Xh, past "
                           "its %d pages" % (max(rom_pages),
                                             lay["KOS_ROM_IMAGE_PAGES"]))
+    # Phase 3: Ensure cold-set ROM pages belong to the copy-window slots.
     for index in range(1, sets):
         first = lay["KOS_COLD_FIRST_ROM_PAGE"] + 2 * index
         if first < lay["KOS_DAT_COPY_SRC_ENTRY"] or \
@@ -297,6 +395,7 @@ def pack_mk2(ihx_text, map_text, romfs, memory_inc):
             raise LayoutError("cold set %d's ROM pages %02Xh-%02Xh are "
                               "not the copy windows' free pages"
                               % (index, first, first + 1))
+    # Phase 4: Validate the recovery extent before touching its destination.
     if not romfs:
         raise LayoutError("recovery.romfs is empty")
     if len(romfs) < ROMFS_HEADER_SIZE:
@@ -311,6 +410,7 @@ def pack_mk2(ihx_text, map_text, romfs, memory_inc):
     if len(romfs) > capacity:
         raise LayoutError("recovery store is %d bytes, capacity %d"
                           % (len(romfs), capacity))
+    # Phase 5: Copy recovery bytes and return immutable image/facts.
     image[first:first + len(romfs)] = romfs
     return bytes(image), {
         "image_bytes": len(mem),
@@ -322,9 +422,16 @@ def pack_mk2(ihx_text, map_text, romfs, memory_inc):
     }
 
 
+# Contract: argv contains exactly five path strings: IHX, map, recovery, output,
+# memory include. Return 2 for arity, 1 for LayoutError, 0 after publication.
+# Read/JSON/key errors propagate. Build image and ledger before writing output;
+# output BIN is written before sibling .common.json, so a later failure can leave
+# a new BIN with old/missing ledger. Writes are neither atomic nor rolled back.
+# The usage docstring is runtime output and stays byte-exact.
 def main_mk2(argv):
     """pack_image.py --board mk2 <ihx> <map> <recovery.romfs> <out.bin>
     <memory.inc>"""
+    # Phase 1: Admit positional paths, then prepare full image and ledger before writes.
     if len(argv) != 5:
         print(main_mk2.__doc__, file=sys.stderr)
         return 2
@@ -337,9 +444,11 @@ def main_mk2(argv):
     except LayoutError as exc:
         print("pack_image.py: layout error: %s" % exc, file=sys.stderr)
         return 1
+    # Phase 2: Publish BIN before ledger; later failure does not roll BIN back.
     Path(out_path).write_bytes(image)
     Path(out_path).with_suffix(".common.json").write_text(
         json.dumps(ledger, indent=2) + "\n")
+    # Phase 3: Report accepted byte/hash/placement facts after both writes.
     print("pack_image.py: mk2 %d bytes, sha256 %s"
           % (len(image), hashlib.sha256(image).hexdigest()))
     print("pack_image.py: mk2 romfs %d bytes in ROM pages %02Xh-%02Xh "
@@ -355,6 +464,11 @@ def main_mk2(argv):
 
 
 def main(argv):
+    """Dispatch argv (including program name) to the Mk 2 command-line packer.
+
+    Strip an optional leading --board mk2 pair; all remaining arguments use
+    main_mk2's five-path form. Return its 0/1/2 status and propagate uncaught
+    filesystem/parse errors. Output and file publication are owned by main_mk2."""
     if len(argv) >= 3 and argv[1:3] == ["--board", "mk2"]:
         return main_mk2(argv[3:])
     return main_mk2(argv[1:])

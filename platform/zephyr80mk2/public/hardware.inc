@@ -1,3 +1,8 @@
+; Constant ownership: mirror hardware.h values for assembly consumers; no
+; storage or implicit I/O. Physical DAT pages are 8 KiB, eight entries per
+; context. Device owners implement serialization, waits and failure handling;
+; polling budgets are iterations, not unconditional elapsed-time guarantees.
+
 ; -----------------------------------------------------------------------------
 ; Zephyr-80 Mk2 hardware constants (assembly visible): the LS612 DAT mapper
 ; (architecture 2.7.2, 2.7.4).

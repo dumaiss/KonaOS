@@ -1,4 +1,5 @@
-/* KonaOS platform interface.
+/*
+ * KonaOS platform interface.
  *
  * This header is the single platform entry point kernel code needs: public
  * fixed-width types plus the Zephyr-80 constant headers that belong under
@@ -15,7 +16,13 @@
 #include "memory.h"
 #include "irq.h"
 
-/* Platform constants are declarative. DAT mapping operations live in
- * kernel/memory/mk2/map_ops.inc and their C interface in pages.h. */
+/**
+ * Kernel-only aggregate; types/constants have static header lifetime and
+ * no runtime state or initialized ownership. Hardware and memory values are
+ * defined in the included platform headers, not duplicated here.
+ *
+ * Platform constants are declarative. DAT mapping operations live in
+ * kernel/memory/mk2/map_ops.inc and their C interface in pages.h.
+ */
 
 #endif /* KONAOS_PLATFORM_H */

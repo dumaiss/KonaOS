@@ -1,3 +1,9 @@
+/* Constant ownership: paired C/assembly platform definitions, no storage.
+ * DAT page ids are physical 8-KiB pages, eight logical entries per selected
+ * context. Port masks/register words are hardware vocabulary; the owning
+ * driver implements serialization, waits and error policy. Poll counts are
+ * iteration budgets rather than unconditional wall-clock guarantees. */
+
 /* Zephyr-80 Mk2 hardware constants (C visible): the LS612 DAT mapper
  * (architecture 2.7.2, 2.7.4).
  *
@@ -364,27 +370,37 @@
  * prescaler 256, falling edge, automatic trigger, time constant follows,
  * then the constant. */
 #define KOS_CTC0_VECTOR_BASE        0x00u
+/**
+ * CTC control word: software reset plus control marker; stops a physical
+ * channel without changing CPU IFF.
+ */
 #define KOS_CTC_RESET               (KOS_CTC_CTRL_SOFT_RESET | \
                                      KOS_CTC_CTRL_CONTROL_WORD)
+/**
+ * Timer2 tick control: IRQ enabled, /256 prescale, time-constant follows,
+ * automatic timer mode; pair with KOS_CTC2_TIME_CONSTANT.
+ */
 #define KOS_CTC2_CONTROL_TIMER      (KOS_CTC_CTRL_INTERRUPT_ENABLE | \
                                      KOS_CTC_CTRL_PRESCALER_256 | \
                                      KOS_CTC_CTRL_TIME_CONSTANT | \
                                      KOS_CTC_CTRL_CONTROL_WORD)
 #define KOS_CTC2_TIME_CONSTANT      250u
 
-/* CTC3 event-timer programming (physical channel 3, port 43h): the timer
- * driver's second channel, timer mode on the same 10 MHz clock and 256
- * prescaler, loaded once per deadline for the final stretch.  Every load
- * is reset, control word and constant (the software-reset bit restarts
- * the channel from any state, including the power-on one); a constant of
- * 0 means 256 counts, the longest single load (KOS_CTC3_REACH). */
+/**
+ * CTC3 event load control for physical channel 3, port 43h: timer mode on
+ * the 10 MHz system clock with /256 prescaler. Each deadline load writes
+ * reset/control then time constant; software reset restarts from any state.
+ * Constant 0 means 256 counts, the KOS_CTC3_REACH maximum single load.
+ * Driver owns deadline scheduling and rearm.
+ */
 #define KOS_CTC3_CONTROL_LOAD       (KOS_CTC2_CONTROL_TIMER | \
                                      KOS_CTC_CTRL_SOFT_RESET)
 #define KOS_CTC3_REACH              256u
 
-/* CTC0 interrupt test programming (physical channel 0 only): reset, then
- * arm the constant.  The CTC0 vector mapping is declared in irq.h; the
- * bank-7 ISR stack bounds in memory.h. */
+/**
+ * CTC0 control for interrupt test programming; reset, IRQ enable, /256 and
+ * following constant. Production uses only its reset path.
+ */
 #define KOS_CTC0_CONTROL_TEST       (KOS_CTC_CTRL_INTERRUPT_ENABLE | \
                                      KOS_CTC_CTRL_PRESCALER_256 | \
                                      KOS_CTC_CTRL_TIME_CONSTANT | \

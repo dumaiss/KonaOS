@@ -1,4 +1,5 @@
-/* KonaOS Mk2 extended-memory, segment and view syscalls.
+/*
+ * KonaOS Mk2 extended-memory, segment and view syscalls.
  *
  * Objects are process-owned lists of 8 KiB pages. Allocation counts bytes
  * or KOS_XMEM_FLAG_UNITS; I/O uses 24-bit offsets and copies directly
@@ -7,7 +8,8 @@
  * generation and reject stale or foreign owners before changing state.
  * Loader segments retain their id, kind and zone; each CODE segment has
  * a pinned view. DATA views are prepared against a declared zone and
- * opened/closed through RST 28h. Reserved operations 25h/27h return ENOSYS. */
+ * opened/closed through RST 28h. Reserved operations 25h/27h return ENOSYS.
+ */
 
 
 #include "kos/syscall.h"
@@ -22,6 +24,11 @@
 #include "diag.h"
 #include "xmem.h"
 
+/*
+ * Pool bounds and handle encoding are private to serialized object state.
+ * Generation zero is invalid; handle >> 4 selects one of 32 rows (bits 4..8).
+ * Page count is capacity, not requested-byte initialization.
+ */
 #define XMEM_MAX_OBJECTS 32u
 /* Generations 1..7: the object handle is (index << 4) | generation. */
 #define XMEM_GENERATIONS 8u
@@ -33,6 +40,13 @@
 #define XMEM_SEG_KIND(seg) ((uint8_t)((seg) >> 4))
 #define XMEM_SEG_ID(seg)   ((uint8_t)((seg) & 0x0Fu))
 
+/**
+ * Private packed 26-byte cold-set-1 object row. used publishes lifetime; pid
+ * owns allocated count pages and gen wraps 1..7. requested is bytes or units
+ * per flags; seg packs kind/id and zone distinguishes bound segment. Views
+ * reference table index, so views must be invalidated before row/pages reuse;
+ * page contents are undefined on allocation.
+ */
 struct xmem_object {
 	uint8_t  used;
 	uint8_t  pid;      /* owner */
@@ -47,6 +61,11 @@ struct xmem_object {
 	uint8_t  zone;     /* SEGMENT: its row's zone id; 0 unbound    */
 };
 
+/**
+ * Serialized cold-set-1 object pool, zero-initialized unused. Page allocator
+ * owns physical ownership accounting; object row owns handle generation and
+ * segment metadata. Raw row pointers cannot survive cold-set eviction.
+ */
 static struct xmem_object xmem_table[XMEM_MAX_OBJECTS];
 
 #if defined(__SDCC)
@@ -69,6 +88,12 @@ _Static_assert(KOS_VIEW_PAGES == 6u && KOS_ZONES_MAX == EXE_ZONES_MAX,
 	       "a view shows at most a whole zone");
 #endif
 
+/**
+ * Resolve nonzero bounded handle index/generation for pid; return borrowed
+ * live row or NULL for free/stale/foreign handle. Generations wrap 1..7, so
+ * identifiers are not globally unique forever. Caller stays in object cold
+ * set while using row.
+ */
 static struct xmem_object *xmem_lookup(uint16_t handle, uint8_t pid)
 {
 	struct xmem_object *obj;
@@ -84,7 +109,10 @@ static struct xmem_object *xmem_lookup(uint16_t handle, uint8_t pid)
 	return obj;
 }
 
-/* The first free entry, or XMEM_MAX_OBJECTS. */
+/**
+ * Return first unused object-table index or XMEM_MAX_OBJECTS sentinel. Does
+ * not reserve it; caller serializes lookup and publication.
+ */
 static uint8_t xmem_free_index(void)
 {
 	uint8_t index;
@@ -97,9 +125,13 @@ static uint8_t xmem_free_index(void)
 	return index;
 }
 
-/* Take `count` pages for `pid` into entry `index` (all or none), the next
- * generation, and no mapping yet; `requested` is what the caller asked
- * for.  0 or -KOS_ENOSPC. */
+/**
+ * For free index and supported pid, allocate count pages all-or-none, then
+ * advance generation 1..7 and publish used/owner/count/requested with seg=0.
+ * Return zero or -ENOSPC; caller sets flags/type/zone before exposure and
+ * contents remain undefined. Table/pages share object lifetime; no mapping is
+ * opened.
+ */
 static int xmem_take(uint8_t index, uint8_t pid, uint8_t count,
 		     uint16_t requested)
 {
@@ -120,7 +152,12 @@ static int xmem_take(uint8_t index, uint8_t pid, uint8_t count,
 	return 0;
 }
 
-/* Release one object: its pages, its entry. */
+/**
+ * Release live object index pages then mark unused, preserving generation for
+ * reuse. Caller first invalidates its prepared views and ensures no live
+ * mapping refers to pages. No owner/index validation or view cleanup is
+ * performed here.
+ */
 static void xmem_drop(uint8_t index)
 {
 	struct xmem_object *obj = &xmem_table[index];
@@ -129,6 +166,20 @@ static void xmem_drop(uint8_t index)
 	obj->used = 0u;
 }
 
+/**
+ * Validate caller block/pid, nonzero size and units-only flags, then find
+ * table row and allocate rounded pages or requested units. Publish owned
+ * generation handle; EINVAL covers invalid arguments and ENOSPC covers
+ * capacity, oversized request or row exhaustion. Contents are undefined and
+ * allocation creates no view/mapping.
+ *
+ * Implementation walkthrough:
+ * 1. Validate pid/block/size/flags before allocator state can change.
+ * 2. Derive page count and size limit using requested byte or page-unit
+ * interpretation.
+ * 3. Reserve pages all-or-none and publish object metadata/handle; no mapping or
+ * initialization.
+ */
 void kos_xmem_alloc(uint16_t block)
 {
 	struct kos_xmem_alloc_args *args = (struct kos_xmem_alloc_args *)block;
@@ -140,6 +191,7 @@ void kos_xmem_alloc(uint16_t block)
 	uint16_t limit;
 	uint8_t count;
 
+	/* Phase 1: Validate pid/block/size/flags before allocator state can change. */
 	if (!kos_syscall_block_ok(block, sizeof(*args)) ||
 	    pid >= PROCESS_TABLE_SIZE) {
 		kos_syscall_error(KOS_EINVAL);
@@ -152,6 +204,9 @@ void kos_xmem_alloc(uint16_t block)
 		kos_syscall_error(KOS_EINVAL);
 		return;
 	}
+	/* Phase 2: Derive page count and size limit using requested byte or page-unit
+	 * interpretation.
+	 */
 	if ((flags & KOS_XMEM_FLAG_UNITS) != 0u) {
 		limit = KOS_XMEM_MAX_UNITS;
 		count = (uint8_t)size;
@@ -160,6 +215,9 @@ void kos_xmem_alloc(uint16_t block)
 		count = (uint8_t)((size >> KOS_DAT_PAGE_SHIFT) +
 				  ((size & (KOS_DAT_PAGE_SIZE - 1u)) != 0u));
 	}
+	/* Phase 3: Reserve pages all-or-none and publish object metadata/handle; no
+	 * mapping or initialization.
+	 */
 	index = xmem_free_index();
 	if (size > limit || index == XMEM_MAX_OBJECTS ||
 	    xmem_take(index, pid, count, size) != 0) {
@@ -172,11 +230,19 @@ void kos_xmem_alloc(uint16_t block)
 	kos_syscall_success((uint16_t)(((uint16_t)index << 4) | obj->gen));
 }
 
-/* One loader segment (kernel/process/exec.c), placed before the program
- * runs: an object of type SEGMENT holding the segment from offset 0, with
- * its kind, container id and zone id (kernel/syscall/xmem.h).  The pages
- * are copied to `pages` (the loader's buffer: common or stack memory,
- * seen from this cold set). */
+/**
+ * Loader-only segment allocation for supported pid/id/kind/zone/nonzero size.
+ * Return zero, -EINVAL or -ENOSPC with nothing held on failure; on success
+ * copy allocated page ids into writable pages (at least eight bytes,
+ * common/stack across cold-set crossing). Store SEGMENT metadata; no
+ * duplicate-id or full zone-fit validation here, because loader validates
+ * rows. Segment pages live until process teardown.
+ *
+ * Implementation walkthrough:
+ * 1. Validate loader metadata before selecting object slot.
+ * 2. Allocate rounded segment pages; refusal holds no object.
+ * 3. Publish segment metadata and copy page ids to stable caller stack output.
+ */
 int kos_xmem_segment_alloc(uint8_t pid, uint8_t id, uint8_t kind,
 			   uint8_t zone, uint16_t size, uint8_t *pages)
 {
@@ -184,12 +250,14 @@ int kos_xmem_segment_alloc(uint8_t pid, uint8_t id, uint8_t kind,
 	uint8_t index;
 	uint8_t i;
 
+	/* Phase 1: Validate loader metadata before selecting object slot. */
 	if (pid >= PROCESS_TABLE_SIZE || id == 0u || id > EXE_MAX_SEGMENTS ||
 	    size == 0u || zone > KOS_ZONES_MAX ||
 	    (kind != EXE_SEG_KIND_DATA &&
 	     (kind != EXE_SEG_KIND_CODE || zone == 0u))) {
 		return -KOS_EINVAL;
 	}
+	/* Phase 2: Allocate rounded segment pages; refusal holds no object. */
 	index = xmem_free_index();
 	if (index == XMEM_MAX_OBJECTS ||
 	    xmem_take(index, pid,
@@ -198,6 +266,9 @@ int kos_xmem_segment_alloc(uint8_t pid, uint8_t id, uint8_t kind,
 		      size) != 0) {
 		return -KOS_ENOSPC;
 	}
+	/* Phase 3: Publish segment metadata and copy page ids to stable caller stack
+	 * output.
+	 */
 	obj = &xmem_table[index];
 	obj->flags = KOS_XMEM_FLAG_NONE;
 	obj->type = KOS_XMEM_TYPE_SEGMENT;
@@ -209,7 +280,11 @@ int kos_xmem_segment_alloc(uint8_t pid, uint8_t id, uint8_t kind,
 	return 0;
 }
 
-/* The live segment `id` of `pid`, its entry index in `*index`, or null. */
+/**
+ * Find first live segment with matching pid/id and write its table index to
+ * nonnull index on success. Return borrowed cold row or NULL without touching
+ * index. Caller validates pid before indexing process state later.
+ */
 static struct xmem_object *xmem_segment_find(uint8_t pid, uint8_t id,
 					     uint8_t *index)
 {
@@ -227,7 +302,10 @@ static struct xmem_object *xmem_segment_find(uint8_t pid, uint8_t id,
 	return (struct xmem_object *)0;
 }
 
-/* The first free view record, or KOS_VIEW_MAX. */
+/**
+ * Return first view whose low live generation is zero, or KOS_VIEW_MAX. No
+ * reservation or mapping occurs; serialized caller owns publication.
+ */
 static uint8_t xmem_view_free(void)
 {
 	uint8_t index;
@@ -240,7 +318,10 @@ static uint8_t xmem_view_free(void)
 	return index;
 }
 
-/* Record `index`'s next generation (1-7, never its last one). */
+/**
+ * Compute next 1..7 generation from free view saved-last bits. Wrap is
+ * intentional and not perpetual uniqueness; index is caller-validated.
+ */
 static uint8_t xmem_view_gen(uint8_t index)
 {
 	uint8_t gen = (uint8_t)(((kos_views[index].gen >> KOS_VIEW_LAST_SHIFT) &
@@ -249,6 +330,21 @@ static uint8_t xmem_view_gen(uint8_t index)
 	return (gen > KOS_VIEW_GEN_MASK) ? 1u : gen;
 }
 
+/**
+ * Resolve owned CODE segment, validate declared CODE zone/width and obtain
+ * free view. Build zone-width pages from segment followed by home backing;
+ * publish pinned OPEN|CODE generation and return view id. Return
+ * -EINVAL/-ENOSPC before publication on refusal. This is a persistent
+ * descriptor pin, not an active CODE invocation or immediate DAT remap.
+ *
+ * Implementation walkthrough:
+ * 1. Resolve owned CODE segment and validate bound zone before selecting a free
+ * view.
+ * 2. Refuse table exhaustion before any live descriptor publication.
+ * 3. Fill full-zone backing, then publish pinned OPEN|CODE descriptor and
+ * generation
+ * id.
+ */
 int kos_xmem_code_view(uint8_t pid, uint8_t id)
 {
 	struct xmem_object *obj;
@@ -262,6 +358,9 @@ int kos_xmem_code_view(uint8_t pid, uint8_t id)
 	uint8_t gen;
 	uint8_t i;
 
+	/* Phase 1: Resolve owned CODE segment and validate bound zone before selecting a
+	 * free view.
+	 */
 	obj = (pid < PROCESS_TABLE_SIZE)
 		? xmem_segment_find(pid, id, &object)
 		: (struct xmem_object *)0;
@@ -276,10 +375,14 @@ int kos_xmem_code_view(uint8_t pid, uint8_t id)
 	if (EXE_ZONE_USE(plan) != EXE_ZONE_USE_CODE || obj->count > width) {
 		return -KOS_EINVAL;
 	}
+	/* Phase 2: Refuse table exhaustion before any live descriptor publication. */
 	index = xmem_view_free();
 	if (index == KOS_VIEW_MAX) {
 		return -KOS_ENOSPC;
 	}
+	/* Phase 3: Fill full-zone backing, then publish pinned OPEN|CODE descriptor and
+	 * generation id.
+	 */
 	view = &kos_views[index];
 	own = &kos_dat_images[pid][first];
 	for (i = 0u; i < width; ++i) {
@@ -296,9 +399,13 @@ int kos_xmem_code_view(uint8_t pid, uint8_t id)
 	return (int)(uint8_t)((uint8_t)(index << 3) | gen);
 }
 
-/* The prepared views of object `index` (prepare checks the owner, so
- * they are its owner's).  `release` 0: returns 1 when one of them is
- * open.  `release` 1: frees them all, their ids stale; returns 0. */
+/**
+ * Scan live views naming object-table index. release=0 reports 1 at first
+ * OPEN pin and otherwise zero without mutation; release!=0 invalidates all
+ * matching generations, preserving last bits. Caller ensures object
+ * identity/ownership and no open mappings before release mode; no
+ * DAT/activation unwind occurs.
+ */
 static uint8_t xmem_views_drop(uint8_t index, uint8_t release)
 {
 	struct kos_view *view = kos_views;
@@ -321,12 +428,30 @@ static uint8_t xmem_views_drop(uint8_t index, uint8_t release)
 	return 0u;
 }
 
+/**
+ * Validate current-owner RUNTIME handle; SEGMENT objects are exit-only.
+ * Refuse EBUSY if any referring view is OPEN (including pinned CODE
+ * semantics), otherwise invalidate prepared views before freeing pages and
+ * publish zero. EINVAL covers invalid block/handle/type; caller map is not
+ * altered here.
+ *
+ * Implementation walkthrough:
+ * 1. Validate block and current-owner runtime object; loader segment lifetime is
+ * exit-only.
+ * 2. Probe every referring view first; EBUSY preserves all descriptors and object
+ * pages.
+ * 3. Invalidate prepared descriptors only after probe succeeds, then free
+ * pages/row.
+ */
 void kos_xmem_free(uint16_t block)
 {
 	struct kos_xmem_free_args *args = (struct kos_xmem_free_args *)block;
 	struct xmem_object *obj;
 	uint8_t index;
 
+	/* Phase 1: Validate block and current-owner runtime object; loader segment
+	 * lifetime is exit-only.
+	 */
 	if (!kos_syscall_block_ok(block, sizeof(*args))) {
 		kos_syscall_error(KOS_EINVAL);
 		return;
@@ -339,22 +464,39 @@ void kos_xmem_free(uint16_t block)
 		return;
 	}
 	index = (uint8_t)(args->handle >> 4);
-	/* An open view of the object keeps it: closing a view below the top
-	 * of its zone would break the zone's order and live pointers. */
+	/*
+	 * An open view of the object keeps it: closing a view below the top
+	 * of its zone would break the zone's order and live pointers.
+	 */
+	/* Phase 2: Probe every referring view first; EBUSY preserves all descriptors and
+	 * object pages.
+	 */
 	if (xmem_views_drop(index, 0u) != 0u) {
 		kos_syscall_error(KOS_EBUSY);
 		return;
 	}
+	/* Phase 3: Invalidate prepared descriptors only after probe succeeds, then free
+	 * pages/row.
+	 */
 	(void)xmem_views_drop(index, 1u);
 	xmem_drop(index);
 	kos_syscall_success(0);
 }
 
-/* SYS_XMEM_READ (`to_caller` set) and SYS_XMEM_WRITE: every range is
- * checked in 24 bits, then one direct copy between the two page lists,
- * the object's from the page its offset names.  The caller's buffer is
- * below 0E000h, so a request that starts in a page with eight or more
- * pages behind it always fits. */
+/**
+ * Validate reserved byte, owned handle, 24-bit offset and nonzero caller-
+ * buffer range against rounded page capacity. Zero length permits end-of-
+ * object offset and ignores buffer validity. Copy directly via object/caller
+ * page lists and publish length; all checked refusals use EINVAL, no partial
+ * failure is reported by copy primitive. Contents beyond requested size but
+ * within allocated pages are accessible.
+ *
+ * Implementation walkthrough:
+ * 1. Validate request and owned handle, preserving zero-length buffer exception.
+ * 2. Derive object page/remainder from 24-bit offset and reject capacity overflow.
+ * 3. Copy across stable object/caller page lists, then publish byte count; no
+ * recoverable copy error.
+ */
 static void xmem_transfer(uint16_t block, uint8_t to_caller)
 {
 	struct kos_xmem_io_args *args = (struct kos_xmem_io_args *)block;
@@ -365,6 +507,9 @@ static void xmem_transfer(uint16_t block, uint8_t to_caller)
 	uint8_t page;
 	uint8_t left;
 
+	/* Phase 1: Validate request and owned handle, preserving zero-length buffer
+	 * exception.
+	 */
 	if (!kos_syscall_block_ok(block, sizeof(*args)) ||
 	    args->reserved != 0u) {
 		kos_syscall_error(KOS_EINVAL);
@@ -379,8 +524,13 @@ static void xmem_transfer(uint16_t block, uint8_t to_caller)
 		kos_syscall_error(KOS_EINVAL);
 		return;
 	}
-	/* offset >> 13 and offset & 1FFFh of the 24-bit offset; a high byte
-	 * of 4 or more is past the largest object. */
+	/*
+	 * offset >> 13 and offset & 1FFFh of the 24-bit offset; a high byte
+	 * of 4 or more is past the largest object.
+	 */
+	/* Phase 2: Derive object page/remainder from 24-bit offset and reject capacity
+	 * overflow.
+	 */
 	page = (uint8_t)((args->offset_high << 3) |
 			 (args->offset >> KOS_DAT_PAGE_SHIFT));
 	within = args->offset & (KOS_DAT_PAGE_SIZE - 1u);
@@ -396,6 +546,9 @@ static void xmem_transfer(uint16_t block, uint8_t to_caller)
 		kos_syscall_error(KOS_EINVAL);
 		return;
 	}
+	/* Phase 3: Copy across stable object/caller page lists, then publish byte count;
+	 * no recoverable copy error.
+	 */
 	if (to_caller != 0u) {
 		kos_pages_copy(obj->pages + page, within, kos_caller_map(),
 			       buffer, length);
@@ -406,16 +559,32 @@ static void xmem_transfer(uint16_t block, uint8_t to_caller)
 	kos_syscall_success(length);
 }
 
+/**
+ * Invoke shared transfer with object as source and caller map as destination.
+ * Shared implementation owns validation, copy-window effects and result
+ * publication.
+ */
 void kos_xmem_read(uint16_t block)
 {
 	xmem_transfer(block, 1u);
 }
 
+/**
+ * Invoke shared transfer with caller map as source and owned object as
+ * destination. Shared implementation owns validation, copy-window effects and
+ * result publication.
+ */
 void kos_xmem_write(uint16_t block)
 {
 	xmem_transfer(block, 0u);
 }
 
+/**
+ * Validate block/owned handle/output then copy eight-byte
+ * requested/allocated/flags/type record to caller mapping. Allocated is in
+ * pages for UNITS, bytes otherwise. Publish zero/EINVAL; record is stable
+ * stack storage across page-copy windows, no activation occurs.
+ */
 void kos_xmem_info(uint16_t block)
 {
 	struct kos_xmem_info_args *args = (struct kos_xmem_info_args *)block;
@@ -450,9 +619,21 @@ void kos_xmem_info(uint16_t block)
 	kos_syscall_success(0);
 }
 
-/* SYS_SEG_INFO: one of the caller's own segments by container id: its
- * object handle, its zone and base (0 for an unbound blob) and, for a
- * CODE segment, the view the loader prepared for it. */
+/**
+ * Find current pid segment by container id and serialize size/kind/loaded
+ * state/object handle/zone/link base and matching pinned CODE view id.
+ * Missing segment or invalid output returns EINVAL; successful record copy
+ * publishes zero. Uses process plan for bound base and leaves maps/ownership
+ * unchanged.
+ *
+ * Implementation walkthrough:
+ * 1. Validate output/block then resolve owned segment id; refusals write no
+ * record.
+ * 2. Serialize segment identity, requested segment size and zone-base
+ * relationship.
+ * 3. Find the segment pinned CODE view without activating it.
+ * 4. Copy stable stack record to caller map and publish success.
+ */
 void kos_seg_info(uint16_t block)
 {
 	struct kos_seg_info_args *args = (struct kos_seg_info_args *)block;
@@ -463,6 +644,9 @@ void kos_seg_info(uint16_t block)
 	uint8_t index = 0u;
 	uint8_t i;
 
+	/* Phase 1: Validate output/block then resolve owned segment id; refusals write no
+	 * record.
+	 */
 	if (!kos_syscall_block_ok(block, sizeof(*args)) ||
 	    !kos_syscall_buffer_ok(args->buffer,
 				   (uint16_t)sizeof(struct kos_seg_info))) {
@@ -474,6 +658,9 @@ void kos_seg_info(uint16_t block)
 		kos_syscall_error(KOS_EINVAL);
 		return;
 	}
+	/* Phase 2: Serialize segment identity, requested segment size and zone-base
+	 * relationship.
+	 */
 	record[0] = (uint8_t)obj->requested;
 	record[1] = (uint8_t)(obj->requested >> 8);
 	record[2] = XMEM_SEG_KIND(obj->seg);
@@ -489,6 +676,7 @@ void kos_seg_info(uint16_t block)
 		: 0u;
 	record[10] = 0u;
 	record[11] = 0u;
+	/* Phase 3: Find the segment pinned CODE view without activating it. */
 	for (i = 0u; i < KOS_VIEW_MAX; ++i, ++view) {
 		if ((view->gen & KOS_VIEW_GEN_MASK) != 0u &&
 		    (view->gen & KOS_VIEW_CODE) != 0u && view->pid == pid &&
@@ -497,14 +685,32 @@ void kos_seg_info(uint16_t block)
 					      (view->gen & KOS_VIEW_GEN_MASK));
 		}
 	}
+	/* Phase 4: Copy stable stack record to caller map and publish success. */
 	kos_pages_copy((const uint8_t *)0, (uint16_t)record, kos_caller_map(),
 		       args->buffer, (uint16_t)sizeof(record));
 	kos_syscall_success(0);
 }
 
-/* SYS_VIEW_PREPARE: one view record for zone `zone` of the caller
- * showing its object from `offset` on, checked here once; nothing is
- * mapped. */
+/**
+ * Validate owned object, DATA zone and nonempty span/offset; reserve a free
+ * descriptor without mapping it. Fill full-zone backing from object then home
+ * pages, clamp returned span to object/zone remainder, publish
+ * id/address/span. EINVAL/ENOSPC return before live generation publication.
+ * Prepared descriptor lifetime ends at release/object free/process exit; OPEN
+ * state is established separately by RST28.
+ *
+ * Implementation walkthrough:
+ * 1. Validate caller identity/window and resolve object plus declared DATA-zone
+ * plan.
+ * 2. Check object page and free view availability before mutating descriptor
+ * storage.
+ * 3. Fill zone-width page references, padding beyond object remainder with home
+ * backing.
+ * 4. Clamp returned span by zone/object remainder; requested span may be
+ * shortened.
+ * 5. Publish prepared generation, address/span and result id; DAT remains
+ * untouched.
+ */
 static void kos_view_prepare(uint16_t block)
 {
 	struct kos_view_prepare_args *args =
@@ -526,6 +732,9 @@ static void kos_view_prepare(uint16_t block)
 	uint16_t span;
 	uint16_t limit;
 
+	/* Phase 1: Validate caller identity/window and resolve object plus declared
+	 * DATA-zone plan.
+	 */
 	if (!kos_syscall_block_ok(block, sizeof(*args)) ||
 	    pid >= PROCESS_TABLE_SIZE) {
 		kos_syscall_error(KOS_EINVAL);
@@ -536,15 +745,20 @@ static void kos_view_prepare(uint16_t block)
 	within = args->offset;
 	obj = xmem_lookup(args->handle, pid);
 	plan = (zone < KOS_ZONES_MAX) ? kos_zone_state[pid].plan[zone] : 0u;
-	/* A DATA zone only (a CODE zone shows the loader's views), and an
+	/*
+	 * A DATA zone only (a CODE zone shows the loader's views), and an
 	 * offset below 128 KiB, the largest object, before it is narrowed to
-	 * a page index. */
+	 * a page index.
+	 */
 	if (obj == (struct xmem_object *)0 ||
 	    EXE_ZONE_USE(plan) != EXE_ZONE_USE_DATA || span == 0u ||
 	    args->offset_high >= 2u) {
 		kos_syscall_error(KOS_EINVAL);
 		return;
 	}
+	/* Phase 2: Check object page and free view availability before mutating
+	 * descriptor storage.
+	 */
 	page = (uint8_t)((args->offset_high << 3) |
 			 (within >> KOS_DAT_PAGE_SHIFT));
 	if (page >= obj->count) {
@@ -556,6 +770,9 @@ static void kos_view_prepare(uint16_t block)
 		kos_syscall_error(KOS_ENOSPC);
 		return;
 	}
+	/* Phase 3: Fill zone-width page references, padding beyond object remainder with
+	 * home backing.
+	 */
 	view = &kos_views[index];
 	first = EXE_ZONE_FIRST(plan);
 	width = EXE_ZONE_COUNT(plan);
@@ -566,6 +783,9 @@ static void kos_view_prepare(uint16_t block)
 		view->pages[i] = (i < left) ? obj->pages[page + i] : own[i];
 	}
 	/* The span: the length, then the zone's end, then the object's. */
+	/* Phase 4: Clamp returned span by zone/object remainder; requested span may be
+	 * shortened.
+	 */
 	if (left > width) {
 		left = width;
 	}
@@ -573,6 +793,9 @@ static void kos_view_prepare(uint16_t block)
 	if (span > limit) {
 		span = limit;
 	}
+	/* Phase 5: Publish prepared generation, address/span and result id; DAT remains
+	 * untouched.
+	 */
 	gen = xmem_view_gen(index);
 	view->gen = gen;
 	view->pid = pid;
@@ -587,8 +810,12 @@ static void kos_view_prepare(uint16_t block)
 	kos_syscall_success((uint16_t)((uint16_t)(index << 3) | gen));
 }
 
-/* SYS_VIEW_RELEASE: the caller's view record is free again; its
- * generation is kept for the next prepare, so the old id stays dead. */
+/**
+ * Validate view id/generation/current owner and reserved byte. EBUSY refuses
+ * OPEN descriptors; otherwise preserve last-generation bits while
+ * invalidating id, then publish zero. No DAT operation or page release;
+ * EINVAL covers invalid block/id/owner.
+ */
 static void kos_view_release(uint16_t block)
 {
 	struct kos_view_release_args *args =
@@ -617,9 +844,29 @@ static void kos_view_release(uint16_t block)
 	kos_syscall_success(0);
 }
 
+/**
+ * Route view prepare/release and XMEM/segment-info requests to validating
+ * bodies. Reserved/unrecognized number publishes ENOSYS, including retired
+ * map operations. No local mapping or allocation; each selected body owns
+ * result state.
+ *
+ * Implementation walkthrough:
+ * 1. Select descriptor-lifecycle or object/segment operation without acquiring
+ * local
+ * resources.
+ * 2. Delegate raw block to one validating body; prepare is independent of OPEN
+ * activation.
+ * 3. Keep retired map operations and unassigned numbers refused with ENOSYS.
+ */
 void kos_xmem_dispatch(uint8_t number, uint16_t block)
 {
+	/* Phase 1: Select descriptor-lifecycle or object/segment operation without
+	 * acquiring local resources.
+	 */
 	switch (number) {
+	/* Phase 2: Delegate raw block to one validating body; prepare is independent of
+	 * OPEN activation.
+	 */
 	case KOS_SYSCALL_VIEW_PREPARE:
 		kos_view_prepare(block);
 		return;
@@ -644,12 +891,21 @@ void kos_xmem_dispatch(uint8_t number, uint16_t block)
 	case KOS_SYSCALL_SEG_INFO:
 		kos_seg_info(block);
 		return;
+	/* Phase 3: Keep retired map operations and unassigned numbers refused with
+	 * ENOSYS.
+	 */
 	default:
 		kos_syscall_error(KOS_ENOSYS);
 		return;
 	}
 }
 
+/**
+ * Drop every live object owned by pid, leaving other pids untouched. Teardown
+ * must first invalidate that pid views/activations and arrange that its
+ * mapping is abandoned. No live-map restoration or provider/device close is
+ * performed.
+ */
 void kos_xmem_release_process(uint8_t pid)
 {
 	uint8_t index;
@@ -662,34 +918,71 @@ void kos_xmem_release_process(uint8_t pid)
 	}
 }
 
+/**
+ * Invalidate pid activations, then all its live view generations, then clear
+ * zone plan/tops. Lifecycle caller arranges mapping abandonment; this is
+ * metadata teardown, not a normal close/unwind through live user mappings.
+ * Object pages must be released afterwards.
+ *
+ * Implementation walkthrough:
+ * 1. Invalidate pid CODE activation records before discarding view references.
+ * 2. Invalidate each owned descriptor while retaining last-generation bits.
+ * 3. Clear zone plan/tops after descriptors; lifecycle separately abandons maps
+ * and
+ * frees objects.
+ */
 void kos_view_release_process(uint8_t pid)
 {
 	struct kos_view *view = kos_views;
 	uint8_t i;
 
+	/* Phase 1: Invalidate pid CODE activation records before discarding view
+	 * references.
+	 */
 	kos_act_release_process(pid);
+	/* Phase 2: Invalidate each owned descriptor while retaining last-generation bits. */
 	for (i = 0u; i < KOS_VIEW_MAX; ++i, ++view) {
 		if ((view->gen & KOS_VIEW_GEN_MASK) != 0u && view->pid == pid) {
 			view->gen = (uint8_t)((view->gen & KOS_VIEW_GEN_MASK) <<
 					      KOS_VIEW_LAST_SHIFT);
 		}
 	}
+	/* Phase 3: Clear zone plan/tops after descriptors; lifecycle separately abandons
+	 * maps and frees objects.
+	 */
 	kos_zone_plan_set(pid, (const uint8_t *)0);
 }
 
-/* The handler's views are the top of each zone's stack: the handler
- * closes only its own, and the interrupted code does not run until the
- * return.  A CODE zone's top is an activation of the interrupted code
- * (a handler cannot enter one): it stays. */
+/**
+ * For valid current pid, remove contiguous handler DATA views from each zone
+ * top, retaining prepared generations, predecessor views and interrupted CODE
+ * activations. Patch saved caller image to predecessor/home backing before
+ * retargeting view pointers. Caller is valid event-return scope, serialized
+ * with foreground suspended; no object/page release.
+ *
+ * Implementation walkthrough:
+ * 1. Inspect each current-pid zone top while interrupted foreground is suspended.
+ * 2. Strip contiguous handler DATA views; stop before foreground view or CODE
+ * activation.
+ * 3. Leave unaffected zones unchanged; patch affected caller mapping to
+ * predecessor/home pages.
+ * 4. Retarget home pointers after all zone stack heads and saved mappings agree.
+ */
 void kos_view_handler_close(uint8_t pid)
 {
 	uint8_t *top = kos_zone_state[pid].top;
 	uint8_t zone;
 
+	/* Phase 1: Inspect each current-pid zone top while interrupted foreground is
+	 * suspended.
+	 */
 	for (zone = 0u; zone < KOS_ZONES_MAX; ++zone) {
 		struct kos_view *view = (struct kos_view *)0;
 		uint8_t id = top[zone];
 
+		/* Phase 2: Strip contiguous handler DATA views; stop before foreground view or
+		 * CODE activation.
+		 */
 		while (id != 0u && id < KOS_ACT_COOKIE) {
 			struct kos_view *open = &kos_views[id >> 3];
 
@@ -700,6 +993,9 @@ void kos_view_handler_close(uint8_t pid)
 			view = open;
 			id = open->below;
 		}
+		/* Phase 3: Leave unaffected zones unchanged; patch affected caller mapping to
+		 * predecessor/home pages.
+		 */
 		if (view == (struct kos_view *)0) {
 			continue;
 		}
@@ -709,12 +1005,18 @@ void kos_view_handler_close(uint8_t pid)
 					    : kos_dat_running + (view->entry -
 								 KOS_DAT_ENTRIES));
 	}
+	/* Phase 4: Retarget home pointers after all zone stack heads and saved mappings
+	 * agree.
+	 */
 	kos_view_home();
 }
 
-/* The SRAM page behind page `page` of `pid`'s live object `handle`, or 0
- * (a ROM page, never an object's) for a handle that names none - freed,
- * stale or foreign - or a page past the object's end. */
+/**
+ * Return physical SRAM page for live owned handle and in-range object page;
+ * otherwise zero sentinel. Borrowed value remains valid only while object
+ * survives. Used to validate personality list before abandoning object
+ * ownership; no DAT write.
+ */
 uint8_t kos_xmem_page(uint16_t handle, uint8_t page, uint8_t pid)
 {
 	struct xmem_object *obj = xmem_lookup(handle, pid);

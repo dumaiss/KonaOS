@@ -1,12 +1,16 @@
-/* KonaOS libkos: views of extended-memory objects, Zephyr-80 Mk2.
- *
- * xview prepares a view (SYS_VIEW_PREPARE) and vfree releases it
- * (SYS_VIEW_RELEASE), both through the shared low-window scratch; opening
- * and closing one is register-only (mk2/viewgate.asm). */
+/**
+ * view.c: native SDK implementation/contracts. Public declarations own
+ * caller-facing behavior; definitions document local state and ordering.
+ */
 
 #include "kos.h"
 #include "kos_internal.h"
 
+/**
+ *  Require nonnull writable v and offset high24..31 zero, else EINVAL without
+ * output.
+ * @see user/sdk/include/kos/xmem.h for caller contract.
+ */
 int xview(unsigned int handle, unsigned long offset, unsigned int length,
 	  unsigned char zone, struct kview *v)
 {
@@ -33,6 +37,11 @@ int xview(unsigned int handle, unsigned long offset, unsigned int length,
 	return 0;
 }
 
+/**
+ *  Require nonnull accessible v (not checked), release v.id through shared
+ * scratch.
+ * @see user/sdk/include/kos/xmem.h for caller contract.
+ */
 int vfree(struct kview *v)
 {
 	int result;

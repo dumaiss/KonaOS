@@ -1,3 +1,8 @@
+; State/layout: fixed zone/view/activation arrays match view.h and view.c
+; assertions. Common kos_map_sp/stack are single-operation state; op_s1/cookie
+; are fixed scratch. RST28 is nonnested and never calls a cold body. The three
+; vector bytes are copied to every program page0, not executed at their source.
+
 ; -----------------------------------------------------------------------------
 ; KonaOS views and executable activations: the Zephyr-80 Mk2 mapping
 ; operations a program makes without a syscall (architecture 2.7.6).
@@ -75,23 +80,35 @@ _kos_view_vector::
 
 	.area _COMMON
 
-; ---------------------------------------------------------------------------
-; kos_view_entry - RST 28h: a view or activation operation.
-;
-; Entry: the program's context (working bank), any interrupt state;
-;        H = the operation, L = the view id or cookie, E = REPLACE's
-;        replaced view.
-; Exit:  carry clear and HL = 0 (ENTER: HL = the cookie), or carry set,
-;        A = the error and nothing changed.  The caller's interrupt state
-;        comes back.  Clobbers: AF, BC, DE, HL.
-; The body runs in the system bank, where the program stack's address
-; shows a system page, so SP moves to common first; the body comes back
-; to kos_map_back with HL = the result, D = 00h (done) or FFh (refused,
-; E = the error) and BC = the control register's port.  IFF2 is read up
-; to three times: on the board an interrupt accepted right after LD A,I
-; makes that read report 0.
-; ---------------------------------------------------------------------------
+; ----------------------------------------------------------------------
+; Routine: kos_view_entry
+; Purpose:
+;   RST28 entry for DATA views and CODE activations.
+; Entry:
+;   Working context, H=operation,L=id/cookie,E=replaced id; program stack
+;   permanent outside zones.
+; Exit:
+;   Via kos_map_back: carry clear HL=0/cookie, or carry set A=errno, prior
+;   IFF restored.
+; Clobbers:
+;   AF, BC, DE, HL; IX/IY and alternate sets untouched.
+; Stack:
+;   Push IFF sample on program stack, save resulting SP, switch to common
+;   map stack before selecting system. Body is stackless.
+; Mapping:
+;   Common entry/return and scratch remain visible; fixed body writes only
+;   target working zone.
+; Interrupts:
+;   Sample IFF2 up to three times then DI; NMI remains possible, never
+;   remaps.
+; Implementation walkthrough:
+;   1. Sample caller IFF before masking. 2. Save IFF on still-visible
+;   program stack and switch SP to common. 3. Select system and JP fixed
+;   kos_map_op; all success/refusal returns converge at kos_map_back, no
+;   nested entry.
+; ----------------------------------------------------------------------
 kos_view_entry::
+	; Phase 1: sample enabled state before masking, covering LD A,I race.
 	ld	a,i
 	jp	pe,view_iff
 	ld	a,i
@@ -99,20 +116,52 @@ kos_view_entry::
 	ld	a,i
 view_iff:
 	di
+	; Phase 2: save IFF on program stack, then claim common stack before select.
 	push	af			; P/V = the caller's IFF2
 	ld	(kos_map_sp),sp
 	ld	sp,#kos_map_stack_top
 	ld	a,#KOS_DAT_CTL_SYSTEM
 	KOS_DAT_SELECT
+	; Phase 3: fixed stackless body owns validation and zone commitment.
 	jp	kos_map_op
+
+; ----------------------------------------------------------------------
+; Routine: kos_map_back
+; Purpose:
+;   Shared successful/refused RST28 return.
+; Entry:
+;   HL=result,D=0 success/FF refusal,E=error,BC=control port; IRQs masked.
+; Exit:
+;   Working selected, saved program SP restored, carry from D bit0,A=E;
+;   prior sampled IFF restored.
+; Clobbers:
+;   AF, SP locally; preserves incoming HL,BC,DE and IX/IY/alternate sets.
+; Stack:
+;   Restore SP only after working select, then pop saved AF/IFF sample
+;   before ordinary RET.
+; Mapping:
+;   Common code survives select; program stack must remain permanent outside
+;   zones.
+; Interrupts:
+;   P/V from saved sample chooses EI. EI precedes result reconstruction, so
+;   IRQ may occur before RET after stack/mapping are valid; NMI never
+;   remaps.
+; Implementation walkthrough:
+;   1. Select working mirror-first. 2. Restore saved SP/pop IFF and
+;   conditionally EI. 3. Rebuild carry/error without destroying HL result
+;   and RET; no error-specific cleanup remains here.
+; ----------------------------------------------------------------------
 kos_map_back::
+	; Phase 1: restore working context before program stack.
 	ld	a,#KOS_DAT_CTL_WORKING
 	KOS_DAT_SELECT_BC
+	; Phase 2: pop sampled IFF after frame memory is visible.
 	ld	sp,(kos_map_sp)
 	pop	af
 	jp	po,view_masked
 	ei
 view_masked:
+	; Phase 3: both IFF branches rebuild refusal carry/error then return.
 	ld	a,d
 	rra				; carry = refused
 	ld	a,e
@@ -157,32 +206,10 @@ op_cookie:
 
 	.area _CODE
 
-; ---------------------------------------------------------------------------
-; kos_map_op - a view or activation operation for the running program
-; (kos_view_entry).
-;
-; Entry: H = KOS_VIEW_OP_*, L = a view id ((index << 3) | generation) or,
-;        for LEAVE, a cookie; for REPLACE E = the id of the view it
-;        replaces; the system bank, interrupts masked, SP on
-;        kos_map_stack.
-; OPEN pushes a DATA view on its zone's stack and shows its pages; CLOSE
-; pops it and shows the view below it, or the program's own pages (its
-; image row); REPLACE puts the view in place of its zone's top (closed)
-; over the same view below and shows its pages.  ENTER pushes a new
-; activation of a CODE view on its zone's stack and shows the view's
-; pages; LEAVE pops it and shows the activation below it or the zone's
-; own pages.  Each writes exactly the zone's working entries, ascending,
-; mirror first, the cached-image identity dropped before the first;
-; afterwards the identity is the running image again when no zone has a
-; top.
-; Exit:  to kos_map_back with HL = 0 (ENTER: the cookie), BC = the
-;        control register's port (KOS_DAT_CONTROL_BC); D = 00h, or D = FFh
-;        and E = KOS_EINVAL, KOS_EBUSY or KOS_ENOSPC with nothing changed.
-;        Clobbers: AF, BC, DE, HL.
-; ---------------------------------------------------------------------------
-
-; A = index << 3 -> HL = the view record (index * KOS_VIEW_SIZE: at most
-; 195).  D, E, F.
+; Macro: VIEW_RECORD
+; A=slot<<3 (valid view slot) -> HL=13-byte view record; AF/DE/HL clobbered,
+; BC/IX/IY/alternates preserved. Pure fixed-address arithmetic, no stack,
+; remap or IFF effect.
 	.macro	VIEW_RECORD
 	ld	e,a			; 8 * index
 	rrca
@@ -199,9 +226,12 @@ op_cookie:
 	ld	h,a
 	.endm
 
-; A = the zone's pages (1-6), C = its first working entry, DE = the pages
-; to show: drop the cached-image identity, then write the entries from C
-; on, ascending, each mirror before its OUT.  AF, B, C, DE, HL.
+; Macro: VIEW_WRITE
+; A=count1..6,C=first working entry,DE=validated pages. Invalidate cached
+; identity before first ascending mirror/OUT write. Clobbers AF/B/C/DE/HL, no
+; stack/alternate use. Masked system-context body keeps code/stack fixed;
+; caller commits zone links before invoking. Six suffix cases share
+; KOS_DAT_SET_NEXT.
 	.macro	VIEW_WRITE ?w1, ?w2, ?w3, ?w4, ?w5
 	ld	hl,#KOS_DAT_CACHED + 1
 	ld	(hl),#0
@@ -233,8 +263,11 @@ w1:
 	KOS_DAT_SET_NEXT
 	.endm
 
-; The checks both operations make: L = a live view id of the running
-; process -> HL = its record, C = the id; else to op_einval.  A, F, D, E.
+; Macro: VIEW_CHECK
+; L=live view id; validate nonzero generation, slot, exact generation and
+; running pid. Success HL=record,C=id; failure JP op_einval before external
+; mutation. AF/C/DE/HL clobbered, IX/IY/alternates preserved; stackless, no
+; DAT/IFF effects.
 	.macro	VIEW_CHECK
 	ld	a,l
 	and	#KOS_VIEW_GEN_MASK
@@ -255,8 +288,9 @@ w1:
 	dec	hl
 	.endm
 
-; A = index << 3 -> DE = the view record, with C as the temporary (HL
-; kept).  A, C, F.
+; Macro: VIEW_RECORD_DE
+; A=slot<<3 -> DE=view record, preserving HL/B/IX/IY/alternates. Clobbers
+; AF/C/DE; pure stackless fixed address arithmetic, no DAT/IFF effect.
 	.macro	VIEW_RECORD_DE
 	rrca
 	rrca
@@ -274,7 +308,10 @@ w1:
 	ld	d,a
 	.endm
 
-; HL = the record + 2 (its zone) -> DE = the zone's top.  A, F.
+; Macro: VIEW_TOP
+; HL=view zone byte (validated1..4), kos_view_tops bound -> DE=zone top byte.
+; AF/DE clobbered, HL/BC/IX/IY/alternates preserved; stackless arithmetic, no
+; mapping/IFF effect.
 	.macro	VIEW_TOP
 	ld	de,(_kos_view_tops)
 	ld	a,(hl)			; zone 1-4
@@ -286,7 +323,10 @@ w1:
 	ld	d,a
 	.endm
 
-; A = an activation's slot << 3 -> HL = its record + offset.  A, F.
+; Macro: ACT_RECORD
+; A=activation slot<<3 -> HL=record+constant offset. AF/HL clobbered;
+; BC/DE/IX/IY/alternates preserved. Caller validates cookie first; pure
+; stackless fixed arithmetic, no DAT/IFF effect.
 	.macro	ACT_RECORD offset
 	rrca
 	add	a,#<(_kos_acts + offset)
@@ -296,7 +336,39 @@ w1:
 	ld	h,a
 	.endm
 
+; ----------------------------------------------------------------------
+; Routine: kos_map_op
+; Purpose:
+;   Validate and commit DATA/CODE zone-stack operations.
+; Entry:
+;   System selected, IRQs masked, H=operation,L=id/cookie,E=REPLACE old id;
+;   fixed running pointers coherent.
+; Exit:
+;   JP kos_map_back with HL=0/cookie,D=0 or D=FF/E=EINVAL,EBUSY,ENOSPC;
+;   BC=control port.
+; Clobbers:
+;   AF, BC, DE, HL, fixed op_s1/op_cookie; IX/IY and alternates untouched.
+; Stack:
+;   No PUSH/POP/CALL in body or its macros; common map stack is reserved for
+;   asynchronous entry headroom.
+; Mapping:
+;   Only one zone working run changes; cache invalid before first write,
+;   mirrors before OUT. Refusals leave external state unchanged, including
+;   REPLACE rollback.
+; Interrupts:
+;   Masked, nonnested map operation; NMI cannot remap.
+; Implementation walkthrough:
+;   1. Dispatch operation and validate live generation/owner/type, handler
+;   scope and LIFO top. 2. OPEN links below/top; CLOSE/LEAVE pop; ENTER
+;   reserves a generation-bearing activation; REPLACE exchanges top with one
+;   handler-check rollback. 3. Write zone pages once through VIEW_WRITE, or
+;   home pages on empty top; canonicalize cache to running image only if all
+;   four tops empty. 4. Return result/refusal through common kos_map_back.
+;   All validation precedes commitment except explicitly undone REPLACE top;
+;   no allocator/page ownership transfer.
+; ----------------------------------------------------------------------
 kos_map_op::
+	; Phase 1: dispatch OPEN and validate live view before linking it.
 	dec	h
 	jp	nz,op_close
 	; OPEN: a live view that is not on a stack already.
@@ -327,6 +399,7 @@ op_open_flags:
 	ld	a,(hl)			; A = the zone's pages
 	inc	hl
 	ex	de,hl			; DE = the view's pages
+	; Phase 2 shared commit: drop cache before ascending working-zone writes.
 op_write:				; also CLOSE and LEAVE to the one below,
 					; and REPLACE
 	VIEW_WRITE
@@ -341,12 +414,14 @@ op_ebusy:
 	jr	op_refuse
 op_einval:
 	ld	e,#VIEW_EINVAL
+	; Refusal exit: no zone remap; D/errno select common return result.
 op_refuse:
 	ld	hl,#0
 	ld	d,#0xFF
 	KOS_DAT_CONTROL_BC
 	jp	kos_map_back
 
+	; Phase 1 CLOSE: validate handler scope and top before unlinking.
 op_close:
 	dec	h			; H = KOS_VIEW_OP_CLOSE
 	jp	nz,op_exec
@@ -395,6 +470,7 @@ op_close_view:				; also LEAVE: A = the view's index << 3
 	ex	de,hl			; DE = its pages
 	ld	a,b
 	jp	op_write
+	; Phase 2 empty-stack commit: restore home pages, canonicalize only if all tops empty.
 op_close_own:
 	ld	a,c			; the image row from the first page
 	sub	#KOS_DAT_ENTRIES
@@ -422,6 +498,7 @@ op_close_own:
 	jp	op_done
 
 ; H - 2: 3 REPLACE, 1 ENTER, 2 LEAVE; anything else is EINVAL.
+	; Phase 1 CODE/REPLACE dispatch: validate cookie and LIFO ownership.
 op_exec:
 	ld	a,h
 	cp	#KOS_VIEW_OP_REPLACE - KOS_VIEW_OP_CLOSE
@@ -467,6 +544,7 @@ op_exec:
 	cp	c
 	jp	nz,op_ebusy		; not the zone's top
 	ld	a,b
+	; Phase 2 LEAVE commit: unlink activation, retain generation, show predecessor/home.
 	ld	(de),a			; the activation below is the top
 	ld	de,(op_s1)
 	dec	de
@@ -495,6 +573,7 @@ op_exec:
 ; generation, the view and the zone's top (below it); its cookie becomes
 ; the zone's top and the zone shows the view.  A view already on top
 ; gets another record: every invocation has its own.
+	; Phase 1 ENTER: validate CODE view and handler exclusion before reserving slot.
 op_enter:
 	ld	c,l			; C = the view id
 	ld	a,l
@@ -528,6 +607,7 @@ enter_scan:
 	djnz	enter_scan
 	ld	e,#VIEW_ENOSPC		; every record is live
 	jp	op_refuse
+	; Phase 2 ENTER commit: mint generation/cookie, link predecessor and install pages.
 enter_free:
 	or	(hl)			; the last generation, in bits 3-5
 	rrca
@@ -592,6 +672,7 @@ enter_gen:
 ; the new view's pages.  The identity stays dropped: a view shows.
 ; Interrupts are masked: the top is written once the compare passes and
 ; put back by the one refusal that can follow.
+	; Phase 1 REPLACE: validate new/old top; only handler-scope check can follow top mutation.
 op_replace:
 	ld	b,e			; B = the replaced view
 	ld	a,l
@@ -630,6 +711,7 @@ replace_old:
 	VIEW_RECORD_DE			; DE = the replaced view's record
 	bit	7,b
 	jr	nz,replace_handler
+	; Phase 2 REPLACE commit: close old record and preserve its predecessor, then one write.
 replace_close:
 	ld	a,(de)
 	and	#KOS_VIEW_GEN_MASK
@@ -659,6 +741,7 @@ replace_close:
 	jp	op_write
 ; Inside a handler the replaced view must be one the handler opened;
 ; otherwise it is the zone's top again and nothing has changed.
+	; Rollback: restore original top if replacement targets a pre-handler view.
 replace_handler:
 	ld	a,(de)
 	and	#KOS_VIEW_HANDLER
@@ -680,21 +763,35 @@ replace_bad:
 	jp	nz,op_einval		; another process's
 	jp	op_ebusy
 
-; ---------------------------------------------------------------------------
-; void kos_caller_patch(uint8_t entry, uint8_t count, const uint8_t *pages);
-; (kernel/memory/mk2/view.h)
-;
-; A syscall body's edit of its caller's map: working entries entry ..
-; entry + count - 1 (count 1-8) show `pages` when the crossing returns,
-; every other entry what the caller had.  The map is the gate's copy
-; (kos_gate_image, the caller's map copied there first unless it is
-; there), or the running image when the copy equals it, so the identity
-; comes back with the program's own pages.  The identity is dropped: the
-; gate's return (kos_dat_restore) reloads the bank.
-; Entry: A = entry, L = count, the stack: pages (popped here).
-; Clobbers: AF, BC, DE, HL.
-; ---------------------------------------------------------------------------
+; ----------------------------------------------------------------------
+; Routine: _kos_caller_patch
+; Purpose:
+;   Patch active gate image without disturbing unrelated caller zones.
+; Entry:
+;   A=first working entry,L=count1..8, stack pages; valid range and open
+;   gate, system mapping.
+; Exit:
+;   Saved image points to gate copy or identical running home image; cached
+;   working identity invalid.
+; Clobbers:
+;   AF, BC, DE, HL; IX/IY and alternate sets untouched.
+; Stack:
+;   Removes pages stack argument, then uses temporary words on existing gate
+;   stack; no SP ownership change.
+; Mapping:
+;   Fixed body and lists visible in system; hardware entries untouched until
+;   gate restore.
+; Interrupts:
+;   Caller serializes gate; no DI/EI here.
+; Implementation walkthrough:
+;   1. Consume arguments and copy saved caller image to gate buffer unless
+;   already there. 2. Overwrite requested byte run only. 3. Compare all
+;   eight bytes with running home image, publish canonical pointer and
+;   invalidate cache so return reloads. No bounds validation or recoverable
+;   refusal.
+; ----------------------------------------------------------------------
 _kos_caller_patch::
+	; Phase 1: extract pages argument and retain requested span.
 	pop	de			; the return address
 	pop	bc			; BC = pages
 	push	de
@@ -702,6 +799,7 @@ _kos_caller_patch::
 	ld	l,a
 	push	hl			; H = count, L = entry
 	push	bc
+	; Phase 2: preserve exact unedited caller slots in gate copy before patching.
 	ld	hl,(kos_gate_saved_image)
 	ld	de,#kos_gate_image
 	or	a
@@ -723,6 +821,7 @@ patch_copied:
 	ld	c,b
 	ld	b,#0
 	ldir
+	; Phase 3: canonicalize full eight-byte identity against running home.
 	ld	hl,(_kos_dat_running)
 	ld	de,#kos_gate_image
 	ld	b,#KOS_DAT_ENTRIES
@@ -737,6 +836,7 @@ patch_compare:
 	jr	patch_saved
 patch_other:
 	ld	hl,#kos_gate_image
+	; Phase 4: publish saved image and invalidate cache for later gate reload.
 patch_saved:
 	ld	(kos_gate_saved_image),hl
 	xor	a

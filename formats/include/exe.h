@@ -64,8 +64,20 @@
  * Zones are pairwise disjoint and hold no stack byte and not the entry.
  */
 #define EXE_ZONES_MAX      4u
+/**
+ * Extract low3bits of encoded zone byte as first logical page; pure argument
+ * evaluated once, no validation.
+ */
 #define EXE_ZONE_FIRST(b)  ((uint8_t)((b) & 7u))
+/**
+ * Extract bits3..5 as logical-page count; pure argument evaluated once, no
+ * range validation.
+ */
 #define EXE_ZONE_COUNT(b)  ((uint8_t)(((b) >> 3) & 7u))
+/**
+ * Extract top2bits as DATA/CODE use; pure argument evaluated once, reserved
+ * encodings validated by loader.
+ */
 #define EXE_ZONE_USE(b)    ((uint8_t)((b) >> 6))
 #define EXE_ZONE_USE_DATA  1u
 #define EXE_ZONE_USE_CODE  2u
@@ -85,7 +97,13 @@
 #define EXE_SEG_MAX_BYTES      0xFFFFu
 #define EXE_MAX_SEGMENT_PAGES  128u
 
-/* On-disk Mk2 header, little-endian, packed. */
+/**
+ * Forty-byte immutable format4/ABI2/board1 little-endian on-disk header. File
+ * owns metadata; validated primary geometry,zones,stack and segment pages
+ * guide later loader allocations. Header describes file bytes, not allocated
+ * objects or active mappings. Native SDCC layout is packed without inserted
+ * field padding; multibyte fields are little-endian. Size/offset assertions pin layout where present. This record owns no allocation.
+ */
 struct exe_header {
 	uint8_t  magic[4];
 	uint8_t  format_version;
@@ -107,7 +125,15 @@ struct exe_header {
 	uint16_t reserved;
 };
 
-/* One Mk2 segment-table row, little-endian, packed. */
+/**
+ * Sixteen-byte immutable on-disk row:ascending id,kind,image/BSS
+ * sizes,zone,flags0,payload offset,link base,reserved0. Bound CODE/DATA rows
+ * fit matching zone; unbound DATA has zone/base0. File owns bytes; loader
+ * allocates object and separately pins CODE descriptor. Native SDCC layout is
+ * packed without inserted field padding; multibyte fields are little-endian.
+ * Size/offset assertions pin the layout where present. This record owns no
+ * allocation.
+ */
 struct exe_segment {
 	uint8_t  id;
 	uint8_t  kind;
@@ -156,32 +182,139 @@ _Static_assert(__builtin_offsetof(struct exe_segment, image_size) == 0x02 &&
  * console text; the numeric values are internal and mirrored by
  * tools/exepack.py. */
 #define EXE_EXEC_OK            0
+/**
+ * Internal negative executable-loader rejection: invalid API argument. Exact
+ * value is shared with host packer; not the carry/A native errno namespace.
+ */
 #define EXE_EXEC_ERR_ARG       (-0x21) /* invalid API argument         */
+/**
+ * Internal negative executable-loader rejection: lookup/read failed. Exact
+ * value is shared with host packer; not the carry/A native errno namespace.
+ */
 #define EXE_EXEC_ERR_ROMFS     (-0x22) /* lookup/read failed           */
+/**
+ * Internal negative executable-loader rejection: entry is not a EXE. Exact
+ * value is shared with host packer; not the carry/A native errno namespace.
+ */
 #define EXE_EXEC_ERR_TYPE      (-0x23) /* entry is not a EXE           */
+/**
+ * Internal negative executable-loader rejection: no free slot/bank/aux space.
+ * Exact value is shared with host packer; not the carry/A native errno
+ * namespace.
+ */
 #define EXE_EXEC_ERR_NOSPACE   (-0x24) /* no free slot/bank/aux space  */
+/**
+ * Internal negative executable-loader rejection: payload read/copy failed.
+ * Exact value is shared with host packer; not the carry/A native errno
+ * namespace.
+ */
 #define EXE_EXEC_ERR_READ      (-0x25) /* payload read/copy failed     */
+/**
+ * Internal negative executable-loader rejection: magic. Exact value is shared
+ * with host packer; not the carry/A native errno namespace.
+ */
 #define EXE_EXEC_ERR_MAGIC     (-0x31)
+/**
+ * Internal negative executable-loader rejection: format_version field. Exact
+ * value is shared with host packer; not the carry/A native errno namespace.
+ */
 #define EXE_EXEC_ERR_FORMAT    (-0x32) /* format_version field         */
+/**
+ * Internal negative executable-loader rejection: abi_version field. Exact
+ * value is shared with host packer; not the carry/A native errno namespace.
+ */
 #define EXE_EXEC_ERR_ABI       (-0x33) /* abi_version field            */
+/**
+ * Internal negative executable-loader rejection: flags field. Exact value is
+ * shared with host packer; not the carry/A native errno namespace.
+ */
 #define EXE_EXEC_ERR_FLAGS     (-0x34) /* flags field                  */
+/**
+ * Internal negative executable-loader rejection: built for another board.
+ * Exact value is shared with host packer; not the carry/A native errno
+ * namespace.
+ */
 #define EXE_EXEC_ERR_BOARD     (-0x35) /* built for another board      */
+/**
+ * Internal negative executable-loader rejection: header_size field. Exact
+ * value is shared with host packer; not the carry/A native errno namespace.
+ */
 #define EXE_EXEC_ERR_HEADER    (-0x36) /* header_size field            */
+/**
+ * Internal negative executable-loader rejection: zero image. Exact value is
+ * shared with host packer; not the carry/A native errno namespace.
+ */
 #define EXE_EXEC_ERR_IMAGE     (-0x38) /* zero image                   */
+/**
+ * Internal negative executable-loader rejection: file_size field mismatch.
+ * Exact value is shared with host packer; not the carry/A native errno
+ * namespace.
+ */
 #define EXE_EXEC_ERR_FILESIZE  (-0x39) /* file_size field mismatch     */
+/**
+ * Internal negative executable-loader rejection: entry outside the image (Mk2:
+ * or in a zone). Exact value is shared with host packer; not the carry/A
+ * native errno namespace.
+ */
 #define EXE_EXEC_ERR_ENTRY     (-0x3A) /* entry outside the image (Mk2: or in a zone) */
+/**
+ * Internal negative executable-loader rejection: stack_size < 2 (Mk2: or
+ * stack_top > E000h). Exact value is shared with host packer; not the carry/A
+ * native errno namespace.
+ */
 #define EXE_EXEC_ERR_STACK     (-0x3B) /* stack_size < 2 (Mk2: or stack_top > E000h) */
+/**
+ * Internal negative executable-loader rejection: image reaches E000h (Mk2: the
+ * stack base). Exact value is shared with host packer; not the carry/A native
+ * errno namespace.
+ */
 #define EXE_EXEC_ERR_IMAGE_END (-0x3C) /* image reaches E000h (Mk2: the stack base) */
+/**
+ * Internal negative executable-loader rejection: BSS reaches E000h (Mk2: the
+ * stack base). Exact value is shared with host packer; not the carry/A native
+ * errno namespace.
+ */
 #define EXE_EXEC_ERR_BSS_END   (-0x3D) /* BSS reaches E000h (Mk2: the stack base) */
+/**
+ * Internal negative executable-loader rejection: BSS/image overlaps the stack
+ * (Mk2: stack below 0100h). Exact value is shared with host packer; not the
+ * carry/A native errno namespace.
+ */
 #define EXE_EXEC_ERR_COLLISION (-0x3E) /* BSS/image overlaps the stack (Mk2: stack below 0100h) */
+/**
+ * Internal negative executable-loader rejection: segment count/slot (Mk2:
+ * page) total. Exact value is shared with host packer; not the carry/A native
+ * errno namespace.
+ */
 #define EXE_EXEC_ERR_SEG_SLOTS (-0x3F) /* segment count/slot (Mk2: page) total */
+/**
+ * Internal negative executable-loader rejection: table outside the file. Exact
+ * value is shared with host packer; not the carry/A native errno namespace.
+ */
 #define EXE_EXEC_ERR_SEG_TABLE (-0x40) /* table outside the file       */
+/**
+ * Internal negative executable-loader rejection: invalid segment row. Exact
+ * value is shared with host packer; not the carry/A native errno namespace.
+ */
 #define EXE_EXEC_ERR_SEGMENT   (-0x41) /* invalid segment row          */
+/**
+ * Internal negative executable-loader rejection: unknown/unsupported kind.
+ * Exact value is shared with host packer; not the carry/A native errno
+ * namespace.
+ */
 #define EXE_EXEC_ERR_SEG_KIND  (-0x42) /* unknown/unsupported kind     */
+/**
+ * Internal negative executable-loader rejection: zone bytes or a row's zone
+ * binding, or any zone on Zephyr-80. Exact value is shared with host packer;
+ * not the carry/A native errno namespace.
+ */
 #define EXE_EXEC_ERR_ZONE      (-0x43) /* zone bytes or a row's zone binding, or any zone on Zephyr-80 */
 
-/* Validated primary geometry of one EXE file (absolute logical
- * addresses). */
+/**
+ * Validated primary logical image/BSS/entry/stack bounds output. Caller owns
+ * mutable record; it is derived state, not an on-disk serialized table or page
+ * allocation. Used only after successful header validation.
+ */
 struct exe_geometry {
 	uint16_t image_size; /* bytes copied to EXE_LOAD_BASE      */
 	uint16_t bss_size;   /* zero bytes after the image         */
@@ -191,23 +324,22 @@ struct exe_geometry {
 	uint16_t stack_top;  /* the header's stack_top             */
 };
 
-/* The one up-front feasibility check: validate the header against the
- * complete file size.  Returns 0 or one of the EXE_EXEC_ERR_* codes
- * above.  `file_size` is the source FILE's size; the header must describe
- * the file exactly, and the segment table and primary payload must lie
- * inside it.  No global state is touched on failure. */
+/**
+ * Require readable header and writable geometry; validate current
+ * format4/ABI2/board1, exact file size, primary/stack/zone/table geometry
+ * before allocation. Return0 or exact EXE_EXEC_ERR_*; out is written only
+ * after checks. No global state or allocation. Caller supplies full
+ * host/target-compatible record.
+ */
 int exe_validate_header(const struct exe_header *header, uint32_t file_size,
 			struct exe_geometry *out);
 
-/* Every row of a validated header's segment table, checked before anything
- * is reserved (the packer proves the same rules on the host): ids 1..N, a
- * known kind, a nonempty image + BSS of at most EXE_SEG_MAX_BYTES, no
- * flags or reserved bits, a payload inside the file that overlaps neither
- * the header, the table, the primary payload nor another row's payload, a
- * CODE row bound to a declared CODE zone and a DATA row unbound (zone 0,
- * link_base 0) or bound to a declared DATA zone, a bound row linked at its
- * zone's base and no wider than it, and the header's page total.  Returns
- * 0 or EXE_EXEC_ERR_SEGMENT / _SEG_KIND / _ZONE / _SEG_SLOTS. */
+/**
+ * Require previously validated header and readable segment_count rows. Check
+ * ids/kinds/extents/payload disjointness/zone binding and rounded page total;
+ * return0 or exact segment/kind/zone/slots error. No allocation/state
+ * mutation; rows borrow file metadata.
+ */
 int exe_validate_segments(const struct exe_header *header,
 			  const struct exe_segment *rows);
 

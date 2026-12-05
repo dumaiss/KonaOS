@@ -1,11 +1,16 @@
-/* KonaOS libkos: the one-way handoff to another machine personality
- * (SYS_PERSONALITY, Zephyr-80 Mk2).  Its own member, so only a program
- * that hands the machine over links it.  The block goes through the shared
- * low-window scratch (kos_internal.h); Mk1 answers -KOS_ENOSYS. */
+/**
+ * personality.c: native SDK implementation/contracts. Public declarations own
+ * caller-facing behavior; definitions document local state and ordering.
+ */
 
 #include "kos.h"
 #include "kos_internal.h"
 
+/**
+ *  Stage borrowed8page list/count/entry through shared scratch for one-way
+ * takeover.
+ * @see user/sdk/include/kos/xmem.h for caller contract.
+ */
 int personality(const struct kos_personality_page *pages, unsigned char count,
 		unsigned int entry)
 {

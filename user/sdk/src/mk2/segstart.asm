@@ -1,11 +1,4 @@
-; -----------------------------------------------------------------------------
-; KonaOS libkos: the segment start hook, Zephyr-80 Mk2.
-;
-; crt0 calls kos_seg_start before main.  This member is the hook of a
-; program without CODE segments: nothing to prepare.  The placer links a
-; program with CODE segments without this member and defines the hook in
-; its veneer module as a jump to kos_vcall_init (tools/exeplace.py).
-; -----------------------------------------------------------------------------
+; segstart.asm: native SDK entry contracts and ordered implementation below.
 
 	.module kos_segstart
 
@@ -13,5 +6,28 @@
 
 	.area _CODE
 
+; ----------------------------------------------------------------------
+; Routine: kos_seg_start
+; Purpose:
+;   Return from startup hook for a program without CODE segments.
+; Entry:
+;   Permanent code and valid startup stack.
+; Exit:
+;   Return unchanged, no CODE cache in this unsegmented hook.
+; Clobbers:
+;   None
+; Stack:
+;   Uses caller CALL/return stack; no local stack selection. Local pushes and
+;   callee cleanup are described in Entry/Exit and adjacent code.
+; Mapping:
+;   Code, referenced data and stack must be visible in current process
+;   mapping; no local DAT writes.
+; Interrupts:
+;   No local DI/EI or IM instruction; called target/service may have its own
+;   interrupt contract. Alternate registers are not locally touched.
+; Invariants:
+;   Placer supplies alternative veneer initializer for segmented programs. No
+;   stack switch, IFF/mapping change or ownership.
+; ----------------------------------------------------------------------
 kos_seg_start::
 	ret

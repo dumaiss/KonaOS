@@ -1,6 +1,9 @@
+; IRQ executive owns these fixed common reservations for kernel lifetime.
+; Geometry matches irq.h; sizes do not prove arbitrary ISR/NMI stack bounds.
+; Only explicitly installed vectors are valid entry points.
+
 ; -----------------------------------------------------------------------------
-; Zephyr-80 Mk2 IRQ/vector mapping constants (assembly visible): the
-; peripheral cards and the common page keep the Mk1 board's IRQ layout.
+; Zephyr-80 Mk2 IRQ/vector mapping constants (assembly visible).
 ;
 ; IM2 vector-page geometry, the common IRQ transition state/stack
 ; reservations, the kernel-owned I-register value, and the CTC0 vector

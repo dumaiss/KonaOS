@@ -1,10 +1,16 @@
-/* KonaOS libkos: segment descriptions and blob lookup.
- * Argument blocks use the shared low-window scratch union and raw gate.
+/**
+ * seg.c: native SDK implementation/contracts. Public declarations own
+ * caller-facing behavior; definitions document local state and ordering.
  */
 
 #include "kos.h"
 #include "kos_internal.h"
 
+/**
+ *  Reject segment>255 or null out; marshal narrowed segment/reserved0/output
+ * pointer through shared scratch.
+ * @see user/sdk/include/kos/seg.h for caller contract.
+ */
 int seginfo(unsigned int segment, struct kos_seg_info *out)
 {
 	if (segment > 0xFFu || out == (struct kos_seg_info *)0) {
@@ -16,7 +22,11 @@ int seginfo(unsigned int segment, struct kos_seg_info *out)
 	return kos_ipc_raw(KOS_SYSCALL_SEG_INFO, &kos_scratch.seg_info);
 }
 
-/* The n-th unbound DATA row (zone 0), in container id order. */
+/**
+ * Scan ids1..255 using seginfo, counting unbound DATA rows; return nth handle
+ * or EINVAL. n0 rejected; ANY seginfo error ends search and is collapsed to
+ * EINVAL. No object/view allocation.
+ */
 static int farmap_scan(unsigned int n)
 {
 	struct kos_seg_info info;
@@ -40,7 +50,11 @@ static int farmap_scan(unsigned int n)
 	return -KOS_EINVAL;
 }
 
-
+/**
+ *  Return1-based nth unbound DATA segment object handle via farmap_scan, or
+ * EINVAL.
+ * @see user/sdk/include/kos/seg.h for caller contract.
+ */
 int blob(unsigned int n)
 {
 	return farmap_scan(n);

@@ -120,20 +120,74 @@ E_STALE        = 0xffeb		; -KOS_ESTALE
 
 	.area _CODE
 
-; ---------------------------------------------------------------------------
-; int iocfat_exchange(uint8_t type, uint8_t length);
-;   A = type, L = length.  One command exchange (KIOC_OP_COMMAND) with the
-;   resident IOC driver: the request travels in the protocol frame, the
-;   reply frame the driver staged is bank-6 memory read here directly (one
-;   same-domain copy).  0 or a negative transport error in DE; the reply is
-;   left in iocfat_reply.
-; xo_go: A = the IOC operation, B = type, C = length; the call's value (0,
-;   or the bulk length) or a negative error in DE.
-; ---------------------------------------------------------------------------
+; ----------------------------------------------------------------------
+; Routine: _iocfat_exchange
+;
+; Purpose:
+;   Run one FS2 command through shared IOC frame.
+; Entry:
+;   A command,L request length<=24; shared request/API/dependency
+;   initialized.
+; Exit:
+;   DE 0 command success or negative transport/type error, shared reply
+;   populated on valid response.
+; Clobbers:
+;   AF/BC/DE/HL and callback caller-saved registers may change; no
+;   additional register preservation is promised beyond explicit saves.
+; Stack:
+;   Current mapped driver stack, normal CALL/RET; no SP switch.
+; Mapping:
+;   Driver code/state and all borrowed buffers remain mapped; no local DAT
+;   write.
+; Interrupts:
+;   No local DI/EI; caller supplies foreground serialization. Called
+;   callbacks/port primitives follow their stated entry-IFF policy.
+;
+;
+; Algorithm details:
+;   int iocfat_exchange(uint8_t type, uint8_t length);
+;     A = type, L = length.  One command exchange (KIOC_OP_COMMAND) with the
+;     resident IOC driver: the request travels in the protocol frame, the
+;     reply frame the driver staged is driver-domain memory read here directly (one
+;     same-domain copy).  0 or a negative transport error in DE; the reply is
+;     left in iocfat_reply.
+;   xo_go: A = the IOC operation, B = type, C = length; the call's value (0,
+;     or the bulk length) or a negative error in DE.
+;
+; ----------------------------------------------------------------------
 _iocfat_exchange::
 	ld	b,a
 	ld	c,l
 	xor	a			; KIOC_OP_COMMAND
+; ----------------------------------------------------------------------
+; Routine: xo_go
+;
+; Purpose:
+;   Issue shared FS2 IOC exchange.
+; Entry:
+;   A=IOC op,B=type,C=payload length<=REQUEST_MAX; shared
+;   request/API/dependency initialized and serialized.
+; Exit:
+;   DE command 0 or read bulk length; EINVAL payload bound, ENOTSUP unknown
+;   reply, EIO transport/type/shape. Reply scratch can be partial.
+; Clobbers:
+;   AF/BC/DE/HL and callback caller-saved registers; reply copy uses LDIR.
+; Stack:
+;   Current mapped driver stack; local CALL/RET frames unwind, no stack
+;   switch.
+; Mapping:
+;   Driver code/state and borrowed extents remain visible; no local DAT
+;   write.
+; Interrupts:
+;   No local DI/EI; IOC callback owns transaction masking/restoration.
+;
+; Implementation walkthrough:
+;   1. Construct shared frame and reject payload beyond own array.
+;   2. Call IOC before reading its staged borrowed reply.
+;   3. Copy bounded reply and validate expected type; errors retain
+;   partial scratch.
+; ----------------------------------------------------------------------
+	; Phase 1 — Construct shared frame and reject payload beyond own array.
 xo_go:
 	ld	hl,#_iocfat_frame
 	ld	(hl),a			; op
@@ -158,6 +212,7 @@ xo_go:
 	ld	hl,#_iocfat_request + RQ_TOKEN
 	ld	de,#_iocfat_frame + FRAME_PAYLOAD
 	ldir
+	; Phase 2 — Call IOC before reading its staged borrowed reply.
 xo_call:
 	ld	hl,#_iocfat_frame
 	push	hl
@@ -175,6 +230,8 @@ xo_call:
 	ld	a,d
 	or	e
 	jr	nz,xo_eio
+	; Phase 3 — Copy bounded reply and validate expected type; errors retain
+	; partial scratch.
 xo_reply:
 .if ioc_phase_build
 	; The measurement build's handshake, beside the staged frame: where
@@ -220,8 +277,33 @@ xo_inval:
 	ld	de,#E_INVAL
 	ret
 
-; Call the driver API entry at offset BC with A, DE, HL and the stack
-; arguments as they are; the entry's result comes back in DE.
+; ----------------------------------------------------------------------
+; Routine: rd_api
+;
+; Purpose:
+;   Indirect-call bootstrap entry at offset BC.
+; Entry:
+;   BC=valid API byte offset, A/HL/DE and stack arguments arranged for
+;   callback.
+; Exit:
+;   Callback returns DE/result convention to original continuation.
+; Clobbers:
+;   BC plus callback clobbers; HL retained until callback entry.
+; Stack:
+;   Push/pop temporary HL, push target and RET into callback; original
+;   CALL frame retained. Callback consumes its own arguments.
+; Mapping:
+;   Driver code and fixed API table visible; callback owns any temporary
+;   windows.
+; Interrupts:
+;   No local DI/EI; callback contract applies.
+;
+;
+; Algorithm details:
+;   Call the driver API entry at offset BC with A, DE, HL and the stack
+;   arguments as they are; the entry's result comes back in DE.
+;
+; ----------------------------------------------------------------------
 rd_api:
 	push	hl
 	ld	hl,(_iocfat_api)
@@ -233,22 +315,47 @@ rd_api:
 	push	bc
 	ret
 
-; ---------------------------------------------------------------------------
-; int iocfat_transfer(uint8_t command, uint16_t token, uint32_t offset,
-;                     uint16_t length, uint8_t *data);
-;   A = command, DE = token, stack: offset, length, data.  One FS2 data
-;   transfer: the FS2_READ/FS2_READ_RUN/FS2_WRITE command, READY validation
-;   and the matching bulk phase.  A read is one KIOC_OP_COMMAND_READ with
-;   `length` as the capacity: the IOC driver judges the READY (at most the
-;   capacity, the direction, a nonzero transfer id, the echoed offset)
-;   before the first byte lands, so the read only matches the length it
-;   received to the READY's.  A write's READY is checked here (exact
-;   length, direction, id, offset) before its bulk phase, which then awaits
-;   its DONE.  `data` is this driver's DRIVER_IO buffer or a borrowed
-;   caller buffer, and the IOC driver's bulk loop moves the payload
-;   straight into or out of it.  The transferred byte count (0 for an
-;   end-of-file read) or a negative error in DE.
-; ---------------------------------------------------------------------------
+; ----------------------------------------------------------------------
+; Routine: _iocfat_transfer
+;
+; Purpose:
+;   Run READY-bound read/write including DONE acknowledgment.
+; Entry:
+;   A command,DE token, stack offset 32/length/data; data is hot ring or
+;   valid live borrow, caller owns full extent.
+; Exit:
+;   DE transferred count/EOF 0 or negative error; data/external effects can
+;   be partial.
+; Clobbers:
+;   AF/BC/DE/HL and callback caller-saved registers may change; no
+;   additional register preservation is promised beyond explicit saves.
+; Stack:
+;   Current mapped driver stack, normal CALL/RET; no SP switch.
+; Mapping:
+;   Driver code/state and all borrowed buffers remain mapped; no local DAT
+;   write.
+; Interrupts:
+;   No local DI/EI; caller supplies foreground serialization. Called
+;   callbacks/port primitives follow their stated entry-IFF policy.
+;
+;
+; Algorithm details:
+;   int iocfat_transfer(uint8_t command, uint16_t token, uint32_t offset,
+;                       uint16_t length, uint8_t *data);
+;     A = command, DE = token, stack: offset, length, data.  One FS2 data
+;     transfer: the FS2_READ/FS2_READ_RUN/FS2_WRITE command, READY validation
+;     and the matching bulk phase.  A read is one KIOC_OP_COMMAND_READ with
+;     `length` as the capacity: the IOC driver judges the READY (at most the
+;     capacity, the direction, a nonzero transfer id, the echoed offset)
+;     before the first byte lands, so the read only matches the length it
+;     received to the READY's.  A write's READY is checked here (exact
+;     length, direction, id, offset) before its bulk phase, which then awaits
+;     its DONE.  `data` is this driver's DRIVER_IO buffer or a borrowed
+;     caller buffer, and the IOC driver's bulk loop moves the payload
+;     straight into or out of it.  The transferred byte count (0 for an
+;     end-of-file read) or a negative error in DE.
+;
+; ----------------------------------------------------------------------
 _iocfat_transfer::
 	ld	(_iocfat_request + RQ_TOKEN),de
 	pop	hl			; the return address
@@ -280,7 +387,43 @@ _iocfat_transfer::
 	ld	a,e
 	cp	#0xF6			; E_IO: transport or transfer error
 	ret	nz
-	; Exactly one retry; status errors other than E_IO pass through.
+; ----------------------------------------------------------------------
+; Routine: xf_read_once
+;
+; Purpose:
+;   Execute transfer with exactly one EIO read retry.
+; Entry:
+;   Live transfer frame from iocfat_transfer, valid source/destination
+;   extent and bound parameters.
+; Exit:
+;   DE count/status; write requires matching DONE, partial device/RAM
+;   effects remain on error.
+; Clobbers:
+;   AF/BC/DE/HL and callback caller-saved registers may change; no
+;   additional register preservation is promised beyond explicit saves.
+; Stack:
+;   Current mapped driver stack, normal CALL/RET; no SP switch.
+; Mapping:
+;   Driver code/state and all borrowed buffers remain mapped; no local DAT
+;   write.
+; Interrupts:
+;   No local DI/EI; caller supplies foreground serialization. Called
+;   callbacks/port primitives follow their stated entry-IFF policy.
+;
+;
+; Algorithm details:
+;   Exactly one retry; status errors other than E_IO pass through.
+;
+;   Implementation walkthrough:
+;     1. Attempt combined read with exactly one EIO retry; other status
+;     errors pass through.
+;     2. For write, require READY shape before bulk and matching DONE query.
+;     3. Restore transfer frame and propagate count/status without rollback
+;     of device effects.
+;
+; ----------------------------------------------------------------------
+	; Phase 1 — Attempt combined read with exactly one EIO retry; other status
+	; errors pass through.
 xf_read_once:
 	ld	a,#OP_COMMAND_READ
 	call	xo_go
@@ -301,6 +444,8 @@ xf_eio:
 	ld	de,#E_IO
 	ret
 
+	; Phase 2 — For write, require READY shape before bulk and matching DONE
+	; query.
 xf_write:
 	push	de			; data
 	xor	a			; KIOC_OP_COMMAND
@@ -372,13 +517,41 @@ xf_off:
 	ret
 xf_eio_pop:
 	ld	de,#E_IO
+	; Phase 3 — Restore transfer frame and propagate count/status without
+	; rollback of device effects.
 xf_ret_pop:
 	pop	hl
 	ret
 
-; The reply status of a transfer's command: Z and DE = 0 when it is OK
-; with a READY's length; else NZ and the error in DE (a stale answer drops
-; the whole cache).
+; ----------------------------------------------------------------------
+; Routine: xf_status
+;
+; Purpose:
+;   Validate FS2 command status and READY payload shape.
+; Entry:
+;   Serialized iocfat_reply contains current exchange; caller owns pending
+;   transfer.
+; Exit:
+;   Z and DE 0 only for statusOK/exact READY length; otherwise NZ and
+;   mapped/EIO/ESTALE. STALE invalidates cache.
+; Clobbers:
+;   AF,DE,HL plus status/cache callees; IX/IY preservation follows caller
+;   ABI.
+; Stack:
+;   Current mapped driver stack, normal CALL/RET; no SP switch.
+; Mapping:
+;   Driver code/state and all borrowed buffers remain mapped; no local DAT
+;   write.
+; Interrupts:
+;   No local DI/EI; caller serializes state and hardware ownership.
+;
+;
+; Algorithm details:
+;   The reply status of a transfer's command: Z and DE = 0 when it is OK
+;   with a READY's length; else NZ and the error in DE (a stale answer drops
+;   the whole cache).
+;
+; ----------------------------------------------------------------------
 xf_status:
 	ld	a,(_iocfat_reply + RP_STATUS)
 	cp	#FS2_STATUS_STALE
@@ -402,13 +575,36 @@ xf_stale:
 	or	#1
 	ret
 
-; ---------------------------------------------------------------------------
-; The block cache's slots.
-; cf_find: A = key, fr_blk = the block.  A = the slot caching it and HL =
-;   its record, or A = FFh.
-; cv_victim: A = a free slot, else the least recently used one.
-; cs_rec: A = a slot, HL = its record.  DE is clobbered.
-; ---------------------------------------------------------------------------
+; ----------------------------------------------------------------------
+; Routine: cf_find
+;
+; Purpose:
+;   Find cached block metadata.
+; Entry:
+;   A nonzero file key, fr_blk aligned offset, cslots initialized.
+; Exit:
+;   A slot and HL record when found, A FFh absent.
+; Clobbers:
+;   AF/BC/DE/HL and callback caller-saved registers may change; no
+;   additional register preservation is promised beyond explicit saves.
+; Stack:
+;   Current mapped driver stack, normal CALL/RET; no SP switch.
+; Mapping:
+;   Driver code/state and all borrowed buffers remain mapped; no local DAT
+;   write.
+; Interrupts:
+;   No local DI/EI; caller supplies foreground serialization. Called
+;   callbacks/port primitives follow their stated entry-IFF policy.
+;
+;
+; Algorithm details:
+;   The block cache's slots.
+;   cf_find: A = key, fr_blk = the block.  A = the slot caching it and HL =
+;     its record, or A = FFh.
+;   cv_victim: A = a free slot, else the least recently used one.
+;   cs_rec: A = a slot, HL = its record.  DE is clobbered.
+;
+; ----------------------------------------------------------------------
 cf_find:
 	ld	c,a
 	ld	hl,(_iocfat_cslots)
@@ -446,6 +642,27 @@ cf_hit:
 	sub	b
 	ret
 
+; ----------------------------------------------------------------------
+; Routine: cv_victim
+;
+; Purpose:
+;   Select cache replacement slot without invalidating it.
+; Entry:
+;   Initialized cslots/clock, serialized replacement scratch.
+; Exit:
+;   A first key 0 slot or slot of greatest wrapping 16-bit age. No data copy
+;   or metadata invalidation.
+; Clobbers:
+;   AF/BC/DE/HL; IX/IY/alternate sets untouched locally.
+; Stack:
+;   Current mapped driver stack; local CALL/RET frames unwind, no stack
+;   switch.
+; Mapping:
+;   Driver code/state and borrowed extents remain visible; no local DAT
+;   write.
+; Interrupts:
+;   No local DI/EI; caller serializes singleton state and hardware.
+; ----------------------------------------------------------------------
 cv_victim:
 	ld	hl,#0
 	ld	(cv_age),hl
@@ -487,6 +704,26 @@ cv_free:
 	sub	b
 	ret
 
+; ----------------------------------------------------------------------
+; Routine: cs_rec
+;
+; Purpose:
+;   Address cache slot metadata.
+; Entry:
+;   A validated slot index, initialized cslots.
+; Exit:
+;   HL=cslots+9*A; no bounds check or mutation.
+; Clobbers:
+;   DE/HL/flags; A/BC/IX/IY/alternate sets untouched locally.
+; Stack:
+;   Current mapped driver stack; local CALL/RET frames unwind, no stack
+;   switch.
+; Mapping:
+;   Driver code/state and borrowed extents remain visible; no local DAT
+;   write.
+; Interrupts:
+;   No local DI/EI; caller serializes singleton state and hardware.
+; ----------------------------------------------------------------------
 cs_rec:
 	ld	l,a
 	ld	h,#0
@@ -500,7 +737,32 @@ cs_rec:
 	add	hl,de
 	ret
 
-; HL = a stamp: ++iocfat_clock into it.
+; ----------------------------------------------------------------------
+; Routine: tk_stamp
+;
+; Purpose:
+;   Advance LRU clock and store stamp.
+; Entry:
+;   HL=two writable stamp bytes, singleton clock serialized.
+; Exit:
+;   clock incremented, stamp written, HL points to stamp high byte, DE=new
+;   stamp.
+; Clobbers:
+;   DE,HL; byte registers/alternate sets untouched locally, flags
+;   unchanged by LD/INC 16/EX.
+; Stack:
+;   Current mapped driver stack, normal CALL/RET; no SP switch.
+; Mapping:
+;   Driver code/state and all borrowed buffers remain mapped; no local DAT
+;   write.
+; Interrupts:
+;   No local DI/EI; caller serializes state and hardware ownership.
+;
+;
+; Algorithm details:
+;   HL = a stamp: ++iocfat_clock into it.
+;
+; ----------------------------------------------------------------------
 tk_stamp:
 	ex	de,hl
 	ld	hl,(_iocfat_clock)
@@ -512,15 +774,37 @@ tk_stamp:
 	ld	(hl),d
 	ret
 
-; ---------------------------------------------------------------------------
-; The rings.
-; rg_select: HL = the reading handle; its slot's ring becomes the current.
-; rg_holds: HL = a file.  CY when the current ring holds the block at its
-;   position, A = the block's index in the ring.
-; void iocfat_ring_drop(void): both rings forget their blocks.
-; void iocfat_ring_forget(uint8_t key): A = key; the ring of that key
-;   forgets its blocks.
-; ---------------------------------------------------------------------------
+; ----------------------------------------------------------------------
+; Routine: rg_select
+;
+; Purpose:
+;   Select FILE slot own ring as current.
+; Entry:
+;   HL=one of two valid FILE slots, initialized ring state.
+; Exit:
+;   Swap current/other ring metadata only if selected slot differs;
+;   payload buffers not copied.
+; Clobbers:
+;   AF,BC,DE,HL; IX/IY/alternate sets untouched locally.
+; Stack:
+;   Current mapped driver stack, normal CALL/RET; no SP switch.
+; Mapping:
+;   Driver code/state and all borrowed buffers remain mapped; no local DAT
+;   write.
+; Interrupts:
+;   No local DI/EI; caller serializes state and hardware ownership.
+;
+;
+; Algorithm details:
+;   The rings.
+;   rg_select: HL = the reading handle; its slot's ring becomes the current.
+;   rg_holds: HL = a file.  CY when the current ring holds the block at its
+;     position, A = the block's index in the ring.
+;   void iocfat_ring_drop(void): both rings forget their blocks.
+;   void iocfat_ring_forget(uint8_t key): A = key; the ring of that key
+;     forgets its blocks.
+;
+; ----------------------------------------------------------------------
 rg_select:
 	ld	de,#_iocfat + FILE_BYTES
 	or	a
@@ -550,6 +834,27 @@ rg_swap_byte:
 	djnz	rg_swap_byte
 	ret
 
+; ----------------------------------------------------------------------
+; Routine: rg_holds
+;
+; Purpose:
+;   Test selected ring for current FILE position.
+; Entry:
+;   HL live current-generation FILE, initialized selected ring metadata.
+; Exit:
+;   Carry set and A block index only when key/aligned block lies within
+;   count; carry clear otherwise.
+; Clobbers:
+;   AF/BC/DE/HL; IX/IY/alternate sets untouched locally.
+; Stack:
+;   Current mapped driver stack; local CALL/RET frames unwind, no stack
+;   switch.
+; Mapping:
+;   Driver code/state and borrowed extents remain visible; no local DAT
+;   write.
+; Interrupts:
+;   No local DI/EI; caller serializes singleton state and hardware.
+; ----------------------------------------------------------------------
 rg_holds:
 	ld	bc,#FILE_KEY
 	add	hl,bc
@@ -586,12 +891,53 @@ rg_no:
 	or	a
 	ret
 
+; ----------------------------------------------------------------------
+; Routine: _iocfat_ring_drop
+;
+; Purpose:
+;   Invalidate both ring keys.
+; Entry:
+;   Serialized singleton ring state.
+; Exit:
+;   Both keys 0; stale payload remains inaccessible through valid metadata;
+;   no status.
+; Clobbers:
+;   AF; all other main/alternate registers unchanged locally.
+; Stack:
+;   Current mapped driver stack; local CALL/RET frames unwind, no stack
+;   switch.
+; Mapping:
+;   Driver code/state and borrowed extents remain visible; no local DAT
+;   write.
+; Interrupts:
+;   No local DI/EI; caller serializes singleton state and hardware.
+; ----------------------------------------------------------------------
 _iocfat_ring_drop::
 	xor	a
 	ld	(_iocfat_ring_key),a
 	ld	(rg_other + RING_STATE - 1),a
 	ret
 
+; ----------------------------------------------------------------------
+; Routine: _iocfat_ring_forget
+;
+; Purpose:
+;   Invalidate matching ring keys.
+; Entry:
+;   A key, serialized singleton ring state.
+; Exit:
+;   Each matching key cleared; other key and payload unchanged; no result.
+; Clobbers:
+;   HL/flags; A/BC/DE/IX/IY/alternate sets unchanged locally.
+; Stack:
+;   Current mapped driver stack; local CALL/RET frames unwind, no stack
+;   switch.
+; Mapping:
+;   Driver code/state and borrowed extents remain visible; no local DAT
+;   write.
+; Interrupts:
+;   No local DI/EI; caller serializes singleton state and hardware.
+; ----------------------------------------------------------------------
 _iocfat_ring_forget::
 	ld	hl,#_iocfat_ring_key
 	cp	(hl)
@@ -604,23 +950,59 @@ rg_forget_other:
 	ld	(hl),#0
 	ret
 
-; ---------------------------------------------------------------------------
-; int iocfat_read(struct iocfat_file *handle, uint16_t len, uint8_t desc,
-;                 uint16_t at);
-;   HL = handle, DE = len, stack: desc, at.  KFILE_OP_READ's body.  While
-;   the position is a block boundary of an uncached file, at least a block
-;   is left to read and the handle's ring does not hold that block, one
-;   block at a time goes straight from the card into the caller's buffer
-;   through a borrow of it (iocfat_transfer into the lent address, then
-;   borrow_release): no ring, no copy.  Then iocfat_file_read, entered
-;   with the caller's own stack arguments, reads what is left on from
-;   iocfat_read_done (the bytes delivered here) and returns the whole
-;   count; a short block (the end of the file) or an error after bytes
-;   leaves it nothing to read.  An error before any byte returns
-;   directly.  Stale media needs no check of its own here: the controller
-;   answers a token of earlier media STALE, which iocfat_transfer turns
-;   into -KOS_ESTALE, and iocfat_file_read checks the generation on entry.
-; ---------------------------------------------------------------------------
+; ----------------------------------------------------------------------
+; Routine: _iocfat_read
+;
+; Purpose:
+;   Read direct-borrow blocks then fallback ring/cache.
+; Entry:
+;   HL live FILE,DE len,stack descriptor/offset; serialized read scratch
+;   and captured OUT descriptor.
+; Exit:
+;   DE delivered count or first error; advance position for delivered
+;   bytes only. Borrow always released before fallback/return.
+; Clobbers:
+;   AF/BC/DE/HL and callback caller-saved registers may change; no
+;   additional register preservation is promised beyond explicit saves.
+; Stack:
+;   Current mapped driver stack, normal CALL/RET; no SP switch.
+; Mapping:
+;   Driver code/state and all borrowed buffers remain mapped; no local DAT
+;   write.
+; Interrupts:
+;   No local DI/EI; caller supplies foreground serialization. Called
+;   callbacks/port primitives follow their stated entry-IFF policy.
+;
+;
+; Algorithm details:
+;   int iocfat_read(struct iocfat_file *handle, uint16_t len, uint8_t desc,
+;                   uint16_t at);
+;     HL = handle, DE = len, stack: desc, at.  KFILE_OP_READ's body.  While
+;     the position is a block boundary of an uncached file, at least a block
+;     is left to read and the handle's ring does not hold that block, one
+;     block at a time goes straight from the card into the caller's buffer
+;     through a borrow of it (iocfat_transfer into the lent address, then
+;     borrow_release): no ring, no copy.  Then iocfat_file_read, entered
+;     with the caller's own stack arguments, reads what is left on from
+;     iocfat_read_done (the bytes delivered here) and returns the whole
+;     count; a short block (the end of the file) or an error after bytes
+;     leaves it nothing to read.  An error before any byte returns
+;     directly.  Stale media needs no check of its own here: the controller
+;     answers a token of earlier media STALE, which iocfat_transfer turns
+;     into -KOS_ESTALE, and iocfat_file_read checks the generation on entry.
+;
+;   Implementation walkthrough:
+;     1. Capture request state and delivered count before direct-borrow
+;     optimization.
+;     2. At aligned uncached blocks, borrow caller page-zero span and
+;     transfer directly.
+;     3. Release borrow and continue remaining bytes through ring/cache
+;     reader.
+;     4. Return first error or prior delivered count; caller bytes remain.
+;
+; ----------------------------------------------------------------------
+	; Phase 1 — Capture request state and delivered count before direct-borrow
+	; optimization.
 _iocfat_read::
 	ld	(rd_file),hl
 	ld	(rd_left),de
@@ -632,6 +1014,8 @@ _iocfat_read::
 	add	hl,bc
 	bit	KEY_UNCACHED,(hl)
 	jp	z,rd_rest		; a cached file: its blocks populate
+	; Phase 2 — At aligned uncached blocks, borrow caller page-zero span and
+	; transfer directly.
 rd_next:
 	ld	a,(rd_left + 1)
 	cp	#2
@@ -716,10 +1100,14 @@ rd_next:
 rd_end:
 	ld	hl,#0
 	ld	(rd_left),hl		; nothing more to read
+	; Phase 3 — Release borrow and continue remaining bytes through ring/cache
+	; reader.
 rd_rest:
 	ld	hl,(rd_file)
 	ld	de,(rd_left)
 	jp	_iocfat_file_read
+	; Phase 4 — Return first error or prior delivered count; caller bytes
+	; remain.
 rd_failed:
 	ld	hl,(_iocfat_read_done)
 	ld	a,h
@@ -727,7 +1115,30 @@ rd_failed:
 	jr	nz,rd_end		; an error after bytes: the bytes
 	jp	fr_ret
 
-; HL = a file, DE = a count: the position advances by it.  DE survives.
+; ----------------------------------------------------------------------
+; Routine: fr_advance
+;
+; Purpose:
+;   Advance FILE logical position by delivered count.
+; Entry:
+;   HL=valid FILE, DE=byte count; caller already copied those bytes.
+; Exit:
+;   Four-byte position incremented modulo 32 bits; DE retained.
+; Clobbers:
+;   AF,BC,HL; IX/IY/alternate sets untouched locally.
+; Stack:
+;   Current mapped driver stack, normal CALL/RET; no SP switch.
+; Mapping:
+;   Driver code/state and all borrowed buffers remain mapped; no local DAT
+;   write.
+; Interrupts:
+;   No local DI/EI; caller serializes state and hardware ownership.
+;
+;
+; Algorithm details:
+;   HL = a file, DE = a count: the position advances by it.  DE survives.
+;
+; ----------------------------------------------------------------------
 fr_advance:
 	ld	bc,#FILE_OFFSET
 	add	hl,bc
@@ -747,21 +1158,57 @@ fr_carry:
 	djnz	fr_carry
 	ret
 
-; ---------------------------------------------------------------------------
-; int iocfat_file_read(struct iocfat_file *handle, uint16_t len,
-;                      uint8_t desc, uint16_t at);
-;   HL = handle, DE = len, stack: desc, at.  Read `len` bytes at the
-;   handle's position into the caller's buffer (descriptor `desc`, from
-;   offset `at` + iocfat_read_done, the bytes iocfat_read delivered before)
-;   and advance the position past what was delivered.  The bytes come from
-;   the handle's ring, one copy_out per run of consecutive blocks, or from
-;   a cache slot, one bulk_copy_out per block the ring does not hold; any
-;   other position refills the ring - the blocks the request needs, or the
-;   whole ring when the read continues where the previous one ended
-;   (read-ahead) and no change dropped the rings since their last fill.
-;   The count (iocfat_read_done plus the bytes delivered here) or a
-;   negative error in DE.
-; ---------------------------------------------------------------------------
+; ----------------------------------------------------------------------
+; Routine: _iocfat_file_read
+;
+; Purpose:
+;   Deliver remaining bytes through ring/cache/copy callbacks.
+; Entry:
+;   HL live FILE,DE len,stack descriptor/offset; iocfat_read_done
+;   initialized and singleton ring state serialized.
+; Exit:
+;   DE cumulative count or first negative error; earlier output/position
+;   remain after later failure.
+; Clobbers:
+;   AF/BC/DE/HL and callback caller-saved registers may change; no
+;   additional register preservation is promised beyond explicit saves.
+; Stack:
+;   Current mapped driver stack, normal CALL/RET; no SP switch.
+; Mapping:
+;   Driver code/state and all borrowed buffers remain mapped; no local DAT
+;   write.
+; Interrupts:
+;   No local DI/EI; caller supplies foreground serialization. Called
+;   callbacks/port primitives follow their stated entry-IFF policy.
+;
+;
+; Algorithm details:
+;   int iocfat_file_read(struct iocfat_file *handle, uint16_t len,
+;                        uint8_t desc, uint16_t at);
+;     HL = handle, DE = len, stack: desc, at.  Read `len` bytes at the
+;     handle's position into the caller's buffer (descriptor `desc`, from
+;     offset `at` + iocfat_read_done, the bytes iocfat_read delivered before)
+;     and advance the position past what was delivered.  The bytes come from
+;     the handle's ring, one copy_out per run of consecutive blocks, or from
+;     a cache slot, one bulk_copy_out per block the ring does not hold; any
+;     other position refills the ring - the blocks the request needs, or the
+;     whole ring when the read continues where the previous one ended
+;     (read-ahead) and no change dropped the rings since their last fill.
+;     The count (iocfat_read_done plus the bytes delivered here) or a
+;     negative error in DE.
+;
+;   Implementation walkthrough:
+;     1. Validate generation and initialize position/request accounting.
+;     2. Choose retained ring, cached block or refill/read-ahead for current
+;     position.
+;     3. Copy contiguous retained bytes to OUT descriptor before advancing
+;     published cursor.
+;     4. Return first error or completed count, retaining earlier
+;     copies/position.
+;
+; ----------------------------------------------------------------------
+	; Phase 1 — Validate generation and initialize position/request
+	; accounting.
 _iocfat_file_read::
 	ld	(rd_file),hl
 	ld	(rd_left),de
@@ -781,6 +1228,8 @@ _iocfat_file_read::
 	ld	a,d
 	or	e
 	jp	nz,fr_ret
+	; Phase 2 — Choose retained ring, cached block or refill/read-ahead for
+	; current position.
 fr_loop:
 	ld	hl,(rd_left)
 	ld	a,h
@@ -987,6 +1436,8 @@ fr_extend:
 	add	hl,de
 	ld	(fr_run),hl
 	jr	fr_extend
+	; Phase 3 — Copy contiguous retained bytes to OUT descriptor before
+	; advancing published cursor.
 fr_copy:
 	ld	hl,(fr_run)
 	ld	de,(rd_left)
@@ -1078,6 +1529,8 @@ fr_ret:
 	jp	(hl)
 fr_copy_failed:
 	ld	de,#E_INVAL
+	; Phase 4 — Return first error or completed count, retaining earlier
+	; copies/position.
 fr_error:
 	; An error after bytes returns the bytes.
 	ld	hl,(_iocfat_read_done)
@@ -1087,7 +1540,30 @@ fr_error:
 	ex	de,hl
 	jr	fr_ret
 
-; Z when D, E, C are bytes 3..1 of fr_blk.  HL is clobbered.
+; ----------------------------------------------------------------------
+; Routine: fr_is_block
+;
+; Purpose:
+;   Compare candidate block offset to current aligned block.
+; Entry:
+;   D/E/C=offset bytes 3/2/1, fr_blk initialized.
+; Exit:
+;   Z when all tested bytes equal, NZ otherwise; no mutation.
+; Clobbers:
+;   AF,HL; BC/DE/IX/IY/alternate sets untouched locally.
+; Stack:
+;   Current mapped driver stack, normal CALL/RET; no SP switch.
+; Mapping:
+;   Driver code/state and all borrowed buffers remain mapped; no local DAT
+;   write.
+; Interrupts:
+;   No local DI/EI; caller serializes state and hardware ownership.
+;
+;
+; Algorithm details:
+;   Z when D, E, C are bytes 3..1 of fr_blk.  HL is clobbered.
+;
+; ----------------------------------------------------------------------
 fr_is_block:
 	ld	a,(fr_blk + 1)
 	cp	c
@@ -1097,7 +1573,30 @@ fr_is_block:
 	sbc	hl,de
 	ret
 
-; A = a ring index: DE = its block's valid bytes, HL past them.
+; ----------------------------------------------------------------------
+; Routine: fr_valid
+;
+; Purpose:
+;   Read selected current-ring valid-byte count.
+; Entry:
+;   A=validated ring block index, initialized rg_valid table.
+; Exit:
+;   DE=valid bytes, HL points to count high byte; no mutation.
+; Clobbers:
+;   AF,DE,HL; BC/IX/IY/alternate sets untouched locally.
+; Stack:
+;   Current mapped driver stack, normal CALL/RET; no SP switch.
+; Mapping:
+;   Driver code/state and all borrowed buffers remain mapped; no local DAT
+;   write.
+; Interrupts:
+;   No local DI/EI; caller serializes state and hardware ownership.
+;
+;
+; Algorithm details:
+;   A = a ring index: DE = its block's valid bytes, HL past them.
+;
+; ----------------------------------------------------------------------
 fr_valid:
 	add	a,a
 	ld	e,a
@@ -1109,14 +1608,49 @@ fr_valid:
 	ld	d,(hl)
 	ret
 
-; ---------------------------------------------------------------------------
-; rf_fill: fill the current ring with up to fr_count consecutive blocks of
-;   rd_file from the aligned offset fr_blk, from the card, each kept in a
-;   cache slot when the file is cached.  Stops after a short (end-of-file)
-;   block and before a block the cache holds.  0 or a negative error in
-;   DE; a failure after the first block keeps the blocks already in the
-;   ring.  fr_blk is left past the last block read.
-; ---------------------------------------------------------------------------
+; ----------------------------------------------------------------------
+; Routine: rf_fill
+;
+; Purpose:
+;   Fill current ring with consecutive controller blocks.
+; Entry:
+;   rd_file/fr_blk/fr_count initialized; serialized current ring/cache
+;   metadata.
+; Exit:
+;   DE 0 or negative, fr_blk advanced over completed blocks; partial ring
+;   contents retained after later error.
+; Clobbers:
+;   AF/BC/DE/HL and callback caller-saved registers may change; no
+;   additional register preservation is promised beyond explicit saves.
+; Stack:
+;   Current mapped driver stack, normal CALL/RET; no SP switch.
+; Mapping:
+;   Driver code/state and all borrowed buffers remain mapped; no local DAT
+;   write.
+; Interrupts:
+;   No local DI/EI; caller supplies foreground serialization. Called
+;   callbacks/port primitives follow their stated entry-IFF policy.
+;
+;
+; Algorithm details:
+;   rf_fill: fill the current ring with up to fr_count consecutive blocks of
+;     rd_file from the aligned offset fr_blk, from the card, each kept in a
+;     cache slot when the file is cached.  Stops after a short (end-of-file)
+;     block and before a block the cache holds.  0 or a negative error in
+;     DE; a failure after the first block keeps the blocks already in the
+;     ring.  fr_blk is left past the last block read.
+;
+;   Implementation walkthrough:
+;     1. Set bounded consecutive-block target from current file/request.
+;     2. Transfer missing blocks from controller before cache publication.
+;     3. Keep completed blocks and optional cache entries; short read ends
+;     fill.
+;     4. Publish retained ring extent and return 0/error; partial prior
+;     blocks may remain.
+;
+; ----------------------------------------------------------------------
+	; Phase 1 — Set bounded consecutive-block target from current
+	; file/request.
 rf_fill:
 	xor	a
 	ld	(_iocfat_ring_key),a
@@ -1207,6 +1741,8 @@ rf_block:
 	call	cf_find
 	inc	a
 	jp	nz,rf_done
+	; Phase 2 — Transfer missing blocks from controller before cache
+	; publication.
 rf_read:
 	ld	hl,(rf_dst)
 	push	hl			; data
@@ -1221,6 +1757,8 @@ rf_read:
 	or	a
 	ret	z			; the first block: the error
 	jp	rf_done
+	; Phase 3 — Keep completed blocks and optional cache entries; short read
+	; ends fill.
 rf_got:
 	ld	(rf_valid),de
 	call	rf_key
@@ -1306,11 +1844,36 @@ rf_ring:
 	inc	h
 	ld	(rf_dst),hl
 	jp	rf_block
+	; Phase 4 — Publish retained ring extent and return 0/error; partial prior
+	; blocks may remain.
 rf_done:
 	ld	de,#0
 	ret
 
-; A = rd_file's key.  BC and HL are clobbered.
+; ----------------------------------------------------------------------
+; Routine: rf_key
+;
+; Purpose:
+;   Read current FILE cache identity key.
+; Entry:
+;   rd_file points to live FILE.
+; Exit:
+;   A=FILE key; no validation or mutation.
+; Clobbers:
+;   A,BC,HL,flags; DE/IX/IY/alternate sets untouched locally.
+; Stack:
+;   Current mapped driver stack, normal CALL/RET; no SP switch.
+; Mapping:
+;   Driver code/state and all borrowed buffers remain mapped; no local DAT
+;   write.
+; Interrupts:
+;   No local DI/EI; caller serializes state and hardware ownership.
+;
+;
+; Algorithm details:
+;   A = rd_file's key.  BC and HL are clobbered.
+;
+; ----------------------------------------------------------------------
 rf_key:
 	ld	hl,(rd_file)
 	ld	bc,#FILE_KEY
@@ -1318,8 +1881,34 @@ rf_key:
 	ld	a,(hl)
 	ret
 
-; Push fr_blk (the transfer's offset) under the return address and load
-; DE with rd_file's token, for an iocfat_transfer call.
+; ----------------------------------------------------------------------
+; Routine: rf_transfer_at
+;
+; Purpose:
+;   Arrange aligned offset and controller token for transfer.
+; Entry:
+;   fr_blk four-byte offset, rd_file valid FILE, normal helper CALL frame.
+; Exit:
+;   DE=FILE token; four-byte offset inserted below helper return for
+;   subsequent transfer call.
+; Clobbers:
+;   BC,DE,HL; AF/IX/IY/alternate sets untouched locally.
+; Stack:
+;   Pop return to BC, push offset high/low then return; inserted four
+;   bytes remain as transfer arguments. Caller/transfer owns their
+;   removal; no stack switch.
+; Mapping:
+;   Driver code/state and all borrowed buffers remain mapped; no local DAT
+;   write.
+; Interrupts:
+;   No local DI/EI; caller serializes state and hardware ownership.
+;
+;
+; Algorithm details:
+;   Push fr_blk (the transfer's offset) under the return address and load
+;   DE with rd_file's token, for an iocfat_transfer call.
+;
+; ----------------------------------------------------------------------
 rf_transfer_at:
 	pop	bc
 	ld	hl,(fr_blk + 2)

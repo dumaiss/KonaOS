@@ -1,9 +1,6 @@
-/* KonaOS libkos: xload, the ordinary whole-file loader.
- *
- * stat supplies the size, one xalloc owns the bytes, and a static 512-byte
- * buffer feeds xwrite. Files above 32 KiB are refused before allocation;
- * larger inputs can be streamed with open/read/xwrite. Every failure releases
- * the file handle and object. A failed load leaves no resource behind.
+/**
+ * xload.c: native SDK implementation/contracts. Public declarations own
+ * caller-facing behavior; definitions document local state and ordering.
  */
 
 #include "kos.h"
@@ -12,11 +9,21 @@
 #define XLOAD_PLAIN_MAX    0x8000u /* 32 KiB: a whole object      */
 #define XLOAD_CHUNK        512u
 
-/* Static, not on the stack: a program's default stack is 256 bytes. */
+/**
+ * Per-program singleton512-byte file-to-object staging owned by xload helpers.
+ * Borrowed during each read/xwrite; concurrent/event use is forbidden. Avoids
+ * placing this storage on caller stack, no default-stack size claim.
+ */
 static unsigned char xload_buffer[XLOAD_CHUNK];
 
 #define XLOAD_FLAGS        KOS_XMEM_FLAG_NONE
 
+/**
+ * Stream validated positive size from file through singleton512-byte buffer
+ * into object. Clamp chunks; read0/short xwrite become EINVAL, negative errors
+ * propagate. Partial object remains for outer cleanup; caller owns file/object
+ * and serializes buffer.
+ */
 static int xload_fill_plain(int object, int file, unsigned int size)
 {
 	unsigned int offset = 0u;
@@ -43,6 +50,19 @@ static int xload_fill_plain(int object, int file, unsigned int size)
 	return 0;
 }
 
+/**
+ *  Accept flagsNONE, nonempty file<=32KiB via stat, allocate object then
+ * open/read/xwrite it.
+ * @see user/sdk/include/kos/seg.h for caller contract.
+ *
+ * Implementation walkthrough:
+ * 1. Validate flags and file metadata before owning object/pages.
+ * 2. Allocate object, then open source; failed open attempts object release.
+ * 3. Transfer bounded chunks; file/object remain outer-owned until transfer
+ * completes.
+ * 4. Attempt source close on success/error, and object release on failure;
+ * ignored cleanup can fail.
+ */
 int xload(const char *path, unsigned int flags)
 {
 	struct kfs_stat info;
@@ -51,6 +71,8 @@ int xload(const char *path, unsigned int flags)
 	int object;
 	int result;
 
+	/* Phase 1 — Validate flags and file metadata before owning
+	 * object/pages. */
 	if ((flags & ~XLOAD_FLAGS) != 0u) {
 		return -KOS_EINVAL;
 	}
@@ -65,6 +87,8 @@ int xload(const char *path, unsigned int flags)
 	if (info.size > (uint32_t)limit) {
 		return -KOS_ENOSPC;
 	}
+	/* Phase 2 — Allocate object, then open source; failed open attempts
+	 * object release. */
 	object = xalloc((unsigned int)info.size, flags);
 	if (object < 0) {
 		return object;
@@ -75,9 +99,13 @@ int xload(const char *path, unsigned int flags)
 		return file;
 	}
 	{
+		/* Phase 3 — Transfer bounded chunks; file/object remain
+		 * outer-owned until transfer completes. */
 		result = xload_fill_plain(object, file,
 					  (unsigned int)info.size);
 	}
+	/* Phase 4 — Attempt source close on success/error, and object release
+	 * on failure; ignored cleanup can fail. */
 	(void)close((unsigned int)file);
 	if (result != 0) {
 		(void)xfree((unsigned int)object);

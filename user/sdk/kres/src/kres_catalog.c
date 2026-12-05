@@ -22,11 +22,26 @@
 #define CAT_RUN   8u /* slots a lookup reads at once */
 
 /* The last entry expanded (the lookup's hit is the fill's entry). */
+/**
+ * Singleton expanded 64-byte packed-catalog entry; returned pointers are
+ * invalidated by another owner/index miss.
+ */
 static uint8_t cat_last[KRES_ENTRY_SIZE];
+/**
+ * Identity of the container whose expanded entry is currently cached, NULL
+ * when invalid.
+ */
 static const kres_container *cat_last_owner;
+/**
+ * Catalog index associated with cat_last_owner; valid only while the owner
+ * matches.
+ */
 static uint16_t cat_last_index;
 
-/* index * width without a 32-bit multiply (width < 64). */
+/**
+ * Compute index*width by shifts/additions, avoiding a linked 32-bit
+ * multiply on the target. Callers keep packed widths below 64.
+ */
 static uint32_t cat_offset(uint16_t index, uint8_t width)
 {
 	uint32_t at = 0u;
@@ -42,8 +57,10 @@ static uint32_t cat_offset(uint16_t index, uint8_t width)
 	return at;
 }
 
-/* The name hash: djb2 with XOR over 16 bits, the high byte folded
- * into the low (the mask keeps the low bits). */
+/**
+ * Hash exactly length unsigned name bytes using a wrapping 16-bit XOR djb2
+ * recurrence, folding the high byte for low-bit table masks.
+ */
 static uint16_t cat_hash(const uint8_t *name, uint8_t length)
 {
 	uint16_t h = 5381u;
@@ -55,6 +72,11 @@ static uint16_t cat_hash(const uint8_t *name, uint8_t length)
 	return (uint16_t)(h ^ (h >> 8));
 }
 
+/**
+ * Expand a packed cached entry into the singleton 64-byte scratch record
+ * and cache its owner/index. Returned bytes are borrowed until the next
+ * cache miss/build; a span error invalidates ownership and returns NULL.
+ */
 static const uint8_t *cat_entry(kres_container *c, uint16_t index)
 {
 	uint8_t names = (uint8_t)(c->catalog_width - CAT_TAIL);
@@ -81,6 +103,11 @@ static const uint8_t *cat_entry(kres_container *c, uint16_t index)
 	return cat_last;
 }
 
+/**
+ * Probe wrapped runs of hash slots and compare expanded entries. The cache
+ * must have a valid empty terminator slot; span/entry failure is collapsed
+ * to the same sentinel as a missing name.
+ */
 static uint16_t cat_find(kres_container *c, const char *name,
 			 uint8_t length)
 {
@@ -122,8 +149,11 @@ static uint16_t cat_find(kres_container *c, const char *name,
 	}
 }
 
-/* The hash slots for `count` entries - 1: a power of two >= 2 * count
- * (at least 2), so a run always ends in an empty slot. */
+/**
+ * Choose a power-of-two slot count at least twice count, then narrow
+ * slots-1 to uint 16. Counts requiring more than 65536 slots exceed the
+ * representable hash-mask design and are a separate capacity limitation.
+ */
 static uint16_t cat_mask(uint16_t count)
 {
 	uint32_t slots = 2u;
@@ -134,8 +164,11 @@ static uint16_t cat_mask(uint16_t count)
 	return (uint16_t)(slots - 1u);
 }
 
-/* Enter entry `index`, home slot `h`, in the table at `table` through
- * get/put. */
+/**
+ * Linearly probe through get/put until an empty slot and store index+1.
+ * Caller ensures a valid power-of-two mask and spare empty slot; span
+ * errors propagate and no rollback is needed before the final put.
+ */
 static int cat_enter(const struct kres_span *span, void *ctx,
 		     uint32_t table, uint16_t mask, uint16_t h,
 		     uint16_t index)
@@ -157,7 +190,11 @@ static int cat_enter(const struct kres_span *span, void *ctx,
 	return span->put(ctx, table + ((uint32_t)h << 1), slot, 2u);
 }
 
-/* `bytes` of the catalog, read on from where the last read ended. */
+/**
+ * Continue positive short adapter reads until the requested catalog bytes
+ * are present. Zero becomes EIO; errors retain the already written prefix.
+ * Adapter positive counts must not exceed the request.
+ */
 static int cat_read(kres_container *c, uint8_t *dst, uint16_t bytes)
 {
 	int result;
@@ -173,9 +210,11 @@ static int cat_read(kres_container *c, uint8_t *dst, uint16_t bytes)
 	return 0;
 }
 
-/* Check `count` catalog entries at `src`, raise *longest to their
- * longest name and, unless `dst` is NULL, pack them to `dst` (at or
- * before `src`: entry k is written before entry k + 1 is read). */
+/**
+ * Validate name length and 16-bit extent fields, update longest and
+ * optionally compact records in place. dst must be at or before src with
+ * enough space; failures can follow earlier packed entries.
+ */
 static int cat_pack(uint8_t *dst, const uint8_t *src, uint8_t count,
 		    uint8_t width, uint8_t *longest)
 {
@@ -210,12 +249,20 @@ static int cat_pack(uint8_t *dst, const uint8_t *src, uint8_t count,
 	return 0;
 }
 
-/* Walk the catalog records of `c` in one sequential read: the longest
- * name when `span` is NULL, else every entry packed through it.  A
- * span that maps takes each run of records straight into its memory
- * where the entries go, packed there in place (`*mapped` set: the
- * table is entered afterwards); without a map each record goes through
- * the shared buffer and its entries are entered at once. */
+/**
+ * Read the sealed catalog sequentially, measuring longest names or packing
+ * into a caller span. Mapped runs are unmapped before get/put or the next
+ * map; fallback staging uses the shared record. Failure may leave partial
+ * cache bytes but does not publish the cache.
+ *
+ * Implementation walkthrough:
+ * 1. Initialize scan outputs and seek once to sealed catalog A.
+ * 2. Bound each read run and try mapping destination bytes directly.
+ * 3. Read and pack before unmapping; no mapped pointer survives the unmap.
+ * 4. Unmap direct runs or write staged entries and enter fallback hash
+ * slots.
+ * 5. Advance packed position only after the run succeeds.
+ */
 static int cat_walk(kres_container *c, const struct kres_span *span,
 		    void *ctx, uint32_t bytes, uint8_t *longest,
 		    uint8_t *mapped)
@@ -226,6 +273,7 @@ static int cat_walk(kres_container *c, const struct kres_span *span,
 	uint32_t table = cat_offset(c->resource_count, width);
 	int result;
 
+	/* Phase 1 — Initialize scan outputs and seek once to sealed catalog A. */
 	*longest = 0u;
 	*mapped = span != (const struct kres_span *)0 && span->map;
 	result = kres_io->seek(c->io_ctx,
@@ -233,6 +281,7 @@ static int cat_walk(kres_container *c, const struct kres_span *span,
 	if (result < 0) {
 		return result;
 	}
+	/* Phase 2 — Bound each read run and try mapping destination bytes directly. */
 	while (index < c->resource_count) {
 		uint16_t left = (uint16_t)(c->resource_count - index);
 		uint16_t records = (uint16_t)((left + 7u) >> 3);
@@ -265,6 +314,7 @@ static int cat_walk(kres_container *c, const struct kres_span *span,
 		}
 		count = (uint8_t)(left < (uint16_t)(records << 3)
 					  ? left : (uint16_t)(records << 3));
+	/* Phase 3 — Read and pack before unmapping; no mapped pointer survives the unmap. */
 		result = cat_read(c, raw != (uint8_t *)0 ? raw : kres_shared,
 				  (uint16_t)(records << 9));
 		if (result == 0) {
@@ -276,6 +326,7 @@ static int cat_walk(kres_container *c, const struct kres_span *span,
 							      : kres_shared,
 					  count, width, longest);
 		}
+	/* Phase 4 — Unmap direct runs or write staged entries and enter fallback hash slots. */
 		if (raw != (uint8_t *)0) {
 			span->unmap(ctx);
 		} else if (result == 0 && span != (const struct kres_span *)0) {
@@ -298,16 +349,26 @@ static int cat_walk(kres_container *c, const struct kres_span *span,
 		if (result < 0) {
 			return result;
 		}
+	/* Phase 5 — Advance packed position only after the run succeeds. */
 		index = (uint16_t)(index + count);
 		out += cat_offset(count, width);
 	}
 	return 0;
 }
 
-/* The mapped build's table: zeroed, then every entry entered, a batch
- * of home slots at a time (taken from the shown entries into the
- * shared buffer), each batch in the shown table or, when the table
- * does not show whole, through get/put. */
+/**
+ * Zero the mapped hash region, gather bounded batches of home slots before
+ * remapping to the table, then enter indices directly or via get/put when
+ * the table is clipped. Unmap every successful map before the next
+ * operation; failures leave partial table contents.
+ *
+ * Implementation walkthrough:
+ * 1. Zero the table in bounded mappings, unmapping each run.
+ * 2. Gather name hashes before changing the mapping to table storage.
+ * 3. Use get for a packed entry that straddles the shown window.
+ * 4. Map the table, insert directly only when fully shown, otherwise unmap
+ * and use get/put.
+ */
 static int cat_table(kres_container *c, const struct kres_span *span,
 		     void *ctx, uint32_t bytes)
 {
@@ -321,6 +382,7 @@ static int cat_table(kres_container *c, const struct kres_span *span,
 	uint16_t shown;
 	uint8_t *p;
 
+	/* Phase 1 — Zero the table in bounded mappings, unmapping each run. */
 	while (at < bytes) {
 		shown = (uint16_t)(bytes - at > 0x8000u ? 0x8000u
 							: bytes - at);
@@ -332,6 +394,7 @@ static int cat_table(kres_container *c, const struct kres_span *span,
 		span->unmap(ctx);
 		at += shown;
 	}
+	/* Phase 2 — Gather name hashes before changing the mapping to table storage. */
 	while (index < c->resource_count) {
 		uint16_t left = (uint16_t)(c->resource_count - index);
 		uint16_t batch;
@@ -353,6 +416,7 @@ static int cat_table(kres_container *c, const struct kres_span *span,
 			shown = (uint16_t)(shown - width);
 		}
 		span->unmap(ctx);
+	/* Phase 3 — Use get for a packed entry that straddles the shown window. */
 		if (batch == 0u) {
 			/* An entry across the shown end: through get. */
 			uint8_t name[KRES_NAME_MAX + 1u];
@@ -364,6 +428,7 @@ static int cat_table(kres_container *c, const struct kres_span *span,
 			home[batch++] = (uint16_t)(cat_hash(name, name[names]) &
 						   mask);
 		}
+	/* Phase 4 — Map the table, insert directly only when fully shown, otherwise unmap and use get/put. */
 		shown = (uint16_t)(((uint32_t)mask + 1u) << 1);
 		p = span->map(ctx, table, &shown);
 		if (p == (uint8_t *)0) {
@@ -394,6 +459,11 @@ static int cat_table(kres_container *c, const struct kres_span *span,
 	return 0;
 }
 
+/**
+ * Require an open sealed container and output pointer, scan once for packed
+ * width if unknown, then return entry-plus-hash bytes. The width is
+ * retained in c; this does not allocate or prove caller span capacity.
+ */
 int kres_catalog_bytes(kres_container *c, uint32_t *bytes)
 {
 	uint8_t longest;
@@ -417,6 +487,19 @@ int kres_catalog_bytes(kres_container *c, uint32_t *bytes)
 	return 0;
 }
 
+/**
+ * Measure required bytes, withdraw any old published span, build packed
+ * entries/hash table in caller storage, then publish hooks/context/span
+ * last. Failure leaves partial storage and catalog_span NULL; caller
+ * retains ownership of all cache memory.
+ *
+ * Implementation walkthrough:
+ * 1. Validate span and measure required cache storage.
+ * 2. Withdraw the old cache before constructing the replacement.
+ * 3. Pack catalog then build mapped hash slots as needed.
+ * 4. Publish callbacks and borrowed span only after the whole build
+ * succeeds.
+ */
 int kres_cache_catalog(kres_container *c, const struct kres_span *span,
 		       void *ctx)
 {
@@ -426,6 +509,7 @@ int kres_cache_catalog(kres_container *c, const struct kres_span *span,
 	uint8_t mapped;
 	int result;
 
+	/* Phase 1 — Validate span and measure required cache storage. */
 	if (span == (const struct kres_span *)0) {
 		return -KOS_EINVAL;
 	}
@@ -433,6 +517,7 @@ int kres_cache_catalog(kres_container *c, const struct kres_span *span,
 	if (result < 0) {
 		return result;
 	}
+	/* Phase 2 — Withdraw the old cache before constructing the replacement. */
 	c->catalog_span = (const struct kres_span *)0;
 	cat_last_owner = (const kres_container *)0;
 	if (!span->map) {
@@ -452,6 +537,7 @@ int kres_cache_catalog(kres_container *c, const struct kres_span *span,
 			at += chunk;
 		}
 	}
+	/* Phase 3 — Pack catalog then build mapped hash slots as needed. */
 	result = cat_walk(c, span, ctx, bytes, &longest, &mapped);
 	if (result == 0 && mapped) {
 		result = cat_table(c, span, ctx, bytes);
@@ -459,6 +545,7 @@ int kres_cache_catalog(kres_container *c, const struct kres_span *span,
 	if (result < 0) {
 		return result;
 	}
+	/* Phase 4 — Publish callbacks and borrowed span only after the whole build succeeds. */
 	kres_catalog_hook = cat_entry;
 	kres_catalog_find_hook = cat_find;
 	c->catalog_mask = cat_mask(c->resource_count);
@@ -476,12 +563,20 @@ int kres_cache_catalog(kres_container *c, const struct kres_span *span,
 #define SPAN_AT(offset) (offset)
 #endif
 
+/**
+ * Copy caller-bounded bytes to/from plain borrowed span storage. Target
+ * offsets narrow to 16 bits; no bounds, overlap or lifetime checks occur.
+ */
 static int span_mem_get(void *ctx, uint32_t offset, void *dst, uint16_t len)
 {
 	memcpy(dst, (const uint8_t *)ctx + SPAN_AT(offset), len);
 	return 0;
 }
 
+/**
+ * Copy caller-bounded bytes to/from plain borrowed span storage. Target
+ * offsets narrow to 16 bits; no bounds, overlap or lifetime checks occur.
+ */
 static int span_mem_put(void *ctx, uint32_t offset, const void *src,
 			uint16_t len)
 {
@@ -489,17 +584,29 @@ static int span_mem_put(void *ctx, uint32_t offset, const void *src,
 	return 0;
 }
 
-/* Plain memory shows whole. */
+/**
+ * Return a direct pointer into caller-bounded plain span storage without
+ * changing requested length. Target offsets narrow to 16 bits and the
+ * pointer remains caller-owned.
+ */
 static uint8_t *span_mem_map(void *ctx, uint32_t offset, uint16_t *len)
 {
 	(void)len;
 	return (uint8_t *)ctx + SPAN_AT(offset);
 }
 
+/**
+ * End a plain-memory map without action; storage lifetime remains the
+ * caller's.
+ */
 static void span_mem_unmap(void *ctx)
 {
 	(void)ctx;
 }
 
+/**
+ * Immutable plain-memory span table; caller owns capacity/lifetime and
+ * target 16-bit offset addressability.
+ */
 const struct kres_span kres_span_mem = { span_mem_get, span_mem_put,
 					 span_mem_map, span_mem_unmap };

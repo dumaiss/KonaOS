@@ -26,6 +26,18 @@ Drivers remain resident because devices retain state between calls and can inter
 
 One foreground program runs at a time. It can synchronously call a child and receive events, but there is no general thread scheduler. Native code is trusted: it can issue port instructions. An exclusive handle records an agreement that the rest of the system observes. Page ownership makes release predictable but cannot contain a program that deliberately changes the machine. Software using paths, typed protocols and SDK calls depends chiefly on those interfaces. A direct renderer also depends on the backend and capabilities it negotiated. That distinction sets the practical boundary for portability.
 
+### The design problem
+
+The central difficulty is not simply how to attach more memory to an eight-bit computer. It is how to make that memory useful to independently developed programs without asking each author to understand the wiring of the mapper, the placement of every driver, or the private state of the kernel. An application that opens a file needs the identity of that file and a way to transfer its contents. It does not need to know which physical pages contain the filesystem provider or how to get back from those pages after the operation.
+
+KonaOS therefore distinguishes the mechanism that establishes an execution environment from the interfaces used inside that environment. Address translation, process ownership and context restoration are nucleus mechanisms. A device's protocol describes the useful work that can be requested of its provider. An SDK library can then turn that protocol into a more convenient programming interface, or perform work locally when involving the nucleus would be unnecessary.
+
+There is another consequence of this division: the appropriate unit of work is not always the system call. Drawing a line or advancing a music stream may involve many small hardware operations. When a program legitimately owns a device, the negotiated direct-access path allows its library to carry out those operations without repeatedly entering the nucleus. Ownership is still established through the system. This is not a bypass of the resource model but a different way of exercising a resource once acquired.
+
+The distinction between preparation and execution recurs throughout the design. The host prepares a linked executable; the loader establishes its backing pages; the running application enters a prepared CODE segment. A driver is selected and its dependencies resolved when constructing the system image; its endpoints are installed at boot; a later request uses an already established service. Each stage performs the work for which it has the best information. On a small machine this is both a memory-saving technique and a way to make the runtime behavior easier to reason about.
+
+The following chapters trace those ideas from reset through ordinary application execution. The detailed subsystem manuals develop the same mechanisms with their specific constraints and interfaces.
+
 ## 2. How a logical address reaches memory
 
 The CPU puts a 16-bit address on its bus. With translation enabled, the top three bits select one of eight logical regions, and the low thirteen bits give a byte offset within an 8 KiB page. The LS612 dynamic address translator (DAT) supplies the physical page number. For example, a fetch at `6123h` uses entry 3 and offset `0123h`. Changing just entry 3 can make that instruction fetch entirely different bytes.
@@ -95,6 +107,27 @@ The shell asks to execute a file with a raw argument tail. The nucleus must keep
 5. On exit the nucleus records status, releases local file and device handles and related event state, retires activations and views before objects, releases RT routing and pages, and invalidates stale mapping identity. The saved shell continuation can now resume with the child's status.
 
 The nucleus has seven ordinary process slots. A separate depth limit admits up to four user processes in a synchronous execution chain. Only its leaf is the running foreground program. If preparation fails after reserving a slot, teardown reclaims the incomplete child's resources. Releasing a partially filled destination is sufficient to reclaim its pages. Teardown cannot retract bytes already transferred by a provider. Similarly, normal child exit restores the parent's execution state but cannot undo the child's writes to a file or guarantee that every device acknowledged release.
+
+### What a suspended process retains
+
+A synchronous EXEC is more closely related to a call with an independently owned address space than to the creation of a competing task. Suppose the shell opens a directory and launches a viewer. The directory cursor and the shell's pages remain the shell's resources even though the viewer becomes the running process. The viewer's standard streams and newly opened file belong to the viewer. A service call made by the viewer must therefore resolve its handles against the viewer, not against the shell whose continuation is waiting.
+
+```text
+                     prepare B
+ A running ──────────────────────► B allocated, A still current
+     ▲                                  │
+     │                          successful admission
+     │                                  ▼
+ A resumed ◄──── release B ─────── B running; A suspended
+     ▲                                  │
+     └──── preparation failure ────────┘  (before entry)
+```
+
+The preparation failure path in this illustration does not run the child. Once the child has been entered, its exit path is instead responsible for reclaiming its resources before the parent is resumed. In both cases the shell can continue, but the observable effects need not be identical: a child that actually ran may already have changed a file or written to a device.
+
+The saved continuation is also a mapping commitment. If the shell had a DATA view open when it launched the viewer, merely selecting the shell's default page list would not reconstruct its execution state. Returning to its continuation requires the mapping associated with that continuation. Process identity, the allocated backing, the currently visible mapping and the saved return state are related but distinct pieces of information.
+
+There is no general scheduling decision to make after an ordinary child exits. The caller that issued EXEC is the continuation to restore. This keeps foreground execution predictable while still giving the system a reason to track multiple process records and to distinguish the owner of every object from the identity of the currently executing program.
 
 ## 6. Crossing into the nucleus
 
@@ -185,6 +218,42 @@ A device can require attention while a child is running, while a zone is open or
 
 For PCM audio the foreground reads compressed data, decodes it and publishes only completed sample pages in common SRAM. The installed NMI routine saves AF, outputs one sample to the DAC and advances its pointer. At the producer boundary it can replay the finished page. It restores AF and returns directly. File reads, decoding and page allocation would all make the sample interval depend on foreground latency. Buffer capacity gives the producer time to refill, but the actual margin depends on clock rate and refill cost. Releasing the RT vector and stopping the clock are separate responsibilities.
 
+### One interruption, two address spaces
+
+Consider a foreground service operation that has entered the nucleus and is using a system window to access an application buffer. At that instant an enabled maskable interrupt arrives from a device whose handler is in the driver domain. The window contents at the interruption are not necessarily the nucleus's normal cold-set contents, nor are they necessarily those of the driver that owns the IRQ.
+
+```text
+ interrupted foreground operation
+   system map = S, SP = foreground continuation
+                  │ IRQ
+                  ▼
+ common transition: retain interrupted state
+                  │
+                  ▼
+ ISR stack + owning driver domain
+   acknowledge device; optionally post event
+                  │
+                  ▼
+ restore S and interrupted SP/registers
+                  │ RETI
+                  ▼
+ foreground operation continues
+```
+
+The handler cannot treat the windows that it displaced as scratch that belongs to it. Nor can it assume that it interrupted an application directly. The exact system context is part of the interrupted operation. Restoring that context lets the foreground code finish its copy, return through its own gate and eventually restore the application's working map.
+
+If the interrupt posted an event, the event and the IRQ have different continuations. Hardware service is complete when the IRQ path returns. Application work can be delivered only at an appropriate foreground boundary and consumes space on the application's permanent stack, not the ISR stack. Multiple notifications can accumulate before then. The application should interpret the delivered count as pending work rather than as a series of precisely timed calls.
+
+The real-time route solves a different problem. An audio sample may be due even while the foreground is updating a DAT entry or while maskable interrupts are disabled. It cannot wait for the event mechanism. Its NMI handler must be able to run without selecting either another driver domain or another application's pages. The fixed/common residency constraints thus become stricter as the timing requirement becomes more immediate.
+
+| Execution path | Work appropriate to the path | Work to keep out of the path |
+|---|---|---|
+| Driver IRQ | Device acknowledgment, short resident hardware service, posting notifications | Foreground copy scratch and general application work |
+| Application event | Bounded foreground callback work with permanent closure | Assumptions of independent execution or exact sample timing |
+| RT NMI | Common-resident, bounded device output | Mapping changes, file loading, allocation and unbounded decoding |
+
+The boundaries matter when choosing where to place a playback routine, an event callback or a driver helper. See [memory](memory.md) for the residency rules, [ABI](abi.md) for entry and return conventions and [audio](snd-sdk.md) for the producer/consumer example.
+
 ## 11. Resident drivers and hardware ownership
 
 A driver MOD contains preplaced segments, endpoints, dependencies and publications. The loader allocates persistent domain backing, copies initialized bytes, clears declared BSS and installs endpoint/publication records. A boot entry can use the low boot mapping. Hot initialization receives callbacks and resolved dependencies. A driver that keeps dependency information copies it out of the reused bootstrap array. Normal operation retains hot code and device state for the life of the system. Releasing an application handle gives the driver an opportunity to restore hardware policy. It does not unload the module.
@@ -252,6 +321,16 @@ The assembler and compiler produce relocatable objects. Archive selection determ
 For the system, configuration selects the console and other drivers, dependencies and boot program. Module planning assigns logical bases, endpoint numbers, dependency bindings and storage tiers. ROMFS packing includes the manifest and payloads in the selected order. Final packing places reset, linked nucleus regions and the recovery store into the 512 KiB ROM. Residency checks enforce rules such as fixed code remaining reachable during remaps, cold data references staying within their valid lifetime, and common code fitting below reserved interrupt state. A successful link alone cannot establish those properties.
 
 Standalone SDK packaging gathers matching headers, libraries, tools and rules so another project can reproduce the application build against the same interfaces. The packager traverses files in a stable order and normalizes archive metadata, including timestamps and ownership, so host directory order and account names do not change the release archive. Debugging uses the ROM, executable and matching map. Record the selected DAT context and physical page with a logical breakpoint, since several routines can execute at one address. A simulator can exercise mapping and failure paths. MAME with the matching machine and debugging plugin can run complete programs and inspect device traffic. Physical interrupt timing, wiring, controller behavior and analog sound require observations on the board.
+
+### Why the host and target share a placement contract
+
+The output of a native build is not merely a sequence of Z80 instructions. It is a description of instructions that expect to find particular other instructions and data at particular logical addresses. For permanent code the expectation is straightforward. For CODE segments, cold nucleus sets and resident driver domains the expectation is conditional: the appropriate backing must be selected before those instructions can execute.
+
+A general-purpose linker can tell whether a symbol has an address. It cannot, by itself, establish that the bytes at that address will still be the intended bytes after a mapping change. KonaOS's placement machinery and residency checks express this additional property. A veneer, for example, has to remain available while it replaces the very region containing the caller. A callback reachable from an interruption must retain its entire required closure, not just its first instruction. These are properties of the execution model, so build failures that identify such violations are architectural diagnostics rather than merely size-limit errors.
+
+The packers then record the results in forms the target can consume. A loader should be able to validate that a proposed image fits the declared model, allocate its backing and install it. It should not have to repeat the host's dependency resolution and linking work. This is why the binary formats are worth reading as part of the system architecture: they are the handoff between a relatively capable host and a resource-constrained runtime.
+
+For the practical commands and tools, start with [development](development.md). The [EXE](exe-format.md), [MOD](module-format.md) and [ROMFS](romfs-format.md) references describe the resulting artifacts from the perspective of their producers and consumers.
 
 ## 15. Personality takeover
 

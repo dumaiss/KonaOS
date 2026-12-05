@@ -12,6 +12,25 @@ The ROM image reserves physical pages `08h–2Bh` for a logical stream up to 288
 
 [System generation](../tools/systemgen.py) emits a store manifest. [ROMFS packing](../tools/romfspack.py) emits deterministic metadata/payloads. [Image packing](../tools/pack_image.py) checks placement/capacity. [The reader](../kernel/romfs/romfs.c) validates the whole directory before publication. [The system provider](../kernel/vfs/system.c) exposes FILE reads and enumeration.
 
+### Why ROMFS is a separate storage layer
+
+The machine needs a way to locate its drivers before the normal filesystem provider can offer files. Depending on that provider to load its own executable would create a bootstrap dependency. ROMFS breaks the dependency by placing the required images and data in a compact, directly addressable region of the ROM itself.
+
+The store has no allocation policy, free-space management or update mechanism. Those responsibilities belong to the host constructing the image or to a mutable filesystem once the system is running. The target needs only to establish that the directory is structurally valid, find a named extent and copy a bounded portion of it.
+
+```text
+ recovery stream offset 0
+ ┌─────────────┬───────────────┬─────────────┬─────────────┐
+ │ KRFS header │ directory     │ payload A   │ payload B   │ ...
+ └─────────────┴───────────────┴─────────────┴─────────────┘
+                                 ▲
+ entry: name, media, offset ─────┘
+```
+
+The directory's offsets describe positions within this stream, not CPU addresses and not necessarily positions within a single physical ROM page. A file may begin partway through one page and continue into several others. The reader resolves the requested portion into physical pages and uses the copy windows to make the bytes accessible. It need not map the whole file into the CPU address space.
+
+Boot and the native namespace use this same store at different levels. The driver loader works with validated image metadata; an application opening a recovery file under /system sees the normal read-only FILE interface with a per-handle cursor. The latter is an adapter over ROMFS rather than another on-disk directory format.
+
 ## Header and directory records
 
 The header is 16 bytes: `KRFS`, version 1, entry size 36, file count, directory size, reserved zero and 32-bit image size. Each 36-byte entry has a 24-byte NUL-terminated/zero-padded name, 32-bit logical payload offset and size, 16-bit media flag and reserved zero. Media flags distinguish MOD, EXE and DATA. Header/entry layout and API declarations are in [romfs.h](../formats/include/romfs.h).

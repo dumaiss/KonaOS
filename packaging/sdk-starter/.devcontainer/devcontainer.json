@@ -1,0 +1,19 @@
+{
+  "name": "KonaOS SDK 0.2.0",
+  "image": "ghcr.io/dumaiss/konaos-sdk:0.2.0",
+  "runArgs": ["--init", "--shm-size=1g", "--platform=linux/amd64"],
+  "remoteUser": "ubuntu",
+  "forwardPorts": [6080],
+  "portsAttributes": {
+    "6080": { "label": "KonaOS desktop (noVNC)", "onAutoForward": "openBrowser" }
+  },
+  "postCreateCommand": "if [ ! -e Makefile ] && [ ! -e hello.c ]; then cp /opt/kos-sdk/template/Makefile /opt/kos-sdk/template/hello.c .; fi",
+  "customizations": {
+    "vscode": {
+      "extensions": ["ms-vscode.cpptools"],
+      "settings": {
+        "C_Cpp.errorSquiggles": "disabled"
+      }
+    }
+  }
+}

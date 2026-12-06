@@ -1,0 +1,5 @@
+*
+!Dockerfile
+!build/
+!build/kos-sdk.tar.gz
+!build/zephyr80-mame.tar.xz

@@ -1,0 +1,21 @@
+{
+  "version": 4,
+  "configurations": [
+    {
+      "name": "KonaOS (SDCC Z80)",
+      "compilerPath": "",
+      "includePath": ["/opt/kos-sdk/include/abi", "/opt/kos-sdk/include"],
+      "browse": {
+        "path": ["/opt/kos-sdk/include/abi", "/opt/kos-sdk/include"],
+        "limitSymbolsToIncludedHeaders": true
+      },
+      "defines": [
+        "__SDCC=1", "__SDCC_z80=1", "__banked=", "__nonbanked=",
+        "__naked=", "__reentrant=", "__critical=", "__sdcccall(x)=",
+        "__preserves_regs(...)=", "__at(x)=", "__sfr=unsigned char",
+        "__sfr16=unsigned int", "__sbit=unsigned char"
+      ],
+      "cStandard": "c11"
+    }
+  ]
+}

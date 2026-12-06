@@ -1,5 +1,8 @@
 # SDK contracts and program structure
 
+For the prebuilt container and three-file VS Code starter, see the
+[SDK image and starter guide](../packaging/README.md).
+
 ## Building programs
 
 A program starts with a C entry point, a list of source files and a stack reservation. The SDK supplies startup, libraries, placement tools and the EXE packer. Start with a permanent program, then declare zones if code or assets need more backing than fits in the working map. The [development guide](development.md#application-development) and [tutorials](tutorials.md) walk through building and running an example.

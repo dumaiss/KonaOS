@@ -2,13 +2,11 @@
 
 ## A graphics session
 
-libgfx owns process-local drawing policy for an exclusively held V9958 VIDEO device. [gfx.h](../user/sdk/include/kos/gfx.h) is the API contract; [kvideo.h](../abi/kos/kvideo.h) owns provider/direct-info records. This explains capabilities, VRAM ownership, submission/completion and upload lifetime.
-
 A graphics application needs more than a way to put a pixel on the screen. It needs to decide what stays in video memory, when to submit a drawing operation, which parts of the screen to redraw, and when a new image becomes visible. A picture viewer and a text editor may use the same hardware while making very different decisions about all four. KonaOS places those decisions in the application and its libraries rather than in a permanent graphics subsystem in the nucleus.
 
 The V9958 has its own video memory and a command engine. A program can ask that engine to fill or copy a rectangle while the CPU performs other work. It can also write packed image data directly through the video ports. The cost of invoking a kernel service for every drawing operation would obscure much of the advantage of those mechanisms. Instead, libgfx acquires the right to operate the device, then executes its rendering path in the application's address space.
 
-The architectural distinction is important: the driver owns the transition between users of VIDEO; the SDK owns the rendering machinery during a session; the application owns its presentation. An exclusive device handle is not a hardware-enforced barrier on a trusted Z80. It is a system-wide ownership agreement that allows the console and the graphics program to coexist without independently changing the same VDP registers.
+The responsibilities are split between three parts: the driver owns the transition between users of VIDEO; the SDK owns the rendering machinery during a session; the application owns its presentation. An exclusive device handle is not a hardware-enforced barrier on a trusted Z80. It is a system-wide ownership agreement that allows the console and the graphics program to coexist without independently changing the same VDP registers.
 
 ## The VIDEO contract
 
@@ -18,18 +16,25 @@ The SDK negotiates VIDEO type/backend/version through IPC, then draws through re
 
 A normal native application can write text to a console without knowing the display hardware. The console provider composes the appropriate device services and the VIDEO driver maintains the corresponding hardware state. A graphics application needs a different arrangement because its rendering may depend on an uninterrupted sequence of VDP register, command and address operations.
 
-```text
- normal console         exclusive acquisition          graphics session
- CONSOLE -> VIDEO   --> bind / negotiate backend  --> application + libgfx
-                                                       |       |
-                                                 direct ports  VRAM layout
-                                                       |
- console restored   <-- unbind / device release  <-----+
+```mermaid
+flowchart LR
+    Console["Normal console: CONSOLE → VIDEO"] --> Acquire["Bind VIDEO exclusively and negotiate backend"]
+    Acquire --> Session["Application and libgfx graphics session"]
+    Session --> Ports["Direct ports"]
+    Session --> Layout["Application VRAM layout"]
+    Session --> Release["Unbind VIDEO / device release"]
+    Release --> Restored["Console hardware restored"]
 ```
 
 At acquisition the SDK binds the VIDEO publication and asks for its direct-access capabilities. It checks that it understands the backend before using the returned ports. This is the point at which the kernel and provider participate in the session. A fill, a text string or an image upload does not subsequently make an IPC request for each unit of drawing. The backend translates those operations into hardware commands and port sequences itself.
 
-Releasing the exclusive handle returns ownership to the driver, which is responsible for console restoration. Process teardown also releases process-owned handles. This gives the system a recovery path when an application exits without explicitly closing the graphics session, but it is not a promise that arbitrary hardware failures or an unacknowledged release can always be recovered. The application should explicitly finish its drawing and close the session on its normal exit path.
+Releasing the exclusive handle returns ownership to the driver, which is responsible for console restoration. Process teardown also releases process-owned handles. This also restores the console when a program exits without closing its graphics session. A hardware or release failure can still leave the display needing recovery. The application should explicitly finish its drawing and close the session on its normal exit path.
+
+### Switching between a TUI and graphics
+
+A program using [libtui](tui-sdk.md) and libgfx must coordinate their output. CONSOLE's ordinary bindings do not exclusively hold VIDEO, so they need not be closed or reacquired for a graphics session. VIDEO acquisition fails if another exclusive holder is active or the IRQ claim fails; an ordinary console binding does not block it. While VIDEO is held exclusively, the V9958 terminal path suppresses drawing and can discard console bytes rather than defer them for replay.
+
+A straightforward lifecycle is to finish pending TUI output and call `tui_shutdown` before acquiring graphics, then open and use libgfx. Stop TUI/console drawing during the graphics session. Submit queued graphics work and wait for completion before closing the session. Releasing VIDEO reinitializes the display through the [device restoration path](devices.md#taking-over-a-shared-peripheral), but does not reconstruct the application's text surface. Call `tui_init` again, check its result, re-enable any desired mouse support, and redraw from application state. This resets the TUI's physical tracking as well as its model; retaining an apparently clean model across the display reset would not repaint the lost screen.
 
 ### The portability boundary
 
@@ -39,30 +44,24 @@ That abstraction does not make every graphics mode or asset portable to every co
 
 ## Rendering components
 
-Lifecycle/mode code owns the exclusive handle and dimensions; V9958 assembly owns port sequences and commands; font/atlas code owns text preparation; pointer code owns sprite tables; upload code owns the CPU VRAM-address stream. Host tools encode KIMG/KIMGLZ/font assets. Applications coordinate VRAM regions and presentation.
+The session and mode code keeps the exclusive handle and screen dimensions. The V9958 assembly implements port sequences and commands; font and atlas code prepares text; pointer code manages sprite tables; and upload code tracks the CPU VRAM address. Host tools prepare KIMG, KIMGLZ and font assets. The application chooses how these parts share VRAM and when to present the result.
 
 The components cooperate around a single graphics session:
 
-```text
-  Application
-    presentation, layout, redraw, resource lifetimes
-       |
-       v
-  libgfx
-    session/mode state -- drawing primitives -- command queue
-          |                    |                 |
-          |             font/atlas/pointer      |
-          |                    |                 |
-    image upload -------------------------------+
-                              |
-                              v
-                     V9958 hardware backend
-                     registers / command engine / CPU VRAM writes
-                              |
-                              v
-                             VRAM
-
-  Host artwork --> KIMG encoder --> file / KRES / XMEM --> upload
+```mermaid
+flowchart TB
+    App["Application: presentation, layout, redraw and resource lifetimes"] --> Library
+    subgraph Library["libgfx"]
+        State["Session and mode state"] --- Drawing["Drawing primitives"]
+        Drawing --- Queue["Command queue"]
+        Drawing --- Assets["Font, atlas and pointer"]
+        State --- Upload["Image upload"]
+    end
+    Library --> Backend["V9958 backend: registers, command engine and CPU VRAM writes"]
+    Backend --> VRAM["VRAM"]
+    Artwork["Host artwork"] --> Encoder["KIMG encoder"]
+    Encoder --> Storage["File / KRES / XMEM"]
+    Storage --> Upload
 ```
 
 A font atlas, for example, belongs to the text subsystem but uses the same video memory as application images and the same command engine as rectangle operations. A pointer update also writes hardware state. Even though each component has a separate responsibility, the application must give them compatible allocations and arrange operations so that no subsystem steals the VRAM address from another in mid-transfer.
@@ -73,18 +72,18 @@ Supported modes are 512×212 with 16 palette colours, 256×212 with 256 colours,
 
 Primitive operations include fill/copy/line/shapes, logical operations, text, palette, pages and pointer support. `gfx_begin/end/flush` manage queued commands; submitting a command and waiting for engine completion are distinct. `gfx_wait` does not submit pending records; callers flush queued work before relying on its completion. Page selection, vblank wait and display enable are separate operations.
 
-[KIMG](../user/sdk/include/kos/kimg.h) is a 16-byte header (`KIMG`, version/mode/flags/palette count, width/height, 32-bit payload size), RGB palette triples, then packed pixels. The header owns exact offsets; [the encoder](../tools/kimg.py) owns host conversion. KIMGLZ carries trusted compressed input for the upload decoder, not a bounds-checking general decompressor.
+[KIMG](../user/sdk/include/kos/kimg.h) is a 16-byte header (`KIMG`, version/mode/flags/palette count, width/height, 32-bit payload size), RGB palette triples, then packed pixels. The header defines the byte offsets, and [the encoder](../tools/kimg.py) converts images on the host. The KIMGLZ upload decoder expects valid compressed input; it does not check every source and destination bound.
 
 ### Choosing a pixel representation
 
 The four modes represent two different choices: how many logical pixels fit on a line and how a pixel's colour is encoded. The 512-column palette mode (GRAPHIC 6) stores two four-bit pixels per byte. It suits interfaces that need horizontal text and widget resolution. The 256-column modes use one byte per pixel and offer different colour representations. The ordinary indexed/direct-colour drawing path should not be confused with YJK, where colour information is distributed among neighbouring pixel bytes.
 
-| Mode | Packed bytes per full row | Useful application design |
-|---|---:|---|
-| 512×212, 16 palette colours | 256 | Text, editors, tracker and graphical interface chrome |
-| 256×212, 256 colours | 256 | Pictures and applications using ordinary byte-sized pixel values |
-| 256×212, YJK | 256 | Host-prepared artwork |
-| 256×212, YJK+YAE | 256 | Artwork with palette-colour text, menus and other graphics |
+| Mode | Packed bytes per full row | Useful for | Rendering constraints |
+|---|---:|---|---|
+| 512×212, 16 palette colours | 256 | Text, editors, tracker and graphical interface chrome | Two pixels per byte; drawing colours are palette indices 0–15, with operation-specific alignment requirements. |
+| 256×212, 256 colours | 256 | Pictures and ordinary byte-sized pixel drawing | One byte per pixel; no programmable 16-colour palette. |
+| 256×212, YJK | 256 | Host-prepared artwork | Four pixels share chroma; fills require aligned COPY, and general line/text drawing is unavailable. |
+| 256×212, YJK+YAE | 256 | Artwork with palette-colour text, menus and graphics | Palette overlays must preserve shared chroma bits; use the YAE-aware drawing paths described below. |
 
 All four have the same full-width row byte count despite their different horizontal resolutions. The uncompressed visible payload of a full 212-line screen is therefore 256 × 212 = 54,272 bytes, before a KIMG header or palette. A program can stream that payload instead of attempting to keep a full-screen image in ordinary primary memory alongside its own code and stack.
 
@@ -94,27 +93,32 @@ YJK encodes luminance and chroma differently from an ordinary indexed bitmap. Fo
 
 The important detail is that the attribute does not remove the byte from its four-pixel chroma group. In YJK+YAE each byte has this structure:
 
-```text
-   bits 7..4         bit 3        bits 2..0
- +----------------+-------------+-------------+
- | Y or palette   | A attribute | J/K share   |
- +----------------+-------------+-------------+
-
- A = 0: upper nibble encodes luminance (Y = nibble × 2)
- A = 1: upper nibble selects the palette entry
- lower three bits contribute to group chroma in both cases
+```mermaid
+flowchart TB
+    subgraph Byte["YJK+YAE byte"]
+        direction LR
+        High["Bits 7–4: Y or palette"] ~~~ Attribute["Bit 3: A attribute"] ~~~ Low["Bits 2–0: J/K share"]
+    end
+    Attribute -->|A = 0| Luminance["Upper nibble encodes luminance: Y = nibble × 2"]
+    Attribute -->|A = 1| Palette["Upper nibble selects palette entry"]
+    Low --> Chroma["Contributes to shared group chroma in both cases"]
 ```
 
 All bytes at x coordinates in the same group, starting at a multiple of four, contribute their lower bits to the shared chroma. Even if the second pixel is displayed as a palette colour, changing its lower three bits may change the colour of the first, third or fourth pixel when those are still YJK pixels.
 
 Suppose a picture occupies a four-pixel group and a menu border must replace only pixel 1:
 
-```text
- before:    YJK pixel 0 | YJK pixel 1 | YJK pixel 2 | YJK pixel 3
- low bits:      j0      |      j1     |      k0     |      k1
-
- after:     YJK pixel 0 | palette  1  | YJK pixel 2 | YJK pixel 3
- low bits:      j0      |      j1     |      k0     |      k1
+```mermaid
+flowchart TB
+    subgraph Before["Before: four-pixel group"]
+        direction LR
+        B0["YJK pixel 0: low bits j0"] ~~~ B1["YJK pixel 1: low bits j1"] ~~~ B2["YJK pixel 2: low bits k0"] ~~~ B3["YJK pixel 3: low bits k1"]
+    end
+    subgraph After["After: palette overlay at pixel 1"]
+        direction LR
+        A0["YJK pixel 0: low bits j0"] ~~~ A1["Palette pixel 1: low bits j1"] ~~~ A2["YJK pixel 2: low bits k0"] ~~~ A3["YJK pixel 3: low bits k1"]
+    end
+    Before -->|Change pixel 1 while preserving every chroma share| After
 ```
 
 The names j0, j1, k0 and k1 here merely illustrate the four contributions; they are not a wire-format ordering specification. The correct change is to replace the attribute and palette/luminance bits of the chosen byte while preserving its low bits. Replacing the entire byte with a literal palette value would corrupt chroma for the group.
@@ -129,7 +133,7 @@ In pure YJK, a pixel is not independently selectable from the palette in this wa
 
 ## Drawing state and VRAM layout
 
-The singleton graphics state retains mode metadata across close/reopen. A successful `gfx_open` therefore does not certify mode initialization for that session: set a mode after every open. The RAM font is process-owned; text fonts include 6×8 and 4×6 variants. An atlas uses spare VRAM scanlines, shared colour slots and per-glyph cell tables.
+The singleton graphics state retains mode metadata across close/reopen. Set a mode after every successful `gfx_open`; reopening the session does not initialize the hardware mode. The RAM font is process-owned; text fonts include 6×8 and 4×6 variants. An atlas uses spare VRAM scanlines, shared colour slots and per-glyph cell tables.
 
 Two visible pages use 256-line spacing within VRAM where the mode supports them. Atlas bands, pointer tables and application images must not overlap. The pointer's deferred table/address updates cannot interfere with an active upload stream. YJK is host-encoded; operations that assume indexed pixels have mode restrictions rather than arbitrary RGB conversion.
 
@@ -139,18 +143,18 @@ VRAM is not an extension of the CPU's primary heap. The processor reaches it usi
 
 A typical two-page arrangement uses the first 212 lines of each 256-line page for visible content and the remaining lines for working storage. The second page can hold a frame under construction while the first remains visible. Spare regions may contain glyph atlases, application assets or pointer tables, but only if the allocations do not overlap.
 
-```text
-       VRAM coordinates (two 256-line pages)
-   0   +------------------------------------+
-       | page 0 visible image, 212 lines    |
- 212   +------------------------------------+
-       | spare / application or atlas       |
- 256   +------------------------------------+
-       | page 1 visible image, 212 lines    |
- 468   +------------------------------------+
-       | spare / application or atlas       |
-       | reserved pointer tables when used |
- 512   +------------------------------------+
+```mermaid
+flowchart TB
+    subgraph VRAM["VRAM rows: two 256-line pages"]
+        P0["Rows 0–211: page 0 visible image"]
+        Spare0["Rows 212–255: spare / application or atlas"]
+        P1["Rows 256–467: page 1 visible image"]
+        Spare1["Rows 468–511: spare / application or atlas
+Reserve pointer tables here when used"]
+        P0 ~~~ Spare0 ~~~ P1 ~~~ Spare1
+    end
+    classDef address text-align:left;
+    class P0,Spare0,P1,Spare1 address;
 ```
 
 The active screen and hidden screen have separate content, but the command engine and CPU VRAM address machinery are shared. The application needs to coordinate both the spatial allocation (which rectangles belong to which purpose) and the temporal allocation (which operation currently controls the address/command sequence). Changing display mode changes the interpretation of coordinates and can invalidate the arrangement. Reestablish it when setting a mode, rather than assuming the preceding session's configuration is still suitable.
@@ -165,23 +169,33 @@ For an application with a frequent status display, opaque text on a known backgr
 
 ## Open, draw, upload and close
 
-Open binds `/dev/video` exclusively, validates type/direct-info/backend and installs ports/font state before publishing drawing ownership. Mode selection waits/configures the VDP, resets relevant drawing state and leaves presentation/display policy to the caller. Close waits already submitted work when mode metadata says it exists, attempts release, discards queued records and clears local ownership; release failure is ignored.
+`gfx_open` binds `/dev/video` exclusively, checks the device type and direct-access information, and sets up ports and font state before making the session available. Mode selection waits for the VDP, configures it and resets drawing state. The application chooses when to show the result. Close waits for submitted work when the mode state calls for it, attempts to release VIDEO, then discards queued commands and clears the session. It ignores release errors.
 
 Batching retains command records until submission. Assembly serializes VDP register/address sequences with the documented IFF behavior and waits where command/address ownership requires it. Text can use opaque glyph expansion or a transparent atlas, with YJK+YAE mask/colour-slot requirements.
 
-Upload begin checks geometry/pixel packing, attempts a flush (ignoring its result) and publishes one active stream. Writes consume complete admitted chunks, split rows/address programming and preserve bytes already output. End clears active before checking completeness; incomplete end is cancellation with an error, not rollback.
+Beginning an upload checks geometry and pixel packing, attempts to flush queued drawing, and starts the single upload stream. It ignores the flush result. Writes accept complete chunks, splitting them across rows and updating the VRAM address as needed. Ending an incomplete upload clears the active stream and returns an error; pixels already written stay in VRAM.
 
-An XMEM upload borrows an object/zone plus caller-owned reusable prepared view. It prepares without mapping, opens around each clipped upload, attempts close and reuses the closed descriptor. Caller closes/retires it before freeing the object. LZ decode requires separate adequate source/output storage and valid terminated match history before upload admission.
+An XMEM upload uses an application-owned object, zone and reusable prepared view. It prepares each range without mapping it, opens the view for the upload, then attempts to close it before reuse. Close and release the view before freeing the object. For LZ uploads, provide separate source and output buffers with enough space, a properly terminated stream and valid references to previously decoded bytes.
 
 ### The three stages of drawing
 
 Batching does not mean the VDP runs several commands simultaneously. It allows the SDK to collect command descriptions and submit them in order through the backend. Before the next hardware command can use the engine, the previous one must have reached the appropriate completion state. After the last command is submitted, the CPU need not always wait for it before returning to other work.
 
-```text
- CPU       build A   build B   flush: issue A   wait/issue B     other work
- queue     [A]       [A B]                    drains
- VDP                              execute A     execute B ------ done
- display  ----------------------- currently selected page ----------------
+```mermaid
+sequenceDiagram
+    participant CPU as Application / SDK
+    participant Queue as Software command queue
+    participant VDP as VDP command engine
+    CPU->>Queue: Build A
+    CPU->>Queue: Build B (queue now A, B)
+    CPU->>Queue: Flush
+    Queue->>VDP: Issue A
+    VDP->>VDP: Execute A
+    VDP-->>Queue: A complete, engine ready
+    Queue->>VDP: Issue B (queue drained)
+    Note over CPU,VDP: CPU may do other work while B executes
+    VDP->>VDP: Execute B to completion
+    Note over CPU,VDP: Display continues using the currently selected page
 ```
 
 There are consequently three different milestones: a primitive has been accepted into the software queue; the primitive has been submitted and completed by the device; and the page containing the result has become visible. Confusing those stages is a common way to get incomplete frames. A wait on the command engine cannot submit a record that is still in the software queue. Flush first, then wait if the next operation depends on completed pixels. Presentation is a separate choice, as is synchronization with vertical blank.
@@ -192,12 +206,15 @@ The software queue is valuable when an application is composing a number of draw
 
 An upload begins by establishing rectangle geometry and a position in the packed stream. Each subsequent write consumes bytes from that stream. A caller can read an image in bounded chunks without allocating the entire rectangle in conventional memory. The upload machinery advances across rows and programs the video address as needed, with a simpler continuous case for a full-width rectangle.
 
-```text
- file or KRES entry --> bounded CPU buffer --+
-                                             |
- XMEM object --> prepare/open view ----------+--> upload write --> VRAM
-                  close view afterward       |
- generated packed pixels -------------------+
+```mermaid
+flowchart LR
+    File["File or KRES entry"] --> Buffer["Bounded CPU buffer"]
+    Buffer --> Write["Upload write"]
+    Object["XMEM object"] --> View["Prepare and open DATA view"]
+    View --> Write
+    Pixels["Generated packed pixels"] --> Write
+    Write --> VRAM["VRAM"]
+    Write -.->|After consuming a mapped span| Close["Close view before reuse"]
 ```
 
 The bytes are already in the destination mode's representation. If the mode packs two pixels per byte, the caller supplies packed bytes, not one byte for each logical pixel. If the destination is YJK/YAE, the source must preserve the complete group representation and the rectangle alignment rules.
@@ -218,19 +235,19 @@ For interactive drawing, track the mouse in logical screen coordinates and conve
 
 ## Port and buffer ownership
 
-Live exclusive ownership, explicit mode setup, resident code/data/stack and serialized singleton use are required. Keep VRAM upload address ownership exclusive until end; ordinary drawing/CPU VRAM operations cannot independently steal it. Direct OUT sequences are not protected from arbitrary competing native code.
+Keep the exclusive VIDEO handle open, select a mode, and keep the graphics code, data and stack mapped while using the library. Its shared state supports one operation at a time. During an upload, avoid drawing or other CPU VRAM accesses that would change the upload address. The ownership mechanism relies on native programs cooperating; it cannot stop unrelated code from writing the same ports.
 
-Caller arithmetic must keep packed row-bytes × height representable: the assembly remaining count is modulo 65536, even for geometrically valid rectangles. Signed count results at least 32768 can look negative without being errno. Atlas `first+count` and `y+lines` checks narrow to 16 bits; callers prevent wrap before table/band admission.
+Keep packed row-bytes × height within the supported count range: the assembly remaining count is modulo 65536, even for geometrically valid rectangles. Signed count results at least 32768 can look negative without being errno. Atlas `first+count` and `y+lines` checks narrow to 16 bits; check for overflow before passing an atlas table or band.
 
 ## Partial drawing and release
 
-A failed draw/upload can follow earlier VRAM output. Oversized upload chunks are refused whole, but prior writes remain. Null data is accepted only for zero length, and even zero length can still program/wait on the full-width path. End cannot retract pixels.
+A drawing or upload error can leave pixels already written to VRAM. An oversized chunk is rejected before that chunk is written, but earlier chunks remain. A null data pointer is accepted only with zero length; even then, the full-width path can program the VDP and wait for it. Ending the upload does not undo pixels.
 
-Ignored `vclose/vfree` results can retain a prepared id; failed retirement followed by descriptor reuse can produce an out-of-range view calculation. Callers own exclusive closed-view state and error handling. Trusted LZ input has no general source/output/offset/history validation. Atlas wrap can bypass range checks and overrun its fixed cell tables. These are source limitations, not guarantees of defensive admission.
+The XMEM upload helpers ignore `vclose`/`vfree` errors. A failed release can leave a prepared id behind, and reusing that descriptor can lead to an out-of-range view calculation. Keep control of the descriptor and its closed/open state while using these helpers. The LZ decoder expects valid input and sufficient output space; it does not check every offset or reference to earlier decoded bytes. Atlas arithmetic can also wrap past range checks and overrun the cell tables, so check dimensions and counts before calling it.
 
 ## Rendering budgets
 
-Command batching amortizes setup; direct port access avoids repeated IPC. Text atlases consume spare scanlines and need explicit allocation against pointer/image use. Queue/table capacities, mode-specific pitch and upload count width are source constraints. No unmeasured frame-rate, command-latency or stack bound is promised.
+Command batching amortizes setup; direct port access avoids repeated IPC. Text atlases consume spare scanlines and need explicit allocation against pointer/image use. The queue and table sizes, pixel pitch and upload count width set practical limits. Measure frame time, command latency and stack use with the modes and drawing workload your application uses.
 
 ## Implementation locator
 

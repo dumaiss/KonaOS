@@ -6,6 +6,23 @@ SDCC      ?= sdcc
 SDASZ80   ?= sdasz80
 SDLDZ80   ?= sdldz80
 PYTHON    ?= python3
+DOXYGEN   ?= doxygen
+
+.PHONY: source-doc source-doc-clean
+source-doc:
+	$(PYTHON) tools/source_doc.py --doxygen "$(DOXYGEN)"
+
+source-doc-clean:
+	$(PYTHON) tools/source_doc.py --clean
+
+# Documentation-only requests must not remake included system manifests or
+# require the cross compiler. Mixed requests retain the ordinary build graph.
+ifneq ($(strip $(MAKECMDGOALS)),)
+ifeq ($(strip $(filter-out source-doc source-doc-clean,$(MAKECMDGOALS))),)
+SOURCE_DOC_ONLY := 1
+endif
+endif
+ifneq ($(SOURCE_DOC_ONLY),1)
 
 # Parallel by default.  The dependency graph is complete (the
 # exe-fixtures stamp declares its loader-fixture prerequisite), so a
@@ -1543,3 +1560,5 @@ smoke-hardware-fs:
 smoke-hardware-shell:
 	@$(call smoke_preflight,build-console-serial-selftest/konaos-console-serial-selftest.bin,console-serial-selftest)
 	$(PYTHON) tools/serial_smoke.py --mode shell --port $(or $(SERIAL_PORT),$(KOS_SERIAL_PORT))
+
+endif # ordinary build graph (not documentation-only)

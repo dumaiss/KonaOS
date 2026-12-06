@@ -2,8 +2,6 @@
 
 ## Address translation
 
-This is the authoritative explanation of physical/logical memory, DAT contexts, stacks, residency and object/view lifetime. Public value/layout definitions remain in [hardware](../platform/zephyr80mk2/public/hardware.h), [private memory geometry](../platform/zephyr80mk2/private/memory.h), [IRQ geometry](../platform/zephyr80mk2/private/irq.h) and [the residency policy](../config/residency-mk2.json).
-
 The useful way to think about memory on the Mk2 is to separate three questions that are often interchangeable on a machine with a flat address space: **which bytes exist, who owns them, and which addresses currently expose them?** A Z80 instruction contains, or computes, a sixteen-bit logical address. It does not carry the identity of the physical storage to which that address refers. KonaOS must therefore manage the relationship between a running computation and its current mapping as carefully as it manages allocations.
 
 The operating system does not attempt to make the full megabyte look like one contiguous C heap. Ordinary instructions operate on the visible 64 KiB. Storage beyond that view is reached either by copying data or by temporarily substituting pages into selected logical regions. The system uses the same hardware mechanism to reach ROM, switch between the nucleus and an application, expose resident drivers and overlay parts of a program. Those uses have different lifetimes and constraints, despite being implemented with the same mapper.
@@ -12,7 +10,7 @@ This chapter follows that mechanism from the hardware upwards. The [native execu
 
 ## Physical pages and contexts
 
-A Z80 logical address has eight 8 KiB regions. The DAT has sixteen slots arranged as two eight-entry contexts: system and working. With mapping enabled, `physical = (page << 13) | (logical & 1FFFh)`. A context identity used by crossing code is zero for system or the working page-zero identity; it is not a full page map.
+A Z80 logical address has eight 8 KiB regions. The DAT has sixteen slots arranged as two eight-entry contexts: system and working. With mapping enabled, `physical = (page << 13) | (logical & 1FFFh)`. The crossing code selects a context using either the fixed value zero (system) or the physical page number of the working context’s page zero; this identity does not carry a full page map.
 
 | Physical pages | Backing | Capacity |
 |---|---|---|
@@ -25,32 +23,34 @@ ROM has no writable RAM shadow. System entry 7 and working entry 15 both map com
 
 The LS612 selects a page number using the logical region and the selected context. The offset within the page passes through unchanged. Neither context is a second CPU address space executing in parallel; the processor uses one set of entries at a time. Programming an inactive context prepares a future mapping, whereas changing an active entry changes the interpretation of addresses immediately.
 
-```text
-             logical address (16 bits)
-        +-------------+---------------------+
-        | region 15:13| byte offset 12:0    |
-        +------+------+----------+----------+
-               |                 |
- context ------+--> DAT slot     |
-                    |            |
-                    v            v
-              +-----------+-----------------+
-              | page 19:13| offset 12:0     | --> physical memory
-              +-----------+-----------------+
+```mermaid
+flowchart TB
+    subgraph Logical["Logical address: 16 bits"]
+        Region["Region: bits 15:13"]
+        Offset["Byte offset: bits 12:0"]
+    end
+    Context["Selected context: system or working"] --> DAT["DAT slot"]
+    Region --> DAT
+    DAT --> Page["Physical page: bits 19:13"]
+    Page --> Physical["Physical address: 20 bits"]
+    Offset -->|Unchanged| Physical
+    Physical --> Memory["Physical memory"]
+```
 
- Physical address space (1 MiB)
- FFFFFh +--------------------------+
-        | SRAM 7Fh: common         |
- FE000h +--------------------------+
-        | remaining SRAM: assigned |
-        | by physical page owner   |
- 8E000h +--------------------------+
-        | SRAM 40h–46h: system,    |
-        | fixed and cold nucleus   |
- 80000h +--------------------------+
-        | ROM 00h–3Fh: bootstrap,  |
-        | nucleus, recovery store  |
- 00000h +--------------------------+
+```mermaid
+flowchart TB
+    subgraph Space["Physical address space: 1 MiB, high to low"]
+        Common["FE000h–FFFFFh: SRAM page 7Fh, common"]
+        Owned["8E000h–FDFFFh: SRAM pages 47h–7Eh
+Assigned by physical page owner"]
+        Nucleus["80000h–8DFFFh: SRAM pages 40h–46h
+System page zero, fixed and cold nucleus"]
+        ROM["00000h–7FFFFh: ROM pages 00h–3Fh
+Bootstrap, nucleus and recovery store"]
+        Common ~~~ Owned ~~~ Nucleus ~~~ ROM
+    end
+    classDef address text-align:left;
+    class Common,Owned,Nucleus,ROM address;
 ```
 
 For example, logical address `6123h` selects region 3 with offset `0123h`. When system entry 3 contains `43h`, the physical address is `86123h`. If the entry instead contains `45h`, exactly the same logical address reaches `8A123h`. Nothing changes in the instruction that accesses the address. This is what makes it possible for two separately linked cold sets to occupy the same logical range.
@@ -82,17 +82,16 @@ The page allocator reserves system page zero, fixed/cold pages and common page. 
 
 The system entries are best understood as windows with distinct responsibilities. Entries 1 and 2 supply the stable nucleus while the remaining usable entries are reused. In particular, the space needed to execute a driver overlaps the space needed by cold nucleus code and copy operations. The layout is intentional: these activities need not all have their entire code and data visible at once.
 
-```text
- Logical range    System: cold code    System: driver call    Working: process
- E000–FFFF        common 7F            common 7F               common 7F
- C000–DFFF        destination window   driver hot page        primary / zone
- A000–BFFF        source window        driver hot page        primary / zone
- 8000–9FFF        cold pair, upper     driver hot page        primary / zone
- 6000–7FFF        cold pair, lower     driver hot page        primary / zone
- 4000–5FFF        fixed + stacks       fixed + stacks         primary / zone
- 2000–3FFF        fixed nucleus        fixed nucleus          primary / zone
- 0000–1FFF        system/lent page 0   system/lent page 0     process page 0
-```
+| Logical range | System: cold code | System: driver call | Working: process |
+|---|---|---|---|
+| `E000h–FFFFh` | Common page `7Fh` | Common page `7Fh` | Common page `7Fh` |
+| `C000h–DFFFh` | Destination window | Driver hot page | Primary / zone |
+| `A000h–BFFFh` | Source window | Driver hot page | Primary / zone |
+| `8000h–9FFFh` | Cold pair, upper | Driver hot page | Primary / zone |
+| `6000h–7FFFh` | Cold pair, lower | Driver hot page | Primary / zone |
+| `4000h–5FFFh` | Fixed nucleus and stacks | Fixed nucleus and stacks | Primary / zone |
+| `2000h–3FFFh` | Fixed nucleus | Fixed nucleus | Primary / zone |
+| `0000h–1FFFh` | System or lent page zero | System or lent page zero | Process page zero |
 
 The fixed nucleus is fixed **within the system context**. It is not automatically visible in a process context. The common page is the only high region guaranteed to retain its physical identity across both contexts. The distinction matters when designing a gate: common code can initiate a context switch, after which fixed system code can manipulate the other system entries safely.
 
@@ -124,14 +123,18 @@ The latter mechanism involves three independent resources:
 
 This separation allows the application to pay allocation and preparation costs separately from mapping changes. Opening a prepared view makes its pages visible; closing it restores the predecessor or home mapping. Replacing the top changes the visible object without adding another nested level. A numerical pointer into the zone is therefore a temporary address, not a stable reference to an object's storage.
 
-```text
-                  object A: [A0][A1]...
-                  object B: [B0][B1]...
-                       |        |
-              prepare view A    prepare view B
-                       |        |
- DATA zone     home -> OPEN A -> OPEN B -> CLOSE B -> CLOSE A
- backing       H0 H1   A0 A1     B0 B1      A0 A1      H0 H1
+```mermaid
+flowchart TB
+    ObjectA["Object A: pages A0, A1, …"] --> PrepareA["Prepare view A"]
+    ObjectB["Object B: pages B0, B1, …"] --> PrepareB["Prepare view B"]
+    PrepareA -.->|Used by OPEN A| ActiveA
+    PrepareB -.->|Used by OPEN B| ActiveB
+    subgraph Zone["DATA zone: visible backing over time"]
+        Home["Home: H0, H1"] -->|OPEN A| ActiveA["View A: A0, A1"]
+        ActiveA -->|OPEN B| ActiveB["View B: B0, B1"]
+        ActiveB -->|CLOSE B| RestoredA["View A restored: A0, A1"]
+        RestoredA -->|CLOSE A| RestoredHome["Home restored: H0, H1"]
+    end
 ```
 
 For instance, a decoder may open a DATA view for its input and pass the resulting pointer to a routine that consumes it. The pointer may be handed down through ordinary near calls while the view is active. It must not be saved for use after CLOSE or REPLACE. Nor does a prepared view make an object immune to release: the free operation checks for open references and invalidates prepared references when release is permitted.
@@ -142,13 +145,18 @@ A CODE segment adds a further requirement: restoring the bytes that contain the 
 
 Permanent veneers provide a stable departure and arrival point. The call enters a loader-prepared CODE descriptor through the mapping gate, receives an activation cookie and transfers to the callee. The return travels through permanent code, which leaves the activation and restores the previous mapping before control returns to the caller. Even repeated entry into the same CODE descriptor needs a distinct activation record: the descriptor identifies a segment, while an activation identifies a particular outstanding invocation and its predecessor.
 
-```text
- permanent veneer       CODE zone               permanent return path
- enter A             -> A executes
- enter B from A      -> B executes
-                        B returns             -> LEAVE B, restore A
-                        A resumes
-                        A returns             -> LEAVE A, restore home
+```mermaid
+sequenceDiagram
+    participant Permanent as Permanent veneers and return paths
+    participant Zone as CODE zone
+    Permanent->>Zone: ENTER A, then execute A
+    Zone->>Permanent: A calls B through a permanent veneer
+    Permanent->>Zone: ENTER B, then execute B
+    Zone->>Permanent: B returns to permanent code
+    Permanent->>Permanent: LEAVE B and restore A
+    Permanent->>Zone: Resume A
+    Zone->>Permanent: A returns to permanent code
+    Permanent->>Permanent: LEAVE A and restore home
 ```
 
 The permanent stack is crucial here. Return addresses and arguments must remain accessible while either segment is visible. Code required to complete the crossing must also remain permanent, including the veneers themselves. A saved function pointer into a CODE zone is not a substitute for an activation. See the [EXE format](exe-format.md) and [SDK](sdk.md) for the link and call contracts.
@@ -157,16 +165,18 @@ The permanent stack is crucial here. Return addresses and arguments must remain 
 
 Each process has an eight-byte home image: seven owned primary pages and common. Up to four disjoint zones cover runs of logical pages 1–6. The entry, permanent stack and permanently needed code/data stay outside zones. Each declared zone has home backing even before a view opens.
 
+The addresses below locate the reserved state and stacks. [DAT write ordering](#dat-write-ordering) explains the mapping state; [Reachability during interruptions](#reachability-during-interruptions) explains the RT vector and interrupt paths.
+
 | Reservation | Extent/size |
 |---|---|
 | Fixed code/data | `2000h–5CFFh` |
 | Driver stack | `5D00h–5EFFh`, 512 bytes |
 | ISR stack | `5F00h–5FFFh`, 256 bytes |
 | Cold link window | `6000h–9FFFh`, 16 KiB per set |
-| Common packed code/data | `E000h–EBFFh`, 3072-byte ceiling |
-| RT vector / idle target | `EF08h` / `EF0Bh` |
+| Common packed code/data | `E000h–EBFFh`, 3072 bytes |
+| RT vector / idle target | `EF08h` / `EF0Bh` (idle `RETN`) |
 | DAT system/working mirrors | `EF10h` / `EF18h`, eight bytes each |
-| DAT control/cache | `EF20h` / `EF21h` (cache is a pointer) |
+| DAT control/cache | `EF20h`: control-register mirror; `EF21h`: pointer identifying the cached eight-byte working image |
 | RT owner region | `F000h–FCFFh` |
 | IM2 table / FF guard | `FD00h–FDFFh` / `FE00h` |
 | IRQ transition state/stack | `FE01h–FE07h` / `FE08h–FE87h` |
@@ -184,45 +194,79 @@ The working-image cache is an optimization for cases in which the hardware alrea
 
 The bootstrap copies ROM-backed nucleus pages and constructs stubs before selecting final SRAM maps and establishing SP. Cold set 0 links at `6000h`; set 1 at `16000h` and executes at the same low addresses. Fixed veneers preserve return/prior pair in eight software frames, panic on overflow, and restore the caller's pair. Dispatch resets abandoned frames after nonreturning paths.
 
-DAT writes invalidate cached working-image identity before partial/zone updates, store each mirror before OUT, and publish identity after a complete image load or return to empty-zone home state. The early stackless ROM boot is the explicit mirror-storage exception before SRAM is available; final common setup rewrites all sixteen mirrors.
+### DAT write ordering
 
-DATA zone tops and CODE activation tops form predecessor stacks. Event scope forbids CODE activation and closing pre-handler DATA views; a refused REPLACE restores its provisional top. Event return closes contiguous handler DATA views while preserving interrupted views. Free first requires a runtime object; loader segments refuse individual free with `EINVAL` and release at exit. For a runtime object, any open referring view produces `EBUSY` before prepared descriptors are invalidated. Exit invalidates activations/views before releasing object pages.
+Before a partial or zone update, the mapper invalidates the cached working-image identity. Each DAT entry write stores the software mirror before executing the OUT that changes the hardware. The [mirror transition](#the-mirror-describes-intent-before-completion) below shows why these steps cannot be treated as one atomic operation.
 
-Raw copies map fixed windows, split at page boundaries and leave ordinary window mappings changed. Driver copies use private fixed scratch/stack and save/restore windows before restoring caller SP. Raw nonzero in-page chunk primitives require their documented bounds; zero-fill length zero underflows, whereas list wrappers explicitly accept zero.
+The cache identifies a complete eight-entry working image. Its identity is published only after a complete image load or a return to the home mapping with no active zones. A partial update must not leave an old complete-image identity usable.
+
+Early stackless ROM boot is the exception to mirror storage: SRAM is not yet available. Final common setup rewrites all sixteen mirrors.
+
+### Zone and activation stacks
+
+DATA zone tops and CODE activation tops form predecessor stacks. A refused REPLACE restores its provisional top.
+
+Event scope forbids CODE activation and closing pre-handler DATA views. Event return closes contiguous handler DATA views while preserving interrupted views.
+
+### Free and teardown ordering
+
+Individual free requires a runtime object. Loader segments refuse individual free with `EINVAL` and are released at process exit.
+
+For a runtime object, any open referring view produces `EBUSY` before prepared descriptors are invalidated. Process exit invalidates activations and views before releasing object pages.
+
+### Raw copy primitives
+
+Raw copies map fixed windows, split at page boundaries and leave ordinary window mappings changed. Driver copies use private fixed scratch and stack, saving and restoring the windows before restoring caller SP. The [copy-window example](#copy-windows-accessing-two-physical-pages-without-moving-the-cpu) below shows how the two windows select source and destination independently.
+
+Raw in-page chunk primitives require nonzero lengths and their documented bounds. Zero-fill with length zero underflows; the page-list wrappers explicitly accept zero.
 
 ### Cold-set calls: making a limited window reusable
 
 The fixed nucleus cannot contain every loader, filesystem and management operation alongside the permanent transition machinery. Cold sets give less frequently needed code a larger combined physical budget without extending the fixed logical region. Both sets execute at `6000h–9FFFh` but have different backing pages.
 
-```text
- system entries        before call     during cold-set 1     after return
- 1–2 (fixed)           41 42           41 42                 41 42
- 3–4 (cold window)     43 44           45 46                 43 44
-
- cold set 0 caller -> fixed veneer -> cold set 1 callee
-                    save pair/PC      return to fixed veneer
- cold set 0 resumes <- restore pair <- fixed veneer
+```mermaid
+sequenceDiagram
+    participant Set0 as Cold set 0
+    participant Fixed as Fixed veneer (pages 41h, 42h)
+    participant Set1 as Cold set 1
+    Note over Set0,Set1: Before call: entries 3–4 map pages 43h, 44h
+    Set0->>Fixed: Call cold set 1
+    Fixed->>Fixed: Save pair and return PC
+    Fixed->>Fixed: Map pages 45h, 46h at entries 3–4
+    Fixed->>Set1: Execute callee
+    Set1->>Fixed: Return
+    Fixed->>Fixed: Restore pages 43h, 44h at entries 3–4
+    Fixed->>Set0: Resume caller
+    Note over Set0,Set1: Entries 1–2 retain pages 41h, 42h throughout
 ```
 
-The veneer resides outside the window. It retains the caller's mapping and return information in a bounded frame, switches the pair and calls the target. On the way back it restores the pair before returning to the old address. Nested calls are possible within the frame limit. Cold data has the same visibility restriction as cold code: an address into the old set may silently designate unrelated bytes in the new one. A cross-set call must therefore use stable data rather than export an ordinary pointer into a displaced set. A call from a driver has a stronger restriction because it occupies the cold window itself.
+The veneer resides outside the window. It retains the caller's mapping and return information in a bounded frame, switches the pair and calls the target. On the way back it restores the pair before returning to the old address. The limit is **eight outstanding cold-call frames** (`COLD_DEPTH` in [cold_call.asm](../kernel/memory/mk2/cold_call.asm)). Each nested veneer call uses one frame; attempting a ninth call panics. Cold data has the same visibility restriction as cold code: an address into the old set may silently designate unrelated bytes in the new one. A cross-set call must therefore use stable data rather than export an ordinary pointer into a displaced set. A call from a driver has a stronger restriction because it occupies the cold window itself.
 
 ### Copy windows: accessing two physical pages without moving the CPU
 
 A copy between objects need not expose either object in the process's address space. In the system context the source window at `A000h` and destination window at `C000h` can each select a page independently. The copying instructions execute outside the windows.
 
-```text
- physical source page S                  physical destination page D
-           |                                         ^
-           v                                         |
- system entry 5                                  system entry 6
- A000h–BFFFh                                    C000h–DFFFh
-           +----------- byte transfer --------------+
-                  fixed/common execution remains visible
+```mermaid
+flowchart LR
+    Source["Physical source page S"] --> SourceWindow["System entry 5
+A000h–BFFFh"]
+    SourceWindow -->|Byte transfer| DestinationWindow["System entry 6
+C000h–DFFFh"]
+    DestinationWindow --> Destination["Physical destination page D"]
+    Execution["Fixed/common execution remains visible"] -.->|Performs copy| SourceWindow
+    classDef address text-align:left;
+    class SourceWindow,DestinationWindow address;
 ```
 
 For a transfer of N bytes at offsets s and d inside their respective pages, the next chunk is the minimum of N, `2000h - s` and `2000h - d`. After that chunk the exhausted side advances independently to its next physical page. A physical page list, rather than an incremented physical page number, supplies the new entry. This rule accommodates noncontiguous allocations and different offsets on the two sides.
 
 A driver-domain copy is a particularly instructive case. The driver's hot pages occupy the very entries required by the copy. It must leave that window through fixed code, retain the values needed to restore the driver's map, use a stack that will not disappear, do the transfer and restore the driver entries before returning. This is why raw system copy primitives and driver-facing copy operations have different restoration contracts.
+
+### Example: streaming a range that starts mid-page
+
+Suppose a two-page DATA zone begins at 8000h and an object range begins at offset 2100h. The first zone entry takes object page 1 and the returned address is 8100h. If enough object bytes remain, a requested 4000h bytes still clips to 3F00h at the end of the zone. The caller advances by the returned span, closes the view, and prepares the next range. Where a zone extends past the object's final page, the remaining entries use home backing. That padding supplies no additional object capacity.
+
+Byte-counted runtime allocation admits up to 56 KiB. Page-unit allocation admits up to sixteen 8 KiB pages. The object table, free SRAM, sixteen prepared-view slots and sixteen activation slots impose independent limits. An unbound loader DATA object can be read by offset without reserving a zone for its whole size. For a bounded copy between views, resolve both logical extents while the caller's actual page list is available. Advance each side independently to its next physical page boundary.
 
 ## Reachability during interruptions
 
@@ -240,12 +284,21 @@ The mapper's software mirror is a record used by the crossing machinery to recon
 
 Consider a window whose old physical page is P and whose new page is Q:
 
-```text
-                          mirror          hardware
- before update             P               P
- store new mirror          Q               P
- possible NMI here         Q               P
- OUT to mapper             Q               Q
+```mermaid
+flowchart TB
+    Before["Before update
+Mirror: P · Hardware: P"]
+    Stored["After storing the new mirror
+Mirror: Q · Hardware: P"]
+    NMI["Possible NMI
+Mirror: Q · Hardware: P
+Preserve the map; do not assume Q is visible"]
+    Complete["After OUT to mapper
+Mirror: Q · Hardware: Q"]
+    Before -->|Store Q in mirror| Stored
+    Stored -->|OUT Q to mapper| Complete
+    Stored -.->|If interrupted| NMI
+    NMI -->|Resume and execute the outstanding OUT| Complete
 ```
 
 At the middle point the mirror is ahead of the hardware. NMI forwarding and the registered handler must not modify the map or assume the transient window contains Q. When the interrupted routine resumes it must still execute the outstanding OUT, even though the mirror already equals the requested page. Treating mirror equality as proof that a hardware write is unnecessary would leave the two representations permanently inconsistent.
@@ -262,15 +315,9 @@ NMI is different. The hardware pushes its return PC onto whichever stack is acti
 
 Deferred events are not IRQ handlers. They execute as part of application return and can use the permanent process stack. Their saved frame and scoped view restrictions let the application resume its interrupted computation without inadvertently discarding the mappings that computation needed.
 
-### Resolving a view that starts partway into a page
-
-Suppose a two-page DATA zone begins at 8000h and an object range begins at offset 2100h. The first zone entry takes object page 1 and the returned address is 8100h. If enough object bytes remain, a requested 4000h bytes still clips to 3F00h at the end of the zone. The caller advances by the returned span, closes the view, and prepares the next range. Where a zone extends past the object's final page, the remaining entries use home backing. That padding supplies no additional object capacity.
-
-Byte-counted runtime allocation admits up to 56 KiB. Page-unit allocation admits up to sixteen 8 KiB pages. The object table, free SRAM, sixteen prepared-view slots and sixteen activation slots impose independent limits. An unbound loader DATA object can be read by offset without reserving a zone for its whole size. For a bounded copy between views, resolve both logical extents while the caller's actual page list is available. Advance each side independently to its next physical page boundary.
-
 ## Refusals and unsafe inputs
 
-Exhaustion is reported at the owning allocator/view/activation boundary; it does not imply all earlier output was undone. Invalid EVENT_RETURN returns `EINVAL`. Invalid cold-call depth is fatal.
+Exhaustion is reported at the owning allocator/view/activation boundary; it does not imply all earlier output was undone. Invalid EVENT_RETURN returns `EINVAL`. Cold calls allow eight outstanding veneer frames; attempting a ninth call is fatal and panics (see [cold-set calls](#cold-set-calls-making-a-limited-window-reusable)).
 
 Valid process ids are required by the allocator: its `pid+1` byte owner encoding maps unsupported pid 255 to FREE, so allocation/release bookkeeping is unsafe for that value. Ordinary process ids and the reserved nucleus owner avoid it. Separately, pid 0 is allocatable but event rows use raw owner 0 as FREE; a pid-0 subscription can be free-looking and undeliverable.
 
@@ -278,9 +325,17 @@ RT route release resets vector/owner but does not itself stop the IOC clock. Tea
 
 ## Linked budgets
 
-The packed common ceiling is 3072 bytes; the [accepted layout evidence](validation/2026-12-04-mk2-simulator-retirement.md) reports 2675 bytes used and 397 free for that image. The separate 360-byte figure is driver-hot reserve, not common free space. These are snapshot quantities, not extra configured reservations or fresh measurements.
+### Configured limits
 
-The driver hot tier spans 32 KiB; the boot/bulk tier 24 KiB and mapped page-zero data tier 7936 bytes. Their actual allocation comes from the driver plan. The residency checker verifies stack/remap compatibility, fixed/cold regions, external data references and packed-common ceiling. No universal call-chain timing follows from page sizes or stack reservations.
+The packed common region spans `E000h–EBFFh`, giving it a 3072-byte ceiling in the [memory layout](../platform/zephyr80mk2/private/memory.h). The driver hot tier spans 32 KiB, the boot/bulk tier 24 KiB, and the mapped page-zero data tier 7936 bytes. These are region extents, not per-driver allocations; the per-driver split comes from the driver plan, as described in [Domain and cache storage](devices.md#domain-and-cache-storage).
+
+The residency checker verifies stack/remap compatibility, fixed/cold regions, external data references and the packed-common ceiling. Page sizes and stack reservations do not establish universal call-chain timing.
+
+### Per-image usage
+
+Use the build's [layout checker](../tools/mapcheck.py) output and the generated `drivers.plan.json` from [modpack](../tools/modpack.py) for the selected image's usage and capacity figures. These change with code and driver selection. Packed-common space and driver-hot space are separate budgets; spare capacity in one does not increase the other.
+
+The [dated layout evidence](validation/2026-12-04-mk2-simulator-retirement.md) records a particular validated image. Its measurements describe that image, not the current build or an architectural limit.
 
 ## Implementation locator
 

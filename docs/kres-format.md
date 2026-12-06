@@ -44,9 +44,16 @@ A resource extent excludes the header, catalogs and other live resources. Its us
 
 ## Mutable and sealed layouts
 
-```text
-fresh mutable: [0 header A selected][1 catalog A][2 catalog B][3 ... allocations]
-sealed:        [0 sealed header][contiguous payload extents ...][sorted catalog]
+```mermaid
+flowchart TB
+    subgraph Mutable["Fresh mutable container: record order"]
+        direction LR
+        MH["Record 0: header selects A"] ~~~ MA["Record 1: catalog A"] ~~~ MB["Record 2: catalog B"] ~~~ Alloc["Record 3 onward: allocations"]
+    end
+    subgraph Sealed["Sealed container: record order"]
+        direction LR
+        SH["Record 0: sealed header"] ~~~ Payload["Contiguous payload extents"] ~~~ Catalog["Sorted catalog"]
+    end
 ```
 
 For a mutable file both catalog areas have capacity, lie below the allocation mark and do not overlap. The selected area must fit the live count. A growing inactive area may move to appended storage. For sealed output B start/length, active selector and generation are zero. The builder reserves an invalid header, writes resources and the sorted catalog, syncs, then writes and syncs the final header. Empty resources still receive a record.

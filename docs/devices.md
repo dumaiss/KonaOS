@@ -20,18 +20,29 @@ A protocol is the vocabulary of operations understood by a class of objects. A p
 
 The application binds a publication and receives a process-owned handle. Subsequent requests use that handle, which lets the nucleus identify the endpoint, instance and protocol without repeating path lookup. Drivers also receive resolved dependencies from system composition; a driver need not bind the public path of another driver afresh on every invocation.
 
-```text
- process             nucleus                 resident driver
-   | BIND path -------->| resolve publication --> acquire if needed
-   |<--- handle + type  |
-   | CALL handle ------>| resolve endpoint and instance
-   |                    | capture caller buffer, save mapping
-   |                    | install domain ------------> dispatch
-   |                    |                             | call dependency
-   |                    |                             | copy/borrow buffer
-   |                    |<---------------------------- return result
-   |<--- restored context, reply and status
-   | UNBIND ----------->| release notification -----> restore device policy
+```mermaid
+sequenceDiagram
+    participant Process as Process
+    participant Kernel as Nucleus
+    participant Driver as Resident driver
+    Process->>Kernel: BIND path
+    Kernel->>Kernel: Resolve publication
+    opt Acquisition required
+        Kernel->>Driver: Acquire object
+        Driver-->>Kernel: Acquisition result
+    end
+    Kernel-->>Process: Handle and protocol type
+    Process->>Kernel: CALL handle
+    Kernel->>Kernel: Resolve endpoint and instance
+    Kernel->>Kernel: Capture caller buffer and save mapping
+    Kernel->>Driver: Install domain and dispatch
+    Note over Driver: Call dependency as needed<br/>Copy or borrow caller buffer
+    Driver-->>Kernel: Result
+    Kernel->>Kernel: Restore caller context
+    Kernel-->>Process: Reply and status
+    Process->>Kernel: UNBIND
+    Kernel->>Driver: Release notification
+    Note over Driver: Restore device policy
 ```
 
 The outermost invocation uses the fixed driver stack. Entries 3–6 of the system map expose the hot driver domain, temporarily displacing cold nucleus code and ordinary copy windows. Nested driver calls can retain the appropriate driver environment. This shared domain permits a filesystem driver and its transport dependency to work together without treating their persistent state as application memory.
@@ -40,19 +51,19 @@ A nested invocation is still a distinct IPC operation with its own frame and lif
 
 ## Published devices
 
-| Driver/publication | Responsibility |
-|---|---|
-| SIO `/dev/serial/0` | Serial protocol, bounded I/O and exclusive direct-port ownership |
-| IOC `/dev/ioc`, `/dev/rtclock` | Controller command/reply transport, bulk transfers and RT-clock ownership |
-| HID `/dev/input/keyboard`, `/dev/input/mouse` | IOC-backed keyboard/mouse reports |
-| V9958 `/dev/video` | VIDEO protocol, direct-info/exclusive graphics and console restoration |
-| CONSOLE `/dev/console` | Configured video+HID+serial composition or serial variant; semantic RENDER/byte stream |
-| IOC-FAT `/fs` | FILE/DIR/metadata and block/path caches over IOC |
-| TIMER `/dev/timer` | Counter/rate/event subscriptions over CTC |
-| SOUND `/dev/sound` | SN76489/AY/DAC capabilities, direct information, batches and release/reset |
-| JOY `/dev/input/joy/0`, `/1` | Controller port sampling |
+| Driver/publication | Responsibility | Depends on |
+|---|---|---|
+| SIO `/dev/serial/0` | Serial protocol, bounded I/O and exclusive direct-port ownership | — |
+| IOC `/dev/ioc`, `/dev/rtclock` | Controller command/reply transport, bulk transfers and RT-clock ownership | — |
+| HID `/dev/input/keyboard`, `/dev/input/mouse` | IOC-backed keyboard/mouse reports | IOC |
+| V9958 `/dev/video` | VIDEO protocol, direct-info/exclusive graphics and console restoration | — |
+| CONSOLE `/dev/console` | Configured video+HID+serial composition or serial variant; semantic RENDER/byte stream | VIDEO (V9958), INPUT (HID), SERIAL (SIO); serial variant: SERIAL only |
+| IOC-FAT `/fs` | FILE/DIR/metadata and block/path caches over IOC | IOC |
+| TIMER `/dev/timer` | Counter/rate/event subscriptions over CTC | — |
+| SOUND `/dev/sound` | SN76489/AY/DAC capabilities, direct information, batches and release/reset | — |
+| JOY `/dev/input/joy/0`, `/1` | Controller port sampling | — |
 
-Production selects the video/HID console in [its system description](../systems/production.json). Dependency selection is a build choice; required-driver failure is not runtime fallback.
+Production selects the video/HID console in [its system description](../systems/production.json). The dependencies above are endpoint classes resolved from the selected [driver manifests](../drivers/manifests.md); “—” means no dependency on another driver, not no hardware requirement. Dependency selection is a build choice; required-driver failure is not runtime fallback.
 
 ## Descriptors, copies and borrowing
 
@@ -77,6 +88,8 @@ Drivers have three related but different ways to move larger data:
 * A descriptor copy moves bytes between a captured caller span and driver-accessible storage. It is the general path for noncontiguous physical pages and mapped application zones.
 * Persistent driver bulk storage lets a provider retain data, such as cached filesystem blocks, between requests. A bulk copy can deliver bytes from that storage without first staging them in a second hot buffer.
 * A borrow makes a suitable caller page-zero buffer temporarily accessible through system entry zero. A receiving service can write directly into the loan instead of receiving into a scratch buffer and copying afterward.
+
+The protocol operation defines the accepted transfer forms. An SDK wrapper chooses among forms exposed to the caller using the buffer location and reported capabilities; a driver can also choose copy, bulk access or borrowing internally through nucleus callbacks. For example, IOC-FAT can borrow an admitted descriptor span for an IOC transfer. The operation's length, direction and ownership requirements still apply, with additional checks for each mechanism. Neither a caller nor a wrapper can substitute a raw or borrowed address where the protocol accepts only a descriptor.
 
 Borrowing changes the mapping, not ownership. The caller still owns the physical page; the driver holds only a temporary right to access a bounded span during dispatch. Mapping a driver's lower bulk extent uses a related mechanism in the other direction: the driver exposes its own page zero for a limited operation. These uses compete for the same logical window, so a live borrow or bulk-map span must be ended before an operation that would replace it. The dispatch cleanup invalidates temporary access at the appropriate return depth.
 
@@ -124,24 +137,22 @@ Preserving synchronization is part of the normal operation. Resetting a channel 
 
 A bulk transaction has a lifetime that extends beyond the first command reply. It begins only when the request class permits it and the validated READY fields admit a specific direction, length and transfer identity. A reply merely resembling a READY in size is not enough. Otherwise an ordinary eight-byte semantic reply could leave the transport expecting a data phase that the controller never intended.
 
-```text
- IDLE
-   |
-   | command / matching validated reply
-   +---- ordinary reply ------------------------------> IDLE
-   |
-   +---- admitted READY (id, direction, length)
-               |
-               +---- read: receive admitted data ----> IDLE
-               |
-               +---- write: send admitted data
-                            |
-                       wait for matching DONE
-                            |
-                       confirmed success -------------> IDLE
-
- any malformed frame, mismatch or timeout
-      --> release lane, clear admission --> RECOVERY --> fresh command
+```mermaid
+flowchart TB
+    Idle["IDLE"] --> Command["Send command and validate matching reply"]
+    Command -->|Ordinary reply| Idle
+    Command -->|Valid READY| Ready["Bulk phase admitted<br/>Transfer id, direction and length checked"]
+    Ready -->|Read| Read["Receive admitted data"]
+    Read -->|Complete| Idle
+    Ready -->|Write| Write["Send admitted data"]
+    Write --> Done["Wait for matching DONE"]
+    Done -->|Confirmed success| Idle
+    Command -.->|Malformed frame, mismatch or timeout| Clear
+    Read -.->|Transfer failure or timeout| Clear
+    Write -.->|Transfer failure or timeout| Clear
+    Done -.->|Malformed frame, mismatch or timeout| Clear
+    Clear["Release lane and clear admission"] --> Recovery["RECOVERY"]
+    Recovery -->|Link recovered, fresh command| Command
 ```
 
 The receiving buffer must be admitted before the first bulk byte is stored. COMMAND_READ is useful to a client that can supply an eligible hot buffer or borrowed span, because the command and bounded data reception can then be one operation from that client's perspective. Capacity, direction and the echoed offset identify the data expected by the consumer; accepting bytes for a different file position would corrupt an apparently successful read.
@@ -234,9 +245,22 @@ IOC-FAT translates FILE cursor operations and FS namespace requests into control
 
 ## Domain and cache storage
 
-The shared domain holds up to seven physical pages, with persistent hot/I/O data and lower boot/bulk/mapped roles. Call frames retain endpoint owner, caller identity and descriptor data. Outermost calls use the fixed driver stack; nested calls retain the appropriate driver context/stack. Driver-side copies can use a nucleus fixed copy stack while system windows change.
+The shared domain holds up to seven physical pages. Its tier ranges are fixed system-wide; each driver's extents within them are assigned by [`modpack.py`](../tools/modpack.py) from the selected [manifests](../drivers/manifests.md). The packer checks role bounds and overlap rather than giving every driver its own seven-page allocation.
 
-IOCFAT bulk cache is 32 × 512-byte blocks plus 8 × 128-byte path records. V9958 mapped font/cache data is driver-owned; CONSOLE/TUI/graphics each maintain separate logical/physical state. Holding exclusive VIDEO/SOUND/SERIAL changes ownership, not the lifetime of arbitrary application buffers.
+| Role | Domain logical range | Allocation |
+|---|---|---|
+| Hot code/data | `6000h–DFFFh` (32 KiB) | Shared among resident drivers; I/O extents occupy part of this tier |
+| I/O buffers | `8000h–BFFFh` | Restricted subrange of the hot tier, not extra storage |
+| Boot and bulk | `0000h–5FFFh` (24 KiB) | Lower tier shared with mapped extents; boot and bulk are placed around those extents |
+| Mapped data | `0100h–1FFFh` (7936 bytes) | Restricted subrange of the lower tier, exposed through page zero for a mapped span |
+
+See [memory budgets](memory.md#linked-budgets) and [driver manifests](../drivers/manifests.md) for role declarations and allocation inputs. The [residency configuration](../config/residency-mk2.json) specifies nucleus regions, driver-reachable callbacks and stack/remap constraints; it does not assign per-driver extents.
+
+Call frames retain endpoint owner, caller identity and descriptor data. Outermost calls use the fixed driver stack; nested calls retain the appropriate driver context/stack. Driver-side copies can use a nucleus fixed copy stack while system windows change.
+
+IOCFAT reserves a fixed cache capacity of 32 × 512-byte blocks plus 8 × 128-byte path records. These are driver-defined slot counts, not measured occupancy: the `IOCFAT_CACHE_*` constants in [iocfat.c](../drivers/iocfat/iocfat.c) describe the layout reserved by [iocfat_cache.asm](../drivers/iocfat/iocfat_cache.asm). Changing that capacity requires changing the driver layout; filling or evicting cache entries does not resize it.
+
+V9958 mapped font/cache data is driver-owned; CONSOLE/TUI/graphics each maintain separate logical/physical state. Holding exclusive VIDEO/SOUND/SERIAL changes ownership, not the lifetime of arbitrary application buffers.
 
 ### Persistent storage does not mean continuously visible storage
 
@@ -261,6 +285,10 @@ Process-owned handles make these operations part of ordinary process teardown. T
 ## Restrictions during dispatch
 
 Driver-reachable nucleus code/data stays fixed/common. Driver private stacks obey the residency policy's remap checks. Borrow/bulk-map ownership is singleton and must be retired before unrelated remaps. NMI code does not remap or depend on these foreground windows.
+
+These constraints have different checks and consequences. [`mapcheck.py`](../tools/mapcheck.py) checks driver-reachable nucleus residency and declared private-stack placement against the [residency policy](../config/residency-mk2.json). It does not prove every runtime pointer or stack use safe: replacing the page that holds live code, data or a stack can make execution use unrelated bytes rather than return an error.
+
+Singleton access has runtime checks in the [IPC callbacks](../kernel/ipc/ipc.c): a second bulk-map span is refused with `EBUSY`, bulk-map refuses a live borrow, and borrow refuses an existing borrow or bulk-map span. These checks do not make arbitrary remapping safe. The driver must end temporary access before incompatible operations and stop using its pointer after release or dispatch cleanup; bypassing that lifetime can read or overwrite the wrong page. NMI code must preserve the foreground mapping even if it interrupts a transition. Violating that rule can corrupt the interrupted operation, with no general recovery path.
 
 Direct port users retain a live exclusive handle and obey the reported backend/port capabilities. VDP command completion and two-byte port sequences have distinct wait/IFF contracts; a submitted command is not necessarily complete. Sound batches can partially OUT before refusal. Timer deadline comparisons rely on half-range arithmetic and sufficiently frequent observations.
 

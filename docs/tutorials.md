@@ -9,9 +9,13 @@ troubleshooting and [SDK contracts](sdk.md) for reference navigation.
 ## 1. Build and run a program
 
 Prerequisites: the supported SDCC 4.5 Z80 tools, GNU Make, Python 3 and an
-unpacked KonaOS SDK. In a checkout, `make sdk KOS_JOBS=1` produces
-`build-mk2/sys/kos-sdk-0.2.0-mk2/`. Use an absolute `KOS_SDK_ROOT` if working
-outside its parent directory. Create a directory containing `hello.c`:
+unpacked KonaOS SDK. Obtain the SDK through either path:
+
+- **From a checkout:** run `make sdk KOS_JOBS=1` at the repository root. The kit is written to `build-mk2/sys/kos-sdk-0.2.0-mk2/`.
+- **From a release:** unpack the SDK release archive. Its extracted root is your `KOS_SDK_ROOT`.
+
+Use an absolute `KOS_SDK_ROOT` when working outside the kit's parent directory.
+Create a directory containing `hello.c`:
 
 ```c
 #include "kos.h"
@@ -95,7 +99,8 @@ int main(int argc, char **argv)
 }
 ```
 
-Build and validate as in step 1. Run `/fs/READHEAD.EXE /system/shell.exe`
+Build and validate as in step 1. Copy `build/user/readhead.exe` to a mounted
+card as `READHEAD.EXE`. Run `/fs/READHEAD.EXE /system/shell.exe`
 against a production image containing the shell. Expect `bytes=16` on a
 successful read of that file. An empty file reports zero without implying an
 error; a missing file reports `open failed`. The destination array is used only
@@ -149,8 +154,15 @@ Expect `object PASS` after a successful write/read/free. Allocation contents are
 undefined before writing; the allocated page capacity may exceed 16 bytes. Keep
 your logical size separately and bound every offset/count against it.
 
-Next build the SDK's supplied `fardemo` and `fardata` in a copied examples
-directory. Copy `SDK/examples` to your working area, then run:
+Next use the SDK's two placement examples. `fardemo` calls a CODE segment
+through a permanent veneer and checks that the previous mapping is restored.
+`fardata` opens a bound DATA segment while calling a separate CODE segment.
+Both use Mk2 named zones and loader-prepared views. The `far` names and SDCC's
+`__banked` annotation describe the compiler call convention; the
+[Mk2 veneer](../user/sdk/src/mk2/vcall.asm) implements it with RST 28h
+ENTER/LEAVE operations, not fixed physical banks.
+
+Copy the kit's `examples/` directory to your working area, then run:
 
 ```sh
 make -C examples KOS_SDK_ROOT=/absolute/path/to/kos-sdk-0.2.0-mk2 fardemo fardata
@@ -165,7 +177,7 @@ DATA segment `levels@lv`, with explicit source placement. Inspect generated
 `zones.h`, manifests and placement output to associate each id with its zone;
 do not hardcode a segment id into a growing application.
 
-Run each copied EXE from the card. `fardemo` checks its far-call result and
+Run each copied EXE from the card. `fardemo` checks its CODE-call result and
 restoration before `PASS`. `fardata` checks table markers, zeroed BSS, writes
 history and calls CODE independently while the DATA view is open. These examples
 are demonstrations: some early failure exits rely on process teardown. When
@@ -194,10 +206,11 @@ paints, right changes mode and any key exits. Read
 When adapting it, check each drawing/input result rather than inheriting its
 ignored drawing results as a success guarantee.
 
-For your own drawing task:
+For your own drawing task, use the following checklist. It summarizes the
+[graphics chapter](gfx-sdk.md); follow that reference first if a step is unclear:
 
 1. Open graphics and check exclusive acquisition; set a mode after every open.
-   Close retains mode metadata and is not a hardware reset or guaranteed wait.
+   Set the mode explicitly because local mode metadata survives close/reopen.
 2. Plan visible pages, offscreen atlas rows and the pointer's reserved band
    against [graphics layout](gfx-sdk.md). Keep text/atlas/pointer ranges disjoint.
    Use subtraction-based range checks rather than overflowing 16-bit end sums.
@@ -238,7 +251,8 @@ own inputs and do not follow from compiling this tutorial.
 Build `tui_demo`, `tui_keys`, `tui_dialog` and `tui_mouse` from the copied SDK
 examples. The first two use `LIBS=tui`; widgets use `LIBS=tui_widgets:tui`.
 Run them on a compatible console. `tui_demo` requires at least 40 columns and
-16 rows, displays nested panels, and exits on q or ESC. `tui_keys` lets you
+16 rows for its demonstration layout, not as a library minimum. It displays
+nested panels and exits on q or ESC. `tui_keys` lets you
 observe symbolic keys; dialog/mouse examples add caller-owned form state.
 
 Use [tui_demo.c](../user/sdk/examples/tui_demo.c) as the first task: initialize,
@@ -276,15 +290,33 @@ container. Do not close either while audio or another reader client still uses i
 For progressive loading, create a load descriptor and call `kres_load_step` with
 a bounded positive budget. Track returned progress; on failure destination bytes
 may have changed even when progress is not reported. Cancel before discarding
-an unfinished descriptor. For XMEM use `kres_xload_begin` and a declared DATA
-zone. With `KRES_XLOAD_KEEP`, completion retains a prepared, closed view. Open the retained view explicitly to access the final loaded bytes;
-`kres_xload_show` instead performs a load step and opens its resulting span. In
-either case, close that shown activation before another step/cancel; KEEP is required to show
-the final step after automatic completion cleanup. A show call made after an
-already completed load returns zero without activation. Then cancel to release
-the kept descriptor. Finally free the destination object. `kres_xget` is the
-whole-resource helper; check capacity and every offset against the
-[adapter contract](../user/sdk/include/kos/kres_konaos.h).
+an unfinished descriptor.
+
+For XMEM, allocate the destination object and declare a DATA zone. To keep the
+last prepared view after loading:
+
+1. Call `kres_xload_begin` with `KRES_XLOAD_KEEP` and check its result.
+2. Call `kres_load_step(&x.load, budget)` with a positive bounded budget until
+   the requested data is loaded, checking each result. Each step closes its
+   active view; KEEP retains the final prepared descriptor after completion.
+3. To inspect that final window, call `vopen(&x.view)` explicitly and check the
+   result. Use only bytes covered by that view, then call `vclose(&x.view)`.
+   The object can span several windows; the retained view covers only its
+   prepared range.
+4. Call `kres_load_cancel(&x.load)` to release the kept descriptor, with no
+   activation still open. Then free the destination object when no other
+   consumer needs it.
+
+To consume each chunk while loading, use `kres_xload_show` instead of a plain
+step. It performs a step and, when the result is positive, opens that step's
+view and returns a pointer to its first delivered byte. Consume those bytes
+and close the activation before another step or cancellation. KEEP is needed
+to show the final chunk because normal completion otherwise releases the
+prepared descriptor. Calling show after a load has already completed returns
+zero and opens nothing.
+
+`kres_xget` is the whole-resource helper; check capacity and offsets against
+the [adapter interface](../user/sdk/include/kos/kres_konaos.h).
 
 For writable assets install the mutation adapter/cache with `kres_install_mut`
 before opening writable containers. Write payload, update resource metadata,
@@ -310,18 +342,22 @@ a measured timer and stop/silence before closing. Use only a rate admitted by
 busy loop does not establish musical timing.
 
 For ZTR: open a backing file/resource, construct its `kos_reader_t`, open the
-sound session, call `snd_ztr_open`, prepare, then play. Keep reader context,
+sound session, call `snd_ztr_open`, prepare, then play. Opening may read through
+the borrowed reader, and preparation makes the initial order ready before tick
+delivery begins. Keep reader context,
 backing handle/resource/container and tick closure alive. In foreground work,
 service refills with `snd_ztr_service`; pass accumulated elapsed ticks to
 `snd_tick_ztr` for a ZTR-only path, or the matching general engine path where
 required. Observe status/error/underrun, do not infer completion from one
 successful refill. For ZVG use its open/prepare/play sequence, `snd_service`
-and `snd_tick`. Keep this exercise single-stream: mixed ZTR/ZVG catch-up has
+and `snd_tick`. Preparation fills the command ring before ticks start consuming
+it; foreground service must replenish it during playback. Keep this exercise single-stream: mixed ZTR/ZVG catch-up has
 source-observed limitations described in the reference.
 
 On exit/error disable tick delivery before closing the source it can access,
 stop the song, remove timer notification, close the stream/song, close sound,
-then release reader backing resources. Check each status-returning step; void
+then release reader backing resources. This keeps callbacks away from released
+state and leaves the source available until the player has finished using it. Check each status-returning step; void
 close and ignored cleanup branches do not certify hardware silence. Choose ring
 capacity from rate and worst foreground pause, including file/UI work and record
 boundaries. A buffer byte count alone does not establish uninterrupted duration.
@@ -330,7 +366,8 @@ For PCM, serialize against competing RT users throughout open and prepare,
 including common staging writes. `snd_pcm_open` queries RT ownership when using
 common staging; it does not acquire the clock. `snd_pcm_prepare` installs the
 common handler and fills data; `snd_pcm_play` then acquires/starts RT. Let play
-perform that acquisition after preparation. Use a bounded caller buffer, service
+perform that acquisition after preparation so the NMI handler and sample data
+are ready before the clock can trigger them. Use a bounded caller buffer, service
 refills and observe status. Keep tick/RT code and data resident. Stop delivery before releasing
 staging or reader state; route/clock cleanup is best effort. Do not run competing
 RT owners to test ordinary playback.

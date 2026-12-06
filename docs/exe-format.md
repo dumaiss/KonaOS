@@ -16,17 +16,34 @@ The host links and places permanent code plus named CODE/DATA segments, then pac
 
 An executable describes two things that are easy to confuse: the bytes stored in the file and the logical environment in which those bytes will execute. The primary payload is linked for the ordinary application entry region. Its BSS describes additional storage to clear, not additional bytes to read. Segment rows describe independently backed images. A CODE segment is linked for the logical base of its declared zone even though its physical backing will not be known until the loader allocates pages.
 
-```text
- EXE file                         Running process
- ┌─────────────────────┐          ┌────────────────────────┐
- │ header              │          │ low stubs / startup    │
- │ primary payload     │ ───────► │ primary image at 0100h │
- │ segment table       │          │ primary BSS / stack    │
- │ segment A payload   │ ──┐      │ declared CODE zone     │
- │ segment B payload   │ ──┼──┐   │ declared DATA zone     │
- └─────────────────────┘   │  │   └────────────────────────┘
-                           ▼  ▼
-                       separately owned segment pages
+```mermaid
+flowchart LR
+    subgraph File["EXE file"]
+        Header["Header"]
+        Primary["Primary payload"]
+        Table["Segment table"]
+        A["Segment A payload"]
+        B["Segment B payload"]
+    end
+    subgraph Process["Running process"]
+        Stubs["Low stubs and startup block"]
+        Image["Primary image at 0100h"]
+        BSS["Primary BSS and permanent stack"]
+        Code["Declared CODE zone"]
+        Data["Declared DATA zone"]
+    end
+    Header -->|Loader prepares| Stubs
+    Header -->|Loader reserves and initializes| BSS
+    Primary -->|Load| Image
+    Table -->|Describes zones and backing| Backing
+    subgraph Backing["Separately owned segment pages"]
+        PagesA["Segment A backing"]
+        PagesB["Segment B backing"]
+    end
+    A -->|Load| PagesA
+    B -->|Load| PagesB
+    Backing -.->|CODE activation when needed| Code
+    Backing -.->|DATA view when needed| Data
 ```
 
 The arrows into segment backing do not imply that both segments must be visible when the process starts. Their zone associations describe where they may appear. The loader installs their backing and the descriptors necessary to use it; generated SDK code establishes the required CODE activation when a function is called.

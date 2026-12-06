@@ -145,11 +145,6 @@ also builds native applications and `native-woh`; its external prerequisite is
 or compile an application. `make clean` removes `build*` artifacts and prior
 acceptance images. Copy required artifacts/evidence before authorized cleaning.
 
-For shared heavy jobs use one foreground lock, at least 6 GiB available RAM,
-`KOS_JOBS=1`, one OMP/BLAS thread, a timeout and a 4 GB address-space limit.
-Serialize builds. Capture stdout/stderr, elapsed time, failure/skip reasons,
-image names and hashes. Do not call a missing prerequisite a pass.
-
 When measuring, compare an uninstrumented image with a deliberately instrumented
 one and state which path is timed. `phase-image` builds IOC phase instrumentation;
 it does not establish zero observer effect. Include syscall staging, descriptor
@@ -158,6 +153,18 @@ full-path comparison. Compare counters with wall time and real device completion
 submission/queue acceptance is not completion. Maintain stream refill slack for
 the worst foreground pause, not just average throughput. Keep transport chunks,
 record boundaries, ring wrap and zero/short reads explicit.
+
+### Shared build machines
+
+For shared heavy jobs use one foreground lock, at least 6 GiB available RAM,
+`KOS_JOBS=1`, one OMP/BLAS thread, a timeout and a 4 GB address-space limit.
+Serialize builds. Capture stdout/stderr, elapsed time, failure/skip reasons,
+image names and hashes. Do not call a missing prerequisite a pass.
+
+These limits keep concurrent heavy jobs from exhausting memory or changing the
+same build artifacts. Without isolation or serialization, a failed build can
+reflect resource pressure or another job's writes rather than the source being
+tested. This is a shared-machine workflow, not a memory requirement of the OS.
 
 ### Board bring-up
 
@@ -174,8 +181,10 @@ record boundaries, ring wrap and zero/short reads explicit.
    shell on video/HID. Run `/system/hwtest.exe` from the shell for the exerciser
    only when the attached hardware matches its prerequisites.
 4. For automated capture, start `make smoke-hardware SERIAL_PORT=/dev/ttyUSB0`
-   after the image exists, then press RESET. The tool prints its expected image
-   and hash; it does not flash ROM. `smoke-hardware-hwtest` uses production;
+   after the image exists. The Make target prints the expected image and hash,
+   then starts serial capture. Wait for `serial_smoke: listening on ...` before
+   pressing RESET on the board; the tool captures the boot transcript while it
+   waits. It does not flash ROM. `smoke-hardware-hwtest` uses production;
    `smoke-hardware-shell` uses the serial-console image and checks a whole shell
    session. Read [the smoke implementation](../tools/serial_smoke.py) for wiring,
    host synchronization and each mode's prerequisites.

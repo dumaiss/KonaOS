@@ -18,20 +18,12 @@ A driver may contain the implementation of several protocol endpoints, publish s
 
 Consider a storage provider that depends on the controller transport. The dependency names a required service class and instance and carries the endpoint number selected for that dependency. The provider receives the resolved number at initialization rather than searching for a transport on each disk operation. Its own publication, in turn, allows the namespace to resolve a device or provider name into an endpoint and object identity. Neither number is an application handle: the application obtains its own binding at runtime.
 
-```text
- driver manifest + system configuration
-                │
-                ▼
- host placement / endpoint assignment / dependency resolution
-                │
-                ▼
- MOD: segment images + endpoints + dependencies + publications
-                │
-                ▼
- boot loader: allocate domain, copy/clear, install, initialize
-                │
-                ▼
- synchronous IPC / IRQ dispatch into resident domain
+```mermaid
+flowchart TB
+    Inputs["Driver manifest and system configuration"] --> Plan["Host placement, endpoint assignment and dependency resolution"]
+    Plan --> MOD["MOD: segment images, endpoints, dependencies and publications"]
+    MOD --> Loader["Boot loader: allocate domain, copy images, clear BSS, install and initialize"]
+    Loader --> Runtime["Synchronous IPC / IRQ dispatch into resident domain"]
 ```
 
 The absence of relocation and import tables follows from this design. The payloads have already been linked for their planned logical positions. The target must check that their extents and entry addresses are acceptable and establish physical backing, but it is not expected to implement a general-purpose dynamic linker. Selecting a different collection of drivers is consequently a system construction operation, not a request to hot-load arbitrary modules into a running machine.

@@ -10,28 +10,23 @@ There are several levels of file access because applications have different need
 
 ## Recovery and external storage
 
-`/system` is a flat read-only recovery namespace; `/fs` routes to IOC-FAT storage. `/dev` contains typed device objects rather than ordinary disk files. CWD and canonical paths are nucleus-managed; the provider owns its on-media objects/cursors.
+`/system` is a flat read-only recovery namespace; `/fs` routes to IOC-FAT storage. `/dev` contains typed device objects rather than ordinary disk files. CWD and canonical paths are nucleus-managed; the provider owns its on-media objects/cursors. The roots are independent, with no overlay, mount-point or symlink mechanism that exposes an external file under `/system` or a recovery file under `/fs`. Thus `/system/shell.exe` and `/fs/shell.exe` name separate files; neither shadows the other.
 
 The recovery provider and the external filesystem solve different system needs. Recovery files must remain accessible during boot, before the external filesystem is ready. ROMFS is consequently immutable and part of the ROM image. The nucleus can supply its FILE operations by resolving the validated recovery directory entry and copying the relevant physical ROM pages. It does not require the IOC transport to retrieve those bytes.
 
 External storage instead lives behind a resident provider. IOC-FAT interprets FILE and FS requests in terms of controller filesystem operations; the IOC driver owns command/reply and bulk transport; the controller firmware owns the actual FAT filesystem and its media. The host Z80 does not implement FAT allocation and SD-sector management merely to read a native file.
 
-```text
-                        raw FILE / FS interface
-                               |
-                          VFS and handles
-                          /             \
-                /system                  /fs
-                    |                     |
-              ROMFS cursor          IOC-FAT provider
-                    |                     |
-            DAT copy windows      file/path/block cache
-                    |                     |
-                 ROM pages          IOC transport
-                                          |
-                                    controller FatFs
-                                          |
-                                         SD
+```mermaid
+flowchart TB
+    Interface["Raw FILE / FS interface"] --> VFS["VFS and handles"]
+    VFS -->|/system| ROMFS["ROMFS cursor"]
+    ROMFS --> Windows["DAT copy windows"]
+    Windows --> ROM["ROM pages"]
+    VFS -->|/fs| FAT["IOC-FAT provider"]
+    FAT --> Cache["File, path and block cache"]
+    Cache --> IOC["IOC transport"]
+    IOC --> Controller["Controller FatFs"]
+    Controller --> SD["SD card"]
 ```
 
 A successful bind gives an application a cursor or namespace object, not the controller's own token. The external driver keeps those tokens and the associated file/directory state private. Device/media limitations can be stricter than the general native naming and handle contracts. The provider, not the VFS router, is where such limits and their errors are implemented.
@@ -44,12 +39,14 @@ Raw SDK handles expose FILE/DIR protocol operations. Buffered stdio adds a proce
 
 Raw file I/O is appropriate when the application already knows the transfer size and controls its buffer lifetime. Each operation sends one request and reports progress. Buffered stdio serves a different purpose: repeated small reads, character-level parsing or small writes can be aggregated into a 512-byte application-side buffer. That saves service crossings, but introduces a logical cursor distinct from the provider's current position. A reader provides another kind of abstraction: it presents callbacks over a backing object without requiring a decoder to know whether the object is a raw file, a stream, memory or a KRES resource.
 
-```text
- parser or player --> reader --> borrowed backing (FILE / handle / KRES / memory)
- application -----> stdio ----> raw FILE handle
- application ----------------> raw FILE handle
-                                     |
-                                native CALL
+```mermaid
+flowchart LR
+    Parser["Parser or player"] --> Reader["Reader"]
+    Reader --> Backing["Borrowed backing: FILE, handle, KRES or memory"]
+    Application["Application"] --> Stdio["Buffered stdio"]
+    Stdio --> Handle["Raw FILE handle"]
+    Application --> Handle
+    Handle --> Call["Native CALL"]
 ```
 
 A reader is not itself an open file. Copying its callback descriptor copies references, not the underlying cursor or ownership. This lets media and resource libraries share one I/O vocabulary without allocating a separate file context for every asset. It also requires the backing object to remain alive for every reader that uses it.
@@ -58,7 +55,7 @@ A reader is not itself an open file. Copying its callback descriptor copies refe
 
 Use the public declarations for `open/read/write/seek/close`, metadata, directories and namespace mutations. Return values distinguish negative errors, positive counts and zero EOF as specified by each call. A short read/write is observable progress, not implicit completion; a read-full helper loops only according to its callback contract.
 
-StdIO accepts r/w/a byte-stream modes with optional b suffixes; update `+` modes are not supported. FILE objects own raw handles while open. `fread/fwrite` count whole items; partially transferred final items and buffered acceptance can affect bytes even when the whole-item count is smaller. A complete `fwrite` count does not prove a later flush succeeded.
+StdIO accepts r/w/a byte-stream modes with optional b suffixes; update `+` modes are rejected by `fopen`, which returns `NULL` before opening a provider object. FILE objects own raw handles while open. `fread/fwrite` count whole items; partially transferred final items and buffered acceptance can affect bytes even when the whole-item count is smaller. A complete `fwrite` count does not prove a later flush succeeded.
 
 ### The FILE protocol (type `FILE`)
 
@@ -90,8 +87,9 @@ protocols.
 | `KFS_OP_RENAME` | 11 | in: the source path, NUL, the target path | 0 |
 | `KFS_OP_STAT` | 12 | in: the path | 0; the reply payload is a `struct kfs_stat` |
 
-Between the nucleus `/fs` provider and the driver, three more operations
-carry the path through the fixed-core workspace instead of a descriptor:
+Three additional operations belong to the internal nucleus–provider interface.
+OPEN and ENUM pass their paths through the [fixed-core workspace](vfs.md#why-the-router-needs-fixed-workspace)
+instead of a descriptor; CLOSE takes only the provider instance identity:
 
 | op | number | frame | role |
 |---|---|---|---|
@@ -103,20 +101,31 @@ carry the path through the fixed-core workspace instead of a descriptor:
 
 Consider a program displaying an image from `/fs/ART/FRAME.KIM`. The SDK resolves the open through the VFS. IOC-FAT opens the corresponding external object and retains the provider state, while the nucleus records the handle binding. Subsequent reads refer to that binding rather than repeating path traversal.
 
-Suppose the viewer asks for a chunk to be placed in an active DATA zone. The SDK supplies the buffer and byte count to the native CALL wrapper. The nucleus captures the current map and creates an OUT descriptor. IOC-FAT determines which file offsets and cached blocks correspond to the request. On a cache hit it can transfer bytes already retained in the driver domain. On a miss it asks the IOC to issue a controller command and receive the admitted data through the bulk lane. The MCU's FatFs implementation obtains the requested file data from the card.
+Suppose the viewer asks for a chunk to be placed in an active DATA zone. The SDK supplies the buffer and byte count to the native CALL wrapper. The nucleus captures the current map and creates an OUT descriptor. IOC-FAT determines which file offsets and cached blocks correspond to the request. On a cache hit it can transfer bytes already retained in the driver domain. On a miss it asks the IOC to issue a controller command and receive the admitted data through the bulk lane. The IOC's FatFs implementation obtains the requested file data from the card.
 
-```text
- application   SDK          nucleus         IOC-FAT          IOC / MCU
-     | read     |              |                |                 |
-     |--------->| CALL + OUT   |                |                 |
-     |          |------------->| handle lookup  |                 |
-     |          |              |--------------->| cache lookup    |
-     |          |              |                | hit: use bytes  |
-     |          |              |                | miss: command ->|
-     |          |              |                |<-- READY/data --|
-     |          |              |<-- descriptor copy / borrow -----|
-     |          |<-------------| restore mapping, result count    |
-     |<---------| bytes visible in original DATA zone             |
+```mermaid
+sequenceDiagram
+    participant App as Application
+    participant SDK as SDK
+    participant Kernel as Nucleus
+    participant FAT as IOC-FAT
+    participant IOC as IOC
+    App->>SDK: Read into caller buffer
+    SDK->>Kernel: CALL with OUT buffer
+    Kernel->>Kernel: Look up handle and capture caller map
+    Kernel->>FAT: Dispatch read with OUT descriptor
+    FAT->>FAT: Look up cached blocks
+    alt Cache hit
+        FAT->>FAT: Use retained bytes
+    else Cache miss
+        FAT->>IOC: Request controller command and data
+        IOC-->>FAT: READY and admitted data
+    end
+    Note over Kernel,IOC: Transfer through descriptor copy or eligible borrow, as described below
+    FAT-->>Kernel: Return result count
+    Kernel->>Kernel: Restore caller mapping
+    Kernel-->>SDK: Result count
+    SDK-->>App: Bytes visible in original caller buffer
 ```
 
 The transfer path depends on the actual buffer. Descriptor copies use the caller's captured physical page list and split at page boundaries. A suitable low-memory destination can instead be lent to the driver, avoiding an intermediate copy. A bulk cache hit can use the driver's bulk-copy facility. None of these changes the FILE contract: the caller receives the number of bytes transferred and the provider advances its cursor according to that progress.
@@ -131,13 +140,26 @@ A new generation or stale state must therefore be treated differently from an or
 
 ## Streams and borrowed readers
 
-The stdio pool has four slots, each with a 512-byte buffer and logical cursor/error/EOF state. FILE pointers reference these library-owned reusable slots and become invalid after close/reuse. Raw-handle adapters borrow a handle; stdio readers borrow a FILE; generic readers copy callback/context values without duplicating or closing the backing object.
+The stdio pool has four slots, each with a 512-byte buffer and logical cursor/error/EOF state. FILE pointers reference these library-owned reusable slots and become invalid after close/reuse.
+
+Raw-handle adapters borrow a handle; stdio readers borrow a FILE; generic readers copy callback/context values without duplicating or closing the backing object.
 
 Callers keep borrowed contexts, destination/source buffers and backing files alive until all readers/loaders/players forget them. Positive callback counts must not exceed the requested count and must fit the signed return representation.
 
+There is no general stale-reference check. Stdio checks for a nonnull pointer and a nonzero handle, not a slot generation: a closed slot may be rejected while unused, but after reuse the same `FILE*` can operate on another stream. A reader retaining a closed handle, released backing storage or an expired context may report an error, access reassigned bytes or move an unrelated cursor. Keeping the reader descriptor alive does not keep its backing object alive.
+
 ## Read, seek, write and close
 
-Bind/open acquires provider state. Each raw SDK read/write issues one request and does not split an oversized buffer; stdio and explicit helpers loop over bounded requests. Successful progress advances the relevant cursor. Seek updates logical/provider positions under each wrapper's rules. Directory iteration uses its own owned handle/cookie and mutable output record. Close attempts flush/provider release then discards local state as specified, even when an error occurs.
+| Layer | Operation | Behavior |
+|---|---|---|
+| Raw handle | Bind/open | Acquires provider state and returns a process-owned handle. |
+| Raw handle | Read/write | Sends one request per call; does not split an oversized buffer. Successful progress advances the provider cursor. |
+| Stdio | Read/write, refill/push | Uses a 512-byte buffer and loops over bounded requests. Large reads can bypass the buffer using descriptor-sized chunks; logical position tracks bytes consumed or accepted. |
+| Explicit helpers | Read-full and similar loops | Repeat bounded requests according to the helper's short-count and error contract. |
+| Raw handle / stdio | Seek | Raw seek updates the provider cursor; stdio coordinates its logical position and buffer under the wrapper's rules. |
+| Directory | Iterate | Retains iteration state (handle/cookie and mutable output record); provider enumeration may retain a directory cursor between batches. |
+| Raw handle | Close | Unbinds the handle, requests provider cleanup where required, and releases the local row; provider cleanup status is not universally propagated. |
+| Stdio | `fclose` | Attempts to flush, then closes the raw handle even if flushing fails. Clears the stream slot and returns the first flush error, or the close result if flushing succeeded. |
 
 Buffered input refills 512-byte blocks; logical position advances as consumed. Buffered output accepts bytes before pushing them. An append stream seeks to end at open according to the implementation; it does not provide a concurrent append transaction. Child execution copies CWD but creates fresh standard console handles; it does not inherit parent FILE cursors.
 
@@ -169,7 +191,16 @@ A different filesystem driver could satisfy the same FILE/FS contracts with its 
 
 ## Pool and request sizes
 
-Descriptor requests are bounded at 4096 bytes; buffered stdio uses 512-byte blocks. Four FILE slots, provider FILE/DIR tables and process handles can exhaust independently. Larger file offsets do not make a single target count or mapped memory span larger than its 16-bit representation.
+Descriptor requests are bounded at 4096 bytes; buffered stdio uses 512-byte blocks. These configured pools can exhaust independently:
+
+| Resource | Capacity and scope | Source |
+|---|---|---|
+| Stdio streams | Four FILE slots per process, each with a 512-byte buffer; `fopen` returns `NULL` when all are occupied | [Stdio implementation](../user/sdk/src/stdio.c) |
+| VFS handles | Twelve rows system-wide, shared by all processes, including standard handles and suspended parents; handle numbers are process-local | [Process handles and CWD](vfs.md#process-handles-and-cwd) |
+| IOC-FAT file instances | Two slots shared by clients of the provider (`IOCFAT_FILE_HANDLES`); exhaustion returns `EMFILE` | [IOC-FAT implementation](../drivers/iocfat/iocfat.c) |
+| IOC-FAT directory instances | One provider slot (`IOCFAT_DIR_HANDLES`), used for internal traversal and enumeration, including a parked continuation; this is not a per-process directory allowance | [IOC-FAT implementation](../drivers/iocfat/iocfat.c) |
+
+These are fixed pool capacities, not measured occupancy. Other providers have their own instance limits. Larger file offsets do not make a single target count or mapped memory span larger than its 16-bit representation.
 
 ## Implementation locator
 

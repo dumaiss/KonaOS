@@ -8,29 +8,67 @@ A native program starts with a C entry point, a list of source files and a stack
 
 A KonaOS application is an independently built executable, not a collection of functions statically linked into the operating system. It has a process identity, a working memory image, a permanent stack and resources that belong to that process. It invokes services through the native ABI, normally using SDK wrappers, and releases its resources when it exits. The shell can launch it synchronously and resume when it terminates.
 
-The SDK exists to make that model practical in C. A simple program should not need to know physical page numbers, the driver-domain layout or how to preserve the map when entering a syscall. It can work with a file handle, request a timer reading or call a graphics operation. The libraries supply the appropriate native crossing or direct device path. When an application grows beyond permanent memory, the same SDK adds explicit placement, segments and mapped data without requiring the application to manage the LS612 entries directly.
+The SDK supplies much of the system’s application-facing functionality and makes the native model practical in C. A simple program should not need to know physical page numbers, the driver-domain layout or how to preserve the map when entering a syscall. It can work with a file handle, request a timer reading or call a graphics operation. The libraries supply the appropriate native crossing or direct device path. When an application grows beyond permanent memory, the same SDK adds explicit placement, segments and mapped data without requiring the application to manage the LS612 entries directly.
 
 There are two useful levels of knowledge for an application developer. The first is the public contract: what a function accepts, what its return value means and which object it owns or borrows. The second is residency: which code, stack and data must remain reachable while a zone changes or a callback runs. The latter is rarely important for a small entirely permanent program, but becomes central when using CODE segments, DATA views or timer-delivered audio. See [memory](memory.md) for the complete explanation of those mechanisms.
 
+## The SDK as the application's half of the system
+
+The nucleus owns routing, mapping, process lifetime and crossings into services. Drawing, song playback, text layout, file buffering and named-resource lookup belong to libraries running in the application's process. These libraries provide much of what a program experiences as the system's functionality; they are more than convenient spellings of syscalls.
+
+For example, the VIDEO driver negotiates ownership, reports direct-access capabilities and restores the console on release. During an exclusive graphics session, libgfx handles drawing, mode setup, VRAM layout, glyph preparation and presentation through its backend. The driver still implements its console and hardware responsibilities, but it does not need a new IPC operation for every application drawing feature.
+
+This follows the [architecture's division of responsibilities](architecture.md#12-design-principles): the nucleus and providers supply shared mechanisms and ownership, while SDK/application code supplies application behavior. It also keeps that behavior outside the limited [system execution windows](memory.md#the-system-context-is-a-working-environment-not-a-permanent-flat-kernel). When adding a feature, put hardware ownership, transport and shared device-state rules in the provider; consider a library for rendering, decoding, layout or application-specific policy. Static linking lets each program pay only for the functionality it uses: a utility that never draws need not carry the graphics renderer, and a program that never plays tracker music need not carry the tracker decoder. These features consume application memory when selected rather than permanent driver space in every system.
+
 ## Services available to an application
 
-Applications use typed handles and ordinary files, with optional exclusive graphics/audio/serial paths. Programs can stay permanent or use named CODE/DATA segments and logical zones. Application policy belongs in SDK/application code; the nucleus mediates mapping, process resources and provider calls.
+### What the nucleus and providers supply
 
-The application's normal route to the system is through typed handles and SDK library calls. Binding a file or a device obtains a process-local object identity. A buffered stream adds convenience above the FILE protocol. The graphics and sound libraries use negotiated direct device paths during exclusive ownership, allowing them to render without a syscall for every pixel or register update. Their policies and buffers remain local to the application rather than enlarging the resident nucleus for every native program.
+Applications use typed handles and ordinary files, with optional exclusive graphics/audio/serial paths. Programs can stay permanent or use named CODE/DATA segments and logical zones. The nucleus mediates mapping, process resources and provider calls; providers implement their file and device protocols. Binding a file or device creates a process-local binding to a provider object.
+
+### What the SDK supplies
+
+#### Feature libraries
+
+These libraries are selected according to the application’s needs and turn system mechanisms into application functionality. [libgfx](gfx-sdk.md) draws through the negotiated VIDEO direct-access path. [libsnd](snd-sdk.md) interprets songs and manual voices through SOUND and, for sample playback, the RT path. [libtui](tui-sdk.md) maintains a logical text surface and flushes it through CONSOLE. [libkres](kres-sdk.md) manages named resources in a backing container and supplies readers over them. Each library's chapter describes its lifecycle, ownership and residency requirements.
+
+The graphics and sound libraries can perform direct device operations during exclusive ownership without a syscall for every pixel or register update. Library policy and buffers remain in the application's process.
+
+#### Runtime foundations
+
+The standard program rule links libkos, including compact C support, and includes SDK startup by default. Archive members are selected by use; linking libkos does not pull in every facility. Together, these foundations provide argument parsing, syscall and protocol wrappers, memory/string operations, formatting, buffered I/O and readers.
+
+`NO_CRT0=1` lets a program replace SDK startup with its own entry code, selected by `ENTRY`. This is useful when the program needs a custom runtime or a low-level entry routine instead of the usual C `main` startup. It changes the linked entry code, not the loader contract: execution still begins at `0100h + entry_offset`, with the loader-prepared map and permanent stack, declared BSS already zeroed, and HL pointing to the startup block at `0080h`.
+
+Custom entry code must perform any runtime or segment-support initialization its selected libraries require, copy and parse arguments if needed, and terminate through EXIT. Returning directly reaches the loader's return trap and reports `EFAULT`. See [native process entry](abi.md#entry-into-a-native-process) and the [EXE entry definition](exe-format.md#header-and-segment-records).
 
 For a portable application, the meaningful dependency is on the public protocol or library contract. Direct I/O and mode-specific assets have additional dependencies on the negotiated backend. A program should check capabilities and choose an appropriate path rather than assume that a particular set of ports always denotes a particular device.
 
 ## Libraries and placement tools
 
-| Component | Purpose |
+### Build-time components
+
+| Component | Build responsibility |
 |---|---|
 | [Program rule](../mk/kos.mk) | `exe_program`, compiler/link roots, library selection and placement options |
-| [Startup](../user/sdk/src/crt0.asm) | Initialize supported runtime state, split raw tail and call main/exit |
-| libkos / klibc | Syscall/protocol wrappers, buffers, readers and compact C support |
-| libgfx / libsnd | Exclusive device policy and resident/direct hot paths |
-| libtui / widgets | Logical text surface and controls |
-| libkres | Named resources, adapters, caches and staged loads |
-| [SDK packer](../tools/sdkpack.py) | Standalone headers, libraries, tools and rules |
+| [Placer](../tools/exeplace.py) | Classifies permanent and segmented closure; generates CODE veneers and layout metadata |
+| [EXE packer](../tools/exepack.py) | Validates linked layout and emits the native executable |
+| [SDK packer](../tools/sdkpack.py) | Packages standalone headers, archives, startup, tools and rules |
+
+### Runtime components
+
+| Component | What it provides at runtime |
+|---|---|
+| [Startup](../user/sdk/src/crt0.asm) | Receives loader-prepared state, copies/splits the argument tail, initializes segment support and calls main/exit |
+| [CODE veneers](../user/sdk/src/mk2/vcall.asm) | Cross into mapped CODE segments and restore the preceding mapping on return |
+| libkos | Native syscall/protocol wrappers, process and object APIs, readers and stream support |
+| [klibc](../user/sdk/include/klibc/stdio.h) | Compact C support, memory/string operations, formatting and buffered stdio; supplied with libkos |
+| [libgfx](gfx-sdk.md) | Graphics sessions, drawing, fonts, uploads and presentation through a negotiated backend |
+| [libsnd](snd-sdk.md) | Song decoding, voice/playback state, buffering and timed sound output |
+| [libtui / widgets](tui-sdk.md) | Logical text surfaces, layout, controls and console updates |
+| [libkres](kres-sdk.md) | Named-resource lookup and mutation, adapters, caches, readers and staged loads |
+
+These libraries are the implementations of the application services described above. Static linking selects the members a program uses; the list is not a requirement to load every library into every process.
 
 The native placement pipeline links program/library members, derives areas/relocations, classifies permanent/segment closure and emits CODE veneers plus manifests before packing. Explicit pointer-member metadata covers callback tables that ordinary call relocations cannot discover. Module placement is therefore a runtime visibility contract, not just size optimization.
 
@@ -111,7 +149,7 @@ Timing facilities also have different purposes. Polling the monotonic timer lets
 
 Code/data requiring continuous visibility is permanent: entry/stack, low syscall staging, event handlers and their closure, CODE adapters/returns and asynchronously used tick state. A CODE segment may hide another segment while called; ordinary pointers into its hidden pages are not valid.
 
-No initialized writable global data is supported in native EXE/SDK linking. Use zero-initialized storage plus runtime initialization; constants and declared DATA/CODE placement obey packer rules. The compact runtime does not supply every ISO C facility; compiler helper/library availability and format widths remain source constraints.
+Native EXE/SDK linking does not support initialized writable globals: [startup](../user/sdk/src/crt0.asm) has no copy step from SDCC’s `_INITIALIZER` to `_INITIALIZED`, and the [EXE packer](../tools/exepack.py) rejects either area when nonempty. The loader zeros declared BSS; constants are carried in image bytes under the placement rules. Use zero-initialized writable storage and assign its initial values at runtime. The compact runtime does not supply every ISO C facility; compiler helper/library availability and format widths remain source constraints.
 
 Readers copy descriptors but borrow backing resources. FILE/library singleton state is serialized. Saved mapping descriptors are metadata, not permanently displayed pointers.
 
@@ -138,7 +176,7 @@ An ordinary call to a CODE segment uses a generated permanent veneer and an acti
 
 ## Startup, execution and standalone builds
 
-The nucleus supplies a startup block at `0080h`, entry and permanent stack. Startup initializes BSS/runtime state, splits the counted raw tail and calls `main`. The argument vector contains supplied arguments without a synthetic program-name element. On return, SDK exit attempts buffered output then requests nonreturning teardown; ignored output errors do not change the requested status.
+The nucleus supplies a startup block at `0080h`, entry and permanent stack. The loader zeros declared BSS; startup initializes SDK runtime state, splits the counted raw tail and calls `main`. The argument vector contains supplied arguments without a synthetic program-name element. On return, SDK exit attempts buffered output then requests nonreturning teardown; ignored output errors do not change the requested status.
 
 `exec/run` synchronously suspends a parent after the child is fully prepared and source resources close. Child exit restores the parent's exact context. A personality takeover uses a different, one-way lifecycle.
 
@@ -146,7 +184,7 @@ Standalone build rules use the SDK's prebuilt archives/startup; in-tree wrappers
 
 ### From an argument tail to main
 
-A shell invocation with tail `"FIRST SONG.ZTR" 2` supplies two arguments. The nucleus copies the raw bytes. Startup checks the block version and length, initializes the segment veneer cache where needed and splits a private copy. `argv[0]` is `FIRST SONG.ZTR` and `argv[1]` is `2`. The program name is absent. An empty tail gives argc zero. A returned main status becomes the process exit status.
+A shell invocation with tail `"FIRST SONG.ZTR" 2` supplies two arguments. The nucleus copies the raw tail supplied by the launching process into the child’s startup block at `0080h` (see [Entry into a native process](abi.md#entry-into-a-native-process)). Startup checks the block version and length, initializes the segment veneer cache where needed and splits a private copy. `argv[0]` is `FIRST SONG.ZTR` and `argv[1]` is `2`. The program name is absent. An empty tail gives argc zero. A returned main status becomes the process exit status.
 
 Spaces and tabs separate unquoted words. Single quotes protect literal text. Double quotes protect separators and support escaped double quotes and backslashes. Adjacent quoted and unquoted pieces form one word. Empty quotes contribute an empty argument. Parsing stops at the buffer end even for an unclosed quote. The SDK admits up to sixteen arguments.
 
@@ -164,11 +202,25 @@ Within a process, the application should still explicitly close resources in a u
 
 ### Declaring zones
 
-`ZONES=name=FIRST+COUNT[/code|/data]:...` declares up to four disjoint runs in pages 1–6; ids follow declaration order. Generated `zones.h` names ids/bases/sizes/use and segment ids. [EXE](exe-format.md) owns encoded bytes and entry/stack exclusions.
+| Directive | Placement contract |
+|---|---|
+| `ZONES=name=FIRST+COUNT[/code\|/data]:...` | Declares up to four disjoint runs in logical pages 1–6. DATA is the default use; ids follow declaration order. |
+| `OVERLAYS=name@zone:...` | Declares named CODE segments in CODE zones. |
+| `DATASEGS=name@zone:...` | Declares bound data segments. An item targeting a CODE zone is a data-only CODE segment and follows CODE activation rules. |
+| `BLOBS=file:...` | Declares unbound DATA payloads, accessed by object handle rather than a reserved zone. |
+| `PLACE=module=segment` | Pins a source or library member to a named segment or `permanent`. |
+| `PERMANENT=source:...` | Keeps the selected sources and their call closure permanent. |
+| `PRIVATE=source:...` | Keeps designated CODE-segment sources' data/constants with their segment and rejects outside references. |
+| `HEADROOM=N` | Leaves the configured number of permanent bytes unused during placement. |
+| `STACK_TOP=address` | Sets the stack's exclusive top in permanent memory; image and BSS must fit below the stack. |
 
-`OVERLAYS=name@zone:...` declares CODE segments. `DATASEGS=name@zone:...` declares bound data; a data-only CODE-zone segment follows CODE activation rules. `BLOBS=file:...` declares unbound DATA. `PLACE=module=segment` pins members; `PERMANENT=...` retains source closure, and `PRIVATE=...` keeps designated module data/constants with its segment and rejects outside references. `HEADROOM` and `STACK_TOP` affect permanent layout. [The rule](../mk/kos.mk) owns exact accepted syntax; FARn/DATAn/RESIDENT options are refused.
+Generated `zones.h` names zone ids, bases, sizes and uses, plus segment ids. The [program rule](../mk/kos.mk) defines exact accepted syntax. The [EXE format](exe-format.md) defines encoded records and entry/stack exclusions.
 
-Event/callback closure must stay permanent unless the specific callback metadata proves a shared CODE placement. A handler cannot invoke CODE veneers. View preparation, opening, closing and release are separate. For runtime objects, `xfree` returns `EBUSY` while any view is open; loader segments refuse individual free and release at exit. Keep arithmetic/counts and NUL scans within their public contracts.
+### Callback and view placement rules
+
+Event/callback closure must stay permanent unless the specific callback metadata proves a shared CODE placement. An event handler cannot invoke CODE veneers.
+
+View preparation, opening, closing and release are separate operations. For runtime objects, `xfree` returns `EBUSY` while any view is open; loader segments refuse individual free and release at exit. Keep arithmetic/counts and NUL scans within their public contracts.
 
 ### Choosing what to place permanently
 
@@ -186,7 +238,9 @@ Before introducing callbacks into an existing application, identify its shared s
 
 ## Reporting failures
 
-Failed calls can retain partial buffers/output or local state; see [files](filesystem.md), [graphics](gfx-sdk.md), [KRES](kres-sdk.md), [audio](snd-sdk.md) and [TUI](tui-sdk.md). SDK cleanup often ignores provider/refusal status. Formatting temporary bounds, unbounded string scans, input numeric wrap and narrowed handles/coordinates remain caller constraints on the Z80 target.
+Failed calls can retain partial buffers/output or local state; see [files](filesystem.md), [graphics](gfx-sdk.md), [KRES](kres-sdk.md), [audio](snd-sdk.md) and [TUI](tui-sdk.md). Some SDK cleanup paths discard provider/refusal status. Check the result of the operation that requests the work, and use explicit flush, completion or close results wherever the API exposes them. Cleanup that discards a status cannot confirm that operation succeeded; a failure occurring only during such cleanup may not be observable by the application. Once local state is discarded, the library cannot retry or reconstruct the operation on the application's behalf.
+
+Formatting temporary bounds, unbounded string scans, input numeric wrap and narrowed handles/coordinates remain caller constraints on the Z80 target.
 
 Unbound segment image+BSS is at most 65535 bytes under packer admission, with nonempty host payload and row/object/page availability constraints. Bound segments also fit their zones. Runtime success does not follow from satisfying only a format maximum.
 

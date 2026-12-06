@@ -2,8 +2,6 @@
 
 ## Choosing an audio path
 
-libsnd combines manual SN76489 voice programs, ZVG register streams, ZTR tracker playback and PCM DAC streaming. [snd.h](../user/sdk/include/kos/snd.h) owns APIs/state records; [SOUND ABI](../abi/kos/ksound.h), [reader](../user/sdk/include/kos/reader.h) and [RT ABI](../abi/kos/rt.h) own their contracts. This explains implementation boundaries and actual limitations.
-
 Sound in KonaOS follows the same division of responsibilities as graphics. The resident driver owns access to the hardware and provides a register-level interface. It does not need to understand notes, tracker orders, instrument envelopes or audio file formats. Those are application policies implemented by the optional sound SDK.
 
 The choice of playback representation determines what work the target must do and when it must do it. A manual note is a small program describing how a voice should evolve. A tracker song represents music as patterns, instruments and effects, allowing the target to interpret that information in musical time. A pre-rendered register stream has already performed much of that interpretation on the host and contains output instructions and waits. PCM instead represents the waveform itself and has to deliver successive samples to the DAC at a much higher, regular rate.
@@ -19,7 +17,7 @@ These paths are useful for different applications. A tracker needs the musical s
 
 ## SOUND sessions
 
-A session owns an exclusive SOUND handle and chooses DIRECT port output or BATCH provider output. Foreground code opens/reads/decodes/refills backing resources; resident tick code consumes published in-memory state. PCM instead installs a common NMI image and uses IOC RT-clock ownership. There is no fixed physical driver-bank dependency.
+A session owns an exclusive SOUND handle and chooses DIRECT port output or BATCH provider output. Foreground code opens/reads/decodes/refills backing resources; resident tick code consumes published in-memory state. PCM instead installs a common NMI image and uses IOC RT-clock ownership. The session uses the negotiated interface rather than relying on a fixed physical driver location.
 
 ### Hardware state and musical state
 
@@ -29,14 +27,19 @@ The four SN76489 chips provide three tone channels and one noise channel each, f
 
 The manual and tracker engines maintain desired hardware state and a shadow of what the output path believes has been sent. Repeated output of an unchanged value is normally unnecessary, while a noise phase reset can require an intentional repeated write. A newly acquired card or failed batch must not be assumed to retain the shadow's values. DIRECT emits through the reported hardware ports. BATCH groups target/value operations into service calls. Both are ways to render the same ordered hardware updates, but their crossing costs and failure boundaries differ.
 
-```text
- manual programs -----+
-                      +--> musical state --> register output/shadow --> SOUND
- ZTR decoder ---------+                                      |         ownership
-                                                             v
- ZVG stream ------------------> prepared register commands   PSGs
-
- PCM source --> foreground decoder --> common sample ring --> NMI --> DAC
+```mermaid
+flowchart LR
+    Manual["Manual programs"] --> Musical["Musical state"]
+    ZTR["ZTR decoder"] --> Musical
+    Musical --> Registers["Register output and shadow"]
+    ZVG["ZVG stream"] --> Prepared["Prepared register commands"]
+    Prepared --> Registers
+    Registers --> PSG["PSGs"]
+    Sound["SOUND ownership"] -.-> Registers
+    PCM["PCM source"] --> Decoder["Foreground decoder"]
+    Decoder --> Ring["Common sample ring"]
+    Ring --> NMI["NMI"]
+    NMI --> DAC["DAC"]
 ```
 
 SOUND ownership belongs to the session, while individual musical engines may claim subsets of voices. Those are separate layers of ownership. The application also owns the lifecycle of its timer or RT clock, its backing readers and the memory that must remain visible while those callbacks execute.
@@ -49,7 +52,7 @@ Manual code compiles fixed-size voice programs; assembly advances sixteen descri
 
 A manual voice program is a bounded executable description of a voice's progression through time. Foreground code converts the requested note, envelope and timing into that representation. The resident voice engine advances it on ticks and translates the resulting period, attenuation and noise state into chip output. Compiling once outside the tick path prevents the deadline-critical engine from repeatedly interpreting application-level notation.
 
-This path is appropriate for a simple melody, notification or manually scheduled sound effect. It is not a full tracker or a CSM interpreter. The fixed-size per-voice program is a real capacity constraint: a complex envelope may require more representation than fits even if its musical duration appears short. Replacing a voice also changes its state before all compilation can necessarily succeed, so applications must account for the refusal behavior described below.
+This path is appropriate for a simple melody, notification or manually scheduled sound effect. It is not a full tracker or a CSM interpreter. The fixed-size per-voice program is a real capacity constraint: a complex envelope may require more representation than fits even if its musical duration appears short. Replacing a voice also changes its state before all compilation can necessarily succeed, so a failed compilation can leave the old voice stopped, as described below.
 
 ### Tracker music
 
@@ -77,7 +80,7 @@ The implementation uses the IOC real-time clock to produce NMIs and installs its
 
 [Public declarations](../user/sdk/include/kos/snd.h) define session, instrument, voice, stream, PCM, status and service operations. `snd_get_info` still queries the provider after open; open is not the only SOUND IPC. DIRECT uses reported ports; BATCH flush uses bounded register/value pairs and can partially reach hardware before failure.
 
-Reader descriptors are copied but callbacks/context/backing storage are borrowed, without close/dup. Positive reader counts must be bounded by the request. [ZTR format](ZTR-Format.md) owns song bytes; player admission is not the full structural validator. `snd_set_rate` accepts 1–180 even without open and updates manual/active rates; it does not protect an already open song from caller changes.
+The player copies a reader descriptor but shares its callbacks, context and backing storage; it neither duplicates nor closes them. A reader must never return more bytes than requested. The [ZTR format](ZTR-Format.md) defines song records. Opening a song checks what the player needs to start, rather than validating every part of the file. `snd_set_rate` accepts 1–180 even without open and updates manual/active rates; it does not protect an already open song from caller changes.
 
 ### A shared source abstraction
 
@@ -87,7 +90,7 @@ A borrowed reader is not a second file handle or an independent cursor. The appl
 
 ## Resident state and buffers
 
-Manual programs reserve 86 bytes each. Compilation detects overflow, but repeated envelope level transitions mean that this is not a universal-fit proof for every multi-phase envelope. Voice start/off clears the prior voice before compilation, so refusal can leave it idle with partial program bytes. Registry/table/C-flag state is not comprehensively reset by assembly voice initialization.
+Each manual program has 86 bytes. The compiler reports overflow if an envelope expands beyond that space; repeated level transitions can make even a short envelope too large. Voice start/off clears the previous voice before compiling, so an error can leave the voice idle with a partly written program. The assembly initializer also leaves some registry, table and C-side flag state unchanged.
 
 ZVG uses a 256-byte aligned byte-index ring with one slot empty. Foreground reads at most 64 contiguous bytes per refill and publishes tail after the bytes. ZTR retains orders, a six-byte compact pattern directory, instruments/macros, divisor/loudness and aligned core/companion/five macro pages. Each of two 1024-byte order buffers contains a 64-byte sixteen-channel start/end cursor table followed by selected raw streams; it is not a queue of prepared rows.
 
@@ -95,14 +98,21 @@ ZVG uses a 256-byte aligned byte-index ring with one slot empty. Foreground read
 
 ZVG and ZTR are both streamed, but they have different consumption patterns. ZVG's unit is the next complete register command, so a small byte ring can feed a sequential decoder. ZTR needs each channel's events for the current order. A ring of arbitrary fragments would complicate the decoder's ability to find those streams at the appropriate row. Double buffering complete orders gives the resident engine a stable, directly addressable set of cursors for the duration of an order.
 
-```text
- ZVG:     foreground -> [ head ... complete commands ... tail | free ]
-                          tick consumes        publish tail last
-
- ZTR:     foreground -> [ next order: cursor table + raw streams ]
-                                 | publish when complete
-          resident tick reads [ current order: cursor table + raw streams ]
-                                 | order boundary: exchange roles
+```mermaid
+flowchart TB
+    subgraph ZVG["ZVG command ring"]
+        Producer["Foreground writes complete commands into free space"] --> Tail["Publish tail last"]
+        Tail --> Ring["Head → complete commands → tail; remaining space is free"]
+        Ring --> Consumer["Tick consumes from head"]
+    end
+    subgraph ZTR["ZTR order buffers"]
+        Prepare["Foreground prepares next order: cursor table and raw streams"] --> Publish["Publish only when complete"]
+        Current["Resident tick reads current order: cursor table and raw streams"] --> Boundary["Order boundary"]
+        Publish --> Boundary
+        Boundary --> Swap["Exchange buffer roles"]
+        Swap --> Current
+        Swap --> Prepare
+    end
 ```
 
 The two ZTR order buffers are not a queue of expanded note rows. This is important for memory and CPU budgeting. Prefetch fills raw pattern data; decoding row events, effects and macros remains part of the time-critical resident engine. Keeping the whole order directly visible also avoids carrying a pointer into a transient DATA view across timer delivery.
@@ -115,16 +125,20 @@ Default compressed staging is 1 KiB at `F800h`; the decoded ring is eight pages 
 
 The real-time region is shared by system and working contexts. That makes it possible to keep the sample bytes and handler available throughout DAT transitions, unlike a normal process-owned DATA zone. The design must still preserve the stack and registers of whichever computation is interrupted.
 
-```text
- F000h  +---------------------------+
-        | decoded pages             | <- foreground publishes complete pages
-        | 256 samples per page      | -> NMI reads one sample at a time
-        | ...                       |
- F800h  +---------------------------+
-        | default compressed staging|
- FC00h  +---------------------------+
-        | state / installed handler |
- FD00h  +---------------------------+ IM2 table starts here
+```mermaid
+flowchart TB
+    subgraph Common["Default PCM common-memory layout"]
+        Decoded["F000h–F7FFh: decoded sample pages
+256 samples per page"]
+        Staging["F800h–FBFFh: compressed staging"]
+        State["FC00h–FCFFh: state and installed handler"]
+        IM2["FD00h: IM2 table begins"]
+        Decoded ~~~ Staging ~~~ State ~~~ IM2
+    end
+    Foreground["Foreground publishes complete pages"] --> Decoded
+    Decoded --> NMI["NMI reads one sample at a time"]
+    classDef address text-align:left;
+    class Decoded,Staging,State,IM2 address;
 ```
 
 With external staging, the decoded ring can occupy the additional four pages instead. The region belongs to the active real-time owner; an application must not use it as ordinary shared scratch. A query reporting availability is not itself the acquisition of that ownership.
@@ -139,7 +153,11 @@ ZTR open reads resident sections forward in bounded windows, optionally checks r
 
 PCM open parses into staging and checks available RT ownership, but this query is not acquisition. Prepare copies/patches the NMI image and prefills with at most 255 reads; play acquires route/hold/clock through `rt_open`. Service makes at most one reader request then produces available pages. NMI pushes AF, reads/OUTs one sample, advances its patched pointer, selects/wraps pages or replays the finished page at producer boundary, then restores AF/RETN. It makes no CALL, DAT switch or SP selection. Foreground publishes write-page only after a page is complete.
 
-PCM pause rate-zero retains route/hold and glides DAC after stopped clock; resume glides before restarting and glides back on refusal. Stop/close ignore secondary RT/card release failures while clearing local ownership.
+PCM pause sets the clock rate to zero but keeps the RT route and clock hold, then glides the DAC after the clock stops. Resume glides before restarting the clock and glides back if restarting fails. Stop and close clear local ownership even when a secondary RT or sound-card release fails.
+
+### Known tick-path defects
+
+Two bugs affect the tick path. If both streams are playing, ZVG clobbers HL and `snd_tick` reloads the ZTR count from L: with ZVG wait 200 and elapsed 1, ZVG leaves HL 199 and ZTR receives 199 ticks. Keep formats mutually exclusive. Separately, ZTR mute saves BC but derives its channel-cache address before restoring BC; emitted attenuation output overwrites B with the latch byte. The intended cache write can target another nibble-indexed channel. An unchanged-shadow early return can avoid that overwrite.
 
 ### The producer and consumer contract
 
@@ -147,23 +165,27 @@ In all three streamed paths, the foreground is the producer. It performs operati
 
 A tracker tick can advance row state and swap to an already prepared order. If the successor has not been published, it cannot make a blocking read and still preserve the timing model. The foreground service is responsible for recovering the due order when the backing source becomes available. Likewise the ZVG decoder must leave an incomplete command unconsumed until its remaining bytes arrive.
 
-The PCM NMI follows an even stricter contract. The CPU's NMI entry has already pushed an interrupted PC. The installed handler saves AF, reads a decoded byte, writes it to the DAC, advances its read position and restores AF before RETN. At a page boundary it must decide whether the producer has published another complete page. If not, replaying a finished page is possible without reading unfinished data. That is an underrun response, not a guarantee of artifact-free audio.
+The PCM NMI follows an even stricter contract. The CPU's NMI entry has already pushed an interrupted PC. The installed handler saves AF, reads a decoded byte, writes it to the DAC, advances its read position and restores AF before RETN. At a page boundary it must decide whether the producer has published another complete page. If not, replaying a finished page is possible without reading unfinished data. Replaying keeps the handler away from unfinished data, but can produce an audible glitch.
 
-```text
- foreground                                NMI (sample clock)
- read encoded source
- decode into free page
-     [write sample 0 ... sample 255]
- publish producer boundary  -------------> completed page is now consumable
-                                          output sample
-                                          advance pointer
-                                          page boundary?
-                                          next published page / replay
+```mermaid
+sequenceDiagram
+    participant Foreground as Foreground producer
+    participant Ring as Common sample ring
+    participant NMI as NMI consumer (sample clock)
+    Foreground->>Foreground: Read and decode encoded source
+    Foreground->>Ring: Write samples 0–255 into a free page
+    Foreground->>Ring: Publish producer boundary after page is complete
+    Note over Ring,NMI: Completed page is now consumable
+    NMI->>Ring: Read next sample
+    NMI->>NMI: Output sample and advance pointer
+    opt Page boundary reached
+        NMI->>Ring: Select next published page, or replay finished page
+    end
 ```
 
 The NMI makes no service call, performs no DAT change and does not select another stack. It must remain valid during the system's masked sections, including foreground mapper transitions and IOC operations. This is why the real-time clock and transport have a coordinated lane-timing contract. A conventional event callback with an arbitrary amount of C code would not be an equivalent replacement.
 
-The RT route and the IOC clock are separate resources. Preparing common memory does not start sampling, and owning the route does not prove the controller clock has stopped. Session shutdown must respect both lifetimes. The actual release limitations are retained in the failure section.
+The RT route and the IOC clock are separate resources. Preparing common memory does not start sampling, and owning the route does not tell you whether the controller clock is stopped. Session shutdown must respect both lifetimes. See [Underruns, mute and cleanup](#underruns-mute-and-cleanup) for what can go wrong during release.
 
 ### Service intervals are derived from buffered time
 
@@ -173,7 +195,7 @@ For PCM, each decoded page contains 256 samples. At a sample rate f, one page re
 
 A foreground application should measure its worst uninterrupted activity, not only its average frame time. A single long image upload or filesystem operation can exhaust the buffer even when average throughput is adequate. Scheduling regular service calls between bounded chunks of work makes the producer's deadline visible in application design.
 
-### Keeping a tracker song playing during a redraw
+### Worked example: a tracker song during a redraw
 
 1. Acquire SOUND and open the source reader. `snd_ztr_open` retains resident tables and the reader context for later pattern fetches. Keep its backing FILE or resource open.
 2. Prepare the initial order, then start playback. Have a permanent timer handler advance the ZTR tick engine using elapsed counts. The handler needs its complete code and data closure while application segments change.
@@ -186,27 +208,27 @@ A ZVG player refills a command ring instead of preparing tracker orders. A DAC p
 
 A player can finish interpreting its source before the application has stopped delivering timer callbacks. A backing reader may still be needed for metadata or a final service operation. A paused tracker retains its voice claims rather than becoming indistinguishable from a closed player. PCM pause retains its route and clock hold while stopping the sample pulses. These are distinct states and should be handled as such.
 
-On normal shutdown, stop the delivery mechanism before retiring its code or data, stop/close the stream, and release the backing source and sound session in the order required by their contracts. For PCM, ensure the RT clock and installed route are dealt with before freeing storage that the real-time path depends on. A normal close operation attempts recovery of hardware ownership, but callers must not infer that ignored secondary failures can never leave a peripheral active.
+On normal shutdown, stop the delivery mechanism before retiring its code or data, stop/close the stream, and release the backing source and sound session in the order required by their contracts. For PCM, ensure the RT clock and installed route are dealt with before freeing storage that the real-time path depends on. Close attempts to release the hardware, but ignored cleanup errors can leave a peripheral active.
 
 ## Serialization and ownership
 
-Only one of ZVG/ZTR may be tick-active under `snd_tick`. Opens can admit disjoint voice masks in both formats; they do not enforce this exclusion. Manual/stream claims and active manual voices are different checks. Keep tables, tick closure and backing reader lifetime valid until stop/close; foreground file I/O never belongs in the resident decoder/NMI.
+Only one of ZVG/ZTR may be tick-active under `snd_tick`. Both formats can open with disjoint voice masks, so the application must keep them from ticking together. Manual/stream claims and active manual voices are different checks. Keep tables, tick closure and backing reader lifetime valid until stop/close; foreground file I/O never belongs in the resident decoder/NMI.
 
 PCM query-before-install does not prevent a competing RT user or same-process handler conflict; caller serialization is required before common-memory writes. Observe wrapping page/replay counters often enough; a live two-byte read pointer is not an atomic snapshot. Ring capacity alone does not specify milliseconds without sample rate.
 
 ## Underruns, mute and cleanup
 
-Two concrete tick defects remain in source. If both streams are playing, ZVG clobbers HL and `snd_tick` reloads the ZTR count from L: with ZVG wait 200 and elapsed 1, ZVG leaves HL 199 and ZTR receives 199 ticks. Keep formats mutually exclusive. Separately, ZTR mute saves BC but derives its channel-cache address before restoring BC; emitted attenuation output overwrites B with the latch byte. The intended cache write can target another nibble-indexed channel. An unchanged-shadow early return can avoid that overwrite.
+The [known tick-path defects](#known-tick-path-defects) above also affect elapsed-count delivery and mute cache updates.
 
-Song open/refill failure can leave tables/masks/staging/output changed while state/error latches reset. ZVG DONE and its three-tone mute do not guarantee all voices silent. BATCH failure can discard a failed/short batch after partial OUTs and invalidate shadow without hardware rollback.
+Opening or refilling a song can fail after changing tables, voice masks, staging buffers or output, even when the state and error fields are reset. ZVG reaching DONE does not mute the chip, and its three-tone mute leaves the independent noise attenuator untouched. A failed or short BATCH can be discarded after some register writes have reached the chip. Invalidating the software shadow does not undo those writes.
 
-PCM early EOF marks no unread source and drains rather than synthesizing `EIO`; codec block validity is trusted beyond admission. Header scalar output can precede a failed name read. Published samples remain after errors; a midpoint drain page can repeat until foreground service notices. Void/zero stop/close does not certify physical shutdown. These limitations are documented without executable repair.
+If PCM input ends early, the player marks the source exhausted and drains the buffered samples instead of returning `EIO`. After the initial checks, the codec expects valid blocks. A metadata query can fill numeric fields before a later name read fails. Samples already published remain available after errors, and a midpoint drain page can repeat until foreground service notices. Stop/close can return void or zero after ignoring a shutdown error, so that result alone does not tell you whether the hardware stopped.
 
 ## Timing and capacity
 
-Source capacities include sixteen voices, 86-byte manual programs, 60-pair batch output, 256-byte ZVG ring and two 1024-byte ZTR order buffers. ZTR has separate fixed order/pattern/instrument/macro capacities in [snd_private.h](../user/sdk/snd/src/snd_private.h); the file-format maximum is not a promise every song fits the player.
+The configured capacities are sixteen voices, 86-byte manual programs, 60-pair batch output, 256-byte ZVG ring and two 1024-byte ZTR order buffers. ZTR has separate fixed order/pattern/instrument/macro capacities in [snd_private.h](../user/sdk/snd/src/snd_private.h); a song within the format limits can still exceed the player’s tables.
 
-Ticks must complete within the application's chosen service/timer budget. ZVG may issue repeated resident WRITE commands within one tick with no independent per-tick instruction/write bound. Measure the longest tick with the chosen stream and leave foreground time to refill. Analog output quality requires a board measurement.
+Ticks must complete within the application's chosen service/timer budget. ZVG may issue repeated resident WRITE commands within one tick with no independent per-tick instruction/write bound. Measure the longest tick with the chosen stream and leave foreground time to refill. Listen to and measure the output on the board when evaluating sound quality.
 
 ## Implementation locator
 

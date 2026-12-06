@@ -42,8 +42,10 @@ in `driver.h`. The guide does not redefine the wire layout.
    numbers during init: the loader reuses its bootstrap array. Do not save a
    pointer into that transient array.
 4. Select the driver in an ordered `systems/NAME.json` alongside its dependencies,
-   boot path, store files and after-exit policy. Adapt actual Makefile object/link
-   rules; a manifest by itself does not build new source. Review
+   boot path, store files and after-exit policy. Add object/link rules to the
+   repository's [top-level Makefile](../Makefile), following its rules for
+   `drivers/timer/` or the console variants in `drivers/console/`. These drivers
+   do not have separate Makefiles; a manifest by itself does not build new source. Review
    [the manifest catalogue](../drivers/manifests.md) and
    [system generator](../tools/systemgen.py) for current selection behavior.
 5. Build in isolated `BUILD` and `MK2_DIR` paths as shown in
@@ -97,7 +99,11 @@ use the bulk callbacks and supply nonwrapping driver-side extents; helper
 predicates do not prove all arithmetic safe. For a mapped page-zero span, keep
 code/stack in surviving hot/fixed/common storage, close the span before returning,
 and avoid callbacks forbidden while it is open. The caller frame in page zero
-is unavailable during that span. For borrow operations follow the separate
+is unavailable during that span because system entry zero now exposes the
+driver's domain page zero. Copy any needed frame fields into surviving storage
+before opening the span, and use the frame again only after closing it. See
+[domain mappings](devices.md#domain-and-cache-storage) and the
+[bulk-map callback](../kernel/ipc/ipc.c). For borrow operations follow the separate
 borrow contract exactly; an arbitrary pointer is not a descriptor.
 
 For exclusive access, identify the process owner, reject competing acquisitions,

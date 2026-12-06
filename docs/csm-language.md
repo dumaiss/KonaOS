@@ -1,16 +1,27 @@
-# CSM language reference
+# CSM language guide
 
-## Writing a score
+CSM is a text language for writing a musical score independently of the sound chip that will play it. A score describes musical roles, reusable patterns, instruments, orchestration and song form. A target block maps that score onto a particular machine.
 
-CSM describes musical roles, reusable patterns, instruments, orchestration and form independently of a physical voice. A separate target maps them to the four SN76489 chips on the Afternoon Blend card. The compiler writes ZTR directly; no JSON or Furnace intermediary file is required.
+The compiler targets the four SN76489 chips on the Zephyr-80 Afternoon Blend card and writes a ZTR file directly. There are no JSON or Furnace intermediary files in this path.
 
 ## Composition and realization
 
-The language front end lexes/parses source and resolves semantic relationships into an in-memory model. The compiler builds a timeline, allocates voices and emits SN76489 ZTR through the shared encoder. [ZTR](ZTR-Format.md) owns output bytes; [audio](snd-sdk.md) owns target playback/capacity.
+The front end parses the score and checks its names and relationships. The compiler then builds the musical timeline, assigns physical voices and encodes the result as ZTR:
+
+```mermaid
+flowchart LR
+    Source["CSM source"] --> Frontend["Parser and semantic checks"]
+    Frontend --> Timeline["Musical timeline"]
+    Timeline --> Allocation["Voice allocation"]
+    Allocation --> Backend["SN76489 backend"]
+    Backend --> ZTR["ZTR file"]
+```
+
+The [ZTR format](ZTR-Format.md) describes the output records, and the [audio SDK](snd-sdk.md) explains playback and the target player's limits.
 
 ## Compile a score
 
-From the `SNTracker` directory, compile a score with:
+From `UserSoftware/SNTracker`, compile a score with:
 
 ```sh
 python3 tools/csmc.py songs/RunawayCircuit.csm
@@ -30,7 +41,7 @@ Useful options are:
 
 Compilation performs encode/decode round-trip validation before writing output. A failed compilation can leave an older output file in place; output publication is a direct write, not an atomic rename or cleanup transaction.
 
-### Complete small score
+## Complete small score
 
 This is a complete CSM file, not a fragment:
 
@@ -100,23 +111,26 @@ target Zephyr {
 
 The declarations form a dependency chain:
 
-```text
-role -> pattern/section -> layer/instrument -> scene -> form -> target
+```mermaid
+flowchart LR
+    Role["Role"] --> Pattern["Pattern / section"]
+    Pattern --> Layer["Layer / instrument"]
+    Layer --> Scene["Scene"]
+    Scene --> Form["Form"]
+    Form --> Target["Target"]
 ```
 
 `play = main` selects the form to compile. The form selects an orchestra and
 pairs each section with a scene. The scene chooses which layers are audible,
 and each layer turns one role into a realized instrument on an eligible route.
 
-Run these commands from `UserSoftware/SNTracker`. The small score is complete. The shorter notation examples assume surrounding declarations.
+The shorter notation examples below are fragments and assume the surrounding song and target declarations shown in this complete score.
 
 ## Compiler stages
 
 [csm_language.py](../UserSoftware/SNTracker/tools/csm_language.py) owns syntax, symbols and diagnostics. [csmc.py](../UserSoftware/SNTracker/tools/csmc.py) owns backend restrictions, timing, allocation and CLI output. [fur2ztr.py](../UserSoftware/SNTracker/tools/fur2ztr.py) owns common ZTR encoding/decoding and round-trip checks.
 
-## Timing and notation
-
-### Source notation
+## Source notation
 
 CSM is case-sensitive. Language words and note names are lowercase. Declared
 names such as `PlainSquare` retain their case.
@@ -133,7 +147,7 @@ names such as `PlainSquare` retain their case.
 CSM intentionally has no floating-point literals and no unit suffixes. The
 property being assigned determines the unit.
 
-### Song timing and roles
+## Song timing and roles
 
 Every file contains exactly one named `song` block. The current compiler also
 requires exactly one target block.
@@ -177,7 +191,7 @@ roles = [
 Dots are ordinary parts of a qualified name; `hat.left` is one role, not a
 field access.
 
-### Patterns
+## Patterns
 
 A pattern is one or more bars of pitched events:
 
@@ -189,7 +203,7 @@ The vertical bars delimit a musical bar. Each item between them occupies one
 top-level slot. Every expanded bar used for a role must have exactly the slot
 count declared by that role.
 
-#### Events
+### Events
 
 | Event | Meaning |
 | --- | --- |
@@ -216,7 +230,7 @@ A note without `@duration` uses the layer's `gate`, or the instrument's
 `gate` when the layer has no override. An explicit duration overrides both
 gates. Durations are positive integer playback ticks.
 
-##### Legato
+#### Legato
 
 `-pitch` is a slur to a different pitch. It is valid only while a preceding
 note or legato segment is sounding. It changes pitch without restarting the
@@ -229,7 +243,7 @@ from the end of the final segment in the chain; starting a legato segment
 cancels the release or note-off previously scheduled for the preceding
 segment.
 
-##### Arpeggios and trills
+#### Arpeggios and trills
 
 `^x^y` cycles the sounding pitch once per playback tick through the root,
 `+x`, and `+y` semitones. `^x` is shorthand for `^x^x`, giving a root/offset
@@ -241,7 +255,7 @@ The modifier may be attached directly to a note or legato event, such as
 does not attack the note or advance round-robin distribution. The setting
 persists across later onsets on the same layer until `^` or `~` clears it.
 
-##### Hairpins
+#### Hairpins
 
 `<r` raises the output level by `r` units per playback tick and `>r` lowers
 it. The rate is an integer from 1 through 15. `=` stops the change and holds
@@ -278,7 +292,7 @@ Here `ticks` is a positive integer and `offset` and `rate` are integers from
 because it must be followed by a pitch; negative integers remain available
 in property values elsewhere in the language.
 
-#### Reuse, concatenation, and repetition
+### Reuse, concatenation, and repetition
 
 Patterns may reference other patterns. `*N` repeats the entire referenced
 pattern, while commas concatenate pattern terms:
@@ -295,7 +309,7 @@ section intro {
 References may point forward in the file. Recursive pattern references are an
 error.
 
-#### Subdivisions
+### Subdivisions
 
 Square brackets divide one top-level slot evenly:
 
@@ -312,9 +326,7 @@ ZTR v1 places note events on rows, so `gate`, `delay`, and explicit note
 durations must be exact multiples of `ticks_per_row`. The compiler rejects
 unrepresentable timing instead of rounding it.
 
-## Arranging the score
-
-### Sections and rhythms
+## Sections and rhythms
 
 A section supplies a pattern stream for each pitched role used in that part of
 the song:
@@ -343,7 +355,7 @@ repeats that bar across the form whenever a layer sourced from the rhythm is
 enabled by the active scene. Rhythm references may reference other rhythms;
 pitched patterns and rhythms are separate namespaces.
 
-### Instruments
+## Instruments
 
 An instrument describes musical behavior without selecting a physical voice:
 
@@ -392,7 +404,7 @@ effects = [vibrato(period_ticks, depth)];
 The period is 4–255 ticks. Depth is a non-negative magnitude in
 1/128-semitone units; for example, `depth = 64` is half a semitone.
 
-### Orchestras, layers and groups
+## Orchestras, layers and groups
 
 An orchestra turns roles into audible production layers:
 
@@ -444,7 +456,7 @@ layer background.alternate {
 
 Groups may contain layers or other groups. Group cycles are rejected.
 
-### Scenes and forms
+## Scenes and forms
 
 A scene enables layers or groups from an orchestra:
 
@@ -478,9 +490,7 @@ After the final section, the compiler retains delayed events and finite
 release tails, adds enough rows for them to finish, and then emits the native
 song-stop effect.
 
-## Realizing a target
-
-### Targets and realizations
+## Targets and realizations
 
 Musical declarations do not mention a sound chip. The separate target block
 provides hardware-specific choices:
@@ -560,7 +570,7 @@ These values document a target; the current SN76489 allocator derives its
 actual resources from the `sn76489x4` backend and does not override them from
 `limits`.
 
-### Routes and voice allocation
+## Routes and voice allocation
 
 A route names one eligible PSG or an ordered array of PSGs. The SN backend
 recognizes `psg0` through `psg3`. Each PSG has three tone voices and one noise
@@ -603,7 +613,7 @@ Use the allocation report when designing routes or diagnosing a spill:
 python3 tools/csmc.py --allocation-report song.csm song.ztr
 ```
 
-### Backend extensions
+## Backend extensions
 
 An extension block reserves a namespace for properties owned by a backend.
 This keeps the musical language independent of one chip while permitting
@@ -644,9 +654,7 @@ each note attack. It is only valid for noise instruments. Unknown extension
 namespaces and properties are errors; another backend may define its own
 namespace without changing patterns, sections, layers, scenes, or forms.
 
-## Units and ranges by construct
-
-### Units and ranges
+## Units and ranges
 
 | Value | Unit or range |
 | --- | --- |

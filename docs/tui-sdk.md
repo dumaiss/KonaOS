@@ -2,13 +2,11 @@
 
 ## Using a text surface
 
-libtui owns a logical text surface and output batching above the SDK console/key interfaces. libtui_widgets adds lightweight caller-owned widgets. [tui.h](../user/sdk/include/tui.h) and [tui_widgets.h](../user/sdk/include/tui_widgets.h) own exact API contracts; this is the single TUI architecture explanation.
-
 A text user interface is more than a stream of characters. A file manager needs to know which cells belong to its file list, which row is selected and what was beneath a temporary dialog. A program that only writes escape sequences to a terminal must reconstruct those details itself. libtui supplies the missing application-side model: a surface of logical character cells and their attributes, with a small set of operations that modify that surface.
 
 The distinction between a logical text UI and the hardware display matters on the Zephyr-80. The local V9958 console is rendered into a bitmap, while another system configuration can provide an ANSI serial console. Both can present character cells, but they do not have the same efficient drawing operations. A TUI application can express changes to its logical surface without implementing a separate renderer for each console.
 
-This is not a graphical desktop manager. It has rectangular text windows, cell coordinates and procedural controls rather than an arbitrary pixel canvas, overlapping window compositor or graphical application scheduler. A true graphical interface should instead build its presentation on [libgfx](gfx-sdk.md). The two libraries are complementary ways to use the hardware.
+This is not a graphical desktop manager. It has rectangular text windows, cell coordinates and procedural controls rather than an arbitrary pixel canvas, overlapping window compositor or graphical application scheduler. A true graphical interface should instead build its presentation on [libgfx](gfx-sdk.md). The two libraries are complementary ways to use the hardware. A program using both coordinates VIDEO ownership and rebuilds its text display after graphics, as described in [Switching between a TUI and graphics](gfx-sdk.md#switching-between-a-tui-and-graphics).
 
 ## Console rendering
 
@@ -18,20 +16,15 @@ IOC/HID produces keyboard reports/VT100 input; console transports bytes or seman
 
 There are three layers involved in displaying a TUI screen:
 
-```text
- application
-   list contents, selected item, dialog values, event loop
-                    |
-                  widgets
-   procedural drawing and bounded interaction helpers
-                    |
-                  libtui
-   cell map, attributes, dirty spans, windows, cursor state
-                    |
-             console transport
-             /              \
-   semantic RENDER        ANSI byte stream
-       V9958                 serial terminal
+```mermaid
+flowchart TB
+    App["Application: list contents, selection, dialog values and event loop"] --> Widgets["Widgets: drawing and bounded interaction helpers"]
+    Widgets --> Core["libtui: cells, attributes, dirty spans, windows and cursor state"]
+    Core --> Console["Console transport"]
+    Console --> Render["Semantic RENDER"]
+    Render --> V9958["V9958"]
+    Console --> ANSI["ANSI byte stream"]
+    ANSI --> Serial["Serial terminal"]
 ```
 
 The application decides which object is selected or what an input field means. The widget library translates such values into changes to cells. The core remembers those cells, detects which parts need output and selects the appropriate console path. The console and device drivers determine how the output actually reaches a display. None of these layers needs to store the application's directory entries or document content inside the nucleus.
@@ -42,7 +35,7 @@ The logical cell map is authoritative for the application's intended screen. A p
 
 ## Core and widget layers
 
-Lifecycle initializes console/model state. Screen/region/window/style code owns logical geometry and cells. Flush owns dirty/invert maps and physical tracking. Key/mouse members translate input; widgets draw controls and borrow labels/value buffers. The library uses static singleton storage without heap allocation.
+Initialization sets up the console and cell model. Screen, region, window and style routines change the logical surface; flush routines track dirty cells, inversions and what has reached the display. Keyboard and mouse routines translate input, while widgets draw controls using application-owned labels and value buffers. The library keeps one shared set of state in static storage and does not allocate from a heap.
 
 ### Core and widget responsibilities
 
@@ -60,18 +53,15 @@ Ordinary text interprets BS/TAB/LF/CR without implicit wrapping/scrolling. Liter
 
 A drawing operation uses cell coordinates, not pixels. A window establishes an origin and a clipping rectangle in the logical screen. Positions passed to a widget are relative to that origin. Moving the window changes the placement of its children without requiring each widget to know the screen's absolute coordinates.
 
-```text
- screen origin (0,0)
- +----------------------------------+
- |                                  |
- |   window origin (x,y)            |
- |   +--------------------------+   |
- |   | (0,0) local              |   |
- |   |    label                 |   |
- |   |    [ OK ]    [Cancel]    |   |
- |   +--------------------------+   |
- |                                  |
- +----------------------------------+
+```mermaid
+flowchart TB
+    subgraph Screen["Screen: absolute origin (0,0)"]
+        subgraph Window["Window: absolute origin (x,y), local origin (0,0)"]
+            Label["Label at local coordinates"]
+            OK["OK"] ~~~ Cancel["Cancel"]
+            Label ~~~ OK
+        end
+    end
 ```
 
 A cell contains a glyph byte and an attribute. CP850 includes box-drawing glyphs, so a frame can be represented in exactly the same cell map as ordinary text. The display backend determines how those glyphs are rendered. Semantic styles describe the role of a cell, such as normal text or selection; on the current console they resolve to the supported attributes rather than a general-purpose colour palette. Literal cell output is appropriate for glyphs whose byte values would otherwise be interpreted as controls.
@@ -102,23 +92,23 @@ Drawing marks pending cells; automatic flush occurs outside a transaction. Begin
 
 ANSI emits each dirty run with an explicit cursor sequence, conditional SGR and bytes, parks even a hidden cursor and syncs visibility. Only the final successful `console_flush` commits maps/global physical tracking; earlier physical effects persist on error. RENDER requires an exact acknowledged request length and commits that request's cells/tracking immediately; later requests can fail after earlier commits. ENOTSUP permanently selects ANSI, marking all cells for repaint if RENDER had worked.
 
-Semantic one-row scroll flushes first, requires exact acknowledgment, then updates the clean model and blanks the exposed row. Keyboard polling prioritizes ready keys over mouse. Blocking getkey samples mouse initially and every third idle wake, not at a guaranteed frequency. Mouse uses fixed 6×8 conversion and cached console capability flags.
+A semantic one-row scroll first flushes pending output. After an exact acknowledgment, it shifts the model and blanks the exposed row. Keyboard polling checks ready keys before the mouse. Blocking getkey samples the mouse on its first poll and every third idle wake afterward, so the sampling rate depends on those wakes. Mouse coordinates use a fixed 6×8 cell conversion and cached console capabilities.
 
-Widgets draw from borrowed arrays/NUL strings and mutate caller values only as their contracts specify. Input_run edits in place; ESC/error retains edits. Listbox renders/normalizes selection/top but does not contain an arrow/page navigation loop. Modal code uses one 60×16 static saved-cell buffer, refuses reentrancy and attempts restoration on every post-save exit.
+Widgets use application-owned arrays and NUL-terminated strings. `tui_input_run` edits the supplied buffer in place, keeping those edits on Escape or error. The listbox draws and adjusts the selection and top row, but leaves arrow and page navigation to the application. Modal helpers share one 60×16 saved-cell buffer, reject nested use, and attempt to restore saved cells on every exit after saving.
 
 ### Rendering transactions and dirty cells
 
 Changing one cell and immediately emitting its full positioning sequence would be an expensive way to update a screen. The core marks cells or runs as pending, groups related changes inside an explicit transaction and flushes them in a suitable order. A transaction is a batching boundary, not an atomic display transaction.
 
-```text
- begin
-   change title cells
-   draw file rows
-   invert selected row
- end
-   gather pending changes
-   send semantic render requests or positioned ANSI runs
-   update tracking according to acknowledgements
+```mermaid
+flowchart TB
+    Begin["Begin transaction"] --> Title["Change title cells"]
+    Title --> Rows["Draw file rows"]
+    Rows --> Invert["Invert selected row"]
+    Invert --> End["End outermost transaction"]
+    End --> Gather["Gather pending changes"]
+    Gather --> Send["Send semantic render requests or positioned ANSI runs"]
+    Send --> Track["Update tracking according to acknowledgements"]
 ```
 
 Nested transactions allow a widget to batch internal operations without forcing the entire application to repaint at each step, within the depth limit. An explicit flush can still submit work before an outer transaction ends. The ANSI path commits its global tracking after a successful final flush; the semantic path can commit acknowledged requests one at a time. A failure after one successful request cannot undo that earlier output. The application can deliberately retry pending cells or rebuild the desired surface if the terminal's physical state is uncertain.
@@ -129,7 +119,7 @@ A scroll also needs consistency between logical state and physical output. If th
 
 Keyboard input arrives as text bytes or terminal-style sequences. The SDK's key decoder translates these into the application's key vocabulary. The TUI does not need to change IOC firmware to implement arrow keys. Escape is an example of why input decoding is a stateful operation: the same initial byte can be a standalone Escape or the beginning of a longer sequence.
 
-Mouse input comes from a separate relative-report service. TUI tracks position in the coordinate system of its text cells and turns suitable changes into UI input. A physical movement and a keyboard event are not guaranteed to arrive at the same rate; polling and blocking helpers have their documented priorities and sampling behavior.
+Mouse input comes from a separate relative-report service. TUI tracks position in the coordinate system of its text cells and turns suitable changes into UI input. Mouse and keyboard events arrive independently, and the polling and blocking helpers sample them at different intervals.
 
 The application retains the higher-level state. For example, the listbox knows how to draw a selection and normalize visible top/selection values, but the caller's event loop decides whether an arrow changes the selected file, whether Enter opens it or whether a mouse press triggers a different operation. A modal helper implements a particular bounded interaction; it is not a general message dispatch or window manager. This keeps the application responsive to other foreground work, such as servicing a music stream, when it chooses its own polling loop.
 
@@ -167,33 +157,36 @@ HOME/END, BS/DELETE and returns 1 on ENTER, 0 on ESC, or a negative error.
 
 A dialog typically occupies a rectangle over existing text. Before drawing it, the library or application saves the cells under that rectangle. Drawing occurs in a window whose local coordinates and clipping correspond to the dialog. When the interaction finishes, restoring the saved cells reconstructs the earlier logical surface; flushing makes the physical screen agree where output succeeds.
 
-```text
- main surface --> save covered cells --> dialog drawn
-                                        |
-                                   input / result
-                                        |
- main surface <-- restore cells <-------+
+```mermaid
+flowchart TB
+    Main["Main surface"] --> Save["Save covered cells"]
+    Save --> Draw["Draw dialog"]
+    Draw --> Input["Input and result"]
+    Input --> Restore["Restore saved cells"]
+    Restore --> Main
 ```
 
 The saved data does not contain the application's file list or the dialog's backing value. It is only a representation of what was visible. If a background application operation changes the meaning of that region while the dialog is active, the caller must reconcile its application state and redraw rather than assume that a saved image is a complete snapshot. Modal helpers also have a bounded shared save buffer and do not support arbitrary reentrancy.
 
 ## Ownership and clipping
 
-Foreground singleton state and scratch are nonreentrant; event handlers must not mutate them. Literal-row assembly uses alternate BC/DE/HL, requiring interrupt entry to preserve those registers, and consumes four stacked argument bytes. Its private struct offsets match [tui_internal.h](../user/sdk/tui/src/tui_internal.h).
+Use the shared TUI state and scratch from one foreground operation at a time. Event handlers must not change them. Literal-row assembly uses alternate BC/DE/HL, requiring interrupt entry to preserve those registers, and consumes four stacked argument bytes. Its private struct offsets match [tui_internal.h](../user/sdk/tui/src/tui_internal.h).
 
-Keep unmatched begins within eight. Keep endpoints/request offsets/stride and cell capacity representable despite public byte coordinates. Save/restore buffers must not alias model/scratch; region clip output must not alias input because output is zeroed first. Caller-owned strings must terminate within representable scans.
+Keep unmatched begins within eight. Keep rectangle endpoints, request offsets and row strides within their supported integer ranges, even though public coordinates are bytes. Save/restore buffers must not alias model/scratch; region clip output must not alias input because output is zeroed first. Caller-owned strings must terminate within representable scans.
 
 ## Partial rendering and cleanup
 
-Init/flush failure can leave model/terminal bytes changed. RENDER failure preserves earlier acknowledged commits; ANSI retry retains pending maps but cannot retract emitted bytes, and underlying console buffering can discard unsent data/ignore short counts. A return value does not certify a screen rollback.
+Initialization or flush can fail after changing the model or display. Earlier acknowledged RENDER requests stay applied. ANSI retries keep the pending-cell maps, but bytes already sent cannot be taken back; the console buffer can also discard unsent data or ignore short writes. An error leaves any output already displayed on screen.
 
-Byte endpoint arithmetic can wrap (including scroll top+height), literal nonbinary attrs can violate model assumptions, and widget NUL scans are unbounded with uint16 wrap unless callers prevent it. Mouse pointer move/hide/unbind statuses are ignored. Poll can update position without a new event while retaining prior event kind/payload; cached get does not consume it. Persistent swallowed input errors can keep a blocking wait alive.
+Byte endpoint arithmetic can wrap (including scroll top+height), literal nonbinary attrs can violate model assumptions, and widget NUL scans are unbounded with uint16 wrap unless callers prevent it. Mouse pointer move/hide/unbind statuses are ignored. Poll can update position without a new event while retaining prior event kind/payload; cached get does not consume it.
 
-Modal restore/final flush is best effort; the returned choice does not prove visible restoration, and no cursor/style snapshot is retained. These are actual implementation limits rather than stronger transactional semantics.
+The SDK's `key_poll` converts negative console input errors to `KEY_NONE`, and TUI mouse polling only reports positive events. Consequently `tui_getkey` cannot distinguish a persistent underlying input failure from repeated polls with no input: it keeps waiting and has no timeout or error return for that failure. It does not repair the console or IOC transport. A program that needs to remain responsive to failure should use a foreground polling loop; `tui_key_pending` preserves negative keyboard/console errors for the caller to handle, while mouse errors require checking the relevant input API. Recovery belongs to the underlying service, not the blocking wait.
+
+Modal helpers attempt to restore the saved cells and flush before returning the selected choice. Restoration can fail even when the choice is valid, and the saved cells do not include cursor or style state. Redraw from application state if the display needs rebuilding.
 
 ## Memory and output costs
 
-Capacity arrays, per-row scratch and RENDER request byte offsets bound linked grids. Dirty spans and semantic requests reduce output relative to full repaint but no fixed latency, 52 Hz mouse service or lossless transport guarantee follows. Four-window/eight-transaction bounds are state capacities, not recursion guarantees.
+The linked cell arrays, row scratch space and byte-sized RENDER offsets limit the screen grid. Dirty spans and semantic requests reduce the amount of output, but response time still depends on the console and the application’s polling loop. Mouse sampling follows idle wakes rather than a fixed 52 Hz clock, and transport errors can lose output. The four saved windows and eight transaction levels limit stored state; they do not make the library reentrant.
 
 ## Implementation locator
 

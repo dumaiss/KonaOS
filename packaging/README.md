@@ -49,7 +49,11 @@ this workflow and the matching `config/sdk.mk` version. Attach:
 - `SHA256SUMS` with SHA-256 entries for both archive basenames.
 
 Publish the release, or dispatch **Publish SDK image and starter** with its tag
-if assets were attached afterwards. The workflow verifies both checksums and the
+if assets were attached afterwards. For a packaging fix, push the fix and manually
+dispatch from that branch with the existing release tag as `release_tag`; manual
+runs use the selected branch for build configuration and the release tag for
+assets. Re-running an old failed run uses its original workflow, so it will not
+pick up the fix. The workflow verifies both checksums and the
 SDK VERSION, installs SDCC 4.5.0 on Ubuntu 26.04, adds desktop-lite during the CI
 build, compiles/validates hello, checks noVNC and runs hello in the virtual desktop
 through `make run KOS_RUN_EXIT=1`. A failed check prevents image publication.

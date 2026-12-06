@@ -60,7 +60,7 @@ limitations and release details, then follow the [application tutorials](docs/tu
 
 | Task | Practical route | Contracts and explanation |
 |---|---|---|
-| Understand the operating system | [KonaOS architecture](docs/architecture.md) | [Glossary and reading map](docs/architecture.md#17-glossary-and-reading-map) |
+| Understand the operating system | [KonaOS architecture](docs/architecture.md) | [Glossary and reading map](docs/architecture.md#19-glossary-and-reading-map) |
 | Write an application | [VS Code starter setup](#start-writing-an-application-with-vs-code), then [tutorials](docs/tutorials.md) | [SDK](docs/sdk.md), public headers linked there |
 | Write or change a driver | [Driver development](docs/driver-development.md) | [Devices](docs/devices.md), [module format](docs/module-format.md), [driver callbacks](drivers/include/driver.h) |
 | Work on the kernel | [Kernel development](docs/development.md#kernel-development) | [Architecture](docs/architecture.md), [memory](docs/memory.md), [ABI](docs/abi.md) |
@@ -111,7 +111,7 @@ image have distinct roles. Do not expect a production monitor prompt on serial.
 | `drivers/` | Resident drivers, manifests and driver callback interface |
 | `abi/kos/`, `formats/` | Public records and container layouts |
 | `platform/`, `config/`, `linker/`, `systems/` | Board, residency, link and image selection |
-| `mk/kos.mk`, `user/sdk/` | program rule, libraries, headers and examples |
+| `mk/kos.mk`, `user/sdk/` | Program rule, libraries, headers and examples |
 | `user/`, `UserSoftware/` | System programs and applications |
 | `tools/`, `tests/` | Host utilities and software validation |
 | `docs/` | Architecture, practical guides and validation records |

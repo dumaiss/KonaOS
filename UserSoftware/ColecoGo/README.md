@@ -1,9 +1,9 @@
 # ColecoGo for KonaOS
 
-This is the native KonaOS port of `Code/HOST/ColecoGo`.  The loader is C and
+This is the KonaOS port of `Code/HOST/ColecoGo`.  The loader is C and
 uses the standalone KonaOS SDK for arguments, files, console output and the
 ColecoVision memory: extended-memory pages and the `personality` handoff on
-Zephyr-80 Mk2, diagnostic bank access on Zephyr-80.  Small Z80 assembly
+Zephyr-80, diagnostic bank access on Zephyr-80.  Small Z80 assembly
 routines set the V9958 up for the ColecoVision (`video.asm`) and, on
 Zephyr-80, switch the memory latch (`handoff.asm`); the last operation never
 returns to the operating system.
@@ -16,8 +16,8 @@ From this directory:
 make
 ```
 
-The first build unpacks the SDK of the selected board (`BOARD=mk2`, the
-default, or `BOARD=mk1`; `../sdk.mk`) into the ignored local `build/`
+The first build unpacks the SDK of the selected board (``, the
+default; `../sdk.mk`) into the ignored local `build/`
 directory; `make clean` before changing board.  The application is written to:
 
 ```text
@@ -25,7 +25,7 @@ build/user/colecogo.exe
 ```
 
 Override `KOS_SDK_ARCHIVE` or `KOS_SDK_ROOT` when the SDK is elsewhere.
-Run `make test` for the board's simulator tests: on Mk2 the production image
+Run `make test` for the board's simulator tests: on the production image
 boots with `colecogo.exe`, a synthetic BIOS and cartridge on the card, and the
 launch must reach the cartridge entry with the ColecoVision space mapped and no
 KonaOS interrupt left (`tests/test_personality.py`); on Zephyr-80 the final
@@ -51,7 +51,7 @@ ColecoGo tools.
 
 All file reads and validation finish before the target memory is changed.
 
-On Zephyr-80 Mk2 the ColecoVision space is eight 8 KiB extended-memory pages:
+On Zephyr-80 the ColecoVision space is eight 8 KiB extended-memory pages:
 the adapted BIOS at `0000h`, the open expansion area (`FFh`) at
 `2000h-5FFFh`, the cleared RAM at `6000h-7FFFh` and the cartridge with its
 `FFh` fill at `8000h-FFFFh` - one seven-page object and one one-page object,

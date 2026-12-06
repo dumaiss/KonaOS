@@ -201,7 +201,7 @@ int vfs_path_normalize_at(const char *base, const char *path, char *out,
 /**
  * Kernel-private inline ROMFS FILE state owned by handle row. Immutable copied
  * source metadata, mutable position and bind flags persist until row release;
- * packed assertions below pin native compiler layout.
+ * packed assertions below pin compiler layout.
  */
 struct vfs_ns_file {
 	romfs_file_t romfs; /* the in-process ROMFS provider's source */

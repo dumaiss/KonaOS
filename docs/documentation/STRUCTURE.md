@@ -23,7 +23,7 @@ Documentation quality is measured by accuracy, usefulness and comprehensibilityâ
 
 ## Architecture form
 
-The primary architecture is a self-contained book. Its chapters introduce the machine, then follow boot, native execution, service crossings, applications, and the host build. Explain the purpose, state transitions, ownership and failure boundaries of a mechanism before linking its detailed reference.
+The primary architecture is a self-contained book. Its chapters introduce the machine, then follow boot, execution, service crossings, applications, and the host build. Explain the purpose, state transitions, ownership and failure boundaries of a mechanism before linking its detailed reference.
 
 Give each deep dive the order its reader needs. A memory manual follows address translation and residency. A wire specification follows records and validation. A language guide starts from a complete score and teaches notation before backend restrictions. Keep a single detailed owner for exact fields and numbers. Application manuals use the short library name followed by `-sdk.md`, with `sdk.md` as the general entry point.
 
@@ -115,7 +115,7 @@ These categories must remain distinct.
 
 **Application developers**
 
-Document SDK installation, native executables, memory management, graphics, audio, input, resources, packaging and debugging.
+Document SDK installation, executables, memory management, graphics, audio, input, resources, packaging and debugging.
 
 Application developers should not have to understand kernel mapping internals to use the SDK.
 
@@ -167,15 +167,15 @@ Do not generate the final Programmer's Guide before its underlying references ha
 
 | Fact | Authoritative documentation home | Source checks |
 |---|---|---|
-| Public C API | declaration in public header | definition, callers, native tests |
+| Public C API | declaration in public header | definition, callers, tests |
 | Private algorithm | definition in source | actual branches, cleanup and callers |
-| Physical/logical memory, DAT, stacks, residency | docs/memory.md | platform private memory.*, residency-mk2.json, linked map |
+| Physical/logical memory, DAT, stacks, residency | docs/memory.md | platform private memory.*, residency.json, linked map |
 | OS component boundaries | docs/architecture.md | boot/kernel/driver graph |
 | Syscall numbers/register convention | abi/kos/*.h plus docs/abi.md for register ABI | syscall gate and dispatcher |
 | EXE bytes | formats/include/exe.h plus docs/exe-format.md | exec.c, exepack, generated manifests |
 | Driver lifecycle and callbacks | drivers/include/driver.h plus docs/module-format.md | loader and IPC, module format header |
 | Device services | abi/kos/protocol.h and relevant public records; docs/devices.md explanation | driver dispatch tables |
-| XMEM objects/views/activations | public ABI/SDK headers; docs/memory.md lifecycle | syscall/xmem.c, memory/mk2/view* |
+| XMEM objects/views/activations | public ABI/SDK headers; docs/memory.md lifecycle | syscall/xmem.c, memory/view* |
 | Filesystems/namespace | docs/vfs.md and docs/filesystem.md distinct kernel/application roles | vfs, romfs, IOC-FAT |
 | ROM recovery container | formats/include/romfs.h and docs/romfs-format.md | reader/packer |
 | KRES format/library | public KRES headers and docs/kres-sdk.md and docs/kres-format.md | core, KonaOS adapter, packer |
@@ -188,18 +188,17 @@ Do not generate the final Programmer's Guide before its underlying references ha
 Markdown links to header contracts rather than maintaining competing error or
 field tables. Wire-format layout tables belong to their ABI reference and are
 checked against assertions; unrelated guides link to them. Source is authoritative;
-the obsolete Programmer's Guide supplies no implementation facts. Its
-replacement is generated only after the references agree.
+descriptions follow the implemented contracts.
 
 ## Temporary review copies
 
 Before a substantial rewrite or retirement, preserve exact original bytes in
-docs/archive/ with original path, hash, replacement path or retirement reason
-and review ownership in a manifest. This is temporary owner-review space for
-inspection before discarding, not an alternative authority or historical library.
-Delete review copies only after owner review. Keep them out of ordinary navigation;
-only a clearly labelled owner-review index links them. Immutable docs/validation/
-records stay in place. Archive material does not count toward active coverage.
+a local review directory excluded from source documentation and SDK packaging.
+Record the original path, hash, replacement path or retirement reason in a
+manifest. These copies are for owner review before disposal; they do not belong
+to the maintained documentation set or count toward active coverage. Keep dated
+measurements with the build they describe; link current chapters to the relevant
+build report rather than copying its measurements into mechanism explanations.
 
 ## Scope boundaries
 

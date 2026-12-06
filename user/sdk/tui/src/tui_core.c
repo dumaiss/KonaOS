@@ -2,7 +2,7 @@
  * so programs using only the VT100 decoder allocate no screen model. */
 #include "tui_internal.h"
 /**
- * Library-owned singleton native private layout shared with tui_text/tui_scroll assembly
+ * Library-owned singleton private layout shared with tui_text/tui_scroll assembly
  * offsets. Lifecycle owns initialized/geometry/generation; model calls own window/cursor/style;
  * flush owns physical tracking/render_support. Four rectangle-only saved windows and saturating
  * transaction depth do not snapshot style/cursor. Shared buffers/state prohibit reentrant/event-

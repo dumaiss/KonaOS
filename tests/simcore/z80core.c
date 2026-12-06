@@ -57,7 +57,7 @@ static int popcount8(int v)
 
 /* ---- memory --------------------------------------------------------- */
 
-/* Mk2Mapper.physical */
+/* DatMapper.physical */
 int core_translate(struct core *c, int la)
 {
 	int page;
@@ -68,8 +68,8 @@ int core_translate(struct core *c, int la)
 	return (page << 13) | (la & 0x1FFF);
 }
 
-/* Mk2 memory: ROM (below 80000h) is never written. */
-static int mk2_rd(struct core *c, int addr)
+/* memory: ROM (below 80000h) is never written. */
+static int rd(struct core *c, int addr)
 {
 	int pa = core_translate(c, addr);
 
@@ -83,7 +83,7 @@ static int mk2_rd(struct core *c, int addr)
 	return c->phys[pa];
 }
 
-static void mk2_wr(struct core *c, int addr, int v)
+static void wr(struct core *c, int addr, int v)
 {
 	int pa = core_translate(c, addr);
 
@@ -97,10 +97,10 @@ static void mk2_wr(struct core *c, int addr, int v)
 	if (pa >= 0x80000) c->phys[pa] = (uint8_t)(v & 0xFF);
 }
 
-/* Mk2Mapper.io_write: 1 when the mapper took the write.  Strict mode
+/* DatMapper.io_write: 1 when the mapper took the write.  Strict mode
  * (architecture 2.7.4, wiring-agnostic writes): an entry write whose data
  * byte and A8-A14 disagree stops the run. */
-static int mk2_io_write(struct core *c, int port, int value)
+static int io_write(struct core *c, int port, int value)
 {
 	int low = port & 0xFF;
 	char msg[96];
@@ -109,7 +109,7 @@ static int mk2_io_write(struct core *c, int port, int value)
 	if (!(port & 0x8000)) {
 		if (c->dat_strict && (value & 0x7F) != ((port >> 8) & 0x7F)) {
 			snprintf(msg, sizeof(msg),
-				 "sim: mk2 entry %d write %02Xh at port %04Xh: "
+				 "sim: entry %d write %02Xh at port %04Xh: "
 				 "data and A8-A14 disagree", low, value & 0xFF,
 				 port & 0xFFFF);
 			core_exit(c, msg);
@@ -128,12 +128,7 @@ static int mk2_io_write(struct core *c, int port, int value)
 
 int core_rd(struct core *c, int addr)
 {
-	return mk2_rd(c, addr & 0xFFFF);
-}
-
-static int rd(struct core *c, int addr)
-{
-	return core_rd(c, addr);
+	return rd(c, addr & 0xFFFF);
 }
 
 static int rd16(struct core *c, int addr)
@@ -141,11 +136,6 @@ static int rd16(struct core *c, int addr)
 	int lo = rd(c, addr);
 
 	return lo | (rd(c, (addr + 1) & 0xFFFF) << 8);
-}
-
-static void wr(struct core *c, int addr, int v)
-{
-	mk2_wr(c, addr & 0xFFFF, v);
 }
 
 void core_wr(struct core *c, int addr, int v)
@@ -268,13 +258,13 @@ static int io_in(struct core *c, int port)
 }
 
 /* `hi` is the bus byte on A8-A15: A for OUT (n),A, B for the (C)
- * forms (B already counted down for OUTI and OTIR).  The Mk2 mapper
+ * forms (B already counted down for OUTI and OTIR).  The mapper
  * decodes the 16-bit port; every other port is the low byte. */
 static void io_out(struct core *c, int hi, int port, int value)
 {
 	if ((port & 0xFF) == c->stop_out_port) c->out_hit = 1;
 	if ((port & 0xFF) <= 0x0F) {
-		mk2_io_write(c, ((hi & 0xFF) << 8) | (port & 0xFF), value & 0xFF);
+		io_write(c, ((hi & 0xFF) << 8) | (port & 0xFF), value & 0xFF);
 		return;
 	}
 	if (c->io_out(port & 0xFF, value & 0xFF) < 0 && !c->err)

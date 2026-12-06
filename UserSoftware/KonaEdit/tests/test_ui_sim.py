@@ -1,4 +1,4 @@
-"""Focused KonaEdit TUI replay on the native Mk2 production image."""
+"""Focused KonaEdit TUI replay on the production image."""
 
 import json
 import shutil
@@ -13,18 +13,18 @@ OS_ROOT = ROOT.parents[1]
 sys.path.insert(0, str(OS_ROOT / "tests"))
 sys.path.insert(0, str(OS_ROOT / "tools"))
 
-from replay import (BOARDS, app_board, board_replay, in_driver,  # noqa: E402
+from replay import (IMAGE_PATHS, board_replay, in_driver,  # noqa: E402
                     process_here, shell_process, v9958_screen)
 from z80sim import read_symbols  # noqa: E402
 import exepack  # noqa: E402
 
 
-BOARD = app_board()
-BUILD = OS_ROOT / BOARDS[BOARD]["subdir"]
-IMAGE = BUILD / BOARDS[BOARD]["image"]
-MAP = BUILD / BOARDS[BOARD]["map"]
-STORE = BUILD / BOARDS[BOARD]["store"]
-MODULES = BUILD / BOARDS[BOARD]["modules"]
+BOARD = "zephyr80"
+BUILD = OS_ROOT / IMAGE_PATHS["subdir"]
+IMAGE = BUILD / IMAGE_PATHS["image"]
+MAP = BUILD / IMAGE_PATHS["map"]
+STORE = BUILD / IMAGE_PATHS["store"]
+MODULES = BUILD / IMAGE_PATHS["modules"]
 PROGRAM = ROOT / "build/user/kedit.exe"
 PROGRAM_MAP = ROOT / "build/user/kedit/kedit.map"
 
@@ -84,7 +84,7 @@ class KonaEditTuiSmoke(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def make_replay(self):
-        replay = board_replay(BOARD, {"kedit.exe": str(PROGRAM)},
+        replay = board_replay({"kedit.exe": str(PROGRAM)},
                               str(self.tmp))
         z = replay.make_cpu()
         z.hid.fs2_add("ALPHA.TXT", b"alpha\n")

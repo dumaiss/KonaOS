@@ -1,4 +1,4 @@
-; idle_halt.asm: native SDK entry contracts and ordered implementation below.
+; idle_halt.asm: SDK entry contracts and ordered implementation below.
 
 	.module idle_halt
 	.globl _kos_idle_halt

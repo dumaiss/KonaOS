@@ -1,5 +1,5 @@
 /**
- * rt.h: native SDK implementation/contracts. Public declarations own
+ * rt.h: SDK implementation/contracts. Public declarations own
  * caller-facing behavior; definitions document local state and ordering.
  */
 
@@ -41,7 +41,7 @@ int rt_close(void);
 
 /**
  * Require nonnull out, stage RT_INFO through shared scratch and return raw
- * status. Caller provides writable native info record; no mapping or hardware
+ * status. Caller provides writable info record; no mapping or hardware
  * hold acquired.
  */
 int rt_info(struct kos_rt_info *out);

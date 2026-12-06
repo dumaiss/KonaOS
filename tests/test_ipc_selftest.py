@@ -14,7 +14,7 @@ its replay depend on, without booting anything:
   - the SDK surface and the container manifests the loader validates;
   - the copy paths: the caller-buffer probe's window layout (code above the
     0100h-02FFh buffer it names), the driver I/O buffer rule in the
-    container manifests, the loader's range check and native common
+    container manifests, the loader's range check and common
     mapping continuations.
 
 Run with: `python3 -m unittest tests.test_ipc_selftest`.
@@ -41,13 +41,13 @@ SDK_GATE = os.path.join(ROOT, "user", "sdk", "src", "ipcgate.asm")
 EXE_MK = os.path.join(ROOT, "user", "sdk", "exe.mk")
 # The generic exe_program rule.
 RULE_MK = os.path.join(ROOT, "mk", "kos.mk")
-RESIDENCY = os.path.join(ROOT, "config", "residency-mk2.json")
+RESIDENCY = os.path.join(ROOT, "config", "residency.json")
 SYSTEM_JSON = os.path.join(ROOT, "systems", "ipc.json")
 CLIENT_DIR = os.path.join(ROOT, "tests", "target", "ipc")
 DRIVER_MANIFESTS = os.path.join(CLIENT_DIR, "manifests")
 
 IMAGE_SUBDIR = os.path.join(ROOT, "build-ipc-selftest")
-PROD_SUBDIR = os.path.join(ROOT, "build-mk2")
+PROD_SUBDIR = os.path.join(ROOT, "build")
 # The driver images, reports and boot manifest belong to the IPC image's
 # own module directory (one `$(MODULES)` per build, no subdirectory).
 MODULE_DIR = os.path.join(IMAGE_SUBDIR, "sys", "modules")
@@ -180,7 +180,7 @@ class TestIpcAbi(unittest.TestCase):
             self.assertIn(token, text, token)
 
     def test_the_window_rule_is_documented(self):
-        text = read(ABI)
+        text = read(os.path.join(ROOT, 'abi/kos/syscall.h'))
         self.assertIn('KOS_USER_BUFFER_BASE', text)
         gate = read(os.path.join(ROOT, 'kernel/syscall/entry.asm'))
         self.assertIn('map_ops.inc', gate)
@@ -194,8 +194,8 @@ class TestIpcAbi(unittest.TestCase):
 
 class TestIpcResidency(unittest.TestCase):
     def test_classification_covers_the_substrate(self):
-        residency = mapcheck.load_mk2_residency(RESIDENCY)
-        for name in ('ipc', 'ipc_asm', 'pages_mk2', 'page_copy_mk2', 'dat_map_mk2'):
+        residency = mapcheck.load_residency(RESIDENCY)
+        for name in ('ipc', 'ipc_asm', 'pages', 'page_copy', 'dat_map'):
             self.assertIn(name, residency.fixed)
         self.assertIn('driver_loader', residency.sets[1])
         self.assertNotIn('ipc_common', residency.fixed)
@@ -204,12 +204,12 @@ class TestIpcResidency(unittest.TestCase):
         text = read(MAKEFILE)
         for token in ('ipc:kernel/ipc/ipc.c', 'ipc_asm:kernel/ipc/ipc_asm.asm',
                       'driver_loader:kernel/driver/driver_loader.c',
-                      'page_copy_mk2:kernel/memory/mk2/page_copy.asm',
+                      'page_copy:kernel/memory/page_copy.asm',
                       'object:kernel/syscall/object.c', 'vfs_router:kernel/vfs/router.c'):
             self.assertIn(token, text)
 
     def test_production_image_carries_the_substrate(self):
-        found = symbols(os.path.join(PROD_SUBDIR, 'konaos-mk2.map'))
+        found = symbols(os.path.join(PROD_SUBDIR, 'konaos.map'))
         for name in ('_ipc_install_endpoint', '_kos_driver_copy', '_ipc_nucleus_call', 'kos_driver_stack'):
             self.assertGreaterEqual(found[name], 0x2000)
             self.assertLess(found[name], 0x6000)
@@ -404,7 +404,7 @@ class TestIpcCopyPathLayout(unittest.TestCase):
         self.assertIn("IPC_CON_SLOW_BYTES", header)
         # The con driver's deliberate slow buffer lives in its own hot
         # segment (con_slow.c, a _HOT area), outside the 8000h-BFFFh
-        # driver I/O window, exercising the general native copy path.
+        # driver I/O window, exercising the general copy path.
         slow = read(os.path.join(CLIENT_DIR, "con_slow.c"))
         self.assertIn("ipc_con_slow_buffer", slow)
         self.assertIn("--dataseg HOT", read(MAKEFILE))

@@ -1,4 +1,4 @@
-; ipcgate.asm: native SDK entry contracts and ordered implementation below.
+; ipcgate.asm: SDK entry contracts and ordered implementation below.
 
 	.module kos_ipcgate
 

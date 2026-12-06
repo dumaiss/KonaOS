@@ -1,5 +1,5 @@
 /*
- * KonaOS Mk2 ROMFS kernel reader. romfs_init validates the entire
+ * KonaOS ROMFS kernel reader. romfs_init validates the entire
  * recovery-store header and directory before publication. Reads resolve 8 KiB
  * ROM pages through the nucleus copy windows directly to the destination.
  * Offset arithmetic is checked before narrowing; repeated subtraction avoids
@@ -12,7 +12,7 @@
 #include "romfs.h"
 
 #include "kernel/lib/name.h"
-#include "kernel/memory/mk2/pages.h"
+#include "kernel/memory/pages.h"
 
 /**
  * Serialized ROMFS-owned staging bytes, overwritten by next

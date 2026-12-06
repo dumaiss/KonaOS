@@ -134,7 +134,7 @@ form requires semantic examination against the current implementation.
 ## Complex assembly
 
 The reviewed working-DAT installer illustrates a header and real phase annotations.
-Its source is kernel/memory/mk2/banking.asm; macro definitions remain at their
+Its source is kernel/memory/mapping.asm; macro definitions remain at their
 implementation homes.
 
 ```asm
@@ -205,7 +205,7 @@ kos_dat_load_working::
 
 ```c
 /**
- * @brief Packed little-endian segment row in a format-4 native EXE.
+ * @brief Packed little-endian segment row in a format-4 EXE.
  *
  * Describes a CODE or DATA payload owned by the containing file. The loader
  * validates the row before allocating the corresponding process object.
@@ -270,7 +270,7 @@ def _z80_length_table():
     Returns:
         Fresh bytes indexed by opcode, with lengths 1, 2 or 3.
     Invariants:
-        Entries describe primary opcodes only. The native trace handles prefixes
+        Entries describe primary opcodes only. The trace handles prefixes
         and indexed displacement separately; this table is not a full decoder.
     """
     lengths = bytearray(1 for _ in range(256))
@@ -286,17 +286,17 @@ def _z80_length_table():
     return bytes(lengths)
 ```
 
-### pack_mk2
+### pack
 
 ```python
-def pack_mk2(ihx_text, map_text, romfs, memory_inc):
+def pack(ihx_text, map_text, romfs, memory_inc):
     """Construct the ROM image and its placement facts in memory.
 
     Args:
         ihx_text: Linked Intel HEX text, including cold sets at stride addresses.
         map_text: Link map defining vectors and layout symbols.
         romfs: Recovery-container bytes; must contain at least a ROMFS header.
-        memory_inc: Path to the layout declaration file read by mk2_layout.
+        memory_inc: Path to the layout declaration file read by layout.
     Returns:
         (bytes, dict): ROM image and linked/recovery byte and page facts.
     Raises:
@@ -306,7 +306,7 @@ def pack_mk2(ihx_text, map_text, romfs, memory_inc):
         Reads memory_inc; creates no output files.
     Invariants:
         The image uses FF fill. Linked bytes are placed in ascending address
-        order. No output file is written; main_mk2 owns filesystem publication.
+        order. No output file is written; pack_cli owns filesystem publication.
     Algorithm:
         Validate layout and vector contracts before placing linked bytes; map
         cold addresses to physical ROM pages; verify copy/recovery boundaries;
@@ -314,8 +314,8 @@ def pack_mk2(ihx_text, map_text, romfs, memory_inc):
         Failures abandon local buffers, with no filesystem rollback involved.
     """
     # Phase 1: Validate layout and fixed vector identities before placement.
-    lay = mk2_layout(memory_inc)
-    if lay["KOS_ROMFS_WINDOW_SIZE"] != MK2_PAGE:
+    lay = layout(memory_inc)
+    if lay["KOS_ROMFS_WINDOW_SIZE"] != SYSTEM_PAGE:
         raise LayoutError("the store window is one 8 KiB page")
     sets = lay["KOS_COLD_SETS"]
     mem = parse_ihx(ihx_text, top=sets * 0x10000)
@@ -338,7 +338,7 @@ def pack_mk2(ihx_text, map_text, romfs, memory_inc):
     rom_pages = set()
     for addr in sorted(mem):
         index, logical = addr >> 16, addr & 0xFFFF
-        page = logical // MK2_PAGE
+        page = logical // SYSTEM_PAGE
         if index == 0:
             if page not in loaded:
                 raise LayoutError("linked byte at %04Xh in logical page %d, "
@@ -350,8 +350,8 @@ def pack_mk2(ihx_text, map_text, romfs, memory_inc):
                 raise LayoutError("cold set %d byte at %05Xh outside the "
                                   "cold entries" % (index, addr))
             rom = (lay["KOS_COLD_FIRST_ROM_PAGE"] + 2 * index +
-                   page - cold) * MK2_PAGE + (logical % MK2_PAGE)
-        rom_pages.add(rom // MK2_PAGE)
+                   page - cold) * SYSTEM_PAGE + (logical % SYSTEM_PAGE)
+        rom_pages.add(rom // SYSTEM_PAGE)
         image[rom] = mem[addr]
     if max(rom_pages) >= lay["KOS_ROM_IMAGE_PAGES"]:
         raise LayoutError("the linked image reaches ROM page %02Xh, past "
@@ -371,9 +371,9 @@ def pack_mk2(ihx_text, map_text, romfs, memory_inc):
     if len(romfs) < ROMFS_HEADER_SIZE:
         raise LayoutError("recovery.romfs is %d bytes, shorter than a ROMFS header" % len(romfs))
     capacity = lay["KOS_ROMFS_CAPACITY"]
-    if capacity != lay["KOS_ROMFS_PAGE_COUNT"] * MK2_PAGE:
+    if capacity != lay["KOS_ROMFS_PAGE_COUNT"] * SYSTEM_PAGE:
         raise LayoutError("store capacity is not its pages")
-    first = lay["KOS_ROMFS_FIRST_PAGE"] * MK2_PAGE
+    first = lay["KOS_ROMFS_FIRST_PAGE"] * SYSTEM_PAGE
     if lay["KOS_ROMFS_FIRST_PAGE"] < lay["KOS_ROM_IMAGE_PAGES"] or \
             first + capacity > len(image):
         raise LayoutError("store pages overlap the image or leave the ROM")
@@ -387,16 +387,16 @@ def pack_mk2(ihx_text, map_text, romfs, memory_inc):
         "romfs_bytes": len(romfs),
         "romfs_first_page": lay["KOS_ROMFS_FIRST_PAGE"],
         "romfs_last_page": lay["KOS_ROMFS_FIRST_PAGE"] +
-        max(0, len(romfs) - 1) // MK2_PAGE,
+        max(0, len(romfs) - 1) // SYSTEM_PAGE,
         "romfs_capacity": capacity,
     }
 ```
 
-### Mk2Residency
+### Residency
 
 ```python
-class Mk2Residency:
-    """Hold parsed region, object and stack-remap policy for native layout checks.
+class Residency:
+    """Hold parsed region, object and stack-remap policy for layout checks.
 
     Attributes:
         regions: Borrowed mapping of region names to address bounds.

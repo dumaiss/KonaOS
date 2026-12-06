@@ -1,4 +1,4 @@
-/* KonaOS native EXE v2 container: format 4, ABI 2, board 1.
+/* KonaOS EXE v2 container: format 4, ABI 3, board 1.
  *
  * Packed little-endian 40-byte header, primary payload, segment table,
  * then segment payloads. Header offsets:
@@ -35,21 +35,21 @@
 
 #define EXE_FLAG_NONE      0u
 
-/* The native board byte; any other value is EXE_EXEC_ERR_BOARD. */
-#define EXE_BOARD_MK2 1u /* Zephyr-80 Mk2: the LS612 DAT mapper */
+/* The board byte; any other value is EXE_EXEC_ERR_BOARD. */
+#define EXE_BOARD_ZEPHYR80 1u /* Zephyr-80: the LS612 DAT mapper */
 
 #define EXE_SEGMENT_ENTRY_SIZE 16u
 
-/* Native container version and header size. */
-#define EXE_MK2_FORMAT_VERSION 4u
-#define EXE_MK2_ABI_VERSION    2u
-#define EXE_MK2_HEADER_SIZE    40u
+/* container version and header size. */
+#define EXE_FORMAT_VERSION 4u
+#define EXE_ABI_VERSION    3u
+#define EXE_HEADER_SIZE    40u
 
 #define EXE_LOAD_BASE   0x0100u /* logical load address           */
 #define EXE_STACK_TOP   0xE000u /* initial SP; stack grows down   */
 #define EXE_MIN_STACK_SIZE 0x0002u
 
-/* Zones (header offset 20h, Mk2 only; architecture 2.7.6): up to four
+/* Zones (header offset 20h, only; architecture 2.7.6): up to four
  * named runs of consecutive logical pages 1..6 of the program's own
  * mapping.  A DATA zone shows pieces of the program's extended-memory
  * objects; a CODE zone shows the program's CODE segments.  The id (1..4)
@@ -91,17 +91,17 @@
 #define EXE_MAX_SEGMENTS    8u
 #define EXE_SEG_SLOT_SIZE   0x2000u /* one auxiliary slot          */
 
-/* Mk2 limits: a segment's image + BSS is at most 65535 bytes (a bound one
+/* limits: a segment's image + BSS is at most 65535 bytes (a bound one
  * at most its zone's width) and the header's page total, the sum of each
  * segment's whole 8 KiB pages, at most 8 * 16. */
 #define EXE_SEG_MAX_BYTES      0xFFFFu
 #define EXE_MAX_SEGMENT_PAGES  128u
 
 /**
- * Forty-byte immutable format4/ABI2/board1 little-endian on-disk header. File
+ * Forty-byte immutable format4/ABI3/board1 little-endian on-disk header. File
  * owns metadata; validated primary geometry,zones,stack and segment pages
  * guide later loader allocations. Header describes file bytes, not allocated
- * objects or active mappings. Native SDCC layout is packed without inserted
+ * objects or active mappings. SDCC layout is packed without inserted
  * field padding; multibyte fields are little-endian. Size/offset assertions pin layout where present. This record owns no allocation.
  */
 struct exe_header {
@@ -129,7 +129,7 @@ struct exe_header {
  * Sixteen-byte immutable on-disk row:ascending id,kind,image/BSS
  * sizes,zone,flags0,payload offset,link base,reserved0. Bound CODE/DATA rows
  * fit matching zone; unbound DATA has zone/base0. File owns bytes; loader
- * allocates object and separately pins CODE descriptor. Native SDCC layout is
+ * allocates object and separately pins CODE descriptor. SDCC layout is
  * packed without inserted field padding; multibyte fields are little-endian.
  * Size/offset assertions pin the layout where present. This record owns no
  * allocation.
@@ -147,22 +147,22 @@ struct exe_segment {
 };
 
 #if defined(__SDCC)
-_Static_assert(sizeof(struct exe_header) == EXE_MK2_HEADER_SIZE,
-	       "Mk2 EXE header must be 40 bytes");
+_Static_assert(sizeof(struct exe_header) == EXE_HEADER_SIZE,
+	       "EXE header must be 40 bytes");
 _Static_assert(__builtin_offsetof(struct exe_header,
 				   total_segment_pages) == 0x0B &&
 	       __builtin_offsetof(struct exe_header, zones) == 0x20 &&
 	       __builtin_offsetof(struct exe_header, stack_top) == 0x24 &&
 	       __builtin_offsetof(struct exe_header, reserved) == 0x26,
-	       "Mk2 EXE header offsets");
+	       "EXE header offsets");
 _Static_assert(__builtin_offsetof(struct exe_header, image_size) == 0x0C &&
 	       __builtin_offsetof(struct exe_header, stack_size) == 0x12 &&
 	       __builtin_offsetof(struct exe_header,
 				   segment_table_offset) == 0x14 &&
 	       __builtin_offsetof(struct exe_header, file_size) == 0x1C,
-	       "Mk2 EXE header keeps the format-3 offsets");
+	       "EXE header field offsets");
 _Static_assert(sizeof(struct exe_segment) == EXE_SEGMENT_ENTRY_SIZE,
-	       "Mk2 EXE segment row must be 16 bytes");
+	       "EXE segment row must be 16 bytes");
 _Static_assert(__builtin_offsetof(struct exe_segment, image_size) == 0x02 &&
 	       __builtin_offsetof(struct exe_segment, bss_size) == 0x04 &&
 	       __builtin_offsetof(struct exe_segment, zone) == 0x06 &&
@@ -170,7 +170,7 @@ _Static_assert(__builtin_offsetof(struct exe_segment, image_size) == 0x02 &&
 	       __builtin_offsetof(struct exe_segment, payload_offset) == 0x08 &&
 	       __builtin_offsetof(struct exe_segment, link_base) == 0x0C &&
 	       __builtin_offsetof(struct exe_segment, reserved) == 0x0E,
-	       "Mk2 EXE segment row offsets");
+	       "EXE segment row offsets");
 #endif
 
 /* --- load result codes ------------------------------------------------ */
@@ -184,129 +184,129 @@ _Static_assert(__builtin_offsetof(struct exe_segment, image_size) == 0x02 &&
 #define EXE_EXEC_OK            0
 /**
  * Internal negative executable-loader rejection: invalid API argument. Exact
- * value is shared with host packer; not the carry/A native errno namespace.
+ * value is shared with host packer; not the carry/A errno namespace.
  */
 #define EXE_EXEC_ERR_ARG       (-0x21) /* invalid API argument         */
 /**
  * Internal negative executable-loader rejection: lookup/read failed. Exact
- * value is shared with host packer; not the carry/A native errno namespace.
+ * value is shared with host packer; not the carry/A errno namespace.
  */
 #define EXE_EXEC_ERR_ROMFS     (-0x22) /* lookup/read failed           */
 /**
  * Internal negative executable-loader rejection: entry is not a EXE. Exact
- * value is shared with host packer; not the carry/A native errno namespace.
+ * value is shared with host packer; not the carry/A errno namespace.
  */
 #define EXE_EXEC_ERR_TYPE      (-0x23) /* entry is not a EXE           */
 /**
  * Internal negative executable-loader rejection: no free slot/bank/aux space.
- * Exact value is shared with host packer; not the carry/A native errno
+ * Exact value is shared with host packer; not the carry/A errno
  * namespace.
  */
 #define EXE_EXEC_ERR_NOSPACE   (-0x24) /* no free slot/bank/aux space  */
 /**
  * Internal negative executable-loader rejection: payload read/copy failed.
- * Exact value is shared with host packer; not the carry/A native errno
+ * Exact value is shared with host packer; not the carry/A errno
  * namespace.
  */
 #define EXE_EXEC_ERR_READ      (-0x25) /* payload read/copy failed     */
 /**
  * Internal negative executable-loader rejection: magic. Exact value is shared
- * with host packer; not the carry/A native errno namespace.
+ * with host packer; not the carry/A errno namespace.
  */
 #define EXE_EXEC_ERR_MAGIC     (-0x31)
 /**
  * Internal negative executable-loader rejection: format_version field. Exact
- * value is shared with host packer; not the carry/A native errno namespace.
+ * value is shared with host packer; not the carry/A errno namespace.
  */
 #define EXE_EXEC_ERR_FORMAT    (-0x32) /* format_version field         */
 /**
  * Internal negative executable-loader rejection: abi_version field. Exact
- * value is shared with host packer; not the carry/A native errno namespace.
+ * value is shared with host packer; not the carry/A errno namespace.
  */
 #define EXE_EXEC_ERR_ABI       (-0x33) /* abi_version field            */
 /**
  * Internal negative executable-loader rejection: flags field. Exact value is
- * shared with host packer; not the carry/A native errno namespace.
+ * shared with host packer; not the carry/A errno namespace.
  */
 #define EXE_EXEC_ERR_FLAGS     (-0x34) /* flags field                  */
 /**
  * Internal negative executable-loader rejection: built for another board.
- * Exact value is shared with host packer; not the carry/A native errno
+ * Exact value is shared with host packer; not the carry/A errno
  * namespace.
  */
 #define EXE_EXEC_ERR_BOARD     (-0x35) /* built for another board      */
 /**
  * Internal negative executable-loader rejection: header_size field. Exact
- * value is shared with host packer; not the carry/A native errno namespace.
+ * value is shared with host packer; not the carry/A errno namespace.
  */
 #define EXE_EXEC_ERR_HEADER    (-0x36) /* header_size field            */
 /**
  * Internal negative executable-loader rejection: zero image. Exact value is
- * shared with host packer; not the carry/A native errno namespace.
+ * shared with host packer; not the carry/A errno namespace.
  */
 #define EXE_EXEC_ERR_IMAGE     (-0x38) /* zero image                   */
 /**
  * Internal negative executable-loader rejection: file_size field mismatch.
- * Exact value is shared with host packer; not the carry/A native errno
+ * Exact value is shared with host packer; not the carry/A errno
  * namespace.
  */
 #define EXE_EXEC_ERR_FILESIZE  (-0x39) /* file_size field mismatch     */
 /**
- * Internal negative executable-loader rejection: entry outside the image (Mk2:
+ * Internal negative executable-loader rejection: entry outside the image (Mapping:
  * or in a zone). Exact value is shared with host packer; not the carry/A
- * native errno namespace.
+ * errno namespace.
  */
-#define EXE_EXEC_ERR_ENTRY     (-0x3A) /* entry outside the image (Mk2: or in a zone) */
+#define EXE_EXEC_ERR_ENTRY     (-0x3A) /* entry outside the image (Mapping: or in a zone) */
 /**
- * Internal negative executable-loader rejection: stack_size < 2 (Mk2: or
+ * Internal negative executable-loader rejection: stack_size < 2 (Mapping: or
  * stack_top > E000h). Exact value is shared with host packer; not the carry/A
- * native errno namespace.
- */
-#define EXE_EXEC_ERR_STACK     (-0x3B) /* stack_size < 2 (Mk2: or stack_top > E000h) */
-/**
- * Internal negative executable-loader rejection: image reaches E000h (Mk2: the
- * stack base). Exact value is shared with host packer; not the carry/A native
  * errno namespace.
  */
-#define EXE_EXEC_ERR_IMAGE_END (-0x3C) /* image reaches E000h (Mk2: the stack base) */
+#define EXE_EXEC_ERR_STACK     (-0x3B) /* stack_size < 2 (Mapping: or stack_top > E000h) */
 /**
- * Internal negative executable-loader rejection: BSS reaches E000h (Mk2: the
- * stack base). Exact value is shared with host packer; not the carry/A native
+ * Internal negative executable-loader rejection: image reaches E000h (Mapping: the
+ * stack base). Exact value is shared with host packer; not the carry/A
  * errno namespace.
  */
-#define EXE_EXEC_ERR_BSS_END   (-0x3D) /* BSS reaches E000h (Mk2: the stack base) */
+#define EXE_EXEC_ERR_IMAGE_END (-0x3C) /* image reaches E000h (Mapping: the stack base) */
+/**
+ * Internal negative executable-loader rejection: BSS reaches E000h (Mapping: the
+ * stack base). Exact value is shared with host packer; not the carry/A
+ * errno namespace.
+ */
+#define EXE_EXEC_ERR_BSS_END   (-0x3D) /* BSS reaches E000h (Mapping: the stack base) */
 /**
  * Internal negative executable-loader rejection: BSS/image overlaps the stack
- * (Mk2: stack below 0100h). Exact value is shared with host packer; not the
- * carry/A native errno namespace.
+ * (Mapping: stack below 0100h). Exact value is shared with host packer; not the
+ * carry/A errno namespace.
  */
-#define EXE_EXEC_ERR_COLLISION (-0x3E) /* BSS/image overlaps the stack (Mk2: stack below 0100h) */
+#define EXE_EXEC_ERR_COLLISION (-0x3E) /* BSS/image overlaps the stack (Mapping: stack below 0100h) */
 /**
- * Internal negative executable-loader rejection: segment count/slot (Mk2:
- * page) total. Exact value is shared with host packer; not the carry/A native
+ * Internal negative executable-loader rejection: segment count/slot (Mapping:
+ * page) total. Exact value is shared with host packer; not the carry/A
  * errno namespace.
  */
-#define EXE_EXEC_ERR_SEG_SLOTS (-0x3F) /* segment count/slot (Mk2: page) total */
+#define EXE_EXEC_ERR_SEG_SLOTS (-0x3F) /* segment count/slot (Mapping: page) total */
 /**
  * Internal negative executable-loader rejection: table outside the file. Exact
- * value is shared with host packer; not the carry/A native errno namespace.
+ * value is shared with host packer; not the carry/A errno namespace.
  */
 #define EXE_EXEC_ERR_SEG_TABLE (-0x40) /* table outside the file       */
 /**
  * Internal negative executable-loader rejection: invalid segment row. Exact
- * value is shared with host packer; not the carry/A native errno namespace.
+ * value is shared with host packer; not the carry/A errno namespace.
  */
 #define EXE_EXEC_ERR_SEGMENT   (-0x41) /* invalid segment row          */
 /**
  * Internal negative executable-loader rejection: unknown/unsupported kind.
- * Exact value is shared with host packer; not the carry/A native errno
+ * Exact value is shared with host packer; not the carry/A errno
  * namespace.
  */
 #define EXE_EXEC_ERR_SEG_KIND  (-0x42) /* unknown/unsupported kind     */
 /**
  * Internal negative executable-loader rejection: zone bytes or a row's zone
  * binding, or any zone on Zephyr-80. Exact value is shared with host packer;
- * not the carry/A native errno namespace.
+ * not the carry/A errno namespace.
  */
 #define EXE_EXEC_ERR_ZONE      (-0x43) /* zone bytes or a row's zone binding, or any zone on Zephyr-80 */
 
@@ -326,7 +326,7 @@ struct exe_geometry {
 
 /**
  * Require readable header and writable geometry; validate current
- * format4/ABI2/board1, exact file size, primary/stack/zone/table geometry
+ * format4/ABI3/board1, exact file size, primary/stack/zone/table geometry
  * before allocation. Return0 or exact EXE_EXEC_ERR_*; out is written only
  * after checks. No global state or allocation. Caller supplies full
  * host/target-compatible record.

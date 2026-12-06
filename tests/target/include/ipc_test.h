@@ -1,9 +1,9 @@
 /* KonaOS IPC acceptance test contract (test artifact).
  *
- * Shared by the six synthetic bank-6 drivers (tests/target/ipc), the
+ * Shared by the six synthetic driver-domain drivers (tests/target/ipc), the
  * driver images' boot manifests (tests/target/ipc/manifests) and the
  * client program (ipc.c).  It is the IPC conformance protocol,
- * never the native ABI: the frame layout, syscall numbers and descriptor
+ * never the ABI: the frame layout, syscall numbers and descriptor
  * conventions come from abi/kos/ipc.h and drivers/include/driver.h, and
  * every constant here belongs to the synthetic driver set.
  *

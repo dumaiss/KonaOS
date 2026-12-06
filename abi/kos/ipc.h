@@ -1,5 +1,5 @@
 /**
- * Native synchronous IPC ABI. RST30 CALL uses a low0100h..1FFFh argument
+ * Synchronous IPC ABI. RST30 CALL uses a low0100h..1FFFh argument
  * block; current caller-map buffers are captured as bounded descriptors, not
  * cross-domain raw pointers. The common syscall gate saves caller SP/map/IFF,
  * selects system context on its common stack and restores caller context on
@@ -8,10 +8,9 @@
  * writes frame.status at30, and CALL separately writes argument-block status
  * at42; early refusal can retain either stored value. Frame is6-byte
  * prefix+24payload+2status. Descriptor copies check direction/identity/extents
- * and use nucleus copy windows/borrowed spans; no mode10/11 aperture or fixed
- * driver bank model applies. Internal uint16 driver-window arithmetic has a
+ * and use nucleus copy windows/borrowed spans. Internal uint16 driver-window arithmetic has a
  * separately recorded wrap limitation; no universal arbitrary-pointer safety
- * guarantee. Native records below own the exact packing and values.
+ * guarantee. Records below own the exact packing and values.
  */
 
 #ifndef KOS_IPC_H
@@ -20,8 +19,8 @@
 #include "kos/types.h"
 
 /**
- * RST30 selector for call; native syscall input/output blocks and
- * carry/primary-result rules are documented in this header. This is the current native selector; it allocates no storage.
+ * RST30 selector for call; syscall input/output blocks and
+ * carry/primary-result rules are documented in this header. This is the current selector; it allocates no storage.
  */
 #define KOS_SYSCALL_CALL   0x07u
 
@@ -52,7 +51,7 @@
  * bytes, signed status at offset30. Caller owns request copy, nucleus captures
  * descriptor identity for synchronous lifetime. Completed endpoint writes
  * status; early refusal may leave incoming status unchanged. The six-byte
- * prefix plus24 payload plus2status is32, not8+24. Native SDCC layout is
+ * prefix plus24 payload plus2status is32, not8+24. SDCC layout is
  * packed without inserted field padding; multibyte fields are little-endian.
  * Size/offset assertions pin the layout where present. This record owns no
  * allocation.
@@ -72,7 +71,7 @@ struct kos_ipc_frame {
  * and DISTINCT signed status at42. frame.status at30 within frame is
  * separately written on completed endpoint invocation. Carry-clear signed
  * primary result can be negative and early refusals can leave either stored
- * status unchanged. SDK serializes this global block. Native SDCC layout is
+ * status unchanged. SDK serializes this global block. SDCC layout is
  * packed without inserted field padding; multibyte fields are little-endian.
  * Size/offset assertions pin the layout where present. This record owns no
  * allocation.

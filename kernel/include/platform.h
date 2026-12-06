@@ -3,7 +3,7 @@
  *
  * This header is the single platform entry point kernel code needs: public
  * fixed-width types plus the Zephyr-80 constant headers that belong under
- * platform/zephyr80mk2/ (hardware ports/registers, memory regions, IRQ/vector
+ * platform/zephyr80/ (hardware ports/registers, memory regions, IRQ/vector
  * wiring).  Kernel code must not hard-code port numbers or board constants;
  * it includes this header instead.
  */
@@ -22,7 +22,7 @@
  * defined in the included platform headers, not duplicated here.
  *
  * Platform constants are declarative. DAT mapping operations live in
- * kernel/memory/mk2/map_ops.inc and their C interface in pages.h.
+ * kernel/memory/map_ops.inc and their C interface in pages.h.
  */
 
 #endif /* KONAOS_PLATFORM_H */

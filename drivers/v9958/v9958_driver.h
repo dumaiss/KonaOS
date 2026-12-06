@@ -468,7 +468,7 @@ int v9958_driver_render_worker(struct kos_ipc_frame *frame);
  */
 #define V9958_OK   0
 /**
- * Driver-internal failure sentinel distinct from native negative KOS errno;
+ * Driver-internal failure sentinel distinct from negative KOS errno;
  * display helpers translate where applicable.
  */
 #define V9958_FAIL (-1)

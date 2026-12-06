@@ -27,7 +27,7 @@ import perf_os_sdk as perf  # noqa: E402
 from cpu_fixture import flat_machine, flat_memory
 from z80sim import Z80  # noqa: E402
 
-MK2 = os.path.isfile(os.path.join(ROOT, "build-mk2", "konaos-mk2.bin"))
+IMAGE_BUILT = os.path.isfile(os.path.join(ROOT, "build", "konaos.bin"))
 
 
 def setUpModule():
@@ -64,9 +64,9 @@ class TestListing(unittest.TestCase):
         self.assertEqual(found, [("_CODE", 0, "_iocfat_first"),
                                  ("_CODE", 0x2A, "_iocfat_hidden")])
 
-    @require(MK2, "make BOARD=mk2")
+    @require(IMAGE_BUILT, "make ")
     def test_driver_static_function_has_its_own_range(self):
-        listing = Path(ROOT, "build-mk2/sys/modules/iocfat.lst")
+        listing = Path(ROOT, "build/sys/modules/iocfat.lst")
         names = {name for _, _, name in perf.lst_functions(listing)}
         self.assertTrue({"_iocfat_open_send", "_iocfat_file_alloc"} <= names)
 
@@ -131,7 +131,7 @@ class TestAccounting(unittest.TestCase):
 
     def test_buckets_by_linked_identity(self):
         category = perf.category
-        self.assertEqual(category(("kernel", "pages_mk2", "_pages_move")), "copy_setup")
+        self.assertEqual(category(("kernel", "pages", "_pages_move")), "copy_setup")
         self.assertEqual(category(("kernel", "ipc", "_domain_enter")), "mapping")
         self.assertEqual(category(("kernel", "event_common", "_kos_event_syscall_exit")), "entry_return")
         self.assertEqual(category(("driver:iocfat", "iocfat", "_iocfat_open_send")), "driver")
@@ -227,10 +227,10 @@ class BoardCase:
         self.assertLess(seen["cache_hit"]["tstates"], seen["populating_miss"]["tstates"])
 
 
-@require(MK2 and os.path.isfile(os.path.join(ROOT, "build-mk2/sys/modules/drivers.plan.json")),
-                     "make BOARD=mk2")
-class TestMk2(BoardCase, unittest.TestCase):
-    board = "mk2"
+@require(IMAGE_BUILT and os.path.isfile(os.path.join(ROOT, "build/sys/modules/drivers.plan.json")),
+                     "make ")
+class TestProduction(BoardCase, unittest.TestCase):
+    board = "zephyr80"
 
     def test_physical_identity_names_cold_veneers_drivers_and_the_mover(self):
         identity = self.runner(True).identity

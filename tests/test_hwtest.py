@@ -31,9 +31,9 @@ MONITOR_HDR = os.path.join(ROOT, "user", "monitor", "monitor.h")
 MAKEFILE = os.path.join(ROOT, "Makefile")
 SYSTEM = os.path.join(ROOT, "systems", "production.json")
 SMOKE = os.path.join(ROOT, "tools", "serial_smoke.py")
-MEMORY_INC = os.path.join(ROOT, "platform", "zephyr80mk2", "private",
+MEMORY_INC = os.path.join(ROOT, "platform", "zephyr80", "private",
                           "memory.inc")
-STORE = os.path.join(ROOT, "build-mk2", "sys", "recovery.romfs")
+STORE = os.path.join(ROOT, "build", "sys", "recovery.romfs")
 
 # The store's program set: the launcher plus the exerciser and the images
 # its stages run (the xmem family, the far program, the filesystem family
@@ -225,7 +225,7 @@ class TestReusedProgramOptions(unittest.TestCase):
 
     def test_the_filesystem_program_execs_the_child_from_the_card(self):
         # The card-exec row: the same child, copied onto the
-        # card, run from `/fs` - the bind path a bank-6 provider has to
+        # card, run from `/fs` - the bind path a driver-domain provider has to
         # read.  Both images' paths, one row pair.
         text = read(FS_PROGRAM)
         self.assertIn('#define FS_CHILD_PROGRAM "/fs/CHILD.EXE"', text)
@@ -242,18 +242,6 @@ class TestReusedProgramOptions(unittest.TestCase):
         self.assertIn('#define CHILD_STAGE_FILE "/fs/HWTEST/CHILD.TMP"', text)
         self.assertIn('same(argv[0], CHILD_STAGE)', text)
 
-    def test_the_extended_memory_program_states_its_rows_against_the_pool(self):
-        text = read(XMEM_PROGRAM)
-        self.assertIn('XMEM_STAGE_TAIL "stage"', text)
-        # The pool rows scale with the banks this context can open (the
-        # production image shares the pool with live processes).
-        self.assertIn("banks = fill_until_full(", text)
-        self.assertIn('check("exhaustion-16k-count", count == 2u * banks)',
-                      text)
-        self.assertIn("(void)xfree(big[banks - 1u])", text)
-        # In a stage run the runner owns the far program: one exec level
-        # shallower, because the chain already sits at the kernel limit.
-        self.assertIn("if (stage == 0) {", text)
 
 
 class TestMonitorExecCommand(unittest.TestCase):
@@ -263,7 +251,7 @@ class TestMonitorExecCommand(unittest.TestCase):
         text = read(MONITOR_EXEC)
         self.assertIn("void mon_cmd_exec(char *cursor)", text)
         self.assertIn("run(path, tail)", text)
-        # A failed exec reports the native code, a normal exit the u16
+        # A failed exec reports the code, a normal exit the u16
         # status the runner's verdict travels in.
         self.assertIn("zrt_status_err_code(status)", text)
         self.assertIn('console_puts("exec: exit status 0x")', text)

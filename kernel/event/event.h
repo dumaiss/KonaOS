@@ -88,7 +88,7 @@ extern uint16_t kos_event_frame[KOS_EVENT_IN_HANDLER_SIZE];
  * It identifies the working context, not a complete eight-page mapping
  * snapshot.
  */
-extern uint8_t kos_event_frame_latch[KOS_EVENT_IN_HANDLER_SIZE];
+extern uint8_t kos_event_frame_context[KOS_EVENT_IN_HANDLER_SIZE];
 /**
  * Common single-transition pointer selected by pick; zero means no deliverable
  * row. Valid only under the masked exit/EVENT_RETURN sequence until enter
@@ -100,7 +100,7 @@ extern uint16_t kos_event_row;
  * identity. Exit checks and EVENT_RETURN set it with IRQs masked before
  * pick/enter/unwind.
  */
-extern uint8_t kos_event_latch;
+extern uint8_t kos_event_context;
 /**
  * Common advisory scan hint, set by posts and recomputed by pick. It may
  * remain set after unsubscribe or initialization; owner/pending checks
@@ -111,12 +111,12 @@ extern uint8_t kos_event_maybe;
 /* --- common primitives (kernel/event/event_common.asm) ------------------- */
 
 /**
- * Return the working page-zero identity from irq_saved_latch when in_irq is
+ * Return the working page-zero identity from irq_saved_context when in_irq is
  * nonzero and that context is a program; otherwise return
- * kos_gate_saved_latch. IRQ/system paths rely on an active syscall crossing
+ * kos_gate_saved_context. IRQ/system paths rely on an active syscall crossing
  * for the fallback. No DAT change.
  */
-uint8_t kos_event_post_bank(uint8_t in_irq);
+uint8_t kos_event_post_context(uint8_t in_irq);
 
 /**
  * Assembly IRQ-exit helper: with IRQs masked, restored interrupted context and
@@ -141,7 +141,7 @@ void kos_event_syscall_exit(void);
 uint16_t kos_event_return_frame(void);
 
 /**
- * With IRQs masked, scan the lowest pending row matching kos_event_latch,
+ * With IRQs masked, scan the lowest pending row matching kos_event_context,
  * excluding active handlers; publish its address in kos_event_row and return
  * that address, or zero. Common state only; no DAT change. The hint is
  * advisory and is cleared/rebuilt during a full scan.
@@ -157,7 +157,7 @@ uint16_t kos_event_pick(void);
 void kos_event_enter(void);
 
 /**
- * Consume frame in HL (sdcccall(1)), restore kos_event_latch before SP, then
+ * Consume frame in HL (sdcccall(1)), restore kos_event_context before SP, then
  * alternate and primary registers and interrupted PC. Caller supplies a valid
  * 22-byte frame on mapped permanent stack pages and masks IRQs. Leaves via
  * EI/RET; does not preserve a disabled original IFF.

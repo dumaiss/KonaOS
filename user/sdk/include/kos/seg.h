@@ -1,5 +1,5 @@
 /**
- * seg.h: native SDK implementation/contracts. Public declarations own
+ * seg.h: SDK implementation/contracts. Public declarations own
  * caller-facing behavior; definitions document local state and ordering.
  */
 

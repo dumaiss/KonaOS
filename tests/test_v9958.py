@@ -7,7 +7,7 @@ without executing target code:
   - drivers/include/ioc_protocol.h: the exact native operation values
     (CTRL_WRITE=1 .. RESET=7), the driver's operation order and the
     documented no-I/O validation rules;
-  - platform/zephyr80mk2/public/hardware.{h,inc}: paired ports A0h-A4h, latch
+  - platform/zephyr80/public/hardware.{h,inc}: paired ports A0h-A4h, latch
     bits, required GRAPHIC 6 register values and the bounded bootstrap
     delay count, value-identical between the C and assembly headers;
   - modules/manifests/v9958.json and the packed container: 512-byte
@@ -52,7 +52,7 @@ from maptools import (  # noqa: E402
 DRIVER_H = os.path.join(ROOT, "drivers", "v9958", "v9958_driver.h")
 DRIVER_C = os.path.join(ROOT, "drivers", "v9958", "v9958.c")
 DRIVER_ASM = os.path.join(ROOT, "drivers", "v9958", "v9958_io.asm")
-# The video core is a bank-6 driver image with three tiers -
+# The video core is a driver-domain driver image with three tiers -
 # hot (the core, the renderer and the port layer, including the display
 # reset), boot (the one-shot bring-up entry) and bulk (the font).
 PROTO_C = os.path.join(ROOT, "drivers", "v9958", "v9958_proto.c")
@@ -64,9 +64,9 @@ MANIFEST = os.path.join(ROOT, "drivers", "v9958", "v9958.json")
 PRODUCTION_SYSTEM = os.path.join(ROOT, "systems", "production.json")
 MAIN_C = os.path.join(ROOT, "kernel", "main.c")
 MAKEFILE = os.path.join(ROOT, "Makefile")
-MOD = os.path.join(ROOT, "build-mk2", "sys", "modules", "v9958.mod")
-FONT_BIN = os.path.join(ROOT, "build-mk2", "sys", "modules", "v9958-6x8.font")
-MAP = os.path.join(ROOT, "build-mk2", "konaos-mk2.map")
+MOD = os.path.join(ROOT, "build", "sys", "modules", "v9958.mod")
+FONT_BIN = os.path.join(ROOT, "build", "sys", "modules", "v9958-6x8.font")
+MAP = os.path.join(ROOT, "build", "konaos.map")
 
 PINNED_FONT_SHA256 = (
     "6db207e0466a05af42894d378261f876da51bb391240e1beda4f1d5f12ec442f"

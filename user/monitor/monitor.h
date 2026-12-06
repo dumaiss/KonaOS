@@ -1,6 +1,6 @@
-/* KonaOS native monitor (user/monitor).
+/* KonaOS monitor (user/monitor).
  *
- * Ordinary EXE v2 program linked into the user bank by the unchanged
+ * Ordinary EXE v2 program linked into the process memory by the unchanged
  * loader.  All ordinary input/output goes through the SDK's console
  * functions (the CONSOLE protocol on the standard handles); every
  * memory, port, and system operation goes through the diagnostic
@@ -18,11 +18,9 @@
  * Command surface (case-insensitive hex, 80-character lines):
  *
  *   H / ?             help
- *   R                 system/bank/process information
- *   D addr len        dump the monitor's own bank
- *   DB bank addr len  dump application bank 0-6
- *   M addr value      modify one byte in the monitor's bank
- *   MB bank addr value modify one byte in application bank 0-6
+ *   R                 system/process information
+ *   D addr len        dump the monitor's current map
+ *   M addr value      modify one byte in the monitor's current map
  *   I port            read I/O port 10h-FFh
  *   O port value      write I/O port 10h-FFh
  *   X path [tail]     run a EXE from /system, print its status
@@ -42,28 +40,22 @@
 
 /* Monitor exit statuses; Q uses 0 and the launcher reports the rest. */
 #define MON_EXIT_QUIT    0x0000
-#define MON_EXIT_DIAG    0x0201 /* BANK_INFO/GETINFO unavailable         */
 #define MON_EXIT_CONSOLE 0x0202 /* console driver failed                */
 #define MON_EXIT_INTERNAL 0x0203 /* mon_main returned unexpectedly       */
 #define MON_EXIT_LAUNCH  0x0204 /* launch contract violation (HL != 0)   */
 
 /* Monitor identity resolved at startup. */
-extern unsigned char mon_bank; /* own application bank 0-6            */
-extern unsigned char mon_mask; /* bank-validity mask from BANK_INFO   */
 extern unsigned char mon_line[MON_LINE_MAX];
 
 /* Handlers (each receives the cursor just after the command letter and
  * owns all further parsing; trailing text is rejected as ERR: ARG). */
 void mon_cmd_info(char *cursor);
 void mon_cmd_help(char *cursor);
-void mon_cmd_mem(char *cursor, unsigned char with_bank,
-		 unsigned char modify);
+void mon_cmd_mem(char *cursor, unsigned char modify);
 void mon_cmd_io_in(char *cursor);
 void mon_cmd_io_out(char *cursor);
 void mon_cmd_exec(char *cursor);
 
-/* Parse a bank byte and validate it against the kernel-reported mask. */
-unsigned char mon_scan_bank(char **cursor, unsigned char *bank);
 
 /* Print two/four uppercase hex digits through the console. */
 void mon_put_hex8(unsigned int value);

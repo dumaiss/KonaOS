@@ -1,8 +1,8 @@
-# Native executable format
+# Executable format
 
-## Native image identity
+## Image identity
 
-The supported native container is KEX2 format 4, ABI 2, board 1. [exe.h](../formats/include/exe.h) owns exact packed fields, constants and offsets. The loader interprets file offsets, logical addresses and page counts separately.
+The supported container is KEX2 format 4, ABI 3, board 1. [exe.h](../formats/include/exe.h) owns exact packed fields, constants and offsets. The loader interprets file offsets, logical addresses and page counts separately.
 
 ## Placement and load plan
 
@@ -58,7 +58,7 @@ The file contains a 40-byte header, a primary image, a table of 16-byte segment 
 
 Header: `KEX2`, format/ABI/flags/board, header size, segment count/page total, primary image/BSS sizes, entry offset, stack size, segment-table/primary offsets, exact file size, four zone bytes, stack top and zero reserved field. Segment row: ascending id, kind, image/BSS sizes, zone, zero flags, payload offset, link base and zero reserved word. The [header assertions](../formats/include/exe.h) are the byte-layout reference.
 
-CODE rows bind a CODE zone. DATA rows bind a DATA zone or use zone/base zero for an unbound blob. Entry is `0100h + entry_offset`. Internal loader rejection codes belong to `EXE_EXEC_ERR_*`, not the native carried errno table.
+CODE rows bind a CODE zone. DATA rows bind a DATA zone or use zone/base zero for an unbound blob. Entry is `0100h + entry_offset`. Internal loader rejection codes belong to `EXE_EXEC_ERR_*`, not the carried errno table.
 
 Fields are packed little-endian. Offsets restart at zero in each row.
 
@@ -123,7 +123,7 @@ Permanent handlers and their call/data closure, veneer state and stack cannot be
 
 Header/table rejection precedes child allocation. Later failures can leave partial destination bytes or resources for outer slot rollback, which releases handles/views/objects/pages in ownership order. Source unbind status is ignored. A missing handle immediately after a successful bind returns `EINVAL` without explicit unbind; ordinary reachability of that branch is not established.
 
-The guarded raw-ROM test hook passes NULL zones to a constructor that dereferences them. Use the native EXE loader for a supported launch.
+The guarded raw-ROM test hook passes NULL zones to a constructor that dereferences them. Use the EXE loader for a supported launch.
 
 ## Representable sizes
 
@@ -137,9 +137,9 @@ File offsets/size are 32-bit; target segment sizes/count returns remain constrai
 | [Loader](../kernel/process/exec.c) | Header/row checks, source admission and copy/rollback |
 | [Packer](../tools/exepack.py) | Host validation and payload publication |
 | [Placer](../tools/exeplace.py), [manifest builder](../tools/exemanifest.py) | Permanent/segment placement and link-derived metadata |
-| [Native veneers](../user/sdk/src/mk2/vcall.asm), [banked adapter](../user/sdk/src/mk2/bcall.asm) | CODE activation and return |
-| [Startup](../user/sdk/src/mk2/crt0.asm) | Runtime initialization and exit |
+| [veneers](../user/sdk/src/vcall.asm), [banked adapter](../user/sdk/src/bcall.asm) | CODE activation and return |
+| [Startup](../user/sdk/src/crt0.asm) | Runtime initialization and exit |
 
 ## Further reading
 
-[Memory](memory.md) · [Native ABI](abi.md) · [SDK placement](sdk.md) · [ROMFS container](romfs-format.md)
+[Memory](memory.md) · [ABI](abi.md) · [SDK placement](sdk.md) · [ROMFS container](romfs-format.md)

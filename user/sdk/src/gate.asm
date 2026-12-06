@@ -1,4 +1,4 @@
-; gate.asm: native SDK entry contracts and ordered implementation below.
+; gate.asm: SDK entry contracts and ordered implementation below.
 
 	.module kos_gate
 

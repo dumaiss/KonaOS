@@ -6,7 +6,7 @@ The useful way to think about memory on the Zephyr-80 is to separate three quest
 
 The operating system does not attempt to make the full megabyte look like one contiguous C heap. Ordinary instructions operate on the visible 64 KiB. Storage beyond that view is reached either by copying data or by temporarily substituting pages into selected logical regions. The system uses the same hardware mechanism to reach ROM, switch between the nucleus and an application, expose resident drivers and overlay parts of a program. Those uses have different lifetimes and constraints, despite being implemented with the same mapper.
 
-This chapter follows that mechanism from the hardware upwards. The [native execution overview](architecture.md#5-from-shell-to-child-and-back) explains the process lifecycle; the [ABI](abi.md) defines the callable interfaces. Here the concern is what those operations mean for memory visibility and why their ordering matters.
+This chapter follows that mechanism from the hardware upwards. The [execution overview](architecture.md#5-from-shell-to-child-and-back) explains the process lifecycle; the [ABI](abi.md) defines the callable interfaces. Here the concern is what those operations mean for memory visibility and why their ordering matters.
 
 ## Physical pages and contexts
 
@@ -61,7 +61,7 @@ The converse is equally important: two consecutive logical regions can select co
 
 A context change does not suspend the CPU. After the instruction selecting the new context, the CPU fetches the next instruction at its current PC. A routine that changes mappings must be able to continue executing at that address, and any stack or data it needs must remain reachable as well.
 
-By mapping physical page `7Fh` in the highest region of both contexts, KonaOS creates a place for code and state that survive a complete change of context. The common page is not a privileged protection region. A trusted native program can address it, and the mapper does not enforce a distinction between kernel and application mode. Its purpose is continuity of execution, not isolation.
+By mapping physical page `7Fh` in the highest region of both contexts, KonaOS creates a place for code and state that survive a complete change of context. The common page is not a privileged protection region. A trusted program can address it, and the mapper does not enforce a distinction between kernel and application mode. Its purpose is continuity of execution, not isolation.
 
 Page zero solves a different problem. The Z80 enters RST and NMI handlers at fixed low addresses, irrespective of the active DAT. Every executable page-zero image needs the appropriate low stubs so that those entries can transfer control to their common destinations. Sharing the high page alone would not be sufficient: the CPU must first reach it from the correct low vector.
 
@@ -101,7 +101,7 @@ A driver call changes the meaning of the cold and copy-window addresses. The dri
 
 The page allocator accounts for physical SRAM, not the currently selected logical map. A suspended parent's pages do not become free when a child is running. A driver's pages do not cease to exist when the system selects cold code. Likewise, temporarily displaying a process object in a copy window does not transfer its ownership to the nucleus.
 
-The reserved nucleus pages cannot be allocated to a process. A native process holds seven primary pages and may own additional lists of pages through XMEM objects. Process exit is an ownership operation, not merely a mapping operation: the kernel must retire the records that refer to those pages before returning them to the allocator. Otherwise a valid-looking mapping descriptor could expose pages already reassigned to another object.
+The reserved nucleus pages cannot be allocated to a process. A process holds seven primary pages and may own additional lists of pages through XMEM objects. Process exit is an ownership operation, not merely a mapping operation: the kernel must retire the records that refer to those pages before returning them to the allocator. Otherwise a valid-looking mapping descriptor could expose pages already reassigned to another object.
 
 ## Object and view admission
 
@@ -240,7 +240,7 @@ sequenceDiagram
     Note over Set0,Set1: Entries 1–2 retain pages 41h, 42h throughout
 ```
 
-The veneer resides outside the window. It retains the caller's mapping and return information in a bounded frame, switches the pair and calls the target. On the way back it restores the pair before returning to the old address. The limit is **eight outstanding cold-call frames** (`COLD_DEPTH` in [cold_call.asm](../kernel/memory/mk2/cold_call.asm)). Each nested veneer call uses one frame; attempting a ninth call panics. Cold data has the same visibility restriction as cold code: an address into the old set may silently designate unrelated bytes in the new one. A cross-set call must therefore use stable data rather than export an ordinary pointer into a displaced set. A call from a driver has a stronger restriction because it occupies the cold window itself.
+The veneer resides outside the window. It retains the caller's mapping and return information in a bounded frame, switches the pair and calls the target. On the way back it restores the pair before returning to the old address. The limit is **eight outstanding cold-call frames** (`COLD_DEPTH` in [cold_call.asm](../kernel/memory/cold_call.asm)). Each nested veneer call uses one frame; attempting a ninth call panics. Cold data has the same visibility restriction as cold code: an address into the old set may silently designate unrelated bytes in the new one. A cross-set call must therefore use stable data rather than export an ordinary pointer into a displaced set. A call from a driver has a stronger restriction because it occupies the cold window itself.
 
 ### Copy windows: accessing two physical pages without moving the CPU
 
@@ -327,7 +327,7 @@ RT route release resets vector/owner but does not itself stop the IOC clock. Tea
 
 ### Configured limits
 
-The packed common region spans `E000h–EBFFh`, giving it a 3072-byte ceiling in the [memory layout](../platform/zephyr80mk2/private/memory.h). The driver hot tier spans 32 KiB, the boot/bulk tier 24 KiB, and the mapped page-zero data tier 7936 bytes. These are region extents, not per-driver allocations; the per-driver split comes from the driver plan, as described in [Domain and cache storage](devices.md#domain-and-cache-storage).
+The packed common region spans `E000h–EBFFh`, giving it a 3072-byte ceiling in the [memory layout](../platform/zephyr80/private/memory.h). The driver hot tier spans 32 KiB, the boot/bulk tier 24 KiB, and the mapped page-zero data tier 7936 bytes. These are region extents, not per-driver allocations; the per-driver split comes from the driver plan, as described in [Domain and cache storage](devices.md#domain-and-cache-storage).
 
 The residency checker verifies stack/remap compatibility, fixed/cold regions, external data references and the packed-common ceiling. Page sizes and stack reservations do not establish universal call-chain timing.
 
@@ -335,17 +335,17 @@ The residency checker verifies stack/remap compatibility, fixed/cold regions, ex
 
 Use the build's [layout checker](../tools/mapcheck.py) output and the generated `drivers.plan.json` from [modpack](../tools/modpack.py) for the selected image's usage and capacity figures. These change with code and driver selection. Packed-common space and driver-hot space are separate budgets; spare capacity in one does not increase the other.
 
-The [dated layout evidence](validation/2026-12-04-mk2-simulator-retirement.md) records a particular validated image. Its measurements describe that image, not the current build or an architectural limit.
+The build reports usage and remaining capacity for the selected image; these measurements are not architectural limits.
 
 ## Implementation locator
 
 | Source | Responsibility |
 |---|---|
-| [Page allocator](../kernel/memory/mk2/pages.c) | Physical ownership and capacity |
-| [DAT operations](../kernel/memory/mk2/map_ops.inc), [DAT implementation](../kernel/memory/mk2/dat_map.asm) | Mirror/cache programming |
-| [Copy primitives](../kernel/memory/mk2/page_copy.asm) | Windows, fixed scratch and driver copy stack |
-| [View metadata](../kernel/memory/mk2/view.c), [view transition](../kernel/memory/mk2/view_ops.asm), [XMEM](../kernel/syscall/xmem.c) | Objects, descriptors, activations and cleanup |
-| [Cold calls](../kernel/memory/mk2/cold_call.asm) | Fixed veneers/software frames |
+| [Page allocator](../kernel/memory/pages.c) | Physical ownership and capacity |
+| [DAT operations](../kernel/memory/map_ops.inc), [DAT implementation](../kernel/memory/dat_map.asm) | Mirror/cache programming |
+| [Copy primitives](../kernel/memory/page_copy.asm) | Windows, fixed scratch and driver copy stack |
+| [View metadata](../kernel/memory/view.c), [view transition](../kernel/memory/view_ops.asm), [XMEM](../kernel/syscall/xmem.c) | Objects, descriptors, activations and cleanup |
+| [Cold calls](../kernel/memory/cold_call.asm) | Fixed veneers/software frames |
 | [Syscall gate](../kernel/syscall/entry.asm), [IRQ entry](../kernel/irq/entry.asm), [event return](../kernel/event/event_common.asm) | SP/IFF/context ordering |
 | [Layout checker](../tools/mapcheck.py), [image packer](../tools/pack_image.py) | Linked geometry validation |
 

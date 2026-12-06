@@ -1,5 +1,5 @@
 /**
- * xmem.c: native SDK implementation/contracts. Public declarations own
+ * xmem.c: SDK implementation/contracts. Public declarations own
  * caller-facing behavior; definitions document local state and ordering.
  */
 
@@ -78,7 +78,7 @@ int xwrite(unsigned int handle, unsigned long offset,
 }
 
 /**
- *  Require nonnull writable native info record, else EINVAL; invoke INFO using
+ *  Require nonnull writable info record, else EINVAL; invoke INFO using
  * shared scratch.
  * @see user/sdk/include/kos/xmem.h for caller contract.
  */

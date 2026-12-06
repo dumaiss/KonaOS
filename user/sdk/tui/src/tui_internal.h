@@ -61,7 +61,7 @@ _Static_assert((TUI_STRIDE & 1u) == 0u, "TUI_STRIDE must be even");
 #define TUI_WINDOW_STACK_MAX 4u
 
 /**
- * Library-owned singleton native private layout shared with tui_text/tui_scroll assembly
+ * Library-owned singleton private layout shared with tui_text/tui_scroll assembly
  * offsets. Lifecycle owns initialized/geometry/generation; model calls own window/cursor/style;
  * flush owns physical tracking/render_support. Four rectangle-only saved windows and saturating
  * transaction depth do not snapshot style/cursor. Shared buffers/state prohibit reentrant/event-
@@ -94,7 +94,7 @@ struct tui_state {
 };
 
 /**
- * Library-owned singleton native private layout shared with tui_text/tui_scroll assembly
+ * Library-owned singleton private layout shared with tui_text/tui_scroll assembly
  * offsets. Lifecycle owns initialized/geometry/generation; model calls own window/cursor/style;
  * flush owns physical tracking/render_support. Four rectangle-only saved windows and saturating
  * transaction depth do not snapshot style/cursor. Shared buffers/state prohibit reentrant/event-

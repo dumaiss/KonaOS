@@ -36,8 +36,8 @@
     "exe-seg-payload.exe",
     "exe-seg-id.exe",
     "exe-seg-flags.exe",
-    "exe-board-mk2.exe",
-    "exe-mk2-format.exe"
+    "exe-invalid-board.exe",
+    "exe-invalid-format.exe"
   ],
   "cflags": [
     "-DKOS_PROCESS_SELFTEST=1"

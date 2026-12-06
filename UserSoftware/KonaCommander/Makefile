@@ -50,7 +50,7 @@ EXE_CFLAGS += --opt-code-size --max-allocs-per-node 50000
 # formatting only printf reaches: they take the far segment.  The serial
 # link (kc_serial.c) stays resident: it polls the port while the PC is
 # sending.  The pins leave the resident zone room for a one-line change.
-# On Zephyr-80 Mk2 resident is permanent and the far segment is the CODE
+# On Zephyr-80 resident is permanent and the far segment is the CODE
 # segment `cold` of a CODE zone over pages 4-5, beside `ui`, which takes
 # what the placer moves out of permanent code.
 KC_PIN_RESIDENT := libtui.lib(tui_mouse.rel)=permanent:libtui.lib(tui_key.rel)=permanent:libkos.lib(key.rel)=permanent

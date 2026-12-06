@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Native shell host tests.
+"""shell host tests.
 
 The shell (`user/shell/`) is an ordinary EXE, so its parts are exercised
 the way any program's are: the linked image runs in the host Z80 with
@@ -10,7 +10,7 @@ Covered here:
   `shell_serialize` wrote, empty words and all three quoting forms
   included;
 * path translation and display, every case of the shell's syntax;
-* the native error table;
+* the error table;
 * the artifact: one packed EXE of the SDK rule, no far segments, not
   staged into any system file.
 
@@ -43,11 +43,11 @@ def signed(value):
     """A 16-bit DE result read back as the `int` the callee returned."""
     return value - 0x10000 if value >= 0x8000 else value
 
-SHELL_OBJDIR = os.path.join("build-mk2", "sys", "user", "shell")
+SHELL_OBJDIR = os.path.join("build", "sys", "user", "shell")
 SHELL_JSON = os.path.join(SHELL_OBJDIR, "shell.json")
 SHELL_MAP = os.path.join(SHELL_OBJDIR, "shell.map")
 SHELL_REPORT = os.path.join(SHELL_OBJDIR, "shell.report.json")
-SHELL_STAGED = os.path.join("build-mk2", "sys", "modules", "shell.exe")
+SHELL_STAGED = os.path.join("build", "sys", "modules", "shell.exe")
 
 # The shell's own members (one file per part) and the SDK members it has
 # no business in: the segment and extended-memory calls, and the
@@ -99,7 +99,7 @@ class ShellImage(unittest.TestCase):
     def setUpClass(cls):
         if not os.path.exists(os.path.join(ROOT, SHELL_JSON)):
             raise AssertionError("shell.exe has not been built")
-        manifest = exepack.load_manifest(os.path.join(ROOT, SHELL_JSON), board="mk2")
+        manifest = exepack.load_manifest(os.path.join(ROOT, SHELL_JSON))
         ihx_path = os.path.join(ROOT, SHELL_OBJDIR, manifest["input"])
         cls.image = ihx.parse_ihx(Path(ihx_path).read_text())
         cls.manifest = manifest
@@ -380,7 +380,7 @@ class TestShellPathSyntax(ShellImage):
 
 
 class TestShellErrorTable(ShellImage):
-    """The native error table (requirement 8)."""
+    """The error table (requirement 8)."""
 
     TABLE = (
         (0x01, "not implemented"),
@@ -406,7 +406,7 @@ class TestShellErrorTable(ShellImage):
         (0x18, "built for another board"),
     )
 
-    def test_every_native_code_has_its_message(self):
+    def test_every_code_has_its_message(self):
         z, bank = self.load()
         for code, text in self.TABLE:
             pointer = self.call(z, "_shell_strerror", hl=code)

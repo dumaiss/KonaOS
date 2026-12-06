@@ -1,4 +1,4 @@
-; KonaOS Mk2 native syscall gate and dispatch boundary.
+; KonaOS syscall gate and dispatch boundary.
 ; RST 30h enters from the working context: A is the syscall number, HL the
 ; page-zero argument block and SP the caller stack. The gate saves exact
 ; IFF/SP/mapping state, switches to its common stack before selecting the
@@ -17,7 +17,7 @@
 	.globl kos_syscall_dispatch
 	.globl __kos_mode_fault
 	.globl kos_gate_saved_sp
-	.globl kos_gate_saved_latch
+	.globl kos_gate_saved_context
 	.globl kos_gate_result_hl
 	.globl kos_gate_result_a
 	.globl kos_gate_result_c
@@ -105,7 +105,7 @@ entry_iff1:
 
 	; Preserve the caller image and lend its page zero at system entry 0.
 	; A system-context caller takes the common fatal path.
-	KOS_MAP_GATE_ENTER kos_gate_saved_latch, __kos_mode_fault
+	KOS_MAP_GATE_ENTER kos_gate_saved_context, __kos_mode_fault
 
 	; The body runs under the caller's interrupt state: the CTC holds one
 	; interrupt, so a body that ran masked for longer than two ticks would
@@ -152,7 +152,7 @@ entry_iff1:
 	; Back to the caller's exact mapping (common code; the next
 	; instructions are fetched from memory mapped in both).
 	; Phase 4: restore mapping before caller SP and optional event delivery.
-	ld	a,(kos_gate_saved_latch)
+	ld	a,(kos_gate_saved_context)
 	KOS_MAP_RESTORE
 
 	; Restore the exact caller SP; the caller stack is visible again.

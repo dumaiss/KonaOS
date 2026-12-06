@@ -1,7 +1,7 @@
 /* KonaOS EXE v2 loader-outcome probe (test only).
  *
  * Run by the process selftest after it has written a marker
- * into this program's bank outside its image, BSS and stack, and after it
+ * into this program's page0 outside its image, BSS and stack, and after it
  * has dirtied the whole BSS range.  The program proves the 4.8 rule
  * from inside the child:
  *
@@ -9,12 +9,12 @@
  *     whole range first, so a surviving zero can only come from the
  *     loader's BSS clear);
  *   - the image arrived intact (a constant sentinel);
- *   - the bank was NOT cleared (the marker outside image/BSS/stack is
+ *   - the page0 was NOT cleared (the marker outside image/BSS/stack is
  *     still there);
  *   - the startup block is present (GETINFO reports the identity).
  *
  * The console lines are for hardware transcripts; the exit status
- * (PASS | bank) is what the selftest asserts.
+ * (PASS | page0) is what the selftest asserts.
  */
 
 #include "kos.h"
@@ -59,6 +59,6 @@ int main(void)
 		z2_fail(KOS_PCST_Z2_FAIL_MARK);
 	}
 	(void)console_write(ok_line, (unsigned int)(sizeof(ok_line) - 1u));
-	exit(KOS_PCST_EXE2_PASS | info.bank);
+	exit(KOS_PCST_EXE2_PASS | info.page0);
 	return 0; /* unreachable */
 }

@@ -28,14 +28,14 @@ import time
 
 BANNER = (
     b"KonaOS 0.0\r\n"
-    b"platform: Zephyr-80 Mk2\r\n"
+    b"platform: Zephyr-80\r\n"
     b"kernel entry: OK\r\n"
     b"serial: OK\r\n"
 )
 CONSOLE_DRIVER_OK = b"console: driver OK\r\n"
 
 MONITOR_PROMPT = b"Z80> "
-MONITOR_BANNER = b"KonaOS native monitor"
+MONITOR_BANNER = b"KonaOS monitor"
 
 # A failed console bind/unbound marker is fatal. Normal mode otherwise accepts
 # an intact early banner plus quiet window or stronger serial monitor markers;
@@ -52,7 +52,7 @@ MODULE_UNAVAILABLE = b": unavailable 0x"
 
 # --- console-serial variant --------------------------------------------------
 CONSOLE_SERIAL_SYSINFO = \
-    b"system: abi 01 app 00 os 00 common E000 kernel-bank 00 romfs 00\r\n"
+    b"system: abi 02 common E000\r\n"
 
 
 def _serial_result(data):
@@ -100,7 +100,7 @@ def _production_result(data, quiet_elapsed):
 # Host sync the smoke image waits for before the banner (bench quirk: the
 # board's reset line also resets the USB bridge, so the board must not
 # print until the host has reopened its port).  Mirrors
-# KOS_SMOKE_HOST_SYNC_FIRST/SECOND in platform/zephyr80mk2/public/
+# KOS_SMOKE_HOST_SYNC_FIRST/SECOND in platform/zephyr80/public/
 # hardware.{h,inc}).
 IOC_HOST_SYNC = b"\xaa\x55"
 

@@ -1,5 +1,5 @@
 /**
- * stdio.h: native SDK implementation/contracts. Public declarations own
+ * stdio.h: SDK implementation/contracts. Public declarations own
  * caller-facing behavior; definitions document local state and ordering.
  */
 
@@ -22,7 +22,7 @@ typedef unsigned int size_t;
 #ifndef EOF
 /**
  * Negative byte-I/O sentinel for end/error; inspect feof/ferror to
- * distinguish. It is not a native errno.
+ * distinguish. It is not a errno.
  */
 #define EOF (-1)
 #endif

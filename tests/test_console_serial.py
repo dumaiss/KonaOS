@@ -28,7 +28,7 @@ by tests/test_console_acceptance.py.
 The serial configuration is a build selection, and its outcome is the
 shell's prompt on the serial lane.
 
-The named native build artifacts are required prerequisites.
+The named build artifacts are required prerequisites.
 """
 
 import json
@@ -59,7 +59,7 @@ DRIVER_SET = (("sio.mod", 1), ("ioc.mod", 5), ("hid.mod", 4),
 
 CONSOLE_DRIVER_OK = b"console: driver OK\r\n"
 SERIAL_SYSINFO = \
-    b"system: abi 01 app 00 os 00 common E000 kernel-bank 00 romfs 00\r\n"
+    b"system: abi 02 common E000\r\n"
 # The executive's dispatch counters, one line below the platform rows:
 # nothing unexpected or unclaimed, and the last source dispatched is the
 # timer driver's tick (IRQ_CTC2, 2), the one interrupt the image runs

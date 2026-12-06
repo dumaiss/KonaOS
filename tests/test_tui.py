@@ -17,7 +17,7 @@ These tests pin the screen engine:
 * a core-only probe omits the key, region, style, window and widget members;
 * `hello.exe` links no TUI member or symbol.
 
-The named native build artifacts are required prerequisites.
+The named build artifacts are required prerequisites.
 """
 
 import os
@@ -30,21 +30,21 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 
 TUI_HEADER = os.path.join("user", "sdk", "include", "tui.h")
-LIBTUI = os.path.join("build-mk2", "sys", "user", "sdk", "libtui.lib")
+LIBTUI = os.path.join("build", "sys", "user", "sdk", "libtui.lib")
 WIDGET_HEADER = os.path.join("user", "sdk", "include", "tui_widgets.h")
-LIBTUI_WIDGETS = os.path.join("build-mk2", "sys", "user", "sdk", "libtui_widgets.lib")
-TUI_TEST_DIR = os.path.join("build-mk2", "sys", "user", "tui_test")
+LIBTUI_WIDGETS = os.path.join("build", "sys", "user", "sdk", "libtui_widgets.lib")
+TUI_TEST_DIR = os.path.join("build", "sys", "user", "tui_test")
 TUI_TEST_LK = os.path.join(TUI_TEST_DIR, "tui_test.lk")
 TUI_TEST_MAP = os.path.join(TUI_TEST_DIR, "tui_test.map")
-HELLO_DIR = os.path.join("build-mk2", "sys", "user", "hello")
+HELLO_DIR = os.path.join("build", "sys", "user", "hello")
 HELLO_LK = os.path.join(HELLO_DIR, "hello.lk")
 HELLO_MAP = os.path.join(HELLO_DIR, "hello.map")
-DIALOG_MAP = os.path.join("build-mk2", "sys", "user", "tui_dialog", "tui_dialog.map")
-MPROBE_MAP = os.path.join("build-mk2", "sys", "user", "tui_mprobe", "tui_mprobe.map")
-CORE_PROBE_DIR = os.path.join("build-mk2", "sys", "user", "tui_core_probe")
+DIALOG_MAP = os.path.join("build", "sys", "user", "tui_dialog", "tui_dialog.map")
+MPROBE_MAP = os.path.join("build", "sys", "user", "tui_mprobe", "tui_mprobe.map")
+CORE_PROBE_DIR = os.path.join("build", "sys", "user", "tui_core_probe")
 CORE_PROBE_LK = os.path.join(CORE_PROBE_DIR, "tui_core_probe.lk")
 CORE_PROBE_MAP = os.path.join(CORE_PROBE_DIR, "tui_core_probe.map")
-WIDGET_PROBE_DIR = os.path.join("build-mk2", "sys", "user", "tui_widget_probe")
+WIDGET_PROBE_DIR = os.path.join("build", "sys", "user", "tui_widget_probe")
 WIDGET_PROBE_LK = os.path.join(WIDGET_PROBE_DIR, "tui_widget_probe.lk")
 WIDGET_PROBE_MAP = os.path.join(WIDGET_PROBE_DIR, "tui_widget_probe.map")
 
@@ -421,15 +421,15 @@ class TestTuiLink(unittest.TestCase):
             if not os.path.isfile(os.path.join(ROOT, path)):
                 raise AssertionError(
                     "%s has not been built; run "
-                    "make build-mk2/sys/user/tui_test.exe" % path)
+                    "make build/sys/user/tui_test.exe" % path)
         cls.symbols = _symbols(TUI_TEST_MAP)
         cls.lk = _read(TUI_TEST_LK).splitlines()
 
     def test_program_objects_precede_the_named_archives_and_libkos(self):
-        object_line = "build-mk2/sys/user/tui_test/tui_test.rel"
-        widget_line = "-l build-mk2/sys/user/sdk/libtui_widgets.lib"
-        tui_line = "-l build-mk2/sys/user/sdk/libtui.lib"
-        kos_line = "-l build-mk2/sys/user/sdk/libkos.lib"
+        object_line = "build/sys/user/tui_test/tui_test.rel"
+        widget_line = "-l build/sys/user/sdk/libtui_widgets.lib"
+        tui_line = "-l build/sys/user/sdk/libtui.lib"
+        kos_line = "-l build/sys/user/sdk/libkos.lib"
         for line in (object_line, widget_line, tui_line, kos_line):
             self.assertIn(line, self.lk)
         self.assertLess(self.lk.index(object_line),
@@ -497,8 +497,8 @@ class TestTuiLink(unittest.TestCase):
         for path in (HELLO_LK, HELLO_MAP):
             if not os.path.isfile(os.path.join(ROOT, path)):
                 self.fail("%s has not been built; run "
-                              "make build-mk2/sys/user/hello.exe" % path)
-        self.assertNotIn("-l build-mk2/sys/user/sdk/libtui.lib",
+                              "make build/sys/user/hello.exe" % path)
+        self.assertNotIn("-l build/sys/user/sdk/libtui.lib",
                          _read(HELLO_LK).splitlines())
         symbols = _symbols(HELLO_MAP)
         modules = _linked_modules(symbols)
@@ -617,7 +617,7 @@ class TestTuiProbeLinks(unittest.TestCase):
             self.assertNotIn(symbol, self.core_symbols)
         for module in WIDGET_MEMBERS:
             self.assertNotIn(module[:-4], modules)
-        self.assertNotIn("-l build-mk2/sys/user/sdk/libtui_widgets.lib",
+        self.assertNotIn("-l build/sys/user/sdk/libtui_widgets.lib",
                          _read(os.path.join(ROOT, CORE_PROBE_LK)).splitlines())
 
     def test_widget_probe_links_only_render_members(self):
@@ -632,8 +632,8 @@ class TestTuiProbeLinks(unittest.TestCase):
                        "_tui_confirm"):
             self.assertNotIn(symbol, self.widget_symbols)
         lk = _read(os.path.join(ROOT, WIDGET_PROBE_LK)).splitlines()
-        self.assertLess(lk.index("-l build-mk2/sys/user/sdk/libtui_widgets.lib"),
-                        lk.index("-l build-mk2/sys/user/sdk/libtui.lib"))
+        self.assertLess(lk.index("-l build/sys/user/sdk/libtui_widgets.lib"),
+                        lk.index("-l build/sys/user/sdk/libtui.lib"))
 
     def test_a_program_without_the_mouse_links_no_mouse_code(self):
         """tui_dialog uses the runners but never enables the mouse: it

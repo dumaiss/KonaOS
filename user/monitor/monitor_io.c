@@ -1,9 +1,9 @@
-/* KonaOS native monitor: I/O port commands (I/O).
+/* KonaOS monitor: I/O port commands (I/O).
  *
- * Ports 00h-0Fh alias the banking latch on Zephyr-80 and are rejected by
+ * Ports 00h-0Fh program the DAT mapper and are rejected by
  * both this program and SYS_DIAG_IO_IN/OUT; the monitor reports them as
  * ERR: ARG before issuing the syscall.  All other 8-bit ports go through
- * the diagnostic boundary, which never changes the selected bank.
+ * the diagnostic boundary, which never changes the current map.
  */
 
 #include "monitor.h"
@@ -23,7 +23,7 @@ void mon_cmd_io_in(char *cursor)
 		return;
 	}
 	if (port < KOS_DIAG_IO_PORT_MIN) {
-		zrt_status_err_arg(); /* latch alias: refused, not executed */
+		zrt_status_err_arg(); /* mapper port: refused, not executed */
 		return;
 	}
 	req.port = (unsigned char)port;
@@ -51,7 +51,7 @@ void mon_cmd_io_out(char *cursor)
 		return;
 	}
 	if (port < KOS_DIAG_IO_PORT_MIN) {
-		zrt_status_err_arg(); /* latch alias: refused, not executed */
+		zrt_status_err_arg(); /* mapper port: refused, not executed */
 		return;
 	}
 	req.port = (unsigned char)port;

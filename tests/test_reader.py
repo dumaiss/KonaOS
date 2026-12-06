@@ -33,11 +33,11 @@ HOST = os.path.join(READER, "host")
 HOST_INC = os.path.join(HOST, "include")
 SDK_SRC = os.path.join(ROOT, "user", "sdk", "src")
 SDK_INC = os.path.join(ROOT, "user", "sdk", "include")
-READERTEST = os.path.join(ROOT, "build-mk2", "sys", "user", "readertest.exe")
-READERMAP = os.path.join(ROOT, "build-mk2", "sys", "user", "readermap.exe")
-READERTEST_MAP = os.path.join(ROOT, "build-mk2", "sys", "user", "readertest",
+READERTEST = os.path.join(ROOT, "build", "sys", "user", "readertest.exe")
+READERMAP = os.path.join(ROOT, "build", "sys", "user", "readermap.exe")
+READERTEST_MAP = os.path.join(ROOT, "build", "sys", "user", "readertest",
                               "readertest.map")
-READERMAP_MAP = os.path.join(ROOT, "build-mk2", "sys", "user", "readermap",
+READERMAP_MAP = os.path.join(ROOT, "build", "sys", "user", "readermap",
                              "readermap.map")
 
 CARD_DAT = os.path.join(FIXTURES, "card.dat")
@@ -60,7 +60,7 @@ class TestReaderFixtures(unittest.TestCase):
 
     def test_the_sealed_container_holds_the_card_fixture(self):
         self.assertEqual(_digest(READER_KPR), KPR_SHA)
-        kres = os.path.join(ROOT, "build-mk2", "sys", "host", "kres")
+        kres = os.path.join(ROOT, "build", "sys", "host", "kres")
         if not os.path.isfile(kres):
             subprocess.run(["make", "kres-host"], check=True, cwd=ROOT,
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)

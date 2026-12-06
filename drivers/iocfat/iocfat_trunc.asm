@@ -120,7 +120,7 @@ tr_copy_down:
 ;   HL visible frame with object and 32-bit target; current
 ;   generation/write permissions required.
 ; Exit:
-;   DE 0 no-op/success or native negative error; IX preserved. No grow;
+;   DE 0 no-op/success or negative error; IX preserved. No grow;
 ;   cache invalidated only after successful status.
 ; Clobbers:
 ;   AF/BC/DE/HL and callback caller-saved registers may change; no

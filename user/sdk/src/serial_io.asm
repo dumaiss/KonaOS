@@ -1,4 +1,4 @@
-; serial_io.asm: native SDK entry contracts and ordered implementation below.
+; serial_io.asm: SDK entry contracts and ordered implementation below.
 
 	.module serial_io
 	.globl _serial_rts

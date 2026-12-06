@@ -1,4 +1,4 @@
-; sound_out.asm: native SDK entry contracts and ordered implementation below.
+; sound_out.asm: SDK entry contracts and ordered implementation below.
 
 	.module sound_out
 	.globl _sound_out

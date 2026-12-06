@@ -1,4 +1,4 @@
-/* Mk2 test-owned DATA/blob, filesystem-to-view and whole-file outcomes. */
+/* test-owned DATA/blob, filesystem-to-view and whole-file outcomes. */
 #include "kos.h"
 #include "zones.h"
 

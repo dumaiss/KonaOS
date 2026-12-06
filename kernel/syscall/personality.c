@@ -1,10 +1,10 @@
 /*
- * KonaOS SYS_PERSONALITY (Zephyr-80 Mk2, abi/kos/xmem.h, docs/abi.md
+ * KonaOS SYS_PERSONALITY (Zephyr-80, abi/kos/xmem.h, docs/abi.md
  * section 8.4, architecture 2.7.6): the one-way handoff to another
  * machine whose 64 KiB space the program built in its object pages.
  * The body runs in cold set 1, beside the object table it resolves the
  * records through (kos_xmem_page); the switch that maps the pages and
- * jumps is fixed-region code (kernel/memory/mk2/dat_map.asm).
+ * jumps is fixed-region code (kernel/memory/dat_map.asm).
  */
 
 #include "kos/syscall.h"
@@ -14,7 +14,7 @@
 #include "kos/protocol.h"
 #include "kos/ksound.h"
 #include "process.h"
-#include "kernel/memory/mk2/pages.h"
+#include "kernel/memory/pages.h"
 #include "kernel/ipc/ipc.h"
 #include "kernel/irq/irq_private.h"
 #include "kernel/syscall/rt.h"

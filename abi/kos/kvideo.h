@@ -1,4 +1,4 @@
-/* KonaOS VIDEO driver direct-graphics ABI (public native ABI).
+/* KonaOS VIDEO driver direct-graphics ABI (public ABI).
  *
  * `/dev/video` (driver class 2, protocol type VIDEO (2)) and the reply
  * record of KVIDEO_OP_DIRECT_INFO (the op number lives in
@@ -22,7 +22,7 @@
  * Nineteen-byte direct VIDEO capability/port snapshot. Exclusive holder alone
  * may query/use backend ports; version/backend/flags/VRAM and initial
  * configuration describe hardware interface, not ownership transfer. Remaining
- * payload bytes are outside this record. Native SDCC layout is packed without
+ * payload bytes are outside this record. SDCC layout is packed without
  * inserted field padding; multibyte fields are little-endian. Size/offset assertions pin layout where present. This record owns no allocation.
  */
 struct kvideo_direct_info {

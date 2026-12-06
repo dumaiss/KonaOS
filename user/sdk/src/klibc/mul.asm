@@ -1,4 +1,4 @@
-; mul.asm: native SDK entry contracts and ordered implementation below.
+; mul.asm: SDK entry contracts and ordered implementation below.
 
 	.module kos_mul
 

@@ -3,8 +3,8 @@
 
 `make sdk` runs this tool; it lays out
 
-    build-mk2/sys/kos-sdk-<version>-mk2/
-      VERSION          "<version> abi <n>", n = EXE_MK2_ABI_VERSION
+    build/sys/kos-sdk-<version>/
+      VERSION          "<version> abi <n>", n = EXE_ABI_VERSION
       include/         kos.h, tui.h, kos/*.h, klibc/*.h, and every abi/kos/
                        header they include (copied with their include
                        paths: "kos/…" and "klibc/…" resolve inside the
@@ -17,13 +17,11 @@
                        PCM, libsnd's snd_pcm_*); kres, the KRES
                        container tool, an executable for the build host
       mk/kos.mk        the standalone build rules
-      mk/board.mk      the CPU board the libraries are built for
-                       (KOS_BOARD): every program is packed for it
       template/        Makefile + hello.c
       examples/        hello, fardemo (__banked), files (open/read/list),
                        fardata (bound DATA and independent CODE views),
                        tui_demo, tui_keys, tui_dialog, tui_mouse, gfx_mouse
-      docs/            sdk.md, tui.md, exe-format.md
+      docs/            sdk.md, tui-sdk.md, exe-format.md
 
 Nothing in the tree names a path outside it: every copied file is checked
 (the docs are the tree's documentation and describe the OS tree too, so
@@ -31,7 +29,7 @@ they are exempt), and the header closure is proved complete by resolving
 every quoted include the way SDCC will.
 
 Usage:
-    sdkpack.py --version V [--board mk2] --libkos FILE --libtui FILE
+    sdkpack.py --version V --libkos FILE --libtui FILE
                --libtui-wide FILE --libtui-widgets FILE --libgfx FILE
                --libkres FILE --crt0 FILE --kres FILE [--root DIR]
                [--out DIR] [--tar FILE]
@@ -50,10 +48,9 @@ import sys
 import tarfile
 from pathlib import Path
 
-BOARDS = ("mk2",)
 TOOL_FILES = ("exepack.py", "exemanifest.py", "exeplace.py", "ihx.py", "kimg.py", "kimglz.py",
               "exerun.py", "pcmconv.py")
-DOC_FILES = ("sdk.md", "tui.md", "exe-format.md")
+DOC_FILES = ("sdk.md", "exe-format.md")
 SDK_INCLUDE = "user/sdk/include"
 SDK_TEMPLATE = "user/sdk/template"
 SDK_EXAMPLES = "user/sdk/examples"
@@ -63,7 +60,7 @@ ABI_ROOT = "abi"
 FORBIDDEN = ("abi/", "user/sdk")
 
 INCLUDE_RE = re.compile(r'#\s*include\s+"([^"]+)"')
-ABI_RE = re.compile(r"^\s*#define\s+EXE_MK2_ABI_VERSION\s+(\d+)\s*u?\s*$", re.M)
+ABI_RE = re.compile(r"^\s*#define\s+EXE_ABI_VERSION\s+(\d+)\s*u?\s*$", re.M)
 
 
 class PackError(Exception):
@@ -72,13 +69,13 @@ class PackError(Exception):
 
 
 def abi_version(header_text):
-    """Return EXE_MK2_ABI_VERSION parsed from borrowed format-header text.
+    """Return EXE_ABI_VERSION parsed from borrowed format-header text.
 
     Raise PackError if the decimal #define pattern is absent; first match wins.
     No file access or input mutation."""
     match = ABI_RE.search(header_text)
     if match is None:
-        raise PackError("formats/include/exe.h defines no EXE_MK2_ABI_VERSION")
+        raise PackError("formats/include/exe.h defines no EXE_ABI_VERSION")
     return int(match.group(1))
 
 
@@ -204,22 +201,14 @@ def tree_files(root, headers, abi, libkos, libtui, libtui_wide,
     return files
 
 
-def board_mk(board):
-    """Return makefile text setting KOS_BOARD to board, without validating it."""
-    return ("# The CPU board this SDK's libraries are built for: mk/kos.mk\n"
-            "# compiles and packs every program for it.\n"
-            "KOS_BOARD := %s\n" % board)
-
-
 def build_tree(root, out, version, libkos, libtui, libtui_wide,
-               libtui_widgets, libgfx, libkres, libsnd, crt0, kres,
-               board="mk2"):
+               libtui_widgets, libgfx, libkres, libsnd, crt0, kres):
     """Validate inputs, replace out and populate a standalone SDK tree.
 
     Args:
         root: Repository root path.
         out: Destination tree; an existing tree is recursively deleted.
-        version: Text written to VERSION with parsed native ABI number.
+        version: Text written to VERSION with parsed ABI number.
         libkos: Built base SDK archive path.
         libtui: Default-grid TUI archive path.
         libtui_wide: Wide-grid TUI archive path.
@@ -227,13 +216,12 @@ def build_tree(root, out, version, libkos, libtui, libtui_wide,
         libgfx: Graphics archive path.
         libkres: Resource archive path.
         libsnd: Sound archive path.
-        crt0: Native startup object path.
+        crt0: startup object path.
         kres: Host KRES executable path.
-        board: Supported board name, default mk2.
     Returns:
-        list[str]: VERSION, board makefile and copied destinations in source-list order.
+        list[str]: VERSION and copied destinations in source-list order.
     Raises:
-        PackError: Unsupported board, missing input/include closure, or copied
+        PackError: Missing input/include closure, or copied
             non-doc content containing a forbidden tree dependency.
         OSError: Reads, removal, creation, copy or chmod fails.
         UnicodeEncodeError: root cannot be encoded as ASCII during token checks.
@@ -249,9 +237,7 @@ def build_tree(root, out, version, libkos, libtui, libtui_wide,
 
     Documentation copies are exempt from forbidden-token checks and can link
     checkout-only references; this routine does not bundle all practical guides."""
-    # Phase 1: Validate board, built files and transitive quoted-header closure.
-    if board not in BOARDS:
-        raise PackError("unknown board %r" % board)
+    # Phase 1: Validate built files and transitive quoted-header closure.
     root = Path(root)
     out = Path(out)
     for path in (root / "formats/include/exe.h", Path(libkos), Path(libtui),
@@ -274,7 +260,6 @@ def build_tree(root, out, version, libkos, libtui, libtui_wide,
     out.mkdir(parents=True)
     (out / "VERSION").write_text("%s abi %d\n" % (version, abi))
     (out / "mk").mkdir()
-    (out / "mk" / "board.mk").write_text(board_mk(board))
     # Phase 3: Copy in declared order and set packaged executable/file modes.
     for dest, source in files:
         target = out / dest
@@ -291,7 +276,7 @@ def build_tree(root, out, version, libkos, libtui, libtui_wide,
             if token.encode("ascii") in data:
                 raise PackError("%s names %r; the SDK must stand alone"
                                 % (dest, token))
-    return ["VERSION", "mk/board.mk"] + [dest for dest, _source in files]
+    return ["VERSION"] + [dest for dest, _source in files]
 
 
 def walk_tree(tree, prefix=""):
@@ -349,8 +334,6 @@ def main(argv):
     state; unexpected encoding/type errors propagate."""
     parser = argparse.ArgumentParser(prog="sdkpack.py")
     parser.add_argument("--version", required=True)
-    parser.add_argument("--board", default="mk2", choices=BOARDS,
-                        help="the CPU board the libraries are built for")
     parser.add_argument("--libkos", required=True)
     parser.add_argument("--libtui", required=True)
     parser.add_argument("--libtui-wide", required=True,
@@ -378,8 +361,7 @@ def main(argv):
         dests = build_tree(root, out, args.version, args.libkos,
                            args.libtui, args.libtui_wide,
                            args.libtui_widgets, args.libgfx, args.libkres,
-                           args.libsnd, args.crt0, args.kres,
-                           args.board)
+                           args.libsnd, args.crt0, args.kres)
         if args.tar:
             pack_tar(out, args.tar)
     except (PackError, OSError) as exc:

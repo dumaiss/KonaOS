@@ -1,5 +1,5 @@
 /**
- * ipc.h: native SDK implementation/contracts. Public declarations own
+ * ipc.h: SDK implementation/contracts. Public declarations own
  * caller-facing behavior; definitions document local state and ordering.
  */
 
@@ -8,7 +8,7 @@
 
 #include "kos/types.h"
 #include "kos/object.h"
-/* The frame and descriptor definitions live in the native ABI header of
+/* The frame and descriptor definitions live in the ABI header of
  * the same name (the ABI's kos/ipc.h): this SDK header only adds the client
  * wrappers, so it includes it. */
 #include "kos/ipc.h"
@@ -17,7 +17,7 @@
  * Four-byte SDK-private raw request:number,16-bit low-block
  * pointer,carry-error flag. runtime.asm owns singleton storage; wrapper/gate
  * writes flag, caller inspects it before reply. Not safe for concurrent
- * foreground users. Native SDCC layout is packed without inserted field
+ * foreground users. SDCC layout is packed without inserted field
  * padding; multibyte fields are little-endian. Size/offset assertions pin layout where present. This record owns no allocation.
  */
 struct kos_ipc_call_req {
@@ -27,7 +27,7 @@ struct kos_ipc_call_req {
 };
 
 /**
- * Caller-owned SDK request combining native frame and one optional borrowed
+ * Caller-owned SDK request combining frame and one optional borrowed
  * mapped buffer,length,direction. Synchronous call captures descriptor and
  * copies reply only when structural carry flag clears; negative provider
  * result can still copy frame. Early refusals may retain frame.status. Caller

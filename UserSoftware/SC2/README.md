@@ -18,8 +18,8 @@ From this directory:
 make
 ```
 
-The first build unpacks the SDK of the selected board (`BOARD=mk2`, the
-default, or `BOARD=mk1`; `../sdk.mk`) into the ignored local `build/`
+The first build unpacks the SDK of the selected board (``, the
+default; `../sdk.mk`) into the ignored local `build/`
 directory; `make clean` before changing board. The packed application is:
 
 ```text

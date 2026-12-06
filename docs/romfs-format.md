@@ -29,7 +29,7 @@ The store has no allocation policy, free-space management or update mechanism. T
 
 The directory's offsets describe positions within this stream, not CPU addresses and not necessarily positions within a single physical ROM page. A file may begin partway through one page and continue into several others. The reader resolves the requested portion into physical pages and uses the copy windows to make the bytes accessible. It need not map the whole file into the CPU address space.
 
-Boot and the native namespace use this same store at different levels. The driver loader works with validated image metadata; an application opening a recovery file under /system sees the normal read-only FILE interface with a per-handle cursor. The latter is an adapter over ROMFS rather than another on-disk directory format.
+Boot and the namespace use this same store at different levels. The driver loader works with validated image metadata; an application opening a recovery file under /system sees the normal read-only FILE interface with a per-handle cursor. The latter is an adapter over ROMFS rather than another on-disk directory format.
 
 ## Header and directory records
 

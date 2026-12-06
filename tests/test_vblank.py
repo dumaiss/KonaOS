@@ -21,7 +21,7 @@ from test_hwtest_sim import KEEP_CONTENT, KEEP_NAME, HwtestReplay  # noqa: E402
 from replay import SHELL_PROMPT  # noqa: E402
 from z80sim import Ctc, IocCommandPeer  # noqa: E402
 
-VBLANK_EXE = os.path.join(ROOT, "build-mk2", "sys", "user", "vblank.exe")
+VBLANK_EXE = os.path.join(ROOT, "build", "sys", "user", "vblank.exe")
 # 60 Hz at 10 MHz.
 FRAME_TSTATES = 166667
 

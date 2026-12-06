@@ -1,5 +1,5 @@
 /**
- * xmem.h: native SDK implementation/contracts. Public declarations own
+ * xmem.h: SDK implementation/contracts. Public declarations own
  * caller-facing behavior; definitions document local state and ordering.
  */
 
@@ -48,7 +48,7 @@ int xwrite(unsigned int handle, unsigned long offset,
 		   const void *buffer, unsigned int length);
 
 /**
- * Require nonnull writable native info record, else EINVAL; invoke INFO using
+ * Require nonnull writable info record, else EINVAL; invoke INFO using
  * shared scratch. Return0 or negative syscall result. Reports
  * requested/rounded capacity in bytes or UNITS, no object ownership transfer.
  */

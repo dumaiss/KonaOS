@@ -27,7 +27,7 @@ from cpu_fixture import flat_machine
 
 
 def machine():
-    """A Mk2 board with SRAM under every address."""
+    """A board with SRAM under every address."""
     z = flat_machine(bytes(0x10000))
     z.sp = 0xF000
     return z

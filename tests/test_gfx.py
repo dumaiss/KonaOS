@@ -38,7 +38,7 @@ pointer members linked only by the pointer calls.
 
 The V9958 peer is the observable (`regs`, `vram`, `commands`,
 `vram_writes`, `protocol_errors`); the driver's exclusive flag is read
-from its bank-6 state, as tests/test_device_release.py does.
+from its driver-domain state, as tests/test_device_release.py does.
 """
 
 import json
@@ -59,13 +59,13 @@ from cpu_fixture import flat_machine  # noqa: E402
 import z80sim  # noqa: E402
 from z80sim import IocCommandPeer, read_symbols  # noqa: E402
 
-GFXTEST_EXE = os.path.join(ROOT, "build-mk2", "sys", "user", "gfxtest.exe")
-GFXTEST_MAP = os.path.join(ROOT, "build-mk2", "sys", "user", "gfxtest", "gfxtest.map")
+GFXTEST_EXE = os.path.join(ROOT, "build", "sys", "user", "gfxtest.exe")
+GFXTEST_MAP = os.path.join(ROOT, "build", "sys", "user", "gfxtest", "gfxtest.map")
 PVIEW_EXE = os.path.join(ROOT, "UserSoftware", "PView", "build", "user",
                          "pview.exe")
 GFXDEMO_EXE = os.path.join(ROOT, "UserSoftware", "GfxDemo", "build",
                            "user", "gfxdemo.exe")
-GFXMOUSE_EXE = os.path.join(ROOT, "build-mk2", "sys", "user", "gfx_mouse.exe")
+GFXMOUSE_EXE = os.path.join(ROOT, "build", "sys", "user", "gfx_mouse.exe")
 FIXTURES = os.path.join(ROOT, "tests", "gfx", "fixtures")
 FONT_ASSET = os.path.join(ROOT, "drivers", "v9958", "assets",
                           "font_cp850_6x8.inc")
@@ -75,7 +75,7 @@ DEV_NAME = "GFXTEST.EXE"
 PVIEW_DEV = "PVIEW.EXE"
 GFXDEMO_DEV = "GFXDEMO.EXE"
 GFXMOUSE_DEV = "GFXMOUSE.EXE"
-MODULE_DIR = os.path.join(ROOT, "build-mk2", "sys", "modules")
+MODULE_DIR = os.path.join(ROOT, "build", "sys", "modules")
 PROTOCOL_H = os.path.join(ROOT, "abi", "kos", "protocol.h")
 KVIDEO_H = os.path.join(ROOT, "abi", "kos", "kvideo.h")
 MAKEFILE = os.path.join(ROOT, "Makefile")
@@ -375,7 +375,7 @@ class GfxHostTests(unittest.TestCase):
         libgfx member references them: a program that never calls
         gfx_pointer_* links no pointer code.  The state the mode set
         clears lives in the port layer."""
-        build = os.path.join(ROOT, "build-mk2", "sys", "user", "sdk", "gfx")
+        build = os.path.join(ROOT, "build", "sys", "user", "sdk", "gfx")
         if not os.path.isdir(build):
             self.fail("%s missing; run make" % build)
         entries = ("_gfx_pointer_show", "_gfx_pointer_hide",
@@ -674,7 +674,7 @@ class GfxReplay(HwtestReplay):
         self.assertEqual(self.exclusive(z), 0,
                          "the exclusive flag survived the run")
 
-    # bank-6 driver state (tests/test_device_release.py's reader).
+    # driver-domain driver state (tests/test_device_release.py's reader).
     def exclusive(self, z):
         address = None
         with open(os.path.join(MODULE_DIR, "v9958.report.json"),
@@ -1084,8 +1084,8 @@ class TestPView(GfxReplay):
 
     def setUp(self):
         super().setUp()
-        reason = not_built_for(PVIEW_EXE, "mk2",
-                               "make -C UserSoftware/PView BOARD=mk2")
+        reason = not_built_for(PVIEW_EXE, "zephyr80",
+                               "make -C UserSoftware/PView ")
         if reason:
             self.fail(reason)
 

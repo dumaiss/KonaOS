@@ -358,7 +358,7 @@ def expand_adsr(
     active_release: bool,
     parameters: list[MacroValue],
 ) -> Macro:
-    """Return native sequence Macro for nine normalized Furnace ADSR parameters.
+    """Return sequence Macro for nine normalized Furnace ADSR parameters.
 
     kind/step/delay/active_release are retained; parameters supplies MacroValues for
     bottom,top,attack,hold,decay,sustain,sustain-time,sustain-decay,release. Reject
@@ -453,7 +453,7 @@ def expand_adsr(
 
 
 def expand_lfo(kind: str, step: int, delay: int, parameters: list[MacroValue]) -> Macro:
-    """Return one native sequence cycle from seven Furnace LFO parameter values.
+    """Return one sequence cycle from seven Furnace LFO parameter values.
 
     kind/step/delay retained. Require phase 0..1023,speed 0..32767,shape triangle/
     saw/square(0..2),nonglobal; otherwise ConversionError. Source-loop input ignored.
@@ -479,7 +479,7 @@ def expand_lfo(kind: str, step: int, delay: int, parameters: list[MacroValue]) -
         cycle_length = 1024 // math.gcd(1024, speed)
     output: list[MacroValue] = []
     accumulator = phase
-    # Phase 3: Advance phase, evaluate waveform and return looping native sequence.
+    # Phase 3: Advance phase, evaluate waveform and return looping sequence.
     for _ in range(cycle_length):
         accumulator = (accumulator + speed) & 1023
         if shape == 0:

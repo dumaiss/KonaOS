@@ -3,7 +3,7 @@
 
 The request is tests/perf_os_sdk.py's interrupt-enabled `service.file.512`:
 a raw `CALL` read of 512 bytes from the 64 KiB card file that streams
-through the IOC-FAT driver's ring (perf_os_sdk.Runner), on the Mk2
+through the IOC-FAT driver's ring (perf_os_sdk.Runner), on the
 production image.  Two access patterns:
 
   uncached   each read seeks to a fresh 2 KiB-aligned offset first (the
@@ -51,7 +51,7 @@ def handler_image(build):
 
 class ReadRun:
     def __init__(self, build):
-        self.runner = perf.Runner('mk2', profile=False)
+        self.runner = perf.Runner('zephyr80', profile=False)
         self.z = z = self.runner.boot()
         self.profile = Profile(z, 1).attach()
         self.identity = self.runner.identity

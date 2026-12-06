@@ -1,4 +1,4 @@
-; KonaOS Mk2 common device-event delivery core.
+; KonaOS common device-event delivery core.
 ; The handler runs in the interrupted working context with its exact zones.
 ; SYS_EVENT_RETURN closes handler-owned views before restoring registers.
 ; The 22-byte program-stack frame contains HL'/DE'/BC'/AF' at +0, the main
@@ -16,7 +16,7 @@
 
 	.globl _kos_event_irq_exit
 	.globl _kos_event_syscall_exit
-	.globl _kos_event_post_bank
+	.globl _kos_event_post_context
 	.globl _kos_event_return_frame
 	.globl _kos_event_pick
 	.globl _kos_event_pick_keep
@@ -25,12 +25,12 @@
 	.globl _kos_event_table
 	.globl _kos_event_in_handler
 	.globl _kos_event_frame
-	.globl _kos_event_frame_latch
+	.globl _kos_event_frame_context
 	.globl _kos_event_row
-	.globl _kos_event_latch
+	.globl _kos_event_context
 	.globl _kos_event_maybe
-	.globl irq_saved_sp, irq_common_sp, irq_saved_latch
-	.globl kos_gate_saved_sp, kos_gate_saved_latch, kos_gate_saved_iff
+	.globl irq_saved_sp, irq_common_sp, irq_saved_context
+	.globl kos_gate_saved_sp, kos_gate_saved_context, kos_gate_saved_iff
 	.globl kos_gate_result_a, kos_gate_result_c, kos_gate_result_hl
 
 ; Table shape, byte for byte: kernel/event/event.h owns the C view and
@@ -54,7 +54,7 @@ EVENT_FRAME_SIZE = 22
 ; Purpose:
 ;   C ABI wrapper for common delivery scan.
 ; Entry:
-;   IRQs masked, kos_event_latch set, common table initialized.
+;   IRQs masked, kos_event_context set, common table initialized.
 ; Exit:
 ;   DE=row address or0 (sdcccall(1)); kos_event_row agrees.
 ; Clobbers:
@@ -82,7 +82,7 @@ _kos_event_pick::
 ; Purpose:
 ;   Scan while preserving gate ABI-live registers.
 ; Entry:
-;   IRQs masked, kos_event_latch set.
+;   IRQs masked, kos_event_context set.
 ; Exit:
 ;   kos_event_row=deliverable row or0.
 ; Clobbers:
@@ -111,7 +111,7 @@ _kos_event_pick_keep::
 ; Purpose:
 ;   Select lowest deliverable pending row and rebuild advisory hint.
 ; Entry:
-;   kos_event_latch describes target return context, IRQs masked; valid live
+;   kos_event_context describes target return context, IRQs masked; valid live
 ;   owner pids.
 ; Exit:
 ;   HL and kos_event_row=row or0; hint set if examined row has pending,
@@ -134,7 +134,7 @@ _kos_event_pick_keep::
 ; ----------------------------------------------------------------------
 _kos_event_pick_core::
 	; Phase 1: return for system context or zero hint; otherwise clear/rebuild.
-	ld	a,(_kos_event_latch)
+	ld	a,(_kos_event_context)
 	KOS_MAP_IS_PROGRAM
 	jr	nz,event_pick_none
 	ld	a,(_kos_event_maybe)
@@ -142,7 +142,7 @@ _kos_event_pick_core::
 	jr	z,event_pick_none
 	xor	a
 	ld	(_kos_event_maybe),a
-	ld	a,(_kos_event_latch)
+	ld	a,(_kos_event_context)
 	ld	c,a
 	ld	ix,#_kos_event_table
 	ld	b,#EVENT_MAX
@@ -185,7 +185,7 @@ event_pick_none:
 ; Purpose:
 ;   Commit delivery and transfer to process trampoline.
 ; Entry:
-;   Selected kos_event_row, kos_event_latch and owner frame valid, IRQs
+;   Selected kos_event_row, kos_event_context and owner frame valid, IRQs
 ;   masked.
 ; Exit:
 ;   Handler active, counters cleared; BC=handler,HL=pending,DE=missed,
@@ -215,11 +215,11 @@ _kos_event_enter::
 	ld	hl,#_kos_event_in_handler
 	add	hl,de
 	ld	(hl),#1
-	ld	hl,#_kos_event_frame_latch
+	ld	hl,#_kos_event_frame_context
 	add	hl,de
-	ld	a,(_kos_event_latch)	; the exact latch, for EVENT_RETURN
+	ld	a,(_kos_event_context)	; the exact latch, for EVENT_RETURN
 	ld	(hl),a
-	ld	a,(_kos_event_latch)
+	ld	a,(_kos_event_context)
 	; Phase 2: restore frame visibility before switching SP to its process.
 	KOS_MAP_RESTORE
 	sla	e			; the frame array is one word per process
@@ -254,7 +254,7 @@ _kos_event_enter::
 ; Purpose:
 ;   Consume saved delivery frame and resume interrupted program.
 ; Entry:
-;   HL=valid 22-byte frame, kos_event_latch set, IRQs masked.
+;   HL=valid 22-byte frame, kos_event_context set, IRQs masked.
 ; Exit:
 ;   Primary/alternate register sets restored, PC consumed, IRQs enabled.
 ; Clobbers:
@@ -277,7 +277,7 @@ _kos_event_enter::
 ; ----------------------------------------------------------------------
 _kos_event_unwind::
 	; Phase 1: mapping must precede frame SP.
-	ld	a,(_kos_event_latch)
+	ld	a,(_kos_event_context)
 	KOS_MAP_RESTORE
 	ld	sp,hl
 	; Phase 2: consume saved alternate set before primary register words.
@@ -300,7 +300,7 @@ _kos_event_unwind::
 	ret
 
 ; ----------------------------------------------------------------------
-; Routine: _kos_event_post_bank
+; Routine: _kos_event_post_context
 ; Purpose:
 ;   Resolve served process identity for driver posting.
 ; Entry:
@@ -322,20 +322,20 @@ _kos_event_unwind::
 ;   otherwise active gate identity. No independent owner validation or
 ;   mapping repair.
 ; ----------------------------------------------------------------------
-_kos_event_post_bank::
+_kos_event_post_context::
 	; Phase 1: non-IRQ chooses gate; IRQ tests interrupted context.
 	or	a
-	jr	z,event_post_bank_gate
-	ld	a,(irq_saved_latch)
+	jr	z,event_post_context_gate
+	ld	a,(irq_saved_context)
 	KOS_MAP_IS_PROGRAM
-	jr	nz,event_post_bank_gate
-	ld	a,(irq_saved_latch)
-	jr	event_post_bank_have
+	jr	nz,event_post_context_gate
+	ld	a,(irq_saved_context)
+	jr	event_post_context_have
 	; Phase 2 fallback: system IRQ is attributed to active gate caller.
-event_post_bank_gate:
-	ld	a,(kos_gate_saved_latch)
+event_post_context_gate:
+	ld	a,(kos_gate_saved_context)
 	; Phase 3: expose chosen identity in byte-return registers.
-event_post_bank_have:
+event_post_context_have:
 	ld	l,a
 	ret
 
@@ -398,8 +398,8 @@ _kos_event_irq_exit::
 	ld	a,(hl)			; the interrupted PC's high byte
 	cp	#>KOS_COMMON_BASE	; application code lives below common
 	ret	nc
-	ld	a,(irq_saved_latch)
-	ld	(_kos_event_latch),a
+	ld	a,(irq_saved_context)
+	ld	(_kos_event_context),a
 	call	_kos_event_pick_keep
 	ld	hl,(_kos_event_row)
 	ld	a,h
@@ -471,8 +471,8 @@ _kos_event_syscall_exit::
 	ld	a,(hl)			; the return PC's high byte
 	cp	#>KOS_COMMON_BASE
 	ret	nc
-	ld	a,(kos_gate_saved_latch)
-	ld	(_kos_event_latch),a
+	ld	a,(kos_gate_saved_context)
+	ld	(_kos_event_context),a
 	call	_kos_event_pick_keep
 	ld	hl,(_kos_event_row)
 	ld	a,h
@@ -533,11 +533,11 @@ _kos_event_in_handler::
 	.ds	EVENT_SLOTS
 _kos_event_frame::		; one word per process slot
 	.ds	EVENT_SLOTS * 2
-_kos_event_frame_latch::
+_kos_event_frame_context::
 	.ds	EVENT_SLOTS
 _kos_event_row::
 	.ds	2
-_kos_event_latch::
+_kos_event_context::
 	.ds	1
 _kos_event_maybe::		; 1 while some row may hold pending events
 	.ds	1

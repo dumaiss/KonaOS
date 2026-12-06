@@ -1,4 +1,4 @@
-; joy_read.asm: native SDK entry contracts and ordered implementation below.
+; joy_read.asm: SDK entry contracts and ordered implementation below.
 
 	.module joy_read
 	.globl _joy_read

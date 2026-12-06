@@ -89,7 +89,7 @@ Completion also has provider-specific limits. Recovery enumeration treats a fail
 
 The CWD is process state rather than mutable global state of the external filesystem. A relative path is normalized against that state before selecting a root provider. The namespace can therefore represent a recovery or device directory as well as an external one.
 
-When the shell starts a child, the child begins with a copy of the shell's location. The child may change its CWD without changing the shell's saved location. It does not receive the shell's open files or device claims by virtue of having the same directory. The two computations are suspended and restored according to native execution, and their bindings belong to their respective owners. Fresh standard console handles, when available, provide ordinary input/output for the new process.
+When the shell starts a child, the child begins with a copy of the shell's location. The child may change its CWD without changing the shell's saved location. It does not receive the shell's open files or device claims by virtue of having the same directory. The two computations are suspended and restored according to execution, and their bindings belong to their respective owners. Fresh standard console handles, when available, provide ordinary input/output for the new process.
 
 ## From bind to exit
 
@@ -149,4 +149,4 @@ IPC descriptors cap a single captured buffer at 4096 bytes; application stream l
 
 ## Further reading
 
-[Architecture](architecture.md) · [Files](filesystem.md) · [Devices](devices.md) · [ROMFS](romfs-format.md) · [Native ABI](abi.md)
+[Architecture](architecture.md) · [Files](filesystem.md) · [Devices](devices.md) · [ROMFS](romfs-format.md) · [ABI](abi.md)

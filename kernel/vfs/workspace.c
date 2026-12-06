@@ -8,7 +8,7 @@
  * per-operation mapping. One buffer serves every pathname and staging need, so
  * the VFS needs no other buffers. It is kernel state: it holds caller path
  * copies, normalized paths and file-transfer chunks, and is never part of the
- * native ABI.
+ * ABI.
  */
 
 #include "kernel/vfs/vfs.h"

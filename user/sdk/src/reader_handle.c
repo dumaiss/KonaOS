@@ -1,5 +1,5 @@
 /**
- * reader_handle.c: native SDK implementation/contracts. Public declarations
+ * reader_handle.c: SDK implementation/contracts. Public declarations
  * own caller-facing behavior; definitions document local state and ordering.
  */
 

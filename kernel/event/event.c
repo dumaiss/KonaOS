@@ -9,7 +9,7 @@
  *
  * The event counts as pending exactly while its subscriber is the process
  * the interrupted context runs for (kernel/event/event_common.asm
- * kos_event_post_bank): the owner's own code and the kernel work it asked
+ * kos_event_post_context): the owner's own code and the kernel work it asked
  * for keep it pending, a run of any other process - a child it started -
  * drops it into `missed`.  Both counters saturate at FFFFh.
  */
@@ -42,7 +42,7 @@ void kos_event_init(void)
 	}
 	for (i = 0u; i < KOS_EVENT_IN_HANDLER_SIZE; ++i) {
 		kos_event_in_handler[i] = 0u;
-		kos_event_frame_latch[i] = 0u;
+		kos_event_frame_context[i] = 0u;
 		kos_event_frame[i] = 0u;
 	}
 }

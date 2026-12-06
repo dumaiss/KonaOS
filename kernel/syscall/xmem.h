@@ -1,7 +1,7 @@
 /*
  * KonaOS extended-memory syscall drivers (kernel-private interface).
  *
- * The stable numbers and packed argument blocks are the public native ABI
+ * The stable numbers and packed argument blocks are the public ABI
  * (abi/kos/xmem.h, abi/kos/seg.h); this header is the private seam between
  * the syscall dispatcher (kernel/syscall.c), the driver bodies
  * (kernel/syscall/xmem.c) and the process teardown that releases a pid's
@@ -16,8 +16,7 @@
 
 /**
  * Route view prepare/release and XMEM/segment-info requests to validating
- * bodies. Reserved/unrecognized number publishes ENOSYS, including retired
- * map operations. No local mapping or allocation; each selected body owns
+ * bodies. An unassigned number publishes ENOSYS. No local mapping or allocation; each selected body owns
  * result state.
  */
 void kos_xmem_dispatch(uint8_t number, uint16_t block);

@@ -19,7 +19,7 @@
  * Three passes re-read the file from the start with the provider cache
  * dropped and read-ahead off. Pass 1 reads 512 bytes into static storage;
  * pass 2 reads 512 bytes into logical 8000h; pass 3 reads 128 bytes into
- * static storage, giving one miss and three cache hits per block. Native
+ * static storage, giving one miss and three cache hits per block.
  * descriptor copies resolve the caller's DAT image for all three buffers.
  * The report labels that path D; the provider's ABI path field remains
  * UNKNOWN because it cannot inspect the caller's mapping.

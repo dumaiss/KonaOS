@@ -19,15 +19,15 @@
 #include "driver.h"
 
 /**
- * Mk2: the caller's mapping value (its page-0 page), saved by the syscall gate
- * in common state (kernel/memory/mk2/banking.asm).
+ *: the caller's mapping value (its page-0 page), saved by the syscall gate
+ * in common state (kernel/memory/mapping.asm).
  */
-extern uint8_t kos_gate_saved_latch;
+extern uint8_t kos_gate_saved_context;
 /**
  * Read gate-saved caller page-zero identity; valid during serialized syscall
  * context. This macro does not select a DAT mapping.
  */
-#define ipc_gate_latch() (kos_gate_saved_latch)
+#define ipc_gate_context() (kos_gate_saved_context)
 
 /**
  * One host-built endpoint record, read from a resident driver container by the

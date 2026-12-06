@@ -55,7 +55,7 @@ GOLDEN_FIXTURES = {
 ZTR_SONGS = ("night-market.ztr", "RunawayCircuit.ztr")
 ZVG_SONGS = ("run-shortwaits.zvg", "wait16.zvg")
 
-SNPROBE = os.path.join(ROOT, "build-mk2", "sys", "user", "sndprobe.exe")
+SNPROBE = os.path.join(ROOT, "build", "sys", "user", "sndprobe.exe")
 
 
 def build_tools():

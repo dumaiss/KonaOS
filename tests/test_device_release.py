@@ -19,7 +19,7 @@ boot program).  Two families:
 The V9958 peer is the observable: `regs`, `palette`, `vram`, `commands`,
 `vram_writes` and `protocol_errors` record what the driver did to the
 device.  The driver's own drop counter and exclusive flag live in its
-bank-6 state (`build/modules/v9958.report.json` names the symbol), so the
+driver-domain state (`build/modules/v9958.report.json` names the symbol), so the
 drop accounting is read from memory, not from the transcript.
 """
 
@@ -40,9 +40,9 @@ from replay import SHELL_PROMPT  # noqa: E402
 from test_hwtest_sim import HwtestReplay  # noqa: E402
 from test_mod import load_driver, pack_driver, simple_image  # noqa: E402
 
-DEVTEST_EXE = os.path.join(ROOT, "build-mk2", "sys", "user", "devtest.exe")
+DEVTEST_EXE = os.path.join(ROOT, "build", "sys", "user", "devtest.exe")
 DEV_NAME = "DEVTEST.EXE"
-MODULE_DIR = os.path.join(ROOT, "build-mk2", "sys", "modules")
+MODULE_DIR = os.path.join(ROOT, "build", "sys", "modules")
 V9958_JSON = os.path.join(ROOT, "drivers", "v9958", "v9958.json")
 V9958_CONTAINER = os.path.join(MODULE_DIR, "v9958.mod")
 
@@ -222,7 +222,7 @@ class DeviceReplay(HwtestReplay):
             files[DEV_NAME] = handle.read()
         return super().start(card=card, extra_files=files)
 
-    # -- bank-6 driver state ------------------------------------------
+    # -- driver-domain driver state ------------------------------------------
     def v9958_state(self, z):
         """The driver's state block in bank 6 (the report names the
         symbol; the packer's plan names the tier base)."""

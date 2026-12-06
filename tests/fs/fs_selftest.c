@@ -26,7 +26,7 @@
  *     status this program compares - the card slots the child leaked must
  *     be reusable immediately, which proves the kernel released them;
  *     the same child is also copied to the card and executed
- *     *from* `/fs`, so a card executable's path is read by a bank-6
+ *     *from* `/fs`, so a card executable's path is read by a driver-domain
  *     provider on the real machine;
  *   * a card that is absent or read-only skips the card outcomes, keeps
  *     `/system` working and still ends with a verdict.
@@ -275,7 +275,7 @@ static void system_case(void)
 }
 
 /* Copy the child program from the store to the card, so the exec below
- * runs an image that lives on the medium - the path a bank-6 provider has
+ * runs an image that lives on the medium - the path a driver-domain provider has
  * to read.  Returns 1 when the copy completed. */
 static int copy_child_to_card(const char *dest)
 {
@@ -326,7 +326,7 @@ static void exec_case(void)
 	check("exec-status", status == CHILD_STATUS);
 
 	/* The same child, run from the card: the exec bind hands the path to
-	 * the bank-6 filesystem provider, so this row fails if exec stages it
+	 * the driver-domain filesystem provider, so this row fails if exec stages it
 	 * anywhere the provider's window cannot see. */
 	if (card != 0) {
 		const char *copy = stage ? HW_CHILD_PROGRAM

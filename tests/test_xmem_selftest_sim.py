@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Native object, view, executable-zone and nested-exec outcomes.
+"""object, view, executable-zone and nested-exec outcomes.
 
 The target clients check exact transfer/range/stale-handle/object limits,
 page exhaustion and scattered allocation, view identity and replacement,
@@ -43,7 +43,7 @@ PROCESS_FREE = 0           # PROCESS_FREE
 
 # The child's report, asserted in order.  It runs twice: from the parent
 # and once from the far-code program's segment 1 entry. Every run proves
-# the child starts in its own native memory and inherits no handle or
+# the child starts in its own memory and inherits no handle or
 # segment id.
 CHILD_LINES = ["xmem-child: begin\r\n", "xmem-child: own memory\r\n",
                "xmem-child: PASS\r\n"] * 2
@@ -55,7 +55,7 @@ CHECKS = len(OUTCOMES)
 
 # The far-code program's outcomes, in order; it is
 # /system/xmem_far.exe, SYS_EXECed by the parent above.
-FAR_OUTCOMES = ['seg-info-1', 'seg-info-2', 'seg-info-unknown', 'seg-token', 'far-object', 'far-call-1', 'far-latch-1', 'far-exec-status', 'far-call-2', 'far-latch-2', 'far-banks-differ', 'far-aperture-closed', 'far-marker', 'far-buffer', 'far-mappable-refused', 'bk-0-8', 'bk-0-16', 'bk-0-32', 'bk-1-8', 'bk-1-16', 'bk-1-32', 'bk-2-8', 'bk-2-16', 'bk-2-32', 'bk-3-8', 'bk-3-16', 'bk-3-32', 'bk-3-mix', 'bk-recursion', 'bk-2-bank', 'bk-2-value', 'bk-permanent', 'bk-aperture-closed']
+FAR_OUTCOMES = ['seg-info-1', 'seg-info-2', 'seg-info-unknown', 'seg-view-sums', 'far-object', 'far-call-1', 'far-view-sum-1', 'far-exec-status', 'far-call-2', 'far-view-sum-2', 'far-segments-differ', 'far-zone-restored', 'far-marker', 'far-buffer', 'far-invalid-flag', 'bk-0-8', 'bk-0-16', 'bk-0-32', 'bk-1-8', 'bk-1-16', 'bk-1-32', 'bk-2-8', 'bk-2-16', 'bk-2-32', 'bk-3-8', 'bk-3-16', 'bk-3-32', 'bk-3-mix', 'bk-recursion', 'bk-2-view', 'bk-2-value', 'bk-permanent', 'bk-zone-restored']
 
 FAR_CHECKS = len(FAR_OUTCOMES)
 FAR_PASS = "xmem-far: PASS\r\n"
@@ -70,7 +70,7 @@ FAR_CONSOLE = "xmem-far: far code says hello\r\n"
 # The boot lanes every image prints before the boot program runs.
 BOOT_LINES = [
     "KonaOS 0.0\r\n",
-    "platform: Zephyr-80 Mk2\r\n",
+    "platform: Zephyr-80\r\n",
     "kernel entry: OK\r\n",
     "serial: OK\r\n",
     "console: driver OK\r\n",
@@ -194,7 +194,7 @@ class TestXmemSelftest(XmemSelftestReplay):
                          % (live, sorted(set(live.values()))))
 
     def test_uncertainty_guard(self):
-        """Reject any FAIL verdict in the native XMEM, child and far reports."""
+        """Reject any FAIL verdict in the XMEM, child and far reports."""
         _z, sio = self.boot()
         self.assertNotIn("xmem-selftest: FAIL ", sio)
         self.assertNotIn("xmem-child: FAIL ", sio)

@@ -1,5 +1,5 @@
 /**
- * mouse.h: native SDK implementation/contracts. Public declarations own
+ * mouse.h: SDK implementation/contracts. Public declarations own
  * caller-facing behavior; definitions document local state and ordering.
  */
 
@@ -22,7 +22,7 @@
 /**
  * Nine-byte packed controller report:flags/buttons/pressed then
  * signed16dx/dy/wheel. Reading consumes controller deltas/edges; caller owns
- * reply copy, high-level tracker is separate state. Native SDCC layout is
+ * reply copy, high-level tracker is separate state. SDCC layout is
  * packed without inserted field padding; multibyte fields are little-endian.
  * Size/offset assertions pin the layout where present. This record owns no
  * allocation.

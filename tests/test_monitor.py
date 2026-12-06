@@ -18,7 +18,7 @@ Coverage:
   private kernel symbol references;
 * sample text of the monitor command surface is present in the image.
 
-The named native build artifacts are required prerequisites.
+The named build artifacts are required prerequisites.
 """
 
 import contextlib
@@ -40,13 +40,13 @@ import mapcheck  # noqa: E402
 import romfspack  # noqa: E402
 import exepack  # noqa: E402
 from maptools import evaluate, parse_c_header
-from test_validation_cli import NativeCLI  # noqa: E402
+from test_validation_cli import ValidatorCLI  # noqa: E402
 
 DIAG_H = os.path.join(ROOT, "abi", "kos", "diag.h")
 RUNTIME_ASM = os.path.join(ROOT, "user", "sdk", "src", "diaggate.asm")
 CONSOLE_H = os.path.join(ROOT, "user", "sdk", "include", "kos", "console.h")
-MONITOR_JSON = os.path.join(ROOT, "build-mk2", "sys", "user", "monitor", "monitor.json")
-MONITOR_MAP = os.path.join(ROOT, "build-mk2", "sys", "user", "monitor", "monitor.map")
+MONITOR_JSON = os.path.join(ROOT, "build", "sys", "user", "monitor", "monitor.json")
+MONITOR_MAP = os.path.join(ROOT, "build", "sys", "user", "monitor", "monitor.map")
 SUBSYS_SYSTEM = os.path.join(ROOT, "systems", "console-serial.json")
 PROD_SYSTEM = os.path.join(ROOT, "systems", "production.json")
 
@@ -109,7 +109,6 @@ class TestDiagConstantParity(unittest.TestCase):
             "SYS_DIAG_MEM_WRITE": 0x29,
             "SYS_DIAG_IO_IN": 0x2A,
             "SYS_DIAG_IO_OUT": 0x2B,
-            "SYS_DIAG_BANK_INFO": 0x2C,
             "SYS_DIAG_SYSTEM_INFO": 0x2D,
         }
         for name, value in expected.items():
@@ -120,41 +119,35 @@ class TestDiagConstantParity(unittest.TestCase):
                              "%s differs from the SDK assembly wrapper"
                              % name)
 
-    def test_range_and_mask_constants(self):
-        for name, value in (("KOS_DIAG_MEM_BANK_MAX", 6),
-                            ("KOS_DIAG_MEM_READ_MIN", 0x0000),
+    def test_range_constants(self):
+        for name, value in (("KOS_DIAG_MEM_READ_MIN", 0x0000),
                             ("KOS_DIAG_MEM_READ_MAX", 0xDFFF),
                             ("KOS_DIAG_MEM_WRITE_MIN", 0x0100),
                             ("KOS_DIAG_MEM_WRITE_MAX", 0xDFFF),
                             ("KOS_DIAG_IO_PORT_MIN", 0x10),
                             ("KOS_DIAG_IO_PORT_MAX", 0xFF),
-                            ("KOS_DIAG_BANK_MASK", 0x7F),
-                            ("KOS_DIAG_SYSTEM_INFO_SIZE", 13),
-                            ("KOS_DIAG_SYSTEM_INFO_ABI", 1)):
+                            ("KOS_DIAG_SYSTEM_INFO_SIZE", 9),
+                            ("KOS_DIAG_SYSTEM_INFO_ABI", 2)):
             self.assertEqual(self._diag(name), value,
                              "%s is mispinned" % name)
 
     def test_packed_block_asserts_present(self):
         text = re.sub(r"\s+", " ", read_text(DIAG_H))
         for statement in (
-                "sizeof(struct kos_diag_mem_read_args) == 4",
-                "sizeof(struct kos_diag_mem_write_args) == 4",
+                "sizeof(struct kos_diag_mem_read_args) == 2",
+                "sizeof(struct kos_diag_mem_write_args) == 3",
                 "sizeof(struct kos_diag_io_in_args) == 1",
                 "sizeof(struct kos_diag_io_out_args) == 2",
                 "sizeof(struct kos_diag_system_info) == "
                 "KOS_DIAG_SYSTEM_INFO_SIZE",
                 "__builtin_offsetof(struct kos_diag_system_info, "
-                "common_base) == 4",
+                "common_base) == 2",
                 "__builtin_offsetof(struct kos_diag_system_info, "
-                "kernel_bank) == 6",
+                "irq_unexpected) == 4",
                 "__builtin_offsetof(struct kos_diag_system_info, "
-                "romfs_first_page) == 7",
+                "irq_unclaimed) == 6",
                 "__builtin_offsetof(struct kos_diag_system_info, "
-                "irq_unexpected) == 8",
-                "__builtin_offsetof(struct kos_diag_system_info, "
-                "irq_unclaimed) == 10",
-                "__builtin_offsetof(struct kos_diag_system_info, "
-                "irq_last_source) == 12"):
+                "irq_last_source) == 8"):
             self.assertIn(statement, text,
                           "packed-layout assertion missing: %s" % statement)
 
@@ -179,7 +172,7 @@ class TestMonitorArtifacts(unittest.TestCase):
     def test_manifest_declares_ordinary_exe_with_low_scratch(self):
         if not os.path.exists(MONITOR_JSON):
             self.fail("the monitor manifest has not been built")
-        manifest = exepack.load_manifest(MONITOR_JSON, board="mk2")
+        manifest = exepack.load_manifest(MONITOR_JSON)
         self.assertEqual(manifest["entry"], "kos_entry")
         # The SDK's low-data area is 93 bytes: the scratch
         # and raw request blocks, the call block and the nsgate blocks.
@@ -188,14 +181,14 @@ class TestMonitorArtifacts(unittest.TestCase):
         self.assertEqual(manifest["scratch"]["size"], 16)
 
     def test_packed_monitor_matches_the_manifest_and_report(self):
-        _p, data = self._read("build-mk2/sys/modules/monitor.exe")
+        _p, data = self._read("build/sys/modules/monitor.exe")
         _p, report_text = self._read(
-            "build-mk2/sys/user/monitor/monitor.report.json")
+            "build/sys/user/monitor/monitor.report.json")
         report = json.loads(report_text)
         if not os.path.exists(MONITOR_JSON):
             self.fail("the monitor manifest has not been built")
-        manifest = exepack.load_manifest(MONITOR_JSON, board="mk2")
-        fields, geo = exepack.validate_image(data, "mk2")
+        manifest = exepack.load_manifest(MONITOR_JSON)
+        fields, geo = exepack.validate_image(data)
         self.assertEqual(fields["image_size"], manifest["image_size"])
         self.assertEqual(fields["bss_size"], manifest["bss_size"])
         self.assertEqual(fields["stack_size"], manifest["stack_size"])
@@ -206,7 +199,7 @@ class TestMonitorArtifacts(unittest.TestCase):
         self.assertEqual(report["entry"]["symbol"], "kos_entry")
 
     def test_linked_map_contains_only_monitor_and_runtime_modules(self):
-        _p, raw = self._read("build-mk2/sys/user/monitor/monitor.map")
+        _p, raw = self._read("build/sys/user/monitor/monitor.map")
         text = raw.decode("utf-8", "replace")
         modules = set()
         symbols = {}
@@ -231,9 +224,9 @@ class TestMonitorArtifacts(unittest.TestCase):
             self.assertLess(address, 0x2000)
 
     def test_romfs_images_store_the_same_monitor_bytes(self):
-        _p, packed = self._read("build-mk2/sys/modules/monitor.exe")
+        _p, packed = self._read("build/sys/modules/monitor.exe")
         rels = ["build-console-serial-selftest/sys/recovery.romfs",
-                "build-mk2/sys/recovery.romfs"]
+                "build/sys/recovery.romfs"]
         for rel in rels:
             _p, stream = self._read(rel)
             _h, entries = romfspack.parse_image(stream)
@@ -258,8 +251,8 @@ class TestMonitorArtifacts(unittest.TestCase):
         self.assertIn("sio", production["drivers"])
 
     def test_image_contains_the_monitor_command_surface(self):
-        _p, image = self._read("build-mk2/konaos-mk2.bin")
-        for marker in (b"KonaOS native monitor\r\n",
+        _p, image = self._read("build/konaos.bin")
+        for marker in (b"KonaOS monitor\r\n",
                        b"system: abi ",
                        b"ERR: ARG\r\n",
                        b"ERR: COMMAND\r\n",
@@ -271,8 +264,7 @@ class TestMonitorArtifacts(unittest.TestCase):
         # The system-info and launcher lines are composed from linked
         # literal fragments (replayed end to end by tests/test_subsys_sim.py);
         # every fragment must be present in the image.
-        for fragment in (b" app ", b" os ", b" common ", b" kernel-bank ",
-                         b" romfs ", b"bank: current ", b" mask ",
+        for fragment in (b" common ", b" page0 ",
                          b"irq: unexpected ", b" unclaimed ", b" last ",
                          b"boot: ", b" failed ", b" exit ",
                          b"/system/shell.exe"):
@@ -330,18 +322,18 @@ class TestMonitorSourceDependencies(unittest.TestCase):
         self.assertIn("rst\t0x30", body)
 
 
-class TestNativeMapcheckRules(NativeCLI):
+class TestMapcheckRules(ValidatorCLI):
     def test_map_with_diagnostic_symbols_passes(self):
         result = self.run_tool("mapcheck")
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_diag_routine_must_be_kernel_code(self):
         self.symbol("_kos_diag_mem_read", 0xE100)
-        self.rejects("native fixed/cold code", "mapcheck")
+        self.rejects("fixed/cold code", "mapcheck")
 
     def test_diag_prefix_sweep(self):
         self.map += "     0000E140  _kos_diag_future_driver fixture\n"
-        self.rejects("native fixed/cold code", "mapcheck")
+        self.rejects("fixed/cold code", "mapcheck")
 
     def test_missing_diag_symbol_rejected(self):
         self.symbol("_kos_diag_io_out")

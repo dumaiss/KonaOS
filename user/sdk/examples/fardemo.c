@@ -1,4 +1,4 @@
-/* Native CODE-view SDK demo.
+/* CODE-view SDK demo.
  * fardemo_far.c is CODE segment `far` in zone `exec` (8000h).
  * A banked C call activates its loader-prepared view; the segment prints
  * from its own buffer and calls primary code. The returned first code

@@ -1,5 +1,5 @@
 /**
- * Native real-time route ABI. One process owns a common-region NMI handler;
+ * real-time route ABI. One process owns a common-region NMI handler;
  * registration changes route only, separate exclusive /dev/rtclock IPC
  * starts/stops controller clock. Handler/code/data stay in common memory,
  * preserve used registers, push at most KOS_RT_STACK_MAX in addition to CPU
@@ -16,18 +16,18 @@
 #include "kos/types.h"
 
 /**
- * RST30 selector for rt register; native syscall input/output blocks and
- * carry/primary-result rules are documented in this header. This is the current native selector; it allocates no storage.
+ * RST30 selector for rt register; syscall input/output blocks and
+ * carry/primary-result rules are documented in this header. This is the current selector; it allocates no storage.
  */
 #define KOS_SYSCALL_RT_REGISTER 0x10u
 /**
- * RST30 selector for rt release; native syscall input/output blocks and
- * carry/primary-result rules are documented in this header. This is the current native selector; it allocates no storage.
+ * RST30 selector for rt release; syscall input/output blocks and
+ * carry/primary-result rules are documented in this header. This is the current selector; it allocates no storage.
  */
 #define KOS_SYSCALL_RT_RELEASE  0x11u
 /**
- * RST30 selector for rt info; native syscall input/output blocks and
- * carry/primary-result rules are documented in this header. This is the current native selector; it allocates no storage.
+ * RST30 selector for rt info; syscall input/output blocks and
+ * carry/primary-result rules are documented in this header. This is the current selector; it allocates no storage.
  */
 #define KOS_SYSCALL_RT_INFO     0x12u
 
@@ -55,7 +55,7 @@
  * Two-byte low-window NMI handler address. Caller owns common-region
  * position-independent code/data and obeys register/stack/RETN/no-mapping
  * rules; registration only routes vector, controller clock hold is separate.
- * Native SDCC layout is packed without inserted field padding; multibyte
+ * SDCC layout is packed without inserted field padding; multibyte
  * fields are little-endian. Size/offset assertions pin the layout where
  * present. This record owns no allocation.
  */
@@ -68,7 +68,7 @@ struct kos_rt_register_args {
 
 /**
  * Two-byte low-window output pointer to writable eight-byte RT snapshot; no
- * interrupt ownership is acquired. Native SDCC layout is packed without
+ * interrupt ownership is acquired. SDCC layout is packed without
  * inserted field padding; multibyte fields are little-endian. Size/offset assertions pin layout where present. This record owns no allocation.
  */
 struct kos_rt_info_args {
@@ -82,7 +82,7 @@ struct kos_rt_info_args {
 /**
  * Eight-byte RT snapshot of common region/base, held status relative to caller
  * and reserved0bytes. Nucleus owns route lifetime, caller owns copied
- * snapshot; no handler validity/timing proof. Native SDCC layout is packed
+ * snapshot; no handler validity/timing proof. SDCC layout is packed
  * without inserted field padding; multibyte fields are little-endian. Size/offset assertions pin layout where present. This record owns no allocation.
  */
 struct kos_rt_info {

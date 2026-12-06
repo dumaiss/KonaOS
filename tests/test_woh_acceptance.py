@@ -1,6 +1,6 @@
-"""West of House on the Mk2 production image, with disjoint turn timings.
+"""West of House on the production image, with disjoint turn timings.
 
-Build ../WestOfHouse/app against the current Mk2 SDK first. The existing
+Build ../WestOfHouse/app against the current SDK first. The existing
 read-only woh_probe telemetry supplies input boundaries; guarded calls to
 its real game_step/render functions supply inclusive VM/render intervals.
 Overall includes command echo, OS work and all residual controller work.
@@ -32,7 +32,7 @@ MAP = APP / "build/target/user/woh/woh.map"
 PLACEMENT = APP / "build/target/user/woh/place/placement.json"
 ARCHIVE = APP / "build/WestOfHouse/WOH.KPR"
 SCENES = APP.parent / "build/assets/runtime/scenes"
-IMAGE = ROOT / "build-mk2/konaos-mk2.bin"
+IMAGE = ROOT / "build/konaos.bin"
 PAGE = 0x2000
 LIMIT = 400_000_000
 
@@ -97,9 +97,9 @@ class TestWoH(unittest.TestCase):
     def test_turns_report_vm_render_and_overall(self):
         for path in (IMAGE, EXE, MAP, ARCHIVE):
             if not path.is_file():
-                self.fail("build Mk2 and WestOfHouse/app first: %s" % path)
+                self.fail("build and WestOfHouse/app first: %s" % path)
         with tempfile.TemporaryDirectory(prefix="woh-acceptance-") as tmp:
-            replay = board_replay("mk2", {}, tmp)
+            replay = board_replay({}, tmp)
             z = replay.make_cpu()
             z.sound_peer = SoundPeer()
             vdp = z.vdp_peer
@@ -257,7 +257,7 @@ class TestWoH(unittest.TestCase):
             self.assertNotIn("[exit", trace)
             self.assertEqual(sum(b == 0 for b in nucleus("_kos_page_owner", 64)),
                              free)
-            result = dict(board="mk2", image_sha256=digest(IMAGE),
+            result = dict(board="zephyr80", image_sha256=digest(IMAGE),
                           exe_sha256=digest(EXE), archive_sha256=digest(ARCHIVE),
                           boundaries="game_step inclusive; render title/game_screen/scene/panel/prompt inclusive; overall input enqueue to next waiting epoch",
                           title=title, startup=startup, turns=rows)

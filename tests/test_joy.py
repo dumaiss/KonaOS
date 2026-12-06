@@ -43,9 +43,9 @@ from test_hwtest_sim import HwtestReplay, SHELL_PROMPT_NO_CARD  # noqa: E402
 
 PROTOCOL_H = os.path.join(ROOT, "abi", "kos", "protocol.h")
 OBJECT_H = os.path.join(ROOT, "abi", "kos", "object.h")
-HARDWARE_H = os.path.join(ROOT, "platform", "zephyr80mk2", "public",
+HARDWARE_H = os.path.join(ROOT, "platform", "zephyr80", "public",
                           "hardware.h")
-HARDWARE_INC = os.path.join(ROOT, "platform", "zephyr80mk2", "public",
+HARDWARE_INC = os.path.join(ROOT, "platform", "zephyr80", "public",
                             "hardware.inc")
 JOY_H = os.path.join(ROOT, "user", "sdk", "include", "kos", "joy.h")
 JOY_JSON = os.path.join(ROOT, "drivers", "joy", "joy.json")
@@ -56,12 +56,12 @@ HOST_TOOL = os.path.join(ROOT, "build", "host", "joy_decode")
 SYSTEMS = os.path.join(ROOT, "systems")
 VFS_H = os.path.join(ROOT, "kernel", "vfs", "vfs.h")
 IPC_C = os.path.join(ROOT, "kernel", "ipc", "ipc.c")
-MODULES = os.path.join(ROOT, "build-mk2", "sys", "modules")
+MODULES = os.path.join(ROOT, "build", "sys", "modules")
 JOY_MOD = os.path.join(MODULES, "joy.mod")
 JOY_REPORT = os.path.join(MODULES, "joy.report.json")
 PLAN = os.path.join(MODULES, "drivers.plan.json")
-JOY_EXE = os.path.join(ROOT, "build-mk2", "sys", "user", "joy.exe")
-JOY_MAP = os.path.join(ROOT, "build-mk2", "sys", "user", "joy", "joy.map")
+JOY_EXE = os.path.join(ROOT, "build", "sys", "user", "joy.exe")
+JOY_MAP = os.path.join(ROOT, "build", "sys", "user", "joy", "joy.map")
 
 FIRMWARE = os.path.normpath(os.path.join(ROOT, "..", "Zephyr-80", "Code",
                                          "MCU", "IOController"))

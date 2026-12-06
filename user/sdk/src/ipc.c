@@ -1,5 +1,5 @@
 /**
- * ipc.c: native SDK implementation/contracts. Public declarations own
+ * ipc.c: SDK implementation/contracts. Public declarations own
  * caller-facing behavior; definitions document local state and ordering.
  */
 

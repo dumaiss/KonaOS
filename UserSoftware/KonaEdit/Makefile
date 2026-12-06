@@ -41,7 +41,7 @@ EXE_CFLAGS += --opt-code-size --max-allocs-per-node 50000
 # are the cold modules; the store, the text walks, the drawing, the
 # history and the key decoder keep the resident room.
 #
-# On Zephyr-80 Mk2 the same split is a CODE zone over pages 4-5 with two
+# On Zephyr-80 the same split is a CODE zone over pages 4-5 with two
 # segments: `ui` takes what the placer moves out of permanent code, the
 # cold modules are `cold`.
 KE_ZONES := ZONES=exec=4+2/code

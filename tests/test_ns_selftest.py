@@ -41,7 +41,7 @@ MAKEFILE = os.path.join(ROOT, "Makefile")
 OBJECT_ABI = os.path.join(ROOT, "abi", "kos", "object.h")
 DRIVER_HEADER = os.path.join(ROOT, "formats", "include", "mod.h")
 PACKER = os.path.join(ROOT, "tools", "modpack.py")
-RESIDENCY = os.path.join(ROOT, "config", "residency-mk2.json")
+RESIDENCY = os.path.join(ROOT, "config", "residency.json")
 SDK_HEADER = os.path.join(ROOT, "user", "sdk", "include", "kos", "ipc.h")
 SDK_SOURCE = os.path.join(ROOT, "user", "sdk", "src", "ipc.c")
 SDK_GATE = os.path.join(ROOT, "user", "sdk", "src", "nsgate.asm")
@@ -62,7 +62,7 @@ DRIVER_MANIFESTS = {
 NSDEV = os.path.join(ROOT, "tests", "target", "ns", "nsdev.c")
 
 IMAGE_SUBDIR = os.path.join(ROOT, "build-ns-selftest")
-PROD_SUBDIR = os.path.join(ROOT, "build-mk2")
+PROD_SUBDIR = os.path.join(ROOT, "build")
 MODULE_DIR = os.path.join(IMAGE_SUBDIR, "sys", "modules")
 
 # The syscall numbers and the protocol types abi/kos/object.h pins.
@@ -129,7 +129,7 @@ class TestNsBuildWiring(unittest.TestCase):
         self.assertEqual(system['boot'], '/system/ns.exe')
         self.assertIn('-Itests/target/include', system['cflags'])
         # The image links the namespace objects cold, in the placement
-        # production will use (config/residency-mk2.json cold set0).
+        # production will use (config/residency.json cold set0).
 
     def test_client_programs_exist_and_are_wired(self):
         for path in (CLIENT, CHILD, NSDEV, SYSTEM_JSON):
@@ -282,7 +282,7 @@ class TestNsContainers(unittest.TestCase):
 
 class TestNsResidency(unittest.TestCase):
     def test_the_three_objects_are_cold_production_code(self):
-        residency = mapcheck.load_mk2_residency(RESIDENCY)
+        residency = mapcheck.load_residency(RESIDENCY)
         for name in ('vfs_router', 'vfs_dev', 'vfs_fs', 'vfs_system', 'object'):
             self.assertIn(name, residency.sets[0])
             self.assertNotIn(name, residency.fixed)
@@ -296,9 +296,9 @@ class TestNsResidency(unittest.TestCase):
             self.assertIn(name, text)
 
     def test_production_image_carries_no_namespace_symbol(self):
-        map_path = os.path.join(PROD_SUBDIR, "konaos-mk2.map")
+        map_path = os.path.join(PROD_SUBDIR, "konaos.map")
         if not os.path.exists(map_path):
-            self.fail("build-mk2/konaos-mk2.map missing; run make all")
+            self.fail("build/konaos.map missing; run make all")
         found = symbols(map_path)
         # The namespace family is linked in the cold half.
         for name in ("_vfs_ns_bind", "_vfs_ns_file_bind",
@@ -312,7 +312,7 @@ class TestExecStagesItsPathInFixedCore(unittest.TestCase):
     """`SYS_EXEC`'s path is provider-facing memory.
 
     The exec bind hands the path to whichever provider owns the name, and
-    a bank-6 provider dereferences that address while its own window is
+    a driver-domain provider dereferences that address while its own window is
     open, so the staging must be the VFS workspace's path view in the
     fixed core, never a cold-half `_DATA` buffer (4.2's buffer rule).  `tests/test_hwtest_sim.py` holds the other
     half: the production replay runs a card program through the monitor.
@@ -351,7 +351,7 @@ class TestExecStagesItsPathInFixedCore(unittest.TestCase):
         import subprocess
         import tempfile
         from pathlib import Path
-        text = read(os.path.join(PROD_SUBDIR, 'konaos-mk2.map'))
+        text = read(os.path.join(PROD_SUBDIR, 'konaos.map'))
         text, count = re.subn(r'^\s*[0-9A-Fa-f]{8}\s+_vfs_workspace\s+.*$',
                              '     00006000  _vfs_workspace workspace', text, flags=re.M)
         self.assertEqual(count, 1)
@@ -359,7 +359,7 @@ class TestExecStagesItsPathInFixedCore(unittest.TestCase):
             path = Path(directory) / 'fixture.map'
             path.write_text(text)
             result = subprocess.run([sys.executable, os.path.join(ROOT, 'tools/mapcheck.py'),
-                'mk2', str(path), RESIDENCY, os.path.join(ROOT, 'platform/zephyr80mk2/private/memory.inc'),
+                str(path), RESIDENCY, os.path.join(ROOT, 'platform/zephyr80/private/memory.inc'),
                 '--objdir', PROD_SUBDIR], text=True, capture_output=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('_vfs_workspace must lie in the fixed region', result.stderr)

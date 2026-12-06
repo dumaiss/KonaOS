@@ -1,7 +1,7 @@
 # Application and kernel development
 
 This is a task guide for the KonaOS checkout. Start with the
-[progressive tutorials](tutorials.md) if you have not built a native program.
+[progressive tutorials](tutorials.md) if you have not built a program.
 [SDK](sdk.md) and [architecture](architecture.md) explain the system;
 headers and source definitions own exact contracts and algorithms.
 
@@ -79,11 +79,11 @@ handles, not an inherited open-file table. See [process contracts](../user/sdk/i
 ### Image selection
 
 From the checkout, a production build is `make KOS_JOBS=1`. The nucleus image
-lands at `build-mk2/konaos-mk2.bin`; driver/program/SDK inputs are below
-`build-mk2/sys`. Keep a custom system's generated configuration separate:
+lands at `build/konaos.bin`; driver/program/SDK inputs are below
+`build/sys`. Keep a custom system's generated configuration separate:
 
 ```sh
-make KOS_JOBS=1 SYSTEM=production BUILD=build-guide/sys MK2_DIR=build-guide mk2
+make KOS_JOBS=1 SYSTEM=production BUILD=build-guide/sys SYSTEM_DIR=build-guide image
 make KOS_JOBS=1 sdk BUILD=build-guide/sys
 ```
 
@@ -112,8 +112,8 @@ for exact prerequisites. Do not infer a target from an older image name.
 
 Record the command, compiler version, selected system, input hashes and output
 SHA-256 before comparing results. Inspect the generated `sys/system.mk`,
-`sys/drivers.man`, `sys/modules/drivers.plan.json`, nucleus `$(MK2_DIR)/$(MK2_LINK_NAME).map` (production
-`build-mk2/konaos-mk2.map`) and
+`sys/drivers.man`, `sys/modules/drivers.plan.json`, nucleus `$(SYSTEM_DIR)/$(SYSTEM_LINK_NAME).map` (production
+`build/konaos.map`) and
 program `build/user/NAME/` map, manifest and placement report. Link, pack and map
 checks enforce different constraints; a successful link does not prove valid
 residency, an admitted image does not prove boot, and boot does not prove a device
@@ -129,7 +129,7 @@ caller's map, and port access is raw I/O after minimum-port admission; consult
 is not supplied by a wider help constant.
 
 For program debugging, `make run KOS_MAME=...` needs a compatible Zephyr-80
-MAME build or emulator bundle, ROM image, matching nucleus map (`konaos-mk2.map` for production) and the KonaOS Lua
+MAME build or emulator bundle, ROM image, matching nucleus map (`konaos.map` for production) and the KonaOS Lua
 plugin. Outside a bundle provide `KOS_FLASH`, `KOS_OSMAP` and `KOS_MAME_PLUGINS`.
 Use `KOS_RUN`, `KOS_RUN_ARGS`, `KOS_ASSETS`, `KOS_MAME_ARGS=-debug` and
 `KOS_BREAK` as defined in [the rule](../mk/kos.mk). Staged card names are 8.3;
@@ -140,7 +140,7 @@ check the runner's displayed mapping. Emulator behavior is a debugging aid;
 
 Choose a focused build/check for the changed behavior. `make check` invokes
 `clean`, rebuilds, checks reproducibility and runs broad discovery. `check-fast`
-also builds native applications and `native-woh`; its external prerequisite is
+also builds applications and `woh`; its external prerequisite is
 `WOH_APP` (default `../WestOfHouse/app`). Do not invoke it just to validate prose
 or compile an application. `make clean` removes `build*` artifacts and prior
 acceptance images. Copy required artifacts/evidence before authorized cleaning.
@@ -201,10 +201,10 @@ one boundary and follow its callers before editing:
 
 | Task | Starting points and related contracts |
 |---|---|
-| Reset or launcher | [bootstrap](../boot/mk2/start.asm), [main](../kernel/main.c), [boot](boot.md) |
+| Reset or launcher | [bootstrap](../boot/start.asm), [main](../kernel/main.c), [boot](boot.md) |
 | Syscall or driver crossing | [gate](../kernel/syscall/entry.asm), [dispatcher](../kernel/syscall.c), [IPC](../kernel/ipc/ipc.c), [ABI](abi.md) |
 | Process/EXE | [exec](../kernel/process/exec.c), [launch](../kernel/process/launch.asm), [format header](../formats/include/exe.h), [EXE](exe-format.md) |
-| Objects, views and stacks | [XMEM syscalls](../kernel/syscall/xmem.c), [views](../kernel/memory/mk2/view.c), [view operations](../kernel/memory/mk2/view_ops.asm) |
+| Objects, views and stacks | [XMEM syscalls](../kernel/syscall/xmem.c), [views](../kernel/memory/view.c), [view operations](../kernel/memory/view_ops.asm) |
 | Namespace/files | [router](../kernel/vfs/router.c), [handles](../kernel/vfs/handles.c), [VFS](vfs.md), [files](filesystem.md) |
 | Interrupts/RT | [IRQ entry](../kernel/irq/entry.asm), [RT](../kernel/syscall/rt.c), [memory constraints](memory.md#reachability-during-interruptions) |
 
@@ -232,7 +232,7 @@ around a path that must preserve caller state.
 ### Build, inspect and validate
 
 Use an isolated image directory as above. Compare the linked map and generated
-residency inputs in [config/residency-mk2.json](../config/residency-mk2.json), not
+residency inputs in [config/residency.json](../config/residency.json), not
 just source size. Fixed/common/cold and driver-hot room are different budgets;
 recount the complete linked system, including alignment, veneers, stubs, BSS and
 stack reservations. A free-byte snapshot is not a promise of callable-stack room.

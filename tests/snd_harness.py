@@ -141,8 +141,8 @@ class SndReplay(HwtestReplay):
     """The production image with the Afternoon Blend card, shared by the
     sound series' replays."""
 
-    IMAGE_SUBDIR = "build-mk2"
-    IMAGE_NAME = "konaos-mk2.bin"
+    IMAGE_SUBDIR = "build"
+    IMAGE_NAME = "konaos.bin"
 
     def load_program(self, exe):
         with open(exe, "rb") as handle:

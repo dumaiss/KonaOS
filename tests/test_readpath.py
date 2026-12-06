@@ -54,10 +54,10 @@ DRIVER_SOURCES = ("drivers/ioc/ioc.c", "drivers/ioc/ioc_boot.c",
                   "drivers/iocfat/iocfat.c", "kernel/vfs/fs.c")
 
 PHASE_SUBDIR = "build-phase"
-PHASE_IMAGE = "konaos-mk2.bin"
-PRODUCTION_IMAGE = os.path.join(ROOT, "build-mk2", PHASE_IMAGE)
-PROGRAM = os.path.join(ROOT, "build-mk2", "sys", "user", "readphase.exe")
-PROGRAM_MAP = os.path.join(ROOT, "build-mk2", "sys", "user", "readphase",
+PHASE_IMAGE = "konaos.bin"
+PRODUCTION_IMAGE = os.path.join(ROOT, "build", PHASE_IMAGE)
+PROGRAM = os.path.join(ROOT, "build", "sys", "user", "readphase.exe")
+PROGRAM_MAP = os.path.join(ROOT, "build", "sys", "user", "readphase",
                            "readphase.map")
 
 # The card's names: the medium is FAT 8.3, so the program is truncated to
@@ -71,7 +71,7 @@ DATA_BYTES = 8192
 BLOCKS = 2
 READS = (BLOCKS, BLOCKS, BLOCKS * 4)
 
-# Native descriptor-copy accounting (kernel/ipc/ipc.c desc_copy). Console
+# descriptor-copy accounting (kernel/ipc/ipc.c desc_copy). Console
 # traffic also copies descriptors, so the file-read count is a lower bound.
 PATH_COUNTERS = {"D": "_ipc_copy_window"}
 
@@ -99,7 +99,7 @@ RECEIVE_STAMP_BUDGET_TSTATES = 2 * BYTE_T
 RECEIVE_GAP_BUDGET_TSTATES = 3 * BYTE_T
 RECEIVE_STAMP_INSTRUCTION_T = (11, 4, 11, 4, 4, 8, 13, 4, 8, 13)
 
-# The ports the receive's window is found by (platform/zephyr80mk2/public/
+# The ports the receive's window is found by (platform/zephyr80/public/
 # hardware.h): the bulk lane's data and control, the two CTC counter
 # ports the stamps read, and the WR5 data the driver writes to raise RTS
 # at the head of the masked receive and to drop it again at its end
@@ -589,7 +589,7 @@ class TestInstrumentedReadPath(ReadphaseReplay):
             self.assertLessEqual(worst, 4, match.group(0))
             self.assertLessEqual(torn, stamped // 2, match.group(0))
 
-        # Each read copies its descriptor through the native DAT path.
+        # Each read copies its descriptor through the DAT path.
         self.assertGreaterEqual((after["D"] - before["D"]) % 0x10000,
                                 sum(READS))
 
@@ -644,7 +644,7 @@ class TestProductionRefusesTheFetch(ReadphaseReplay):
             self.fail("build the production image first (make)")
 
     def test_the_fetch_answers_nothing_and_the_program_says_so(self):
-        z = self.start("build-mk2", PHASE_IMAGE)
+        z = self.start("build", PHASE_IMAGE)
         trace = self.type_line(z, "readph %s 1" % DATA_NAME,
                                "readphase: end")
         self.assertIn("readphase: no phase table", trace)
@@ -688,7 +688,7 @@ class TestTheCacheServesAReread(ReadphaseReplay):
         return lines, reads
 
     def test_a_reread_stays_off_the_card_until_a_write(self):
-        z = self.start("build-mk2", PHASE_IMAGE,
+        z = self.start("build", PHASE_IMAGE,
                        {self.NOTE: self.TEXT.encode("ascii")})
         expected = re.findall(r"line \d{4} of the cached note", self.TEXT)
         first, reads = self.cat(z, "MARK1")

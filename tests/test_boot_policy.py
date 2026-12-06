@@ -38,8 +38,8 @@ from replay import STEP_LIMIT, ConsoleReplay, Replay  # noqa: E402
 from z80sim import IocCommandPeer  # noqa: E402
 
 SYSTEMS_DIR = os.path.join(ROOT, "systems")
-PRODUCTION_DIR = "build-mk2"
-PRODUCTION_IMAGE = "konaos-mk2.bin"
+PRODUCTION_DIR = "build"
+PRODUCTION_IMAGE = "konaos.bin"
 MISSING_DIR = "build-boot-missing-selftest"
 MISSING_IMAGE = "konaos-boot-missing-selftest.bin"
 CORRUPT_DIR = "build-boot-corrupt-selftest"
@@ -58,7 +58,7 @@ SHELL_PROMPT = "/> "
 NO_CARD_PROMPT = "/system> "
 NO_FILESYSTEM = "shell: no filesystem, starting in /system"
 
-MONITOR_BANNER = b"KonaOS native monitor"
+MONITOR_BANNER = b"KonaOS monitor"
 MONITOR_PROMPT = b"Z80> "
 
 # The failed code each fallback store produces: the missing shell is a
@@ -361,8 +361,8 @@ class TestAcceptanceImageEndsAtTheMonitor(Replay, unittest.TestCase):
     IMAGE_NAME = FS_IMAGE
     EXIT = b"boot: /system/fs_selftest.exe exit 0\r\n"
     VERDICT = b"fs-selftest: PASS\r\n"
-    OWN_MONITOR = b"KonaOS native monitor\r\nbank=00 pid=1 "
-    LAUNCHER_MONITOR = b"KonaOS native monitor\r\nbank=00 pid=0 "
+    OWN_MONITOR = b"KonaOS monitor\r\n pid=1 "
+    LAUNCHER_MONITOR = b"KonaOS monitor\r\n pid=0 "
 
     def setUp(self):
         self.load_image()

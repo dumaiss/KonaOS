@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Native EXE host tooling: format/header parity, exact validator boundaries,
+"""EXE host tooling: format/header parity, exact validator boundaries,
 linked image/CODE/DATA packing, real CLI diagnostics and built artifact identity.
 Required production and acceptance artifacts are built before discovery.
 """
@@ -29,7 +29,7 @@ import systemgen  # noqa: E402
 from maptools import evaluate, parse_c_header  # noqa: E402
 
 EXE_H = os.path.join(ROOT, "formats", "include", "exe.h")
-EXETEST_JSON = os.path.join(ROOT, "build-mk2", "sys", "user", "exetest",
+EXETEST_JSON = os.path.join(ROOT, "build", "sys", "user", "exetest",
                              "exetest.json")
 PROCESS_SYSTEM = os.path.join(ROOT, "systems", "process.json")
 EXE2_SYSTEM = os.path.join(ROOT, "systems", "exe2.json")
@@ -61,9 +61,9 @@ class TestExeConstantParity(unittest.TestCase):
             "EXE_ZONES_MAX": exepack.ZONES_MAX,
             "EXE_ZONE_USE_DATA": exepack.ZONE_USE_DATA,
             "EXE_ZONE_USE_CODE": exepack.ZONE_USE_CODE,
-            "EXE_MK2_FORMAT_VERSION": exepack.MK2_FORMAT_VERSION,
-            "EXE_MK2_ABI_VERSION": exepack.MK2_ABI_VERSION,
-            "EXE_MK2_HEADER_SIZE": exepack.MK2_HEADER_SIZE,
+            "EXE_FORMAT_VERSION": exepack.FORMAT_VERSION,
+            "EXE_ABI_VERSION": exepack.ABI_VERSION,
+            "EXE_HEADER_SIZE": exepack.HEADER_SIZE,
             "EXE_SEG_KIND_CODE": exepack.KIND_CODE,
             "EXE_SEG_MAX_BYTES": exepack.SEG_MAX_BYTES,
             "EXE_MAX_SEGMENT_PAGES": exepack.MAX_SEGMENT_PAGES,
@@ -80,29 +80,29 @@ class TestExeConstantParity(unittest.TestCase):
 
 class TestFixtureBoundaries(unittest.TestCase):
 
-    def test_every_mk2_fixture_matches_its_declared_boundary(self):
-        """The Mk2 set: each container's refusal on the Mk2 loader (the
-        target side runs in tests/test_mk2_processes.py), and the Mk2
+    def test_every_fixture_matches_its_declared_boundary(self):
+        """The set: each container's refusal on the loader (the
+        target side runs in tests/test_processes.py), and the
         format refused by the Zephyr-80 loader before its board."""
         names = set()
-        for fixture in gen_fixtures.build_mk2_fixtures():
+        for fixture in gen_fixtures.build_fixtures():
             names.add(fixture["name"])
             with self.subTest(name=fixture["name"]):
                 if fixture["code"] is None:
-                    exepack.validate_image(fixture["data"], "mk2")
+                    exepack.validate_image(fixture["data"])
                 else:
                     with self.assertRaises(exepack.ExeError) as caught:
-                        exepack.validate_image(fixture["data"], "mk2")
+                        exepack.validate_image(fixture["data"])
                     self.assertEqual(caught.exception.code, fixture["code"])
         self.assertEqual(len(names), 47)
 
     def test_one_change_makes_each_row_fixture_valid(self):
         """The row fixtures break one property of the valid layout: the
         valid container is that layout."""
-        zones = gen_fixtures.build_mk2_fixtures()[0]
-        self.assertEqual(zones["name"], "mk2-zones.exe")
-        fields, _geo = exepack.validate_image(zones["data"], "mk2")
-        self.assertEqual(fields["zones"], gen_fixtures.MK2_ZONES)
+        zones = gen_fixtures.build_fixtures()[0]
+        self.assertEqual(zones["name"], "zones.exe")
+        fields, _geo = exepack.validate_image(zones["data"])
+        self.assertEqual(fields["zones"], gen_fixtures.SYSTEM_ZONES)
         self.assertEqual([(r["kind"], r["zone"], r["link_base"])
                           for r in fields["rows"]],
                          [(3, 1, 0x2000), (3, 2, 0x8000), (3, 1, 0x2000),
@@ -110,25 +110,25 @@ class TestFixtureBoundaries(unittest.TestCase):
         self.assertEqual(fields["total_segment_pages"], 8)
 
     def test_fixture_generation_is_deterministic(self):
-        first = gen_fixtures.build_mk2_fixtures()
-        second = gen_fixtures.build_mk2_fixtures()
+        first = gen_fixtures.build_fixtures()
+        second = gen_fixtures.build_fixtures()
         self.assertEqual([f["data"] for f in first],
                          [f["data"] for f in second])
         self.assertEqual([f["data"] for f in
-                          gen_fixtures.build_mk2_fixtures()],
+                          gen_fixtures.build_fixtures()],
                          [f["data"] for f in
-                          gen_fixtures.build_mk2_fixtures()])
+                          gen_fixtures.build_fixtures()])
 
     def test_fixture_set_matches_the_system_file(self):
-        with tempfile.TemporaryDirectory(prefix="kos-native-fixtures-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="kos-fixtures-") as tmp:
             self.assertEqual(gen_fixtures.main([tmp]), 0)
-            for fixture in gen_fixtures.build_mk2_fixtures():
+            for fixture in gen_fixtures.build_fixtures():
                 self.assertEqual(Path(tmp, fixture["name"]).read_bytes(), fixture["data"])
                 self.assertEqual(systemgen.store_type(fixture["name"]), "EXE")
             self.assertEqual(systemgen.store_type("wrong-type.dat"), "DATA")
             corrupt = Path(tmp, "exe-bad-magic.exe").read_bytes()
             with self.assertRaises(exepack.ExeError) as caught:
-                exepack.validate_image(corrupt, "mk2")
+                exepack.validate_image(corrupt)
             self.assertEqual(caught.exception.code, "EXE_EXEC_ERR_MAGIC")
             self.assertIn("exe-bad-magic.exe", json.loads(Path(ROOT, "systems/boot-corrupt.json").read_text())["store"])
 
@@ -205,7 +205,7 @@ class SyntheticProgram:
     def pack(self, **kw):
         manifest_path = self.write_manifest(**kw)
         out_path = os.path.join(self.tmp, "prog.exe")
-        result = exepack.pack(manifest_path, out_path, board="mk2")
+        result = exepack.pack(manifest_path, out_path)
         return out_path, result
 
 
@@ -219,16 +219,16 @@ class TestSyntheticPacking(unittest.TestCase):
     def test_valid_pack_produces_the_header_and_image(self):
         out_path, result = self.program.pack()
         data = Path(out_path).read_bytes()
-        fields, geo = exepack.validate_image(data, "mk2")
+        fields, geo = exepack.validate_image(data)
         self.assertEqual(fields["image_size"], self.program.image_size)
         self.assertEqual(fields["bss_size"], self.program.bss_size)
         self.assertEqual(fields["stack_size"], self.program.stack_size)
         self.assertEqual(fields["segment_count"], 0)
         self.assertEqual(fields["total_segment_pages"], 0)
         self.assertEqual(fields["primary_payload_offset"],
-                         exepack.MK2_HEADER_SIZE)
+                         exepack.HEADER_SIZE)
         self.assertEqual(fields["segment_table_offset"],
-                         exepack.MK2_HEADER_SIZE + self.program.image_size)
+                         exepack.HEADER_SIZE + self.program.image_size)
         self.assertEqual(geo["entry"], 0x0100)
         self.assertEqual(data[40:43], bytes((0xC9, 0x00, 0xAA)))
         self.assertEqual(len(data), 40 + self.program.image_size)
@@ -241,8 +241,8 @@ class TestSyntheticPacking(unittest.TestCase):
         report_a = os.path.join(self.program.tmp, "a.report.json")
         report_b = os.path.join(self.program.tmp, "b.report.json")
         manifest = self.program.write_manifest()
-        exepack.pack(manifest, out_a, board="mk2", report_path=report_a)
-        exepack.pack(manifest, out_b, board="mk2", report_path=report_b)
+        exepack.pack(manifest, out_a,  report_path=report_a)
+        exepack.pack(manifest, out_b,  report_path=report_b)
         self.assertEqual(Path(report_a).read_bytes(),
                          Path(report_b).read_bytes())
 
@@ -302,14 +302,14 @@ class TestSyntheticPacking(unittest.TestCase):
             json.dump(manifest, fh)
         with self.assertRaises(exepack.ExeError) as caught:
             exepack.pack(manifest_path,
-                         os.path.join(self.program.tmp, "out.exe"), board="mk2")
+                         os.path.join(self.program.tmp, "out.exe"))
         self.assertIn("missing 'bss_size'", str(caught.exception))
 
 
 def zoned(*zones, **overrides):
-    """Header fields of a Mk2 (format 4) program with the given zone
+    """Header fields of a (format 4) program with the given zone
     bytes."""
-    fields = exepack.base_fields_mk2()
+    fields = exepack.base_fields()
     fields["zones"] = tuple(zones) + (0,) * (4 - len(zones))
     fields.update(overrides)
     return fields
@@ -319,13 +319,13 @@ CODE, DATA = exepack.ZONE_USE_CODE, exepack.ZONE_USE_DATA
 
 
 class TestZones(unittest.TestCase):
-    """The Mk2 header's zone bytes and its zone, stack and entry checks
+    """The header's zone bytes and its zone, stack and entry checks
     (formats/include/exe.h, kernel/process/exec.c); the loader's own
-    refusals run on the Mk2 processes image (tests/test_mk2_processes.py,
-    the build_mk2_fixtures set)."""
+    refusals run on the processes image (tests/test_processes.py,
+    the build_fixtures set)."""
 
     def code(self, fields):
-        return exepack.validate_fields(fields, fields["file_size"], "mk2")
+        return exepack.validate_fields(fields, fields["file_size"])
 
     def test_a_zone_byte_is_first_count_use(self):
         self.assertEqual(exepack.zone_byte(2, 3), 0x5A)
@@ -425,13 +425,13 @@ class TestZones(unittest.TestCase):
 
 
     def test_format_and_board_are_checked_in_order(self):
-        native = exepack.base_fields_mk2()
-        self.assertIsNone(exepack.validate_fields(native, native["file_size"], "mk2"))
-        other = dict(native, board=0)
-        self.assertEqual(exepack.validate_fields(other, other["file_size"], "mk2"), "EXE_EXEC_ERR_BOARD")
+        fields = exepack.base_fields()
+        self.assertIsNone(exepack.validate_fields(fields, fields["file_size"]))
+        other = dict(fields, board=0)
+        self.assertEqual(exepack.validate_fields(other, other["file_size"]), "EXE_EXEC_ERR_BOARD")
         foreign = dict(other, format_version=3)
         with self.assertRaises(exepack.ExeError) as caught:
-            exepack.validate_image(exepack.build_header(foreign) + bytes(4), "mk2")
+            exepack.validate_image(exepack.build_header(foreign) + bytes(4))
         self.assertEqual(caught.exception.code, "EXE_EXEC_ERR_FORMAT")
 
     def test_the_header_carries_zones_at_20h_and_the_stack_top_at_24h(self):
@@ -463,19 +463,19 @@ class TestZonePacking(unittest.TestCase):
         self.program = SyntheticProgram()
         self.addCleanup(shutil.rmtree, self.program.tmp, ignore_errors=True)
 
-    def pack(self, board="mk2", **kw):
+    def pack(self, **kw):
         manifest = self.program.write_manifest(**kw)
         out = os.path.join(self.program.tmp, "prog.exe")
-        return out, exepack.pack(manifest, out, board=board)
+        return out, exepack.pack(manifest, out)
 
     def test_declared_zones_become_header_bytes(self):
         out, result = self.pack(zones=self.ZONES)
         with open(out, "rb") as fh:
             data = fh.read()
-        fields, _geo = exepack.validate_image(data, "mk2")
+        fields, _geo = exepack.validate_image(data)
         self.assertEqual(data[0x20:0x24], bytes((0x5A, 0x4D, 0, 0)))
         self.assertEqual(fields["zones"], (0x5A, 0x4D, 0, 0))
-        self.assertEqual(fields["board"], exepack.BOARDS["mk2"])
+        self.assertEqual(fields["board"], exepack.BOARDS["zephyr80"])
         self.assertEqual(result["zones"], self.ZONES)
         self.assertIn("zones 2+3/data 5+1/data - -", exepack.dump(out))
 
@@ -540,7 +540,7 @@ class TestZoneLinkRule(unittest.TestCase):
             zones=exepack.parse_zones(zones), **kw)
         out = os.path.join(self.program.tmp, "prog.exe")
         with self.assertRaises(exepack.ExeError) as caught:
-            exepack.pack(manifest, out, board="mk2")
+            exepack.pack(manifest, out)
         self.assertEqual(caught.exception.code, "EXE_EXEC_ERR_ZONE")
         self.assertFalse(os.path.exists(out))
         return str(caught.exception)
@@ -556,7 +556,7 @@ class TestZoneLinkRule(unittest.TestCase):
         manifest = self.program.write_manifest(
             zones=exepack.parse_zones("story=2+3"), symbols=symbols)
         out = os.path.join(self.program.tmp, "prog.exe")
-        exepack.pack(manifest, out, board="mk2")
+        exepack.pack(manifest, out)
         with open(out, "rb") as fh:
             self.assertEqual(fh.read()[0x20], exepack.zone_byte(2, 3))
 
@@ -701,7 +701,7 @@ class TestSegmentPacking(unittest.TestCase):
     def test_table_rows_offsets_and_page_total(self):
         out_path, result = self._pack_two()
         data = Path(out_path).read_bytes()
-        fields, _geo = exepack.validate_image(data, "mk2")
+        fields, _geo = exepack.validate_image(data)
         self.assertEqual(fields["segment_count"], 2)
         self.assertEqual(fields["total_segment_pages"], 2)
         rows = [
@@ -742,7 +742,7 @@ class TestSegmentPacking(unittest.TestCase):
         out_path, result = self.program.pack(segments=segments)
         data = Path(out_path).read_bytes()
         self.assertGreater(len(data), 0x10000)
-        fields, _geo = exepack.validate_image(data, "mk2")
+        fields, _geo = exepack.validate_image(data)
         self.assertEqual(fields["file_size"], len(data))
         self.assertEqual(fields["total_segment_pages"], 8)
         # The second payload starts before 64 KiB and ends after it.
@@ -767,7 +767,7 @@ class TestSegmentPacking(unittest.TestCase):
         with self.assertRaises(exepack.ExeError) as caught:
             self.program.pack(segments=[
                 {"id": 1, "kind": "DATA", "input": "seg1.bin",
-                 "area": "_FAR_CODE", "bss_size": 0}])
+                 "area": "_CODE", "bss_size": 0}])
         self.assertIn("needs its linked 'bss_area'", str(caught.exception))
         self.assertEqual(caught.exception.code, "EXE_EXEC_ERR_ARG")
 
@@ -825,8 +825,8 @@ class TestSegmentPacking(unittest.TestCase):
     def test_round_trip_through_validate_and_dump(self):
         out_path, _result = self._pack_two()
         data = Path(out_path).read_bytes()
-        exepack.validate_image(data, "mk2")
-        text = exepack.dump(out_path, board="mk2")
+        exepack.validate_image(data)
+        text = exepack.dump(out_path)
         self.assertIn("segments 2/2 pages", text)
         self.assertIn("segment 1  kind DATA  zone 0  base 0000h  image 64  bss 4",
                       text)
@@ -864,7 +864,7 @@ class TestCodePacking(unittest.TestCase):
     def check_payloads(self, count):
         path, result = self.program.pack(**self.inputs(count))
         data = Path(path).read_bytes()
-        fields, _ = exepack.validate_image(data, "mk2")
+        fields, _ = exepack.validate_image(data)
         self.assertEqual(fields["segment_count"], count)
         self.assertEqual(fields["total_segment_pages"], count)
         for index, row in enumerate(fields["rows"]):
@@ -905,13 +905,13 @@ class TestExepackCLI(unittest.TestCase):
 
     def test_validate_rejects_each_boundary_with_its_name(self):
         with tempfile.TemporaryDirectory(prefix="kosexe-") as tmp:
-            for fixture in gen_fixtures.build_mk2_fixtures():
+            for fixture in gen_fixtures.build_fixtures():
                 if fixture["code"] is None:
                     continue
                 path = os.path.join(tmp, fixture["name"])
                 with open(path, "wb") as fh:
                     fh.write(fixture["data"])
-                result = self._run("validate", path, "--board", "mk2")
+                result = self._run("validate", path, )
                 self.assertEqual(result.returncode, 1,
                                  "%s accepted by the CLI" % fixture["name"])
                 self.assertIn(fixture["code"], result.stderr,
@@ -920,34 +920,34 @@ class TestExepackCLI(unittest.TestCase):
 
     def test_validate_accepts_the_control_files(self):
         with tempfile.TemporaryDirectory(prefix="kosexe-") as tmp:
-            for fixture in gen_fixtures.build_mk2_fixtures():
+            for fixture in gen_fixtures.build_fixtures():
                 if fixture["code"] is not None:
                     continue
                 path = os.path.join(tmp, fixture["name"])
                 with open(path, "wb") as fh:
                     fh.write(fixture["data"])
-                result = self._run("validate", path, "--board", "mk2")
+                result = self._run("validate", path, )
                 self.assertEqual(result.returncode, 0, result.stderr)
-                dump = self._run("dump", path, "--board", "mk2")
+                dump = self._run("dump", path, )
                 self.assertEqual(dump.returncode, 0, dump.stderr)
                 self.assertIn("entry", dump.stdout)
 
-    def test_validate_and_dump_judge_the_native_format(self):
-        fixture = gen_fixtures.build_mk2_fixtures()[0]
+    def test_validate_and_dump_judge_the_format(self):
+        fixture = gen_fixtures.build_fixtures()[0]
         with tempfile.TemporaryDirectory(prefix="kosexe-") as tmp:
             path = Path(tmp, fixture["name"])
             path.write_bytes(fixture["data"])
-            valid = self._run("validate", str(path), "--board", "mk2")
+            valid = self._run("validate", str(path), )
             self.assertEqual(valid.returncode, 0, valid.stderr)
-            dump = self._run("dump", str(path), "--board", "mk2")
+            dump = self._run("dump", str(path), )
             self.assertEqual(dump.returncode, 0, dump.stderr)
-            for text in ("format 4  abi 2", "zones 1+3/code 4+1/code 5+1/data -", "segment 2  kind CODE  zone 2  base 8000h", "segment 5  kind DATA  zone 0  base 0000h"):
+            for text in ("format 4  abi %d" % exepack.ABI_VERSION, "zones 1+3/code 4+1/code 5+1/data -", "segment 2  kind CODE  zone 2  base 8000h", "segment 5  kind DATA  zone 0  base 0000h"):
                 self.assertIn(text, dump.stdout)
             foreign = bytearray(fixture["data"])
             foreign[4] = 3
             path.write_bytes(foreign)
             for command in ("validate", "dump"):
-                refused = self._run(command, str(path), "--board", "mk2")
+                refused = self._run(command, str(path), )
                 self.assertEqual(refused.returncode, 1)
                 self.assertIn("EXE_EXEC_ERR_FORMAT", refused.stderr)
 
@@ -955,16 +955,16 @@ class TestExepackCLI(unittest.TestCase):
         manifest = json.loads(Path(EXETEST_JSON).read_text())
         self.assertIn("stack_top", manifest)
         for field in ("image_size", "bss_size", "stack_size"):
-            self.assertEqual(exepack.get_field(EXETEST_JSON, field, board="mk2"), manifest[field])
-            for args in ((), ("--board", "mk2")):
+            self.assertEqual(exepack.get_field(EXETEST_JSON, field), manifest[field])
+            for args in ((), ()):
                 result = self._run("get", EXETEST_JSON, field, *args)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout, "%d\n" % manifest[field])
-        bad = self._run("get", EXETEST_JSON, "stack_top", "--board", "mk2")
+        bad = self._run("get", EXETEST_JSON, "stack_top", )
         self.assertEqual(bad.returncode, 1)
         self.assertIn("get supports image_size, bss_size, stack_size", bad.stderr)
         with self.assertRaisesRegex(exepack.ExeError, "get supports image_size, bss_size, stack_size"):
-            exepack.get_field(EXETEST_JSON, "stack_top", board="mk2")
+            exepack.get_field(EXETEST_JSON, "stack_top")
 
 
 
@@ -974,32 +974,32 @@ class TestSubsystemArtifacts(unittest.TestCase):
         return Path(ROOT, relative).read_bytes()
 
     def test_packed_exetest_matches_report_and_manifest(self):
-        data = self.read("build-mk2/sys/user/exetest.exe")
-        report = json.loads(self.read("build-mk2/sys/user/exetest/exetest.report.json"))
+        data = self.read("build/sys/user/exetest.exe")
+        report = json.loads(self.read("build/sys/user/exetest/exetest.report.json"))
         manifest = json.loads(Path(EXETEST_JSON).read_text())
-        fields, geo = exepack.validate_image(data, "mk2")
+        fields, geo = exepack.validate_image(data)
         for key in ("image_size", "bss_size", "stack_size"):
             self.assertEqual(fields[key], manifest[key])
         self.assertEqual(geo["entry"], exepack.LOAD_BASE + manifest["entry_offset"])
         self.assertEqual(report["sha256"], hashlib.sha256(data).hexdigest())
         self.assertEqual(report["format"], "exe-v2")
-        self.assertEqual(report["board"], "mk2")
+        self.assertEqual(report["board"], "zephyr80")
 
     def test_outcome_programs_pack_and_carry_their_segments(self):
-        probe = self.read("build-mk2/sys/user/exe2probe.exe")
-        fields, _ = exepack.validate_image(probe, "mk2")
+        probe = self.read("build/sys/user/exe2probe.exe")
+        fields, _ = exepack.validate_image(probe)
         self.assertEqual(fields["segment_count"], 0)
-        data = self.read("build-mk2/sys/user/exe2seg.exe")
-        fields, _ = exepack.validate_image(data, "mk2")
+        data = self.read("build/sys/user/exe2seg.exe")
+        fields, _ = exepack.validate_image(data)
         self.assertEqual((fields["segment_count"], fields["total_segment_pages"]), (1, 1))
         row = fields["rows"][0]
         self.assertEqual((row["kind"], row["image_size"], row["bss_size"]), (exepack.KIND_DATA, 1024, 64))
-        big = self.read("build-mk2/sys/user/exe2big.exe")
-        fields, _ = exepack.validate_image(big, "mk2")
+        big = self.read("build/sys/user/exe2big.exe")
+        fields, _ = exepack.validate_image(big)
         self.assertEqual((fields["segment_count"], fields["total_segment_pages"]), (2, 8))
         self.assertGreater(len(big), 0x10000)
 
-    def test_acceptance_romfs_carries_the_same_native_program_bytes(self):
+    def test_acceptance_romfs_carries_the_same_program_bytes(self):
         _, entries = romfspack.parse_image(self.read("build-fs-selftest/sys/recovery.romfs"))
         files = json.loads(self.read("build-fs-selftest/sys/store.json"))["files"]
         names = {entry["name"]: entry for entry in entries}
@@ -1013,9 +1013,9 @@ class TestSubsystemArtifacts(unittest.TestCase):
         names = {entry["name"]: entry for entry in entries}
         data = self.read("build-boot-corrupt-selftest/sys/modules/exe-bad-magic.exe")
         self.assertEqual(names["exe-bad-magic.exe"]["payload"], data)
-        self.assertEqual(data[4], exepack.MK2_FORMAT_VERSION)
+        self.assertEqual(data[4], exepack.FORMAT_VERSION)
         with self.assertRaises(exepack.ExeError) as caught:
-            exepack.validate_image(data, "mk2")
+            exepack.validate_image(data)
         self.assertEqual(caught.exception.code, "EXE_EXEC_ERR_MAGIC")
 
 

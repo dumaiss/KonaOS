@@ -1,7 +1,7 @@
 /**
- * Native driver MOD load-plan format. Little-endian packed tables describe
+ * driver MOD load-plan format. Little-endian packed tables describe
  * host-linked logical role bases, absolute hot init/dispatch, resolved
- * endpoint dependencies/publications and payloads. Mk2 loader allocates
+ * endpoint dependencies/publications and payloads. loader allocates
  * persistent physical driver-domain pages; hot resident code/data, boot, I/O,
  * bulk and mapped roles use their source-defined domain geometry, not a fixed
  * bank6. Fixed/common bootstrap callbacks remain executable during remaps.
@@ -73,7 +73,7 @@
  * Sixteen-byte driver container header with magic/counts,absolute hot init
  * entry,table/payload offset,total size,reserved0. File owns immutable load
  * plan; loader validates ranges and publishes persistent driver state without
- * full failure rollback. Native SDCC layout is packed without inserted field
+ * full failure rollback. SDCC layout is packed without inserted field
  * padding; multibyte fields are little-endian. Size/offset assertions pin layout where present. This record owns no allocation.
  */
 struct mod_header {
@@ -92,7 +92,7 @@ struct mod_header {
  * Twelve-byte driver role row with logical linked base,image/BSS,optional boot
  * entry and payload-relative offset. Role placement resolves in allocated
  * driver-domain pages, not a monolithic bank6. File owns bytes; loader owns
- * pages for system lifetime. Native SDCC layout is packed without inserted
+ * pages for system lifetime. SDCC layout is packed without inserted
  * field padding; multibyte fields are little-endian. Size/offset assertions pin layout where present. This record owns no allocation.
  */
 struct mod_segment {
@@ -109,7 +109,7 @@ struct mod_segment {
  * Eight-byte endpoint export row:class/instance/version/flags,host-assigned
  * number,absolute hot dispatch. Driver domain owns persistent code; nucleus
  * copies dispatch metadata, number is not table index or process handle.
- * Native SDCC layout is packed without inserted field padding; multibyte
+ * SDCC layout is packed without inserted field padding; multibyte
  * fields are little-endian. Size/offset assertions pin the layout where
  * present. This record owns no allocation.
  */
@@ -125,7 +125,7 @@ struct mod_endpoint {
 /**
  * Four-byte resolved class/instance/endpoint number;0 denotes absent optional
  * dependency. File owns row, loader passes reused mutable resolved array to
- * init; retained dependencies must be copied. Native SDCC layout is packed
+ * init; retained dependencies must be copied. SDCC layout is packed
  * without inserted field padding; multibyte fields are little-endian. Size/offset assertions pin layout where present. This record owns no allocation.
  */
 struct mod_dependency {
@@ -138,7 +138,7 @@ struct mod_dependency {
  * Twenty-byte provider-relative NUL-padded name plus type,endpoint
  * number,object and flags0. Nucleus copies publications/derives grouping
  * parents; partial load/publication errors can leave prior parents/state.
- * Native SDCC layout is packed without inserted field padding; multibyte
+ * SDCC layout is packed without inserted field padding; multibyte
  * fields are little-endian. Size/offset assertions pin the layout where
  * present. This record owns no allocation.
  */
@@ -180,32 +180,32 @@ _Static_assert(sizeof(struct mod_publication) == MOD_PUBLICATION_SIZE,
 /* Loader error codes (0 = success, negative = failure). */
 #define MOD_OK       0
 /**
- * Driver-loader negative native error alias: invalid argument/field value.
+ * Driver-loader negative error alias: invalid argument/field value.
  * Used for boot/load failure; partial loader ownership may remain.
  */
 #define MOD_EINVAL   (-KOS_EINVAL)  /* invalid argument/field value       */
 /**
- * Driver-loader negative native error alias: corrupt/truncated/overlapping
+ * Driver-loader negative error alias: corrupt/truncated/overlapping
  * data. Used for boot/load failure; partial loader ownership may remain.
  */
 #define MOD_EFORMAT  (-KOS_EIO)     /* corrupt/truncated/overlapping data */
 /**
- * Driver-loader negative native error alias: unsupported version/type/reloc.
+ * Driver-loader negative error alias: unsupported version/type/reloc.
  * Used for boot/load failure; partial loader ownership may remain.
  */
 #define MOD_ENOTSUP  (-KOS_ENOTSUP) /* unsupported version/type/reloc     */
 /**
- * Driver-loader negative native error alias: table or publication exhaustion.
+ * Driver-loader negative error alias: table or publication exhaustion.
  * Used for boot/load failure; partial loader ownership may remain.
  */
 #define MOD_ENOSPC   (-KOS_ENOSPC)  /* table or publication exhaustion    */
 /**
- * Driver-loader negative native error alias: no such manifest/file. Used for
+ * Driver-loader negative error alias: no such manifest/file. Used for
  * boot/load failure; partial loader ownership may remain.
  */
 #define MOD_ENOENT   (-KOS_ENOENT)  /* no such manifest/file              */
 /**
- * Driver-loader negative native error alias: nucleus table refused the record.
+ * Driver-loader negative error alias: nucleus table refused the record.
  * Used for boot/load failure; partial loader ownership may remain.
  */
 #define MOD_EBUSY    (-KOS_EBUSY)   /* nucleus table refused the record   */

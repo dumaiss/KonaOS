@@ -36,10 +36,10 @@ sys.path.insert(0, os.path.join(ROOT, "tests"))
 from maptools import evaluate, parse_c_header  # noqa: E402
 from test_hwtest_sim import HwtestReplay  # noqa: E402
 
-SERIAL_EXE = os.path.join(ROOT, "build-mk2", "sys", "user", "serial.exe")
+SERIAL_EXE = os.path.join(ROOT, "build", "sys", "user", "serial.exe")
 MANIFEST = os.path.join(ROOT, "drivers", "sio", "sio.json")
 PROTOCOL = os.path.join(ROOT, "abi", "kos", "protocol.h")
-MODULES = os.path.join(ROOT, "build-mk2", "sys", "modules")
+MODULES = os.path.join(ROOT, "build", "sys", "modules")
 
 DATA, CTRL = 0x22, 0x23
 ENQ = 0x05

@@ -40,7 +40,7 @@ empty live UI, and `r` performs a later connection or reconnection.
 
 ## Product boundary
 
-KonaCommander is a native KonaOS program (`kc.exe`) plus a Python host
+KonaCommander is a KonaOS program (`kc.exe`) plus a Python host
 companion (`host/kcommander_host.py`).  The Kona program owns the V9958/HID
 console and talks to the PC through `/dev/serial/0`; the host companion owns a
 serial device and exposes exactly one configured directory as virtual `/`.

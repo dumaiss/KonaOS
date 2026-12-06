@@ -6,7 +6,7 @@
 # image boots the very programs the standalone SDK ships, so a broken
 # example fails this image too.
 #
-#   make build-mk2/sys/user/hello.exe     build the demo in the production tree
+#   make build/sys/user/hello.exe     build the demo in the production tree
 #   make helloworld-image         boot it as /system/hello.exe
 #
 # STAGE=1 copies the packed program into $(MODULES) so the selected

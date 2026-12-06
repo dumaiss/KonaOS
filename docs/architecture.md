@@ -1,23 +1,23 @@
 # KonaOS architecture
 
-Targets: Zephyr-80 (Z80 at 10 MHz, mapped SRAM); 
+Targets: Zephyr-80 (Z80 at 10 MHz, mapped SRAM);
 Toolchain: SDCC 4.5 (sdcc, sdasz80, sdldz80), GNU Make, Python 3
 
-This document explains how KonaOS works: how it starts, uses memory, runs programs and talks to the hardware. The reading map proceeds from system mechanisms and native formats to application SDKs and their formats, then development and diagnostic guides:
+This document explains how KonaOS works: how it starts, uses memory, runs programs and talks to the hardware. The reading map proceeds from system mechanisms and formats to application SDKs and their formats, then development and diagnostic guides:
 
 | Document | Subject |
 |---|---|
 | [memory.md](memory.md) | Logical and physical memory, DAT contexts, residency, views, activations and resource budgets. |
 | [boot.md](boot.md) | Reset, ROM-to-SRAM bootstrap, recovery-store loading, driver initialization and program launch. |
-| [abi.md](abi.md) | Native entry points, register conventions, argument records, errors, events and real-time ownership. |
+| [abi.md](abi.md) | entry points, register conventions, argument records, errors, events and real-time ownership. |
 | [devices.md](devices.md) | Resident drivers, typed protocols, synchronous IPC, bootstrap services and device ownership. |
 | [vfs.md](vfs.md) | Namespace routing, providers, paths and process-local handles. |
 | [filesystem.md](filesystem.md) | File and directory operations, filesystem behaviour and reader interfaces. |
 | [personalities.md](personalities.md) | Whole-machine takeover, destination image requirements and compatibility boundaries. |
-| [exe-format.md](exe-format.md) | Native executable records, primary images, CODE/DATA segments, zones and loading. |
+| [exe-format.md](exe-format.md) | executable records, primary images, CODE/DATA segments, zones and loading. |
 | [module-format.md](module-format.md) | MOD driver records, persistent domains, tiers, dependencies and publications. |
 | [romfs-format.md](romfs-format.md) | Recovery-store records, directory validation and physical-page layout. |
-| [sdk.md](sdk.md) | Native program structure, public SDK interfaces, library selection and the standalone SDK. |
+| [sdk.md](sdk.md) | program structure, public SDK interfaces, library selection and the standalone SDK. |
 | [gfx-sdk.md](gfx-sdk.md) | Graphics ownership, drawing, image transfer and backend constraints. |
 | [snd-sdk.md](snd-sdk.md) | Sound programming, streaming, tick processing and real-time output. |
 | [csm-language.md](csm-language.md) | CSM score syntax, semantics and compilation model. |
@@ -27,9 +27,9 @@ This document explains how KonaOS works: how it starts, uses memory, runs progra
 | [kres-format.md](kres-format.md) | KRES container records and storage layout. |
 | [development.md](development.md) | Application and kernel build workflows, execution, debugging and prerequisites. |
 | [driver-development.md](driver-development.md) | Implementing, packaging and integrating a resident driver. |
-| [tutorials.md](tutorials.md) | Worked native application examples using the SDK and system services. |
+| [tutorials.md](tutorials.md) | Worked application examples using the SDK and system services. |
 | [kimg-quality.md](kimg-quality.md) | KIMG conversion choices and image-quality evaluation. |
-| [monitor.md](monitor.md) | Native monitor commands, diagnostics and the boundary of safe inspection. |
+| [monitor.md](monitor.md) | monitor commands, diagnostics and the boundary of safe inspection. |
 
 The source is the final reference when a detail is unclear. This overview connects the main ideas; the guides explain each subsystem and file format, and the public headers give the API signatures.
 
@@ -39,7 +39,7 @@ Start with the [address translation example](#2-how-a-logical-address-reaches-me
 
 ### 1.1 What KonaOS is
 
-KonaOS is the native operating system of the **Zephyr-80**, a Z80 machine with an LS612 dynamic address translator (DAT). It is a **trusted, single-tasking** system: one foreground process runs at a time, a parent waits while its child runs, and there is no memory-protection boundary between native programs, drivers and the operating system. Interrupts and deferred events provide asynchronous service without a general thread scheduler.
+KonaOS is the operating system of the **Zephyr-80**, a Z80 machine with an LS612 dynamic address translator (DAT). It is a **trusted, single-tasking** system: one foreground process runs at a time, a parent waits while its child runs, and there is no memory-protection boundary between programs, drivers and the operating system. Interrupts and deferred events provide asynchronous service without a general thread scheduler.
 
 The system lets programs use files, devices and more physical memory than the CPU can address at once. Consider the shell launching a picture viewer. The shell asks the system to load the program by name; the viewer opens a file, acquires the display and streams pixels to video RAM. When it exits, the shell continues at the call that launched it. The application uses these services without knowing where the filesystem provider resides or how the nucleus restores its mapping after a call.
 
@@ -58,17 +58,17 @@ flowchart TB
 
 The nucleus owns shared mechanisms: process and page ownership, address-space transitions, service dispatch, namespace routing and resource bookkeeping. Drivers implement device behaviour through typed protocols. SDK libraries provide application-facing operations, including rendering and playback policies that need not occupy resident nucleus space. Host tools prepare and validate the executable and system layouts these components use.
 
-Compatibility environments such as CP/M do not define the native kernel. The [personality takeover](personalities.md) transfers control to a caller-prepared eight-page image without returning to the native parent. Takeover supplies neither a managed, returning CP/M environment nor its filesystem bridge.
+Compatibility environments such as CP/M do not define the kernel. The [personality takeover](personalities.md) transfers control to a caller-prepared eight-page image without returning to the parent. Takeover supplies neither a managed, returning CP/M environment nor its filesystem bridge.
 
 ### 1.2 Design principles
 
-1. **KonaOS owns the machine while the native system is running.** The nucleus sets up CPU and interrupt state, page-zero entries, DAT mappings, transition stacks and entry paths into resident code. Programs and drivers use their defined interfaces rather than depending on private kernel layouts. For direct device access, a program first asks the system for ownership, then lets its SDK backend operate the hardware. Programs are trusted to follow these rules; there is no hardware sandbox.
+1. **KonaOS owns the machine while the system is running.** The nucleus sets up CPU and interrupt state, page-zero entries, DAT mappings, transition stacks and entry paths into resident code. Programs and drivers use their defined interfaces rather than depending on private kernel layouts. For direct device access, a program first asks the system for ownership, then lets its SDK backend operate the hardware. Programs are trusted to follow these rules; there is no hardware sandbox.
 2. **Precompute work when the host has the necessary information.** Driver placement, endpoint numbering, dependency resolution, device publications, executable geometry and recovery-store layout are prepared and checked during the build. At runtime, the target checks what it loads, allocates resources and sets up mappings. Doing the planning on the host keeps this work manageable on the Z80. If initialization fails partway through, some resources or services may already be in place.
 3. **Build mechanisms for the execution model the machine actually uses.** Synchronous execution needs saved parent continuations and resource ownership, not a general task scheduler. Typed endpoints and IPC provide modular interfaces across changing mappings. IRQ, NMI and event paths still require explicit rules for shared state, reentrancy, stacks and code visibility.
-4. **Keep track of resident memory.** KonaOS divides nucleus code among fixed regions, cold sets and common memory; resident drivers occupy separately planned tiers and domains. [Residency configuration](../config/residency-mk2.json), the linker and host tools check that each part fits in its assigned space. Common memory holds only code and state that must survive mapping changes. Capacity decisions follow these regions and their measured use. See [memory and residency](memory.md) for the actual budgets.
+4. **Keep track of resident memory.** KonaOS divides nucleus code among fixed regions, cold sets and common memory; resident drivers occupy separately planned tiers and domains. [Residency configuration](../config/residency.json), the linker and host tools check that each part fits in its assigned space. Common memory holds only code and state that must survive mapping changes. Capacity decisions follow these regions and their measured use. See [memory and residency](memory.md) for the actual budgets.
 5. **Keep the simple program model simple.** A process has seven primary 8 KiB pages below the shared common page. A program that fits its primary image need not declare zones, open extended-memory views or enter additional CODE segments. Programs that use those facilities explicitly accept their placement, lifetime and permanent-stack constraints. The [EXE format](exe-format.md) defines the startup, image, BSS and stack reservations within that address space.
-6. **Platform describes the machine; executable components operate it.** Machine constants and build configuration belong in `platform/zephyr80mk2/`. Bootstrap code belongs in `boot/`, mapping and execution mechanisms in `kernel/`, and active device behaviour in `drivers/`. A mechanism remains kernel code even when it is specific to the Zephyr-80.
-7. **The native ABI is separate from the compiler ABI.** Native selectors, argument records, registers and errors are defined by KonaOS. SDK glue translates ordinary C calls into that [ABI](abi.md); SDCC's calling convention alone is not the operating-system interface. Internal C calls and explicitly defined driver bootstrap callbacks have their own calling conventions.
+6. **Platform describes the machine; executable components operate it.** Machine constants and build configuration belong in `platform/zephyr80/`. Bootstrap code belongs in `boot/`, mapping and execution mechanisms in `kernel/`, and active device behaviour in `drivers/`. A mechanism remains kernel code even when it is specific to the Zephyr-80.
+7. **The ABI is separate from the compiler ABI.** selectors, argument records, registers and errors are defined by KonaOS. SDK glue translates ordinary C calls into that [ABI](abi.md); SDCC's calling convention alone is not the operating-system interface. Internal C calls and explicitly defined driver bootstrap callbacks have their own calling conventions.
 8. **The early serial console remains available independently of drivers.** It provides the diagnostic path for boot, panics and failures of the normal console. It must work before the driver and namespace environment exists, so it does not depend on ordinary console bindings.
 9. **Keep the pieces in agreement.** Callers, file-format tools and loaders need to agree on the interfaces they share. The documentation describes those same interfaces, so programs and drivers can be built separately without depending on private implementation details.
 
@@ -78,49 +78,49 @@ The table identifies both implementation responsibilities and the boundaries bet
 
 | Source path | Responsibility | Ownership rules |
 |---|---|---|
-| [boot/mk2/](../boot/mk2/) | Reset, ROM-to-SRAM copy and kernel handoff. | Owns execution before the kernel environment exists. |
+| [boot/](../boot/) | Reset, ROM-to-SRAM copy and kernel handoff. | Owns execution before the kernel environment exists. |
 | [kernel/](../kernel/) | Nucleus mechanisms and subsystem initialization. | Owns OS mechanisms, including Zephyr-specific mechanisms; hardware constants remain platform data. |
 | [kernel/include/](../kernel/include/) | Nucleus-private headers. | Private to nucleus implementation; not an application or driver API. |
 | [kernel/driver/](../kernel/driver/) | Resident-driver loading and bootstrap services. | Owns the nucleus side of driver loading and bootstrap services; device behaviour belongs to the driver. |
-| [kernel/event/](../kernel/event/) | Deferred process-event delivery. | Owns native event-delivery machinery; device-specific event production belongs to drivers. |
+| [kernel/event/](../kernel/event/) | Deferred process-event delivery. | Owns event-delivery machinery; device-specific event production belongs to drivers. |
 | [kernel/ipc/](../kernel/ipc/) | Endpoint dispatch, call frames and descriptor copy paths. | Owns call-frame and descriptor mechanisms; providers implement protocol operations. |
 | [kernel/irq/](../kernel/irq/) | Interrupt entry, dispatch and source control. | Owns interrupt entry and dispatch; drivers handle their devices after dispatch. |
 | [kernel/lib/](../kernel/lib/) | Small shared nucleus helpers. | Shared nucleus implementation support, not a public SDK interface. |
-| [kernel/memory/mk2/](../kernel/memory/mk2/) | DAT mapping operations, page allocation and copying, cold-set veneers, prepared views and CODE activations. | Owns safe mapping transitions, including instruction and stack reachability. Nucleus assembly uses [map_ops.inc](../kernel/memory/mk2/map_ops.inc) for its mapping operations. |
-| [kernel/process/](../kernel/process/) | Process records, executable preparation and launch. | Owns native process resources and saved execution continuations. |
+| [kernel/memory/](../kernel/memory/) | DAT mapping operations, page allocation and copying, cold-set veneers, prepared views and CODE activations. | Owns safe mapping transitions, including instruction and stack reachability. Nucleus assembly uses [map_ops.inc](../kernel/memory/map_ops.inc) for its mapping operations. |
+| [kernel/process/](../kernel/process/) | Process records, executable preparation and launch. | Owns process resources and saved execution continuations. |
 | [kernel/romfs/](../kernel/romfs/) | Recovery-store reading and page-copy staging. | Owns the target recovery-store reader; binary records belong to `formats/include/`. |
-| [kernel/runtime/](../kernel/runtime/) | Compiler helper routines. | Owns nucleus compiler support; compiler conventions do not define the native ABI. |
-| [kernel/syscall/](../kernel/syscall/) | Native entry gate and syscall bodies; kernel/syscall.c owns selector dispatch. | Owns the nucleus implementation of native calls; their public interface is defined in `abi/kos/`. |
+| [kernel/runtime/](../kernel/runtime/) | Compiler helper routines. | Owns nucleus compiler support; compiler conventions do not define the ABI. |
+| [kernel/syscall/](../kernel/syscall/) | entry gate and syscall bodies; kernel/syscall.c owns selector dispatch. | Owns the nucleus implementation of calls; their public interface is defined in `abi/kos/`. |
 | [kernel/vfs/](../kernel/vfs/) | Namespace routing, providers and local handles. | Owns namespace and handle mechanisms; device and filesystem providers own their operations. |
 | [drivers/](../drivers/) | Resident device implementations and driver-private state. | Owns device initialization, register programming, polling, protocol operations and device-private state. Drivers cannot depend on nucleus-private headers or a sibling driver’s state. |
 | [drivers/include/](../drivers/include/) | Shared driver bootstrap API and protocol support. | Defines shared driver interfaces; it does not expose nucleus-private implementation. |
 | [drivers/runtime/](../drivers/runtime/) | Shared driver runtime. | Shared driver implementation support; individual device state remains with its driver. |
-| [abi/kos/](../abi/kos/) | Canonical public native ABI headers shared by the nucleus, drivers and SDK. | One canonical public ABI shared by the nucleus, drivers and SDK. |
+| [abi/kos/](../abi/kos/) | Canonical public ABI headers shared by the nucleus, drivers and SDK. | One canonical public ABI shared by the nucleus, drivers and SDK. |
 | [formats/include/](../formats/include/) | EXE, MOD and ROMFS binary records. | Owns binary records shared by format producers and consumers. |
-| [platform/zephyr80mk2/](../platform/zephyr80mk2/) | Machine constants and build configuration. | Constants and configuration only: ports, masks, regions, IRQ wiring and build variables. No C or assembly implementation or instruction-emitting macros. |
-| [platform/zephyr80mk2/public/](../platform/zephyr80mk2/public/) | Hardware definitions available to drivers. | Driver-visible machine definitions; active device behaviour belongs in `drivers/`. |
-| [platform/zephyr80mk2/private/](../platform/zephyr80mk2/private/) | Nucleus-only machine definitions. | Nucleus-only machine definitions; safe mapping routines remain kernel code. |
+| [platform/zephyr80/](../platform/zephyr80/) | Machine constants and build configuration. | Constants and configuration only: ports, masks, regions, IRQ wiring and build variables. No C or assembly implementation or instruction-emitting macros. |
+| [platform/zephyr80/public/](../platform/zephyr80/public/) | Hardware definitions available to drivers. | Driver-visible machine definitions; active device behaviour belongs in `drivers/`. |
+| [platform/zephyr80/private/](../platform/zephyr80/private/) | Nucleus-only machine definitions. | Nucleus-only machine definitions; safe mapping routines remain kernel code. |
 | [systems/](../systems/) | System-image selections and boot policy. | Owns image composition and boot-policy selections, not subsystem implementation. |
 | [config/](../config/) | Residency and SDK configuration. | Owns build-time residency and SDK configuration. |
 | [linker/](../linker/) | Linker scripts. | Owns link-layout declarations; runtime mapping operations remain kernel code. |
 | [mk/kos.mk](../mk/kos.mk) | Application build rules shared with the standalone SDK. | Owns the application build rules used both in-tree and by the standalone SDK. |
-| [user/](../user/) | Shell, monitor and native program support. | Programs use public interfaces and their own libraries; kernel and driver private headers are not application APIs. |
-| [user/sdk/](../user/sdk/) | Public libraries, headers, template and examples. | Owns application-facing wrappers and libraries; native ABI declarations remain in `abi/kos/`. |
+| [user/](../user/) | Shell, monitor and program support. | Programs use public interfaces and their own libraries; kernel and driver private headers are not application APIs. |
+| [user/sdk/](../user/sdk/) | Public libraries, headers, template and examples. | Owns application-facing wrappers and libraries; ABI declarations remain in `abi/kos/`. |
 | [UserSoftware/](../UserSoftware/) | Applications and their host-side asset tools. | Applications use public interfaces and their own libraries; application-specific host tooling stays with its application. |
 | [tools/](../tools/) | Host placement, packing, validation and support tools. | Owns host-side preparation and validation; target execution belongs to boot, nucleus, drivers and programs. |
 | [tests/](../tests/) | Host tests, simulator support and target fixtures. | Owns validation fixtures and test support; these are not production interfaces. |
 
 | Audience | Shared include roots |
 |---|---|
-| Nucleus | `abi`, `kernel/include`, `drivers/include`, `formats/include`, `platform/zephyr80mk2/public`, `platform/zephyr80mk2/private` |
-| Drivers | `abi`, `drivers/include`, `platform/zephyr80mk2/public` |
+| Nucleus | `abi`, `kernel/include`, `drivers/include`, `formats/include`, `platform/zephyr80/public`, `platform/zephyr80/private` |
+| Drivers | `abi`, `drivers/include`, `platform/zephyr80/public` |
 | Programs | `abi` and the SDK include root |
 
-The build adds each component's local and generated include paths where needed; applications may also select explicit library include roots. Those additions do not grant access to another component's private implementation. The [platform configuration](../platform/zephyr80mk2/config.mk), [Makefile](../Makefile) and [application rules](../mk/kos.mk) define the actual compiler inputs.
+The build adds each component's local and generated include paths where needed; applications may also select explicit library include roots. Those additions do not grant access to another component's private implementation. The [platform configuration](../platform/zephyr80/config.mk), [Makefile](../Makefile) and [application rules](../mk/kos.mk) define the actual compiler inputs.
 
 ### 1.4 Toolchain
 
-The nucleus, resident drivers and native programs are built with SDCC for the Z80, assembled with `sdasz80` and linked with `sdldz80`. GNU Make orchestrates the build; Python 3 tools resolve placement and dependencies, pack images and check their geometry. Nucleus and driver compilation favours code size. Target code is freestanding: it uses the project's startup, runtime support and libraries rather than a host operating system's C runtime. The SDK supplies its own console and file interfaces, including its stdio subset.
+The nucleus, resident drivers and programs are built with SDCC for the Z80, assembled with `sdasz80` and linked with `sdldz80`. GNU Make orchestrates the build; Python 3 tools resolve placement and dependencies, pack images and check their geometry. Nucleus and driver compilation favours code size. Target code is freestanding: it uses the project's startup, runtime support and libraries rather than a host operating system's C runtime. The SDK supplies its own console and file interfaces, including its stdio subset.
 
 The core packing and placement tools use Python's standard library. Optional workflows have additional requirements: serial capture uses pyserial, some PCM conversions invoke FFmpeg, and source-reference generation uses Doxygen. The [development guide](development.md) covers build prerequisites and workflows; the [source-reference instructions](../tools/source-doc.md) describe `make source-doc`. The host tools are part of the system too: their placement decisions determine which code and data the target can reach while it runs.
 
@@ -181,20 +181,20 @@ Each entry contains a physical page number `00h–7Fh`. An entry write presents 
 
 Mapped system and working control values are therefore `02h` and `03h`. Selecting a context does not rewrite its eight entries. Pass mode exposes the first 64 KiB of ROM independently of DAT contents; ROM writes do not create a writable shadow. Reset can consequently start without assuming any power-on entry values.
 
-The nucleus uses [map_ops.inc](../kernel/memory/mk2/map_ops.inc) for mapping operations and the [platform constants](../platform/zephyr80mk2/public/hardware.h) for register values. Hardware readback is not required. After SRAM initialization, every write updates its software mirror before OUT; a working-entry change also obeys the cached-image invalidation rules. These operations do not implicitly disable interrupts. Their callers mask interrupts where needed and keep code, data and stack reachable. NMI handlers never program the mapper. Applications use views and CODE activations rather than depending on mapper ports or physical page numbers.
+The nucleus uses [map_ops.inc](../kernel/memory/map_ops.inc) for mapping operations and the [platform constants](../platform/zephyr80/public/hardware.h) for register values. Hardware readback is not required. After SRAM initialization, every write updates its software mirror before OUT; a working-entry change also obeys the cached-image invalidation rules. These operations do not implicitly disable interrupts. Their callers mask interrupts where needed and keep code, data and stack reachable. NMI handlers never program the mapper. Applications use views and CODE activations rather than depending on mapper ports or physical page numbers.
 
 ### 2.1 The CTC and its port map
 
 The Z80 counter/timer circuit (CTC) has four physical channels. Its channel-select wiring is crossed: CS0 (pin 18) connects to address bit A1, and CS1 (pin 19) connects to A0. The selected channel is therefore `A0 × 2 + A1`; its port is not simply `40h + channel`.
 
-| Physical channel | Port | CLK/TRG input | Current native use |
+| Physical channel | Port | CLK/TRG input | Current use |
 |---|---|---|---|
 | 0 | `40h` | 1.8432 MHz | Port used to set the CTC's shared IM2 vector base; channel timing is not claimed by production drivers. Selected target tests program it. |
 | 1 | `42h` | 3.6864 MHz | Not programmed by production drivers; reset during whole-machine takeover. |
 | 2 | `41h` | 7.3728 MHz | Resident TIMER driver's periodic tick. |
 | 3 | `43h` | 7.3728 MHz | Resident TIMER driver's event-deadline channel. |
 
-The [platform hardware definitions](../platform/zephyr80mk2/public/hardware.h) name each physical port separately as `KOS_CTC0_PORT` through `KOS_CTC3_PORT`. Code uses these names rather than deriving a port from a channel number. The physical channel also determines the interrupt vector. With the configured vector base `00h`, channel N supplies vector byte `2 × N`: channel 2 requests `04h`, and channel 3 requests `06h`. Writing `42h` while intending to configure channel 2 instead programs channel 1, which requests `02h`. Correct port selection is therefore part of correct interrupt routing.
+The [platform hardware definitions](../platform/zephyr80/public/hardware.h) name each physical port separately as `KOS_CTC0_PORT` through `KOS_CTC3_PORT`. Code uses these names rather than deriving a port from a channel number. The physical channel also determines the interrupt vector. With the configured vector base `00h`, channel N supplies vector byte `2 × N`: channel 2 requests `04h`, and channel 3 requests `06h`. Writing `42h` while intending to configure channel 2 instead programs channel 1, which requests `02h`. Correct port selection is therefore part of correct interrupt routing.
 
 The CLK/TRG frequencies in the table are external inputs, not the clock used by every timer configuration. The [timer bootstrap](../drivers/timer/timer_boot.c) puts channel 2 in automatically triggered **timer mode**, using the 10 MHz system clock with a divide-by-256 prescaler and time constant 250. Its nominal tick rate is `10,000,000 / 256 / 250 = 156.25 Hz`. Channel 3 uses the same system-clock prescaler for the final event-deadline stretch; the [timer implementation](../drivers/timer/timer.c) coordinates it with the periodic tick. Neither is the IOC's real-time NMI sample clock.
 
@@ -218,7 +218,7 @@ Transmit polls RR0 bit 2 (`04h`, TX empty). Each character gets at most `KOS_SIO
 
 The receiver is enabled and RR0 bit 0 (`01h`) reports available input, but the early-console API itself exposes initialization, character output and string output only. Normal serial input belongs to other code; enabling reception does not create an early-console input service.
 
-The [bootstrap](../boot/mk2/start.asm) initializes this console after establishing common SRAM, the DAT maps and a writable stack. The console code and diagnostic literals are placed in common memory, so the path remains reachable in both native DAT contexts without a resident driver or namespace binding. Callers must still retain a usable stack, keep any supplied string mapped and serialize access to SIO register selection. It needs this setup before it can run; a personality that replaces the native mappings must provide its own console path.
+The [bootstrap](../boot/start.asm) initializes this console after establishing common SRAM, the DAT maps and a writable stack. The console code and diagnostic literals are placed in common memory, so the path remains reachable in both DAT contexts without a resident driver or namespace binding. Callers must still retain a usable stack, keep any supplied string mapped and serialize access to SIO register selection. It needs this setup before it can run; a personality that replaces the mappings must provide its own console path.
 
 The early console remains the [panic output path](../kernel/panic.c) when the normal CONSOLE service exists. It provides a way to report driver and boot failures without depending on the services that failed; a stalled transmitter can still lose characters.
 
@@ -235,7 +235,7 @@ flowchart TB
     Runtime --> Nucleus["Initialize nucleus<br/>Reserve pages; initialize events, RT route and IRQs"]
     Nucleus --> ROMFS["Validate ROMFS<br/>Admit recovery directory before consuming it"]
     ROMFS --> Drivers["Process drivers.man<br/>Load domain pages; publish services; run boot/init"]
-    Drivers --> Shell["Launch shell.exe<br/>Enter native process in its working map"]
+    Drivers --> Shell["Launch shell.exe<br/>Enter process in its working map"]
 ```
 
 Reset code disables maskable interrupts and stops the IOC real-time source. Even a subroutine call would push a return address, so the first stage works in registers without CALL or PUSH. ROM has no writable shadow. The bootstrap programs source and destination mappings and copies actual bytes into SRAM. It keeps its own fetch path on ROM until it can jump into the common SRAM image. From there it can replace low ROM with system page zero and establish a stack. Final common setup initializes all sixteen mirrors, including entries programmed before mirror storage was available. C startup clears the sections it owns. Individual subsystems must initialize their own common state.
@@ -305,15 +305,15 @@ There is no general scheduling decision to make after an ordinary child exits. T
 
 ## 6. Crossing into the nucleus
 
-SDCC's C calling convention governs a call between linked functions. The native ABI governs a call from any compatible program into a separately built nucleus. An SDK wrapper can change its C implementation while continuing to marshal the same native selector and argument record. The distinction also lets an assembly program call the system directly.
+SDCC's C calling convention governs a call between linked functions. The ABI governs a call from any compatible program into a separately built nucleus. An SDK wrapper can change its C implementation while continuing to marshal the same selector and argument record. The distinction also lets an assembly program call the system directly.
 
 Consider a FILE call whose output buffer lies in an open DATA view. The wrapper puts its argument record in permanent low memory. It loads A with the CALL selector, HL with the record address and executes `RST 30h`. The CPU has already pushed the return PC on the process stack when the low stub transfers to the common gate.
 
 The gate saves the caller SP without another push on that stack, switches to its common stack, saves the preserved registers and captures the actual working map. It can then select the system context and lend system entry zero to the process's low page. The dispatcher sees the argument record at its original low address. The rest of the caller's map is represented by the saved page list. A pointer into the DATA view must be resolved against that list. Looking it up in the child's home image would put the bytes in the wrong object.
 
-The dispatcher checks the request and calls the service with the caller's saved interrupt state. On ordinary return the gate masks IRQs around restoration, restores registers and the exact map, then restores the process stack. A safe return boundary also provides an opportunity to deliver a pending event. The application ultimately resumes with its previous interrupt-enable state and its view still open. BC, DE, IX and IY survive an ordinary returning call. AF and HL carry results. A structural error sets carry and supplies native errno in A. A completed CALL clears carry and can still return a negative signed provider result. A write that reached the provider can have effects before that result arrives.
+The dispatcher checks the request and calls the service with the caller's saved interrupt state. On ordinary return the gate masks IRQs around restoration, restores registers and the exact map, then restores the process stack. A safe return boundary also provides an opportunity to deliver a pending event. The application ultimately resumes with its previous interrupt-enable state and its view still open. BC, DE, IX and IY survive an ordinary returning call. AF and HL carry results. A structural error sets carry and supplies errno in A. A completed CALL clears carry and can still return a negative signed provider result. A write that reached the provider can have effects before that result arrives.
 
-### Native operations and result channels
+### Operations and result channels
 
 The ordinary entry is `RST 30h`, with A selecting the operation and HL naming its argument block where one is required. The complete block lies in `0100h–1FFFh`; ordinary user buffers lie below common memory, with further range checks depending on the operation. Public records use the packed layouts in [abi/kos](../abi/kos/). Compiler padding must not change those layouts.
 
@@ -327,9 +327,9 @@ The ordinary entry is `RST 30h`, with A selecting the operation and HL naming it
 | Diagnostics | `28h–2Dh` | Supported memory, I/O and system inspection. |
 | Prepared views | `2Eh–2Fh` | Prepare and release descriptors. OPEN, CLOSE, REPLACE, ENTER and LEAVE use the separate `RST 28h` gate. |
 
-An unassigned selector returns `ENOSYS`. Carry set reports a structural native error in A. Carry clear reports completion of dispatch, with HL carrying the primary result; a provider may still report a negative signed status. File transfer counts, EOF and errors must remain distinguishable. An error can occur after some bytes have already reached a device or file.
+An unassigned selector returns `ENOSYS`. Carry set reports a structural error in A. Carry clear reports completion of dispatch, with HL carrying the primary result; a provider may still report a negative signed status. File transfer counts, EOF and errors must remain distinguishable. An error can occur after some bytes have already reached a device or file.
 
-[errno.h](../abi/kos/errno.h) defines the shared error vocabulary: invalid arguments, absent devices or names, busy resources, capacity exhaustion, unsupported operations, timeouts and I/O failures, plus filesystem-specific conditions. Handle exhaustion uses `EMFILE`; resource or storage exhaustion can use `ENOSPC`. Each operation documents which errors it can return. Internal loader rejection codes and IOC transport status are separate vocabularies and must not be interpreted as carried native errno values.
+[errno.h](../abi/kos/errno.h) defines the shared error vocabulary: invalid arguments, absent devices or names, busy resources, capacity exhaustion, unsupported operations, timeouts and I/O failures, plus filesystem-specific conditions. Handle exhaustion uses `EMFILE`; resource or storage exhaustion can use `ENOSPC`. Each operation documents which errors it can return. Internal loader rejection codes and IOC transport status are separate vocabularies and must not be interpreted as carried errno values.
 
 Tools such as the monitor use diagnostic calls to inspect memory and I/O. The nucleus checks the requested range and operation, helping catch mistakes while working on a trusted machine.
 
@@ -523,9 +523,9 @@ The [bootstrap API](../drivers/include/driver.h) supplies peer calls, descriptor
 
 Composition follows service dependencies. CONSOLE combines INPUT, VIDEO and SERIAL; IOC-FAT uses IOC transport. A provider can implement several endpoints or publications without creating separate schedulable tasks. Initialization may claim hardware or publish state before a later step fails. If a required driver fails, boot stops. Drivers initialized earlier stay in place, and their hardware settings are not automatically undone.
 
-## 12. Programming with the native SDK
+## 12. Programming with the SDK
 
-A native application is an ordinary EXE. Its startup code sets up the runtime, interprets the argument tail and calls main. Returning from main follows the SDK exit path. The program rule selects startup, libraries and placement for SDCC. Use zero-initialized writable globals and initialize them at runtime. Constants, permanent state and declared segments have distinct placement requirements.
+A application is an ordinary EXE. Its startup code sets up the runtime, interprets the argument tail and calls main. Returning from main follows the SDK exit path. The program rule selects startup, libraries and placement for SDCC. Use zero-initialized writable globals and initialize them at runtime. Constants, permanent state and declared segments have distinct placement requirements.
 
 | Library | Work it does for an application |
 |---|---|
@@ -544,7 +544,7 @@ Optional libraries are static archives. Selecting a library allows the linker to
 
 An EXE carries a `KEX2` header, primary payload and CODE/DATA segment records. The header declares format, ABI and board compatibility, image and BSS sizes, entry offset, permanent stack and up to four zones. Segment records carry identities, kinds, link addresses and payload extents. The file contains linked bytes, not a runtime relocation program. The [EXE reference](exe-format.md) supplies the record layout and rejection rules.
 
-The loader places the primary image at `0100h`, builds the low vectors and startup block, zeros declared BSS and supplies a permanent stack. Entry is `0100h + entry_offset`; HL identifies the startup block at `0080h`. The raw argument tail is at most 125 bytes. The SDK copies it into permanent storage before its first syscall, initializes CODE descriptor caches, splits arguments into its bounded argv array and calls main. Returning from main takes the SDK exit path; returning directly from the process entry is a fault. The loader sets up native entry state; the startup adapter turns that into the call to main expected by the compiler.
+The loader places the primary image at `0100h`, builds the low vectors and startup block, zeros declared BSS and supplies a permanent stack. Entry is `0100h + entry_offset`; HL identifies the startup block at `0080h`. The raw argument tail is at most 125 bytes. The SDK copies it into permanent storage before its first syscall, initializes CODE descriptor caches, splits arguments into its bounded argv array and calls main. Returning from main takes the SDK exit path; returning directly from the process entry is a fault. The loader sets up entry state; the startup adapter turns that into the call to main expected by the compiler.
 
 ### Programs supplied in the recovery store
 
@@ -590,7 +590,7 @@ flowchart TB
 
 A CSM author writes roles, patterns and sections in musical time. Instruments describe how notes sound. Orchestras, layers, scenes and forms specify how material combines over the piece. Targets and routes connect these musical roles to realizations the backend can play. The compiler resolves timing and simultaneous demands, assigns finite hardware voices and lowers the result to ZTR orders, instruments and sparse channel patterns. A score can express intent before choosing a hardware realization. Allocation and backend diagnostics expose where that realization runs out of voices or cannot express the request.
 
-ZTR is the handoff between composition and playback. The native player needs no CSM parser or allocator. Foreground code loads resident tables and prefetches order data. Resident tick code interprets events, effects and instrument macros, updates PSG tone/noise and attenuation, and emits changes. ZVG moves more work to the host: its player consumes prepared register commands and waits from a refillable ring. Keep only one ZTR or ZVG stream tick-active. Streaming cuts primary-memory demand but introduces a producer deadline. A KRES entry can supply either pipeline through a reader while the container stays open. It adds names and packaging to a file without adding a new filesystem provider.
+ZTR is the handoff between composition and playback. The player needs no CSM parser or allocator. Foreground code loads resident tables and prefetches order data. Resident tick code interprets events, effects and instrument macros, updates PSG tone/noise and attenuation, and emits changes. ZVG moves more work to the host: its player consumes prepared register commands and waits from a refillable ring. Keep only one ZTR or ZVG stream tick-active. Streaming cuts primary-memory demand but introduces a producer deadline. A KRES entry can supply either pipeline through a reader while the container stays open. It adds names and packaging to a file without adding a new filesystem provider.
 
 ## 14. From source to a bootable system
 
@@ -619,7 +619,7 @@ Standalone SDK packaging gathers matching headers, libraries, tools and rules so
 
 ### Why placement matters to both host and target
 
-The output of a native build is not merely a sequence of Z80 instructions. It is a description of instructions that expect to find particular other instructions and data at particular logical addresses. For permanent code the expectation is straightforward. For CODE segments, cold nucleus sets and resident driver domains the expectation is conditional: the appropriate backing must be selected before those instructions can execute.
+The output of a build is not merely a sequence of Z80 instructions. It is a description of instructions that expect to find particular other instructions and data at particular logical addresses. For permanent code the expectation is straightforward. For CODE segments, cold nucleus sets and resident driver domains the expectation is conditional: the appropriate backing must be selected before those instructions can execute.
 
 A linker gives each symbol an address, but a mapping change can put different bytes at that address. KonaOS's placement tools check this extra wrinkle. A veneer has to stay available while it replaces the region containing its caller. An interrupt callback needs all of its code and data to stay reachable, including anything it calls. When a placement check fails, the problem may be what stays mapped, even if there are plenty of free bytes.
 
@@ -635,7 +635,7 @@ For the practical commands and tools, start with [development](development.md). 
 |---|---|
 | `schema`, `name` | `kos-system-1` schema and image identity. |
 | `drivers` | Ordered driver manifest identifiers; dependencies must resolve against the selected composition. |
-| `boot` | Native EXE path under `/system` to launch. |
+| `boot` | EXE path under `/system` to launch. |
 | `after_exit` | `relaunch` or `monitor` policy after normal program exit. |
 | `store` | Additional recovery-store files, including the selected boot and fallback programs where required. |
 | `cflags` | Additional image compilation flags. |
@@ -646,7 +646,7 @@ System generation emits make inputs, the store manifest, `drivers.man` and resol
 |---|---|
 | [systemgen.py](../tools/systemgen.py) | Check image configuration, dependencies, publications and boot policy; generate coordinated build/store inputs. |
 | [exeplace.py](../tools/exeplace.py), [exemanifest.py](../tools/exemanifest.py) | Plan application residency and veneers; derive executable metadata from linked placement. |
-| [exepack.py](../tools/exepack.py) | Validate primary/segment/zone geometry and serialize the native EXE. |
+| [exepack.py](../tools/exepack.py) | Validate primary/segment/zone geometry and serialize the EXE. |
 | [modpack.py](../tools/modpack.py) | Plan driver tiers and identities, link their payloads and validate MOD records. |
 | [romfspack.py](../tools/romfspack.py) | Pack the recovery directory and payload extents. |
 | [mapcheck.py](../tools/mapcheck.py) | Generate cold veneers and check fixed/cold/common residency, external data references, code and data used by driver callbacks and stack/remap compatibility. |
@@ -658,7 +658,7 @@ The standalone SDK uses the same `mk/kos.mk` application rules as the tree. It c
 
 ### Checking the main mechanisms
 
-The tests follow transitions step by step as well as checking the result. The [system acceptance tests](../tests/test_mk2_acceptance.py) cover the following behaviour, with additional tests for views, CODE zones, IRQs and NMIs.
+The tests follow transitions step by step as well as checking the result. The [system acceptance tests](../tests/test_system_acceptance.py) cover the following behaviour, with additional tests for views, CODE zones, IRQs and NMIs.
 
 | Mechanism | What the tests check |
 |---|---|
@@ -679,15 +679,15 @@ Instruction-boundary injection is especially important for mirror-before-OUT win
 
 An execution personality supplies the CPU environment, memory layout, entry conventions and hardware assumptions of another kind of program. The implemented transition is a whole-machine handoff. The foreground program first builds its destination image in owned XMEM pages, including anything the destination needs for stack, entry and interrupts. It submits eight object-page records and an entry address to `SYS_PERSONALITY`.
 
-While native services still work, the nucleus checks the request, resolves every record to owned SRAM and copies the page list into stable storage. If a check fails, the call returns an error. Otherwise the nucleus masks IRQs, redirects RT to idle, attempts IOC RT release and sound shutdown, stops the CTC channels and enters the fixed switch. The switch installs the destination map and transfers control. The switch uses bytes immediately below the entry address for its transition stack, so the destination image must leave room for them.
+While services still work, the nucleus checks the request, resolves every record to owned SRAM and copies the page list into stable storage. If a check fails, the call returns an error. Otherwise the nucleus masks IRQs, redirects RT to idle, attempts IOC RT release and sound shutdown, stops the CTC channels and enters the fixed switch. The switch installs the destination map and transfers control. The switch uses bytes immediately below the entry address for its transition stack, so the destination image must leave room for them.
 
-At that point there is no retained native continuation. Process records, open objects and driver state have been abandoned. Device shutdown attempts need not have been acknowledged. The destination assumes responsibility for its vectors, stack and hardware. Takeover supplies no returning CP/M environment or filesystem bridge. Ordinary synchronous EXE execution restores a native parent; whole-machine takeover does not.
+At that point there is no retained continuation. Process records, open objects and driver state have been abandoned. Device shutdown attempts need not have been acknowledged. The destination assumes responsibility for its vectors, stack and hardware. Takeover supplies no returning CP/M environment or filesystem bridge. Ordinary synchronous EXE execution restores a parent; whole-machine takeover does not.
 
 ## 16. Recovery, diagnostics and limits
 
 Start diagnosis by asking which services could already have run. A failure before common SRAM and the stack are ready cannot use a C diagnostic routine. Early polled serial has bounded waits and can drop characters. ROMFS rejection occurs before normal drivers and the shell. Required module initialization can fail after allocations or publications have become visible. Boot stops there because later services could otherwise run with missing dependencies.
 
-After the launcher becomes available, the recovery monitor is an ordinary native program. It accepts console commands, can poll a serial command lane, inspect supported memory and I/O ranges, and exercise synchronous execution. The nucleus still checks its diagnostic requests. A functioning monitor distinguishes failures in an application or external storage from failures that prevent any native program from running.
+After the launcher becomes available, the recovery monitor is an ordinary program. It accepts console commands, can poll a serial command lane, inspect supported memory and I/O ranges, and exercise synchronous execution. The nucleus still checks its diagnostic requests. A functioning monitor distinguishes failures in an application or external storage from failures that prevent any program from running.
 
 Resource limits are independent. A free physical page does not imply a free process slot, handle, descriptor, activation, FILE slot or device lease. The packed common code/data ceiling is 3072 bytes. Driver hot storage, boot/bulk storage, transition stacks and the RT region have separate budgets. The build reports how much space each region uses. Stack sizes need checking against the actual call paths, including NMI interruptions. The allocatable pid zero also collides with the free marker in event subscription rows, so its subscriptions can fail to deliver.
 
@@ -695,7 +695,7 @@ When adding something, follow what happens on an error too. A failed load can cl
 
 ### Memory use and available space
 
-The logical layout imposes separate capacities. Fixed nucleus code/data must fit below the driver and ISR stacks. Each cold set has its own 16 KiB backing pair, even though both execute at the same logical addresses. Driver storage has its own persistent domain and tier placement. The [residency configuration](../config/residency-mk2.json) and [memory constants](../platform/zephyr80mk2/private/memory.h) define these regions.
+The logical layout imposes separate capacities. Fixed nucleus code/data must fit below the driver and ISR stacks. Each cold set has its own 16 KiB backing pair, even though both execute at the same logical addresses. Driver storage has its own persistent domain and tier placement. The [residency configuration](../config/residency.json) and [memory constants](../platform/zephyr80/private/memory.h) define these regions.
 
 | Region | Logical addresses | Capacity | Used | Remaining |
 |---|---|---:|---:|---:|
@@ -722,7 +722,7 @@ The placement tools check stack locations and which mappings leave them visible.
 
 ## 17. Protection and system boundaries
 
-KonaOS assumes that its programs and drivers cooperate. The DAT supplies address translation without privilege levels, access attributes or memory protection. Native code can issue I/O instructions, modify mapper state or corrupt another component. Handles let the nucleus check ownership without exposing provider addresses, but they cannot stop a program from writing directly to memory or I/O ports.
+KonaOS assumes that its programs and drivers cooperate. The DAT supplies address translation without privilege levels, access attributes or memory protection. code can issue I/O instructions, modify mapper state or corrupt another component. Handles let the nucleus check ownership without exposing provider addresses, but they cannot stop a program from writing directly to memory or I/O ports.
 
 Checks are still worthwhile on a hobby machine. They catch bad sizes and addresses, keep metadata usable across remaps and make bugs easier to track down. The nucleus checks service requests, and loaders, drivers and host tools check their own inputs. Code that writes directly to memory or hardware still needs care.
 
@@ -731,18 +731,18 @@ Checks are still worthwhile on a hobby machine. They catch bad sizes and address
 | Foreground execution | One running process; synchronous child execution suspends its parent. No preemptive task scheduler. |
 | Service calls | Synchronous, bounded-depth IPC. Events defer notifications; they do not create queued asynchronous RPC or independent threads. |
 | Driver lifecycle | Drivers are selected and linked into a system image and remain resident. There is no general hot unload, restart or revocation mechanism. |
-| Memory | Explicit page ownership and prepared views; no demand paging, swap or protection domain. Native objects are process-accounted, not a general shared-writable interprocess memory facility. |
+| Memory | Explicit page ownership and prepared views; no demand paging, swap or protection domain. objects are process-accounted, not a general shared-writable interprocess memory facility. |
 | Executable loading | Prelinked primary images and declared CODE/DATA segments; no general dynamic linker or runtime relocation service. |
 | Namespace | Static providers and build-time device publications. No general runtime mount, hardware discovery or device registration service. |
-| Filesystem abstraction | Paths, typed handles and provider operations; the native model supplies no Unix permission/security model, symbolic-link layer or pipe abstraction. |
-| Personalities | Whole-machine takeover is one-way. A returning compatibility environment and its filesystem translation are outside the native execution model. |
+| Filesystem abstraction | Paths, typed handles and provider operations; the model supplies no Unix permission/security model, symbolic-link layer or pipe abstraction. |
+| Personalities | Whole-machine takeover is one-way. A returning compatibility environment and its filesystem translation are outside the execution model. |
 | Real-time output | A bounded common-resident NMI routine serves device deadlines. Foreground events and file operations supply no universal latency guarantee. |
 
 ## 18. Portability and compiler integration
 
 The platform directory describes the machine. Executable mechanisms remain in boot, nucleus and drivers, even when their implementation depends on the Z80 or the mapper. Portability means identifying those dependencies explicitly, rather than assuming that changing port constants alone produces a new target.
 
-| Machine-dependent implementation | Native concept it supports |
+| Machine-dependent implementation | concept it supports |
 |---|---|
 | Reset path, ROM layout, DAT entries and common-page geometry | Boot loading, process address spaces and safe transitions. |
 | Z80 RST/register ABI, IM2/NMI entry and stack machinery | Service entry, deferred events and real-time ownership. |
@@ -750,22 +750,22 @@ The platform directory describes the machine. Executable mechanisms remain in bo
 | SIO, CTC, IOC, video and sound register behaviour | Typed protocols, namespace providers and negotiated device ownership. |
 | Linker areas, placement analysis and veneer instruction sequences | Permanent code, declared segments and restored caller continuations. |
 
-Process ownership, handles, endpoints, protocols, descriptors and namespace routing do not depend on a particular peripheral register address. The native ABI and EXE geometry do depend on page size, address width and calling conventions. A port needs implementations of those interfaces and an executable format suited to its layout. The EXE board/ABI fields let the loader reject incompatible programs. Direct-access graphics and sound backends also require platform implementations even when their higher-level SDK calls retain the same meaning.
+Process ownership, handles, endpoints, protocols, descriptors and namespace routing do not depend on a particular peripheral register address. The ABI and EXE geometry do depend on page size, address width and calling conventions. A port needs implementations of those interfaces and an executable format suited to its layout. The EXE board/ABI fields let the loader reject incompatible programs. Direct-access graphics and sound backends also require platform implementations even when their higher-level SDK calls retain the same meaning.
 
 ### Using another toolchain
 
-The operating system consumes native records and linked bytes, not SDCC source syntax. Supporting another compiler nevertheless requires coordinated startup, register adapters, placement and packaging. It is not sufficient to replace the compiler command.
+The operating system consumes records and linked bytes, not SDCC source syntax. Supporting another compiler nevertheless requires coordinated startup, register adapters, placement and packaging. It is not sufficient to replace the compiler command.
 
 | Integration component | Work needed |
 |---|---|
-| Startup and runtime | Accept native entry/SP/startup state, initialize supported C runtime state, marshal main arguments and terminate through EXIT. |
-| Syscall and event glue | Marshal packed native argument records and registers, translate both result channels, and preserve permanent event code/data and stack. |
+| Startup and runtime | Accept entry/SP/startup state, initialize supported C runtime state, marshal main arguments and terminate through EXIT. |
+| Syscall and event glue | Marshal packed argument records and registers, translate both result channels, and preserve permanent event code/data and stack. |
 | Segment calls | Execute the crossing in permanent code, ENTER the prepared CODE descriptor, retain its activation cookie and LEAVE before returning into displaced caller code. Preserve the compiler's argument, return-value and register conventions. |
 | Placement analysis | Identify direct references, indirect callbacks, code and data that must stay mapped and named segments; place entry, stack and transition helpers outside replaceable zones. |
 | Link-output adapter | Supply reliable symbol/area addresses, initialized bytes, BSS extents and segment geometry to executable-manifest generation and packing. |
 | Validation | Check linked reachability, executable records, nested cross-segment calls, error paths and interruption during transitions. |
 
-The SDK's [ordinary veneers](../user/sdk/src/mk2/vcall.asm) and [banked-call adapter](../user/sdk/src/mk2/bcall.asm) implement these pieces for SDCC. Their register and stack details are compiler-specific. Another toolchain can implement the same native view operations, but cannot assume an identical trampoline or derive placement solely from function size. The host tools' SDCC map/object readers likewise require adapters for another link format.
+The SDK's [ordinary veneers](../user/sdk/src/vcall.asm) and [banked-call adapter](../user/sdk/src/bcall.asm) implement these pieces for SDCC. Their register and stack details are compiler-specific. Another toolchain can implement the same view operations, but cannot assume an identical trampoline or derive placement solely from function size. The host tools' SDCC map/object readers likewise require adapters for another link format.
 
 ## 19. Glossary and reading map
 
@@ -784,13 +784,13 @@ The SDK's [ordinary veneers](../user/sdk/src/mk2/vcall.asm) and [banked-call ada
 | Boot bundle | The callback table and resolved dependencies supplied to a driver's initialization entry. |
 | Boot/bulk tier | Driver storage used for initialization and bulk data, accessed under its declared mapping rules. |
 | Copy window | A system-context region temporarily displaying a source or destination physical page. |
-| EXE / MOD / ROMFS | A native program container / resident driver load plan / immutable recovery filesystem. |
+| EXE / MOD / ROMFS | A program container / resident driver load plan / immutable recovery filesystem. |
 | Frame | The 32-byte synchronous IPC request/reply record. |
 | Hot tier | Driver code and state reachable during ordinary dispatch and interrupt handling. |
 | Permanent code/data | Process instructions and state kept visible across every declared zone change. |
 | Protocol type | The operation and result vocabulary of a typed object, distinct from endpoint or handle identity. |
 | Segment | A named CODE or DATA unit in an EXE, backed by loader-owned physical pages. |
-| Startup block | The versioned record at `0080h` carrying the bounded raw argument tail to native entry. |
+| Startup block | The versioned record at `0080h` carrying the bounded raw argument tail to entry. |
 | Store | The ROMFS recovery files visible through `/system`. |
 | System file | The image selection and boot policy in `systems/<name>.json`. |
 | Veneer | Permanently reachable call glue that establishes a callee's mapping and restores the caller's continuation. |
@@ -798,7 +798,7 @@ The SDK's [ordinary veneers](../user/sdk/src/mk2/vcall.asm) and [banked-call ada
 | To go further | Detailed reading |
 |---|---|
 | Reproduce a mapping or a reset transition | [Memory and residency](memory.md), [boot and launch](boot.md) |
-| Build a native image or make an assembly call | [EXE geometry](exe-format.md), [native register ABI](abi.md), [application SDK](sdk.md) |
+| Build an image or make an assembly call | [EXE geometry](exe-format.md), [register ABI](abi.md), [application SDK](sdk.md) |
 | Implement a provider or handle an interrupt | [Devices and IPC](devices.md), [driver development](driver-development.md), [MOD records](module-format.md), [event and RT ABI](abi.md) |
 | Resolve a path or implement file access | [Namespace and handles](vfs.md), [filesystem behavior](filesystem.md), [ROMFS records](romfs-format.md) |
 | Draw, play sound or build a terminal application | [Graphics](gfx-sdk.md), [sound](snd-sdk.md), [text UI](tui-sdk.md), [worked tutorials](tutorials.md) |

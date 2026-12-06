@@ -1,4 +1,4 @@
-; crt0.asm: native SDK entry contracts and ordered implementation below.
+; crt0.asm: SDK entry contracts and ordered implementation below.
 
 	.module kos_crt0
 
@@ -7,9 +7,7 @@
 	.globl _splitargs
 	.globl _exit
 	.globl _kos_startup_block
-	.ifdef	KOS_SEG_START
 	.globl	kos_seg_start
-	.endif
 
 	.area _CODE
 
@@ -89,9 +87,7 @@ kos_entry::
 004$:
 	; Phase 3 — Initialize CODE cache hook after tail is safe, before main can
 	; call segments.
-	.ifdef	KOS_SEG_START
 	call	kos_seg_start		; no register is live here
-	.endif
 	ld	hl,#_kos_tail_buffer
 	ld	(_kos_tail),hl
 	; splitargs(tail, argv, KOS_ARGV_MAX): the third argument is a stack

@@ -264,7 +264,7 @@ static void v9958_porch_off(void)
 
 /**
  * Preserve interrupt-route D0 while clearing porch-off D1 in shadow and
- * hardware latch. Native WAIT must already be enabled; no IRQ-source ownership
+ * hardware latch. WAIT must already be enabled; no IRQ-source ownership
  * change.
  */
 static void v9958_porch_on(void)

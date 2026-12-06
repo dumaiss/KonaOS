@@ -33,8 +33,8 @@ From this directory:
 make
 ```
 
-The first build unpacks the SDK of the selected board (`BOARD=mk2`, the
-default, or `BOARD=mk1`; `../sdk.mk`) into the ignored local `build/`
+The first build unpacks the SDK of the selected board (``, the
+default; `../sdk.mk`) into the ignored local `build/`
 directory; `make clean` before changing board. The resulting application is:
 
 ```text
@@ -46,8 +46,8 @@ location or an already unpacked SDK.
 
 `make test` launches the timed run and `-n` from the shell of the board's
 production image (`../../tests/test_app_launch.py`), so the OS images of the
-selected board must be built (`make BOARD=mk2` and `make sdk BOARD=mk2` in
-`../..`, or `make` and `make sdk` for `BOARD=mk1`).
+selected board must be built (`make ` and `make sdk ` in
+`../..`).
 
 ## Run
 

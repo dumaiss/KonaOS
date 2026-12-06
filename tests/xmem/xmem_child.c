@@ -1,37 +1,5 @@
-/* KonaOS extended-memory outcome acceptance: the
- * nested-exec child.
- *
- * SYS_EXEC starts it twice: from /system/xmem_selftest.exe while that
- * program's (object) aperture is open, and from the far code of
- * /system/xmem_far.exe while a FAR_CODE segment's aperture is open.  It
- * proves what the exec'ing process cannot, from its own side:
- *
- *   * the child starts in mode 10 with page 0 (exec starts every child
- *     with P = 0, architecture 7.2) - it reads the banking latch itself,
- *     and the simulator and the hardware are the authority.  Zephyr-80
- *     Mk2 has no latch: a child starts on its own pages with no view and
- *     no activation, which the markers below prove (a marker landing in
- *     the parent's CODE segment would end the parent);
- *   * `8000h-BFFFh` is its own bank, not the parent's aperture: it writes
- *     markers there, and the parent checks afterwards that its mapped
- *     objects still hold their own bytes;
- *   * a child inherits none of the parent's objects: every use of the
- *     parent's live handle (passed in the command tail) is refused
- *     (architecture 4.8: a foreign handle is KOS_EINVAL);
- *   * a child inherits none of the parent's segments either: the
- *     parent's live FAR_CODE segment id (also in the tail) has no
- *     description and no token here, even though the id namespace is
- *     per-container;
- *   * its own objects work, including a mapped one written through the
- *     aperture;
- *   * it exits from far context (aperture open) with objects leaked, so
- *     the parent's post-exit capacity check proves exit released them all.
- *
- * The command tail is "<handle> <segment>": the exec'ing process's live
- * object handle and far-segment id, or 0 for either.  Its exit status is
- * the value the parent compares (CHILD_STATUS when every check passed, 1
- * otherwise).
- */
+/* Nested-execution child. Verifies its own primary pages, refusal of parent
+ * handles/segments, private allocations and cleanup with a DATA view open. */
 
 #include "kos.h"
 
@@ -40,14 +8,6 @@
 #define APERTURE_BASE 0x8000u
 #define APERTURE_END  0xC000u
 
-#if !defined(KOS_BOARD_MK2)
-/* The banking latch (port 00h): mode in D4-D3, bank in D2-D0, page in
- * D7-D5.  Read directly - no SDK call should touch it. */
-__sfr __at 0x00 latch_port;
-#define WINDOW_STATE() latch_port
-#define WINDOW_LINE    "xmem-child: latch %02x\r\n"
-#define WINDOW_CLOSED(v) (((v) & 0xE0u) == 0u)
-#endif
 
 static unsigned char pattern[128];
 static unsigned char buf[128];
@@ -110,19 +70,10 @@ static int tail_numbers(unsigned int *handle, unsigned int *segment)
 
 int main(int argc, char **argv)
 {
-#if !defined(KOS_BOARD_MK2)
-	unsigned char latch = WINDOW_STATE();
-#endif
 	struct kos_seg_info info;
 	unsigned int foreign = 0u;
 	unsigned int foreign_seg = 0u;
-#if !defined(KOS_BOARD_MK2)
-	unsigned int address = 0u;
-#endif
 	unsigned int token = 0u;
-#if !defined(KOS_BOARD_MK2)
-	unsigned int saved;
-#endif
 	int h1 = -1;
 	int h2 = -1;
 	int ok = 1;
@@ -131,15 +82,6 @@ int main(int argc, char **argv)
 	(void)argv;
 
 	console_puts("xmem-child: begin\r\n");
-#if !defined(KOS_BOARD_MK2)
-	printf(WINDOW_LINE, (unsigned int)latch);
-	/* The page field must be zero: a child that inherited the parent's
-	 * aperture would sabotage everything it writes above 8000h. */
-	if (!WINDOW_CLOSED(latch)) {
-		console_puts("xmem-child: FAIL latch-page\r\n");
-		ok = 0;
-	}
-#endif
 	if (!tail_numbers(&foreign, &foreign_seg)) {
 		console_puts("xmem-child: FAIL foreign-handle\r\n");
 		ok = 0;
@@ -157,11 +99,9 @@ int main(int argc, char **argv)
 		console_puts("xmem-child: FAIL own-bank\r\n");
 		ok = 0;
 	}
-#if defined(KOS_BOARD_MK2)
 	else {
 		console_puts("xmem-child: own memory\r\n");
 	}
-#endif
 
 	/* The parent's live object (its handle arrives in the tail): a child
 	 * inherits no objects, so every operation must be refused. */
@@ -181,19 +121,9 @@ int main(int argc, char **argv)
 			console_puts("xmem-child: FAIL foreign-write\r\n");
 			ok = 0;
 		}
-#if !defined(KOS_BOARD_MK2)
-		if (xmap(foreign, &address) != -KOS_EINVAL) {
-			console_puts("xmem-child: FAIL foreign-map\r\n");
-			ok = 0;
-		}
-#endif
 	}
 
-	/* And the exec'ing process's live FAR_CODE segments (their id
-	 * arrives in the tail): a child inherits none, so an id that exists
-	 * in the parent's container does not exist here - no description
-	 * and no token, even though this process could map its own segment
-	 * with the same id. */
+	/* CODE views preserve the caller mapping across nested calls. */
 	if (foreign_seg != 0u) {
 		info.size = 0u;
 		info.kind = 0u;
@@ -204,12 +134,6 @@ int main(int argc, char **argv)
 			console_puts("xmem-child: FAIL foreign-seg-info\r\n");
 			ok = 0;
 		}
-#if !defined(KOS_BOARD_MK2)
-		if (segmap(foreign_seg) != -KOS_EINVAL) {
-			console_puts("xmem-child: FAIL foreign-seg-map\r\n");
-			ok = 0;
-		}
-#endif
 	}
 
 	/* Its own objects work. */
@@ -229,8 +153,7 @@ int main(int argc, char **argv)
 		}
 	}
 
-#if defined(KOS_BOARD_MK2)
-	/* Mk2: a second object of one 8 KiB unit, its last byte written and
+	/*: a second object of one 8 KiB unit, its last byte written and
 	 * read back by handle; leaked like the other. */
 	h2 = xalloc(1u, KOS_XMEM_FLAG_UNITS);
 	pattern[0] = 0x3Cu;
@@ -241,34 +164,6 @@ int main(int argc, char **argv)
 		console_puts("xmem-child: FAIL own-units\r\n");
 		ok = 0;
 	}
-#else
-	h2 = xalloc(8192u, KOS_XMEM_FLAG_MAPPABLE);
-	if (h2 < 1) {
-		console_puts("xmem-child: FAIL own-mappable\r\n");
-		ok = 0;
-	} else {
-		int mapped = xmap((unsigned int)h2, &address);
-
-		if (mapped < 1 || address < APERTURE_BASE ||
-		    address >= APERTURE_END) {
-			console_puts("xmem-child: FAIL own-map\r\n");
-			ok = 0;
-		} else {
-			token = (unsigned int)mapped;
-			saved = (unsigned int)aperture_open(
-				(unsigned char)token);
-			*(volatile unsigned char *)address = 0x3Cu;
-			*(volatile unsigned char *)(address + 0x7FFu) =
-				0x3Cu;
-			aperture_close((unsigned char)saved);
-			(void)xread((unsigned int)h2, 0u, buf, 1u);
-			if (buf[0] != 0x3Cu) {
-				console_puts("xmem-child: FAIL own-aperture\r\n");
-				ok = 0;
-			}
-		}
-	}
-#endif
 
 	/* A freed handle is stale even for a fresh object with the same
 	 * index: the generation in the handle changes. */
@@ -293,14 +188,7 @@ int main(int argc, char **argv)
 
 	/* Exit from far context, with both objects leaked: the aperture is
 	 * left open so the exit path runs with P != 0. */
-#if !defined(KOS_BOARD_MK2)
-	if (token != 0u) {
-		saved = (unsigned int)aperture_open((unsigned char)token);
-		(void)saved;
-	}
-#else
 	(void)token;
-#endif
 	if (ok) {
 		console_puts("xmem-child: PASS\r\n");
 		return CHILD_STATUS;

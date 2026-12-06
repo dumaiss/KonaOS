@@ -20,7 +20,7 @@ Choose an unused class/instance only after reviewing the
 [protocol class declarations](../abi/kos/protocol.h) and all users. Do not invent
 a numeric class in a client to bypass a missing provider contract.
 
-Before implementing, write down the operations, native frame fields, descriptor
+Before implementing, write down the operations, frame fields, descriptor
 directions, object selectors, ownership/refusal rules and cleanup policy. Public
 protocol records belong in ABI headers; driver callbacks retain their contracts
 in `driver.h`. The guide does not redefine the wire layout.
@@ -48,7 +48,7 @@ in `driver.h`. The guide does not redefine the wire layout.
    do not have separate Makefiles; a manifest by itself does not build new source. Review
    [the manifest catalogue](../drivers/manifests.md) and
    [system generator](../tools/systemgen.py) for current selection behavior.
-5. Build in isolated `BUILD` and `MK2_DIR` paths as shown in
+5. Build in isolated `BUILD` and `SYSTEM_DIR` paths as shown in
    [image selection](development.md#image-selection). Inspect generated resolved
    manifests, `drivers.man` and `modules/drivers.plan.json`. Host tools assign
    placement and resolve dependencies/publications; hand-editing a plan is not
@@ -84,7 +84,7 @@ behavior and record any retained hardware or claims.
 ## Dispatch, buffers and ownership
 
 Validate operation, object, lengths and state before mutation. Decode and return
-signed provider results consistently; a native CALL can have carry clear with a
+signed provider results consistently; a CALL can have carry clear with a
 negative provider result. `frame.status` and an operation argument block's own
 status are different fields. Early refusal can leave a status field untouched.
 

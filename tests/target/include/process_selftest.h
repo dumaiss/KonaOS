@@ -1,7 +1,7 @@
 /* KonaOS process/EXE acceptance constants (test only).
  *
  * Shared by tests/target/process/ (target) and the tests/subsys/ fixture
- * generators, which parse this header so the two cannot drift.  Not part of the native ABI.
+ * generators, which parse this header so the two cannot drift.  Not part of the ABI.
  */
 
 #ifndef KONAOS_TARGET_PROCESS_SELFTEST_H
@@ -20,7 +20,7 @@
 #define KOS_PCST_ZT_FAIL_GETINFO 0x04u
 #define KOS_PCST_ZT_FAIL_WRITE   0x05u
 
-/* Native loader-outcome program status. */
+/* loader-outcome program status. */
 #define KOS_PCST_EXE2_PASS 0xB500u
 #define KOS_PCST_EXE2_FAIL 0x0200u
 

@@ -1,4 +1,4 @@
-/* Native bound-DATA and CODE-view SDK demo.
+/* bound-DATA and CODE-view SDK demo.
  * levels.c is the DATA segment `levels` in zone `lv` (4000h), and
  * fardata_far.c is CODE segment `far` in zone `exec` (8000h).
  * A prepared view exposes the table through ordinary pointers while a

@@ -1,5 +1,5 @@
 /*
- * KonaOS Mk2 format-4 validation and process loading.
+ * KonaOS format-4 validation and process loading.
  *
  * process_prepare binds the executable as a FILE and validates the header
  * and segment table before allocating its slot, CWD and seven primary
@@ -25,9 +25,9 @@
 #include "kernel/syscall/xmem.h"
 #include "kernel.h"
 #include "kernel/vfs/vfs.h"
-#include "kernel/memory/mk2/pages.h"
-#include "kernel/memory/mk2/view.h"
-#define EXEC_BOARD EXE_BOARD_MK2
+#include "kernel/memory/pages.h"
+#include "kernel/memory/view.h"
+#define EXEC_BOARD EXE_BOARD_ZEPHYR80
 /*
  * exec_ns_call borrows the live FILE and frame for one synchronous
  * metadata/seek call; dir is evaluated but ignored, no descriptor is
@@ -113,7 +113,7 @@ static uint8_t exe_clash(const struct exe_header *header, const uint32_t *at,
 	for (i = 0u; i < (uint8_t)(rows + 3u); ++i) {
 		if (i == 0u) {
 			other = &header_at;
-			other_size = EXE_MK2_HEADER_SIZE;
+			other_size = EXE_HEADER_SIZE;
 		} else if (i == 1u) {
 			other = &header->primary_payload_offset;
 			other_size = header->image_size;
@@ -134,7 +134,7 @@ static uint8_t exe_clash(const struct exe_header *header, const uint32_t *at,
 }
 
 /**
- * Validate format-4/ABI-2/Mk2 metadata before any child allocation. Return
+ * Validate format-4/ABI-3 metadata before any child allocation. Return
  * the first EXE_EXEC_ERR_* refusal; null header yields ARG, out may be null.
  * On success optionally publish geometry, without changing the header. Input
  * and pending segment scratch belong to the serialized loader; no mapping or
@@ -174,10 +174,10 @@ int exe_validate_header(const struct exe_header *header, uint32_t file_size,
 	    header->magic[3] != EXE_MAGIC_3) {
 		return EXE_EXEC_ERR_MAGIC;
 	}
-	if (header->format_version != EXE_MK2_FORMAT_VERSION) {
+	if (header->format_version != EXE_FORMAT_VERSION) {
 		return EXE_EXEC_ERR_FORMAT;
 	}
-	if (header->abi_version != EXE_MK2_ABI_VERSION) {
+	if (header->abi_version != EXE_ABI_VERSION) {
 		return EXE_EXEC_ERR_ABI;
 	}
 	if (header->flags != EXE_FLAG_NONE) {
@@ -186,7 +186,7 @@ int exe_validate_header(const struct exe_header *header, uint32_t file_size,
 	if (header->board != EXEC_BOARD) {
 		return EXE_EXEC_ERR_BOARD;
 	}
-	if (header->header_size != EXE_MK2_HEADER_SIZE ||
+	if (header->header_size != EXE_HEADER_SIZE ||
 	    header->reserved != 0u) {
 		return EXE_EXEC_ERR_HEADER;
 	}
@@ -218,7 +218,7 @@ int exe_validate_header(const struct exe_header *header, uint32_t file_size,
 	}
 	end = header->primary_payload_offset + header->image_size;
 	if (end < header->primary_payload_offset || end > file_size ||
-	    header->primary_payload_offset < EXE_MK2_HEADER_SIZE) {
+	    header->primary_payload_offset < EXE_HEADER_SIZE) {
 		return EXE_EXEC_ERR_FILESIZE;
 	}
 	if (exe_clash(header, &header->segment_table_offset,
@@ -477,7 +477,7 @@ static int exec_read_header(const struct vfs_handle_entry *file)
 	exec_pos = EXEC_POS_UNKNOWN;
 	result = exec_payload(file, 0u, (const uint8_t *)0,
 			      (uint16_t)&exe_pending_header,
-			      EXE_MK2_HEADER_SIZE);
+			      EXE_HEADER_SIZE);
 	return (result == EXE_EXEC_ERR_READ) ? EXE_EXEC_ERR_FILESIZE : result;
 }
 
@@ -593,7 +593,7 @@ static int exec_child_pages(uint8_t parent_pid, uint16_t args,
 	 */
 	image = kos_dat_images[pid];
 	/*
-	 * The row is about to change: the working bank may hold its last
+	 * The row is about to change: the working page0 may hold its last
 	 * process's copy.
 	 */
 	kos_dat_cache_drop();
@@ -603,7 +603,7 @@ static int exec_child_pages(uint8_t parent_pid, uint16_t args,
 		return -KOS_ENOSPC;
 	}
 	image[KOS_DAT_ENTRIES - 1u] = kos_dat_common_page();
-	process_table[pid].bank = image[0];
+	process_table[pid].page0 = image[0];
 	process_table[pid].parent = parent_pid;
 	process_table[pid].flags = (parent_pid == PROCESS_KERNEL_PARENT)
 		? PROCESS_FLAG_KERNEL_PARENT : 0;
@@ -687,7 +687,7 @@ int process_prepare_program(const struct process_program *program,
 		       program->bss);
 
 	child->pid = pid;
-	child->bank = image[0];
+	child->page0 = image[0];
 	child->entry = program->entry;
 	child->stack_top = EXE_STACK_TOP;
 	return 0;
@@ -708,7 +708,7 @@ struct exec_dat {
  * Read length bytes from a live FILE at 32-bit offset into map/addr; NULL map
  * means loader system memory. Caller supplies valid page lists, extents and
  * writable destination. ROMFS uses direct page copy; other providers receive
- * bounded page-list descriptors and seek only on discontinuity. Return native
+ * bounded page-list descriptors and seek only on discontinuity. Return
  * negative provider status or EXE_EXEC_ERR_READ on short read. Partial writes
  * remain for caller rollback; shared exec_pos permits one load only.
  *
@@ -866,7 +866,7 @@ static int exec_load_child(const struct vfs_handle_entry *file,
  * a caller-prevalidated current-map buffer. Copy the tail verbatim and append
  * NUL in child startup block at 0080h. Loader scratch stays in cold storage
  * rather than placing buffers larger than 32 bytes on the SYS_EXEC common
- * gate stack; preparation fully returns before launch. Return native negative
+ * gate stack; preparation fully returns before launch. Return negative
  * provider/allocation error or granular EXE_EXEC_ERR_*; child is written only
  * on complete success. Normal failure paths unbind source and roll back
  * allocated slot; an unexpected missing handle after bind returns EINVAL
@@ -966,7 +966,7 @@ int process_prepare(const char *path, uint8_t parent_pid, uint16_t args,
 	 * steps end.
 	 */
 	child->pid = pid;
-	child->bank = kos_dat_images[pid][0];
+	child->page0 = kos_dat_images[pid][0];
 	child->entry = geo.entry;
 	child->stack_top = geo.stack_top;
 	return 0;

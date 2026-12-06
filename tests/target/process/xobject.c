@@ -1,4 +1,4 @@
-/* KonaOS large extended-memory object probe (test only, Zephyr-80 Mk2).
+/* KonaOS large extended-memory object probe (test only, Zephyr-80).
  *
  * Allocates 8 KiB-unit objects and prints one `xobject: <label> OK` or
  * `xobject: FAIL <label>` line per check, then `xobject: PASS` and exits
@@ -15,7 +15,7 @@
  *     the Zephyr-80 mappable bit, with and without units);
  *   - the byte-counted form keeps its limit (56 KiB objects).
  *
- * tests/test_mk2_programs.py checks the transcript.
+ * tests/test_programs.py checks the transcript.
  */
 
 #include "kos.h"

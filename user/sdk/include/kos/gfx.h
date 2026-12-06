@@ -1,4 +1,4 @@
-/* KonaOS native graphics API. Link LIBS=gfx and acquire exclusive VIDEO
+/* KonaOS graphics API. Link LIBS=gfx and acquire exclusive VIDEO
  * ownership with gfx_open, then call gfx_set_mode for every session before
  * drawing. Direct accesses use the validated provider port record and
  * shared process state; serialize foreground calls and keep callbacks from
@@ -559,7 +559,7 @@ int gfx_upload_end(void);
 
 #include "xmem.h"
 
-/* Zephyr-80 Mk 2: stream `length` bytes of the
+/* Zephyr-80: stream `length` bytes of the
  * XMEM object `src->handle` from byte `at` into the current upload, as
  * gfx_upload_write streams a chunk, through a view in the data zone
  * `src->zone`.  The view stays prepared between calls (closed: the zone
@@ -590,7 +590,7 @@ struct gfx_xsrc {
  * @param[in,out] src Initialized caller-owned object/view source with a
  * closed, unshared descriptor.
  * @param[in] at Destination/source object byte offset as declared;
- * base+extent must not wrap native 24-bit bounds.
+ * base+extent must not wrap 24-bit bounds.
  * @param[in] length Requested bytes, which may be zero; caller provides
  * that many readable glyph/payload bytes.
  * @return Transferred byte count, zero for the documented empty/completed

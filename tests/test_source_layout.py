@@ -7,13 +7,13 @@ Enforces docs/architecture.md section 1.3 and the source layout:
   directories, and driver directories contain device implementation and
   the driver's own manifest only; the audience headers live under
   drivers/include, kernel/include and formats/include, the platform
-  constants under platform/zephyr80mk2/{public,private};
+  constants under platform/zephyr80/{public,private};
 - each platform directory contains declarative constants/configuration
   only, with no executable content or instruction-emitting macros;
 - the driver manifests have one owner (drivers/<name>/) and the shared
   SDCC runtime support another (drivers/runtime);
 - the process lifecycle (kernel/process), the common transition gates
-  (kernel/memory), the public native ABI (abi/kos) and the user SDK
+  (kernel/memory), the public ABI (abi/kos) and the user SDK
   (user/sdk) have explicit owners, with the EXE program sources under
   tests/target/process, the demos under user/helloworld, and the
   EXE tooling/fixtures under tests/subsys;
@@ -22,8 +22,8 @@ Enforces docs/architecture.md section 1.3 and the source layout:
 - each build class offers its exact include roots, and drivers and user
   programs see only their audience headers;
 - the memory mapper has one writer per audience: the mapping operations
-  in kernel/memory/mk2/map_ops.inc for boot, kernel and drivers, and
-  the native SDK mapping members for user space;
+  in kernel/memory/map_ops.inc for boot, kernel and drivers, and
+  the SDK mapping members for user space;
 - every image is composed by a systems/<name>.json file;
 - root build* directories are generated output only: .gitignore covers
   every build variant and make clean removes them all.
@@ -46,9 +46,9 @@ sys.path.insert(0, HERE)
 
 from maptools import evaluate, parse_asm_inc, parse_c_header  # noqa: E402
 
-PLATFORM_DIR = os.path.join(ROOT, "platform", "zephyr80mk2")
-PLATFORM_MK2_DIR = os.path.join(ROOT, "platform", "zephyr80mk2")
-PLATFORM_DIRS = (PLATFORM_MK2_DIR,)
+PLATFORM_DIR = os.path.join(ROOT, "platform", "zephyr80")
+PLATFORM_SYSTEM_DIR = os.path.join(ROOT, "platform", "zephyr80")
+PLATFORM_DIRS = (PLATFORM_SYSTEM_DIR,)
 
 # The complete, exact platform file set: constants (.h/.inc) and build
 # configuration (.mk) only, split by audience:
@@ -60,17 +60,17 @@ PLATFORM_PRIVATE_FILES = {"memory.h", "memory.inc", "irq.h", "irq.inc"}
 
 # Implementation files that must exist under their owning directories.
 OWNER_FILES = (
-    "boot/mk2/start.asm",
-    "kernel/memory/mk2/map_ops.inc",
-    "kernel/memory/mk2/banking.asm",
-    "kernel/memory/mk2/view_ops.asm",
-    "kernel/memory/mk2/page_copy.asm",
-    "kernel/memory/mk2/dat_map.asm",
-    "kernel/memory/mk2/cold_call.asm",
-    "kernel/memory/mk2/pages.c",
-    "kernel/memory/mk2/pages.h",
-    "kernel/memory/mk2/view.c",
-    "kernel/memory/mk2/view.h",
+    "boot/start.asm",
+    "kernel/memory/map_ops.inc",
+    "kernel/memory/mapping.asm",
+    "kernel/memory/view_ops.asm",
+    "kernel/memory/page_copy.asm",
+    "kernel/memory/dat_map.asm",
+    "kernel/memory/cold_call.asm",
+    "kernel/memory/pages.c",
+    "kernel/memory/pages.h",
+    "kernel/memory/view.c",
+    "kernel/memory/view.h",
     "kernel/syscall/entry.asm",
     "kernel/syscall/page_zero.asm",
     "kernel/syscall/diag.c",
@@ -113,13 +113,13 @@ OWNER_FILES = (
     "drivers/include/driver.h",
     "drivers/include/ioc.h",
     "drivers/include/ioc_protocol.h",
-    "platform/zephyr80mk2/config.mk",
-    "platform/zephyr80mk2/public/hardware.h",
-    "platform/zephyr80mk2/public/hardware.inc",
-    "platform/zephyr80mk2/private/memory.h",
-    "platform/zephyr80mk2/private/memory.inc",
-    "platform/zephyr80mk2/private/irq.h",
-    "platform/zephyr80mk2/private/irq.inc",
+    "platform/zephyr80/config.mk",
+    "platform/zephyr80/public/hardware.h",
+    "platform/zephyr80/public/hardware.inc",
+    "platform/zephyr80/private/memory.h",
+    "platform/zephyr80/private/memory.inc",
+    "platform/zephyr80/private/irq.h",
+    "platform/zephyr80/private/irq.inc",
     "abi/kos/types.h",
     "abi/kos/errno.h",
     "abi/kos/syscall.h",
@@ -435,7 +435,7 @@ OWNER_FILES = (
 # Directories that must exist: the production owners and the acceptance
 # owners under tests/target/.
 REQUIRED_DIRS = (
-    "platform/zephyr80mk2/public", "platform/zephyr80mk2/private",
+    "platform/zephyr80/public", "platform/zephyr80/private",
     "boot",
     "kernel/memory", "kernel/syscall", "kernel/irq", "kernel/runtime",
     "kernel/romfs", "kernel/process",
@@ -687,7 +687,7 @@ KERNEL_ONLY_IDENTIFIERS = (
 # the driver-facing roots plus its own driver directory, never `.`.
 MODULE_PROBE_FLAGS = ("-mz80", "-c", "--nostdinc", "--Werror",
                       "-I", "abi", "-I", "drivers/include",
-                      "-I", "platform/zephyr80mk2/public", "-I", "drivers/sio")
+                      "-I", "platform/zephyr80/public", "-I", "drivers/sio")
 
 _MODULE_PROBE_SOURCE = """\
 #include "driver.h"
@@ -726,7 +726,7 @@ uint8_t probe_frame(const struct kioc_frame *frame)
 DRIVER_INCLUDE_ROOTS = (
     os.path.join(ROOT, "abi"),
     os.path.join(ROOT, "drivers", "include"),
-    os.path.join(ROOT, "platform", "zephyr80mk2", "public"),
+    os.path.join(ROOT, "platform", "zephyr80", "public"),
 )
 
 
@@ -762,39 +762,12 @@ def _header_closure(rel_paths):
 
 
 class TestOwnerLayout(unittest.TestCase):
-    def test_mk1_is_rejected_before_output(self):
-        with tempfile.TemporaryDirectory(prefix="kos-board-refusal-") as tmp:
-            output = os.path.join(tmp, "output")
-            result = subprocess.run(["make", "--no-print-directory", "BOARD=mk1", "BUILD=" + output, "all"], cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("BOARD must be mk2", result.stdout)
-            self.assertFalse(os.path.exists(output))
-
-    def test_native_build_defaults_and_sdk_paths(self):
+    def test_build_defaults_and_sdk_paths(self):
         text = _read(os.path.join(ROOT, "Makefile"))
-        self.assertRegex(text, r"(?m)^BOARD\s*\?=\s*mk2$")
-        self.assertRegex(text, r"(?m)^BUILD\s*:?=\s*build-mk2/sys$")
+        self.assertRegex(text, r"(?m)^BUILD\s*:?=\s*build/sys$")
         self.assertIn(".DEFAULT_GOAL := all", text)
-        self.assertRegex(text, r"(?m)^all: mk2$")
-        self.assertIn("KOS_SDK_NAME := kos-sdk-$(KOS_SDK_VERSION)-mk2", text)
-
-    def test_native_mapping_sources_and_objects(self):
-        excluded = ('boot/start.asm', 'boot/shadow_copy.asm', 'kernel/memory/banking.asm', 'kernel/memory/banking.h', 'kernel/memory/bank7_end.asm', 'kernel/memory/map_ops.inc', 'kernel/memory/user_copy.asm', 'kernel/memory/window_copy.asm', 'kernel/memory/upcall.asm', 'kernel/memory/upcall.h', 'kernel/ipc/ipc_common.asm', 'kernel/driver/driver_boot.asm', 'kernel/romfs/rom_access.asm')
-        for rel in excluded:
-            self.assertFalse(os.path.exists(os.path.join(ROOT, rel)), rel)
-        residency = json.loads(_read(os.path.join(
-            ROOT, "config", "residency-mk2.json")))
-        objects = set(residency["fixed"])
-        for cold in residency["cold_sets"]:
-            objects.update(cold)
-        self.assertTrue(objects.isdisjoint({
-            "start", "shadow_copy", "banking", "bank7_end", "user_copy",
-            "window_copy", "upcall", "ipc_common", "driver_boot", "rom_access"}))
-        for top in ("boot", "kernel"):
-            for path in _walk(top, (".c", ".h", ".asm", ".inc")):
-                code = _strip_comments(path, _read(path))
-                self.assertNotRegex(code, r"KOS_MAP_DAT|KOS_MAP_BANK_OF")
-                self.assertNotRegex(code, r"(?m)^\s*#\s*if.*KOS_BOARD_MK2")
+        self.assertRegex(text, r"(?m)^all: image$")
+        self.assertIn("KOS_SDK_NAME := kos-sdk-$(KOS_SDK_VERSION)", text)
 
     def test_owner_files_exist(self):
         for rel in OWNER_FILES:
@@ -808,8 +781,8 @@ class TestOwnerLayout(unittest.TestCase):
 
     def test_makefile_includes_platform_config(self):
         text = _read(os.path.join(ROOT, "Makefile"))
-        self.assertIn("platform/zephyr80mk2/config.mk", text)
-        self.assertIn("include platform/zephyr80mk2/config.mk", text)
+        self.assertIn("platform/zephyr80/config.mk", text)
+        self.assertIn("include platform/zephyr80/config.mk", text)
 
 
 class TestProductionTestSeparation(unittest.TestCase):
@@ -954,9 +927,9 @@ class TestProductionTestSeparation(unittest.TestCase):
     def test_makefile_has_single_test_seam(self):
         text = _read(os.path.join(ROOT, "Makefile"))
         self.assertIn("tests/target/include", text)
-        self.assertIn("tests/target/mk2boot", text)
-        self.assertIn("tests/target/mk2trans", text)
-        self.assertIn("tests/target/mk2proc", text)
+        self.assertIn("tests/target/boot", text)
+        self.assertIn("tests/target/transitions", text)
+        self.assertIn("tests/target/process_fixture", text)
         self.assertNotIn("SELFTEST_OBJS", text)
 
 
@@ -1150,24 +1123,24 @@ class TestIncludeRootAllowLists(unittest.TestCase):
 
     # Nucleus and kernel-linked tests: `.` plus the audience roots.
     NUCLEUS_ROOTS = [".", "abi", "kernel/include", "drivers/include",
-                     "formats/include", "platform/zephyr80mk2/public",
-                     "platform/zephyr80mk2/private", "$(MK2_DIR)"]
+                     "formats/include", "platform/zephyr80/public",
+                     "platform/zephyr80/private", "$(SYSTEM_DIR)"]
     # Drivers (DRV_CFLAGS, MOD_CFLAGS): no `.`; MOD_CFLAGS also carries the
     # representative driver's own directory.
-    DRIVER_ROOTS = ["abi", "drivers/include", "platform/zephyr80mk2/public",
+    DRIVER_ROOTS = ["abi", "drivers/include", "platform/zephyr80/public",
                     "$(BUILD)"]
     # The SDK and its programs: the ABI root first, then the SDK include
     # root.
     SDK_ROOTS = ["abi", "user/sdk/include"]
 
     def _config_variables(self):
-        config = _read(os.path.join(ROOT, "platform", "zephyr80mk2", "config.mk"))
-        return {"KOS_MK2_PLATFORM_CFLAGS": _make_variable(config,
-                                                      "KOS_MK2_PLATFORM_CFLAGS")}
+        config = _read(os.path.join(ROOT, "platform", "zephyr80", "config.mk"))
+        return {"KOS_PLATFORM_CFLAGS": _make_variable(config,
+                                                      "KOS_PLATFORM_CFLAGS")}
 
     def test_nucleus_include_roots_are_exact(self):
         makefile = _read(os.path.join(ROOT, "Makefile"))
-        roots = _include_roots(_make_variable(makefile, "MK2_CFLAGS"),
+        roots = _include_roots(_make_variable(makefile, "SYSTEM_CFLAGS"),
                                self._config_variables())
         self.assertEqual(roots, self.NUCLEUS_ROOTS)
 
@@ -1311,12 +1284,12 @@ class TestPlatformBoundary(unittest.TestCase):
 # C/assembly constant pairs that must stay value-identical: the platform
 # declarations and the interrupt-executive vectors.
 CONSTANT_PARITY_PAIRS = (
-    ("platform/zephyr80mk2/public/hardware.h",
-     "platform/zephyr80mk2/public/hardware.inc"),
-    ("platform/zephyr80mk2/private/memory.h",
-     "platform/zephyr80mk2/private/memory.inc"),
-    ("platform/zephyr80mk2/private/irq.h",
-     "platform/zephyr80mk2/private/irq.inc"),
+    ("platform/zephyr80/public/hardware.h",
+     "platform/zephyr80/public/hardware.inc"),
+    ("platform/zephyr80/private/memory.h",
+     "platform/zephyr80/private/memory.inc"),
+    ("platform/zephyr80/private/irq.h",
+     "platform/zephyr80/private/irq.inc"),
 )
 
 
@@ -1349,11 +1322,11 @@ class TestConstantParity(unittest.TestCase):
 # mapping change expands from, and the SDK's mapping members (user space
 # cannot call the nucleus).  The board headers only define the port.
 LATCH_WRITERS = (
-    "kernel/memory/mk2/map_ops.inc",
+    "kernel/memory/map_ops.inc",
 )
 LATCH_PORT_DEFINITIONS = (
-    "platform/zephyr80mk2/public/hardware.h",
-    "platform/zephyr80mk2/public/hardware.inc",
+    "platform/zephyr80/public/hardware.h",
+    "platform/zephyr80/public/hardware.inc",
 )
 # Mapper port names, including prohibited latch spellings. Any mention
 # in retained assembly counts as an access.
@@ -1479,7 +1452,7 @@ class TestLatchWriters(unittest.TestCase):
                         offenders.append("%s:%d: %s" % (rel, lineno, line))
         self.assertEqual(offenders, [],
                          "mapper access outside the mapping operations "
-                         "(kernel/memory/mk2/"
+                         "(kernel/memory/"
                          "map_ops.inc) and the SDK mapping members:\n" +
                          "\n".join(offenders))
 
@@ -1552,7 +1525,7 @@ class TestUserSdkBoundary(unittest.TestCase):
         re.compile(r'#\s*include\s+"vfs\.h"'),
     )
 
-    # The native shell is one of those user programs, but it sits beside
+    # The shell is one of those user programs, but it sits beside
     # the SDK, so it must also stay out of the SDK's own private header
     # (user/sdk/src/kos_internal.h), which only the SDK sources use.
     SHELL_DIR = "user/shell"

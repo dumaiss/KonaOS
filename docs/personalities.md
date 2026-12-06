@@ -2,9 +2,9 @@
 
 ## Taking over the machine
 
-A personality takeover hands all eight logical pages to an image assembled by the current program. It is an irreversible native syscall, with no returning process bridge or managed CP/M personality implementation. [The XMEM ABI](../abi/kos/xmem.h) and [SDK process contract](../user/sdk/include/kos/process.h) own its public records and calls.
+A personality takeover hands all eight logical pages to an image assembled by the current program. It is an irreversible syscall, with no returning process bridge or managed CP/M personality implementation. [The XMEM ABI](../abi/kos/xmem.h) and [SDK process contract](../user/sdk/include/kos/process.h) own its public records and calls.
 
-## Native and alternative execution
+## KonaOS and alternative execution
 
 Ordinary [process execution](architecture.md#5-from-shell-to-child-and-back) preserves a parent continuation. A personality caller instead builds its machine image in owned object pages and accepts abandonment of OS process, object, driver and console state.
 
@@ -53,13 +53,13 @@ Takeover requires eight resolved pages and valid transition storage. No return-l
 
 ## Implementation locator
 
-[Syscall implementation](../kernel/syscall/personality.c) owns admission/shutdown ordering. [DAT switch](../kernel/memory/mk2/dat_map.asm) owns the irreversible mapping/entry. [SDK wrapper](../user/sdk/src/personality.c), [RT route](../kernel/syscall/rt.c) and [CTC operations](../kernel/irq/ctc.c) define their respective contracts.
+[Syscall implementation](../kernel/syscall/personality.c) owns admission/shutdown ordering. [DAT switch](../kernel/memory/dat_map.asm) owns the irreversible mapping/entry. [SDK wrapper](../user/sdk/src/personality.c), [RT route](../kernel/syscall/rt.c) and [CTC operations](../kernel/irq/ctc.c) define their respective contracts.
 
 ## Proposed returning CP/M environment
 
 A CP/M transient program expects a guest page zero, BDOS entry points, a command tail and guest file control blocks. A returning design would need a resident guest runtime to translate console and file operations into native services. It would also need storage for the suspended native map and stack, a bridge reachable with the guest map installed, interrupt routing that works in both environments, and an exit path that restores the native parent and releases guest resources.
 
-These are requirements for a proposed compatibility environment. The implemented takeover consumes an eight-page image and abandons the native continuation. Supplying a CP/M-shaped page zero to that syscall does not create BDOS services or a return bridge.
+These are requirements for a proposed compatibility environment. The implemented takeover consumes an eight-page image and abandons the continuation. Supplying a CP/M-shaped page zero to that syscall does not create BDOS services or a return bridge.
 
 ## Further reading
 

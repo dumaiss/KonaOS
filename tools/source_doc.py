@@ -156,7 +156,7 @@ def build(doxygen: str) -> None:
             else:
                 inputs.append(ROOT / path)
         (generated / "index.dox").write_text(
-            '/** @mainpage KonaOS Mk2 source reference\n'
+            '/** @mainpage KonaOS source reference\n'
             'Generated from the current checkout with `make source-doc`.\n\n'
             'Browse **Files** for C/header definitions and **Classes/Namespaces** '
             'for Python tools. Assembly contracts and full source listings are below.\n\n'

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Real-application link proof for Zephyr-80 Mk2 placement (test-only).
+"""Real-application link proof for Zephyr-80 placement (test-only).
 
     applink.py APP OUTDIR OUTPUT.json [LAYOUT]
 
@@ -9,11 +9,11 @@ plan).  The application's existing objects and SDK libraries are read in
 place (its link script); everything written goes to OUTDIR: a copy of the
 link script with absolute paths, the placement, the linked IHX and map,
 the manifest and the packed container.  The real tools run: the placer
-(tools/exeplace.py placed_link_mk2), sdldz80, tools/exemanifest.py and
+(tools/exeplace.py placed_link), sdldz80, tools/exemanifest.py and
 tools/exepack.py (format 4, every loader check).
 
 The runtime the link carries is the executable-zone one at its measured
-size (build-mk2trans/exec/proof.json sdk.runtime.new: 287 code, 81 data): a
+size (build-transitions-test/exec/proof.json sdk.runtime.new: 287 code, 81 data): a
 stand-in object defines kos_vcall and ___sdcc_bcall_ehl with those sizes,
 so the accepted far-window members (vcall.rel, bcall.rel) are not
 linked.  Members an application still names through the old manual API
@@ -102,11 +102,11 @@ def old_zones(cfg):
 
 
 def sdcc_flags(cfg):
-    sdk = os.path.join(ROOT, "build-mk2", "sys", "kos-sdk-0.2.0-mk2")
+    sdk = os.path.join(ROOT, "build", "sys", "kos-sdk-0.2.0")
     inc = os.path.join(sdk, "include")
     return (["sdcc", "-mz80", "-c", "--nostdinc", "--Werror",
              "-I" + os.path.join(inc, "abi"), "-I" + inc,
-             "-DKOS_BOARD_MK2=1", "-DDYN_CACHE_PAGES=4",
+             "-DDYN_CACHE_PAGES=4",
              "-DSTATIC_CACHE_PAGES=1", "-DZVM_CACHE_ASM=1",
              "--constseg", "RCONST"] +
             ["-I" + os.path.join(cfg["cwd"], p) for p in
@@ -211,7 +211,7 @@ def main(argv):
     place = os.path.join(outdir, "place")
     result = {"app": app, "layout": layout}
     try:
-        placement = exeplace.placed_link_mk2(
+        placement = exeplace.placed_link(
             lk, place, cfg["stack"], permanent, pins,
             set(cfg["declared"]), exeplace.HEADROOM,
             exepack.parse_zones(zones), overlays, "", stack_top)
@@ -230,8 +230,7 @@ def main(argv):
     mpath = os.path.join(outdir, "app.json")
     with open(mpath, "w") as handle:
         json.dump(manifest, handle, indent=1)
-    report = exepack.pack(mpath, os.path.join(outdir, "%s.exe" % app),
-                          board="mk2")
+    report = exepack.pack(mpath, os.path.join(outdir, "%s.exe" % app))
     objs, libs, _bases = exeplace.parse_link_script(lk)
     modules, _undefined = exeplace.resolve(objs, libs, ("kos_vcall",))
     old_api = {m.origin: m.code_size() + m.data_size() for m in modules

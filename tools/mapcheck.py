@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""KonaOS native Mk2 map/layout checker.
+"""KonaOS map/layout checker.
 
 Usage:
-    mapcheck.py mk2 --cold-stems <residency.json>
-    mapcheck.py mk2 --link <residency.json> <memory.inc> <objdir>
+    mapcheck.py --cold-stems <residency.json>
+    mapcheck.py --link <residency.json> <memory.inc> <objdir>
                 <outdir> <veneers.asm>
-    mapcheck.py mk2 <image.map> <residency.json> <memory.inc>
+    mapcheck.py <image.map> <residency.json> <memory.inc>
                 [--objdir DIR] [--drivers drivers.plan.json]
 
 The fixed region occupies system DAT entries 1-2 below the driver and ISR
@@ -44,7 +44,7 @@ def parse_memory_inc(path):
     return parse_inc(path)
 
 
-# Nucleus residency classification (config/residency-mk2.json).  One entry per
+# Nucleus residency classification (config/residency.json).  One entry per
 # kernel object; mapcheck fails the build when a fixed-required object is
 # compiled into the cold areas, and the derive step uses the tiers to
 # split the fixed-core ledger into `required` and `overflow`.
@@ -79,8 +79,8 @@ def rel_area_sizes(objdir):
     return sizes
 
 
-# Fixed/common/cold byte ownership is checked against residency-mk2.json.
-# Driver entry/IRQ code executes in allocated native domain pages; nucleus
+# Fixed/common/cold byte ownership is checked against residency.json.
+# Driver entry/IRQ code executes in allocated domain pages; nucleus
 # callbacks and mapping continuations must remain visible across those mappings.
 # See docs/memory.md for system entries, common reservations and stack ownership.
 
@@ -115,20 +115,19 @@ PRODUCTION_FORBIDDEN = (
     "_sio_fail_module",
 )
 
-# These native domain drivers are separate MOD payloads. A matching nonzero
+# These domain drivers are separate MOD payloads. A matching nonzero
 # symbol in the nucleus map indicates an unintended statically linked copy.
 STATIC_SIO_PREFIXES = ("_sio_", "_sio0b_", "_sio_driver")
 STATIC_IOC_PREFIXES = ("_ioc_",)
 STATIC_HID_PREFIXES = ("_hid_",)
 STATIC_V9958_PREFIXES = ("_v9958_",)
 
-# Diagnostic bodies stay in native fixed/cold nucleus code, not common.
+# Diagnostic bodies stay in fixed/cold nucleus code, not common.
 DIAG_BANK7_ROUTINES = (
     "_kos_diag_mem_read",
     "_kos_diag_mem_write",
     "_kos_diag_io_in",
     "_kos_diag_io_out",
-    "_kos_diag_bank_info",
     "_kos_diag_system_info",
     "_kos_diag_hw_in",
     "_kos_diag_hw_out",
@@ -186,7 +185,7 @@ def check_symbol_exclusions(symbols, production=False):
                     )
 
     # Phase 2: Independently reject embedded device drivers in every image.
-    # Native domain drivers must not be statically linked into the nucleus.
+    # domain drivers must not be statically linked into the nucleus.
     for name, addr in symbols.items():
         if addr == 0:
             continue
@@ -198,56 +197,55 @@ def check_symbol_exclusions(symbols, production=False):
             if name.startswith(prefixes):
                 raise MapError(
                     "static %s symbol %s at %04Xh must not be linked; the "
-                    "driver is a bank-6 driver image"
+                    "driver is a driver-domain driver image"
                     % (what, name, addr))
 
 
-# --- Zephyr-80 Mk2 (architecture 2.7.6, config/residency-mk2.json) ---------
+# --- Zephyr-80 (architecture 2.7.6, config/residency.json) ---------
 #
-# The native residency file lists every nucleus object in the fixed region (system
+# The residency file lists every nucleus object in the fixed region (system
 # entries 1-2) or in one cold set (a page pair mapped at entries 3-4 for
-# the code that runs in it), and records the system DAT layout; `mk2
-# --link` builds the link from the objects (the cold-set areas and the
-# veneers) and `mk2` checks the linked map and the objects against it.
+# the code that runs in it), and records the system DAT layout; `--link` builds the link from the objects (the cold-set areas and the
+# veneers) and the checker checks the linked map and the objects against it.
 
-MK2_FORMAT = "kos-residency-mk2/2"
-MK2_FIXED_AREAS = FIXED_AREAS
-MK2_COLD_AREAS = COLD_AREAS
-MK2_COMMON_AREAS = ("_COMMON", "_COMMON_DATA")
+SYSTEM_FORMAT = "kos-residency/2"
+SYSTEM_FIXED_AREAS = FIXED_AREAS
+SYSTEM_COLD_AREAS = COLD_AREAS
+SYSTEM_COMMON_AREAS = ("_COMMON", "_COMMON_DATA")
 # Cold set n's code and data areas in the link: set 0 keeps the compiled
 # names, set n >= 1 is renamed and based at n * 10000h + 6000h (the linker
 # truncates every reference to 16 bits, so the code runs at 6000h).
-MK2_SET_STRIDE = 0x10000
+SYSTEM_SET_STRIDE = 0x10000
 # A veneer's name: the referenced symbol with this prefix.
-MK2_VENEER_PREFIX = "__cold"
+SYSTEM_VENEER_PREFIX = "__cold"
 
-# The asm-sized tables of kernel/memory/mk2/{banking,view_ops}.asm against
+# The asm-sized tables of kernel/memory/{mapping,view_ops}.asm against
 # the C constants that size their users: (first symbol, end symbol,
 # header, constant, bytes per row).
-MK2_TABLES = (
+SYSTEM_TABLES = (
     ("_kos_dat_images", "_kos_dat_images_end", "kernel/include/process.h",
      "PROCESS_TABLE_SIZE", 8),
     ("kos_dat_gate_shadow", "kos_dat_gate_shadow_end", "abi/kos/process.h",
      "KOS_EXEC_MAX_DEPTH", 12),
-    ("_kos_views", "_kos_views_end", "kernel/memory/mk2/view.h",
+    ("_kos_views", "_kos_views_end", "kernel/memory/view.h",
      "KOS_VIEW_MAX", 13),
     ("_kos_zone_state", "_kos_zone_state_end", "kernel/include/process.h",
      "PROCESS_TABLE_SIZE", 8),
-    ("_kos_acts", "_kos_acts_end", "kernel/memory/mk2/view.h",
+    ("_kos_acts", "_kos_acts_end", "kernel/memory/view.h",
      "KOS_ACT_MAX", 4),
 )
 
 
-def mk2_set_areas(index):
+def set_areas(index):
     """Return (code,data) area names for cold-set index; set 0 keeps compiled names.
 
     Other indices interpolate _COLDn/_COLDn_DATA without validation."""
     if index == 0:
-        return MK2_COLD_AREAS
+        return SYSTEM_COLD_AREAS
     return ("_COLD%d" % index, "_COLD%d_DATA" % index)
 
 
-class Mk2Residency:
+class Residency:
     """Mutable parsed region/object/stack-remap policy retained for layout checking.
 
     regions, fixed, sets and driver_api are borrowed containers. never is an owned
@@ -283,8 +281,8 @@ class Mk2Residency:
         return None
 
 
-def load_mk2_residency(path):
-    """Read path JSON and return a validated Mk2Residency policy object.
+def load_residency(path):
+    """Read path JSON and return a validated Residency policy object.
 
     Require format/regions/nonempty cold sets, unique placement, fixed driver_api,
     ordered system entries 0..7 and remap rows with entries/stack/by. Regions are
@@ -292,8 +290,8 @@ def load_mk2_residency(path):
     reports checked policy refusals; I/O/JSON/type/key errors propagate. Reads only."""
     with open(path) as handle:
         data = json.load(handle)
-    if data.get("format") != MK2_FORMAT:
-        raise MapError("%s is not a %s file" % (path, MK2_FORMAT))
+    if data.get("format") != SYSTEM_FORMAT:
+        raise MapError("%s is not a %s file" % (path, SYSTEM_FORMAT))
     regions = {}
     for name, (lo, hi) in data.get("regions", {}).items():
         regions[name] = (int(lo, 16), int(hi, 16))
@@ -327,7 +325,7 @@ def load_mk2_residency(path):
                 not row.get("stack") or not row.get("by"):
             raise MapError("%s: driver_call_remaps row %r needs entries "
                            "0-7, by and stack" % (path, row))
-    return Mk2Residency(regions, fixed, sets, driver_api, never, remaps)
+    return Residency(regions, fixed, sets, driver_api, never, remaps)
 
 
 def c_constant(path, name):
@@ -343,7 +341,7 @@ def c_constant(path, name):
     raise MapError("%s defines no %s" % (path, name))
 
 
-# --- the cold-set link (mapcheck.py mk2 --link) ------------------------------
+# --- the cold-set link (mapcheck.py --link) ------------------------------
 
 REL_SYMBOL_LINE = re.compile(r"^S (\S+) (Def|Ref)([0-9A-Fa-f]+)\s*$")
 
@@ -373,11 +371,11 @@ def read_rel(path):
     return lines, definitions, references
 
 
-def mk2_cold_link(residency, objdir, outdir):
+def cold_link(residency, objdir, outdir):
     """Rewrite linked object inputs into outdir; return sorted veneer tuples.
 
     Args:
-        residency: Borrowed validated Mk2Residency object placement policy.
+        residency: Borrowed validated Residency object placement policy.
         objdir: Directory read for all sorted .rel inputs.
         outdir: Destination directory, created as needed; existing files overwritten.
     Returns:
@@ -403,7 +401,7 @@ def mk2_cold_link(residency, objdir, outdir):
     unplaced = sorted(stem for stem in rels
                       if residency.region_of(stem) is None)
     if unplaced:
-        raise MapError("unplaced Mk2 objects: %s" % ", ".join(unplaced))
+        raise MapError("unplaced objects: %s" % ", ".join(unplaced))
     # Phase 2: Resolve nonlocal ownership, then derive cross-set code veneers.
     owner = {}
     for stem, (_lines, definitions, _refs) in rels.items():
@@ -421,19 +419,19 @@ def mk2_cold_link(residency, objdir, outdir):
             target, area = owner[symbol]
             where = residency.region_of(target)
             if where == "fixed" or where == here or \
-                    area not in MK2_COLD_AREAS:
+                    area not in SYSTEM_COLD_AREAS:
                 continue
             if stem in residency.driver_api:
                 raise MapError(
                     "%s (driver_api) references %s in cold set %d: a "
                     "driver's call cannot reach a cold set"
                     % (stem, symbol, where))
-            if area != MK2_COLD_AREAS[0]:
+            if area != SYSTEM_COLD_AREAS[0]:
                 raise MapError(
                     "%s references %s, data of cold set %d: a set's data "
                     "is visible only to its own code" % (stem, symbol,
                                                          where))
-            veneer = MK2_VENEER_PREFIX + symbol
+            veneer = SYSTEM_VENEER_PREFIX + symbol
             if veneer in owner:
                 raise MapError("veneer name %s is already a symbol"
                                % veneer)
@@ -448,15 +446,15 @@ def mk2_cold_link(residency, objdir, outdir):
         for line in lines:
             match = REL_AREA_LINE.match(line)
             if match and where not in ("fixed", 0):
-                code, data = mk2_set_areas(where)
-                name = {MK2_COLD_AREAS[0]: code,
-                        MK2_COLD_AREAS[1]: data}.get(match.group(1))
+                code, data = set_areas(where)
+                name = {SYSTEM_COLD_AREAS[0]: code,
+                        SYSTEM_COLD_AREAS[1]: data}.get(match.group(1))
                 if name is not None:
                     line = "A %s%s" % (name, line[2 + len(match.group(1)):])
             match = REL_SYMBOL_LINE.match(line)
             if match and match.group(2) == "Ref" and \
                     match.group(1) in renamed:
-                line = "S %s%s Ref%s" % (MK2_VENEER_PREFIX, match.group(1),
+                line = "S %s%s Ref%s" % (SYSTEM_VENEER_PREFIX, match.group(1),
                                           match.group(3))
             out.append(line)
         with open(os.path.join(outdir, stem + ".rel"), "w") as handle:
@@ -465,7 +463,7 @@ def mk2_cold_link(residency, objdir, outdir):
                   for veneer, (symbol, where) in veneers.items())
 
 
-def mk2_veneer_asm(veneers, first_page):
+def veneer_asm(veneers, first_page):
     """Return assembly text for borrowed ordered (veneer,symbol,set_index) rows.
 
     first_page is SRAM cold-set-0 physical page. Each fixed _CODE entry CALLs
@@ -478,9 +476,9 @@ def mk2_veneer_asm(veneers, first_page):
         remain byte-identical. The supplemental generated:cold_veneers scope entry
         is implemented here, not an independent Python function."""
     # Phase 1: Declare generated module/global symbols in caller-supplied order.
-    out = ["; Generated by tools/mapcheck.py mk2 --link from",
-           "; config/residency-mk2.json: one veneer per code symbol that is",
-           "; referenced from outside its cold set (kernel/memory/mk2/",
+    out = ["; Generated by tools/mapcheck.py --link from",
+           "; config/residency.json: one veneer per code symbol that is",
+           "; referenced from outside its cold set (kernel/memory/",
            "; cold_call.asm).  Do not edit.",
            "",
            "\t.module cold_veneers",
@@ -499,7 +497,7 @@ def mk2_veneer_asm(veneers, first_page):
     return "\n".join(out) + "\n"
 
 
-def mk2_area_extent(areas, symbols, names):
+def area_extent(areas, symbols, names):
     """Return lowest start/highest exclusive end of nonempty names, or None.
 
     Borrow areas/symbols/names. Prefer s_/l_ map symbols, falling back to area
@@ -516,24 +514,24 @@ def mk2_area_extent(areas, symbols, names):
 
 
 # A stack: a symbol pair X_stack (its base) and X_stack_top (its top).
-MK2_STACK_TOP_SUFFIX = "_stack_top"
+SYSTEM_STACK_TOP_SUFFIX = "_stack_top"
 
 
-def mk2_stacks(symbols):
+def stack_ranges(symbols):
     """Return fresh base-name:(base,exclusive_top) map of positive stack pairs.
 
     Borrow symbols; recognize *_stack_top with matching name minus _top. Missing
     or nonpositive pairs are ignored, not rejected; no mutation."""
     stacks = {}
     for name, top in symbols.items():
-        if name.endswith(MK2_STACK_TOP_SUFFIX):
+        if name.endswith(SYSTEM_STACK_TOP_SUFFIX):
             base = name[:-len("_top")]
             if base in symbols and top > symbols[base]:
                 stacks[base] = (symbols[base], top)
     return stacks
 
 
-def mk2_entries(span):
+def entries(span):
     """Return set of 8-KiB system-entry indices touched by half-open span=(lo,hi).
 
     Caller supplies positive ordered span; no bounds/range validation."""
@@ -541,12 +539,12 @@ def mk2_entries(span):
     return set(range(lo >> 13, ((hi - 1) >> 13) + 1))
 
 
-def mk2_driver_stacks(plan_path):
+def driver_stack_ranges(plan_path):
     """Read plan_path and sibling driver .report.json files; return stack locations.
 
     Return (driver_name,stack_name,base,exclusive_top) rows in driver order then
     sorted stack order. Translate report-relative symbols by role bases before
-    mk2_stacks. Missing optional report collections yield none; JSON/I/O/key/type
+    stacks. Missing optional report collections yield none; JSON/I/O/key/type
     errors propagate. Paths derive container basename, not arbitrary container dir.
     No output writes."""
     with open(plan_path) as handle:
@@ -565,12 +563,12 @@ def mk2_driver_stacks(plan_path):
             role = data.get("symbol_segments", {}).get(name)
             if role in bases:
                 located[name] = bases[role] + offset
-        for name, (lo, hi) in sorted(mk2_stacks(located).items()):
+        for name, (lo, hi) in sorted(stack_ranges(located).items()):
             stacks.append((driver["name"], name, lo, hi))
     return stacks
 
 
-def check_mk2_stacks(symbols, residency, plan_path=None):
+def check_stacks(symbols, residency, plan_path=None):
     """Return (nucleus_count,driver_count) after stack/remap visibility checks.
 
     symbols and residency are borrowed. plan_path optionally supplies driver stack
@@ -584,9 +582,9 @@ def check_mk2_stacks(symbols, residency, plan_path=None):
         only if requested, then compare every private span against caller remaps.
         Return counts after all checks; no runtime stack-depth/timing proof is made."""
     # Phase 1: Require all discovered nucleus stacks in never-remapped entries.
-    stacks = mk2_stacks(symbols)
+    stacks = stack_ranges(symbols)
     for name, span in sorted(stacks.items()):
-        bad = sorted(mk2_entries(span) - residency.never)
+        bad = sorted(entries(span) - residency.never)
         if bad:
             raise MapError("nucleus stack %s %04Xh-%04Xh lies in system "
                            "entry %d, which a call remaps"
@@ -602,10 +600,10 @@ def check_mk2_stacks(symbols, residency, plan_path=None):
                            % (row["by"], row["stack"], row["stack"],
                               row["stack"], "_top"))
     # Phase 3: Compare optional driver private stacks against caller-stack remaps.
-    driver_stacks = mk2_driver_stacks(plan_path) if plan_path else []
+    driver_stacks = driver_stack_ranges(plan_path) if plan_path else []
     for driver, name, lo, hi in driver_stacks:
         for row in caller:
-            hit = sorted(mk2_entries((lo, hi)) & set(row["entries"]))
+            hit = sorted(entries((lo, hi)) & set(row["entries"]))
             if hit:
                 raise MapError("%s private stack %s %04Xh-%04Xh lies in "
                                "system entry %d, which %s remaps on the "
@@ -617,15 +615,15 @@ def check_mk2_stacks(symbols, residency, plan_path=None):
 # These entries execute across a DAT-bank change.  Their continuations must
 # remain in the common code area in both banks; fixed page-copy routines do
 # not change banks and are deliberately outside this list.
-MK2_COMMON_ENTRIES = (
+SYSTEM_COMMON_ENTRIES = (
     "kos_syscall_entry", "kos_dat_restore", "kos_dat_load_working",
     "kos_dat_enter", "kos_dat_gate_suspend", "kos_dat_gate_resume",
     "kos_view_entry", "kos_map_back",
 )
 
 
-def check_mk2_reservations(areas, symbols, values, irq):
-    """Validate borrowed native map allocations against memory/IRQ declarations.
+def check_reservations(areas, symbols, values, irq):
+    """Validate borrowed map allocations against memory/IRQ declarations.
 
     areas/symbols are parsed maps; values/irq are numeric include dicts. Return
     None or raise MapError for stack pairs/lengths/positions, common ceiling/data
@@ -668,8 +666,8 @@ def check_mk2_reservations(areas, symbols, values, irq):
     pair("irq_isr_stack", values["KOS_IRQ_ISR_STACK_BASE"], values["KOS_IRQ_ISR_STACK_TOP"])
     pair("irq_transition_stack", irq["KOS_IRQ_STACK_BASE"], irq["KOS_IRQ_STACK_TOP"])
     # Phase 2: Bound common allocations and retain gate/transition continuations.
-    code = mk2_area_extent(areas, symbols, ("_COMMON",))
-    data = mk2_area_extent(areas, symbols, ("_COMMON_DATA",))
+    code = area_extent(areas, symbols, ("_COMMON",))
+    data = area_extent(areas, symbols, ("_COMMON_DATA",))
     limit = values["KOS_COMMON_BASE"] + values["KOS_COMMON_CEILING"]
     for label, span in (("common code", code), ("common data", data)):
         if span and span[1] > limit:
@@ -678,12 +676,12 @@ def check_mk2_reservations(areas, symbols, values, irq):
         raise MapError("common code overlaps common data/stack allocation")
     if data is None or not data[0] <= gate < symbols["kos_gate_stack_top"] <= data[1]:
         raise MapError("gate stack is outside common data allocation")
-    for name in MK2_COMMON_ENTRIES:
+    for name in SYSTEM_COMMON_ENTRIES:
         if name not in symbols or code is None or not code[0] <= symbols[name] < code[1]:
             raise MapError("%s must lie in common code" % name)
     # Phase 3: Separate fixed code from stacks and verify absolute vector/state locations.
-    for name in MK2_FIXED_AREAS:
-        span = mk2_area_extent(areas, symbols, (name,))
+    for name in SYSTEM_FIXED_AREAS:
+        span = area_extent(areas, symbols, (name,))
         if span and span[1] > values["KOS_DRIVER_STACK_BASE"]:
             raise MapError("fixed area %s overlaps reserved driver/ISR stacks" % name)
     if symbols.get("irq_vector_page") != irq["KOS_IRQ_VECTOR_BASE"]:
@@ -692,13 +690,13 @@ def check_mk2_reservations(areas, symbols, values, irq):
         raise MapError("kos_dat_state is not at %04Xh" % values["KOS_DAT_STATE_BASE"])
 
 
-def check_mk2(map_text, residency, root, objdir=None,
+def check(map_text, residency, root, objdir=None,
               common_ceiling=0x0C00, plan_path=None, memory_inc=None):
-    """Validate linked Mk2 residency and return byte/stack ledger facts.
+    """Validate linked residency and return byte/stack ledger facts.
 
     Args:
         map_text: Borrowed wide-map text, including cold-set high address bits.
-        residency: Borrowed validated Mk2Residency policy.
+        residency: Borrowed validated Residency policy.
         root: Checkout root for format/constants and default platform include.
         objdir: Optional compiled .rel directory for exact object membership checks.
         common_ceiling: Packed common-byte ceiling, default 0C00h.
@@ -723,10 +721,10 @@ def check_mk2(map_text, residency, root, objdir=None,
     areas, symbols = parse_map(map_text)
     check_symbol_exclusions(symbols)
     regions = residency.regions
-    memory_inc = memory_inc or os.path.join(root, "platform/zephyr80mk2/private/memory.inc")
+    memory_inc = memory_inc or os.path.join(root, "platform/zephyr80/private/memory.inc")
     values = parse_inc(memory_inc)
     irq = parse_inc(os.path.join(os.path.dirname(memory_inc), "irq.inc"))
-    check_mk2_reservations(areas, symbols, values, irq)
+    check_reservations(areas, symbols, values, irq)
 
     def inside(span, region, what, offset=0):
         """Require optional span inside captured region shifted by offset(default 0).
@@ -745,38 +743,38 @@ def check_mk2(map_text, residency, root, objdir=None,
 
         Reads captured policy without mutation; does not inspect actual instructions."""
         return (regions["fixed"][0] <= addr < regions["fixed"][1] or
-                any(regions["cold"][0] + index * MK2_SET_STRIDE <= addr <
-                    regions["cold"][1] + index * MK2_SET_STRIDE
+                any(regions["cold"][0] + index * SYSTEM_SET_STRIDE <= addr <
+                    regions["cold"][1] + index * SYSTEM_SET_STRIDE
                     for index in range(len(residency.sets))))
-    # Phase 2: Require diagnostic and staging helpers in stable native regions.
+    # Phase 2: Require diagnostic and staging helpers in stable regions.
     for name in DIAG_BANK7_ROUTINES:
         if name not in symbols:
             raise MapError("map has no diagnostic symbol %s" % name)
         if not kernel_code(symbols[name]):
-            raise MapError("diagnostic symbol %s must lie in native fixed/cold code" % name)
+            raise MapError("diagnostic symbol %s must lie in fixed/cold code" % name)
     for name, addr in symbols.items():
         if name.startswith("_kos_diag_") and not kernel_code(addr):
-            raise MapError("diagnostic symbol %s must lie in native fixed/cold code" % name)
+            raise MapError("diagnostic symbol %s must lie in fixed/cold code" % name)
 
     for name in ("_romfs_read", "_rom_access_copy", "_rom_access_staging", "_vfs_workspace"):
         if name not in symbols or not regions["fixed"][0] <= symbols[name] < regions["fixed"][1]:
             raise MapError("%s must lie in the fixed region" % name)
     staging = symbols["_rom_access_staging"]
-    data_span = mk2_area_extent(areas, symbols, ("_DATA",))
+    data_span = area_extent(areas, symbols, ("_DATA",))
     if data_span is None or not data_span[0] <= staging < staging + values["KOS_ROMFS_STAGING_SIZE"] <= data_span[1]:
         raise MapError("ROMFS staging buffer leaves fixed data allocation")
     for name, addr in symbols.items():
         if addr and name in ("_z4_module_boot", "_mod_catalog"):
-            raise MapError("embedded catalog symbol %s must not be linked into a native image" % name)
+            raise MapError("embedded catalog symbol %s must not be linked into a image" % name)
     # Phase 3: Validate declared fixed/common/cold extents and copy-window exclusion.
-    fixed_span = mk2_area_extent(areas, symbols, MK2_FIXED_AREAS)
-    common_span = mk2_area_extent(areas, symbols, MK2_COMMON_AREAS)
+    fixed_span = area_extent(areas, symbols, SYSTEM_FIXED_AREAS)
+    common_span = area_extent(areas, symbols, SYSTEM_COMMON_AREAS)
     inside(fixed_span, "fixed", "the fixed areas")
     inside(common_span, "common", "the common areas")
     set_spans = []
     for index in range(len(residency.sets)):
-        span = mk2_area_extent(areas, symbols, mk2_set_areas(index))
-        inside(span, "cold", "cold set %d" % index, index * MK2_SET_STRIDE)
+        span = area_extent(areas, symbols, set_areas(index))
+        inside(span, "cold", "cold set %d" % index, index * SYSTEM_SET_STRIDE)
         set_spans.append(span)
     # No set is linked that the residency file does not declare.
     for name in areas:
@@ -798,11 +796,11 @@ def check_mk2(map_text, residency, root, objdir=None,
                            % (name, addr))
     # Phase 4: Enforce packed common ceiling and C/assembly table-size agreement.
     common_used = sum(symbols.get("l_" + name, 0)
-                      for name in MK2_COMMON_AREAS)
+                      for name in SYSTEM_COMMON_AREAS)
     if common_used > common_ceiling:
         raise MapError("common areas use %d bytes, over the %d-byte "
                        "ceiling" % (common_used, common_ceiling))
-    for first, end, header, constant, row in MK2_TABLES:
+    for first, end, header, constant, row in SYSTEM_TABLES:
         if first not in symbols or end not in symbols:
             raise MapError("map has no %s/%s" % (first, end))
         want = c_constant(os.path.join(root, header), constant) * row
@@ -816,22 +814,22 @@ def check_mk2(map_text, residency, root, objdir=None,
         listed = set(residency.fixed) | set(residency.cold)
         missing = sorted(set(sizes) - listed)
         if missing:
-            raise MapError("unplaced Mk2 objects: %s" % ", ".join(missing))
+            raise MapError("unplaced objects: %s" % ", ".join(missing))
         absent = sorted(listed - set(sizes))
         if absent:
             raise MapError("placed objects not built: %s"
                            % ", ".join(absent))
         for name in residency.fixed:
-            if any(sizes[name].get(area, 0) for area in MK2_COLD_AREAS):
+            if any(sizes[name].get(area, 0) for area in SYSTEM_COLD_AREAS):
                 raise MapError("fixed object %s has cold-area bytes" % name)
         # A cold object's initialized data is copied from _INITIALIZER to
         # _INITIALIZED by the crt0, in the fixed region like every image's.
         for name in residency.cold:
-            if any(sizes[name].get(area, 0) for area in MK2_FIXED_AREAS
+            if any(sizes[name].get(area, 0) for area in SYSTEM_FIXED_AREAS
                    if area not in ("_INITIALIZER", "_INITIALIZED")):
                 raise MapError("cold object %s has fixed-area bytes" % name)
     # Phase 6: Admit stack visibility before returning size/address ledger facts.
-    nucleus_stacks, driver_stacks = check_mk2_stacks(symbols, residency,
+    nucleus_stacks, driver_stacks = check_stacks(symbols, residency,
                                                      plan_path)
     cold_lo, cold_hi = regions["cold"]
     ledger = {
@@ -852,7 +850,7 @@ def check_mk2(map_text, residency, root, objdir=None,
     return ledger
 
 
-# Contract: args excludes program name and mk2 token; recognized --objdir and
+# Contract: args excludes program name; recognized --objdir and
 # --drivers options are removed in place. Return 0 success, 1 for caught MapError,
 # 2 wrong arity. Missing option values can raise IndexError; JSON/read/type errors
 # propagate. --cold-stems prints only; --link writes rewritten objects first,
@@ -862,27 +860,27 @@ def check_mk2(map_text, residency, root, objdir=None,
 # Algorithm: dispatch cold-stem/link modes before destructive option extraction;
 # for normal checks load policy/declarations, check map, then report only accepted
 # ledger facts. No product/hardware execution or stack-depth measurement occurs.
-def mk2_main(args):
-    """mapcheck.py mk2 --cold-stems <residency-mk2.json>
-    mapcheck.py mk2 --link <residency-mk2.json> <memory.inc> <objdir>
+def check_cli(args):
+    """mapcheck.py --cold-stems <residency.json>
+    mapcheck.py --link <residency.json> <memory.inc> <objdir>
                 <outdir> <veneers.asm>
-    mapcheck.py mk2 <map> <residency-mk2.json> <memory.inc>
+    mapcheck.py <map> <residency.json> <memory.inc>
                 [--objdir DIR]
                 [--drivers drivers.plan.json]"""
     # Phase 1: Handle read-only cold listing or object/veneer link publication.
     try:
         if len(args) == 2 and args[0] == "--cold-stems":
-            print("\n".join(load_mk2_residency(args[1]).cold))
+            print("\n".join(load_residency(args[1]).cold))
             return 0
         if len(args) == 6 and args[0] == "--link":
-            residency = load_mk2_residency(args[1])
+            residency = load_residency(args[1])
             first = parse_inc(args[2]).get("KOS_COLD_FIRST_PAGE")
             if first is None:
                 raise MapError("%s defines no KOS_COLD_FIRST_PAGE" % args[2])
-            veneers = mk2_cold_link(residency, args[3], args[4])
+            veneers = cold_link(residency, args[3], args[4])
             with open(args[5], "w") as handle:
-                handle.write(mk2_veneer_asm(veneers, first))
-            print("mapcheck: mk2 link: %d objects, %d veneers"
+                handle.write(veneer_asm(veneers, first))
+            print("mapcheck: link: %d objects, %d veneers"
                   % (len(os.listdir(args[4])), len(veneers)))
             return 0
     except MapError as exc:
@@ -896,16 +894,16 @@ def mk2_main(args):
             options[flag] = args[at + 1]
             del args[at:at + 2]
     if len(args) != 3:
-        print(mk2_main.__doc__, file=sys.stderr)
+        print(check_cli.__doc__, file=sys.stderr)
         return 2
     # Phase 3: Validate map inputs and print ledger only after checks succeed.
     map_path, residency_path, memory_inc = args
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     try:
-        residency = load_mk2_residency(residency_path)
+        residency = load_residency(residency_path)
         values = parse_inc(memory_inc)
         ceiling = values.get("KOS_COMMON_CEILING", 0x0C00)
-        ledger = check_mk2(open(map_path).read(), residency, root,
+        ledger = check(open(map_path).read(), residency, root,
                            options.get("--objdir"), ceiling,
                            options.get("--drivers"), memory_inc)
     except MapError as exc:
@@ -914,7 +912,7 @@ def mk2_main(args):
     sets = " | ".join("set %d end %04Xh room %d" % (index, end, room)
                       for index, (end, room) in enumerate(
                           zip(ledger["set_end"], ledger["set_room"])))
-    print("mapcheck: mk2 OK | fixed end %04Xh room %d | %s | common %d "
+    print("mapcheck: OK | fixed end %04Xh room %d | %s | common %d "
           "of %d | stacks %d nucleus, %d driver"
           % (ledger["fixed_end"], ledger["fixed_room"], sets,
              ledger["common_used"], ledger["common_ceiling"],
@@ -923,14 +921,8 @@ def mk2_main(args):
 
 
 def main(argv):
-    """Dispatch argv including program name to Mk2 checker; return its status.
-
-    Missing/wrong mk2 token prints preserved mk2_main usage to stderr and returns
-    2. Pass a sliced list so mk2_main option removal does not change argv itself."""
-    if len(argv) >= 2 and argv[1] == "mk2":
-        return mk2_main(argv[2:])
-    print(mk2_main.__doc__, file=sys.stderr)
-    return 2
+    """Validate placement or produce link inputs from arguments after program name."""
+    return check_cli(argv[1:])
 
 
 if __name__ == "__main__":

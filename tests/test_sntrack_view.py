@@ -458,8 +458,8 @@ def wide_song():
 
 # -- the replay ----------------------------------------------------------
 
-@require_built_for(SNTVIEW, "mk2",
-                       "make -C UserSoftware/SNTracker BOARD=mk2")
+@require_built_for(SNTVIEW, "zephyr80",
+                       "make -C UserSoftware/SNTracker ")
 class TestSNTrackView(GfxReplay):
     def setUp(self):
         super().setUp()

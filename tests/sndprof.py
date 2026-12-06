@@ -38,14 +38,14 @@ sys.path.insert(0, HERE)
 
 import snd_harness as H  # noqa: E402
 
-MAPFILE = os.path.join(ROOT, "build-mk2", "sys", "user", "sndtest", "sndtest.map")
-PROGRAM = os.path.join(ROOT, "build-mk2", "sys", "user", "sndtest.exe")
+MAPFILE = os.path.join(ROOT, "build", "sys", "user", "sndtest", "sndtest.map")
+PROGRAM = os.path.join(ROOT, "build", "sys", "user", "sndtest.exe")
 ASM_SOURCES = (glob.glob(os.path.join(ROOT, "user", "sdk", "snd", "src",
                                       "*.asm")) +
                glob.glob(os.path.join(ROOT, "tests", "snd", "*.asm")))
-C_LISTINGS = (glob.glob(os.path.join(ROOT, "build-mk2", "sys", "user", "sdk", "snd",
+C_LISTINGS = (glob.glob(os.path.join(ROOT, "build", "sys", "user", "sdk", "snd",
                                      "*.lst")) +
-              glob.glob(os.path.join(ROOT, "build-mk2", "sys", "user", "sndtest",
+              glob.glob(os.path.join(ROOT, "build", "sys", "user", "sndtest",
                                      "*.lst")))
 DONE = ("PASS", "FAIL", " bytes")
 

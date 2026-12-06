@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""The real-time workload on MAME's zephyr80mk2, with DAC capture.
+"""The real-time workload on MAME's zephyr80, with DAC capture.
 
 The same walkthrough as tests/realtime_baseline.py (title, startup, look,
-inventory, north, Ctrl-Q) with WoH's build, on the Mk2
+inventory, north, Ctrl-Q) with WoH's build, on the
 production image in MAME (Zephyr-80 Code/MODERN/Emulator, its debug build
 `mame/mamepbitzd` by default), the card a host folder holding WOH.EXE and
 WOH.KPR, the IO controller at its paced lane timing.  The emulator's
@@ -62,11 +62,11 @@ def run(mame, emulator, build, archive, out, commands):
     if run_dir.exists():
         shutil.rmtree(run_dir)
     run_dir.mkdir()
-    font = guest_font.write('konaos-mk2', rb.IMAGE, run_dir / 'font.bin')
-    kernel = read_symbols(str(ROOT / 'build-mk2/konaos-mk2.map'))
+    font = guest_font.write('konaos', rb.IMAGE, run_dir / 'font.bin')
+    kernel = read_symbols(str(ROOT / 'build/konaos.map'))
     syms = build.syms
     wav = run_dir / 'capture.wav'
-    command = [str(mame.resolve()), 'zephyr80mk2', '-noreadconfig', '-skip_gameinfo', '-video', 'none',
+    command = [str(mame.resolve()), 'zephyr80', '-noreadconfig', '-skip_gameinfo', '-video', 'none',
                '-sound', 'none', '-nothrottle', '-seconds_to_run', str(DEADLINE + 2),
                '-samplerate', '48000', '-wavwrite', str(wav),
                '-cfg_directory', str(run_dir / 'cfg'), '-nvram_directory', str(run_dir / 'nvram'),
@@ -209,7 +209,7 @@ def main():
         archive = rb.music_variant(archive, a.music, work / 'WOH.KPR')
     info = rb.music_info(archive)
     result = run(a.mame, a.emulator, build, archive, work, rb.COMMANDS)
-    out = dict(schema='kos-realtime-mame/1', machine='zephyr80mk2',
+    out = dict(schema='kos-realtime-mame/1', machine='zephyr80',
                inputs=dict(mame=str(a.mame), mame_sha256=sha(a.mame), image_sha256=sha(rb.IMAGE),
                            exe_sha256=sha(build.exe), archive_sha256=sha(archive), music=info),
                run=result)

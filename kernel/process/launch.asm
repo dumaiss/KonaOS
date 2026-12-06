@@ -1,4 +1,4 @@
-; KonaOS Mk2 common process launch/resume gates.
+; KonaOS common process launch/resume gates.
 ; The system-context launcher keeps SP, IX, mapping value, IFF and the
 ; single-depth syscall gate's DAT state per exec depth. User parents keep
 ; their gate frames in common memory; depth zero uses the boot stack.
@@ -18,22 +18,22 @@
 	.globl _kos_process_resume
 	.globl _kos_process_continuation_size
 	.globl kos_proc_gate_sp
-	.globl kos_proc_gate_latch
+	.globl kos_proc_gate_context
 	.globl kos_proc_gate_iff
 	.globl kos_process_return_trap
 	.globl _kos_process_page_zero_vector
 	.globl kos_proc_cont
 	.globl kos_proc_ix
-	.globl kos_proc_latch
+	.globl kos_proc_context
 	.globl kos_proc_iff
 	.globl kos_proc_frames
 	.globl kos_proc_frames_end
 	.globl kos_gate_saved_sp
-	.globl kos_gate_saved_latch
+	.globl kos_gate_saved_context
 	.globl kos_gate_saved_iff
 	.globl kos_proc_index
 	.globl kos_proc_status
-	.globl kos_proc_bank
+	.globl kos_proc_page0
 	.globl kos_proc_entry
 	.globl kos_syscall_entry
 	.globl kos_gate_stack_top
@@ -88,7 +88,7 @@ _kos_process_launch::
 	; Nonzero identity is necessary, not a physical-page ownership check.
 	ld	a,(hl)
 	KOS_MAP_PROGRAM_CHECK __kos_mode_fault
-	ld	(kos_proc_bank),a
+	ld	(kos_proc_page0),a
 	inc	hl
 	ld	e,(hl)
 	inc	hl
@@ -130,18 +130,18 @@ launch_iff1:
 
 	; Save the launcher latch; reject a caller that is not in system context.
 	KOS_MAP_CURRENT
-	ld	(kos_proc_latch_tmp),a
+	ld	(kos_proc_context_tmp),a
 	KOS_MAP_IS_SYSTEM
 	jp	nz,__kos_mode_fault
 
 	; Phase 2: save per-depth launcher and syscall-gate transition state.
-	; saved_latch[index] = mapping value
-	ld	hl,#kos_proc_latch
+	; saved_context[index] = mapping value
+	ld	hl,#kos_proc_context
 	ld	a,(kos_proc_index)
 	ld	e,a
 	ld	d,#0
 	add	hl,de
-	ld	a,(kos_proc_latch_tmp)
+	ld	a,(kos_proc_context_tmp)
 	ld	(hl),a
 
 	; saved_iff[index] = iff
@@ -162,13 +162,13 @@ launch_iff1:
 	or	a
 	jr	z,002$
 
-	; gate_latch[index] = kos_gate_saved_latch
-	ld	hl,#kos_proc_gate_latch
+	; gate_context[index] = kos_gate_saved_context
+	ld	hl,#kos_proc_gate_context
 	ld	a,(kos_proc_index)
 	ld	e,a
 	ld	d,#0
 	add	hl,de
-	ld	a,(kos_gate_saved_latch)
+	ld	a,(kos_gate_saved_context)
 	ld	(hl),a
 
 	; gate_iff[index] = kos_gate_saved_iff
@@ -195,7 +195,7 @@ launch_iff1:
 	ld	a,(kos_proc_gate_tmp+1)
 	ld	(hl),a
 002$:
-	; The board's own gate state, if any (Mk2: the crossing's DAT block),
+	; The board's own gate state, if any (Mapping: the crossing's DAT block),
 	; kept for this depth; the child starts with no open crossing.
 	KOS_MAP_GATE_SUSPEND
 
@@ -274,7 +274,7 @@ launch_iff1:
 	; Phase 4: select child mapping before building its private stack.
 	; Enter working context over the child bank; everything after this OUT is
 	; fetched from common memory.
-	ld	a,(kos_proc_bank)
+	ld	a,(kos_proc_page0)
 	KOS_MAP_APP
 
 	; Build the child stack: SP = the request's
@@ -322,7 +322,7 @@ launch_iff1:
 kos_process_return_trap::
 	; Phase 1: mask and move to common stack before system selection.
 	di
-	ld	a,(kos_proc_bank)
+	ld	a,(kos_proc_page0)
 	ld	sp,#kos_gate_stack_top
 	KOS_MAP_SYSTEM
 	; Phase 2: system teardown abandons this trap continuation.
@@ -434,7 +434,7 @@ _kos_process_resume::
 004$:
 	; Phase 3: restore mapping and parent gate state; macros CALL below frame.
 	; Restore the launcher mapping value through common map runtime.
-	ld	hl,#kos_proc_latch
+	ld	hl,#kos_proc_context
 	ld	a,(kos_proc_index)
 	ld	e,a
 	ld	d,#0
@@ -449,14 +449,14 @@ _kos_process_resume::
 	or	a
 	jr	z,006$
 
-	; kos_gate_saved_latch = gate_latch[index]
-	ld	hl,#kos_proc_gate_latch
+	; kos_gate_saved_context = gate_context[index]
+	ld	hl,#kos_proc_gate_context
 	ld	a,(kos_proc_index)
 	ld	e,a
 	ld	d,#0
 	add	hl,de
 	ld	a,(hl)
-	ld	(kos_gate_saved_latch),a
+	ld	(kos_gate_saved_context),a
 
 	; kos_gate_saved_iff = gate_iff[index]
 	ld	hl,#kos_proc_gate_iff
@@ -479,7 +479,7 @@ _kos_process_resume::
 	ld	d,(hl)
 	ld	(kos_gate_saved_sp),de
 006$:
-	; The board's own gate state for this depth back (Mk2: the parent's
+	; The board's own gate state for this depth back (Mapping: the parent's
 	; crossing open again; at depth 0 the child's last one closed).
 	KOS_MAP_GATE_RESUME
 
@@ -574,7 +574,7 @@ kos_proc_cont::
 	.ds	8			; saved SP per depth (2 * KOS_EXEC_MAX_DEPTH)
 kos_proc_ix::
 	.ds	8			; saved IX (C frame pointer) per depth
-kos_proc_latch::
+kos_proc_context::
 	.ds	4			; saved latch per depth
 kos_proc_iff::
 	.ds	4			; saved IFF2 per depth
@@ -584,7 +584,7 @@ kos_proc_status::
 	.ds	2			; child status carried into resume
 kos_proc_gate_sp::
 	.ds	8			; shadowed gate caller SP per depth
-kos_proc_gate_latch::
+kos_proc_gate_context::
 	.ds	4			; shadowed gate caller latch per depth
 kos_proc_gate_iff::
 	.ds	4			; shadowed gate caller IFF per depth
@@ -592,7 +592,7 @@ kos_proc_gate_tmp::
 	.ds	2
 kos_proc_iff_tmp::
 	.ds	1
-kos_proc_latch_tmp::
+kos_proc_context_tmp::
 	.ds	1
 kos_proc_sp_tmp::
 	.ds	2
@@ -601,7 +601,7 @@ kos_proc_sp_tmp::
 kos_proc_ix_tmp::
 kos_proc_stack_top::
 	.ds	2
-kos_proc_bank::
+kos_proc_page0::
 	.ds	1
 kos_proc_entry::
 	.ds	2

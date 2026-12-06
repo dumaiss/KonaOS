@@ -3,7 +3,7 @@
  * (drivers/ioc/) implements the Z80-to-MCU two-lane transport: the
  * command/reply lane (SIO1/B) and the bulk lane (SIO1/A). The protocol clients
  * (`hid.c`, `drivers/iocfat`) reach it through the IPC protocol of
- * abi/kos/protocol.h (class KOS_CLASS_IOC) and see only the native frame
+ * abi/kos/protocol.h (class KOS_CLASS_IOC) and see only the frame
  * below; the rolling sequence and the wire CRC are transport-private and never
  * appear here. This header owns: - `struct kioc_frame`, the native
  * command/reply frame: TYPE, STATUS, DATA length and up to KIOC_MAX_DATA (26)
@@ -23,7 +23,7 @@
  * Transport-class errors of the native IOC class (T3 moved them here from the
  * deleted private errno header): a peer frame that violates the wire framing
  * rules, a checksum mismatch, and a stale or mismatched exchange sequence.
- * They are internal and are never returned in A by the native syscall
+ * They are internal and are never returned in A by the syscall
  * dispatcher.
  */
 #define KOS_EPROTO    0x0D /* peer framing/length/type violation */
@@ -61,43 +61,43 @@
  */
 #define KIOC_OK        0
 /**
- * Native negative transport status for malformed argument/range. Controller
+ * negative transport status for malformed argument/range. Controller
  * reply status is a separate byte.
  */
 #define KIOC_EINVAL    (-KOS_EINVAL)
 /**
- * Native negative transport status for occupied exchange or incompatible
+ * negative transport status for occupied exchange or incompatible
  * admission phase. Controller reply status is a separate byte.
  */
 #define KIOC_EBUSY     (-KOS_EBUSY)
 /**
- * Native negative transport status for bounded link or wire timeout.
+ * negative transport status for bounded link or wire timeout.
  * Controller reply status is a separate byte.
  */
 #define KIOC_ETIMEDOUT (-KOS_ETIMEDOUT)
 /**
- * Native negative transport status for malformed or unbound packet. Controller
+ * negative transport status for malformed or unbound packet. Controller
  * reply status is a separate byte.
  */
 #define KIOC_EBADFRAME (-KOS_EPROTO)
 /**
- * Native negative transport status for command-lane CRC mismatch. Controller
+ * negative transport status for command-lane CRC mismatch. Controller
  * reply status is a separate byte.
  */
 #define KIOC_EBADCRC   (-KOS_ECRC)
 /**
- * Native negative transport status for command sequence mismatch. Controller
+ * negative transport status for command sequence mismatch. Controller
  * reply status is a separate byte.
  */
 #define KIOC_EBADSEQ   (-KOS_EBADSEQ)
 /**
- * Native negative transport status for bulk hardware or matching DONE failure.
+ * negative transport status for bulk hardware or matching DONE failure.
  * Controller reply status is a separate byte.
  */
 #define KIOC_EIO       (-KOS_EIO)
 
 /**
- * Native command/reply frame. `length` is the number of valid DATA bytes in a
+ * command/reply frame. `length` is the number of valid DATA bytes in a
  * request, and the number of reply DATA bytes on success.
  */
 struct kioc_frame {
@@ -109,7 +109,7 @@ struct kioc_frame {
 
 #if defined(__SDCC)
 /*
- * Pin the packed native frame layout so a compiler/flag drift cannot silently
+ * Pin the packed frame layout so a compiler/flag drift cannot silently
  * break the wire contract.
  */
 _Static_assert(sizeof(struct kioc_frame) == KIOC_FRAME_SIZE,

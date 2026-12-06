@@ -2,7 +2,7 @@
 """Host-side tests for the ROM image packer and layout contract.
 
 Unit tests build synthetic Intel HEX / map inputs; integration tests check
-the required native artifacts under build-mk2/ (created by `make`).
+the required artifacts under build/ (created by `make`).
 Run with: make test
 """
 
@@ -21,8 +21,8 @@ import ihx  # noqa: E402
 import mapcheck  # noqa: E402
 import pack_image  # noqa: E402
 
-BUILD = Path(ROOT) / "build-mk2"
-MEMORY = str(Path(ROOT) / "platform/zephyr80mk2/private/memory.inc")
+BUILD = Path(ROOT) / "build"
+MEMORY = str(Path(ROOT) / "platform/zephyr80/private/memory.inc")
 
 
 def ihx_record(addr, data, rectype=0x00):
@@ -70,7 +70,7 @@ class TestCommonSymbolLedger(unittest.TestCase):
 
 
 class MinimalImageCase:
-    """A native image with one byte in each linked cold set."""
+    """A image with one byte in each linked cold set."""
     def __init__(self):
         self.ihx = make_ihx([(0, [0xF3]), (0x30, [0xC3, 0xF0, 0xE0]),
                              (0x2000, [0xC9]), (0x6000, [0x42]),
@@ -83,7 +83,7 @@ class MinimalImageCase:
         self.store = b'KRFS' + bytes(12)
 
     def pack(self, stream=None):
-        return pack_image.pack_mk2(self.ihx, self.map_text,
+        return pack_image.pack(self.ihx, self.map_text,
                                    self.store if stream is None else stream, MEMORY)[0]
 
 
@@ -179,16 +179,16 @@ class TestOutOfRegionContent(unittest.TestCase):
 
 class TestRealArtifacts(unittest.TestCase):
     def test_artifacts_exist_and_match(self):
-        image, facts = pack_image.pack_mk2((BUILD / 'konaos-mk2.ihx').read_text(),
-            (BUILD / 'konaos-mk2.map').read_text(), (BUILD / 'sys/recovery.romfs').read_bytes(), MEMORY)
-        self.assertEqual(image, (BUILD / 'konaos-mk2.bin').read_bytes())
+        image, facts = pack_image.pack((BUILD / 'konaos.ihx').read_text(),
+            (BUILD / 'konaos.map').read_text(), (BUILD / 'sys/recovery.romfs').read_bytes(), MEMORY)
+        self.assertEqual(image, (BUILD / 'konaos.bin').read_bytes())
         self.assertEqual(len(image), 0x80000)
         self.assertEqual(facts['romfs_first_page'], 8)
         self.assertEqual(facts['romfs_capacity'], 0x48000)
 
     def test_real_image_regions(self):
-        image = (BUILD / 'konaos-mk2.bin').read_bytes()
-        linked = ihx.parse_ihx((BUILD / 'konaos-mk2.ihx').read_text(), top=0x20000)
+        image = (BUILD / 'konaos.bin').read_bytes()
+        linked = ihx.parse_ihx((BUILD / 'konaos.ihx').read_text(), top=0x20000)
         for addr, byte in linked.items():
             physical = addr if addr < 0x10000 else 0xA000 + (addr - 0x16000)
             self.assertEqual(image[physical], byte, hex(addr))
@@ -198,9 +198,9 @@ class TestRealArtifacts(unittest.TestCase):
         self.assertEqual(image[0], 0xF3)
 
 
-def native_ledger():
-    return mapcheck.check_mk2((BUILD / 'konaos-mk2.map').read_text(),
-        mapcheck.load_mk2_residency(str(Path(ROOT) / 'config/residency-mk2.json')),
+def read_layout_ledger():
+    return mapcheck.check((BUILD / 'konaos.map').read_text(),
+        mapcheck.load_residency(str(Path(ROOT) / 'config/residency.json')),
         ROOT, str(BUILD), plan_path=str(BUILD / 'sys/modules/drivers.plan.json'))
 
 
@@ -214,8 +214,8 @@ class TestNucleusLedgers(unittest.TestCase):
                                 plan['nucleus']['driver_hot_bytes'], 360)
 
     def test_ledger_lines_match_the_built_image(self):
-        ledger = native_ledger()
-        rows = json.loads((BUILD / 'konaos-mk2.common.json').read_text())
+        ledger = read_layout_ledger()
+        rows = json.loads((BUILD / 'konaos.common.json').read_text())
         self.assertEqual(sum(row['bytes'] for row in rows), ledger['common_used'])
         self.assertGreaterEqual(ledger['fixed_room'], 0)
         self.assertTrue(all(room >= 0 for room in ledger['set_room']))
@@ -242,6 +242,6 @@ class TestCommonCeiling(unittest.TestCase):
         self.assertEqual(pack_image.common_usage(symbols)[2], 3072)
 
     def test_production_ledger_carries_the_ceiling(self):
-        ledger = native_ledger()
+        ledger = read_layout_ledger()
         self.assertEqual(ledger['common_ceiling'], 3072)
         self.assertLessEqual(ledger['common_used'], ledger['common_ceiling'])

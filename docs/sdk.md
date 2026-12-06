@@ -1,14 +1,14 @@
-# SDK contracts and native program structure
+# SDK contracts and program structure
 
-## Building native programs
+## Building programs
 
-A native program starts with a C entry point, a list of source files and a stack reservation. The SDK supplies startup, libraries, placement tools and the EXE packer. Start with a permanent program, then declare zones if code or assets need more backing than fits in the working map. The [development guide](development.md#application-development) and [tutorials](tutorials.md) walk through building and running an example.
+A program starts with a C entry point, a list of source files and a stack reservation. The SDK supplies startup, libraries, placement tools and the EXE packer. Start with a permanent program, then declare zones if code or assets need more backing than fits in the working map. The [development guide](development.md#application-development) and [tutorials](tutorials.md) walk through building and running an example.
 
-### The native programming model
+### The programming model
 
-A KonaOS application is an independently built executable, not a collection of functions statically linked into the operating system. It has a process identity, a working memory image, a permanent stack and resources that belong to that process. It invokes services through the native ABI, normally using SDK wrappers, and releases its resources when it exits. The shell can launch it synchronously and resume when it terminates.
+A KonaOS application is an independently built executable, not a collection of functions statically linked into the operating system. It has a process identity, a working memory image, a permanent stack and resources that belong to that process. It invokes services through the ABI, normally using SDK wrappers, and releases its resources when it exits. The shell can launch it synchronously and resume when it terminates.
 
-The SDK supplies much of the system’s application-facing functionality and makes the native model practical in C. A simple program should not need to know physical page numbers, the driver-domain layout or how to preserve the map when entering a syscall. It can work with a file handle, request a timer reading or call a graphics operation. The libraries supply the appropriate native crossing or direct device path. When an application grows beyond permanent memory, the same SDK adds explicit placement, segments and mapped data without requiring the application to manage the LS612 entries directly.
+The SDK supplies much of the system’s application-facing functionality and makes the model practical in C. A simple program should not need to know physical page numbers, the driver-domain layout or how to preserve the map when entering a syscall. It can work with a file handle, request a timer reading or call a graphics operation. The libraries supply the appropriate crossing or direct device path. When an application grows beyond permanent memory, the same SDK adds explicit placement, segments and mapped data without requiring the application to manage the LS612 entries directly.
 
 There are two useful levels of knowledge for an application developer. The first is the public contract: what a function accepts, what its return value means and which object it owns or borrows. The second is residency: which code, stack and data must remain reachable while a zone changes or a callback runs. The latter is rarely important for a small entirely permanent program, but becomes central when using CODE segments, DATA views or timer-delivered audio. See [memory](memory.md) for the complete explanation of those mechanisms.
 
@@ -40,7 +40,7 @@ The standard program rule links libkos, including compact C support, and include
 
 `NO_CRT0=1` lets a program replace SDK startup with its own entry code, selected by `ENTRY`. This is useful when the program needs a custom runtime or a low-level entry routine instead of the usual C `main` startup. It changes the linked entry code, not the loader contract: execution still begins at `0100h + entry_offset`, with the loader-prepared map and permanent stack, declared BSS already zeroed, and HL pointing to the startup block at `0080h`.
 
-Custom entry code must perform any runtime or segment-support initialization its selected libraries require, copy and parse arguments if needed, and terminate through EXIT. Returning directly reaches the loader's return trap and reports `EFAULT`. See [native process entry](abi.md#entry-into-a-native-process) and the [EXE entry definition](exe-format.md#header-and-segment-records).
+Custom entry code must perform any runtime or segment-support initialization its selected libraries require, copy and parse arguments if needed, and terminate through EXIT. Returning directly reaches the loader's return trap and reports `EFAULT`. See [process entry](abi.md#entry-into-a-process) and the [EXE entry definition](exe-format.md#header-and-segment-records).
 
 For a portable application, the meaningful dependency is on the public protocol or library contract. Direct I/O and mode-specific assets have additional dependencies on the negotiated backend. A program should check capabilities and choose an appropriate path rather than assume that a particular set of ports always denotes a particular device.
 
@@ -52,7 +52,7 @@ For a portable application, the meaningful dependency is on the public protocol 
 |---|---|
 | [Program rule](../mk/kos.mk) | `exe_program`, compiler/link roots, library selection and placement options |
 | [Placer](../tools/exeplace.py) | Classifies permanent and segmented closure; generates CODE veneers and layout metadata |
-| [EXE packer](../tools/exepack.py) | Validates linked layout and emits the native executable |
+| [EXE packer](../tools/exepack.py) | Validates linked layout and emits the executable |
 | [SDK packer](../tools/sdkpack.py) | Packages standalone headers, archives, startup, tools and rules |
 
 ### Runtime components
@@ -60,8 +60,8 @@ For a portable application, the meaningful dependency is on the public protocol 
 | Component | What it provides at runtime |
 |---|---|
 | [Startup](../user/sdk/src/crt0.asm) | Receives loader-prepared state, copies/splits the argument tail, initializes segment support and calls main/exit |
-| [CODE veneers](../user/sdk/src/mk2/vcall.asm) | Cross into mapped CODE segments and restore the preceding mapping on return |
-| libkos | Native syscall/protocol wrappers, process and object APIs, readers and stream support |
+| [CODE veneers](../user/sdk/src/vcall.asm) | Cross into mapped CODE segments and restore the preceding mapping on return |
+| libkos | syscall/protocol wrappers, process and object APIs, readers and stream support |
 | [klibc](../user/sdk/include/klibc/stdio.h) | Compact C support, memory/string operations, formatting and buffered stdio; supplied with libkos |
 | [libgfx](gfx-sdk.md) | Graphics sessions, drawing, fonts, uploads and presentation through a negotiated backend |
 | [libsnd](snd-sdk.md) | Song decoding, voice/playback state, buffering and timed sound output |
@@ -70,7 +70,7 @@ For a portable application, the meaningful dependency is on the public protocol 
 
 These libraries are the implementations of the application services described above. Static linking selects the members a program uses; the list is not a requirement to load every library into every process.
 
-The native placement pipeline links program/library members, derives areas/relocations, classifies permanent/segment closure and emits CODE veneers plus manifests before packing. Explicit pointer-member metadata covers callback tables that ordinary call relocations cannot discover. Module placement is therefore a runtime visibility contract, not just size optimization.
+The placement pipeline links program/library members, derives areas/relocations, classifies permanent/segment closure and emits CODE veneers plus manifests before packing. Explicit pointer-member metadata covers callback tables that ordinary call relocations cannot discover. Module placement is therefore a runtime visibility contract, not just size optimization.
 
 ### Build-time placement is part of the application architecture
 
@@ -85,7 +85,7 @@ The build tools have a job beyond compiling C and producing a flat binary. They 
                 |
        generate CODE veneers and layout
                 |
-        validate and pack native EXE
+        validate and pack EXE
                 |
       loader creates process and segment objects
 ```
@@ -103,11 +103,11 @@ include $(KOS_SDK_ROOT)/mk/kos.mk
 $(eval $(call exe_program,hello,.,hello.c,STACK=256))
 ```
 
-Run `make hello`. Inspect `build/user/hello.exe` with the kit's `tools/exepack.py dump` command. The map and placement report show which members linked and which must remain permanent. The standalone kit includes the [text UI manual](tui.md) under its package filename alongside the SDK and EXE references.
+Run `make hello`. Inspect `build/user/hello.exe` with the kit's `tools/exepack.py dump` command. The map and placement report show which members linked and which must remain permanent. The standalone kit includes the [text UI manual](tui-sdk.md) under its package filename alongside the SDK and EXE references.
 
 ### What a small application needs
 
-A permanent application can begin with an ordinary entry routine. The SDK startup supplies the C runtime boundary, interprets the argument tail and exits through the native process interface when the routine returns.
+A permanent application can begin with an ordinary entry routine. The SDK startup supplies the C runtime boundary, interprets the argument tail and exits through the process interface when the routine returns.
 
 ```c
 int main(void)
@@ -119,7 +119,7 @@ int main(void)
 
 The useful next step is to include the appropriate SDK header for the work the program actually does. The tutorials provide concrete working examples of console I/O, file operations and packaging; there is no need to begin with a manually marshaled RST call. Use the EXE packer's dump and the linked map to distinguish the code that became part of the program from the facilities offered by the complete SDK.
 
-When the program runs under MAME, it is still the same native EXE consuming the system's public interfaces. Emulator staging and the OS image are development prerequisites, not parts of the application's source or its runtime ABI.
+When the program runs under MAME, it is still the same EXE consuming the system's public interfaces. Emulator staging and the OS image are development prerequisites, not parts of the application's source or its runtime ABI.
 
 ## Public interfaces
 
@@ -135,7 +135,7 @@ Include [kos.h](../user/sdk/include/kos.h) and appropriate public SDK headers. T
 | Drawing/audio/resources/TUI | [gfx](../user/sdk/include/kos/gfx.h), [snd](../user/sdk/include/kos/snd.h), [kres](../user/sdk/include/kos/kres.h), [tui](../user/sdk/include/tui.h) |
 | Compact C support | [stdio](../user/sdk/include/klibc/stdio.h), [string](../user/sdk/include/klibc/string.h), [formatting](../user/sdk/include/klibc/fmt.h) |
 
-The SDK converts native carried errors where specified; provider CALL may return negative signed status with carry clear. C `int`/pointers/counts and arithmetic representation follow the supported SDCC Z80 target, not a host compiler's defaults.
+The SDK converts carried errors where specified; provider CALL may return negative signed status with carry clear. C `int`/pointers/counts and arithmetic representation follow the supported SDCC Z80 target, not a host compiler's defaults.
 
 ### Reading the public interface families
 
@@ -149,13 +149,13 @@ Timing facilities also have different purposes. Polling the monotonic timer lets
 
 Code/data requiring continuous visibility is permanent: entry/stack, low syscall staging, event handlers and their closure, CODE adapters/returns and asynchronously used tick state. A CODE segment may hide another segment while called; ordinary pointers into its hidden pages are not valid.
 
-Native EXE/SDK linking does not support initialized writable globals: [startup](../user/sdk/src/crt0.asm) has no copy step from SDCC’s `_INITIALIZER` to `_INITIALIZED`, and the [EXE packer](../tools/exepack.py) rejects either area when nonempty. The loader zeros declared BSS; constants are carried in image bytes under the placement rules. Use zero-initialized writable storage and assign its initial values at runtime. The compact runtime does not supply every ISO C facility; compiler helper/library availability and format widths remain source constraints.
+EXE/SDK linking does not support initialized writable globals: [startup](../user/sdk/src/crt0.asm) has no copy step from SDCC’s `_INITIALIZER` to `_INITIALIZED`, and the [EXE packer](../tools/exepack.py) rejects either area when nonempty. The loader zeros declared BSS; constants are carried in image bytes under the placement rules. Use zero-initialized writable storage and assign its initial values at runtime. The compact runtime does not supply every ISO C facility; compiler helper/library availability and format widths remain source constraints.
 
 Readers copy descriptors but borrow backing resources. FILE/library singleton state is serialized. Saved mapping descriptors are metadata, not permanently displayed pointers.
 
 ### Permanent storage and logical zones
 
-A native process always starts with seven primary pages and common in its working image. Within the ordinary application space the EXE can reserve disjoint CODE and DATA zones. A zone's addresses remain part of the logical layout, but the pages displayed there can change. Permanent code and data must occupy addresses outside those zones.
+A process always starts with seven primary pages and common in its working image. Within the ordinary application space the EXE can reserve disjoint CODE and DATA zones. A zone's addresses remain part of the logical layout, but the pages displayed there can change. Permanent code and data must occupy addresses outside those zones.
 
 Imagine a program with a permanent main loop, one CODE zone for several decoders and one DATA zone for a streaming image buffer. The code zone can display a decoder when a veneer calls it, then another decoder when needed, without requiring both to be present in the permanent image. The data zone can display successive portions of an XMEM image object. The permanent stack, current session handles and callback state remain accessible throughout.
 
@@ -184,7 +184,7 @@ Standalone build rules use the SDK's prebuilt archives/startup; in-tree wrappers
 
 ### From an argument tail to main
 
-A shell invocation with tail `"FIRST SONG.ZTR" 2` supplies two arguments. The nucleus copies the raw tail supplied by the launching process into the child’s startup block at `0080h` (see [Entry into a native process](abi.md#entry-into-a-native-process)). Startup checks the block version and length, initializes the segment veneer cache where needed and splits a private copy. `argv[0]` is `FIRST SONG.ZTR` and `argv[1]` is `2`. The program name is absent. An empty tail gives argc zero. A returned main status becomes the process exit status.
+A shell invocation with tail `"FIRST SONG.ZTR" 2` supplies two arguments. The nucleus copies the raw tail supplied by the launching process into the child’s startup block at `0080h` (see [Entry into a process](abi.md#entry-into-a-process)). Startup checks the block version and length, initializes the segment veneer cache where needed and splits a private copy. `argv[0]` is `FIRST SONG.ZTR` and `argv[1]` is `2`. The program name is absent. An empty tail gives argc zero. A returned main status becomes the process exit status.
 
 Spaces and tabs separate unquoted words. Single quotes protect literal text. Double quotes protect separators and support escaped double quotes and backslashes. Adjacent quoted and unquoted pieces form one word. Empty quotes contribute an empty argument. Parsing stops at the buffer end even for an unclosed quote. The SDK admits up to sixteen arguments.
 
@@ -234,7 +234,7 @@ A useful debugging question is not simply "where did the linker put this functio
 
 An application with a foreground event loop can periodically process input, draw bounded regions and service a streaming player. Timer events can advance the player's permanent resident tick closure; source reads and decoding that might block remain foreground work. This allows music to continue while the application performs ordinary operations, but it is not a guarantee of playback during an arbitrarily long redraw or synchronous child execution.
 
-Before introducing callbacks into an existing application, identify its shared scratch and libraries that assume serialization. A callback must not independently reuse an interrupted FILE cursor, TUI model, graphics upload state or request scratch without a contract that makes the operation safe. The event mechanism preserves the native continuation and certain designated SDK state; it does not make every library reentrant. The [audio](snd-sdk.md) chapter provides a concrete producer/consumer example and the [ABI](abi.md) describes the underlying crossing.
+Before introducing callbacks into an existing application, identify its shared scratch and libraries that assume serialization. A callback must not independently reuse an interrupted FILE cursor, TUI model, graphics upload state or request scratch without a contract that makes the operation safe. The event mechanism preserves the continuation and certain designated SDK state; it does not make every library reentrant. The [audio](snd-sdk.md) chapter provides a concrete producer/consumer example and the [ABI](abi.md) describes the underlying crossing.
 
 ## Reporting failures
 
@@ -252,7 +252,7 @@ Stream planning APIs report configuration/measurements; chosen rates, worst fore
 
 ## Implementation locator
 
-[Rules](../mk/kos.mk) · [In-tree SDK wrapper](../user/sdk/exe.mk) · [Placer](../tools/exeplace.py) · [EXE packer](../tools/exepack.py) · [SDK packer](../tools/sdkpack.py) · [Emulator runner](../tools/exerun.py) · [Startup](../user/sdk/src/crt0.asm) · [Veneers](../user/sdk/src/mk2/vcall.asm) · [Native ABI](abi.md)
+[Rules](../mk/kos.mk) · [In-tree SDK wrapper](../user/sdk/exe.mk) · [Placer](../tools/exeplace.py) · [EXE packer](../tools/exepack.py) · [SDK packer](../tools/sdkpack.py) · [Emulator runner](../tools/exerun.py) · [Startup](../user/sdk/src/crt0.asm) · [Veneers](../user/sdk/src/vcall.asm) · [ABI](abi.md)
 
 ## Further reading
 

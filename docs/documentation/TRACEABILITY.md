@@ -138,7 +138,7 @@ A documentation worker discovering an implementation defect must report it separ
 - Code examples compile with the supported SDK.
 - Build commands work in the documented environment.
 - Tutorials use implemented functionality from the supported source.
-- Tool invocations use the supported native formats.
+- Tool invocations use the supported formats.
 - External dependencies are documented.
 - Missing prerequisites are reported, not silently skipped.
 

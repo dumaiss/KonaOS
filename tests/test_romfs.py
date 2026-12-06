@@ -27,8 +27,8 @@ from maptools import evaluate, parse_c_header, parse_asm_inc  # noqa: E402
 
 ROMFS_H = os.path.join(ROOT, "formats", "include", "romfs.h")
 ERRNO_H = os.path.join(ROOT, "abi", "kos", "errno.h")
-MEMORY_H = os.path.join(ROOT, "platform", "zephyr80mk2", "private", "memory.h")
-MEMORY_INC = os.path.join(ROOT, "platform", "zephyr80mk2", "private", "memory.inc")
+MEMORY_H = os.path.join(ROOT, "platform", "zephyr80", "private", "memory.h")
+MEMORY_INC = os.path.join(ROOT, "platform", "zephyr80", "private", "memory.inc")
 ROM_ACCESS_ASM = os.path.join(ROOT, "kernel", "romfs", "rom_access.asm")
 ROMFS_SELFTEST_H = os.path.join(ROOT, "tests", "target", "include",
                                 "romfs_selftest.h")
@@ -174,7 +174,7 @@ class TestRomfspack(unittest.TestCase):
              ("dup.bin", "DATA", "b.bin", b"y")], r"duplicate file name")
 
     def test_case_insensitive_collision_rejected(self):
-        # Native VFS path matching is case-insensitive, so two names that
+        # VFS path matching is case-insensitive, so two names that
         # differ only in case would be unreachable.
         self._expect_pack_error(
             [("Readme.txt", "DATA", "a.bin", b"x"),
@@ -311,15 +311,15 @@ class TestRomfspack(unittest.TestCase):
 
 class TestRomfsMapcheck(unittest.TestCase):
     def setUp(self):
-        self.text = (Path(ROOT) / "build-mk2/konaos-mk2.map").read_text()
-        self.residency = mapcheck.load_mk2_residency(str(Path(ROOT) / "config/residency-mk2.json"))
+        self.text = (Path(ROOT) / "build/konaos.map").read_text()
+        self.residency = mapcheck.load_residency(str(Path(ROOT) / "config/residency.json"))
 
     def check_symbol(self, name, value, error):
         text, count = re.subn(r"(?m)^\s*[0-9A-Fa-f]{8}(\s+" + re.escape(name) + r"\s+.*)$",
                               lambda m: "%08X%s" % (value, m.group(1)), self.text)
         self.assertEqual(count, 1)
         with self.assertRaisesRegex(mapcheck.MapError, error):
-            mapcheck.check_mk2(text, self.residency, ROOT)
+            mapcheck.check(text, self.residency, ROOT)
 
     def test_romfs_reader_in_common_rejected(self):
         self.check_symbol("_romfs_read", 0xE200, "_romfs_read.*fixed region")
@@ -331,21 +331,21 @@ class TestRomfsMapcheck(unittest.TestCase):
         self.check_symbol("_rom_access_staging", 0xE200, "_rom_access_staging.*fixed region")
 
     def test_rom_access_staging_extent_leaves_data_rejected(self):
-        syms = read_symbols(str(Path(ROOT) / "build-mk2/konaos-mk2.map"))
+        syms = read_symbols(str(Path(ROOT) / "build/konaos.map"))
         self.check_symbol("_rom_access_staging", syms["s__DATA"] + syms["l__DATA"] - 127,
                           "staging buffer leaves fixed data")
 
     def test_production_rejects_embedded_catalog_symbols(self):
         for symbol in ("_z4_module_boot", "_mod_catalog"):
             with self.subTest(symbol=symbol), self.assertRaisesRegex(mapcheck.MapError, "embedded catalog"):
-                mapcheck.check_mk2(self.text + "\n00002600 " + symbol + "\n", self.residency, ROOT)
+                mapcheck.check(self.text + "\n00002600 " + symbol + "\n", self.residency, ROOT)
 
 
 class TestBuiltArtifacts(unittest.TestCase):
     def setUp(self):
-        self.build = Path(ROOT) / "build-mk2"
+        self.build = Path(ROOT) / "build"
         self.stream = (self.build / "sys/recovery.romfs").read_bytes()
-        self.image = (self.build / "konaos-mk2.bin").read_bytes()
+        self.image = (self.build / "konaos.bin").read_bytes()
 
     def test_production_recovery_matches_packed_sio(self):
         entries = {e["name"]: e for e in romfspack.parse_image(self.stream)[1]}
@@ -381,7 +381,7 @@ class TestBuiltArtifacts(unittest.TestCase):
 
     def test_image_markers_and_no_embedded_catalog(self):
         self.assertIn(b"romfs: corrupt recovery image", self.image)
-        syms = read_symbols(str(self.build / "konaos-mk2.map"))
+        syms = read_symbols(str(self.build / "konaos.map"))
         for name in ("_z4_module_boot", "_mod_catalog", "_romfs_selftest_result"):
             self.assertNotIn(name, syms)
 
@@ -391,7 +391,7 @@ class TestBuiltArtifacts(unittest.TestCase):
         corrupt[10] ^= 1
         with self.assertRaises(romfspack.RomfsError):
             romfspack.parse_image(corrupt)
-        image = splice_store(self.image, bytes(corrupt), board="mk2")
+        image = splice_store(self.image, bytes(corrupt))
         self.assertEqual([i for i, (a, b) in enumerate(zip(self.image, image)) if a != b], [0x1000A])
 
     def test_smoke_constants_match_the_images(self):

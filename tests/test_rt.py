@@ -11,7 +11,7 @@ program tests/rt/rt.c from the shell:
     a second open and a second program, and an IO controller without the
     RT clock (-KOS_ENOTSUP), leaving nothing held;
   - an open interrupt runs the handler at the rate, from every mapping,
-    while native `/system` reads succeed;
+    while `/system` reads succeed;
   - reboot with the interrupt open resets through the IOC and stops its clock;
   - an exit with the interrupt open releases it: the vector is idle again
     and the IO controller's clock is stopped;
@@ -33,7 +33,7 @@ from test_hwtest_sim import HwtestReplay  # noqa: E402
 from replay import SHELL_PROMPT  # noqa: E402
 from z80sim import Ctc, IocCommandPeer  # noqa: E402
 
-RT_EXE = os.path.join(ROOT, "build-mk2", "sys", "user", "rt.exe")
+RT_EXE = os.path.join(ROOT, "build", "sys", "user", "rt.exe")
 
 RT_VECTOR = 0xEF08
 RT_IDLE = 0xEF0B
@@ -156,7 +156,7 @@ class TestRtReplay(HwtestReplay):
         # Every byte read back as written, while NMIs were arriving.
         self.assertRegex(trace, r"rt: xmem objects 6 bad 0 ticked 1")
         self.assertGreater(z.nmi_count, 0)
-        # Native process page zero is distinct from object pages. All
+        # process page zero is distinct from object pages. All
         # six objects retain their exact pattern, including offset0066h.
         self.assert_nmi_entries(z)
         found = []
@@ -184,7 +184,7 @@ class TestRtReplay(HwtestReplay):
         with open(os.path.join(ROOT, "abi", "kos", "rt.h")) as handle:
             cell = int(re.search(r"KOS_IRQ_LAST_SOURCE\s+0x([0-9A-Fa-f]+)u",
                                  handle.read()).group(1), 16)
-        with open(os.path.join(ROOT, "build-mk2", "konaos-mk2.map")) as handle:
+        with open(os.path.join(ROOT, "build", "konaos.map")) as handle:
             mapped = int(re.search(r"([0-9A-F]{8})\s+_irq_active_source",
                                    handle.read()).group(1), 16)
         self.assertEqual(cell, mapped)

@@ -1,6 +1,6 @@
 /* KonaOS required-driver init-failure acceptance driver (test artifact).
  *
- * The one job of this resident bank-6 image is to refuse: its init
+ * The one job of this resident driver-domain image is to refuse: its init
  * returns a non-zero status, so the loader must fail the boot explicitly
  * on the early console instead of falling back (architecture 5.3,
  * section 37 "required-driver initialization failure is explicit

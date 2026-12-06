@@ -1,4 +1,4 @@
-/* Native CODE segment `far`, linked at its CODE zone base (8000h).
+/* CODE segment `far`, linked at its CODE zone base (8000h).
  * A banked call enters its prepared view. It can call permanent primary
  * code and issue syscalls using its own active-view buffers.
  */

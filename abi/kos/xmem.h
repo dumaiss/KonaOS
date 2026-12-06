@@ -1,5 +1,5 @@
 /**
- * Native object/view/personality ABI. Runtime objects own rounded8KiB physical
+ * object/view/personality ABI. Runtime objects own rounded8KiB physical
  * pages; requested logical size and allocated capacity differ.24-bit offsets
  * resolve object pages; buffer identity follows CURRENT caller DAT mapping,
  * including open DATA views/CODE activations. Prepared view metadata is
@@ -19,28 +19,28 @@
 #include "kos/errno.h"
 
 /**
- * RST30 selector for xmem alloc; native syscall input/output blocks and
- * carry/primary-result rules are documented in this header. This is the current native selector; it allocates no storage.
+ * RST30 selector for xmem alloc; syscall input/output blocks and
+ * carry/primary-result rules are documented in this header. This is the current selector; it allocates no storage.
  */
 #define KOS_SYSCALL_XMEM_ALLOC 0x20u
 /**
- * RST30 selector for xmem free; native syscall input/output blocks and
- * carry/primary-result rules are documented in this header. This is the current native selector; it allocates no storage.
+ * RST30 selector for xmem free; syscall input/output blocks and
+ * carry/primary-result rules are documented in this header. This is the current selector; it allocates no storage.
  */
 #define KOS_SYSCALL_XMEM_FREE  0x21u
 /**
- * RST30 selector for xmem read; native syscall input/output blocks and
- * carry/primary-result rules are documented in this header. This is the current native selector; it allocates no storage.
+ * RST30 selector for xmem read; syscall input/output blocks and
+ * carry/primary-result rules are documented in this header. This is the current selector; it allocates no storage.
  */
 #define KOS_SYSCALL_XMEM_READ  0x22u
 /**
- * RST30 selector for xmem write; native syscall input/output blocks and
- * carry/primary-result rules are documented in this header. This is the current native selector; it allocates no storage.
+ * RST30 selector for xmem write; syscall input/output blocks and
+ * carry/primary-result rules are documented in this header. This is the current selector; it allocates no storage.
  */
 #define KOS_SYSCALL_XMEM_WRITE 0x23u
 /**
- * RST30 selector for xmem info; native syscall input/output blocks and
- * carry/primary-result rules are documented in this header. This is the current native selector; it allocates no storage.
+ * RST30 selector for xmem info; syscall input/output blocks and
+ * carry/primary-result rules are documented in this header. This is the current selector; it allocates no storage.
  */
 #define KOS_SYSCALL_XMEM_INFO  0x24u
 
@@ -60,7 +60,7 @@
 /**
  * Four-byte size/flags request; bytes by default,8KiB units under UNITS.
  * Undefined-content rounded pages belong to returned runtime object; this
- * request owns no pages. Native SDCC layout is packed without inserted field
+ * request owns no pages. SDCC layout is packed without inserted field
  * padding; multibyte fields are little-endian. Size/offset assertions pin layout where present. This record owns no allocation.
  */
 struct kos_xmem_alloc_args {
@@ -71,7 +71,7 @@ struct kos_xmem_alloc_args {
 /**
  * Two-byte runtime-object release request. Invalid/stale/foreign/SEGMENT gives
  * EINVAL; any open referring view gives EBUSY before invalidation/free,
- * preserving ownership. Closed descriptors invalidate on success. Native SDCC
+ * preserving ownership. Closed descriptors invalidate on success. SDCC
  * layout is packed without inserted field padding; multibyte fields are
  * little-endian. Size/offset assertions pin the layout where present. This
  * record owns no allocation.
@@ -84,7 +84,7 @@ struct kos_xmem_free_args {
  * Ten-byte object transfer block:
  * handle,low16offset,buffer,length,high8offset,reserved0. Offset is24bits and
  * bounds use allocated page capacity. length0 can use exact end and ignore
- * buffer; shared copy windows require serialization. Native SDCC layout is
+ * buffer; shared copy windows require serialization. SDCC layout is
  * packed without inserted field padding; multibyte fields are little-endian.
  * Size/offset assertions pin the layout where present. This record owns no
  * allocation.
@@ -101,7 +101,7 @@ struct kos_xmem_io_args {
 /**
  * Eight-byte object snapshot: requested and rounded allocation in bytes or
  * UNITS,flags,type,reserved0. Caller owns copy; object handle/generation and
- * prepared mappings are separate state. Native SDCC layout is packed without
+ * prepared mappings are separate state. SDCC layout is packed without
  * inserted field padding; multibyte fields are little-endian. Size/offset assertions pin layout where present. This record owns no allocation.
  */
 struct kos_xmem_info {
@@ -116,8 +116,8 @@ struct kos_xmem_info {
 #define KOS_XMEM_TYPE_SEGMENT 2u /* loader-created EXE data segment */
 
 /**
- * Four-byte handle/output-pointer INFO request borrowing writable native
- * record. No object ownership transfer or mapping activation. Native SDCC
+ * Four-byte handle/output-pointer INFO request borrowing writable
+ * record. No object ownership transfer or mapping activation. SDCC
  * layout is packed without inserted field padding; multibyte fields are
  * little-endian. Size/offset assertions pin the layout where present. This
  * record owns no allocation.
@@ -128,13 +128,13 @@ struct kos_xmem_info_args {
 };
 
 /**
- * RST30 selector for view prepare; native syscall input/output blocks and
- * carry/primary-result rules are documented in this header. This is the current native selector; it allocates no storage.
+ * RST30 selector for view prepare; syscall input/output blocks and
+ * carry/primary-result rules are documented in this header. This is the current selector; it allocates no storage.
  */
 #define KOS_SYSCALL_VIEW_PREPARE 0x2Eu
 /**
- * RST30 selector for view release; native syscall input/output blocks and
- * carry/primary-result rules are documented in this header. This is the current native selector; it allocates no storage.
+ * RST30 selector for view release; syscall input/output blocks and
+ * carry/primary-result rules are documented in this header. This is the current selector; it allocates no storage.
  */
 #define KOS_SYSCALL_VIEW_RELEASE 0x2Fu
 
@@ -142,7 +142,7 @@ struct kos_xmem_info_args {
  * Twelve-byte DATA-view request: owned object,24-bit offset,declared DATA
  * zone,positive length and output address/span. Success owns descriptor
  * metadata but does not map it; span clamps request to zone/object capacity.
- * Object free invalidates closed views; OPEN prevents free. Native SDCC layout
+ * Object free invalidates closed views; OPEN prevents free. SDCC layout
  * is packed without inserted field padding; multibyte fields are
  * little-endian. Size/offset assertions pin the layout where present. This
  * record owns no allocation.
@@ -160,7 +160,7 @@ struct kos_view_prepare_args {
 /**
  * Two-byte prepared-view release request {view,reserved0}. Open DATA or pinned
  * CODE descriptor returns EBUSY, invalid ownership/id EINVAL. Success frees
- * metadata only, not object pages. Native SDCC layout is packed without
+ * metadata only, not object pages. SDCC layout is packed without
  * inserted field padding; multibyte fields are little-endian. Size/offset assertions pin layout where present. This record owns no allocation.
  */
 struct kos_view_release_args {
@@ -205,8 +205,8 @@ struct kos_view_release_args {
 #define KOS_VIEW_OP_REPLACE 0x05u
 
 /**
- * RST30 selector for personality; native syscall input/output blocks and
- * carry/primary-result rules are documented in this header. This is the current native selector; it allocates no storage.
+ * RST30 selector for personality; syscall input/output blocks and
+ * carry/primary-result rules are documented in this header. This is the current selector; it allocates no storage.
  */
 #define KOS_SYSCALL_PERSONALITY 0x0Fu
 #define KOS_PERSONALITY_PAGES   8u
@@ -215,7 +215,7 @@ struct kos_view_release_args {
  * Four-byte borrowed takeover page selector {owned object,page
  * index,reserved0}. Eight rows provide complete logical0..7 map, physical
  * identities stay private. Caller holds list/object lifetime through validated
- * one-way handoff. Native SDCC layout is packed without inserted field
+ * one-way handoff. SDCC layout is packed without inserted field
  * padding; multibyte fields are little-endian. Size/offset assertions pin layout where present. This record owns no allocation.
  */
 struct kos_personality_page {
@@ -228,7 +228,7 @@ struct kos_personality_page {
  * Six-byte low-window takeover request pointing to eight page
  * records,count8,reserved0,entry. Accepted transition abandons KonaOS with no
  * return/rollback; controller stop requests are attempted without
- * acknowledgement guarantee. Native SDCC layout is packed without inserted
+ * acknowledgement guarantee. SDCC layout is packed without inserted
  * field padding; multibyte fields are little-endian. Size/offset assertions pin layout where present. This record owns no allocation.
  */
 struct kos_personality_args {

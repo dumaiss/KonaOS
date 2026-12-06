@@ -22,7 +22,7 @@ sys.path.insert(0, os.path.join(ROOT, "tools"))
 
 import mapcheck  # noqa: E402
 
-PLATFORM_DIR = os.path.join(ROOT, "platform", "zephyr80mk2")
+PLATFORM_DIR = os.path.join(ROOT, "platform", "zephyr80")
 HARDWARE_H = os.path.join(PLATFORM_DIR, "public", "hardware.h")
 HARDWARE_INC = os.path.join(PLATFORM_DIR, "public", "hardware.inc")
 MEMORY_H = os.path.join(PLATFORM_DIR, "private", "memory.h")

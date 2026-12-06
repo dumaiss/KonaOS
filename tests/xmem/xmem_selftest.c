@@ -1,80 +1,14 @@
-/* KonaOS extended-memory outcome acceptance.
- *
- * The EXE primary the `xmem-selftest` image boots: an ordinary SDK
- * program that drives the extended-memory family and the mode-10 far
- * aperture through `kos/xmem.h` and prints one line per outcome.  It
- * covers the `xmem` rows (architecture 4.8) and the far-data rows that need
- * no far-code segment:
- *
- *   * sizes and slot rounding (1 / 8191 / 8192 / 8193 bytes), the largest
- *     object, oversized rejection, exhaustion and fragmentation;
- *   * the object table: 32 objects exist system-wide, the 33rd is refused
- *     while memory is still free, every handle above one byte works, and
- *     a freed entry comes back with a new generation;
- *   * stale and foreign handle rejection (the child it execs proves the
- *     foreign half; the child's handle arrives in the command tail);
- *   * no pre-zeroing: a freed object's bytes are what the next object
- *     starts with;
- *   * first/last byte, slot boundary and whole-object transfers, and
- *     range rejection before any copy;
- *   * multiple objects per bank with independent contents;
- *   * the aperture: MAP returns the token and the address, direct reads
- *     and writes through it, and buffer identity - a syscall buffer in
- *     `8000h-BFFFh` names the far bank, so the exec path itself can live
- *     in the aperture;
- *   * exec from far context: the child starts with P = 0, the parent's
- *     latch is restored exactly, and the child's leak is released at exit
- *     (capacity before == capacity after);
- *   * exit releases the process's own objects: the program leaves the two
- *     anchor objects live, and the launcher's `free-banks 6` report
- *     proves the release (their bank is free again);
- *   * far code: it SYS_EXECs /system/xmem_far.exe, whose
- *     two FAR_CODE segments run through the aperture, and its own
- *     capacity check around that exec proves the far program's exit
- *     released its segments, objects and bank slots.
- *
- * Built for Zephyr-80 Mk2 (KOS_BOARD_MK2) the rows that name banks,
- * slots or the latch take the Mk2 model (architecture 2.7.6): an object
- * is any free 8 KiB pages up to 56 KiB, so the pool is counted in pages
- * and the fragmentation rows become an object built from scattered free
- * pages; there is no aperture and no mappable flag, so the aperture rows
- * become views of the anchors in the data zone `win` at 8000h-BFFFh
- * (ZONES=win=4+2: prepare, direct access, buffer identity, an exec from
- * inside the view, replace and close).
- *
- * The far-code program's own outcomes are
- * tests/xmem/xmem_far.c.  The replay asserts the lines below; the final
- * line is the verdict.
- *
- * One tail option, `stage`: the production
- * exerciser runs this program beside the monitor and the runner, so two
- * application banks are held by their live processes and only the others
- * are open to auxiliary placement (4.8).  The pool-wide rows are then
- * stated against the number of banks this process can actually open
- * (measured by filling whole banks), and the far sub-exec stays with the
- * runner: this program already sits at the third level of the four-deep
- * exec chain, and nesting xmem_far's own exec below it would be the
- * fifth.  The boot path - the acceptance image's own rows and the far
- * sub-exec - is unchanged.
- */
+/* XMEM allocation, copy bounds, object ownership, page exhaustion, DATA views
+ * and cleanup across child execution. The shell replay checks each outcome. */
 
 #include "kos.h"
 
-#if defined(KOS_BOARD_MK2)
 #include "zones.h"
 /* No mappable object: the rows that asked for one take a plain one, and
  * the window is a view of an 8 KiB anchor at the zone's base. */
-#define MAPPABLE      KOS_XMEM_FLAG_NONE
 #define APERTURE_BASE ZONE_WIN_BASE
 #define APERTURE_END  (ZONE_WIN_BASE + 0x2000u)
 #define APERTURE_MID  0x8800u
-#else
-#define MAPPABLE KOS_XMEM_FLAG_MAPPABLE
-
-#define APERTURE_BASE 0x8000u
-#define APERTURE_END  0xC000u
-#define APERTURE_MID  0xA000u
-#endif
 #define BLK           512u
 
 /* The stage tail. */
@@ -88,16 +22,8 @@
 #define FAR_PATH     "/system/xmem_far.exe"
 #define FAR_STATUS   43
 
-#if defined(KOS_BOARD_MK2)
 /* The largest object: seven pages. */
 #define LARGEST KOS_XMEM_MAX_OBJECT
-#else
-/* The banking latch (port 00h): mode in D4-D3, bank in D2-D0, page in
- * D7-D5.  The aperture checks read it directly. */
-__sfr __at 0x00 latch_port;
-/* The largest object: one bank's four plain slots. */
-#define LARGEST 32768u
-#endif
 
 static unsigned char pattern[BLK];
 static unsigned char buf[BLK];
@@ -107,16 +33,10 @@ static unsigned int held[XMEM_OBJECTS];
 
 static unsigned int checks;
 static unsigned int failures;
-/* 1: the exerciser's stage run: pool rows scale with the open
- * banks and the far sub-exec belongs to the runner. */
+/* Checks page/object ownership and cleanup across mapped calls. */
 static int stage;
-/* Whole banks this process can open: 5 in the acceptance image (set in
- * main; EXE v2 has no initialized writable data). */
-static unsigned int banks;
-#if defined(KOS_BOARD_MK2)
 /* Free pages with the anchors live (counted in main). */
 static unsigned int pages;
-#endif
 
 static void check(const char *label, int ok)
 {
@@ -227,7 +147,6 @@ static void release_held(unsigned int count)
 	}
 }
 
-#if defined(KOS_BOARD_MK2)
 /* The free pages: largest objects, then 8 KiB ones, all held until the
  * count is taken. */
 static unsigned int count_pages(void)
@@ -254,7 +173,6 @@ static unsigned int count_pages(void)
 	release_held(count);
 	return big * (LARGEST / 8192u) + (count - big);
 }
-#endif
 
 static void fill_aperture(unsigned int base, unsigned int length,
 			  unsigned char value)
@@ -321,13 +239,6 @@ int main(int argc, char **argv)
 	struct kos_xmem_info info;
 	unsigned int anchor;
 	unsigned int second;
-#if !defined(KOS_BOARD_MK2)
-	unsigned int token_a;
-	unsigned int token_b;
-	unsigned int address_a = 0u;
-	unsigned int address_b = 0u;
-	unsigned int saved;
-#endif
 	unsigned int count;
 	unsigned int i;
 	int handle;
@@ -354,23 +265,12 @@ int main(int argc, char **argv)
 		       : (boot->length == 5u && same(boot->tail, tail))));
 	check("console-write", console_write("=", 1u) == 1);
 
-	/* The pool this run may use: five banks when this image is the whole
-	 * machine (the acceptance image), the measured count when the
-	 * exerciser runs it beside the monitor and the runner.  A whole-bank
-	 * (32 KiB) object needs slots 0-3 of one bank, so the count of them
-	 * is the number of open banks. */
-	banks = 5u;
-	if (stage != 0) {
-		banks = fill_until_full(32768u, 0u);
-		release_held(banks);
-	}
-
 	/* The two anchors are the first objects this image allocates: the
 	 * first gets handle 1 and the lower aperture slot, the second the
 	 * upper slot.  They stay live until the program exits. */
-	handle = xalloc(8192u, MAPPABLE);
+	handle = xalloc(8192u, KOS_XMEM_FLAG_NONE);
 	anchor = (unsigned int)handle;
-	handle = xalloc(8192u, MAPPABLE);
+	handle = xalloc(8192u, KOS_XMEM_FLAG_NONE);
 	second = (unsigned int)handle;
 	check("anchor-alloc", anchor >= 1u && second >= 1u);
 
@@ -381,23 +281,15 @@ int main(int argc, char **argv)
 	info.reserved = 0u;
 	check("anchor-info",
 	      xinfo(anchor, &info) == 0 && info.requested == 8192u &&
-	      info.allocated == 8192u && info.flags == MAPPABLE &&
+	      info.allocated == 8192u && info.flags == KOS_XMEM_FLAG_NONE &&
 	      info.type == KOS_XMEM_TYPE_RUNTIME);
 
 	/* Sizes and rounding. */
 	check("alloc-zero-rejected", xalloc(0u, 0u) == -KOS_EINVAL);
 	check("alloc-flags-rejected", xalloc(64u, 0x4000u) == -KOS_EINVAL);
-#if defined(KOS_BOARD_MK2)
 	/* The Zephyr-80 mappable bit is an unknown flag here. */
 	check("alloc-mappable-rejected", xalloc(1u, 1u) == -KOS_EINVAL);
 	check("alloc-oversized", xalloc(LARGEST + 1u, 0u) == -KOS_ENOSPC);
-#else
-	check("alloc-units-rejected",
-	      xalloc(1u, KOS_XMEM_FLAG_UNITS) == -KOS_EINVAL);
-	check("alloc-oversized", xalloc(LARGEST + 1u, 0u) == -KOS_ENOSPC);
-	check("alloc-mappable-oversized",
-	      xalloc(16385u, MAPPABLE) == -KOS_EINVAL);
-#endif
 
 	handle = xalloc(1u, 0u);
 	check("size-1",
@@ -468,7 +360,7 @@ int main(int argc, char **argv)
 		(void)xfree((unsigned int)handle);
 	}
 
-	/* The largest object (32 KiB; 56 KiB on Mk2) and no pre-zeroing. */
+	/* The largest object (32 KiB; 56 KiB on) and no pre-zeroing. */
 	handle = xalloc(LARGEST, 0u);
 	check("largest-alloc",
 	      handle >= 1 &&
@@ -493,7 +385,7 @@ int main(int argc, char **argv)
 	      check_byte((unsigned int)handle, LARGEST - 1u, 0x67u));
 	(void)xfree((unsigned int)handle);
 
-	/* Multiple objects in one bank, independent contents. */
+	/* Checks page/object ownership and cleanup across mapped calls. */
 	{
 		unsigned int multi[5];
 		int ok = 1;
@@ -542,10 +434,7 @@ int main(int argc, char **argv)
 		}
 	}
 
-#if defined(KOS_BOARD_MK2)
-	/* Pages, not banks: every free page serves any object.  The pool is
-	 * counted with the anchors live; it is exhausted exactly when its
-	 * pages are held. */
+	/* Checks page/object ownership and cleanup across mapped calls. */
 	pages = count_pages();
 	count = fill_until_full(8192u, 0u);
 	check("fill-pages",
@@ -590,77 +479,9 @@ int main(int argc, char **argv)
 	handle = xalloc(16384u, 0u);
 	check("exhaustion-16k-refill", handle >= 1);
 	(void)xfree((unsigned int)handle);
-#else
-	/* Fragmentation: whole banks held, free slots remain, and no run is
-	 * large enough - until one bank is released. */
-	{
-		unsigned int big[5];
-		int ok = 1;
 
-		for (i = 0u; i < banks; ++i) {
-			handle = xalloc(32768u, 0u);
-			if (handle < 1) {
-				ok = 0;
-				handle = 0;
-			}
-			big[i] = (unsigned int)handle;
-		}
-		check("fill-banks", ok);
-		check("fragmentation-32k",
-		      xalloc(32768u, 0u) == -KOS_ENOSPC);
-		check("fragmentation-16k",
-		      xalloc(16384u, 0u) == -KOS_ENOSPC);
-		handle = xalloc(8192u, 0u);
-		check("fragmentation-hole", handle >= 1);
-		(void)xfree(big[banks - 1u]);
-		{
-			int again = xalloc(32768u, 0u);
-
-			check("fragmentation-refill", again >= 1);
-			(void)xfree((unsigned int)again);
-		}
-		(void)xfree((unsigned int)handle);
-		for (i = 0u; i + 1u < banks; ++i) {
-			(void)xfree(big[i]);
-		}
-	}
-
-	/* Exhaustion: 16 KiB objects fill every two-slot run, the kernel
-	 * refuses while they are held, and release returns the capacity. */
-	count = fill_until_full(16384u, 0u);
-	check("exhaustion-16k-count", count == 2u * banks);
-	check("exhaustion-16k",
-	      xalloc(16384u, 0u) == -KOS_ENOSPC);
-	release_held(count);
-	handle = xalloc(16384u, 0u);
-	check("exhaustion-16k-refill", handle >= 1);
-	(void)xfree((unsigned int)handle);
-	/* Every aperture slot except the two the anchors hold. */
-	count = fill_until_full(8192u, MAPPABLE);
-	check("exhaustion-mappable-count", count == 2u * banks - 2u);
-	check("exhaustion-mappable",
-	      xalloc(8192u, MAPPABLE) == -KOS_ENOSPC);
-	release_held(count);
-	handle = xalloc(8192u, MAPPABLE);
-	check("exhaustion-mappable-refill", handle >= 1);
-	(void)xfree((unsigned int)handle);
-#endif
-
-	/* The object table.  The pool has 25 plain and 8 more mappable
-	 * one-slot runs, so with the two anchors the table fills first: 32
-	 * objects live and the 33rd is refused while a mappable run is
-	 * free.  Freeing one plain object frees a table entry but no
-	 * mappable run, so the mappable allocation that follows succeeds
-	 * only through the freed entry: the same index with a new
-	 * generation.  Indices 16-31 make handles above one byte.  In a stage
-	 * run the open banks bind before the table, so the rows belong to
-	 * the boot path.  On Mk2 they run whenever the free pages outnumber
-	 * the free table entries, so the table fills first. */
-#if defined(KOS_BOARD_MK2)
+	/* Checks page/object ownership and cleanup across mapped calls. */
 	if (stage == 0 && pages >= XMEM_OBJECTS - 2u) {
-#else
-	if (stage == 0) {
-#endif
 		unsigned int plain = fill_until_full(8192u, 0u);
 		unsigned int top = 0u;
 		unsigned int old;
@@ -668,7 +489,7 @@ int main(int argc, char **argv)
 
 		count = plain;
 		while (count < XMEM_OBJECTS) {
-			handle = xalloc(8192u, MAPPABLE);
+			handle = xalloc(8192u, KOS_XMEM_FLAG_NONE);
 			if (handle < 1) {
 				break;
 			}
@@ -676,7 +497,7 @@ int main(int argc, char **argv)
 		}
 		check("objects-32", count + 2u == XMEM_OBJECTS);
 		check("objects-33-refused",
-		      xalloc(8192u, MAPPABLE) == -KOS_ENOSPC &&
+		      xalloc(8192u, KOS_XMEM_FLAG_NONE) == -KOS_ENOSPC &&
 		      xalloc(1u, 0u) == -KOS_ENOSPC);
 		for (i = 0u; i < count; ++i) {
 			if (xinfo(held[i], &info) != 0 ||
@@ -691,7 +512,7 @@ int main(int argc, char **argv)
 		/* The last plain object has an index past 15. */
 		old = (plain != 0u) ? held[plain - 1u] : 0u;
 		(void)xfree(old);
-		handle = xalloc(8192u, MAPPABLE);
+		handle = xalloc(8192u, KOS_XMEM_FLAG_NONE);
 		if (plain != 0u) {
 			held[plain - 1u] =
 				(handle >= 1) ? (unsigned int)handle : 0u;
@@ -709,7 +530,6 @@ int main(int argc, char **argv)
 		release_held(count);
 	}
 
-#if defined(KOS_BOARD_MK2)
 	/* The window: views of the anchors in the zone `win`, direct access,
 	 * buffer identity, an exec from inside the view, replace, close. */
 	{
@@ -791,110 +611,20 @@ int main(int argc, char **argv)
 		      vfree(&va) == 0 && vfree(&vb) == 0);
 	}
 
-#else
-	/* The aperture: token, address, direct access and buffer identity. */
-	handle = xmap(anchor, &address_a);
-	token_a = (unsigned int)handle;
-	check("map-token", token_a >= 1u);
-	check("map-address-low", token_a >= 1u && address_a == APERTURE_BASE);
-	handle = xmap(second, &address_b);
-	token_b = (unsigned int)handle;
-	check("map-address-high",
-	      token_b >= 1u && address_b == APERTURE_BASE + 0x2000u);
-	/* Tokens exist only for application banks 0-5: the page field is
-	 * 7 - bank, so 2..7, and the bank field is the caller's own. */
-	check("map-token-page",
-	      ((token_a >> 5) & 7u) >= 2u &&
-	      (token_a & 7u) == ((unsigned int)latch_port & 7u) &&
-	      (token_b & 7u) == ((unsigned int)latch_port & 7u));
-	handle = xalloc(64u, 0u);
-	check("map-non-mappable",
-	      handle >= 1 &&
-	      xmap((unsigned int)handle, &address_a) == -KOS_EINVAL);
-	(void)xfree((unsigned int)handle);
 
-	saved = (unsigned int)aperture_open((unsigned char)token_a);
-	check("aperture-open", (saved & 0xE0u) == 0u);
-	fill_aperture(APERTURE_BASE, APERTURE_END - APERTURE_BASE, 0x77u);
-	check("aperture-direct",
-	      read_aperture(APERTURE_BASE) == 0x77u &&
-	      read_aperture(0x8F00u) == 0x77u &&
-	      read_aperture(0xA000u) == 0x77u &&
-	      read_aperture(APERTURE_END - 1u) == 0x77u);
-	check("aperture-xmem-read",
-	      xread(anchor, 0x0F00u, buf, BLK) == (int)BLK &&
-	      buf[0] == 0x77u && buf[BLK - 1u] == 0x77u);
-
-	/* Buffer identity: a syscall buffer behind the aperture is the far
-	 * bank, never the program's own memory at that address. */
-	fill_aperture(0x9800u, 64u, 0x91u);
-	check("identity-write",
-	      xwrite(anchor, 0x1000u, (void *)0x9800u, 64u) == 64 &&
-	      xread(anchor, 0x1000u, buf, 64u) == 64 &&
-	      buf[0] == 0x91u && buf[63] == 0x91u);
-	check("identity-read",
-	      xread(anchor, 0x1000u, (void *)0x9900u, 64u) == 64 &&
-	      read_aperture(0x9900u) == 0x91u &&
-	      read_aperture(0x993Fu) == 0x91u &&
-	      check_byte(anchor, 0x1900u, 0x91u));
-
-	/* Exec from far context: the path itself lives in the aperture.
-	 * The child must start with P = 0, the parent's latch must come
-	 * back exactly, and the objects the child leaks must be released at
-	 * its exit (capacity before == capacity after). */
-	{
-		char tail[8];
-		unsigned int after;
-
-		child_tail(tail, anchor);
-		write_aperture_string(0x8100u, CHILD_PATH);
-		count = fill_until_full(8192u, 0u);
-		release_held(count);
-		status = run((const char *)0x8100u, tail);
-		check("exec-status", status == CHILD_STATUS);
-		check("exec-latch-restored",
-		      (unsigned int)latch_port == token_a);
-		check("exec-parent-object-intact",
-		      read_aperture(APERTURE_BASE) == 0x77u &&
-		      read_aperture(0x8F00u) == 0x77u &&
-		      read_aperture(0xA000u) == 0x77u &&
-		      read_aperture(APERTURE_END - 1u) == 0x77u);
-		after = fill_until_full(8192u, 0u);
-		check("exec-child-released", after == count);
-		release_held(after);
-	}
-
-	aperture_close((unsigned char)saved);
-	check("aperture-close", ((unsigned int)latch_port & 0xE0u) == 0u);
-#endif
-
-	/* Far code: /system/xmem_far.exe runs its own
-	 * FAR_CODE segments through the aperture - map, plain CALL and
-	 * return, far code calling primary code, syscalls with an aperture
-	 * buffer, and an exec from far context whose child refuses this
-	 * process's handle and segment id.  It exits from far context; this
-	 * process's aperture capacity before and after proves the exit
-	 * released its segments, objects and bank slots.
-	 *
-	 * In a stage run the runner invokes the same program itself, one
-	 * exec level shallower: this program is already the third of
-	 * the four-deep chain, so the far program's own nested exec would be
-	 * the fifth and the kernel refuses it before any bank is used.  The
-	 * runner checks the far program's exit status and that its exit
-	 * returned every bank, so no row of the far program is lost. */
+	/* Checks page/object ownership and cleanup across mapped calls. */
 	if (stage == 0) {
-		unsigned int before = fill_until_full(8192u, MAPPABLE);
+		unsigned int before = fill_until_full(8192u, KOS_XMEM_FLAG_NONE);
 
 		release_held(before);
 		status = run(FAR_PATH, "");
 		check("far-program-status", status == FAR_STATUS);
-		count = fill_until_full(8192u, MAPPABLE);
+		count = fill_until_full(8192u, KOS_XMEM_FLAG_NONE);
 		check("far-program-released", count == before);
 		release_held(count);
 	}
 
-	/* The anchors stay live: exit must release them, which the
-	 * launcher's `free-banks 6` report proves. */
+	/* Checks page/object ownership and cleanup across mapped calls. */
 	check("hold-anchors",
 	      xinfo(anchor, &info) == 0 &&
 	      xinfo(second, &info) == 0);

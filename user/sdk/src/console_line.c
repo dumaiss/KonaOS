@@ -1,5 +1,5 @@
 /**
- * console_line.c: native SDK implementation/contracts. Public declarations own
+ * console_line.c: SDK implementation/contracts. Public declarations own
  * caller-facing behavior; definitions document local state and ordering.
  */
 

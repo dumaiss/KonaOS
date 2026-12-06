@@ -2,7 +2,7 @@
 """Real-time baseline: West of House with its music playing through turns.
 
 The workload is the WoH acceptance walkthrough (tests/test_woh_acceptance.py:
-title, startup, look, inventory, north, Ctrl-Q) on the Mk2 production image
+title, startup, look, inventory, north, Ctrl-Q) on the production image
 in the simulator, with WoH's build (`make -C WestOfHouse/app`): its music
 plays through each turn and is fed at every VM slice and between
 scene-load steps.
@@ -32,8 +32,8 @@ pays nothing:
 interrupt-enabled `service.file.512` request of tests/perf_os_sdk.py), with
 the RT clock stopped and running.
 
-Prerequisites: make BOARD=mk2 (the image and the simulator core),
-make BOARD=mk2 sdk, and the WoH build (its `build/` tree at
+Prerequisites: make (the image and the simulator core),
+make sdk, and the WoH build (its `build/` tree at
 --app).  Output is versioned JSON ("kos-realtime/1").
 
     python3 tests/realtime_baseline.py --app ../WestOfHouse/app \\
@@ -68,8 +68,8 @@ SCHEMA = 'kos-realtime/1'
 PAGE = 0x2000
 LIMIT = 400_000_000
 CPU_HZ = 10_000_000
-IMAGE = ROOT / 'build-mk2/konaos-mk2.bin'
-SDK = ROOT / 'build-mk2/sys/kos-sdk-0.2.0-mk2'
+IMAGE = ROOT / 'build/konaos.bin'
+SDK = ROOT / 'build/sys/kos-sdk-0.2.0'
 WOH = ROOT.parent / 'WestOfHouse'
 COMMANDS = ('look', 'inventory', 'north')
 # Host contexts (the profiler adds 'nmi' and 'irq' after them).
@@ -100,7 +100,7 @@ MUSIC_WRAPPERS = ('_music_service', '_woh_music_feed')
 CLASS_PLAIN, CLASS_CROSSING = 0, 1
 # Application modules whose code is the zone/veneer crossing itself.
 APP_CROSSING_MODULES = ('kos_vcall', 'kos_veneers', 'kos_viewgate')
-KERNEL_CROSSING_MODULES = ('view_ops_mk2',)
+KERNEL_CROSSING_MODULES = ('view_ops',)
 SYSCALLS = {0x00: 'EXIT', 0x04: 'GETINFO', 0x05: 'EXEC', 0x06: 'BIND', 0x07: 'CALL',
             0x08: 'UNBIND', 0x09: 'NS_ENUM', 0x0A: 'CHDIR', 0x0B: 'GETCWD', 0x0C: 'REBOOT',
             0x0D: 'NOTIFY', 0x0E: 'EVENT_RETURN', 0x0F: 'PERSONALITY', 0x10: 'RT_REGISTER',
@@ -374,8 +374,8 @@ class Workload:
         for command in self.commands:
             seen[command] += 1
             self.turn_names.append(command if seen[command] == 1 else '%s#%d' % (command, seen[command]))
-        self.replay = board_replay('mk2', {}, None)
-        self.replay.STORE = os.path.join('build-mk2', 'sys', 'modules')
+        self.replay = board_replay({}, None)
+        self.replay.STORE = os.path.join('build', 'sys', 'modules')
         self.z = z = self.replay.make_cpu()
         z.sound_peer = SoundPeer()
         z.hid.fs2_add('WOH.EXE', build.exe.read_bytes())
@@ -519,7 +519,7 @@ class Workload:
         r.run_to_pattern(z, r"\n/> $")
         self.shell = shell_process(r, z)
         self.pid = None
-        self.identity = perf.Identity('mk2', r, z)
+        self.identity = perf.Identity('zephyr80', r, z)
         self.rt_vector = self.replay.syms.get('KOS_RT_VECTOR', 0xEF08)
         self.cache = {}
         self.profile = Profile(z, len(CONTEXTS)).attach()
@@ -953,7 +953,7 @@ def crossing_ledger(w, phases, functions, entries, span):
               lambda n: ':kos_vcall:' in n or ':kos_veneers:' in n, find('kos_vcall'))
     exclusive('view gate (vopen, vreplace, vclose)', lambda n: ':kos_viewgate:' in n,
               find('_vopen', '_vreplace', '_vclose'))
-    exclusive('kernel view ops (RST 28h body)', lambda n: n.startswith('kernel:view_ops_mk2:'),
+    exclusive('kernel view ops (RST 28h body)', lambda n: n.startswith('kernel:view_ops:'),
               find('kos_view_entry'))
     for layer, counted in (('syscall', ('kos_syscall_entry',)),
                            ('ipc', ('_ipc_syscall_call_object',)),
@@ -961,7 +961,7 @@ def crossing_ledger(w, phases, functions, entries, span):
                            ('vfs', ()), ('fat', ('_iocfat_file_read',)),
                            ('lane', ('_ioc_io_bulk_read',)), ('driver', ()), ('kernel', ())):
         exclusive('layer: ' + layer, lambda n, l=layer: layer_of(n) == l
-                  and not n.startswith('kernel:view_ops_mk2:'), find(*counted))
+                  and not n.startswith('kernel:view_ops:'), find(*counted))
     return out
 
 
@@ -1091,7 +1091,7 @@ def summarize(w):
         owner_max[name] = max(owner_max[name], int(mask_max[pa]))
     lv = [w.levels[n] for n in turn_names if n in w.levels and w.levels[n][2]]
     out = dict(
-        schema=SCHEMA, board='mk2',
+        schema=SCHEMA, board='zephyr80',
         inputs=dict(image_sha256=sha(IMAGE), exe_sha256=sha(b.exe), archive_sha256=sha(b.archive),
                     music=w.music),
         workload=dict(commands=list(w.commands), turns=list(turn_names),

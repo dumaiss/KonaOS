@@ -6,7 +6,7 @@ manifest and produces a deterministic, host-linked **driver image** -
 the only MOD form.  The packer mini-links the
 listed objects into each declared segment's coordinate space
 (segment-relative 16-bit absolute references only), links every segment
-at its host-planned bank-6 address, resolves the inter-driver
+at its host-planned driver-domain address, resolves the inter-driver
 dependencies and endpoint numbers, and emits the flat load plan the
 nucleus loader iterates (kernel/driver/driver_loader.c).
 
@@ -83,7 +83,7 @@ Usage:
 The `plan` command validates a set of packed images in load order (unique
 endpoints, resolvable dependencies, publications, a tier allocation that
 fits) and writes the plan report `drivers.plan.json`: one row per image and
-the bank-6 driver ledger tools/pack_image.py reads.  The boot manifest
+the driver-domain driver ledger tools/pack_image.py reads.  The boot manifest
 `drivers.man` and the images' names are not written here: they come
 from tools/systemgen.py, which resolves the image's system file and hands
 this packer one resolved manifest per selected driver (--set points at
@@ -145,7 +145,7 @@ TIERS = {
     "bulk": (0x0000, 0x6000),
     "mapped": (0x0100, 0x2000),
 }
-# Native driver-domain logical geometry, mirrored by
+# driver-domain logical geometry, mirrored by
 # kernel/driver/driver_loader.c: the hot tier 6000h-DFFFh (driver I/O
 # buffers first, inside 8000h-BFFFh), the boot/bulk tier 0000h-5FFFh.
 HOT_TIER_BASE = 0x6000
@@ -1735,7 +1735,7 @@ def align2_down(value):
 
 
 class DriverTierPlan:
-    """Mutable host allocator for logical native-driver domain extents.
+    """Mutable host allocator for logical driver domain extents.
 
     io_cursor descends from C000h; hot_cursor ascends from 6000h, hot_upper_cursor
     from C000h. mapped_cursor/boot_cursor start 0100h, bulk_cursor descends from

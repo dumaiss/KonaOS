@@ -1,52 +1,8 @@
 #!/usr/bin/env python3
-"""Far-data outcome acceptance.
+"""CODE/DATA placement and streaming tests using the SDK build rule.
 
-Two halves:
-
-**Host.**  The build rules and the packer are exercised through the real
-`exe_program` macro: a throwaway program tree is compiled and linked with
-`make -f Makefile -f <extra>.mk`, so the checks are the rule a user
-gets, not a copy of it.
-
-- the generated rows are the far-code segments first, then one mappable
-  `DATA` row per `DATAn=` option (ascending), then one plain `DATA` row
-  per `BLOBS=` file (in order);
-- the row flag is accepted on `DATA` rows only, and only up to the 16 KiB
-  aperture; a mappable `DATAn` source over that is refused;
-- an initialized non-`const` object in a `DATAn` source is refused by the
-  packer, naming the symbol;
-- a `BLOBS` file over 32 KiB is refused;
-- the spike's findings, asserted on a real link: every `DATAn` pair and
-  every `FARn` area is based at `8000h`, each `_DATA<n>B` starts exactly
-  at the end of its `_DATA<n>` image, the primary chain keeps the
-  program's own memory below `8000h`, and the packed header's
-  `bss_size` is the primary BSS the map reports (the loader zeroes
-  exactly that, so a header of 0 would leave every static uninitialized).
-
-**Replay.**  The filesystem image ships `/system/far_data.exe` (the
-outcome program in `tests/fardata/`) plus the `banks.exe` container that
-cannot fit in the machine's auxiliary banks, and `known.bin`, the store
-file the program reads.  Booted with a writable card, the monitor's `X`
-runs the program and the transcript must report every outcome and the
-verdict:
-
-- the DATA1 pair mapped with `farmap`/`farunmap`: the table reads through
-  the plain C symbols, the zeroed half reads as zeroes and takes writes,
-  the caller's latch comes back exactly;
-- `seginfo` finds the segment as mappable DATA of the linked size;
-- `read` into a mappable object straight through the open window, from
-  `/fs` and from `/system`, leaves the program's own window memory (the
-  blob row and the DATA1 segment) untouched;
-- `blob(n)` plus `xread` returns the payload's bytes;
-- `xload` of a store file, plain and mappable, matches the file; a 48 KiB
-  file is `-KOS_ENOSPC` and nothing leaks;
-- `run("/system/banks.exe")` is refused with `-KOS_ENOSPC` because the
-  container's six rows need more auxiliary banks than the machine has,
-  and nothing leaks;
-- a `__banked` call takes table values by copy and restores the caller's
-  latch (one window serves far code or far data, never both).
-
-Run with: `python3 -m unittest tests.test_far_data`.
+Checks segment ordering, zone bounds, writable-data refusal, blob limits,
+linked addresses and the filesystem image's mapped-data outcomes.
 """
 
 import json
@@ -143,7 +99,7 @@ class FarDataBuild(unittest.TestCase):
         with open(self.extra, "w", encoding="utf-8") as handle:
             handle.write("\n".join(self.extra_entries) + "\n")
         return ["make", "-C", ROOT, "BUILD=" + self.build_dir,
-                "BOARD=mk2", "KOS_JOBS=1", "-f", "Makefile", "-f", self.extra, name]
+                "", "KOS_JOBS=1", "-f", "Makefile", "-f", self.extra, name]
 
     def run_make(self, command):
         result = subprocess.run(command, cwd=ROOT, capture_output=True,
@@ -212,15 +168,15 @@ class TestTheGeneratedLayout(FarDataBuild):
         self.assertEqual([row["image_size"] for row in rows[3:]],
                          [4, 4])
 
-    def test_native_rows_reject_legacy_mapping_flags(self):
+    def test_rows_reject_unsupported_flags(self):
         for row in (
                 {"id": 1, "kind": "CODE", "area": "_OV", "bss_area": "_OVB", "zone": 1, "flags": 1},
                 {"id": 1, "kind": "DATA", "input": "one.bin", "bss_size": 0, "flags": 2}):
             with self.assertRaises(exepack.ExeError) as caught:
-                exepack._validate_mk2_segment_manifest([row])
+                exepack._validate_segment_manifest([row])
             self.assertEqual(caught.exception.code, "EXE_EXEC_ERR_ARG")
             self.assertIn("flags", str(caught.exception))
-        exepack._validate_mk2_segment_manifest(
+        exepack._validate_segment_manifest(
             [{"id": 1, "kind": "DATA", "area": "_LV", "bss_area": "_LVB", "zone": 1}])
 
     def test_bound_data_over_its_zone_is_refused(self):

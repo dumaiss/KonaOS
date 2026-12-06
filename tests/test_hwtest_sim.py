@@ -14,7 +14,7 @@ A third replay copies one of the store's programs onto the card and runs
 it from there as the shell's child (`FS_CHILD.EXE tail-42`: the shell's
 `path` starts with `.`, which is the card, so the bare name resolves
 through the card provider).  `SYS_EXEC` stages the caller's path in the
-fixed core, outside the window the bank-6 filesystem provider replaces,
+fixed core, outside the window the driver-domain filesystem provider replaces,
 so the provider can resolve it.  The replay holds that behaviour: the
 program loads and reports from the card medium, and the FS2 request log
 proves the provider read it there.
@@ -25,7 +25,7 @@ replay `make check` runs, so it checks outcomes only.  It is the longest
 replay in the suite by far: the exerciser and its nested programs run
 for tens of millions of steps.
 
-The named native build artifacts are required prerequisites.
+The named build artifacts are required prerequisites.
 """
 
 import os
@@ -50,8 +50,8 @@ CMD_FS2_OPEN_RO = 0x35
 CMD_FS2_READ = 0x36
 CMD_FS2_CLOSE = 0x37
 
-IMAGE_SUBDIR = "build-mk2"
-IMAGE_NAME = "konaos-mk2.bin"
+IMAGE_SUBDIR = "build"
+IMAGE_NAME = "konaos.bin"
 
 # The line the owner types at the shell.  The runner's own lines are
 # what reaches the serial lane; the shell's echo stays on the console.
@@ -245,7 +245,7 @@ class TestExerciserOnTheMeasurementImage(HwtestReplay):
     lane still works with the instrument in it - and no receive overran
     its three-byte FIFO, which is the fault the first board run hit
     (docs/validation/2026-10-16-m13-read-path-measure.md, section 6).
-    The named native build artifacts are required prerequisites."""
+    The named build artifacts are required prerequisites."""
 
     IMAGE_SUBDIR = "build-phase"
 

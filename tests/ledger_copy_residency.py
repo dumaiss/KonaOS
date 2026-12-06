@@ -8,8 +8,8 @@ copy pass with its linked site, byte count and T-states; every system-DAT
 write; and the driver code and state a call actually executes and touches.
 Nothing here is part of an image.
 
-Prerequisites: make [BOARD=mk2], make sdk [BOARD=mk2], make perf-probe
-[BOARD=mk2]. Output is versioned JSON ("kos-ledger/1").
+Prerequisites: make [], make sdk [], make perf-probe
+[]. Output is versioned JSON ("kos-ledger/1").
 """
 import argparse
 import collections
@@ -24,7 +24,7 @@ import time
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-sys.path[:0] = [str(HERE), str(ROOT / 'tools')]
+sys.path[:0] = [str(ROOT), str(HERE), str(ROOT / 'tools')]
 import modpack
 import pack_image
 import perf_os_sdk as perf
@@ -153,16 +153,16 @@ class TraceSpan(BaseSpan):
     def __init__(self, identity, z):
         super().__init__(identity, z)
         self.z = z
-        self.mk2 = z.mapper is not None
+        self.has_mapper = z.mapper is not None
         self.stack = []             # shadow call stack: (return pc, label)
         self.passes = []            # finished and open copy / peripheral passes
         self.open_copy = None       # the copy run being extended
         self.open_pio = {}          # (function, port) -> pass
         self.steps = 0
         self.dat_events = []
-        self.dat_start = list(z.mapper.entries) if self.mk2 else None
-        self.cur = list(self.dat_start) if self.mk2 else None
-        self.cur_bank = z.mapper.dat_bank if self.mk2 else 0
+        self.dat_start = list(z.mapper.entries) if self.has_mapper else None
+        self.cur = list(self.dat_start) if self.has_mapper else None
+        self.cur_bank = z.mapper.dat_bank if self.has_mapper else 0
         self.stage = None
         self.stage_t = z.tstates
         self.states = collections.Counter()      # (stage, entries 0-7) -> T
@@ -177,7 +177,7 @@ class TraceSpan(BaseSpan):
         self.cross = collections.Counter()  # (from, to driver, kind) -> bytes
         self.irq_functions = collections.Counter()
         self.lent = None
-        self.working_start = list(z.mapper.entries[8:16]) if self.mk2 else None
+        self.working_start = list(z.mapper.entries[8:16]) if self.has_mapper else None
         self.dat_instr = 0
         self.api_entries = collections.Counter()
 
@@ -200,12 +200,12 @@ class TraceSpan(BaseSpan):
                                    'copy_move', 'user_copy', 'bank_copy', 'aux_copy',
                                    'copy_staged', 'domain_switch', 'ipc_common', 'xmem_transfer')):
             return 'copy'
-        if self.mk2 and (pa >> 13) in self.identity.cold_pages:
+        if self.has_mapper and (pa >> 13) in self.identity.cold_pages:
             return 'cold'
         return 'nucleus'
 
     def close_stage(self, t):
-        if self.stage is not None and self.mk2:
+        if self.stage is not None and self.has_mapper:
             key = (self.stage, tuple(self.cur[:SYSTEM_ENTRIES]), self.cur_bank)
             self.states[key] += t - self.stage_t
         self.stage_t = t
@@ -265,8 +265,8 @@ class TraceSpan(BaseSpan):
         super().step(z)
         t = z.tstates - before
         self.steps += 1
-        mapper_port = port_io is not None and port_io[1] <= 15 and self.mk2
-        if self.mk2 and ((op == 0xD3 and ext <= 15) or (op == 0xED and ext & 0xC7 == 0x41 and port_io[1] <= 15)):
+        mapper_port = port_io is not None and port_io[1] <= 15 and self.has_mapper
+        if self.has_mapper and ((op == 0xD3 and ext <= 15) or (op == 0xED and ext & 0xC7 == 0x41 and port_io[1] <= 15)):
             self.dat_instr += 1
         # -- system-DAT writes -------------------------------------------
         if mapper_port and port_io[0] == 'out':
@@ -382,7 +382,7 @@ class TraceSpan(BaseSpan):
             q['pa'] = p['pa']
             passes.append(q)
         result['trace'] = dict(passes=passes, steps=self.steps, dat_start=self.dat_start,
-                               dat_end=list(z.mapper.entries) if self.mk2 else None,
+                               dat_end=list(z.mapper.entries) if self.has_mapper else None,
                                dat_events=self.dat_events,
                                states=[dict(stage=s, entries=list(e), bank=b, tstates=tt)
                                        for (s, e, b), tt in sorted(self.states.items())],
@@ -392,7 +392,7 @@ class TraceSpan(BaseSpan):
                                driver_sp_low=self.driver_sp_low,
                                irq_functions=dict(self.irq_functions), api_entries=dict(self.api_entries),
                                working_start=self.working_start, dat_instr=self.dat_instr,
-                               dat_bank_end=z.mapper.dat_bank if self.mk2 else None)
+                               dat_bank_end=z.mapper.dat_bank if self.has_mapper else None)
         return result
 
 
@@ -709,7 +709,7 @@ def classify_pass(p, roles, ctx):
         # between the cache or ring and the caller; a path string or a frame
         # field is not.
         mover = any(m in function for m in ('page_copy', 'bank_copy', 'domain_switch_end', 'common_begin'))
-        if not mover or 'common' in (src, dst) or any(m in chain for m in ('bank_read', 'bank_write', 'copy_path')):
+        if not mover or 'common' in (src, dst) or any(m in chain for m in ('syscall_copy_from_caller', 'syscall_copy_to_caller', 'copy_path')):
             return 'other', 'short fixed-size move: frame field, generation or restore bytes (control, not payload)', False
     if src in ('driver', 'common') and dst in ('driver', 'common'):
         return 'other', 'driver-internal frame assembly (control, not payload)', False
@@ -1212,7 +1212,7 @@ class LedgerRunner(perf.Runner):
         """Register a workload built from several spans, each already traced
         and individually checked."""
         row = merge_rows(name, parts, **meta)
-        row['command'] = 'python3 tests/ledger_copy_residency.py --board %s --output FILE' % self.board
+        row['command'] = 'python3 tests/ledger_copy_residency.py --output FILE'
         row['interrupt_mode'] = 'masked'
         self.rows.append(row)
         summarize_row(row, self.identity, self.board)
@@ -1305,7 +1305,7 @@ class LedgerRunner(perf.Runner):
         result['peer_commands'] = {}
         size = len(files['PERF.EXE'])
         row = dict(name='workload.exe_load_sequential', **result, length=size, buffer='process pages',
-                   interrupt_mode='enabled', spans=1, command='python3 tests/ledger_copy_residency.py --board %s --output FILE' % self.board,
+                   interrupt_mode='enabled', spans=1, command='python3 tests/ledger_copy_residency.py --output FILE',
                    boundary='process_prepare entry (path walk, header, segments) through kos_process_launch entry')
         self.rows.append(row)
         summarize_row(row, self.identity, self.board)
@@ -1530,7 +1530,7 @@ def build_output(board, runner, perf_json=None):
     out = dict(format='kos-ledger/1', board=board, perf_check=perf_check,
                identity=dict(revision=perf.command('git', 'rev-parse', 'HEAD'),
                              dirty_status=perf.command('git', 'status', '--short'),
-                             image_sha256=sha(ROOT / ('build-mk2/konaos-mk2.bin')),
+                             image_sha256=sha(ROOT / ('build/konaos.bin')),
                              sdk_sha256=sha(next(runner.build.glob('kos-sdk-*.tar.gz'))),
                              probe_sha256=sha(runner.probe),
                              peer='IocCommandPeer FS2, read_run false; Ctc; SoundPeer; V9958Peer (the runner\'s configuration)'),
@@ -1550,7 +1550,7 @@ def coresidency(out):
         declared[name] = deps
     # Dependency endpoints are class/instance/number; map them to drivers by plan.
     ep = {}
-    plan = json.loads((ROOT / 'build-mk2/sys/modules/drivers.plan.json').read_text())
+    plan = json.loads((ROOT / 'build/sys/modules/drivers.plan.json').read_text())
     for d in plan['drivers']:
         for e in d['endpoints']:
             ep[(e['class'], e['instance'])] = d['name'][:-4]
@@ -1712,18 +1712,16 @@ def tables(out):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--board', required=True, choices=('mk2',))
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--tables', type=Path, help='also write the markdown tables of the JSON')
     parser.add_argument('--perf', type=Path, help='a perf_os_sdk.py JSON of the same tree to cross-check')
     args = parser.parse_args()
     started = time.time()
-    runner = collect(args.board)
-    out = build_output(args.board, runner, args.perf)
-    out['coresidency'] = coresidency(out) if args.board == 'mk2' else None
+    runner = collect('zephyr80')
+    out = build_output('zephyr80', runner, args.perf)
+    out['coresidency'] = coresidency(out)
     out['findings'] = findings(out)
-    if args.board == 'mk2':
-        out['displacement'] = displacement(out)
+    out['displacement'] = displacement(out)
     out['wall_seconds'] = round(time.time() - started, 1)
     if args.tables:
         args.tables.write_text(tables(out))

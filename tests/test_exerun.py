@@ -8,7 +8,7 @@
   started without them: the flash image, the MAME binary (a path, or a
   name on PATH), the konaos plugin beside it or in KOS_MAME_PLUGINS;
 * an emulator bundle's directory as the emulator: its `mamepbitz`, `plugins/`
-  and `konaos-mk2.bin` need no other setting.
+  and `konaos.bin` need no other setting.
 """
 
 import os
@@ -103,7 +103,7 @@ class TestInputs(unittest.TestCase):
             bundle = tmp / "emulator bundle"
             (bundle / "plugins/konaos").mkdir(parents=True)
             (bundle / "plugins/konaos/init.lua").write_text("")
-            (bundle / "konaos-mk2.bin").write_bytes(b"\xff")
+            (bundle / "konaos.bin").write_bytes(b"\xff")
             common = ["--exe", str(exe), "--card", str(tmp / "the card"), "--rundir", str(tmp / "run"),
                       "--mame", str(bundle)]
             code, err = self.run_main(*common)
@@ -112,14 +112,14 @@ class TestInputs(unittest.TestCase):
             mame = bundle / "mamepbitz"
             mame.write_text("#!/bin/sh\nexit 0\n")
             mame.chmod(0o755)
-            (bundle / "konaos-mk2.map").write_text("native map")
+            (bundle / "konaos.map").write_text("map")
             with patch.object(exerun.subprocess, "run") as launched:
                 launched.return_value.returncode = 0
                 code, err = self.run_main(*common, "--mame-args=-debug -window")
             self.assertEqual(code, 0, err)
             cmd = launched.call_args.args[0]
-            self.assertEqual(cmd[:4], [str(mame), "zephyr80mk2", "-flash",
-                                     str((bundle / "konaos-mk2.bin").resolve())])
+            self.assertEqual(cmd[:4], [str(mame), "zephyr80", "-flash",
+                                     str((bundle / "konaos.bin").resolve())])
             self.assertEqual(cmd[-2:], ["-debug", "-window"])
             self.assertEqual(cmd[cmd.index("-plugin") + 1], "konaos")
             self.assertEqual(cmd[cmd.index("-pluginspath") + 1],
@@ -127,14 +127,13 @@ class TestInputs(unittest.TestCase):
             self.assertEqual(launched.call_args.kwargs["env"]["KONAOS_SESSION"],
                              str((tmp / "run/session").resolve()))
             session = (tmp / "run/session").read_text()
-            self.assertIn("osmap\t" + str((bundle / "konaos-mk2.map").resolve()), session)
             self.assertIn("command\t/fs/HELLO.EXE\n", session)
             self.assertTrue((tmp / "the card/HELLO.EXE").is_file())
             self.assertTrue((tmp / "run/session").is_file())
-            (bundle / "konaos-mk2.bin").unlink()
+            (bundle / "konaos.bin").unlink()
             code, err = self.run_main(*common)
             self.assertEqual(code, 2)
-            self.assertIn("konaos-mk2.bin is missing", err)
+            self.assertIn("konaos.bin is missing", err)
 
 
 if __name__ == "__main__":

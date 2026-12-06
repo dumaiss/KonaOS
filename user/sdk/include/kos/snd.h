@@ -13,7 +13,7 @@
  * (`snd_service`).  The tick decodes resident byte programs/raw events but never compiles,
  * allocates or calls a source reader.
  *
- * Return convention: 0 or a non-negative result, or the negated native
+ * Return convention: 0 or a non-negative result, or the negated
  * error code.  Voice numbering: logical physical voice 0..15; 0-2,
  * 4-6, 8-10 and 12-14 are the four chips' tone voices, 3, 7, 11 and 15
  * their noise voices.
@@ -154,7 +154,7 @@ typedef uint8_t snd_note_t;
 
 /**
  * Caller-owned instrument value copied into registry by snd_define_instrument. Byte/tick fields
- * use native SDK layout, not an on-disk record. sustain_level<=peak_level; noise fields are
+ * use SDK layout, not an on-disk record. sustain_level<=peak_level; noise fields are
  * validated, but note_start accepts tone instruments only. Caller storage can expire after
  * definition.
  */
@@ -172,7 +172,7 @@ typedef struct snd_instrument_simple {
 
 /* snd_get_info's record: the card and the current session. */
 /**
- * Caller-owned snapshot filled by snd_get_info only after provider info succeeds. Native SDK
+ * Caller-owned snapshot filled by snd_get_info only after provider info succeeds. SDK
  * layout holds card ports/capabilities and local rates; it owns no handle, table or allocation.
  */
 struct snd_info {
@@ -427,7 +427,7 @@ int snd_set_noise(snd_voice_t noise_voice, uint8_t mode, uint8_t rate);
 #define SND_ZVG_DONE     5u /* END consumed; no automatic mute writes */
 
 /**
- * Caller-owned native snapshot of stream state, wrapping counters and latched errors; bytes
+ * Caller-owned snapshot of stream state, wrapping counters and latched errors; bytes
  * exclude the16-byte header while error_offset includes it. Copy is not atomic against an event
  * tick; it owns no reader.
  */
@@ -522,7 +522,7 @@ int snd_zvg_get_status(struct snd_zvg_status *out);
 #define SND_ZTR_ERROR     7u /* defined constant; open failures report EMPTY + last_error */
 
 /**
- * Caller-owned native playback snapshot. order/row name next decoded position, reserved_voices
+ * Caller-owned playback snapshot. order/row name next decoded position, reserved_voices
  * is the shared session mask, counters wrap. No resource or reservation ownership transfers with
  * this record.
  */
@@ -695,7 +695,7 @@ int snd_ztr_tables(struct snd_ztr_tables *out);
 
 /**
  * Caller-owned parsed KPCM metadata and reread NUL name. Scalar fields can be written before a
- * name-read failure; this native SDK record is not the512-byte file header and owns no source.
+ * name-read failure; this SDK record is not the512-byte file header and owns no source.
  */
 struct snd_pcm_info {
 	uint8_t codec;          /* SND_PCM_CODEC_*                       */
@@ -706,7 +706,7 @@ struct snd_pcm_info {
 };
 
 /**
- * Caller-owned native counter snapshot, shared layout with snd_pcm_dec.asm field constants.
+ * Caller-owned counter snapshot, shared layout with snd_pcm_dec.asm field constants.
  * played is consumer progress including page accounting, underruns count replayed samples before
  * drain, reads count nonzero read requests (even failures); fields wrap. No atomic whole-record
  * guarantee.

@@ -1,4 +1,4 @@
-/* Fixed-source native IRQ registry and dispatcher. */
+/* Fixed-source IRQ registry and dispatcher. */
 #include "irq_types.h"
 #include "platform.h"
 

@@ -144,7 +144,7 @@ class OpcodeFuzzTrace(unittest.TestCase):
                 prefix = bytes((page,))
             code = prefix + bytes(rng.getrandbits(8) for _ in range(4))
             # Each trial is an independent fragment after an expected opcode
-            # exception; Mk2 memory writes also report the core error field.
+            # exception; memory writes also report the core error field.
             z._c.err = core.CORE_OK
             z.mapper.entries[:] = pages
             z.mapper.dat_bank = bank

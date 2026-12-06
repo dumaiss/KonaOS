@@ -1589,7 +1589,7 @@ class SerialLink:
     untimed `sio_rx`/`sio_tx` model).
 
     Mirrors the Z80 SIO channel B as the board wires it (Zilog Z80 SIO
-    product specification; `platform/zephyr80mk2/public/hardware.h`): a
+    product specification; `platform/zephyr80/public/hardware.h`): a
     3-byte receive FIFO filled from the receive shift register, a 1-byte
     transmit buffer in front of the transmit shift register, RR0 D0 "a
     byte is received" and D2 "the transmit buffer is empty", and WR5 D1
@@ -2535,8 +2535,8 @@ class Ctc:
                 return
 
 
-class Mk2Mapper:
-    """Zephyr-80 Mk2 memory mapper: the 74LS612 DAT (architecture 2.7).
+class DatMapper:
+    """Zephyr-80 memory mapper: the 74LS612 DAT (architecture 2.7).
 
     Sixteen 7-bit page entries (system 0-7, working 8-15), the control
     bits DAT_BANK and MAP_ENABLE, and the translation
@@ -2618,7 +2618,7 @@ class Mk2Mapper:
         if not port & 0x8000:
             if self.strict and (value & 0x7F) != ((port >> 8) & 0x7F):
                 raise SystemExit(
-                    "sim: mk2 entry %d write %02Xh at port %04Xh: data and "
+                    "sim: entry %d write %02Xh at port %04Xh: data and "
                     "A8-A14 disagree" % (low, value & 0xFF, port & 0xFFFF))
             self.entries[low] = value & 0x7F
             return True
@@ -3094,27 +3094,24 @@ def opcode_cost(z):
 
 
 class Machine:
-    """The Mk2 physical memory, LS612 mapper, device peers and ports.
+    """The physical memory, LS612 mapper, device peers and ports.
 
     The CPU is the C core (tests/simcore): `Z80` supplies its registers,
     stepping, interrupts and clock.
     """
-    Mapper = Mk2Mapper
+    Mapper = DatMapper
 
-    def __init__(self, page0, page1, board="mk2", mapper_seed=1,
+    def __init__(self, page0, page1, mapper_seed=1,
                  mapper_strict=True):
         """ROM content at physical 0 and SRAM at 80000h, each up to
         512 KiB; unspecified bytes read FFh. `mapper_strict` checks
-        wiring-agnostic DAT writes (Mk2Mapper)."""
-        if board != "mk2":
-            raise ValueError("unsupported board %r" % (board,))
-        self.board = board
+        wiring-agnostic DAT writes (DatMapper)."""
         # A8-A15 during IN/OUT: A for (n) forms, B for (C) forms.
         self.io_high = 0
-        half = Mk2Mapper.SRAM_BASE
+        half = DatMapper.SRAM_BASE
         if len(page0) > half or len(page1) > half:
-            raise ValueError("board mk2: image over 512 KiB")
-        self.phys = bytearray([FILL] * Mk2Mapper.PHYS_SIZE)
+            raise ValueError("Zephyr-80: image over 512 KiB")
+        self.phys = bytearray([FILL] * DatMapper.PHYS_SIZE)
         self.phys[0:len(page0)] = page0
         self.phys[half:half + len(page1)] = page1
         self.mapper = self._make_mapper(mapper_seed, mapper_strict)
@@ -3186,7 +3183,7 @@ class Machine:
     def io_in(self, port):
         """Read one I/O port (the single port model for IN forms)."""
         port &= 0xFF
-        if port <= Mk2Mapper.CONTROL_LOW:
+        if port <= DatMapper.CONTROL_LOW:
             return 0xFF              # the mapper has no readback
         if self.vdp_peer is not None and 0xA0 <= port <= 0xA4:
             self.vdp_peer.now = self.tstates
@@ -3229,7 +3226,7 @@ class Machine:
         value &= 0xFF
         if port == self._stop_out_port:
             self._out_hit = True
-        if port <= Mk2Mapper.CONTROL_LOW:
+        if port <= DatMapper.CONTROL_LOW:
             self.mapper.io_write((self.io_high << 8) | port, value)
         elif self.vdp_peer is not None and 0xA0 <= port <= 0xA4:
             self.vdp_peer.now = self.tstates
@@ -3309,14 +3306,14 @@ class Machine:
 
     # ---- memory mapping ----
     def _make_mapper(self, seed, strict):
-        return Mk2Mapper(seed, strict)
+        return DatMapper(seed, strict)
 
     def rd(self, addr):
         return self.phys[self.mapper.physical(addr)]
 
     def wr(self, addr, v):
         pa = self.mapper.physical(addr)
-        if pa >= Mk2Mapper.SRAM_BASE:      # ROM writes are ignored
+        if pa >= DatMapper.SRAM_BASE:      # ROM writes are ignored
             self.phys[pa] = v & 0xFF
 
     def rd16(self, addr):

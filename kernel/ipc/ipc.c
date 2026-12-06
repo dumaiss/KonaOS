@@ -1,5 +1,5 @@
 /*
- * KonaOS Mk2 fixed-core IPC substrate. Endpoint/bootstrap tables, descriptors
+ * KonaOS fixed-core IPC substrate. Endpoint/bootstrap tables, descriptors
  * and callback state remain visible while system entries 3-6 show the resident
  * driver domain. Nested driver calls stay in that domain; nucleus endpoints
  * restore their own cold set. Descriptor and bulk copies resolve both page
@@ -27,7 +27,7 @@
 
 extern int16_t ipc_invoke(uint16_t entry, struct kos_ipc_frame *frame);
 extern int16_t ipc_invoke_here(uint16_t entry, struct kos_ipc_frame *frame);
-#include "kernel/memory/mk2/pages.h"
+#include "kernel/memory/pages.h"
 
 /**
  * Loader-owned boot-lifetime logical-to-physical domain pages; entry 7 aliases
@@ -666,7 +666,7 @@ int8_t ipc_install_nucleus_endpoint(uint8_t number, uint8_t flags,
 	ep->bulk_base = 0u;
 	ep->bulk_size = 0u;
 	/*
-	 * The installer runs in the dispatch's cold set (config/ residency-mk2.json
+	 * The installer runs in the dispatch's cold set (config/ residency.json
 	 * keeps the provider with its installer).
 	 */
 	ep->cold[0] = ((volatile uint8_t *)KOS_DAT_SYSTEM)
@@ -844,7 +844,7 @@ int16_t ipc_nucleus_call_pages(uint8_t endpoint, uint8_t object,
 int16_t ipc_nucleus_call_gate(uint8_t handle, struct kos_ipc_frame *frame,
 			      uint16_t addr, uint16_t length, uint8_t dir)
 {
-	return ipc_nucleus_call_desc(handle, frame, ipc_gate_latch(), addr,
+	return ipc_nucleus_call_desc(handle, frame, ipc_gate_context(), addr,
 				     length, dir);
 }
 
@@ -1179,7 +1179,7 @@ void api_event_post(uint16_t sub)
 	if (ipc_bulk_open != 0u && ipc_irq_active == 0u) {
 		return;
 	}
-	bank = kos_event_post_bank((uint8_t)(ipc_irq_active ? 1u : 0u));
+	bank = kos_event_post_context((uint8_t)(ipc_irq_active ? 1u : 0u));
 
 	kos_event_post(sub, bank);
 }
@@ -1475,7 +1475,7 @@ int16_t ipc_syscall_call_object(struct kos_ipc_call_args *args,
 	 */
 	desc_release_all();
 	if (args->length != 0u) {
-		int8_t got = desc_capture(ipc_gate_latch(), args->buffer,
+		int8_t got = desc_capture(ipc_gate_context(), args->buffer,
 					  args->length, args->direction);
 
 		if (got < 0) {

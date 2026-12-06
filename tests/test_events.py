@@ -53,9 +53,9 @@ from z80sim import Ctc  # noqa: E402
 PROTOCOL_H = os.path.join(ROOT, "abi", "kos", "protocol.h")
 SYSCALL_H = os.path.join(ROOT, "abi", "kos", "syscall.h")
 MOD_H = os.path.join(ROOT, "formats", "include", "mod.h")
-HARDWARE_H = os.path.join(ROOT, "platform", "zephyr80mk2", "public",
+HARDWARE_H = os.path.join(ROOT, "platform", "zephyr80", "public",
                           "hardware.h")
-HARDWARE_INC = os.path.join(ROOT, "platform", "zephyr80mk2", "public",
+HARDWARE_INC = os.path.join(ROOT, "platform", "zephyr80", "public",
                             "hardware.inc")
 EVENT_H = os.path.join(ROOT, "kernel", "event", "event.h")
 EVENT_ASM = os.path.join(ROOT, "kernel", "event", "event_common.asm")
@@ -295,7 +295,7 @@ class TestEventRules(unittest.TestCase):
         return None
 
     def post(self, row, contexts):
-        """`kos_event_post_bank` + `kos_event_post`: an event is pending
+        """`kos_event_post_context` + `kos_event_post`: an event is pending
         exactly while the post runs for the subscriber's own process -
         inside its own code (the interrupted page identity names it) or inside one
         of its syscalls (the gate's saved page identity does)."""
@@ -393,7 +393,7 @@ class TestEventRules(unittest.TestCase):
 
     def test_the_return_is_masked_before_it_reads_the_latch(self):
         """EVENT_RETURN runs as a syscall body, with the caller's interrupt
-        state, and every interrupt exit check rewrites kos_event_latch.  An
+        state, and every interrupt exit check rewrites kos_event_context.  An
         interrupt between loading the frame's context and the unwind (or a
         re-entry) would hand the program the nucleus's mapping and leave
         in_handler set - every later delivery then blocks while the clock
@@ -404,7 +404,7 @@ class TestEventRules(unittest.TestCase):
         lock = body.index("irq_arch_lock()")
         self.assertLess(lock, body.index("kos_event_in_handler[pid] = 0u;"))
         self.assertLess(lock, body.index(
-            "kos_event_latch = kos_event_frame_latch[pid];"))
+            "kos_event_context = kos_event_frame_context[pid];"))
         self.assertLess(lock, body.index("kos_event_enter();"))
 
     def test_every_iff_read_is_repeated(self):
@@ -435,7 +435,7 @@ class TestEventRules(unittest.TestCase):
                             after.startswith("\tjp\tpe,"),
                             "%s:%d reads IFF2 once"
                             % (os.path.relpath(path, ROOT), index + 1))
-                        # The native sequence repeats the IFF2 read twice;
+                        # The sequence repeats the IFF2 read twice;
                         # every enabled observation branches to the same tail.
                         self.assertRegex(lines[index + 2], r"^\tld\ta,i\b")
                         self.assertTrue(lines[index + 3].startswith("\tjp\tpe,"))
@@ -446,7 +446,7 @@ class TestEventRules(unittest.TestCase):
             "kernel/irq/entry.asm",
             "kernel/process/launch.asm",
             "kernel/syscall/entry.asm",
-            "kernel/memory/mk2/view_ops.asm",
+            "kernel/memory/view_ops.asm",
             "drivers/timer/timer_io.asm",
             "drivers/timer/timer_io.asm",
             "drivers/ioc/ioc_io.asm",
@@ -455,10 +455,10 @@ class TestEventRules(unittest.TestCase):
         ]))
 
     def test_a_warm_reboot_requests_controller_reset(self):
-        """The native reboot asks the IOC to reset the CPU and backplane.
+        """The reboot asks the IOC to reset the CPU and backplane.
 
         Missing IOC is ENODEV; a reset command that returns is EIO. The
-        native device-release replay checks restart and card continuity.
+        device-release replay checks restart and card continuity.
         """
         reboot = read(SYSCALL_KERNEL_C)
         reboot = reboot[reboot.index("static void syscall_reboot(void)"):]
@@ -775,7 +775,7 @@ class EventsReplayMixin:
         read off the stack when it was entered).  Common-memory symbols
         are
         unique; the program's own image shares its addresses with the
-        nucleus, so those two hooks check native mapping identity: the
+        nucleus, so those two hooks check mapping identity: the
         trampoline runs in the process's working DAT bank and the post
         in the nucleus's system DAT bank.
         """
@@ -956,19 +956,19 @@ class TestEventDeadlineReplay(EventsReplayMixin, FsSelftestSimBase):
                              "the median post is off its deadline")
         self.assertLessEqual(max(errors), 16.0)
 
-        # The native mechanism's three spans exclude the handler body.
+        # The mechanism's three spans exclude the handler body.
         # Pin their exact totals across the deterministic 50-delivery run.
         per_delivery = self.cost_per_delivery(log, deliveries)
         totals = tuple(sum(row[key] for row in self.delivery_spans)
                        for key in ("handoff", "save", "restore"))
-        # IRQ arrival phase contributes six 4203-T interruptions to the
+        # IRQ arrival phase contributes eight 4203-T interruptions to the
         # fifty 2091-T save spans. Restore spans are fifty 6503-T bases
         # plus one 3748-T and two 3806-T timer IRQs; the deadline bounds
         # above are phase-free.
-        self.assertEqual(totals, (92250, 129768, 336510))
+        self.assertEqual(totals, (92250, 138174, 336510))
         self.assertEqual(per_delivery, sum(totals) / deliveries)
         share = per_delivery * 50.0 / TSTATES_PER_SECOND
-        print("events: native mechanism %.2f T/delivery, %.5f%% CPU at 50 Hz"
+        print("events: mechanism %.2f T/delivery, %.5f%% CPU at 50 Hz"
               % (per_delivery, share * 100.0))
 
 

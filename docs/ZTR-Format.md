@@ -6,7 +6,7 @@ ZTR stores tracker rows and instrument macros for sixteen fixed SN76489 logical 
 
 ## Producers and players
 
-Host CSM/Furnace converters emit bytes and round-trip them through the host decoder. Native libsnd loads resident sections and streams raw pattern data; ZTRCheck performs a fuller structural pass. Format representation, host producer admission and player capacity are separate constraints.
+Host CSM/Furnace converters emit bytes and round-trip them through the host decoder. libsnd loads resident sections and streams raw pattern data; ZTRCheck performs a fuller structural pass. Format representation, host producer admission and player capacity are separate constraints.
 
 ## Encoding and consumption
 
@@ -207,7 +207,7 @@ Arpeggio and hairpin modes persist across rows and ordinary note onsets. Note
 OFF clears both. The compiler uses the reset flag when an allocated physical
 voice changes musical-layer ownership while persistent state remains active.
 
-Native effects in v1 are:
+effects in v1 are:
 
 | ID | Furnace import | Meaning |
 | ---: | ---: | --- |
@@ -270,7 +270,7 @@ The native directory drops on-disk event-count bytes into a six-byte entry; two 
 
 ## Implementation locator
 
-[Host encoding/decoding](../UserSoftware/SNTracker/tools/fur2ztr.py) · [Native admission/refill](../user/sdk/snd/src/snd_ztr.c) · [Event/effect/macros](../user/sdk/snd/src/snd_ztr_dec.asm) · [Full structural checker](../UserSoftware/ZTRCheck/ztrcheck_core.c) · [Public playback API](../user/sdk/include/kos/snd.h)
+[Host encoding/decoding](../UserSoftware/SNTracker/tools/fur2ztr.py) · [admission/refill](../user/sdk/snd/src/snd_ztr.c) · [Event/effect/macros](../user/sdk/snd/src/snd_ztr_dec.asm) · [Full structural checker](../UserSoftware/ZTRCheck/ztrcheck_core.c) · [Public playback API](../user/sdk/include/kos/snd.h)
 
 ## Further reading
 

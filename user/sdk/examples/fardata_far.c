@@ -1,4 +1,4 @@
-/* Native CODE segment `far`: a banked entry adds two values.
+/* CODE segment `far`: a banked entry adds two values.
  * Its loader-prepared CODE view is independent of the caller's DATA view.
  */
 

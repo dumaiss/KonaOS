@@ -3,7 +3,7 @@
 
 Boots build-ipc-selftest/konaos-ipc-selftest.bin -- the production boot
 path with the fixed-core IPC substrate linked in, the six synthetic
-resident drivers installed in their native DAT domain by the cold loader, and the SDK client
+resident drivers installed in their DAT domain by the cold loader, and the SDK client
 program booting as /system/ipc.exe -- once, and asserts the outcomes of
 that one run:
 
@@ -28,7 +28,7 @@ that one run:
 
 The client and probe verify their individual buffer contents, statuses
 and refusal cases. The replay checks verdicts, phase markers, mapping,
-IRQ, stack and driver state against the linked native image.
+IRQ, stack and driver state against the linked image.
 """
 
 
@@ -84,7 +84,7 @@ PHASES = {
     "f": "fsread-baseline",
 }
 
-# Wire marker, case name, caller buffer and fixture label. Native copies
+# Wire marker, case name, caller buffer and fixture label. copies
 # use the checked page-copy path for every supported caller address.
 PROBE_PHASES = {
     "A": ("window-read", 0x0100, "window"),
@@ -211,7 +211,7 @@ class IpcSim(Replay, unittest.TestCase):
         return self._plan
 
     def symbol_address(self, name, symbol):
-        """The bank-6 address of a driver image symbol: the packer's
+        """The driver-domain address of a driver image symbol: the packer's
         segment-relative offset in the segment the report names."""
         entry = [item for item in self.plan()["drivers"]
                  if item["name"] == "%s.mod" % name][0]
@@ -241,7 +241,7 @@ class TestIpcAcceptance(IpcSim):
 
     def test_client_passes_the_promoted_suite(self):
         tx = self.transcript()
-        for line in (b"KonaOS 0.0\r\n", b"platform: Zephyr-80 Mk2\r\n",
+        for line in (b"KonaOS 0.0\r\n", b"platform: Zephyr-80\r\n",
                      b"kernel entry: OK\r\n", b"serial: OK\r\n"):
             self.assertIn(line, tx)
         self.assertIn(CLIENT_START, tx)
@@ -353,7 +353,7 @@ class TestIpcDriverImages(IpcSim):
                 self.assertEqual(actual, data[at:at + size], entry["name"])
 
     def test_every_boot_segment_ran_exactly_once(self):
-        """Each boot segment recorded one run in its own bank-6 BSS."""
+        """Each boot segment recorded one run in its own driver-domain BSS."""
         z = self.boot()
         bank = lambda address: z.phys[self.driver_physical(z, address)]
         for name in DRIVER_ORDER:

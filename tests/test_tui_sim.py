@@ -13,7 +13,7 @@ each backend and compare it with the same logical model:
   bytes, everything outside the right and bottom edges, nested transactions,
   an explicit flush inside a transaction, cursor visibility and formatting.
 
-The named native build artifacts are required prerequisites.
+The named build artifacts are required prerequisites.
 """
 
 import json
@@ -37,15 +37,15 @@ from replay import (ConsoleReplay, SHELL_PROMPT, STEP_LIMIT,  # noqa: E402
                     v9958_screen, in_driver)
 from z80sim import IocCommandPeer, read_symbols  # noqa: E402
 
-TUI_TEST_EXE = os.path.join(ROOT, "build-mk2", "sys", "user", "tui_test.exe")
-TUI_DEMO_EXE = os.path.join(ROOT, "build-mk2", "sys", "user", "tui_demo.exe")
-TUI_KEYS_EXE = os.path.join(ROOT, "build-mk2", "sys", "user", "tui_keys.exe")
-TUI_DIALOG_EXE = os.path.join(ROOT, "build-mk2", "sys", "user", "tui_dialog.exe")
-TUI_WIDE_EXE = os.path.join(ROOT, "build-mk2", "sys", "user", "tui_wide.exe")
-TUI_PUTWIDE_EXE = os.path.join(ROOT, "build-mk2", "sys", "user", "tui_putwide.exe")
-TUI_MPROBE_EXE = os.path.join(ROOT, "build-mk2", "sys", "user", "tui_mprobe.exe")
-TUI_MOUSE_EXE = os.path.join(ROOT, "build-mk2", "sys", "user", "tui_mouse.exe")
-PRODUCTION = ("build-mk2", "konaos-mk2.bin")
+TUI_TEST_EXE = os.path.join(ROOT, "build", "sys", "user", "tui_test.exe")
+TUI_DEMO_EXE = os.path.join(ROOT, "build", "sys", "user", "tui_demo.exe")
+TUI_KEYS_EXE = os.path.join(ROOT, "build", "sys", "user", "tui_keys.exe")
+TUI_DIALOG_EXE = os.path.join(ROOT, "build", "sys", "user", "tui_dialog.exe")
+TUI_WIDE_EXE = os.path.join(ROOT, "build", "sys", "user", "tui_wide.exe")
+TUI_PUTWIDE_EXE = os.path.join(ROOT, "build", "sys", "user", "tui_putwide.exe")
+TUI_MPROBE_EXE = os.path.join(ROOT, "build", "sys", "user", "tui_mprobe.exe")
+TUI_MOUSE_EXE = os.path.join(ROOT, "build", "sys", "user", "tui_mouse.exe")
+PRODUCTION = ("build", "konaos.bin")
 SERIAL = ("build-console-serial-selftest",
           "konaos-console-serial-selftest.bin")
 
@@ -410,7 +410,7 @@ class _Replay(ConsoleReplay):
         self.subdir = subdir
         self.image_name = "tui-replay.bin"
         self.image = image
-        self.syms = read_symbols(os.path.join(ROOT, subdir, "konaos-mk2.map" if subdir == "build-mk2" else "konaos.map"))
+        self.syms = read_symbols(os.path.join(ROOT, subdir, "konaos.map" if subdir == "build" else "konaos.map"))
 
 
 class TuiSimBase(unittest.TestCase):
@@ -434,7 +434,7 @@ class TuiSimBase(unittest.TestCase):
                 "build/user/tui_test.exe has not been built")
         cls.image_path = os.path.join(ROOT, cls.SUBDIR, cls.IMAGE_NAME)
         for path in (cls.image_path,
-                     os.path.join(ROOT, cls.SUBDIR, "konaos-mk2.map" if cls.SUBDIR == "build-mk2" else "konaos.map"),
+                     os.path.join(ROOT, cls.SUBDIR, "konaos.map" if cls.SUBDIR == "build" else "konaos.map"),
                      os.path.join(ROOT, cls.SUBDIR, "sys", "store.json"),
                      os.path.join(ROOT, cls.SUBDIR, "sys", "modules",
                                   "drivers.plan.json")):
@@ -621,11 +621,11 @@ class TuiSimBase(unittest.TestCase):
     def _stream_entry(program):
         """The program's `console_render` entry and the code bytes there
         (an address alone could be another bank's code)."""
-        name = os.path.join(ROOT, "build-mk2", "sys", "user", program)
+        name = os.path.join(ROOT, "build", "sys", "user", program)
         entry = read_symbols(os.path.join(name, program + ".map"))[
             "_console_render"]
         image = Path(name + ".exe").read_bytes()
-        offset = exepack.MK2_HEADER_SIZE + entry - 0x0100
+        offset = exepack.HEADER_SIZE + entry - 0x0100
         return entry, image[offset:offset + 16]
 
     def _run(self, mode, keys=b"", late_keys=b"", late_marker=None,
@@ -1306,13 +1306,13 @@ class TestTuiV9958Screen(TuiModeChecks, TuiSimBase):
         is in the program's bank (the console IPC and the driver are
         excluded).  Returns [(name, tstates)] in call order."""
         replay, z = self._boot()
-        name = os.path.join(ROOT, "build-mk2", "sys", "user", "tui_test")
+        name = os.path.join(ROOT, "build", "sys", "user", "tui_test")
         symbols = read_symbols(os.path.join(name, "tui_test.map"))
         image = Path(name + ".exe").read_bytes()
         entries = {}
         for symbol in self.TIMED:
             address = symbols[symbol]
-            offset = exepack.MK2_HEADER_SIZE + address - 0x0100
+            offset = exepack.HEADER_SIZE + address - 0x0100
             entries[address] = (symbol, image[offset:offset + 8])
         z.hid.hid_queue.extend(
             ("/system/tui_test.exe %s\r" % mode).encode("ascii"))
@@ -1614,7 +1614,7 @@ class TestTuiMouse(TuiSimBase):
             self.fail("%s has not been built" % TUI_MPROBE_EXE)
         first = MPROBE_QUEUED + MPROBE_EVENTS + MPROBE_MOTION + MPROBE_MENU1
         symbols = read_symbols(os.path.join(
-            ROOT, "build-mk2", "sys", "user", "tui_mprobe", "tui_mprobe.map"))
+            ROOT, "build", "sys", "user", "tui_mprobe", "tui_mprobe.map"))
 
         def start(z):
             z.ioc_peer.mouse_reports.extend(first)

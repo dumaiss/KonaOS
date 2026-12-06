@@ -1,9 +1,7 @@
 /* Simulator performance probe: ordinary SDK calls, controlled by the host. */
 #include "kos.h"
 #include "kos/sound.h"
-#if defined(KOS_BOARD_MK2)
 #include "zones.h"
-#endif
 
 unsigned int perf_size, perf_items, perf_result;
 unsigned int perf_address, perf_length;
@@ -63,8 +61,7 @@ void perf_sound_write(void)
 	perf_result = sound_write(perf_sound,
 		(const struct ksound_write *)perf_address, perf_length);
 }
-#if defined(KOS_BOARD_MK2)
-/* Zephyr-80 Mk2: two prepared views of a 16 KiB object in the data zone
+/* Zephyr-80: two prepared views of a 16 KiB object in the data zone
  * `view` (8000h-BFFFh), its two halves' first page each. */
 struct kview perf_view, perf_view2;
 void perf_far_open(void) { perf_result = vopen(&perf_view); }
@@ -77,24 +74,15 @@ void perf_view_back(void)
 {
 	perf_result = vreplace(&perf_view2, &perf_view);
 }
-#else
-void perf_far_open(void) { (void)aperture_open((unsigned char)perf_token); }
-void perf_far_close(void) { aperture_close(0u); }
-#endif
 
 int main(void)
 {
 	perf_sound = sound_open(0u);
-#if defined(KOS_BOARD_MK2)
 	perf_object = (unsigned int)xalloc(2u, KOS_XMEM_FLAG_UNITS);
 	(void)xview(perf_object, 0ul, 0x4000u, ZONE_VIEW, &perf_view);
 	(void)xview(perf_object, 0x2000ul, 0x2000u, ZONE_VIEW, &perf_view2);
 	perf_far_address = (unsigned int)perf_view.ptr;
 	perf_token = perf_view.id;
-#else
-	perf_object = (unsigned int)xalloc(16384u, KOS_XMEM_FLAG_MAPPABLE);
-	perf_token = (unsigned int)xmap(perf_object, &perf_far_address);
-#endif
 	perf_ready();
 	for (;;) { __asm halt __endasm; }
 }

@@ -25,7 +25,6 @@ KOS_MODULES  := $(MODULES)
 KOS_RULES    := $(KOS_SDK_ROOT)/exe.mk mk/kos.mk
 # The OS build's board: the SDK members and every program are built for
 # it (mk/kos.mk).
-KOS_BOARD    := $(BOARD)
 
 EXE_SDK_BUILD := $(KOS_BUILD)/user/sdk
 EXE_CRT0      := $(EXE_SDK_BUILD)/crt0.rel
@@ -51,7 +50,7 @@ $(EXE_SDK_BUILD)/%.rel: $(KOS_SDK_SRC)/%.asm $(EXE_HEADERS)
 	$(SDASZ80) $(EXE_ASFLAGS) -o $@ $<
 
 # Startup includes the shared argument and exit runtime.
-$(EXE_CRT0): $(KOS_SDK_SRC)/mk2/crt0.asm $(KOS_SDK_SRC)/crt0.asm
+$(EXE_CRT0): $(KOS_SDK_SRC)/crt0.asm
 	@mkdir -p $(dir $@)
 	$(SDASZ80) $(EXE_ASFLAGS) -o $@ $<
 
@@ -72,7 +71,7 @@ KOS_SDK_C_SRC := args.c fs.c truncate.c ipc.c exec.c console_io.c console_line.c
     klibc/printf.c klibc/sdcc_arith.c klibc/sdcc_arith_signed.c \
     view.c
 KOS_SDK_ASM_SRC := gate.asm ipcgate.asm diaggate.asm nsgate.asm \
-    mk2/vcall.asm mk2/segstart.asm mk2/viewgate.asm mk2/bcall.asm sdcc_calls.asm event_entry.asm sound_out.asm serial_io.asm joy_read.asm idle_halt.asm \
+    vcall.asm segstart.asm viewgate.asm bcall.asm sdcc_calls.asm event_entry.asm sound_out.asm serial_io.asm joy_read.asm idle_halt.asm \
     klibc/strlen.asm klibc/strcmp.asm klibc/strncmp.asm klibc/strchr.asm \
     klibc/memcpy.asm klibc/memmove.asm klibc/memset.asm klibc/memcmp.asm \
     klibc/divmod.asm klibc/sdcc_arith16.asm klibc/mul.asm \

@@ -1,7 +1,7 @@
 """Differential test of the Z80 assembly Z-machine core in West of House.
 
-West of House (../WestOfHouse/app, built against the current Mk2 SDK)
-runs on the Mk2 production image in the simulator through the acceptance
+West of House (../WestOfHouse/app, built against the current SDK)
+runs on the production image in the simulator through the acceptance
 walkthrough (`/fs/woh.exe /fs/WOH.KPR`, space, look, inventory, north) and
 then libzvm's 21-command list (libzvm/tests/test_compact_story.c).
 libzvm's C core plays the same story through the same inputs on the host
@@ -158,7 +158,7 @@ class TestZvmCore(unittest.TestCase):
     def test_walkthrough_and_command_list_equal_the_oracle(self):
         for path in (W.IMAGE, W.EXE, W.MAP, W.ARCHIVE, STORY):
             if not path.is_file():
-                self.fail("build Mk2 and WestOfHouse/app first: %s" % path)
+                self.fail("build and WestOfHouse/app first: %s" % path)
         data = STORY.read_bytes()
         static = (data[0x0E] << 8) | data[0x0F]
         inputs = WALK + COMMANDS
@@ -185,7 +185,7 @@ class TestZvmCore(unittest.TestCase):
                           bytes(b for c, b in self.partial if c == 0).decode("latin-1")))
 
     def target_epochs(self, tmp, static, inputs, count):
-        replay = board_replay("mk2", {}, tmp)
+        replay = board_replay({}, tmp)
         z = replay.make_cpu()
         z.vdp_peer.frame_period = 10_000_000 // 60
         z.sound_peer = SoundPeer()

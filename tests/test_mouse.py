@@ -50,11 +50,11 @@ VFS_H = os.path.join(ROOT, "kernel", "vfs", "vfs.h")
 IPC_C = os.path.join(ROOT, "kernel", "ipc", "ipc.c")
 HID_JSON = os.path.join(ROOT, "drivers", "hid", "hid.json")
 HID_H = os.path.join(ROOT, "drivers", "hid", "hid_driver.h")
-MODULES = os.path.join(ROOT, "build-mk2", "sys", "modules")
+MODULES = os.path.join(ROOT, "build", "sys", "modules")
 HID_MOD = os.path.join(MODULES, "hid.mod")
 PLAN = os.path.join(MODULES, "drivers.plan.json")
-MOUSE_EXE = os.path.join(ROOT, "build-mk2", "sys", "user", "mouse.exe")
-MOUSE_MAP = os.path.join(ROOT, "build-mk2", "sys", "user", "mouse", "mouse.map")
+MOUSE_EXE = os.path.join(ROOT, "build", "sys", "user", "mouse.exe")
+MOUSE_MAP = os.path.join(ROOT, "build", "sys", "user", "mouse", "mouse.map")
 
 # The script: one entry per CMD_HID_MOUSE the controller answers, a
 # (flags, buttons, pressed, dx, dy, wheel) report or a fault.  Flags 3 is

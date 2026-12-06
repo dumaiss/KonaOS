@@ -1,5 +1,5 @@
 /*
- * KonaOS native object and namespace syscall bodies.
+ * KonaOS object and namespace syscall bodies.
  *
  * The cold half of the object lifecycle (architecture 4.9, 4.10 and
  * 6.2): SYS_BIND, SYS_CALL, SYS_UNBIND, SYS_NS_ENUM, SYS_CHDIR and
@@ -8,7 +8,7 @@
  * against the caller's CWD and hands the canonical absolute path to the VFS
  * root router (kernel/vfs/router.c).  The namespace enumeration writes
  * entries
- * into the caller buffer window through the checked bank copy gate.
+ * into the caller buffer window through the checked page-copy path.
  *
  * The object family runs at the outermost call level: when the resolved
  * handle names a `/fs` object, the FS provider is entered as plain C
@@ -36,7 +36,7 @@
 #include "object.h"
 
 /**
- * Convert caller-supplied negative native status to its positive low-byte
+ * Convert caller-supplied negative status to its positive low-byte
  * KOS_E* representation using unsigned subtraction. Not a container-error
  * classifier.
  */
@@ -47,7 +47,7 @@ static uint8_t object_errno_of(int result)
 }
 
 /**
- * Publish a negative native VFS/provider result as carried KOS_E* through
+ * Publish a negative VFS/provider result as carried KOS_E* through
  * object_errno_of; caller ensures result is negative.
  */
 static void object_fail(int result)
@@ -91,7 +91,7 @@ int kos_object_copy_path(uint16_t addr, uint16_t length, char *out)
 		if (chunk > KOS_SYSCALL_STAGE_SIZE) {
 			chunk = KOS_SYSCALL_STAGE_SIZE;
 		}
-		if (kos_syscall_bank_read((uint16_t)(addr + done),
+		if (kos_syscall_copy_from_caller((uint16_t)(addr + done),
 					  chunk) != 0u) {
 			return -KOS_EFAULT;
 		}
@@ -131,7 +131,7 @@ int object_normalize_path(uint16_t addr, uint16_t length)
 
 /**
  * Validate block, hold path workspace through normalize and VFS bind, then
- * release it on either outcome. Publish native error or owned handle; only
+ * release it on either outcome. Publish error or owned handle; only
  * success writes returned type/reserved fields. VFS controls provider
  * binding/rollback.
  */
@@ -162,7 +162,7 @@ static void object_bind(uint16_t block)
 }
 
 /**
- * Validate block and ask VFS to release current pid handle, publishing native
+ * Validate block and ask VFS to release current pid handle, publishing
  * error or zero. Provider close status/handle lifetime follow VFS; no caller
  * buffer copy or local allocation.
  */
@@ -186,7 +186,7 @@ static void object_unbind(uint16_t block)
 /**
  * Validate block/output capacity, normalize path under workspace, release
  * path view, then enumerate through provider with caller page-zero identity
- * and actual caller mapping. Publish cookie/count only on success; native
+ * and actual caller mapping. Publish cookie/count only on success;
  * errors pass through. Output can be partially provider-written before
  * failure; normalized workspace storage is serialized nucleus state.
  */
@@ -211,7 +211,7 @@ static void object_ns_enum(uint16_t block)
 		return;
 	}
 	cookie = args->cookie;
-	result = vfs_ns_enum(kos_syscall_buffer_bank(args->out),
+	result = vfs_ns_enum(process_current_page0(),
 			     VFS_WS_NORM_A, &cookie, args->out,
 			     args->out_size, &count);
 	if (result < 0) {
@@ -265,7 +265,7 @@ static void object_call(uint16_t block)
 /**
  * Hold path workspace through normalize, provider directory check and CWD
  * store. Store only if provider confirms traversal; false directory result
- * becomes ENOTDIR. Release workspace before publishing native result. No
+ * becomes ENOTDIR. Release workspace before publishing result. No
  * directory handle is retained.
  */
 static void object_chdir(uint16_t block)
@@ -334,7 +334,7 @@ static void object_getcwd(uint16_t block)
 			kos_user_copy_staging[i] =
 				(uint8_t)cwd[done + i];
 		}
-		if (kos_syscall_bank_write((uint16_t)(args->buffer + done),
+		if (kos_syscall_copy_to_caller((uint16_t)(args->buffer + done),
 					   chunk) != 0u) {
 			kos_syscall_error(KOS_EFAULT);
 			return;

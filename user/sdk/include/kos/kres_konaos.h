@@ -48,7 +48,7 @@ extern const struct kres_cache kres_cache_xmem;
 /* The catalog cache in an XMEM object (kres_cache_catalog): `ctx` is
  * a struct kres_xspan naming the object and the cache's first byte in
  * it; kres_catalog_bytes gives the size to allocate.  kres_span_xmem
- * reaches it by xread/xwrite.  On Zephyr-80 Mk 2 kres_span_xview also
+ * reaches it by xread/xwrite.  On Zephyr-80 kres_span_xview also
  * shows it through views the span prepares in the caller's data zone
  * `zone` (one at a time, with close/free attempted before return), so the cache
  * is built in place: the catalog read straight into the object in
@@ -57,7 +57,7 @@ extern const struct kres_cache kres_cache_xmem;
 /**
  * Caller-owned XMEM cache context borrowing handle/base/zone. Start with no
  * owned view; map overwrites view metadata and unmap attempts close/free.
- * Caller bounds native 24-bit base arithmetic and object capacity and
+ * Caller bounds 24-bit base arithmetic and object capacity and
  * retains object through cache use.
  */
 struct kres_xspan {
@@ -79,7 +79,7 @@ extern const struct kres_span kres_span_xmem;
  */
 extern const struct kres_span kres_span_xview;
 
-/* The stepwise loader into an XMEM object (Zephyr-80 Mk 2): `length`
+/* The stepwise loader into an XMEM object (Zephyr-80): `length`
  * bytes of `r` from `offset` go to the object `handle` from byte `at`,
  * through a view the loader prepares in the caller's data zone `zone`.
  * Each step opens the view, reads and closes it (it never crosses the
@@ -131,7 +131,7 @@ struct kres_xload {
  * @param[in] handle Live caller-owned XMEM object; this operation does not
  * free the object.
  * @param[in] at Destination/source object byte offset as declared;
- * base+extent must not wrap native 24-bit bounds.
+ * base+extent must not wrap 24-bit bounds.
  * @param[in] zone Caller-reserved DATA zone for temporary view activation.
  * @param[in] flags Only the documented open/policy/window flags for this
  * operation.
@@ -171,7 +171,7 @@ int kres_xload_show(struct kres_xload *x, uint16_t max,
  * @param[in] handle Live caller-owned XMEM object; this operation does not
  * free the object.
  * @param[in] at Destination/source object byte offset as declared;
- * base+extent must not wrap native 24-bit bounds.
+ * base+extent must not wrap 24-bit bounds.
  * @param[in] max Destination byte capacity; resource length must also fit
  * 32767.
  * @param[in] zone Caller-reserved DATA zone for temporary view activation.

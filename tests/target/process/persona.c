@@ -1,4 +1,4 @@
-/* KonaOS SYS_PERSONALITY probe (test only, Zephyr-80 Mk2).
+/* KonaOS SYS_PERSONALITY probe (test only, Zephyr-80).
  *
  * Builds a 64 KiB space from one 8-unit object, each page tagged with
  * its own fill byte at its first and last 256 bytes,
@@ -10,7 +10,7 @@
  *
  * `persona go` then takes the RT interrupt (a lone RETN in the RT region,
  * 1 kHz) and makes the call: it does not return.
- * tests/test_mk2_personality.py checks both runs.
+ * tests/test_personality.py checks both runs.
  */
 
 #include "kos.h"

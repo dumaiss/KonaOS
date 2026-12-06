@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""Pack, validate and inspect native format4 executables.
+"""Pack, validate and inspect format4 executables.
 
-The 40-byte KEX2 header carries ABI2, board1, primary image geometry,
+The 40-byte KEX2 header carries ABI3, board1, primary image geometry,
 four zone bytes, stack_top and a reserved word. Sixteen-byte segment rows
 name CODE/DATA objects, their zone, payload, link base and zero flags.
 Checks mirror kernel/process/exec.c in validation order.
 
 Usage:
-    exepack.py pack MANIFEST OUTPUT [--objdir DIR] [--report FILE] [--board mk2]
-    exepack.py validate IMAGE [--board mk2]
-    exepack.py dump IMAGE [--board mk2]
-    exepack.py get MANIFEST image_size|bss_size|stack_size [--board mk2]
+    exepack.py pack MANIFEST OUTPUT [--objdir DIR] [--report FILE]
+    exepack.py validate IMAGE
+    exepack.py dump IMAGE
+    exepack.py get MANIFEST image_size|bss_size|stack_size
     exepack.py zones SPEC HEADER [--overlays SPEC] [--datasegs SPEC]
 
 Manifest format is exe-v2. Primary bytes come from linked IHX/map inputs;
@@ -32,7 +32,7 @@ import ihx  # noqa: E402  (parse_ihx, parse_map_symbols)
 MAGIC = b"KEX2"
 FLAGS_NONE = 0
 # The header's board field (formats/include/exe.h EXE_BOARD_*).
-BOARDS = {"mk2": 1}
+BOARDS = {"zephyr80": 1}
 BOARD_NAMES = {value: name for name, value in BOARDS.items()}
 SEGMENT_ENTRY_SIZE = 16
 LOAD_BASE = 0x0100
@@ -47,12 +47,12 @@ ZONES_MAX = 4
 ZONE_PAGES = 6                  # logical pages 1..6 may hold a zone
 ZONE_USE_DATA = 1
 MAX_SEGMENTS = 8
-# The Zephyr-80 Mk2 container (formats/include/exe.h EXE_MK2_*): format 4,
-# ABI 2, a 40-byte header ending in stack_top and a reserved word, rows
+# The Zephyr-80 container (formats/include/exe.h EXE_*): format 4,
+# ABI 3, a 40-byte header ending in stack_top and a reserved word, rows
 # with a zone byte and a link base; CODE segments in CODE zones.
-MK2_FORMAT_VERSION = 4
-MK2_ABI_VERSION = 2
-MK2_HEADER_SIZE = 40
+FORMAT_VERSION = 4
+ABI_VERSION = 3
+HEADER_SIZE = 40
 ZONE_USE_CODE = 2
 ZONE_USES = {"data": ZONE_USE_DATA, "code": ZONE_USE_CODE}
 SEG_MAX_BYTES = 0xFFFF
@@ -61,7 +61,7 @@ PAYLOAD_ALIGN = 4
 U32_MAX = 0xFFFFFFFF
 
 KIND_DATA = 2
-KIND_CODE = 3                   # Mk2 only
+KIND_CODE = 3                   # only
 
 
 # Result codes: kept value-identical with formats/include/exe.h; the
@@ -100,14 +100,14 @@ MANIFEST_KEYS = {
     "placement", "zones", "stack_top",
 }
 ZONE_MANIFEST_KEYS = {"id", "name", "first", "pages", "use"}
-# A Zephyr-80 Mk2 row: a CODE or bound DATA segment names its linked area
+# A Zephyr-80 row: a CODE or bound DATA segment names its linked area
 # pair and its zone id; a blob names its payload file.
-MK2_SEGMENT_MANIFEST_KEYS = {"id", "kind", "name", "zone", "input", "area",
+SYSTEM_SEGMENT_MANIFEST_KEYS = {"id", "kind", "name", "zone", "input", "area",
                              "bss_area", "bss_size"}
 
 
 class ExeError(Exception):
-    """Native executable refusal with a mutable EXE_EXEC_ERR_* boundary name.
+    """executable refusal with a mutable EXE_EXEC_ERR_* boundary name.
 
     code and the Exception message live with the exception. Host pack/validate
     callers use code for target-parity reporting; no automatic status conversion."""
@@ -136,7 +136,7 @@ def align(value, boundary):
 # --- header construction / parsing ---------------------------------------
 
 def build_header(fields):
-    """Serialize fields into the 40-byte little-endian native header.
+    """Serialize fields into the 40-byte little-endian header.
 
     Args:
         fields: Borrowed complete header mapping; magic is four bytes and zones
@@ -174,7 +174,7 @@ def build_header(fields):
     header += bytes(fields["zones"])
     header += (fields["stack_top"] & 0xFFFF).to_bytes(2, "little")
     header += (fields["reserved"] & 0xFFFF).to_bytes(2, "little")
-    assert len(header) == MK2_HEADER_SIZE
+    assert len(header) == HEADER_SIZE
     return bytes(header)
 
 
@@ -197,34 +197,34 @@ def build_segment_row(row):
     return bytes(data)
 
 
-def base_fields_mk2():
-    """Return a fresh minimal native-header field dictionary.
+def base_fields():
+    """Return a fresh minimal header field dictionary.
 
     Geometry describes a four-byte image and four-byte BSS, no rows/zones, and
     a 16-byte stack ending at E000h; this does not return actual payload bytes."""
     return {
         "magic": MAGIC,
-        "format_version": MK2_FORMAT_VERSION,
-        "abi_version": MK2_ABI_VERSION,
+        "format_version": FORMAT_VERSION,
+        "abi_version": ABI_VERSION,
         "flags": FLAGS_NONE,
-        "board": BOARDS["mk2"],
-        "header_size": MK2_HEADER_SIZE,
+        "board": BOARDS["zephyr80"],
+        "header_size": HEADER_SIZE,
         "segment_count": 0,
         "total_segment_pages": 0,
         "image_size": 4,
         "bss_size": 4,
         "entry_offset": 0,
         "stack_size": 16,
-        "segment_table_offset": MK2_HEADER_SIZE + 4,
-        "primary_payload_offset": MK2_HEADER_SIZE,
-        "file_size": MK2_HEADER_SIZE + 4,
+        "segment_table_offset": HEADER_SIZE + 4,
+        "primary_payload_offset": HEADER_SIZE,
+        "file_size": HEADER_SIZE + 4,
         "zones": (0, 0, 0, 0),
         "stack_top": STACK_TOP,
         "reserved": 0,
     }
 
 
-def base_segment_row_mk2():
+def base_segment_row():
     """Return a fresh one-byte unbound DATA row with zero payload offset.
 
     The caller must assign a real nonoverlapping file offset before validation."""
@@ -241,17 +241,16 @@ def base_segment_row_mk2():
     }
 
 
-def parse_header(data, board=None):
-    """Return native header fields decoded from borrowed data bytes.
+def parse_header(data):
+    """Return header fields decoded from borrowed data bytes.
 
-    board must be None or mk2; unknown values raise EXE_EXEC_ERR_BOARD. Fewer
+    Fewer
     than 40 bytes raise EXE_EXEC_ERR_FILESIZE before indexing. Other header
     values are decoded without validation. Inputs are unchanged."""
-    require_board(board)
-    if len(data) < MK2_HEADER_SIZE:
+    if len(data) < HEADER_SIZE:
         raise ExeError("EXE_EXEC_ERR_FILESIZE",
                        "file is %d bytes, shorter than the %d-byte header"
-                       % (len(data), MK2_HEADER_SIZE))
+                       % (len(data), HEADER_SIZE))
     fields = parse_header_prefix(data)
     fields["stack_top"] = data[36] | (data[37] << 8)
     fields["reserved"] = data[38] | (data[39] << 8)
@@ -307,20 +306,12 @@ def parse_segment_row(data, offset=0):
     }
 
 
-def require_board(board):
-    """Return None for board None/mk2; otherwise raise EXE_EXEC_ERR_BOARD."""
-    if board not in (None, "mk2"):
-        raise ExeError("EXE_EXEC_ERR_BOARD", "unknown board %r" % board)
-
-
-def validate_fields(fields, file_size, board=None):
-    """Return the first native header violation name, or None when admitted.
+def validate_fields(fields, file_size):
+    """Return the first header violation name, or None when admitted.
 
     fields is a borrowed decoded mapping; file_size is actual byte length.
-    board None/mk2 selects the same native checks; another value raises ExeError.
     No field mutation; missing keys/type mismatches propagate ordinary errors."""
-    require_board(board)
-    return _validate_fields_mk2(fields, file_size)
+    return _validate_fields(fields, file_size)
 
 
 def overlap(a, a_size, b, b_size):
@@ -330,11 +321,11 @@ def overlap(a, a_size, b, b_size):
     return bool(a_size and b_size and a < b + b_size and b < a + a_size)
 
 
-def _validate_fields_mk2(fields, file_size):
+def _validate_fields(fields, file_size):
     """Return the target-ordered first header refusal, or None.
 
     Args:
-        fields: Borrowed complete decoded native header mapping.
+        fields: Borrowed complete decoded header mapping.
         file_size: Actual container size in bytes.
     Returns:
         str or None: EXE_EXEC_ERR_* key; does not raise ExeError itself.
@@ -351,15 +342,15 @@ def _validate_fields_mk2(fields, file_size):
     # Phase 1: Preserve target identity/basic-header refusal order.
     if fields["magic"] != MAGIC:
         return "EXE_EXEC_ERR_MAGIC"
-    if fields["format_version"] != MK2_FORMAT_VERSION:
+    if fields["format_version"] != FORMAT_VERSION:
         return "EXE_EXEC_ERR_FORMAT"
-    if fields["abi_version"] != MK2_ABI_VERSION:
+    if fields["abi_version"] != ABI_VERSION:
         return "EXE_EXEC_ERR_ABI"
     if fields["flags"] != FLAGS_NONE:
         return "EXE_EXEC_ERR_FLAGS"
-    if fields["board"] != BOARDS["mk2"]:
+    if fields["board"] != BOARDS["zephyr80"]:
         return "EXE_EXEC_ERR_BOARD"
-    if fields["header_size"] != MK2_HEADER_SIZE or fields["reserved"] != 0:
+    if fields["header_size"] != HEADER_SIZE or fields["reserved"] != 0:
         return "EXE_EXEC_ERR_HEADER"
     if fields["image_size"] == 0:
         return "EXE_EXEC_ERR_IMAGE"
@@ -380,9 +371,9 @@ def _validate_fields_mk2(fields, file_size):
     primary = fields["primary_payload_offset"]
     payload_end = primary + fields["image_size"]
     if (payload_end > U32_MAX or payload_end > file_size or
-            primary < MK2_HEADER_SIZE):
+            primary < HEADER_SIZE):
         return "EXE_EXEC_ERR_FILESIZE"
-    if (overlap(table, table_size, 0, MK2_HEADER_SIZE) or
+    if (overlap(table, table_size, 0, HEADER_SIZE) or
             overlap(table, table_size, primary, fields["image_size"])):
         return "EXE_EXEC_ERR_SEG_TABLE"
     # Phase 3: Check permanent image/BSS against logical stack ownership.
@@ -408,7 +399,7 @@ def _validate_fields_mk2(fields, file_size):
     return None
 
 
-def validate_segments_mk2(fields, rows):
+def validate_segments(fields, rows):
     """Return (first refusal,row_index), or (None,None) for admitted rows.
 
     Args:
@@ -440,7 +431,7 @@ def validate_segments_mk2(fields, rows):
                 end > fields["file_size"]):
             return "EXE_EXEC_ERR_SEGMENT", index
         # Phase 2: Compare against metadata, primary and previously owned payloads.
-        own = [(0, MK2_HEADER_SIZE),
+        own = [(0, HEADER_SIZE),
                (fields["segment_table_offset"],
                 fields["segment_count"] * SEGMENT_ENTRY_SIZE),
                (fields["primary_payload_offset"], fields["image_size"])]
@@ -811,7 +802,7 @@ def initialized_symbols(symbols, limit=4):
 
     symbols is a borrowed map dictionary. limit (default 4) bounds underscore
     names selected after lexical sorting; a final '(+N more)' counts all other
-    inside symbols. Missing/empty area gives an empty list. No mutation. Native
+    inside symbols. Missing/empty area gives an empty list. No mutation.
     startup does not copy _INITIALIZER into _INITIALIZED; pack refuses either."""
     names = []
     start = symbols.get("s__INITIALIZED")
@@ -840,10 +831,9 @@ def geometry(fields):
     }
 
 
-def validate_image(data, board=None):
-    """Validate borrowed complete native bytes and return (fields,geometry).
+def validate_image(data):
+    """Validate borrowed complete bytes and return (fields,geometry).
 
-    board None/mk2 accepts the same native format; other values raise ExeError.
     fields is new and includes parsed rows. ExeError carries the first target
     header/row refusal; inputs remain unchanged. No payload decoding or file I/O.
     Algorithm:
@@ -852,17 +842,15 @@ def validate_image(data, board=None):
         pairwise ownership/page totals. Attach rows and derive geometry on success;
         failures abandon local metadata without external effects."""
     # Phase 1: Decode and admit header before trusting its table geometry.
-    require_board(board)
-    target = "mk2"
-    fields = parse_header(data, target)
-    code = validate_fields(fields, len(data), target)
+    fields = parse_header(data)
+    code = validate_fields(fields, len(data))
     if code is not None:
         raise ExeError(code, "%s (file %d bytes)" % (code, len(data)))
     # Phase 2: Decode and validate ordered rows and their aggregate page count.
     rows = [parse_segment_row(data, fields["segment_table_offset"] +
                               index * SEGMENT_ENTRY_SIZE)
             for index in range(fields["segment_count"])]
-    code, index = validate_segments_mk2(fields, rows)
+    code, index = validate_segments(fields, rows)
     if code is not None:
         raise ExeError(code, "%s (%s)" % (
             code, "page total" if index is None
@@ -886,17 +874,16 @@ def _non_negative_int(value):
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
-def load_manifest(path, board="mk2"):
-    """Read path JSON and return the native exe-v2 manifest after shape checks.
+def load_manifest(path):
+    """Read path JSON and return the exe-v2 manifest after shape checks.
 
-    board defaults mk2 and permits None. Reads one file; writes none. ExeError
+    Reads one file; writes none. ExeError
     wraps read/JSON errors and rejects unknown/missing keys, nonnegative-integer
     geometry, invalid scratch, segment/zone shapes and stack_top type. Scratch
     size accepts positive bool because its check uses isinstance(int). Zone page
     relationships and complete linked geometry are deferred to pack. Returned
     JSON containers are newly owned by the caller; name/input/map/entry types
     are not fully validated here."""
-    require_board(board)
     try:
         manifest = json.loads(Path(path).read_text())
     except OSError as exc:
@@ -930,7 +917,7 @@ def load_manifest(path, board="mk2"):
                 or scratch["size"] <= 0):
             raise ExeError("EXE_EXEC_ERR_ARG",
                            "manifest 'scratch' must be {symbol, size>0}")
-    _validate_mk2_segment_manifest(manifest.get("segments"))
+    _validate_segment_manifest(manifest.get("segments"))
     top = manifest.get("stack_top", STACK_TOP)
     if not _non_negative_int(top):
         raise ExeError("EXE_EXEC_ERR_ARG",
@@ -940,7 +927,7 @@ def load_manifest(path, board="mk2"):
     return manifest
 
 
-def _validate_mk2_segment_manifest(segments):
+def _validate_segment_manifest(segments):
     """Validate borrowed optional segment declarations without changing them.
 
     Return None; None means no rows. Raise ExeError for non-list, more than eight
@@ -965,7 +952,7 @@ def _validate_mk2_segment_manifest(segments):
         label = "segment %d" % (index + 1)
         if not isinstance(segment, dict):
             raise ExeError("EXE_EXEC_ERR_ARG", "%s must be an object" % label)
-        unknown = set(segment) - MK2_SEGMENT_MANIFEST_KEYS
+        unknown = set(segment) - SYSTEM_SEGMENT_MANIFEST_KEYS
         if unknown:
             raise ExeError("EXE_EXEC_ERR_ARG",
                            "unknown %s keys: %s"
@@ -977,11 +964,8 @@ def _validate_mk2_segment_manifest(segments):
         kind = segment.get("kind")
         if kind not in ("CODE", "DATA"):
             raise ExeError("EXE_EXEC_ERR_SEG_KIND",
-                           "%s kind %r: a Zephyr-80 Mk2 row is CODE or DATA"
-                           "%s" % (label, kind,
-                                   "; FAR_CODE is the Zephyr-80 far layout "
-                                   "(declare OVERLAYS=)"
-                                   if kind == "FAR_CODE" else ""))
+                           "%s kind %r: a segment is CODE or DATA"
+                           % (label, kind))
         # Phase 3: Require linked area/zone metadata or unbound payload/BSS inputs.
         if "area" in segment or kind == "CODE":
             for key in ("area", "bss_area"):
@@ -1093,7 +1077,7 @@ def _resolve(raw, manifest_path, objdir):
 # --- packing ----------------------------------------------------------------
 
 
-# --- the Zephyr-80 Mk2 container ---------------------------------------------
+# --- the Zephyr-80 container ---------------------------------------------
 
 def area_streams(mem, symbols, objects=None):
     """Separate linked multi-write bytes into new per-area address dictionaries.
@@ -1268,16 +1252,14 @@ def _check_runs(runs, symbols, segment_areas):
                            % (an, bn, b0, min(a1, b1) - 1))
 
 
-def pack(manifest_path, out_path, objdir=None, report_path=None,
-         board="mk2"):
-    """Build, validate and publish a native format-4 executable plus optional report.
+def pack(manifest_path, out_path, objdir=None, report_path=None):
+    """Build, validate and publish a format-4 executable plus optional report.
 
     Args:
         manifest_path: exe-v2 schema JSON path.
         out_path: Output executable path; parent directories are created.
         objdir: Optional input base; otherwise use manifest directory.
         report_path: Optional JSON report path, published after executable.
-        board: mk2/None; any other value is refused.
     Returns:
         dict: Deterministic geometry/hash/report facts (including output path).
     Raises:
@@ -1303,8 +1285,7 @@ def pack(manifest_path, out_path, objdir=None, report_path=None,
 
     See docs/exe-format.md for architecture and docs/sdk.md#71-zones for placement."""
     # Phase 1: Read and validate manifest, linked inputs, zone and stack geometry.
-    require_board(board)
-    manifest = load_manifest(manifest_path, "mk2")
+    manifest = load_manifest(manifest_path)
     ihx_path = _resolve(manifest["input"], manifest_path, objdir)
     map_path = _resolve(manifest["map"], manifest_path, objdir)
     if not ihx_path.is_file():
@@ -1447,7 +1428,7 @@ def pack(manifest_path, out_path, objdir=None, report_path=None,
     if placement.get("objects"):
         import exeplace
         problems = exeplace.verify(
-            objects, board="mk2",
+            objects,
             data_only=placement.get("data_only", ()))
         if problems:
             raise ExeError("EXE_EXEC_ERR_ARG",
@@ -1458,13 +1439,13 @@ def pack(manifest_path, out_path, objdir=None, report_path=None,
     image = bytes(image)
 
     # Phase 4: Assign absolute aligned file offsets and serialize canonical sections.
-    table = MK2_HEADER_SIZE + image_size
+    table = HEADER_SIZE + image_size
     cursor = table + len(rows) * SEGMENT_ENTRY_SIZE
     for row in rows:
         cursor = align(cursor, PAYLOAD_ALIGN)
         row["payload_offset"] = cursor
         cursor += row["image_size"]
-    fields = base_fields_mk2()
+    fields = base_fields()
     fields.update({
         "segment_count": len(rows),
         "total_segment_pages": sum(segment_slots(r["image_size"],
@@ -1484,14 +1465,14 @@ def pack(manifest_path, out_path, objdir=None, report_path=None,
         output += payload
     assert len(output) == cursor
     # Phase 5: Apply loader parity checks to complete bytes before publication.
-    validate_image(bytes(output), "mk2")
+    validate_image(bytes(output))
 
     # Phase 6: Write executable first; later report failure does not roll it back.
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_bytes(output)
     result = {
-        "tool": "exepack.py", "format": "exe-v2", "board": "mk2",
+        "tool": "exepack.py", "format": "exe-v2", "board": "zephyr80",
         "name": manifest["name"], "output": str(out), "size": len(output),
         "sha256": hashlib.sha256(output).hexdigest(),
         "header": {key: (value.hex() if key == "magic" else value)
@@ -1524,13 +1505,13 @@ def pack(manifest_path, out_path, objdir=None, report_path=None,
     return result
 
 
-def dump(path, board=None):
+def dump(path):
     """Read and validate path, then return a multiline geometry/hash report string.
 
-    board None/mk2 selects native checks. ExeError/OSError propagate; no file is
+    ExeError/OSError propagate; no file is
     written and no output printed here. Rows retain table order in the report."""
     data = Path(path).read_bytes()
-    fields, geo = validate_image(data, board)
+    fields, geo = validate_image(data)
     image = data[fields["primary_payload_offset"]:
                  fields["primary_payload_offset"] + fields["image_size"]]
     lines = [
@@ -1569,12 +1550,12 @@ def dump(path, board=None):
     return "\n".join(lines)
 
 
-def get_field(manifest_path, field, board="mk2"):
+def get_field(manifest_path, field):
     """Read manifest_path and return image_size/bss_size/stack_size as an int.
 
-    board defaults mk2; invalid field raises EXE_EXEC_ERR_ARG after manifest
+    An invalid field raises EXE_EXEC_ERR_ARG after manifest
     validation. Read errors are translated by load_manifest; no output writes."""
-    manifest = load_manifest(manifest_path, board)
+    manifest = load_manifest(manifest_path)
     if field not in ("image_size", "bss_size", "stack_size"):
         raise ExeError("EXE_EXEC_ERR_ARG",
                        "get supports image_size, bss_size, stack_size")
@@ -1588,7 +1569,7 @@ def main(argv):
     ExeError. Argparse exits 2 for bad CLI input; filesystem and other unexpected
     errors propagate. Commands may write executable/report/header as documented
     by their helpers. The executable CLI description literal is retained even
-    though it says EXE v2; native output is format 4, manifest schema exe-v2."""
+    though it says EXE v2; output is format 4, manifest schema exe-v2."""
     parser = argparse.ArgumentParser(
         prog="exepack.py", description="KonaOS EXE v2 packer/validator")
     sub = parser.add_subparsers(dest="mode", required=True)
@@ -1600,27 +1581,24 @@ def main(argv):
                           help="base directory for manifest input paths")
     pack_cmd.add_argument("--report", default=None,
                           help="write a deterministic JSON report")
-    pack_cmd.add_argument("--board", default="mk2", choices=sorted(BOARDS),
-                          help="the CPU board the program is built for")
+
 
     for name in ("validate", "dump"):
         cmd = sub.add_parser(name, help="%s a .exe" % name)
         cmd.add_argument("image")
-        cmd.add_argument("--board", default=None, choices=sorted(BOARDS),
-                         help="validate with the native Mk2 loader contract")
+
 
     get_cmd = sub.add_parser("get", help="read one manifest layout field")
     get_cmd.add_argument("manifest")
     get_cmd.add_argument("field")
-    get_cmd.add_argument("--board", default="mk2", choices=sorted(BOARDS),
-                         help="the manifest board (default: mk2)")
+
 
     zones_cmd = sub.add_parser("zones",
                                help="write zones.h for a ZONES= option")
     zones_cmd.add_argument("zones")
     zones_cmd.add_argument("header")
     zones_cmd.add_argument("--overlays", default="",
-                           help="the OVERLAYS= option (Mk2 CODE segments)")
+                           help="the OVERLAYS= option (CODE segments)")
     zones_cmd.add_argument("--datasegs", default="",
                            help="the DATASEGS= option (bound DATA segments)")
 
@@ -1628,7 +1606,7 @@ def main(argv):
     try:
         if args.mode == "pack":
             result = pack(args.manifest, args.output, objdir=args.objdir,
-                          report_path=args.report, board=args.board)
+                          report_path=args.report)
             entry_address = result["entry"]["address"]
             print("exepack: %s -> %s (%d bytes, entry %04Xh, sha256 %s)"
                   % (args.manifest, args.output, result["size"],
@@ -1636,17 +1614,17 @@ def main(argv):
                      result["sha256"][:16]))
         elif args.mode == "validate":
             data = Path(args.image).read_bytes()
-            validate_image(data, args.board)
+            validate_image(data)
             print("exepack: %s OK (%d bytes, sha256 %s)"
                   % (args.image, len(data),
                      hashlib.sha256(data).hexdigest()))
         elif args.mode == "dump":
-            print(dump(args.image, args.board))
+            print(dump(args.image))
         elif args.mode == "zones":
             write_zones_header(args.zones, args.header, args.overlays,
                                args.datasegs)
         else:
-            print(get_field(args.manifest, args.field, args.board))
+            print(get_field(args.manifest, args.field))
     except ExeError as exc:
         print("exepack: %s: %s" % (reported_name(exc.code), exc),
               file=sys.stderr)

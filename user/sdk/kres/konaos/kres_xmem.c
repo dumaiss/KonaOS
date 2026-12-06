@@ -1,8 +1,8 @@
 /* KRES: the KonaOS edition's XMEM destinations (libkres member).
  *
  * The catalog cache's span over an XMEM object (xread/xwrite at the
- * caller's base offset; on Zephyr-80 Mk 2 also shown through a view, so
- * the cache is built in place), and on Zephyr-80 Mk 2 the stepwise loader's
+ * caller's base offset; on Zephyr-80 also shown through a view, so
+ * the cache is built in place), and on Zephyr-80 the stepwise loader's
  * XMEM destination: a view of the object prepared in the caller's data
  * zone, opened and closed inside every step (a zone's views stack, so
  * the loader leaves the zone as it found it between steps), prepared
@@ -20,12 +20,12 @@
 
 #include "kres_internal.h"
 
-/* Object offsets use the native 24-bit copy/view contract; callers bound base addition. */
+/* Object offsets use the 24-bit copy/view contract; callers bound base addition. */
 #define XSPAN_AT(x, offset) ((unsigned long)((x)->base + (offset)))
 
 /**
  * Copy the requested span bytes at base+offset through XMEM. Caller bounds
- * addition to the native 24-bit object range and supplies valid storage;
+ * addition to the 24-bit object range and supplies valid storage;
  * any nonnegative copy result becomes success, without an exact-length
  * check.
  */
@@ -40,7 +40,7 @@ static int span_xmem_get(void *ctx, uint32_t offset, void *dst,
 
 /**
  * Copy the requested span bytes at base+offset through XMEM. Caller bounds
- * addition to the native 24-bit object range and supplies valid storage;
+ * addition to the 24-bit object range and supplies valid storage;
  * any nonnegative copy result becomes success, without an exact-length
  * check.
  */

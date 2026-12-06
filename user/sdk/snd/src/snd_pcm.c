@@ -184,7 +184,7 @@ struct {
 	uint32_t samples;
 	uint32_t payload;
 /**
- * Private native parsed KPCM scalar layout shared with decoder: codec first,
+ * Private parsed KPCM scalar layout shared with decoder: codec first,
  * rate/samples/payload follow. Header reads can partially update fields before open refusal;
  * name stays in source and is reread. Not serialized as this struct.
  */

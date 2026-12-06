@@ -1,10 +1,8 @@
-/* KonaOS native monitor: startup, command input, info/help
+/* KonaOS monitor: startup, command input, info/help
  * commands, dispatch loop.
  *
- * See monitor.h for the command surface.  The monitor resolves its own
- * bank and the platform bank mask once at startup (SYS_DIAG_BANK_INFO),
- * prints a banner that includes a safe operator scratch address, then
- * dispatches edited 80-character command lines until Q exits through
+ * See monitor.h for the command surface. The monitor prints a banner
+ * with a safe operator scratch address, then dispatches edited 80-character command lines until Q exits through
  * SYS_EXIT.  Commands come from the console and, when the store
  * publishes a serial object at the lane name monitor.h documents, from
  * that lane as well; the reader and its echo routing are below.
@@ -17,8 +15,6 @@
 #include "status.h"
 #include "kos/protocol.h"
 
-unsigned char mon_bank;
-unsigned char mon_mask;
 unsigned char mon_line[MON_LINE_MAX];
 
 /* Safe one-byte operator scratch inside this program's BSS: `M`/`D` on
@@ -26,21 +22,16 @@ unsigned char mon_line[MON_LINE_MAX];
  * path without touching live monitor state. */
 static unsigned char mon_scratch;
 
-static const char mon_banner[] = "\r\nKonaOS native monitor\r\n";
+static const char mon_banner[] = "\r\nKonaOS monitor\r\n";
 static const char mon_prompt[] = "Z80> ";
-static const char mon_bank_label[] = "bank=";
 static const char mon_pid_label[] = " pid=";
 static const char mon_scratch_label[] = " scratch=";
 static const char mon_line_end[] = "\r\n";
-static const char mon_fail_diag[] =
-	"monitor: diagnostic drivers unavailable\r\n";
 
 static const char mon_help[] =
-	"R              system/bank/interrupt information\r\n"
-	"D addr len     dump monitor bank (16-byte rows)\r\n"
-	"DB bank addr len  dump bank 0-6\r\n"
-	"M addr value   set byte in monitor bank\r\n"
-	"MB bank addr value set byte in bank 0-6\r\n"
+	"R              system/process/interrupt information\r\n"
+	"D addr len     dump current memory (16-byte rows)\r\n"
+	"M addr value   set byte in current memory\r\n"
 	"I port         input port (10-FF)\r\n"
 	"O port value   output port (10-FF)\r\n"
 	"X path [tail]  run a EXE from /system\r\n"
@@ -253,23 +244,6 @@ void mon_put_hex16(unsigned int value)
 	console_puts(digits);
 }
 
-unsigned char mon_scan_bank(char **cursor, unsigned char *bank)
-{
-	unsigned int value;
-
-	if (!zrt_parse_hex8(cursor, &value)) {
-		return 0;
-	}
-	if (value > 7u) {
-		return 0;
-	}
-	if ((mon_mask & (unsigned char)(1u << (unsigned char)value)) == 0) {
-		return 0; /* mask bit clear: not a valid application bank */
-	}
-	*bank = (unsigned char)value;
-	return 1;
-}
-
 static void mon_put_u8_dec(unsigned int value)
 {
 	char digits[4];
@@ -331,16 +305,8 @@ void mon_cmd_info(char *cursor)
 	}
 	console_puts("system: abi ");
 	mon_put_hex8(sysinfo.abi);
-	console_puts(" app ");
-	mon_put_hex8(sysinfo.app_mode);
-	console_puts(" os ");
-	mon_put_hex8(sysinfo.os_mode);
 	console_puts(" common ");
 	mon_put_hex16(sysinfo.common_base);
-	console_puts(" kernel-bank ");
-	mon_put_hex8(sysinfo.kernel_bank);
-	console_puts(" romfs ");
-	mon_put_hex8(sysinfo.romfs_first_page);
 	console_puts(mon_line_end);
 
 	if (getinfo(&info) != KOS_GETINFO_SIZE) {
@@ -349,16 +315,10 @@ void mon_cmd_info(char *cursor)
 	}
 	console_puts("process: pid ");
 	mon_put_u8_dec(info.pid);
-	console_puts(" bank ");
-	mon_put_u8_dec(info.bank);
+	console_puts(" page0 ");
+	mon_put_u8_dec(info.page0);
 	console_puts(" flags ");
 	mon_put_hex16(info.flags);
-	console_puts(mon_line_end);
-
-	console_puts("bank: current ");
-	mon_put_hex8(mon_bank);
-	console_puts(" mask ");
-	mon_put_hex8(mon_mask);
 	console_puts(mon_line_end);
 
 	/* The interrupt executive's dispatch counters: which source last
@@ -381,8 +341,6 @@ static void mon_print_banner(void)
 	struct kos_info_record info;
 
 	console_puts(mon_banner);
-	console_puts(mon_bank_label);
-	mon_put_hex8(mon_bank);
 	if (getinfo(&info) == KOS_GETINFO_SIZE) {
 		console_puts(mon_pid_label);
 		mon_put_u8_dec(info.pid);
@@ -402,6 +360,10 @@ static void mon_dispatch(char *cursor)
 		return; /* empty line: just reprompt */
 	}
 	++cursor;
+	if (*cursor != '\0' && *cursor != ' ' && *cursor != '\t') {
+		zrt_status_err_command();
+		return;
+	}
 	if (command >= 'a' && command <= 'z') {
 		command = (unsigned char)(command - 'a' + 'A');
 	}
@@ -414,18 +376,10 @@ static void mon_dispatch(char *cursor)
 		mon_cmd_info(cursor);
 		break;
 	case 'D':
-		if (*cursor == 'B' || *cursor == 'b') {
-			mon_cmd_mem(cursor + 1, 1, 0);
-		} else {
-			mon_cmd_mem(cursor, 0, 0);
-		}
+		mon_cmd_mem(cursor, 0);
 		break;
 	case 'M':
-		if (*cursor == 'B' || *cursor == 'b') {
-			mon_cmd_mem(cursor + 1, 1, 1);
-		} else {
-			mon_cmd_mem(cursor, 0, 1);
-		}
+		mon_cmd_mem(cursor, 1);
 		break;
 	case 'I':
 		mon_cmd_io_in(cursor);
@@ -454,15 +408,6 @@ static void mon_dispatch(char *cursor)
 
 int main(void)
 {
-	struct kos_bank_info bank_info;
-
-	if (diag_bank_info(&bank_info) != 2) {
-		console_puts(mon_fail_diag);
-		exit(MON_EXIT_DIAG);
-	}
-	mon_bank = bank_info.bank;
-	mon_mask = bank_info.mask;
-
 	mon_lane_open();
 	mon_print_banner();
 	for (;;) {

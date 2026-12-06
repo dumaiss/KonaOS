@@ -1,5 +1,5 @@
 /**
- * joy_decode.c: native SDK implementation/contracts. Public declarations own
+ * joy_decode.c: SDK implementation/contracts. Public declarations own
  * caller-facing behavior; definitions document local state and ordering.
  */
 

@@ -8,7 +8,7 @@ outcome program the image boots (`/system/fs_selftest.exe`):
 - with a writable card, every outcome line reports OK, the verdict carries
   the pinned check count, the nested-exec child reports its own stdout and
   the image hands the console to the monitor; the child also runs once
-  copied onto the card itself, so an exec whose path only the bank-6
+  copied onto the card itself, so an exec whose path only the driver-domain
   filesystem provider can read stays covered;
 - with no card, the program takes its card-absent branch, `/system` stays
   usable and the verdict carries the reduced count;
@@ -133,7 +133,7 @@ class TestFsSelftestWritableCard(FsSelftestSimBase):
     def test_boot_and_outcomes(self):
         z, sio = self.boot()
 
-        for line in ("KonaOS 0.0", "platform: Zephyr-80 Mk2",
+        for line in ("KonaOS 0.0", "platform: Zephyr-80",
                      "kernel entry: OK", "serial: OK",
                      "console: driver OK"):
             self.assertIn(line + "\r\n", sio)
@@ -156,7 +156,7 @@ class TestFsSelftestWritableCard(FsSelftestSimBase):
         self.assertNotIn("fs-child: FAIL", sio)
 
         # The image then handed the console to the monitor.
-        self.assertIn("KonaOS native monitor\r\n", sio)
+        self.assertIn("KonaOS monitor\r\n", sio)
         self.assertIn(PROMPT, sio)
 
     def test_the_child_leaks_nothing_behind_it(self):

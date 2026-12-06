@@ -1,4 +1,4 @@
-/* libgfx: an upload from an XMEM object (Zephyr-80 Mk 2), a member of
+/* libgfx: an upload from an XMEM object (Zephyr-80), a member of
  * its own.  The view is the caller's (struct gfx_xsrc): prepared at the
  * first byte a call needs and kept, closed, until a byte outside it is
  * asked for or gfx_upload_xmem_free. */

@@ -1,6 +1,6 @@
-"""ColecoGo on the Zephyr-80 Mk2 board: the launch reaches the cartridge.
+"""ColecoGo on the Zephyr-80 board: the launch reaches the cartridge.
 
-The Mk2 production image boots on the simulator with this tree's
+The production image boots on the simulator with this tree's
 colecogo.exe, a synthetic COLECO.ROM and a 256-byte cartridge on the
 card.  The synthetic BIOS carries the standard BIOS's bytes at every site
 ColecoGo patches and, at 0000h, `LD HL,(800Ah); JP (HL)`, the jump to the
@@ -25,7 +25,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 KONA_TESTS = ROOT.parents[1] / "tests"
 sys.path.insert(0, str(KONA_TESTS))
 
-from replay import app_board, board_replay  # noqa: E402
+from replay import board_replay  # noqa: E402
 
 EXE = ROOT / "build" / "user" / "colecogo.exe"
 PAGE = 0x2000
@@ -71,10 +71,10 @@ def cartridge():
     return bytes(cart)
 
 
-@unittest.skipUnless(EXE.is_file(), "make BOARD=mk2 builds colecogo.exe")
+@unittest.skipUnless(EXE.is_file(), "make builds colecogo.exe")
 class PersonalityLaunchTest(unittest.TestCase):
     def test_launch_reaches_the_cartridge_entry(self) -> None:
-        replay = board_replay("mk2")
+        replay = board_replay()
         bios, cart = synthetic_bios(), cartridge()
         z = replay.make_cpu()
         z.hid.fs2_add("COLECOGO.EXE", EXE.read_bytes())

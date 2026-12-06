@@ -12,13 +12,13 @@ No size is ever hand-entered:
 The stack size and scratch symbol come from the rule's options or the
 SDK defaults.  The output JSON uses the exact key set tools/exepack.py
 accepts.  `--segments FILE` merges a JSON list of auxiliary segment
-declarations (native CODE/bound DATA linked areas or unbound DATA payload
+declarations (CODE/bound DATA linked areas or unbound DATA payload
 files resolved against the same objdir).  `--zones SPEC` is the program's
 `ZONES=` option (exepack.parse_zones): its zones become the manifest's
 `zones` list.
 
 With `--stack-top N` (the program's STACK_TOP=), the manifest
-carries `stack_top`; a Mk2 placement (tools/exeplace.py, board mk2)
+carries `stack_top`; a placement (tools/exeplace.py, board zephyr80)
 supplies the zones, the stack top and the CODE and bound DATA rows (id,
 kind, name, zone, area, bss_area) and its placed objects and permanent
 runs; `--blobs a.bin:b.bin` appends one plain DATA row per payload after
@@ -68,7 +68,7 @@ def build_manifest(map_path, name, entry, stack_size, scratch, input_name=None,
         input_name: Optional IHX name; a false value derives it from name.
         segments_path: Optional JSON list of auxiliary rows, retained without deep validation.
         placement_path: Optional placement JSON; null leaves ordinary layout intact.
-        zones: Optional ZONES declaration text, ignored when Mk2 placement supplies zones.
+        zones: Optional ZONES declaration text, ignored when placement supplies zones.
         stack_top: Exclusive logical stack top, default E000h; None suppresses this check/key.
         blobs: Optional colon-separated file paths appended as unbound DATA rows.
     Returns:
@@ -82,12 +82,12 @@ def build_manifest(map_path, name, entry, stack_size, scratch, input_name=None,
         Reads input files; writes no manifest or payload.
     Algorithm:
         Validate map-derived primary/entry/BSS geometry before constructing metadata.
-        Add optional scratch and explicit rows, then merge Mk2 placement as authority
+        Add optional scratch and explicit rows, then merge placement as authority
         for zones/stack/segments, refusing competing explicit segments. Parse remaining
         zones, append blobs in declaration order and remove an empty segment list.
         Failures discard local dictionaries; caller owns filesystem publication.
 
-    The format string exe-v2 names the manifest schema; the packed native container
+    The format string exe-v2 names the manifest schema; the packed container
     is format 4. See docs/exe-format.md and docs/sdk.md for architecture/placement."""
     # Phase 1: Derive and check primary/entry/BSS geometry from the map.
     text = Path(map_path).read_text()
@@ -162,13 +162,13 @@ def build_manifest(map_path, name, entry, stack_size, scratch, input_name=None,
     # A placed program (tools/exeplace.py): its far segments and home zone
     # come from the placement; `null` there means the program fits its
     # bank and links as written.
-    # Phase 3: Let accepted Mk2 placement supply segments, runs, zones and stack.
+    # Phase 3: Let accepted placement supply segments, runs, zones and stack.
     if placement_path is not None:
         try:
             placement = json.loads(Path(placement_path).read_text())
         except (OSError, ValueError) as exc:
             raise ManifestError("cannot read placement: %s" % exc)
-        if placement is not None and placement.get("board") == "mk2":
+        if placement is not None and placement.get("board") == "zephyr80":
             if segments_path is not None:
                 raise ManifestError("a placed program declares no segments "
                                     "of its own")
@@ -186,7 +186,7 @@ def build_manifest(map_path, name, entry, stack_size, scratch, input_name=None,
             manifest["stack_top"] = placement["stack_top"]
             zones = None
         elif placement is not None:
-            raise ManifestError("placement board must be mk2")
+            raise ManifestError("placement board must be zephyr80")
     if zones:
         try:
             manifest["zones"] = exepack.parse_zones(zones)

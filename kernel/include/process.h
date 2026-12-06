@@ -1,5 +1,5 @@
 /*
- * KonaOS Mk2 process lifecycle contract (kernel-private).
+ * KonaOS process lifecycle contract (kernel-private).
  *
  * A fixed seven-entry table describes process-owned pages and synchronous
  * parent/child execution. One process runs at a time, with a bounded exec
@@ -75,7 +75,7 @@ _Static_assert(KOS_EXEC_FRAME_SAVE > KOS_EXEC_FRAME_SLACK,
 
 /*
  * Descriptor / getinfo flags.  The kernel-parent bit is shared by the
- * descriptor and the native getinfo record (see kos/process.h), so the
+ * descriptor and the getinfo record (see kos/process.h), so the
  * two must stay value-identical; the macro aliases the public value.
  */
 #define PROCESS_FLAG_KERNEL_PARENT KOS_PROCESS_FLAG_KERNEL_PARENT
@@ -92,14 +92,14 @@ enum {
 };
 
 /**
- * Kernel-private packed five-byte slot descriptor. state controls reuse; bank
+ * Kernel-private packed five-byte slot descriptor. state controls reuse; page0
  * identifies physical page zero only, parent selects suspended continuation
  * owner and flags feed GETINFO. Primary pages and views live in external pid-
  * indexed tables; FREE rows may retain stale parent/flags.
  */
 struct process {
 	uint8_t  state;       /* PROCESS_*                          */
-	uint8_t  bank;        /* page-0 identity                   */
+	uint8_t  page0;        /* page-0 identity                   */
 	uint8_t  parent;      /* pid or PROCESS_KERNEL_PARENT       */
 	uint16_t flags;       /* PROCESS_FLAG_*                     */
 };
@@ -126,7 +126,7 @@ extern uint16_t process_last_status;
  */
 struct process_child {
 	uint8_t  pid;   /* slot index 0-6                     */
-	uint8_t  bank;  /* page-0 identity                   */
+	uint8_t  page0;  /* page-0 identity                   */
 	uint16_t entry; /* child logical entry address        */
 	uint16_t stack_top; /* the exclusive top: SP at launch  */
 };
@@ -136,7 +136,7 @@ struct process_child {
  * process_launch. path is a borrowed NUL-terminated VFS path, absolute or
  * relative to root; path and status must be nonnull, readable/writable in
  * stable system storage. On success write the child exit status after
- * resumption and return EXE_EXEC_OK. Translate native prepare errors to
+ * resumption and return EXE_EXEC_OK. Translate prepare errors to
  * EXE_EXEC_ERR_ROMFS/TYPE/NOSPACE/READ, preserving granular validation codes;
  * failed preparation does not write status.
  */
@@ -150,7 +150,7 @@ int process_exec(const char *path, uint16_t *status);
  * a caller-prevalidated current-map buffer. Copy the tail verbatim and append
  * NUL in child startup block at 0080h. Loader scratch stays in cold storage
  * rather than placing buffers larger than 32 bytes on the SYS_EXEC common
- * gate stack; preparation fully returns before launch. Return native negative
+ * gate stack; preparation fully returns before launch. Return negative
  * provider/allocation error or granular EXE_EXEC_ERR_*; child is written only
  * on complete success. Normal failure paths unbind source and roll back
  * allocated slot; an unexpected missing handle after bind returns EINVAL
@@ -171,7 +171,7 @@ struct process_program {
 	uint16_t entry;
 };
 
-/* Mk2 process_prepare: the slot, the child's pages (logical pages 0-6;
+/* process_prepare: the slot, the child's pages (logical pages 0-6;
  * entry 7 the common page), its DAT image, page zero (the entry stubs
  * and the startup block with the caller's tail, read through the
  * caller's current mapping), the image and its BSS.  0 and `child`
@@ -208,11 +208,11 @@ uint8_t process_current_pid(void);
  * current pid. This is a physical page identity, not an aperture or complete
  * mapping.
  */
-uint8_t process_current_bank(void);
+uint8_t process_current_page0(void);
 
 /**
  * Reserve the lowest FREE slot, including pid 0, as SUSPENDED. Initialize
- * invalid bank, kernel parent and zero flags; pages/CWD are not allocated
+ * invalid page0, kernel parent and zero flags; pages/CWD are not allocated
  * here. Return pid 0..6 or -KOS_ENOSPC. Caller serializes process lifecycle
  * and completes loading or releases the slot.
  */
@@ -220,7 +220,7 @@ int process_slot_alloc(void);
 /**
  * Roll back a valid prepared slot; out-of-range pid is ignored. Close VFS
  * state, invalidate activations/views before object pages, release RT
- * ownership and remaining pages, then mark FREE with invalid bank. No parent
+ * ownership and remaining pages, then mark FREE with invalid page0. No parent
  * continuation is resumed. Caller must not release the executing process
  * through this helper.
  */
@@ -233,7 +233,7 @@ void process_slot_release(uint8_t pid);
  */
 struct process_continuation {
 	uint16_t saved_sp;    /* launcher SP at the launch call site   */
-	uint8_t  saved_latch; /* launcher mapping value                 */
+	uint8_t  saved_context; /* launcher mapping value                 */
 	uint8_t  saved_iff;   /* launcher IFF2 (0 = masked)            */
 };
 
@@ -266,7 +266,7 @@ uint16_t kos_process_continuation_size(void);
  * assembly reads it before remapping; caller owns stable storage and bounds.
  */
 struct kos_process_launch_req {
-	uint8_t bank;                          /* child page-0 identity       */
+	uint8_t page0;                          /* child page-0 identity       */
 	uint16_t entry;                        /* child entry          */
 	uint8_t index;                         /* continuation depth   */
 	uint16_t stack_top;                    /* SP before the pushes */

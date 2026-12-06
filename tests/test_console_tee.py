@@ -22,7 +22,7 @@ replays cover, against the production image:
 The TUI examples used for the last two checks are packed into a copy of
 the production store; the code image is untouched.
 
-The named native build artifacts are required prerequisites.
+The named build artifacts are required prerequisites.
 """
 
 import json
@@ -47,10 +47,10 @@ from z80sim import IocCommandPeer, read_symbols  # noqa: E402
 # shell starts in `/`).
 PWD_LINE = b"/\r\n"
 
-TUI_TEST_EXE = os.path.join(ROOT, "build-mk2", "sys", "user", "tui_test.exe")
-TUI_KEYS_EXE = os.path.join(ROOT, "build-mk2", "sys", "user", "tui_keys.exe")
-PRODUCTION_BIN = os.path.join(ROOT, "build-mk2", "konaos-mk2.bin")
-PRODUCTION_MAP = os.path.join(ROOT, "build-mk2", "konaos-mk2.map")
+TUI_TEST_EXE = os.path.join(ROOT, "build", "sys", "user", "tui_test.exe")
+TUI_KEYS_EXE = os.path.join(ROOT, "build", "sys", "user", "tui_keys.exe")
+PRODUCTION_BIN = os.path.join(ROOT, "build", "konaos.bin")
+PRODUCTION_MAP = os.path.join(ROOT, "build", "konaos.map")
 
 # tui_keys reports the decoded key as hex and a name; a delivered ESC
 # would end the program with the PASS line instead.
@@ -143,8 +143,8 @@ class _TuiTeeBase(ConsoleReplay, unittest.TestCase):
     """The production code image with a store that also carries the TUI
     examples (`splice_store` swaps only the ROMFS payload)."""
 
-    IMAGE_SUBDIR = "build-mk2"
-    IMAGE_NAME = "konaos-mk2.bin"
+    IMAGE_SUBDIR = "build"
+    IMAGE_NAME = "konaos.bin"
 
     @classmethod
     def setUpClass(cls):
@@ -154,7 +154,7 @@ class _TuiTeeBase(ConsoleReplay, unittest.TestCase):
                 raise AssertionError("%s has not been built" % path)
         cls.tmp = tempfile.mkdtemp(prefix="tee-tui-")
         manifest = json.loads(
-            Path(os.path.join(ROOT, "build-mk2", "sys", "store.json")).read_text())
+            Path(os.path.join(ROOT, "build", "sys", "store.json")).read_text())
         extras = (("tui_test.exe", TUI_TEST_EXE),
                   ("tui_keys.exe", TUI_KEYS_EXE))
         for name, path in extras:
@@ -166,7 +166,7 @@ class _TuiTeeBase(ConsoleReplay, unittest.TestCase):
         Path(out_json).write_text(json.dumps(manifest))
         stream, _report = romfspack.pack(
             out_json, os.path.join(cls.tmp, "store.romfs"),
-            objdir=os.path.join(ROOT, "build-mk2", "sys", "modules"))
+            objdir=os.path.join(ROOT, "build", "sys", "modules"))
         with open(PRODUCTION_BIN, "rb") as handle:
             cls.image = splice_store(handle.read(), stream)
         cls.syms = read_symbols(PRODUCTION_MAP)

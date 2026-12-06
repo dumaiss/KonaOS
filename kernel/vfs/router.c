@@ -29,7 +29,7 @@
 #include "kernel/lib/name.h"
 #include "kernel/ipc/ipc.h"
 #include "kernel/syscall/diag.h"
-#include "kernel/memory/mk2/pages.h"
+#include "kernel/memory/pages.h"
 
 #include "kernel.h"
 #include "kos/errno.h"

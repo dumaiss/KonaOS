@@ -33,7 +33,7 @@ IOC-driver code, the longest in the whole operation, and the ticks the
 CTC's single request latch swallowed.  The driver's own tick count is
 compared with the CTC model's deliveries throughout.
 
-The named native build artifacts are required prerequisites.
+The named build artifacts are required prerequisites.
 """
 
 import itertools
@@ -54,13 +54,13 @@ from z80sim import Ctc, IocCommandPeer, opcode_cost  # noqa: E402
 from test_hwtest_sim import (HwtestReplay, KEEP_CONTENT,  # noqa: E402
                              KEEP_NAME)
 
-HARDWARE_H = os.path.join(ROOT, "platform", "zephyr80mk2", "public",
+HARDWARE_H = os.path.join(ROOT, "platform", "zephyr80", "public",
                           "hardware.h")
 PROTOCOL_H = os.path.join(ROOT, "abi", "kos", "protocol.h")
 OBJECT_H = os.path.join(ROOT, "abi", "kos", "object.h")
 IRQ_INIT = os.path.join(ROOT, "kernel", "irq", "init.asm")
 IRQ_ENTRY = os.path.join(ROOT, "kernel", "irq", "entry.asm")
-IRQ_H = os.path.join(ROOT, "platform", "zephyr80mk2", "private", "irq.h")
+IRQ_H = os.path.join(ROOT, "platform", "zephyr80", "private", "irq.h")
 DRIVER_C = os.path.join(ROOT, "drivers", "timer", "timer.c")
 TIMER_IO_ASM = os.path.join(ROOT, "drivers", "timer", "timer_io.asm")
 TIMER_PROGRAM = os.path.join(ROOT, "tests", "timer", "timer.c")
@@ -72,10 +72,10 @@ SDK_TIMER_H = os.path.join(ROOT, "user", "sdk", "include", "kos",
 SDK_TIMER_C = os.path.join(ROOT, "user", "sdk", "src", "timer.c")
 PRODUCTION_SYSTEM = os.path.join(ROOT, "systems", "production.json")
 CONSOLE_SERIAL_SYSTEM = os.path.join(ROOT, "systems", "console-serial.json")
-PLAN = os.path.join(ROOT, "build-mk2", "sys", "modules", "drivers.plan.json")
-TIMER_REPORT = os.path.join(ROOT, "build-mk2", "sys", "modules", "timer.report.json")
-IOC_REPORT = os.path.join(ROOT, "build-mk2", "sys", "modules", "ioc.report.json")
-STORE = os.path.join(ROOT, "build-mk2", "sys", "store.json")
+PLAN = os.path.join(ROOT, "build", "sys", "modules", "drivers.plan.json")
+TIMER_REPORT = os.path.join(ROOT, "build", "sys", "modules", "timer.report.json")
+IOC_REPORT = os.path.join(ROOT, "build", "sys", "modules", "ioc.report.json")
+STORE = os.path.join(ROOT, "build", "sys", "store.json")
 
 # One CTC count: the system clock through the prescaler, in T-states; one
 # tick is the channel's time constant in counts.

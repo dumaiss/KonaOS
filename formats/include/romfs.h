@@ -1,7 +1,7 @@
 /* KonaOS ROMFS read-only recovery filesystem.
  *
  * ROMFS v1 is the tiny, allocation-free boot/recovery store placed in the
- * platform's recovery ROM pages (platform/zephyr80mk2/private/memory.h).  The image
+ * platform's recovery ROM pages (platform/zephyr80/private/memory.h).  The image
  * is built by tools/romfspack.py from the store manifest
  * tools/systemgen.py generates for the image's system file
  * (systems/<name>.json); the kernel reader here only looks up and reads
@@ -19,7 +19,7 @@
  * resolve those pages through DAT copy windows while fixed nucleus code
  * and stacks remain visible.
  *
- * The API is deliberately small and is not the native filesystem ABI.
+ * The API is deliberately small and is not the filesystem ABI.
  * There is exactly one lookup (`romfs_lookup_ci`, ASCII case-folded) and
  * one bounded read; the /system provider (kernel/vfs/system.c) is the
  * only caller that enumerates.
@@ -53,7 +53,7 @@
 /**
  * Immutable validated entry metadata {logical ROM offset,size,flags}; caller
  * owns copied record, recovery ROM owns bytes. It is not an open handle and
- * has no close lifetime; reads borrow singleton staging/windows. Native SDCC
+ * has no close lifetime; reads borrow singleton staging/windows. SDCC
  * layout is packed without inserted field padding; multibyte fields are
  * little-endian. Size/offset assertions pin the layout where present. This
  * record owns no allocation.
@@ -66,14 +66,14 @@ typedef struct romfs_file {
 
 /**
  * Validate ROMFS metadata and publish ready state only after full directory
- * checks. Return0 or negative native error; shared staging/window state
+ * checks. Return0 or negative error; shared staging/window state
  * requires serialized nucleus use. No dynamic ownership acquired by caller.
  */
 int romfs_init(void);
 
 /**
  * Require valid name/output, ready ROMFS and ASCII case-folded lookup; return0
- * copying immutable entry metadata or negative native error/ENOENT. No file
+ * copying immutable entry metadata or negative error/ENOENT. No file
  * handle allocation; output can be partially affected by underlying reader
  * failure.
  */
@@ -81,7 +81,7 @@ int romfs_lookup_ci(const char *name, romfs_file_t *out);
 
 /**
  * Read a validated file-relative bounded extent; reject out-of-range instead
- * of clamping. Return length or negative native error; zero length at exact
+ * of clamping. Return length or negative error; zero length at exact
  * end accepted. Page reader resolves dst_map (NULL for nucleus) per
  * logical8KiB page. Serialized copy windows/staging may remain remapped; late
  * error can leave partial output.
@@ -91,7 +91,7 @@ int romfs_read(const romfs_file_t *file, uint32_t offset, void *dst,
 
 /**
  * Read a validated file-relative bounded extent; reject out-of-range instead
- * of clamping. Return length or negative native error; zero length at exact
+ * of clamping. Return length or negative error; zero length at exact
  * end accepted. Page reader resolves dst_map (NULL for nucleus) per
  * logical8KiB page. Serialized copy windows/staging may remain remapped; late
  * error can leave partial output.
@@ -136,7 +136,7 @@ int romfs_resource_read(const char *name, uint16_t offset, void *dst,
 /**
  * Five-byte internal request for recovery ROM page,in-page offset,positive
  * length<=staging reservation. Caller owns record; copy fills singleton
- * staging and can leave DAT window changed. Native SDCC layout is packed
+ * staging and can leave DAT window changed. SDCC layout is packed
  * without inserted field padding; multibyte fields are little-endian. Size/offset assertions pin layout where present. This record owns no allocation.
  */
 struct rom_access_req {
@@ -159,7 +159,7 @@ _Static_assert(__builtin_offsetof(struct rom_access_req, length) == 3,
 /**
  * Require nonnull recovery-page request, in-page nonzero length<=staging
  * capacity; validate before copying to singleton staging via DAT window.
- * Return0 or POSITIVE native errno, not signed byte count. Caller serializes
+ * Return0 or POSITIVE errno, not signed byte count. Caller serializes
  * staging lifetime; copy helper leaves its window mapping changed.
  */
 uint8_t rom_access_copy(const struct rom_access_req *req);

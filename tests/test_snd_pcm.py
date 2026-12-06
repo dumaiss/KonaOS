@@ -21,7 +21,7 @@ sys.path.insert(0, os.path.join(ROOT, "tools"))
 import pcmconv  # noqa: E402
 from snd_harness import SndReplay  # noqa: E402
 
-EXE = os.path.join(ROOT, "build-mk2", "sys", "user", "sndpcm.exe")
+EXE = os.path.join(ROOT, "build", "sys", "user", "sndpcm.exe")
 DAC = 0xE4
 RT_VECTOR = 0xEF08
 RT_IDLE = 0xEF0B
@@ -128,7 +128,7 @@ from cpu_fixture import flat_machine, flat_memory
 class TestPcmHandler(unittest.TestCase):
     def machine(self):
         from z80sim import read_symbols
-        syms = read_symbols(os.path.join(ROOT, 'build-mk2/sys/user/sndpcm/sndpcm.map'))
+        syms = read_symbols(os.path.join(ROOT, 'build/sys/user/sndpcm/sndpcm.map'))
         import exepack
         with open(EXE, 'rb') as source:
             image = source.read()

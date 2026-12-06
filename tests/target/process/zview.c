@@ -1,4 +1,4 @@
-/* KonaOS placed data-zone probe (test only, Zephyr-80 Mk2).
+/* KonaOS placed data-zone probe (test only, Zephyr-80).
  *
  * A placed program (Makefile: zview_home.c pinned to the home zone) with
  * one data zone, ZONES=buf=2+1 (4000h-5FFFh), and more code than fits
@@ -9,7 +9,7 @@
  * home zone (8000h), closes it and finds its own page again, then
  * releases it.  Prints one `zview: <label> OK` or `zview: FAIL <label>`
  * line per check, then `zview: PASS` and exits 0 when none failed
- * (tests/test_mk2_programs.py). */
+ * (tests/test_programs.py). */
 
 #include "kos.h"
 #include "zones.h"

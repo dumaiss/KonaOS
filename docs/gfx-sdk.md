@@ -14,7 +14,7 @@ The SDK negotiates VIDEO type/backend/version through IPC, then draws through re
 
 ### From the console to an exclusive graphics session
 
-A normal native application can write text to a console without knowing the display hardware. The console provider composes the appropriate device services and the VIDEO driver maintains the corresponding hardware state. A graphics application needs a different arrangement because its rendering may depend on an uninterrupted sequence of VDP register, command and address operations.
+A normal application can write text to a console without knowing the display hardware. The console provider composes the appropriate device services and the VIDEO driver maintains the corresponding hardware state. A graphics application needs a different arrangement because its rendering may depend on an uninterrupted sequence of VDP register, command and address operations.
 
 ```mermaid
 flowchart LR
@@ -221,7 +221,7 @@ The bytes are already in the destination mode's representation. If the mode pack
 
 XMEM avoids an intermediate buffer when the object can be displayed through an appropriate DATA zone. Prepare the view, open it around the portion being consumed, and close it before reusing its logical addresses. For a large object, the usable span returned by view preparation determines how far the upload can advance on that mapping. The SDK's reusable prepared view can reduce repeated setup but does not extend the lifetime of a pointer after the view is closed. The object remains owned by the caller, and view retirement must precede releasing it.
 
-Compressed KIMGLZ material uses a different path: decode a trusted block into suitable separate CPU storage, then send the unpacked representation to the same streaming interface. Compression is an asset-delivery choice, not a different graphics mode. The host does the expensive conversion of artwork and palette into native bytes. The application does not need to implement a desktop-format PNG or JPEG decoder merely to display a prepared picture.
+Compressed KIMGLZ material uses a different path: decode a trusted block into suitable separate CPU storage, then send the unpacked representation to the same streaming interface. Compression is an asset-delivery choice, not a different graphics mode. The host does the expensive conversion of artwork and palette into bytes. The application does not need to implement a desktop-format PNG or JPEG decoder merely to display a prepared picture.
 
 During the upload, another operation that independently programs the CPU VRAM address can destroy the stream's state. Complete or cancel the upload before proceeding with such operations. Incomplete output is a partially drawn rectangle, not an atomic transaction. If it must never be shown, target an off-screen region and present it only after completion.
 
@@ -235,7 +235,7 @@ For interactive drawing, track the mouse in logical screen coordinates and conve
 
 ## Port and buffer ownership
 
-Keep the exclusive VIDEO handle open, select a mode, and keep the graphics code, data and stack mapped while using the library. Its shared state supports one operation at a time. During an upload, avoid drawing or other CPU VRAM accesses that would change the upload address. The ownership mechanism relies on native programs cooperating; it cannot stop unrelated code from writing the same ports.
+Keep the exclusive VIDEO handle open, select a mode, and keep the graphics code, data and stack mapped while using the library. Its shared state supports one operation at a time. During an upload, avoid drawing or other CPU VRAM accesses that would change the upload address. The ownership mechanism relies on programs cooperating; it cannot stop unrelated code from writing the same ports.
 
 Keep packed row-bytes × height within the supported count range: the assembly remaining count is modulo 65536, even for geometrically valid rectangles. Signed count results at least 32768 can look negative without being errno. Atlas `first+count` and `y+lines` checks narrow to 16 bits; check for overflow before passing an atlas table or band.
 

@@ -172,7 +172,7 @@ int vfs_fs_read_path(const struct kos_ipc_call_args *args)
 		if (chunk > KOS_SYSCALL_STAGE_SIZE) {
 			chunk = KOS_SYSCALL_STAGE_SIZE;
 		}
-		if (kos_syscall_bank_read((uint16_t)(args->buffer + done),
+		if (kos_syscall_copy_from_caller((uint16_t)(args->buffer + done),
 					  chunk) != 0u) {
 			return -KOS_EFAULT;
 		}

@@ -351,7 +351,7 @@ int tui_delete_line(void);
  * -KOS_ENOTSUP and leaves the logical screen unchanged.
  */
 /**
- * Public enum constants for absolute semantic scroll direction. Values are native API constants;
+ * Public enum constants for absolute semantic scroll direction. Values are API constants;
  * callers validate against operation-specific checks, and no storage/resource is owned.
  */
 enum {
@@ -441,7 +441,7 @@ int tui_pop_window(void);
 /* ---- styles --------------------------------------------------------- */
 
 /**
- * Public enum constants for semantic style selection. Values are native API constants; callers
+ * Public enum constants for semantic style selection. Values are API constants; callers
  * validate against operation-specific checks, and no storage/resource is owned.
  */
 enum {
@@ -498,7 +498,7 @@ uint8_t tui_get_attr(void);
 /* ---- primitive drawing --------------------------------------------- */
 
 /**
- * Public enum constants for frame glyph selection. Values are native API constants; callers
+ * Public enum constants for frame glyph selection. Values are API constants; callers
  * validate against operation-specific checks, and no storage/resource is owned.
  */
 enum {
@@ -605,7 +605,7 @@ int tui_frame_title(const struct tui_rect *rect,
  * that wants keys without the TUI (a graphics program) uses kos/key.h
  * directly. */
 /**
- * Public enum constants for decoded key aliases and TUI mouse sentinel. Values are native API
+ * Public enum constants for decoded key aliases and TUI mouse sentinel. Values are API
  * constants; callers validate against operation-specific checks, and no storage/resource is
  * owned.
  */
@@ -688,7 +688,7 @@ tui_key_t tui_pollkey(void);
  * event of the next read; `wheel` is nonzero only on that event.
  */
 /**
- * Public enum constants for mouse event priority/kinds. Values are native API constants; callers
+ * Public enum constants for mouse event priority/kinds. Values are API constants; callers
  * validate against operation-specific checks, and no storage/resource is owned.
  */
 enum {

@@ -1,6 +1,6 @@
-/* KonaOS native error codes (syscall-visible native ABI).
+/* KonaOS error codes (syscall-visible ABI).
  *
- * This is the single source of every error value a native syscall can
+ * This is the single source of every error value a syscall can
  * return in A.  The kernel includes it as "kos/errno.h"; user programs
  * include it through the SDK (docs/sdk.md).  Errors that are never
  * syscall-visible (the IOC transport-class codes) live in the IOC class

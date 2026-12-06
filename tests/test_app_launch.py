@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Each application launched from the shell of the production image.
 
-The native Mk2 EXE built by `make -C UserSoftware/<app> BOARD=mk2`
+The EXE built by `make -C UserSoftware/<app> `
 sits on the card with its data files. The test types its command line
 at the production shell and checks the first screen, one input and the
 return to the prompt.
 
 `APPS=KonaEdit,PView` limits the run to those applications. Every selected
-application must have its native EXE built before this suite runs.
+application must have its EXE built before this suite runs.
 """
 
 import os
@@ -24,10 +24,10 @@ sys.path.insert(0, os.path.join(ROOT, "tools"))
 import exepack  # noqa: E402
 import kimg  # noqa: E402
 import pcmconv  # noqa: E402
-from replay import app_board, board_replay, v9958_screen  # noqa: E402
+from replay import board_replay, v9958_screen  # noqa: E402
 from z80sim import SoundPeer  # noqa: E402
 
-BOARD = app_board()
+BOARD = "zephyr80"
 USER = os.path.join(ROOT, "UserSoftware")
 SONGS = os.path.join(USER, "SNTracker", "songs")
 SND_FIXTURES = os.path.join(HERE, "snd", "fixtures")
@@ -169,7 +169,7 @@ class Launch(unittest.TestCase):
         path = program_path(self.app)
         if not os.path.isfile(path):
             self.fail("%s is not built (make -C UserSoftware/%s "
-                          "BOARD=%s)" % (path, self.app.name, BOARD))
+                          ")" % (path, self.app.name))
         board = exepack.parse_header(read(path))["board"]
         if board != exepack.BOARDS[BOARD]:
             self.fail("%s is built for another board" % path)
@@ -213,7 +213,7 @@ class Launch(unittest.TestCase):
 
     def test_launch(self):
         app = self.app
-        self.replay = replay = board_replay(BOARD)
+        self.replay = replay = board_replay()
         files = dict(app.files)
         files[app.exe.upper() + ".EXE"] = read(program_path(app))
         z = replay.make_cpu()

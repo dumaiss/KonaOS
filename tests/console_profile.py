@@ -55,10 +55,10 @@ from replay import splice_store  # noqa: E402
 from replay import ConsoleReplay, STEP_LIMIT, driver_physical  # noqa: E402
 from z80sim import Ctc, read_symbols  # noqa: E402
 
-BUILD = os.path.join(ROOT, "build-mk2", "sys")
+BUILD = os.path.join(ROOT, "build", "sys")
 MODULES = os.path.join(BUILD, "modules")
-IMAGE = os.path.join(ROOT, "build-mk2", "konaos-mk2.bin")
-KERNEL_MAP = os.path.join(ROOT, "build-mk2", "konaos-mk2.map")
+IMAGE = os.path.join(ROOT, "build", "konaos.bin")
+KERNEL_MAP = os.path.join(ROOT, "build", "konaos.map")
 STORE = os.path.join(BUILD, "store.json")
 PROGRAM_MAP = os.path.join(BUILD, "user", "iobench", "iobench.map")
 IOBENCH = os.path.join(BUILD, "user", "iobench.exe")
@@ -139,7 +139,7 @@ def pack_store_with_bench():
 class ProfileReplay(ConsoleReplay):
     def __init__(self, image):
         self.root = ROOT
-        self.subdir = "build-mk2"
+        self.subdir = "build"
         self.image_name = "console-profile.bin"
         self.image = image
         self.syms = read_symbols(KERNEL_MAP)
@@ -169,8 +169,8 @@ def generate_io_listing():
     flags; returns {label: offset} aligned on the report."""
     tmp = tempfile.mkdtemp(prefix="console-profile-asm-")
     result = subprocess.run(
-        ["sdasz80", "-Iabi", "-Iplatform/zephyr80mk2/public",
-         "-Iplatform/zephyr80mk2/private", "-Itests/target/include", "-l",
+        ["sdasz80", "-Iabi", "-Iplatform/zephyr80/public",
+         "-Iplatform/zephyr80/private", "-Itests/target/include", "-l",
          "-o", os.path.join(tmp, "v9958_io.rel"),
          "drivers/v9958/v9958_io.asm"],
         cwd=ROOT, capture_output=True, text=True)

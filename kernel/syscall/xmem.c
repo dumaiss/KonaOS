@@ -1,5 +1,5 @@
 /*
- * KonaOS Mk2 extended-memory, segment and view syscalls.
+ * KonaOS extended-memory, segment and view syscalls.
  *
  * Objects are process-owned lists of 8 KiB pages. Allocation counts bytes
  * or KOS_XMEM_FLAG_UNITS; I/O uses 24-bit offsets and copies directly
@@ -18,8 +18,8 @@
 #include "kos/errno.h"
 #include "process.h"
 #include "exe.h"
-#include "kernel/memory/mk2/pages.h"
-#include "kernel/memory/mk2/view.h"
+#include "kernel/memory/pages.h"
+#include "kernel/memory/view.h"
 
 #include "diag.h"
 #include "xmem.h"
@@ -846,8 +846,7 @@ static void kos_view_release(uint16_t block)
 
 /**
  * Route view prepare/release and XMEM/segment-info requests to validating
- * bodies. Reserved/unrecognized number publishes ENOSYS, including retired
- * map operations. No local mapping or allocation; each selected body owns
+ * bodies. An unassigned number publishes ENOSYS. No local mapping or allocation; each selected body owns
  * result state.
  *
  * Implementation walkthrough:
@@ -856,7 +855,7 @@ static void kos_view_release(uint16_t block)
  * resources.
  * 2. Delegate raw block to one validating body; prepare is independent of OPEN
  * activation.
- * 3. Keep retired map operations and unassigned numbers refused with ENOSYS.
+ * 3. Reject unassigned selectors with ENOSYS.
  */
 void kos_xmem_dispatch(uint8_t number, uint16_t block)
 {
@@ -891,8 +890,7 @@ void kos_xmem_dispatch(uint8_t number, uint16_t block)
 	case KOS_SYSCALL_SEG_INFO:
 		kos_seg_info(block);
 		return;
-	/* Phase 3: Keep retired map operations and unassigned numbers refused with
-	 * ENOSYS.
+	/* Phase 3: Reject unassigned selectors with ENOSYS.
 	 */
 	default:
 		kos_syscall_error(KOS_ENOSYS);

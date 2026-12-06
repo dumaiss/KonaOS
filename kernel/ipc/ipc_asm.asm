@@ -1,4 +1,4 @@
-; KonaOS Mk2 fixed IPC primitives.
+; KonaOS fixed IPC primitives.
 ; Fixed entries 1-2 remain visible while the driver domain uses entries
 ; 3-6. The outer call switches to the 512-byte fixed driver stack; nested
 ; calls reuse it. The IRQ trampoline saves/remaps/restores domain entries

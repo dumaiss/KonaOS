@@ -1,4 +1,4 @@
-# Native application tutorials
+# Application tutorials
 
 Work through these steps in order: build a minimal program, read a file, then
 add mapped objects and libraries. Complete C listings below are standalone
@@ -11,7 +11,7 @@ troubleshooting and [SDK contracts](sdk.md) for reference navigation.
 Prerequisites: the supported SDCC 4.5 Z80 tools, GNU Make, Python 3 and an
 unpacked KonaOS SDK. Obtain the SDK through either path:
 
-- **From a checkout:** run `make sdk KOS_JOBS=1` at the repository root. The kit is written to `build-mk2/sys/kos-sdk-0.2.0-mk2/`.
+- **From a checkout:** run `make sdk KOS_JOBS=1` at the repository root. The kit is written to `build/sys/kos-sdk-0.2.0/`.
 - **From a release:** unpack the SDK release archive. Its extracted root is your `KOS_SDK_ROOT`.
 
 Use an absolute `KOS_SDK_ROOT` when working outside the kit's parent directory.
@@ -33,7 +33,7 @@ int main(int argc, char **argv)
 Create `Makefile` in the same directory (the `$(...)` syntax is GNU Make):
 
 ```make
-KOS_SDK_ROOT ?= ../kos-sdk-0.2.0-mk2
+KOS_SDK_ROOT ?= ../kos-sdk-0.2.0
 include $(KOS_SDK_ROOT)/mk/kos.mk
 $(eval $(call exe_program,hello,.,hello.c,STACK=256))
 .DEFAULT_GOAL := all
@@ -43,12 +43,12 @@ all: hello
 Run from that directory:
 
 ```sh
-make KOS_SDK_ROOT=/absolute/path/to/kos-sdk-0.2.0-mk2
-python3 /absolute/path/to/kos-sdk-0.2.0-mk2/tools/exepack.py validate build/user/hello.exe --board mk2
-python3 /absolute/path/to/kos-sdk-0.2.0-mk2/tools/exepack.py dump build/user/hello.exe --board mk2
+make KOS_SDK_ROOT=/absolute/path/to/kos-sdk-0.2.0
+python3 /absolute/path/to/kos-sdk-0.2.0/tools/exepack.py validate build/user/hello.exe
+python3 /absolute/path/to/kos-sdk-0.2.0/tools/exepack.py dump build/user/hello.exe
 ```
 
-The rule compiles, links, places and packs a format-4, ABI-2, board-1 native
+The rule compiles, links, places and packs a format-4, ABI-3, board-1
 EXE. Verify those fields in the dump, inspect `build/user/hello/` for its map,
 manifest and placement diagnostics, and retain the file hash. A malformed file
 must fail validation; validation is admission checking, not execution.
@@ -159,13 +159,13 @@ through a permanent veneer and checks that the previous mapping is restored.
 `fardata` opens a bound DATA segment while calling a separate CODE segment.
 Both use named zones and loader-prepared views. The `far` names and SDCC's
 `__banked` annotation describe the compiler call convention; the
-[CODE veneer](../user/sdk/src/mk2/vcall.asm) implements it with RST 28h
+[CODE veneer](../user/sdk/src/vcall.asm) implements it with RST 28h
 ENTER/LEAVE operations, not fixed physical banks.
 
 Copy the kit's `examples/` directory to your working area, then run:
 
 ```sh
-make -C examples KOS_SDK_ROOT=/absolute/path/to/kos-sdk-0.2.0-mk2 fardemo fardata
+make -C examples KOS_SDK_ROOT=/absolute/path/to/kos-sdk-0.2.0 fardemo fardata
 ```
 
 Read [the declaration](../user/sdk/examples/Makefile) alongside

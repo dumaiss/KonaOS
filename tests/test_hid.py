@@ -47,7 +47,7 @@ PROTO_H = os.path.join(ROOT, "drivers", "include", "ioc_protocol.h")
 IOC_PRIVATE_H = os.path.join(ROOT, "drivers", "ioc", "ioc_proto.h")
 DRIVER_H = os.path.join(ROOT, "drivers", "hid", "hid_driver.h")
 DRIVER_C = os.path.join(ROOT, "drivers", "hid", "hid.c")
-# HID is a bank-6 driver image - one hot segment (the whole driver plus
+# HID is a driver-domain driver image - one hot segment (the whole driver plus
 # the protocol dispatch), its io segment and no boot segment.
 MANIFEST = os.path.join(ROOT, "drivers", "hid", "hid.json")
 PRODUCTION_SYSTEM = os.path.join(ROOT, "systems", "production.json")
@@ -55,8 +55,8 @@ TARGET_TEST_C = os.path.join(ROOT, "tests", "target", "hid",
                              "hid_test.c")
 MAIN_C = os.path.join(ROOT, "kernel", "main.c")
 MAKEFILE = os.path.join(ROOT, "Makefile")
-MOD = os.path.join(ROOT, "build-mk2", "sys", "modules", "hid.mod")
-MAP = os.path.join(ROOT, "build-mk2", "konaos-mk2.map")
+MOD = os.path.join(ROOT, "build", "sys", "modules", "hid.mod")
+MAP = os.path.join(ROOT, "build", "konaos.map")
 
 
 def _read(path, mode="r"):

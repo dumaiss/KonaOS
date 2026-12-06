@@ -1,10 +1,10 @@
 """The real-time instruments: the simulator core's profiler, and a short
 run of the real-time workload (tests/realtime_baseline.py).
 
-The profiler cases run a few instructions on a bare Mk2 board.  The
+The profiler cases run a few instructions on a bare board.  The
 workload case needs the WoH build: build
 ../WestOfHouse/app (or $WOH_RT_APP) with `make`
-against the Mk2 SDK, and the Mk2 image.  It runs the title, the startup
+against the SDK, and the image.  It runs the title, the startup
 and one turn, and checks that every counter is produced and that the
 accounts close; it pins no timing.
 """
@@ -22,13 +22,13 @@ from z80sim import Z80, StopSet  # noqa: E402
 ROOT = HERE.parent
 APP = Path(os.environ.get('WOH_RT_APP', ROOT.parent / 'WestOfHouse/app'))
 MAP = APP / 'build/target/user/woh/woh.map'
-IMAGE = ROOT / 'build-mk2/konaos-mk2.bin'
+IMAGE = ROOT / 'build/konaos.bin'
 
 
 def board(code, at=0x0100):
-    """A Mk2 board with its system bank on SRAM pages 40h-47h, `code` at
+    """A board with its system bank on SRAM pages 40h-47h, `code` at
     `at`, a RETN at 0066h and SP at 8000h."""
-    z = Z80(b'', b'', board='mk2')
+    z = Z80(b'', b'')
     for i in range(8):
         z.mapper.entries[i] = 0x40 + i
     z.mapper.dat_bank = 0
@@ -102,7 +102,7 @@ class TestProfiler(unittest.TestCase):
 
 def woh_build():
     if not IMAGE.is_file():
-        return 'build the Mk2 image first: make BOARD=mk2'
+        return 'build the image first: make '
     if not MAP.is_file():
         return 'build the WoH app: make -C %s' % APP
     return None

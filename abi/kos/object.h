@@ -1,5 +1,5 @@
 /**
- * Native object/namespace ABI. bind resolves borrowed nonempty path1..127bytes
+ * object/namespace ABI. bind resolves borrowed nonempty path1..127bytes
  * to process-owned opaque handle and reports actual protocol type; call names
  * that handle, not an endpoint/table index; unbind releases locally while
  * provider cleanup errors can be ignored. Process-start console handles1/2 are
@@ -15,36 +15,36 @@
 
 #include "kos/types.h"
 
-/* --- native syscall numbers (docs/abi.md section 6) -------------------- */
+/* --- syscall numbers (docs/abi.md section 6) -------------------- */
 
 /**
- * RST30 selector for bind; native syscall input/output blocks and
- * carry/primary-result rules are documented in this header. This is the current native selector; it allocates no storage.
+ * RST30 selector for bind; syscall input/output blocks and
+ * carry/primary-result rules are documented in this header. This is the current selector; it allocates no storage.
  */
 #define KOS_SYSCALL_BIND    0x06u
 /**
- * RST30 selector for call; native syscall input/output blocks and
- * carry/primary-result rules are documented in this header. This is the current native selector; it allocates no storage.
+ * RST30 selector for call; syscall input/output blocks and
+ * carry/primary-result rules are documented in this header. This is the current selector; it allocates no storage.
  */
 #define KOS_SYSCALL_CALL    0x07u
 /**
- * RST30 selector for unbind; native syscall input/output blocks and
- * carry/primary-result rules are documented in this header. This is the current native selector; it allocates no storage.
+ * RST30 selector for unbind; syscall input/output blocks and
+ * carry/primary-result rules are documented in this header. This is the current selector; it allocates no storage.
  */
 #define KOS_SYSCALL_UNBIND  0x08u
 /**
- * RST30 selector for ns enum; native syscall input/output blocks and
- * carry/primary-result rules are documented in this header. This is the current native selector; it allocates no storage.
+ * RST30 selector for ns enum; syscall input/output blocks and
+ * carry/primary-result rules are documented in this header. This is the current selector; it allocates no storage.
  */
 #define KOS_SYSCALL_NS_ENUM 0x09u
 /**
- * RST30 selector for chdir; native syscall input/output blocks and
- * carry/primary-result rules are documented in this header. This is the current native selector; it allocates no storage.
+ * RST30 selector for chdir; syscall input/output blocks and
+ * carry/primary-result rules are documented in this header. This is the current selector; it allocates no storage.
  */
 #define KOS_SYSCALL_CHDIR   0x0Au
 /**
- * RST30 selector for getcwd; native syscall input/output blocks and
- * carry/primary-result rules are documented in this header. This is the current native selector; it allocates no storage.
+ * RST30 selector for getcwd; syscall input/output blocks and
+ * carry/primary-result rules are documented in this header. This is the current selector; it allocates no storage.
  */
 #define KOS_SYSCALL_GETCWD  0x0Bu
 
@@ -138,7 +138,7 @@
 /**
  * Twenty-eight-byte enumeration output: protocol type (0 for grouping),
  * container flags, name_length including NUL, reserved0 and24-byte zero-padded
- * name. Caller owns snapshot; cookie is separate enumeration state. Native
+ * name. Caller owns snapshot; cookie is separate enumeration state.
  * SDCC layout is packed without inserted field padding; multibyte fields are
  * little-endian. Size/offset assertions pin the layout where present. This
  * record owns no allocation.
@@ -156,7 +156,7 @@ struct kos_ns_entry {
 /**
  * Eight-byte low-window BIND input path pointer/length/flags and output
  * type/reserved0. Path1..127nonNUL bytes borrows caller mapping; returned
- * handle is process-owned and separate from this block. Native SDCC layout is
+ * handle is process-owned and separate from this block. SDCC layout is
  * packed without inserted field padding; multibyte fields are little-endian.
  * Size/offset assertions pin the layout where present. This record owns no
  * allocation.
@@ -173,7 +173,7 @@ struct kos_bind_args {
 /**
  * One-byte low-window UNBIND request naming process-owned8-bit handle.
  * Successful local release does not propagate provider cleanup status; caller
- * owns block only. Native SDCC layout is packed without inserted field
+ * owns block only. SDCC layout is packed without inserted field
  * padding; multibyte fields are little-endian. Size/offset assertions pin layout where present. This record owns no allocation.
  */
 struct kos_unbind_args {
@@ -183,7 +183,7 @@ struct kos_unbind_args {
 /**
  * Twelve-byte low-window enumeration block: borrowed path and output array,
  * in/out cookie, byte output capacity and returned count. Partial records can
- * precede errors; SDK max_entries multiplication is caller-bounded. Native
+ * precede errors; SDK max_entries multiplication is caller-bounded.
  * SDCC layout is packed without inserted field padding; multibyte fields are
  * little-endian. Size/offset assertions pin the layout where present. This
  * record owns no allocation.
@@ -200,7 +200,7 @@ struct kos_ns_enum_args {
 /**
  * Four-byte low-window borrowed path pointer and1..127byte length, resolved
  * against process CWD. Nucleus validates/normalizes before publishing
- * canonical CWD; record owns no string. Native SDCC layout is packed without
+ * canonical CWD; record owns no string. SDCC layout is packed without
  * inserted field padding; multibyte fields are little-endian. Size/offset assertions pin layout where present. This record owns no allocation.
  */
 struct kos_chdir_args {
@@ -211,7 +211,7 @@ struct kos_chdir_args {
 /**
  * Four-byte low-window writable output pointer/capacity including NUL. Success
  * copies canonical CWD and primary result excludes NUL. Caller owns
- * destination. Native SDCC layout is packed without inserted field padding;
+ * destination. SDCC layout is packed without inserted field padding;
  * multibyte fields are little-endian. Existing size/offset assertions remain
  * unchanged. This record owns no allocation.
  */

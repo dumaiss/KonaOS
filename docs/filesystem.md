@@ -4,7 +4,7 @@
 
 This explains supported file access and its ownership/error model. Exact flags, records and error behavior belong to [filesystem ABI](../abi/kos/fs.h), [SDK file API](../user/sdk/include/kos/fs.h), [stdio](../user/sdk/include/klibc/stdio.h) and [reader API](../user/sdk/include/kos/reader.h). [VFS](vfs.md) owns kernel routing.
 
-A native application sees a file as a byte stream reached through the namespace. Its logical position and the number of bytes returned by a read are useful irrespective of how the provider obtains them. This is the central abstraction of the filesystem interface: the application is responsible for interpreting bytes, while the provider is responsible for locating them, tracking its cursor and reporting the actual progress of a transfer.
+A application sees a file as a byte stream reached through the namespace. Its logical position and the number of bytes returned by a read are useful irrespective of how the provider obtains them. This is the central abstraction of the filesystem interface: the application is responsible for interpreting bytes, while the provider is responsible for locating them, tracking its cursor and reporting the actual progress of a transfer.
 
 There are several levels of file access because applications have different needs. A small utility may use raw handles to transfer bounded blocks; a parser may benefit from a buffered stream; a music player may need a general reader that can refer to a file, memory or a resource inside a larger container. These are not independent filesystems. Each adds a policy above the same byte-oriented contracts.
 
@@ -14,7 +14,7 @@ There are several levels of file access because applications have different need
 
 The recovery provider and the external filesystem solve different system needs. Recovery files must remain accessible during boot, before the external filesystem is ready. ROMFS is consequently immutable and part of the ROM image. The nucleus can supply its FILE operations by resolving the validated recovery directory entry and copying the relevant physical ROM pages. It does not require the IOC transport to retrieve those bytes.
 
-External storage instead lives behind a resident provider. IOC-FAT interprets FILE and FS requests in terms of controller filesystem operations; the IOC driver owns command/reply and bulk transport; the controller firmware owns the actual FAT filesystem and its media. The host Z80 does not implement FAT allocation and SD-sector management merely to read a native file.
+External storage instead lives behind a resident provider. IOC-FAT interprets FILE and FS requests in terms of controller filesystem operations; the IOC driver owns command/reply and bulk transport; the controller firmware owns the actual FAT filesystem and its media. The host Z80 does not implement FAT allocation and SD-sector management merely to read a file.
 
 ```mermaid
 flowchart TB
@@ -29,7 +29,7 @@ flowchart TB
     Controller --> SD["SD card"]
 ```
 
-A successful bind gives an application a cursor or namespace object, not the controller's own token. The external driver keeps those tokens and the associated file/directory state private. Device/media limitations can be stricter than the general native naming and handle contracts. The provider, not the VFS router, is where such limits and their errors are implemented.
+A successful bind gives an application a cursor or namespace object, not the controller's own token. The external driver keeps those tokens and the associated file/directory state private. Device/media limitations can be stricter than the general naming and handle contracts. The provider, not the VFS router, is where such limits and their errors are implemented.
 
 ## Access layers
 
@@ -46,7 +46,7 @@ flowchart LR
     Application["Application"] --> Stdio["Buffered stdio"]
     Stdio --> Handle["Raw FILE handle"]
     Application --> Handle
-    Handle --> Call["Native CALL"]
+    Handle --> Call["CALL"]
 ```
 
 A reader is not itself an open file. Copying its callback descriptor copies references, not the underlying cursor or ownership. This lets media and resource libraries share one I/O vocabulary without allocating a separate file context for every asset. It also requires the backing object to remain alive for every reader that uses it.
@@ -101,7 +101,7 @@ instead of a descriptor; CLOSE takes only the provider instance identity:
 
 Consider a program displaying an image from `/fs/ART/FRAME.KIM`. The SDK resolves the open through the VFS. IOC-FAT opens the corresponding external object and retains the provider state, while the nucleus records the handle binding. Subsequent reads refer to that binding rather than repeating path traversal.
 
-Suppose the viewer asks for a chunk to be placed in an active DATA zone. The SDK supplies the buffer and byte count to the native CALL wrapper. The nucleus captures the current map and creates an OUT descriptor. IOC-FAT determines which file offsets and cached blocks correspond to the request. On a cache hit it can transfer bytes already retained in the driver domain. On a miss it asks the IOC to issue a controller command and receive the admitted data through the bulk lane. The IOC's FatFs implementation obtains the requested file data from the card.
+Suppose the viewer asks for a chunk to be placed in an active DATA zone. The SDK supplies the buffer and byte count to the CALL wrapper. The nucleus captures the current map and creates an OUT descriptor. IOC-FAT determines which file offsets and cached blocks correspond to the request. On a cache hit it can transfer bytes already retained in the driver domain. On a miss it asks the IOC to issue a controller command and receive the admitted data through the bulk lane. The IOC's FatFs implementation obtains the requested file data from the card.
 
 ```mermaid
 sequenceDiagram
@@ -187,7 +187,7 @@ At the IOC boundary, sending a bulk write is only one step of a larger operation
 
 A confirmed write, an SDK stream flush and a durable update on physical media are distinct concepts. Each layer reports only the guarantee it implements. If a short write returned a positive count, an application can normally advance by that count according to the raw contract. But the retained-buffer failure described above is not equivalent to a raw short write: blindly retrying an entire dirty buffer after a partially successful push can repeat a prefix. For a save workflow, retain enough application state to diagnose or recover from a failure and avoid treating an unsuccessful close as proof that the old file is intact.
 
-A different filesystem driver could satisfy the same FILE/FS contracts with its own cache, media and write-confirmation policy. Nothing in the native application's ordinary open/read/write vocabulary requires the external provider to use FAT or IOC.
+A different filesystem driver could satisfy the same FILE/FS contracts with its own cache, media and write-confirmation policy. Nothing in the application's ordinary open/read/write vocabulary requires the external provider to use FAT or IOC.
 
 ## Pool and request sizes
 

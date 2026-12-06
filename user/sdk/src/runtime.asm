@@ -1,4 +1,4 @@
-; runtime.asm: native SDK entry contracts and ordered implementation below.
+; runtime.asm: SDK entry contracts and ordered implementation below.
 
 	.module kos_runtime
 
@@ -13,9 +13,9 @@
 ; ----------------------------------------------------------------------
 ; Routine: _exe_runtime_error
 ; Purpose:
-;   Convert positive native errno to signed16 SDK result.
+;   Convert positive errno to signed16 SDK result.
 ; Entry:
-;   A=positive native errno.
+;   A=positive errno.
 ; Exit:
 ;   DE=-errno16-bit; no memory changes.
 ; Clobbers:

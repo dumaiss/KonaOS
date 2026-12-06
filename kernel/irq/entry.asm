@@ -1,4 +1,4 @@
-; Common IM2 source stubs and the non-nested Mk2 DAT interrupt gate.
+; Common IM2 source stubs and the non-nested DAT interrupt gate.
 ; The gate saves the mapping value and dispatches in the system context.
 	.module irq_entry
 	.include "hardware.inc"
@@ -11,7 +11,7 @@
 	.globl irq_common_entry
 	.globl irq_ctc0_stub, irq_ctc1_stub, irq_ctc2_stub, irq_ctc3_stub
 	.globl irq_sio0_stub, irq_sio1_stub, irq_ff_unexpected
-	.globl irq_saved_sp, irq_saved_latch, irq_common_sp
+	.globl irq_saved_sp, irq_saved_context, irq_common_sp
 	.globl irq_transition_stack, irq_transition_stack_top
 	.globl irq_isr_stack, irq_isr_stack_top
 	.globl _irq_arch_lock, _irq_arch_unlock
@@ -302,7 +302,7 @@ irq_common_entry::
 
 	; Phase 2: snapshot context, select system and dispatch on fixed ISR stack.
 	KOS_MAP_CURRENT
-	ld	(irq_saved_latch),a
+	ld	(irq_saved_context),a
 	; Dispatch in the system context; preserve the exact interrupted
 	; mapping value for the common return path.
 	KOS_MAP_SYSTEM
@@ -312,7 +312,7 @@ irq_common_entry::
 	ld	sp,(irq_common_sp)
 
 	; Phase 3: restore exact context before considering event handoff.
-	ld	a,(irq_saved_latch)
+	ld	a,(irq_saved_context)
 	KOS_MAP_RESTORE
 
 	; Device events (architecture 4.10): the interrupted latch is back, so
@@ -424,7 +424,7 @@ _irq_arch_unlock::
 ; reach the state cells, never the frames of the interrupted chain.
 	.area _IRQ_COMMON_STATE (ABS)
 	.org KOS_IRQ_STATE_BASE
-irq_saved_latch::
+irq_saved_context::
 	.ds	1
 irq_saved_sp::
 	.ds	2

@@ -1,7 +1,7 @@
 # -----------------------------------------------------------------------------
 # KonaOS EXE program rules.
 #
-# The generic rule for native KonaOS programs, shared by two users:
+# The generic rule for KonaOS programs, shared by two users:
 #
 #   - the OS tree: its own rule file (the SDK directory's exe.mk) sets the
 #     in-tree roots and builds libkos from the SDK sources, then includes
@@ -41,8 +41,7 @@
 #   HEADROOM=N          permanent bytes the placer leaves unused (64)
 #   BLOBS=a.bin:b.bin   unbound DATA payload files, at most 32 KiB each;
 #                       blob(n) returns the n-th handle for xread
-#   ZONES=n=F+C:..      zones (Zephyr-80 Mk2 only; KOS_BOARD=mk1 is an
-#                       error): at most four `name=FIRST+COUNT[/code|/data]`
+#   ZONES=n=F+C:..      zones: at most four `name=FIRST+COUNT[/code|/data]`
 #                       items, each COUNT logical pages from page FIRST
 #                       (pages 1-6), a DATA zone unless `/code`, ids 1..4 in
 #                       the order given.  The rule writes OBJDIR/zones.h,
@@ -52,7 +51,7 @@
 #                       The manifest declares the zones; the packer refuses
 #                       any primary area, the scratch or the stack in a zone
 #                       page, naming the zone.
-# Native layout options (FARn=, DATAn= and RESIDENT= are refused):
+# layout options (FARn=, DATAn= and RESIDENT= are refused):
 #   OVERLAYS=n@z:..     named CODE segments, each in a declared CODE zone,
 #                       ids 1..k in order; PLACE=SRC=n puts a source there
 #   DATASEGS=n@z:..     named bound DATA segments (const tables and zeroed
@@ -72,7 +71,7 @@
 #   STACK_TOP=ADDR      the stack's exclusive top (0xE000), in a permanent
 #                       page; the image and BSS lie below the stack
 #                       Every module is permanent or in a segment
-#                       (tools/exeplace.py --board=mk2, sdk.md 3); a plain
+#                       (tools/exeplace.py, sdk.md 3); a plain
 #                       program too large for one permanent run gets a
 #                       complete plan (OBJDIR/place/placement.txt).
 #   STAGE=1             copy the packed program into $(KOS_MODULES)
@@ -87,7 +86,7 @@
 #                       archive built for that grid (KOS_TUI_GRIDS);
 #                       without it, 85x26 (libtui.lib)
 #
-# `make run` builds one program and runs it in the Zephyr-80 Mk2 emulator
+# `make run` builds one program and runs it in the Zephyr-80 emulator
 # (tools/exerun.py): it stages the program and its assets into a card
 # folder under 8.3 names, starts MAME on a KonaOS image with that folder as
 # the card, waits for the shell prompt and types `/fs/<NAME>.EXE`.  Nothing
@@ -101,12 +100,10 @@
 #                       emulator bundle's directory, which also supplies the
 #                       image, the map and the plugin
 #   KOS_FLASH=PATH      the KonaOS flash image (required without a bundle)
-#   KOS_OSMAP=PATH      its konaos.map (beside the image), for symbols
 #   KOS_CARD=DIR        the card folder ($(KOS_BUILD)/card)
 #   KOS_MAME_PLUGINS=DIR  the directory holding the konaos plugin (plugins/
 #                       beside the MAME binary)
 #   KOS_MAME_ARGS=TEXT  extra MAME options (-debug, -window, ...)
-#   KOS_BREAK=SYM ..    symbols to break at (with KOS_MAME_ARGS=-debug)
 #   KOS_RUN_EXIT=1      end MAME when the program returns, and fail unless
 #                       it did
 #
@@ -118,10 +115,6 @@
 KOS_SDK_ROOT ?= ..
 kos_empty :=
 kos_space := $(kos_empty) $(kos_empty)
-# The SDK and in-tree wrapper select Mk2; clients keep KOS_BOARD_MK2.
--include $(KOS_SDK_ROOT)/mk/board.mk
-KOS_BOARD ?= mk2
-$(if $(filter $(KOS_BOARD),mk2),,$(error KOS_BOARD must be mk2, not "$(KOS_BOARD)"))
 # The libtui capacities: 85x26 is lib/libtui.lib (the default), every
 # other one lib/libtui_<grid>.lib.
 KOS_TUI_GRIDS := 85x26 128x35
@@ -154,7 +147,7 @@ KOS_RULES    ?= $(KOS_SDK_ROOT)/mk/kos.mk
 # are installed as the read path's hooks, and kres_xmem.rel's loader
 # window is called through the load descriptor.  MEMBER@CALLER+CALLER
 # also names the members that call through MEMBER's pointers, and no
-# other: a placed Mk2 program may then pin MEMBER to a CODE segment, and
+# other: a placed program may then pin MEMBER to a CODE segment, and
 # its callers go with it (sdk.md 3).  kres_catalog.rel's hooks are called
 # by kres_util.rel; kres_xmem.rel's span by kres_catalog.rel and its
 # window by kres_load.rel.
@@ -179,8 +172,7 @@ EXE_LIBKOS ?= $(KOS_LIB)/libkos.lib
 EXE_LIB_DIR ?= $(KOS_LIB)
 EXE_RUNTIME ?=
 
-EXE_CFLAGS  := -mz80 -c --nostdinc --Werror -I$(EXE_ABI_ROOT) -I$(KOS_INCLUDE) \
-	-DKOS_BOARD_MK2=1
+EXE_CFLAGS  := -mz80 -c --nostdinc --Werror -I$(EXE_ABI_ROOT) -I$(KOS_INCLUDE)
 # Header prerequisites.  SDCC emits no dependency
 # files through this rule, and the SDK's include surface is exactly the
 # public ABI plus the SDK include root and its kos/ headers, so every
@@ -209,16 +201,12 @@ $(1)_OPTS   := $(4) $(5) $(6) $(7) $(8) $(9) $(10) $(11) $(12) $(13)
 # The data zones (ZONES=): the generated zones.h is a header of every
 # program object, and the option reaches the placer and the manifest.
 $(1)_ZONES  := $$(patsubst ZONES=%,%,$$(filter ZONES=%,$$($(1)_OPTS)))
-# The Zephyr-80 Mk2 layout options: named segments, permanent roots and
-# the stack top.  The Zephyr-80 far layout (FARn=, DATAn=, RESIDENT=) is
-# refused there, naming its Mk2 spelling.
+# The Zephyr-80 layout options: named segments, permanent roots and
+# the stack top.
 $(1)_OVERLAYS := $$(patsubst OVERLAYS=%,%,$$(filter OVERLAYS=%,$$($(1)_OPTS)))
 $(1)_DATASEGS := $$(patsubst DATASEGS=%,%,$$(filter DATASEGS=%,$$($(1)_OPTS)))
 $(1)_STACKTOP := $$(patsubst STACK_TOP=%,%,$$(filter STACK_TOP=%,$$($(1)_OPTS)))
 $(1)_PRIVATE := $$(patsubst %,$$($(1)_OBJDIR)/%.rel,$$(basename $$(notdir $$(subst :, ,$$(patsubst PRIVATE=%,%,$$(filter PRIVATE=%,$$($(1)_OPTS)))))))
-$$(foreach n,1 2 3 4,$$(if $$(filter FAR$$(n)=%,$$($(1)_OPTS)),$$(error $(1): FAR$$(n)= is the Zephyr-80 far layout; on Zephyr-80 Mk2 declare a CODE zone and a named overlay: ZONES=exec=4+2/code OVERLAYS=far$$(n)@exec PLACE=<source>=far$$(n))))
-$$(foreach n,1 2 3 4,$$(if $$(filter DATA$$(n)=%,$$($(1)_OPTS)),$$(error $(1): DATA$$(n)= is the Zephyr-80 far layout; on Zephyr-80 Mk2 declare a DATA zone and a bound DATA segment: ZONES=<zone>=F+C/data DATASEGS=data$$(n)@<zone> PLACE=<source>=data$$(n))))
-$$(if $$(filter RESIDENT=%,$$($(1)_OPTS)),$$(error $(1): RESIDENT= is the Zephyr-80 layout; on Zephyr-80 Mk2 write PERMANENT=$$(patsubst RESIDENT=%,%,$$(filter RESIDENT=%,$$($(1)_OPTS)))))
 $(1)_ZONESH := $$(if $$($(1)_ZONES),$$($(1)_OBJDIR)/zones.h,)
 $(1)_HEADERS:= $$(EXE_HEADERS) $$(wildcard $(2)/*.h) $$($(1)_ZONESH)
 $(1)_RESIDENT := $$(foreach s,$$(subst :, ,$$(patsubst PERMANENT=%,%,$$(filter PERMANENT=%,$$($(1)_OPTS)))),$$($(1)_OBJDIR)/$$(patsubst %.c,%.rel,$$(patsubst %.asm,%.rel,$$(notdir $$(s)))))
@@ -314,7 +302,7 @@ $$($(1)_OBJDIR)/$(1).link: $$($(1)_OBJDIR)/$(1).lk $$(KOS_TOOLS)/exeplace.py \
 	$(KOS_PYTHON) $$(KOS_TOOLS)/exeplace.py link $$< $$($(1)_OBJDIR)/place \
 	    $$($(1)_STACK) $$($(1)_RESIDENT) $$(foreach p,$$($(1)_PINS),'$$(p)') \
 	    $$(foreach d,$$($(1)_DECLARED),'$$(d)') $$($(1)_HEADROOM) \
-	    --board=mk2 \
+	    \
 	    $$(if $$($(1)_ZONES),'--zones=$$($(1)_ZONES)',) \
 	    $$(if $$($(1)_OVERLAYS),'--overlays=$$($(1)_OVERLAYS)',) \
 	    $$(if $$($(1)_DATASEGS),'--datasegs=$$($(1)_DATASEGS)',) \
@@ -336,8 +324,7 @@ $$($(1)_OBJDIR)/$(1).json: $$($(1)_OBJDIR)/$(1).link $$($(1)_SEGMENTSDEP) \
 $$($(1)_EXE): $$($(1)_OBJDIR)/$(1).json $$($(1)_BLOBCOPIES) \
 		$$(KOS_TOOLS)/exepack.py
 	$(KOS_PYTHON) $$(KOS_TOOLS)/exepack.py pack $$($(1)_OBJDIR)/$(1).json $$@ \
-	    --objdir $$($(1)_OBJDIR) --report $$($(1)_OBJDIR)/$(1).report.json \
-	    --board $(KOS_BOARD)
+	    --objdir $$($(1)_OBJDIR) --report $$($(1)_OBJDIR)/$(1).report.json
 	$(KOS_PYTHON) $$(KOS_TOOLS)/exepack.py validate $$@
 
 ifneq ($$($(1)_STAGE),)
@@ -352,14 +339,12 @@ endef
 # --- make run ------------------------------------------------------------
 KOS_MAME         ?= mamepbitz
 KOS_FLASH        ?=
-KOS_OSMAP        ?=
 KOS_CARD         ?= $(KOS_BUILD)/card
 KOS_MAME_PLUGINS ?=
 KOS_MAME_ARGS    ?=
 KOS_RUN          ?=
 KOS_RUN_ARGS     ?=
 KOS_ASSETS       ?=
-KOS_BREAK        ?=
 KOS_RUN_EXIT     ?=
 # The program `make run` runs, chosen when the recipe runs (every
 # exe_program line has been read by then).
@@ -373,10 +358,8 @@ run:
 	$(if $(filter $(KOS_RUN_NAME),$(KOS_PROGRAMS)),,$(error make run: $(KOS_RUN_NAME) is not a program of this Makefile ($(KOS_PROGRAMS))))
 	@$(MAKE) --no-print-directory $(KOS_RUN_NAME)
 	$(KOS_PYTHON) $(KOS_TOOLS)/exerun.py --exe $(EXE_USER_ROOT)/$(KOS_RUN_NAME).exe \
-	    --map $(EXE_USER_ROOT)/$(KOS_RUN_NAME)/$(KOS_RUN_NAME).map \
 	    --card "$(KOS_CARD)" --rundir $(KOS_BUILD)/run \
-	    --mame "$(KOS_MAME)" --flash "$(KOS_FLASH)" --osmap "$(KOS_OSMAP)" \
+	    --mame "$(KOS_MAME)" --flash "$(KOS_FLASH)" \
 	    --plugins "$(KOS_MAME_PLUGINS)" --mame-args "$(KOS_MAME_ARGS)" \
-	    --args "$(KOS_RUN_ARGS)" $(foreach a,$(KOS_ASSETS),--asset '$(a)') \
-	    $(foreach b,$(KOS_BREAK),--break '$(b)') $(if $(KOS_RUN_EXIT),--exit,)
+	    --args "$(KOS_RUN_ARGS)" $(foreach a,$(KOS_ASSETS),--asset '$(a)') $(if $(KOS_RUN_EXIT),--exit,)
 .DEFAULT_GOAL := $(kos_default_goal)

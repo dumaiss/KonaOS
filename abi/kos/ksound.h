@@ -1,4 +1,4 @@
-/* KonaOS SOUND driver protocol (public native ABI): `/dev/sound`, driver
+/* KonaOS SOUND driver protocol (public ABI): `/dev/sound`, driver
  * class 9, protocol type SOUND (9).
  *
  * `/dev/sound`: the sound card's lifecycle, its description and a batched
@@ -54,7 +54,7 @@
 /**
  * Twenty-four-byte SOUND INFO snapshot: version/capabilities, PSG count/ports,
  * optional DAC port, clockHz and zero reserved bytes. Ports are usable
- * directly only while caller owns required exclusive hold. Native SDCC layout
+ * directly only while caller owns required exclusive hold. SDCC layout
  * is packed without inserted field padding; multibyte fields are
  * little-endian. Size/offset assertions pin the layout where present. This
  * record owns no allocation.
@@ -72,7 +72,7 @@ struct ksound_info {
 /**
  * Two-byte borrowed SOUND batch element {target,value}. Valid targets are
  * card-reported PSGs/DAC; caller retains stable bytes across driver validation
- * and output passes. Late copy failure may follow earlier OUT effects. Native
+ * and output passes. Late copy failure may follow earlier OUT effects.
  * SDCC layout is packed without inserted field padding; multibyte fields are
  * little-endian. Size/offset assertions pin the layout where present. This
  * record owns no allocation.

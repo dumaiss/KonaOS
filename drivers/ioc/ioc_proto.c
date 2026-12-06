@@ -76,7 +76,7 @@ int16_t ioc_driver_command(struct kos_ipc_frame *frame)
 {
 	struct ioc_request request;
 	/*
-	 * The staged reply frame is the native frame's layout, so the exchange writes
+	 * The staged reply frame is the frame's layout, so the exchange writes
 	 * the reply into it directly.
 	 */
 	struct kioc_frame *reply = (struct kioc_frame *)ioc_reply_address;

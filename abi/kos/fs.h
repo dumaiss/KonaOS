@@ -1,9 +1,9 @@
-/* KonaOS native filesystem ABI (application-visible types).
+/* KonaOS filesystem ABI (application-visible types).
  *
  * The metadata and limit vocabulary the FILE protocol and the
  * filesystem-namespace protocol share (architecture 4.10, 6.2): the
  * kernel router and providers, the filesystem driver, the SDK `fs.h`
- * wrappers and native programs.  `fs.h` (the SDK header of the same name)
+ * wrappers and programs.  `fs.h` (the SDK header of the same name)
  * adds the wrapper prototypes; the ABI's `kos/protocol.h` owns the operation
  * numbers and frame layouts.  Files are typed handles; there are no
  * file syscalls.
@@ -25,7 +25,7 @@
 #define KFS_TYPE_FILE 1u
 #define KFS_TYPE_DIR  2u
 
-/* Native attributes.  There is no archive attribute. */
+/* attributes.  There is no archive attribute. */
 #define KFS_ATTR_READONLY 0x01u
 #define KFS_ATTR_HIDDEN   0x02u
 #define KFS_ATTR_SYSTEM   0x04u
@@ -38,7 +38,7 @@
 /**
  * Sixteen-byte FILE metadata snapshot: type/attributes, reserved0, byte size
  * and ctime/mtime (unknown0 without RTC). Caller owns mutable output; no
- * provider handle or media cluster exposed. Native SDCC layout is packed
+ * provider handle or media cluster exposed. SDCC layout is packed
  * without inserted field padding; multibyte fields are little-endian. Size/offset assertions pin layout where present. This record owns no allocation.
  */
 struct kfs_stat {
@@ -53,7 +53,7 @@ struct kfs_stat {
 /**
  * Eighty-byte directory record with FILE metadata plus64-byte NUL name;
  * name_length includes NUL. Caller owns output copy, not provider storage.
- * This record is distinct from28-byte namespace enumeration rows. Native SDCC
+ * This record is distinct from28-byte namespace enumeration rows. SDCC
  * layout is packed without inserted field padding; multibyte fields are
  * little-endian. Size/offset assertions pin the layout where present. This
  * record owns no allocation.

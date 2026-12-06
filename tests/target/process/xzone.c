@@ -1,4 +1,4 @@
-/* KonaOS data-zone IPC probe (test only, Zephyr-80 Mk2).
+/* KonaOS data-zone IPC probe (test only, Zephyr-80).
  *
  * Runs with two data zones the test writes into its EXE header: zone 1
  * on logical pages 2-3 (4000h-7FFFh), zone 2 on page 5 (A000h-BFFFh).
@@ -8,7 +8,7 @@
  * buffers in the view, across its edges and on zone 2's default backing.
  * Prints one `xzone: <label> OK` or `xzone: FAIL <label>` line per
  * check, then `xzone: PASS` and exits 0 when none failed.  The card
- * holds ZDATA.BIN, 0800h bytes of data_at() (tests/test_mk2_programs.py).
+ * holds ZDATA.BIN, 0800h bytes of data_at() (tests/test_programs.py).
  */
 
 #include "kos.h"

@@ -11,14 +11,14 @@
  *                      every resource by name and its bytes checked;
  *                      the adapter reads counted during the lookups;
  *                      ZBIG loaded in steps of 1 to 4,096 bytes into
- *                      memory and (Zephyr-80 Mk2, up to 8,192) into
+ *                      memory and (Zephyr-80, up to 8,192) into
  *                      an XMEM object through views, each checked, and with the view
  *                      kept, each step's bytes read through it; a
  *                      cancel mid-load; ZBIG whole by name
  *                      (kres_xget), too long, and a missing name.
  *   kresload time PATH NAME..
  *                      each NAME looked up, the catalog cached (on
- *                      Zephyr-80 Mk2 through views), each
+ *                      Zephyr-80 through views), each
  *                      NAME looked up again; then the first NAME's
  *                      first 4 KiB loaded in 2 KiB steps and read
  *                      again with kres_read_direct (the harness times
@@ -26,9 +26,7 @@
  */
 
 #include "kos.h"
-#if defined(KOS_BOARD_MK2)
 #include "zones.h"
-#endif
 
 #include "kos/kres.h"
 #include "kos/kres_konaos.h"
@@ -40,12 +38,8 @@
 #define LOAD_BYTES 4096u
 
 /* The time mode builds the cache in place through views on Zephyr-80
- * Mk2 (the cache mode through xread/xwrite). */
-#if defined(KOS_BOARD_MK2)
+ * (the cache mode through xread/xwrite). */
 #define TIME_SPAN (&kres_span_xview)
-#else
-#define TIME_SPAN (&kres_span_xmem)
-#endif
 
 static unsigned char load_buf[LOAD_BYTES];
 
@@ -153,7 +147,6 @@ static void load_memory(kres_resource *big, uint32_t offset,
 	       total, steps, got, big_bad(load_buf, offset, length));
 }
 
-#if defined(KOS_BOARD_MK2)
 /* ZBIG [offset, offset + length) into an object at `at` in steps of
  * `step`, then read back: the mismatches. */
 static void load_xmem(kres_resource *big, unsigned int handle,
@@ -224,7 +217,6 @@ static void load_xkeep(kres_resource *big, unsigned int handle,
 	       (unsigned int)step, total, got, bad, kept != 0u ? 1u : 0u,
 	       (unsigned int)x.view.id);
 }
-#endif
 
 static int kresload_cache(unsigned int n)
 {
@@ -345,7 +337,6 @@ static int kresload_cache(unsigned int n)
 			printf("kresload: cache-cancel %d %d %u\r\n", result,
 			       after, reads - before);
 		}
-#if defined(KOS_BOARD_MK2)
 		{
 			int object = xalloc(0x6000u, KOS_XMEM_FLAG_NONE);
 			struct kres_xload x;
@@ -411,7 +402,6 @@ static int kresload_cache(unsigned int n)
 				(void)xfree((unsigned int)object);
 			}
 		}
-#endif
 	}
 	result = kres_close(&c);
 	printf("kresload: cache-close %d\r\n", result);
@@ -448,10 +438,8 @@ static int kresload_time(int argc, char **argv)
 	handle = xalloc((unsigned int)bytes, KOS_XMEM_FLAG_NONE);
 	span.handle = (unsigned int)handle;
 	span.base = 0u;
-#if defined(KOS_BOARD_MK2)
 	span.zone = ZONE_VIEW;
 	span.view.id = 0u;
-#endif
 	if (result == 0) {
 		result = handle < 0 ? handle
 				    : kres_cache_catalog(&c, TIME_SPAN, &span);

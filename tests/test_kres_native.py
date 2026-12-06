@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""The KRES KonaOS edition: native replays on the production image.
+"""The KRES KonaOS edition: replays on the production image.
 
 Boots the production image with a writable card, runs krestest and
 kresread from the shell and checks their printed outcomes, then reads
 the containers the runs left on the card back with the host tool:
 
-- host to native: a container packed by `build-mk2/sys/host/kres pack` is read
+- host to native: a container packed by `build/sys/host/kres pack` is read
   by `krestest read`, and its checksums match;
-- native build: `krestest build` makes a sealed container the host
+- build: `krestest build` makes a sealed container the host
   tool verifies, byte for byte;
 - native to host: `krestest edit` makes a container the host tool
   verifies; B extracts to the written pattern; the growth moved B to a
@@ -61,19 +61,19 @@ sys.path.insert(0, HERE)
 
 from replay import SHELL_PROMPT  # noqa: E402
 from test_hwtest_sim import HwtestReplay  # noqa: E402
-from test_mk2_shell import (CARD_PROMPT, MK2_DIR, MK2_IMAGE,  # noqa: E402
-                            MK2_MAP, Mk2ShellReplay)
+from test_production_shell import (CARD_PROMPT, SYSTEM_DIR, SYSTEM_IMAGE,  # noqa: E402
+                            SYSTEM_MAP, ProductionShellReplay)
 from z80sim import IocCommandPeer, read_symbols  # noqa: E402
 
-TOOL = os.path.join(ROOT, "build-mk2", "sys", "host", "kres")
-KRESTEST_EXE = os.path.join(ROOT, "build-mk2", "sys", "user", "krestest.exe")
-KRESREAD_EXE = os.path.join(ROOT, "build-mk2", "sys", "user", "kresread.exe")
-KRESREAD_MAP = os.path.join(ROOT, "build-mk2", "sys", "user", "kresread",
+TOOL = os.path.join(ROOT, "build", "sys", "host", "kres")
+KRESTEST_EXE = os.path.join(ROOT, "build", "sys", "user", "krestest.exe")
+KRESREAD_EXE = os.path.join(ROOT, "build", "sys", "user", "kresread.exe")
+KRESREAD_MAP = os.path.join(ROOT, "build", "sys", "user", "kresread",
                             "kresread.map")
-KRESLOAD_EXE = os.path.join(ROOT, "build-mk2", "sys", "user", "kresload.exe")
-MK2_USER = os.path.join(ROOT, MK2_DIR, "sys", "user")
-KRESLOAD_MK2_EXE = os.path.join(MK2_USER, "kresload.exe")
-KRESLOAD_MK2_MAP = os.path.join(MK2_USER, "kresload", "kresload.map")
+KRESLOAD_EXE = os.path.join(ROOT, "build", "sys", "user", "kresload.exe")
+SYSTEM_USER = os.path.join(ROOT, SYSTEM_DIR, "sys", "user")
+KRESLOAD_SYSTEM_EXE = os.path.join(SYSTEM_USER, "kresload.exe")
+KRESLOAD_SYSTEM_MAP = os.path.join(SYSTEM_USER, "kresload", "kresload.map")
 
 KEEP_NAME = "KEEP.TXT"
 KEEP_CONTENT = b"keep me on the card"
@@ -321,7 +321,7 @@ class CacheChecks:
 
 
 class TestKresNative(KresReplay):
-    def test_host_to_native_read_readonly_and_read_map(self):
+    def test_host_to_read_readonly_and_read_map(self):
         """Host-packed container -> krestest read; readonly refusals;
         kresread (the read-only link program) on the card."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -413,7 +413,7 @@ class TestKresNative(KresReplay):
         self.assertEqual(self.line_value(trace, "edit-second-open"), -23)
         return z, self.card_bytes(z, "EDITED.KPR")
 
-    def test_native_to_host_growth_commit_compact_and_extract(self):
+    def test_to_host_growth_commit_compact_and_extract(self):
         """The edit run, read back by the host tool, then compact and
         extract on the card."""
         z, edited = self._run_edit_boot()
@@ -422,7 +422,7 @@ class TestKresNative(KresReplay):
             with open(path, "wb") as handle:
                 handle.write(edited)
 
-            # Native to host: verify passes, B extracts byte for byte.
+            # to host: verify passes, B extracts byte for byte.
             self.run_tool("verify", path)
             self.assertEqual(self.tool_bytes(path, "B"),
                              pattern_data(EDIT_BYTES))
@@ -512,7 +512,7 @@ class TestKresNative(KresReplay):
             self.assertEqual(self.tool_bytes(path, "B"),
                              pattern_data(EDIT_BYTES))
 
-    def test_native_build_seals_a_container(self):
+    def test_build_seals_a_container(self):
         """krestest build's sealed container, verified and read back
         by the host tool and by krestest read."""
         z = self.start({})
@@ -548,7 +548,7 @@ class TestKresNative(KresReplay):
                                    "DATA": (DATA_BYTES, DATA_SUM)})
         self.run_to(z, SHELL_PROMPT, since=since)
 
-    def test_large_catalog_host_to_native(self):
+    def test_large_catalog_host_to(self):
         """1,024 host-packed resources: opened read-only, walked in
         name order, every one found by name, misses refused."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -583,7 +583,7 @@ class TestKresNative(KresReplay):
         self.assertEqual(self.card_bytes(z, "MANY.KPR"), image,
                          "the sealed container is unchanged")
 
-    def test_native_catalog_growth_and_compaction(self):
+    def test_catalog_growth_and_compaction(self):
         """40 resources created on the card across four commits: the
         catalog relocates at each, the host tool reads the result, and
         on-card compaction reclaims the abandoned areas."""
@@ -631,7 +631,7 @@ class TestKresNative(KresReplay):
 
 
 class TestKresCache(KresReplay, CacheChecks):
-    """kresload on the Mk2 production image: the catalog cache in
+    """kresload on the production image: the catalog cache in
     XMEM and the memory loader."""
 
     def test_cached_catalog_and_memory_loads(self):
@@ -676,14 +676,14 @@ def woh_shape():
     return files
 
 
-@require(os.path.exists(KRESLOAD_MK2_EXE),
-                     "make BOARD=mk2 builds kresload")
-class TestKresCacheMk2(Mk2ShellReplay, unittest.TestCase, CacheChecks):
-    """kresload on the Zephyr-80 Mk2 production image: the catalog
+@require(os.path.exists(KRESLOAD_SYSTEM_EXE),
+                     "make builds kresload")
+class TestKresCacheNative(ProductionShellReplay, unittest.TestCase, CacheChecks):
+    """kresload on the Zephyr-80 production image: the catalog
     cache in XMEM, the memory and view loaders, and the costs."""
 
     def setUp(self):
-        self.load_image(MK2_DIR, MK2_IMAGE, MK2_MAP)
+        self.load_image(SYSTEM_DIR, SYSTEM_IMAGE, SYSTEM_MAP)
 
     def boot(self, files):
         z = self.make_cpu(True, files)
@@ -691,7 +691,7 @@ class TestKresCacheMk2(Mk2ShellReplay, unittest.TestCase, CacheChecks):
         return z
 
     def test_cached_catalog_memory_and_view_loads(self):
-        with open(KRESLOAD_MK2_EXE, "rb") as handle:
+        with open(KRESLOAD_SYSTEM_EXE, "rb") as handle:
             program = handle.read()
         image = cache_container()
         z = self.boot({"CACHE.KPR": image, "KRESLOAD.EXE": program})
@@ -710,7 +710,7 @@ class TestKresCacheMk2(Mk2ShellReplay, unittest.TestCase, CacheChecks):
         """Run the time mode to the prompt with each call of `names`
         (the program's own) timed entry to return: [(name, T-states)]
         in call order, interrupt services included."""
-        syms = read_symbols(KRESLOAD_MK2_MAP)
+        syms = read_symbols(KRESLOAD_SYSTEM_MAP)
         entries = {syms["_" + name]: name for name in names}
         shell_page0 = z.mapper.entries[8]
         pending = {}
@@ -746,7 +746,7 @@ class TestKresCacheMk2(Mk2ShellReplay, unittest.TestCase, CacheChecks):
         lookups read the catalog (the cost today), the same three cached
         stay within 5 ms each; the loader's 2 KiB steps beside one
         kres_read_direct of 2 KiB (informational)."""
-        with open(KRESLOAD_MK2_EXE, "rb") as handle:
+        with open(KRESLOAD_SYSTEM_EXE, "rb") as handle:
             program = handle.read()
         files = woh_shape()
         shape = pack(files)

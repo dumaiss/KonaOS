@@ -1,4 +1,4 @@
-/* KonaOS native shell: command lookup, run and the error table.
+/* KonaOS shell: command lookup, run and the error table.
  *
  * The kernel has no command path, so the shell owns the policy: a word
  * with a slash names a path (translated, then run); any other word is

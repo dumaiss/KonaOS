@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Native validator CLIs reject malformed maps, HEX and recovery stores."""
+"""validator CLIs reject malformed maps, HEX and recovery stores."""
 import os
 from pathlib import Path
 import re
@@ -12,9 +12,9 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
 import ihx
 
-MEMORY = ROOT / "platform/zephyr80mk2/private/memory.inc"
-RESIDENCY = ROOT / "config/residency-mk2.json"
-BUILD = ROOT / "build-mk2"
+MEMORY = ROOT / "platform/zephyr80/private/memory.inc"
+RESIDENCY = ROOT / "config/residency.json"
+BUILD = ROOT / "build"
 
 
 def record(addr, data, kind=0):
@@ -32,13 +32,13 @@ def encode(mem):
     return "\n".join(lines + [":00000001FF"]) + "\n"
 
 
-class NativeCLI(unittest.TestCase):
+class ValidatorCLI(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix="native-cli-")
+        self.tmp = tempfile.TemporaryDirectory(prefix="cli-")
         self.addCleanup(self.tmp.cleanup)
         self.directory = Path(self.tmp.name)
-        self.map = (BUILD / "konaos-mk2.map").read_text()
-        self.hex = (BUILD / "konaos-mk2.ihx").read_text()
+        self.map = (BUILD / "konaos.map").read_text()
+        self.hex = (BUILD / "konaos.ihx").read_text()
         self.store = (BUILD / "sys/recovery.romfs").read_bytes()
         self.output = self.directory / "image.bin"
 
@@ -56,18 +56,16 @@ class NativeCLI(unittest.TestCase):
             mem[addr] = value
         self.hex = encode(mem)
 
-    def run_tool(self, tool, explicit_board=True):
+    def run_tool(self, tool):
         map_path, hex_path, store = (self.directory / n for n in ("fixture.map", "fixture.ihx", "recovery.romfs"))
         map_path.write_text(self.map)
         hex_path.write_text(self.hex)
         if self.store is not None:
             store.write_bytes(self.store)
         if tool == "mapcheck":
-            args = ["mk2", str(map_path), str(RESIDENCY), str(MEMORY), "--objdir", str(BUILD), "--drivers", str(BUILD / "sys/modules/drivers.plan.json")]
+            args = [str(map_path), str(RESIDENCY), str(MEMORY), "--objdir", str(BUILD), "--drivers", str(BUILD / "sys/modules/drivers.plan.json")]
         else:
             args = [str(hex_path), str(map_path), str(store), str(self.output), str(MEMORY)]
-            if explicit_board:
-                args = ["--board", "mk2"] + args
         return subprocess.run([sys.executable, str(ROOT / "tools" / (tool + ".py"))] + args, text=True, capture_output=True)
 
     def rejects(self, pattern, tool="pack_image"):
@@ -77,26 +75,21 @@ class NativeCLI(unittest.TestCase):
         self.assertFalse(self.output.exists())
 
 
-class TestValidatorCLISuccess(NativeCLI):
+class TestValidatorCLISuccess(ValidatorCLI):
     def test_valid_map_passes_mapcheck(self):
         result = self.run_tool("mapcheck")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("mk2 OK", result.stdout)
+        self.assertIn("mapcheck: OK", result.stdout)
 
     def test_valid_image_passes_packer(self):
         result = self.run_tool("pack_image")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.output.read_bytes(), (BUILD / "konaos-mk2.bin").read_bytes())
+        self.assertEqual(self.output.read_bytes(), (BUILD / "konaos.bin").read_bytes())
         self.assertIn("524288 bytes", result.stdout)
         self.assertIn("ROM pages 08h-", result.stdout)
 
-    def test_default_packer_selects_native(self):
-        result = self.run_tool("pack_image", explicit_board=False)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.output.read_bytes(), (BUILD / "konaos-mk2.bin").read_bytes())
 
-
-class TestMapcheckRejections(NativeCLI):
+class TestMapcheckRejections(ValidatorCLI):
     def test_common_section_leaves_region(self):
         self.symbol("s__COMMON", 0xDF00)
         self.rejects("common code|outside the common region", "mapcheck")
@@ -168,7 +161,7 @@ class TestMapcheckRejections(NativeCLI):
         self.rejects("stack|bytes", "mapcheck")
 
 
-class TestPackerRejections(NativeCLI):
+class TestPackerRejections(ValidatorCLI):
     def test_out_of_region_byte(self):
         self.byte(0xA000, 0)
         self.rejects("logical page 5.*does not load")

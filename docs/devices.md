@@ -8,11 +8,11 @@ A device service is a persistent part of the system, but it does not have to occ
 
 This architecture is particularly useful on a machine whose peripherals have stateful interfaces. A video controller has a current mode and register state; a storage controller has outstanding command and file contexts; a keyboard has queued input. It would be wasteful for each application to discover, initialize and maintain all of those devices. Equally, making every pixel or byte of direct output a nucleus operation would consume CPU time and resident memory. KonaOS therefore combines a small routing and ownership mechanism with coarse-grained service operations and negotiated direct access where appropriate.
 
-The separation into a nucleus and resident driver domain is an execution boundary, not a security boundary. All native code is trusted. A driver can rely on the nucleus to resolve a caller's buffers and restore its mapping, while the application can rely on the driver to implement the protocol without knowing the physical pages or ports used internally.
+The separation into a nucleus and resident driver domain is an execution boundary, not a security boundary. All code is trusted. A driver can rely on the nucleus to resolve a caller's buffers and restore its mapping, while the application can rely on the driver to implement the protocol without knowing the physical pages or ports used internally.
 
 ## Calling into the domain
 
-The nucleus routes typed process handles to endpoints/object ids. Driver code executes with native physical domain pages mapped at system entries 3–6, with fixed/common callbacks still available. Descriptor copies resolve the captured current caller map. Exclusive device handles authorize direct SDK port paths; they do not assign a fixed physical bank.
+The nucleus routes typed process handles to endpoints/object ids. Driver code executes with physical domain pages mapped at system entries 3–6, with fixed/common callbacks still available. Descriptor copies resolve the captured current caller map. Exclusive device handles authorize direct SDK port paths; they do not assign a fixed physical bank.
 
 ### From a publication to a running endpoint
 
@@ -192,7 +192,7 @@ Terminal clients can send bytes or validated semantic rendering records. Direct 
 
 | op | number | frame | result |
 |---|---|---|---|
-| `KVIDEO_OP_SEND` | 0 | `arg0` = native operation; desc in, offset, length for the streaming ones | 0 or negative |
+| `KVIDEO_OP_SEND` | 0 | `arg0` = operation; desc in, offset, length for the streaming ones | 0 or negative |
 | `KVIDEO_OP_WRITE` | 1 | desc in, offset, length: bytes for the terminal | bytes consumed |
 | `KVIDEO_OP_PUTC` | 2 | `arg0` = byte | 0 |
 | `KVIDEO_OP_RESET` | 3 | — | 0, or `-KOS_ENODEV` |
@@ -254,7 +254,7 @@ The shared domain holds up to seven physical pages. Its tier ranges are fixed sy
 | Boot and bulk | `0000h–5FFFh` (24 KiB) | Lower tier shared with mapped extents; boot and bulk are placed around those extents |
 | Mapped data | `0100h–1FFFh` (7936 bytes) | Restricted subrange of the lower tier, exposed through page zero for a mapped span |
 
-See [memory budgets](memory.md#linked-budgets) and [driver manifests](../drivers/manifests.md) for role declarations and allocation inputs. The [residency configuration](../config/residency-mk2.json) specifies nucleus regions, driver-reachable callbacks and stack/remap constraints; it does not assign per-driver extents.
+See [memory budgets](memory.md#linked-budgets) and [driver manifests](../drivers/manifests.md) for role declarations and allocation inputs. The [residency configuration](../config/residency.json) specifies nucleus regions, driver-reachable callbacks and stack/remap constraints; it does not assign per-driver extents.
 
 Call frames retain endpoint owner, caller identity and descriptor data. Outermost calls use the fixed driver stack; nested calls retain the appropriate driver context/stack. Driver-side copies can use a nucleus fixed copy stack while system windows change.
 
@@ -286,7 +286,7 @@ Process-owned handles make these operations part of ordinary process teardown. T
 
 Driver-reachable nucleus code/data stays fixed/common. Driver private stacks obey the residency policy's remap checks. Borrow/bulk-map ownership is singleton and must be retired before unrelated remaps. NMI code does not remap or depend on these foreground windows.
 
-These constraints have different checks and consequences. [`mapcheck.py`](../tools/mapcheck.py) checks driver-reachable nucleus residency and declared private-stack placement against the [residency policy](../config/residency-mk2.json). It does not prove every runtime pointer or stack use safe: replacing the page that holds live code, data or a stack can make execution use unrelated bytes rather than return an error.
+These constraints have different checks and consequences. [`mapcheck.py`](../tools/mapcheck.py) checks driver-reachable nucleus residency and declared private-stack placement against the [residency policy](../config/residency.json). It does not prove every runtime pointer or stack use safe: replacing the page that holds live code, data or a stack can make execution use unrelated bytes rather than return an error.
 
 Singleton access has runtime checks in the [IPC callbacks](../kernel/ipc/ipc.c): a second bulk-map span is refused with `EBUSY`, bulk-map refuses a live borrow, and borrow refuses an existing borrow or bulk-map span. These checks do not make arbitrary remapping safe. The driver must end temporary access before incompatible operations and stop using its pointer after release or dispatch cleanup; bypassing that lifetime can read or overwrite the wrong page. NMI code must preserve the foreground mapping even if it interrupts a transition. Violating that rule can corrupt the interrupted operation, with no general recovery path.
 

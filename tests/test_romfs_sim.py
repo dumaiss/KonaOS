@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Execute native ROMFS metadata, bounded-copy and corruption outcomes."""
+"""Execute ROMFS metadata, bounded-copy and corruption outcomes."""
 import hashlib
 import json
 import os
 import tempfile
 import unittest
 
-from tests.test_mk2_nucleus import Mk2NucleusCase, PAGE, common, nucleus, fixed_entries
+from tests.test_nucleus import NucleusCase, PAGE, common, nucleus, fixed_entries
 from tests.replay import splice_store, ConsoleReplay
 from tests.subsys.gen_crosspage import pattern
 import romfspack
@@ -15,16 +15,16 @@ KOS_EINVAL = 2
 KOS_ENOENT = 5
 
 
-class RomfsSimBase(Mk2NucleusCase):
+class RomfsSimBase(NucleusCase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
         cls.production_rom = cls.rom
         root = os.path.dirname(os.path.dirname(__file__))
-        with open(os.path.join(root, "build-mk2", "sys", "modules", "sio.mod"), "rb") as handle:
+        with open(os.path.join(root, "build", "sys", "modules", "sio.mod"), "rb") as handle:
             cls.sio_mod = handle.read()
         cls.asset = pattern()
-        with tempfile.TemporaryDirectory(prefix="native-romfs-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="romfs-") as tmp:
             files = []
             for name, kind, data in (("sio.mod", "MOD", cls.sio_mod), ("crosspage.bin", "DATA", cls.asset)):
                 path = os.path.join(tmp, name)
@@ -36,7 +36,7 @@ class RomfsSimBase(Mk2NucleusCase):
                 json.dump({"files": files}, handle)
             stream, _ = romfspack.pack(manifest, os.path.join(tmp, "store.romfs"))
         cls.entries = {e["name"]: e for e in romfspack.parse_image(stream)[1]}
-        cls.rom = splice_store(cls.production_rom, stream, board="mk2")
+        cls.rom = splice_store(cls.production_rom, stream)
 
     def setUp(self):
         self.scratch = self.syms["kos_gate_stack"]
@@ -79,7 +79,7 @@ class TestSubsystemRomfsReplay(RomfsSimBase):
         saved = self.rom
         try:
             self.rom = self.production_rom
-            replay = ConsoleReplay.open("build-mk2", "konaos-mk2.bin", "konaos-mk2.map")
+            replay = ConsoleReplay.open("build", "konaos.bin", "konaos.map")
             boot = self.boot(replay.make_cpu())
         finally:
             self.rom = saved

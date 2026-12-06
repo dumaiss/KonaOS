@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Place native executable objects in permanent runs and named segments.
+"""Place executable objects in permanent runs and named segments.
 
 Usage:
     exeplace.py analyze LINKSCRIPT
     exeplace.py link LINKSCRIPT OUTDIR STACK [PERMANENT.rel ...] [MODULE=SEGMENT ...]
                 [--declared=MODULE[@CALLER+...] ...] [--headroom=BYTES]
-                [--board=mk2] [--zones=SPEC] [--overlays=SPEC]
+                [--zones=SPEC] [--overlays=SPEC]
                 [--datasegs=SPEC] [--stack-top=ADDR] [--private=A.rel:..]
 
 ASxxxx XL4 objects supply areas, symbols and relocations. The placer resolves
@@ -564,7 +564,7 @@ def assemble(source, workdir):
         os.path.basename(source))[0] + ".rel")
 
 
-# --- Zephyr-80 Mk2: permanent runs and named segments -----------------------
+# --- Zephyr-80: permanent runs and named segments -----------------------
 
 PAGE = 0x2000
 PERMANENT = "permanent"
@@ -577,17 +577,15 @@ BANK_TABLE_BYTES = 8   # SDCC bank ordinal 1..8 -> segment id
 # The SDK's __banked adapter, which reads the bank table: a program that
 # links it gets the table even with no CODE segment (every ordinal 0).
 BCALL = "___sdcc_bcall_ehl"
-# crt0's segment start hook (the SDK's mk2/segstart.asm member): a program
+# crt0's segment start hook (the SDK's segstart.asm member): a program
 # with CODE segments defines it in its veneer module as a jump to the
 # view-cache fill, kos_vcall_init, and links without the SDK's RET member.
 SEG_START = "kos_seg_start"
 SEG_START_BYTES = 3    # JP _kos_vcall_init
-# Pin values of the Zephyr-80 layout, refused on Mk2 with their migration.
-MK1_ZONES = re.compile(r"^(resident|home|far\d+)$")
 
 
-class Mk2Plan(object):
-    """Mutable placement state for permanent runs and named native segments.
+class Plan(object):
+    """Mutable placement state for permanent runs and named segments.
 
     zones is borrowed; segments is an owned ordered name map retaining input rows.
     stack/stack_top are byte geometry, auto permits generated overlays, runs owns
@@ -681,7 +679,7 @@ def held_members(declared, pins, plan):
     return held
 
 
-def mk2_roots(modules, edges, declared, permanent_sources, pins,
+def permanent_roots(modules, edges, declared, permanent_sources, pins,
               held=()):
     """Return ordered permanent-code root reasons for borrowed module/placement inputs.
 
@@ -743,7 +741,7 @@ def mk2_roots(modules, edges, declared, permanent_sources, pins,
     return roots
 
 
-def mk2_closure(roots, edges):
+def closure(roots, edges):
     """Return code-only permanent reach map unit->root using borrowed roots/edges.
 
     Walk a LIFO stack; first visited root wins shared paths. Do not follow outgoing
@@ -783,7 +781,7 @@ def segment_areas(segment):
     return "_DSEG%d" % segment["id"], "_DSEG%dB" % segment["id"]
 
 
-# The CODEBASE= gap of the link being placed (placed_link_mk2 sets it).
+# The CODEBASE= gap of the link being placed (placed_link sets it).
 _code_gap = [0]
 
 
@@ -850,7 +848,7 @@ def pack_runs(plan, nveneers, reserve=0):
     return out
 
 
-def mk2_veneers(plan, edges):
+def veneers(plan, edges):
     """Return (ordered symbol->target_segment,violation_rows) for borrowed plan/edges.
 
     Violations are source,symbol,kind,from,to,reason tuples. No plan mutation.
@@ -916,14 +914,14 @@ def describe_bad(item):
             % (source[0], source[1], ws, kind, symbol, ws, wt, why))
 
 
-def mk2_report(plan, edges, runs_of=None):
+def report(plan, edges, runs_of=None):
     """Return multiline plan/run/segment/veneer report without publishing files.
 
     Borrow plan/edges and optional runs_of. Without assignments, try pack_runs and
     use empty map on failure; report can contain negative room/VIOLATION lines.
     Units sort by descending size then identity; no plan mutation."""
     out = []
-    need, bad = mk2_veneers(plan, edges)
+    need, bad = veneers(plan, edges)
     if runs_of is None:
         runs_of = pack_runs(plan, len(need)) or {}
     out.append("stack %d bytes at %04Xh-%04Xh"
@@ -959,7 +957,7 @@ def mk2_report(plan, edges, runs_of=None):
     return "\n".join(out)
 
 
-def mk2_place(modules, stack, stack_top, zones, segments, permanent_sources,
+def place(modules, stack, stack_top, zones, segments, permanent_sources,
               pins, declared=(), headroom=HEADROOM, auto=False, private=()):
     """Return (plan,edges) after up to eight veneer-reserve placement attempts.
 
@@ -970,21 +968,21 @@ def mk2_place(modules, stack, stack_top, zones, segments, permanent_sources,
     no filesystem effects; module globals are read via plan constructor."""
     reserve = 0
     for _attempt in range(8):
-        plan, edges = mk2_place_once(modules, stack, stack_top, zones,
+        plan, edges = place_once(modules, stack, stack_top, zones,
                                      segments, permanent_sources, pins,
                                      declared, headroom, reserve, auto,
                                      private)
-        need, _bad = mk2_veneers(plan, edges)
+        need, _bad = veneers(plan, edges)
         filled = [u for u, why in plan.why.items() if why == "room"]
         if pack_runs(plan, len(need), headroom) is not None or not filled:
             break
         reserve += VENEER_BYTES * max(1, len(need) // 4)
     if pack_runs(plan, len(need)) is None:
-        raise PlaceError(mk2_overflow(plan, edges, len(need)))
+        raise PlaceError(overflow(plan, edges, len(need)))
     return plan, edges
 
 
-def mk2_overflow(plan, edges, nveneers):
+def overflow(plan, edges, nveneers):
     """Return permanent-overflow diagnostic text for borrowed plan/edges/nveneers.
 
     edges is accepted but unused. Include byte accounting, largest unit and up to
@@ -1011,10 +1009,10 @@ def mk2_overflow(plan, edges, nveneers):
     return "\n".join(lines)
 
 
-def mk2_place_once(modules, stack, stack_top, zones, segments,
+def place_once(modules, stack, stack_top, zones, segments,
                    permanent_sources, pins, declared, headroom, reserve,
                    auto, private=()):
-    """Construct one native placement attempt and return (mutable plan,exact edges).
+    """Construct one placement attempt and return (mutable plan,exact edges).
 
     Args:
         modules: Borrowed parsed link-order objects.
@@ -1038,7 +1036,7 @@ def mk2_place_once(modules, stack, stack_top, zones, segments,
         private-library data. Local plans may be partially assigned on failure;
         no caller module mutation, file I/O or runtime mapping occurs."""
     # Phase 1: Size exact units, validate pins and establish permanent closure.
-    plan = Mk2Plan(zones, segments, stack, stack_top, auto)
+    plan = Plan(zones, segments, stack, stack_top, auto)
     plan.banked = banked_calls(modules)
     plan.bcall = links_bcall(modules)
     edges = unit_edges(modules, exact=True)
@@ -1054,16 +1052,14 @@ def mk2_place_once(modules, stack, stack_top, zones, segments,
                              % (origin, where, origin))
         if where == PERMANENT or where in plan.segments:
             continue
-        if MK1_ZONES.match(where):
-            raise PlaceError(migration_pin(origin, where))
         raise PlaceError("PLACE=%s=%s names no declared segment (%s)"
                              % (origin, where, ", ".join(
                                  [PERMANENT] + list(plan.segments))))
     held = held_members(declared, pins, plan)
-    roots = mk2_roots(modules, edges,
+    roots = permanent_roots(modules, edges,
                       [d for d in declared if d not in held],
                       permanent_sources, pins, held)
-    reach = mk2_closure(roots, edges)
+    reach = closure(roots, edges)
     for unit, root in reach.items():
         plan.where[unit] = PERMANENT
         plan.why[unit] = roots[unit] if unit == root else \
@@ -1156,7 +1152,7 @@ def mk2_place_once(modules, stack, stack_top, zones, segments,
             "OVERLAYS= (an explicit layout gains no implicit zone)\n%s"
             % (sum(plan.size[u] for u in rest), ", ".join(
                 "%04Xh-%04Xh" % (s, e - 1) for s, e in plan.runs),
-               mk2_overflow(plan, edges, 0)))
+               overflow(plan, edges, 0)))
     # Phase 4: Place remaining reference groups before checking private/held visibility.
     assign_segments(plan, edges, rest)
     for origin in private:
@@ -1183,7 +1179,7 @@ def mk2_place_once(modules, stack, stack_top, zones, segments,
     # private, may move into that segment while the permanent image is
     # over.
     # Phase 5: If still over capacity, move eligible single-segment library data.
-    need, _bad = mk2_veneers(plan, edges)
+    need, _bad = veneers(plan, edges)
     if pack_runs(plan, len(need)) is None:
         users = {}
         for source, targets in edges.items():
@@ -1197,7 +1193,7 @@ def mk2_place_once(modules, stack, stack_top, zones, segments,
                    PERMANENT not in users[u] and
                    plan.segment_kind(next(iter(users[u]))) == "CODE"]
         for unit in sorted(movable, key=lambda u: (-plan.size[u], u[0])):
-            need, _bad = mk2_veneers(plan, edges)
+            need, _bad = veneers(plan, edges)
             if pack_runs(plan, len(need)) is not None:
                 break
             where = next(iter(users[unit]))
@@ -1331,21 +1327,7 @@ def assign_segments(plan, edges, rest):
             plan.why[d] = "data of its group"
 
 
-def migration_pin(origin, where):
-    """Return diagnostic guidance for unsupported resident/home/far placement text.
-
-    origin/where are display strings only; no rewriting or acceptance change."""
-    if where == "resident":
-        return ("%s=resident is the Zephyr-80 layout: on Zephyr-80 Mk2 write "
-                "PLACE=%s=permanent (or PERMANENT=<source>)" % (origin,
-                                                               origin))
-    return ("%s=%s is the Zephyr-80 layout (home/far segments at 8000h): on "
-            "Zephyr-80 Mk2 declare a CODE zone and a named overlay, e.g. "
-            "ZONES=exec=4+2/code OVERLAYS=%s@exec PLACE=%s=%s"
-            % (origin, where, where, origin, where))
-
-
-def rewrite_mk2(module, areas, renames, ordinal=None):
+def rewrite(module, areas, renames, ordinal=None):
     """Return module text with mapped areas, cross-reference names and optional bank ordinal.
 
     Borrow module, areas old->new mapping and renames symbol mapping; ordinal None
@@ -1381,7 +1363,7 @@ def rewrite_mk2(module, areas, renames, ordinal=None):
     return "\n".join(out) + "\n"
 
 
-def mk2_declaration(plan, pins, permanent_sources):
+def declaration(plan, pins, permanent_sources):
     """Return ordered make-option reconstruction from borrowed plan assignments.
 
     pins/permanent_sources are accepted but unused. Include zones, code/data-only
@@ -1434,23 +1416,23 @@ def assemble_once(source, workdir, text):
     return rel
 
 
-def placed_link_mk2(script, outdir, stack, permanent_sources, pins,
+def placed_link(script, outdir, stack, permanent_sources, pins,
                     pointers=(), headroom=HEADROOM, zones=(), overlays="",
                     datasegs="", stack_top=exepack.STACK_TOP, private=()):
-    """Plan/rewrite native link and return placement dict, or None for direct-fit link.
+    """Plan/rewrite link and return placement dict, or None for direct-fit link.
 
     script/outdir identify input/output; stack/headroom/stack_top are bytes.
     permanent_sources,pins,pointers/private carry root/placement metadata; zones,
     overlays/datasegs define geometry. Defaults use no declarations and E000h stack.
     Read script bases, set global _code_gap during delegated placement and reset it
     in finally even on failure (not thread-reentrant). Publish placed.lk/metadata/
-    objects through _placed_link_mk2, with partial-output semantics there. See
+    objects through _placed_link, with partial-output semantics there. See
     docs/sdk.md#71-zones and docs/exe-format.md; no actual final linker invocation."""
     objects, libraries, bases_in = parse_link_script(script)
     _code_gap[0] = max(0, bases_in.get("_CODE", LOW_BASE + SDK_LOW) -
                        (LOW_BASE + SDK_LOW))
     try:
-        return _placed_link_mk2(script, outdir, stack, permanent_sources,
+        return _placed_link(script, outdir, stack, permanent_sources,
                                 pins, pointers, headroom, zones, overlays,
                                 datasegs, stack_top, objects, libraries,
                                 private)
@@ -1458,13 +1440,13 @@ def placed_link_mk2(script, outdir, stack, permanent_sources, pins,
         _code_gap[0] = 0
 
 
-def _placed_link_mk2(script, outdir, stack, permanent_sources, pins,
+def _placed_link(script, outdir, stack, permanent_sources, pins,
                      pointers, headroom, zones, overlays, datasegs,
                      stack_top, objects, libraries, private):
-    """Resolve, place and publish a native link using already parsed object/library lists.
+    """Resolve, place and publish a link using already parsed object/library lists.
 
     script/outdir/stack/permanent_sources/pins/pointers/headroom/zones/overlays/
-    datasegs/stack_top/private follow placed_link_mk2; objects/libraries are borrowed
+    datasegs/stack_top/private follow placed_link; objects/libraries are borrowed
     ordered paths. Return placement dict or None on plain direct-fit path.
     Raises PlaceError/ExeError for unresolved/unsupported/illegal geometry, closure
     or crossings; read/write/assembler/type errors propagate.
@@ -1478,7 +1460,7 @@ def _placed_link_mk2(script, outdir, stack, permanent_sources, pins,
         startup hook plus area-order object. Publish placed.lk, placement.txt and
         placement.json in that order after object generation; no final link is run.
         Six-byte veneers CALL kos_vcall then store segment byte and target word.
-        The callee consumes metadata and owns activation/return; generated:native_veneers
+        The callee consumes metadata and owns activation/return; generated:veneers
         is this supplemental emitted entry family, not a missing Python function.
     Side effects:
         Create outdir/placed, overwrite text/objects and invoke sdasz80. Failures can
@@ -1497,13 +1479,6 @@ def _placed_link_mk2(script, outdir, stack, permanent_sources, pins,
                          % " ".join(sorted(undefined)[:8]))
     os.makedirs(outdir, exist_ok=True)
     lk = os.path.join(outdir, "placed.lk")
-    for module in modules:
-        for area in module.areas:
-            if re.match(r"^_(FAR|DATA)\d", area[0]) and area[1]:
-                raise PlaceError(
-                    "%s: area %s is the Zephyr-80 far layout (FARn=/DATAn="
-                    "); on Zephyr-80 Mk2 declare OVERLAYS=/DATASEGS= and "
-                    "PLACE= the source" % (module.origin, area[0]))
     exepack.check_stack(zones, stack_top, stack)
     segments = exepack.parse_segments(overlays, datasegs, zones)
     declared_any = bool(zones or segments or pins or permanent_sources)
@@ -1541,18 +1516,18 @@ def _placed_link_mk2(script, outdir, stack, permanent_sources, pins,
     else:
         geometry = (zones, segments)
     with_vcall, _undefined = resolve(objects, libraries, ("kos_vcall",))
-    plan, edges = mk2_place(with_vcall, stack, stack_top, geometry[0],
+    plan, edges = place(with_vcall, stack, stack_top, geometry[0],
                             geometry[1], permanent_sources, pins, pointers,
                             headroom, auto and bool(geometry[0]), private)
-    need, bad = mk2_veneers(plan, edges)
+    need, bad = veneers(plan, edges)
     modules = with_vcall
     if not need and not has_code_segments(plan):
         alone, _undefined = resolve(objects, libraries)
-        plan2, edges2 = mk2_place(alone, stack, stack_top, geometry[0],
+        plan2, edges2 = place(alone, stack, stack_top, geometry[0],
                                   geometry[1], permanent_sources, pins,
                                   pointers, headroom,
                                   auto and bool(geometry[0]), private)
-        need2, bad2 = mk2_veneers(plan2, edges2)
+        need2, bad2 = veneers(plan2, edges2)
         if not need2:
             modules, plan, edges, need, bad = alone, plan2, edges2, need2, bad2
     if bad:
@@ -1645,7 +1620,7 @@ def _placed_link_mk2(script, outdir, stack, permanent_sources, pins,
         ordinal = (plan.segments[wc]["id"] if wc != PERMANENT and
                    code_segment(plan.segments[wc]) else None)
         path = os.path.join(workdir, "%03d_%s.rel" % (index, module.name))
-        write_text(path, rewrite_mk2(module, areas, renames, ordinal))
+        write_text(path, rewrite(module, areas, renames, ordinal))
         paths.append(path)
     # Phase 6: Emit permanent veneer metadata, ordinal table and startup hook.
     lines = ["\t.module kos_veneers"]
@@ -1695,12 +1670,12 @@ def _placed_link_mk2(script, outdir, stack, permanent_sources, pins,
     write_text(lk, "\n".join(out) + "\n")
     write_text(os.path.join(outdir, "placement.txt"),
                "declaration: %s\n" % " ".join(
-                   "%s=%s" % kv for kv in mk2_declaration(
+                   "%s=%s" % kv for kv in declaration(
                        plan, pins, permanent_sources).items() if kv[1]) +
-               mk2_report(plan, edges, runs_of) + "\n")
+               report(plan, edges, runs_of) + "\n")
     placement = OrderedDict([
-        ("board", "mk2"), ("auto", plan.auto),
-        ("declaration", mk2_declaration(plan, pins, permanent_sources)),
+        ("board", "zephyr80"), ("auto", plan.auto),
+        ("declaration", declaration(plan, pins, permanent_sources)),
         ("stack", plan.stack), ("stack_top", plan.stack_top),
         ("zones", plan.zones), ("runs", run_info), ("segments", seg_info),
         ("veneers", veneer_list),
@@ -1730,7 +1705,7 @@ def fits_permanent(modules, stack, stack_top, permanent_sources, pins,
 
     stack/stack_top define geometry. permanent_sources,pins,pointers/headroom are
     accepted but unused; no headroom margin is enforced. Construct local plan only."""
-    plan = Mk2Plan((), [], stack, stack_top)
+    plan = Plan((), [], stack, stack_top)
     for module in modules:
         for kind, size in (("code", module.code_size()),
                            ("data", module.data_size()),
@@ -1740,7 +1715,7 @@ def fits_permanent(modules, stack, stack_top, permanent_sources, pins,
     return pack_runs(plan, 0) is not None
 
 
-def mk2_area_segment(area):
+def area_segment(area):
     """Return (CODE/DATA,id) for _XSEGn/_DSEGn optional B areas, otherwise None.
 
     Recognizes one decimal digit only; no segment-id range validation."""
@@ -1750,10 +1725,10 @@ def mk2_area_segment(area):
     return ("CODE" if m.group(1) == "X" else "DATA", int(m.group(2)))
 
 
-def verify(paths, board="mk2", data_only=()):
+def verify(paths, data_only=()):
     """Read placed object paths and return crossing violation strings in traversal order.
 
-    board must be mk2 or PlaceError; data_only defaults empty IDs. Reads/parses
+    data_only defaults to empty IDs. Reads/parses
     objects; I/O/object errors propagate. Unknown symbol owners are ignored.
     Algorithm:
         Build exact references and symbol area owners, then inspect every module
@@ -1762,15 +1737,13 @@ def verify(paths, board="mk2", data_only=()):
         remaining crossings without rewriting inputs. This does not prove full
         pointer flow or actual emitted veneer runtime behavior."""
     # Phase 1: Parse placed modules and resolve exact symbol-area ownership.
-    if board != "mk2":
-        raise PlaceError("board must be mk2")
     modules = []
     for path in paths:
         with open(path, "rb") as handle:
             text = handle.read().decode("latin-1")
         modules.append(Module(re.search(r"^M (\S+)", text, re.M).group(1),
                               path, text))
-    where = mk2_area_segment
+    where = area_segment
     banked = banked_calls(modules)
     owner = {}
     for module in modules:
@@ -1811,7 +1784,7 @@ def option_args(args):
 
     Last value wins except repeated private values join with colon; no validation."""
     keys = ("--zones=", "--overlays=", "--datasegs=", "--stack-top=",
-            "--private=", "--board=")
+            "--private=")
     opts = {}
     rest = []
     for arg in args:
@@ -1872,10 +1845,8 @@ def main(argv):
         try:
             opts, rest = option_args(argv[5:])
             sources, pins, pointers, headroom = split_args(rest)
-            if opts.get("board", "mk2") != "mk2":
-                raise PlaceError("board must be mk2")
             zones = exepack.parse_zones(opts.get("zones", ""))
-            placed_link_mk2(argv[2], argv[3], int(argv[4], 0), sources,
+            placed_link(argv[2], argv[3], int(argv[4], 0), sources,
                             pins, pointers, headroom, zones,
                             opts.get("overlays", ""),
                             opts.get("datasegs", ""),

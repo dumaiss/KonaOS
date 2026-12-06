@@ -1,4 +1,4 @@
-; sdcc_arith_signed_entries.asm: native SDK entry contracts and ordered implementation below.
+; sdcc_arith_signed_entries.asm: SDK entry contracts and ordered implementation below.
 
 	.module kos_sdcc_arith_signed_entries
 

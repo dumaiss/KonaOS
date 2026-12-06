@@ -1,4 +1,4 @@
-; sdcc_calls.asm: native SDK entry contracts and ordered implementation below.
+; sdcc_calls.asm: SDK entry contracts and ordered implementation below.
 
 	.module kos_sdcc_calls
 	.globl ___sdcc_call_iy, ___sdcc_call_hl, ___sdcc_enter_ix

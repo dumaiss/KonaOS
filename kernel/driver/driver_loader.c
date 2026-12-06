@@ -1,5 +1,5 @@
 /*
- * KonaOS Mk2 resident-driver loader and boot manifest reader. The
+ * KonaOS resident-driver loader and boot manifest reader. The
  * recovery-store manifest orders flat host-built driver plans. The loader
  * checks table and tier bounds, allocates nucleus-owned domain pages, installs
  * low vectors in domain page zero, copies payloads through DAT windows and
@@ -18,7 +18,7 @@
 #include "romfs.h"
 
 #include "kernel/ipc/ipc.h"
-#include "kernel/memory/mk2/pages.h"
+#include "kernel/memory/pages.h"
 #include "kernel/syscall/diag.h"
 #include "kernel/vfs/vfs.h"
 

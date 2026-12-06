@@ -1,9 +1,9 @@
 /**
- * Native syscall register ABI. RST30 entry A=selector,HL=low argument pointer;
+ * syscall register ABI. RST30 entry A=selector,HL=low argument pointer;
  * carry-set A=errno,carry-clear HL=primary result (CALL may return signed
  * negative provider status with carry clear). Gate restores BC,DE,IX,IY,caller
  * SP,map and saved interrupt state; AF/HL are results, other flags/alternate
- * registers are unspecified. Mk2 uses system/working DAT contexts with process
+ * registers are unspecified. uses system/working DAT contexts with process
  * page-zero identity, not latch modes. Argument blocks wholly0100h..1FFFh;
  * ordinary buffers0100h..DFFFh under specific syscall rules. The SDK owns
  * private SDCC calling conventions and shared low-data staging. Packed process
@@ -19,45 +19,45 @@
 #include "kos/process.h"
 
 /**
- * RST30 selector for exit; native syscall input/output blocks and
- * carry/primary-result rules are documented in this header. This is the current native selector; it allocates no storage.
+ * RST30 selector for exit; syscall input/output blocks and
+ * carry/primary-result rules are documented in this header. This is the current selector; it allocates no storage.
  */
 #define KOS_SYSCALL_EXIT          0x00u
 /**
- * RST30 selector for getinfo; native syscall input/output blocks and
- * carry/primary-result rules are documented in this header. This is the current native selector; it allocates no storage.
+ * RST30 selector for getinfo; syscall input/output blocks and
+ * carry/primary-result rules are documented in this header. This is the current selector; it allocates no storage.
  */
 #define KOS_SYSCALL_GETINFO       0x04u
 /**
- * RST30 selector for exec; native syscall input/output blocks and
- * carry/primary-result rules are documented in this header. This is the current native selector; it allocates no storage.
+ * RST30 selector for exec; syscall input/output blocks and
+ * carry/primary-result rules are documented in this header. This is the current selector; it allocates no storage.
  */
 #define KOS_SYSCALL_EXEC          0x05u
 /**
- * RST30 selector for reboot; native syscall input/output blocks and
- * carry/primary-result rules are documented in this header. This is the current native selector; it allocates no storage.
+ * RST30 selector for reboot; syscall input/output blocks and
+ * carry/primary-result rules are documented in this header. This is the current selector; it allocates no storage.
  */
 #define KOS_SYSCALL_REBOOT        0x0Cu
 /**
- * RST30 selector for notify; native syscall input/output blocks and
- * carry/primary-result rules are documented in this header. This is the current native selector; it allocates no storage.
+ * RST30 selector for notify; syscall input/output blocks and
+ * carry/primary-result rules are documented in this header. This is the current selector; it allocates no storage.
  */
 #define KOS_SYSCALL_NOTIFY        0x0Du
 /**
- * RST30 selector for event return; native syscall input/output blocks and
- * carry/primary-result rules are documented in this header. This is the current native selector; it allocates no storage.
+ * RST30 selector for event return; syscall input/output blocks and
+ * carry/primary-result rules are documented in this header. This is the current selector; it allocates no storage.
  */
 #define KOS_SYSCALL_EVENT_RETURN  0x0Eu
 
 /**
- * Inclusive low-window start0100h for argument blocks; native syscall input/output
- * blocks and carry/primary-result rules are documented in this header. Current native selector; no storage or ownership.
+ * Inclusive low-window start0100h for argument blocks; syscall input/output
+ * blocks and carry/primary-result rules are documented in this header. Current selector; no storage or ownership.
  */
 #define KOS_SYSCALL_WINDOW_BASE 0x0100u /* argument blocks begin here */
 /**
- * Exclusive low argument-window end2000h; complete blocks must fit. Native
+ * Exclusive low argument-window end2000h; complete blocks must fit.
  * syscall input/output blocks and carry/primary-result rules are documented in
- * this header. This is the current native selector; it allocates no storage.
+ * this header. This is the current selector; it allocates no storage.
  */
 #define KOS_SYSCALL_WINDOW_END  0x2000u /* exclusive low argument-window end */
 #define KOS_USER_BUFFER_BASE    0x0100u /* read/write buffer window   */
@@ -66,7 +66,7 @@
 /**
  * Two-byte low-window exit status. Termination releases child resources and
  * resumes parent; malformed exit block synthesizes EFAULT. Block does not
- * survive process lifetime. Native SDCC layout is packed without inserted
+ * survive process lifetime. SDCC layout is packed without inserted
  * field padding; multibyte fields are little-endian. Size/offset assertions pin layout where present. This record owns no allocation.
  */
 struct kos_exit_args {
@@ -75,9 +75,9 @@ struct kos_exit_args {
 
 /**
  * Eight-byte low-window borrowed path/length and raw tail/length. Tail0
- * ignores pointer, otherwise<=125; path1..127. Kernel validates native
+ * ignores pointer, otherwise<=125; path1..127. Kernel validates
  * geometry, prepares child and resumes parent synchronously after exit; no
- * child handle ownership in this record. Native SDCC layout is packed without
+ * child handle ownership in this record. SDCC layout is packed without
  * inserted field padding; multibyte fields are little-endian. Size/offset assertions pin layout where present. This record owns no allocation.
  */
 struct kos_exec_args {
@@ -96,7 +96,7 @@ struct kos_exec_args {
  * Six-byte low-window subscription request: narrowed
  * handle,reserved0,handler,trampoline addresses. Handler0 removes
  * subscription. Permanent callable code and program stack must obey
- * nonnested-event restrictions; block is borrowed only during syscall. Native
+ * nonnested-event restrictions; block is borrowed only during syscall.
  * SDCC layout is packed without inserted field padding; multibyte fields are
  * little-endian. Size/offset assertions pin the layout where present. This
  * record owns no allocation.

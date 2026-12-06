@@ -11,11 +11,11 @@
  *   3. the initial stack lies inside the reserved [E000-stack_size,
  *      E000h) window;
  *   4. SYS_GETINFO returns the six-byte v1 record with this process'
- *      identity (a bank 0-6 on Zephyr-80; the page-0 page on Mk2) and
+ *      identity (a page0 0-6 on Zephyr-80; the page-0 page on) and
  *      the kernel-parent flag;
  *   5. SYS_CONSOLE_WRITE reaches the normal console device;
- *   6. the process exits with PASS|bank (a known status that also proves
- *      which bank ran the identical ROMFS payload).
+ *   6. the process exits with PASS|page0 (a known status that also proves
+ *      which page0 ran the identical ROMFS payload).
  *
  * The program uses the user runtime wrappers only; it never touches
  * kernel symbols or SDCC's calling conventions across the ABI.
@@ -37,7 +37,7 @@ static unsigned char bss_probe[32];
 /* Initialized constant: must arrive from the packed image intact. */
 static const unsigned char ro_sentinel[4] = { 0xDE, 0xAD, 0xBE, 0xEF };
 
-static const char bank_prefix[] = "exetest: bank=";
+static const char bank_prefix[] = "exetest: page0=";
 static const char pid_sep[] = " pid=";
 static const char line_end[] = "\r\n";
 static const char ok_line[] = "exetest: OK\r\n";
@@ -105,7 +105,7 @@ int main(void)
 
 	/* 5. Normal-console output through the syscall. */
 	zt_write_str(bank_prefix, sizeof(bank_prefix) - 1);
-	scratch_char = (unsigned char)('0' + info.bank);
+	scratch_char = (unsigned char)('0' + info.page0);
 	zt_write_str(&scratch_char, 1);
 	zt_write_str(pid_sep, sizeof(pid_sep) - 1);
 	scratch_char = (unsigned char)('0' + info.pid);
@@ -113,7 +113,7 @@ int main(void)
 	zt_write_str(line_end, sizeof(line_end) - 1);
 	zt_write_str(ok_line, sizeof(ok_line) - 1);
 
-	/* 6. Known exit status carrying the bank that executed this image. */
-	exit(KOS_PCST_EXETEST_PASS | info.bank);
+	/* 6. Known exit status carrying the page0 that executed this image. */
+	exit(KOS_PCST_EXETEST_PASS | info.page0);
 	return 0; /* unreachable */
 }

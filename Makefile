@@ -1,6 +1,6 @@
-# KonaOS build for the Zephyr-80 Mk2.
-# Native nucleus: build-mk2/. Drivers, programs, recovery store and SDK:
-# build-mk2/sys/. KOS_JOBS=1 selects deterministic serialized builds.
+# KonaOS build for the Zephyr-80.
+# nucleus: build/. Drivers, programs, recovery store and SDK:
+# build/sys/. KOS_JOBS=1 selects deterministic serialized builds.
 
 SDCC      ?= sdcc
 SDASZ80   ?= sdasz80
@@ -31,12 +31,8 @@ ifneq ($(SOURCE_DOC_ONLY),1)
 KOS_JOBS  ?= $(shell nproc 2>/dev/null || echo 1)
 MAKEFLAGS += -j$(KOS_JOBS)
 
-BUILD := build-mk2/sys
+BUILD := build/sys
 .DEFAULT_GOAL := all
-BOARD ?= mk2
-ifneq ($(BOARD),mk2)
-$(error BOARD must be mk2, not "$(BOARD)")
-endif
 
 # --- system selection -------------------------------------
 # One systems/<name>.json describes the image this makefile builds: its
@@ -73,10 +69,10 @@ $(SYSTEM_MK): $(SYSTEM_STAMP) ;
 
 include $(SYSTEM_MK)
 
-# Audience-specific native platform roots.
-include platform/zephyr80mk2/config.mk
-KOS_BOARD_ASFLAGS.mk2 := $(KOS_MK2_PLATFORM_ASFLAGS) -Ikernel/memory/mk2
-ASFLAGS := $(KOS_BOARD_ASFLAGS.mk2) -Itests/target/include
+# Audience-specific platform roots.
+include platform/zephyr80/config.mk
+KOS_ASFLAGS := $(KOS_PLATFORM_ASFLAGS) -Ikernel/memory
+ASFLAGS := $(KOS_ASFLAGS) -Itests/target/include
 KOS_PHASE_FLAGS ?=
 
 # The standalone SDK release version (`make sdk`).
@@ -114,9 +110,9 @@ SYSTEM_GEN_FLAGS := $(SYSTEM_OMIT.$(SYSTEM))
 .PHONY: all test check check-fast clean sim-core mod-test romfs-test exe-test \
  monitor-test ioc-test hid-test v9958-test sdk acceptance-images \
  console-serial-selftest fs-selftest ns-selftest ipc-selftest xmem-selftest \
- helloworld-image phase-image boot-fallback-selftest mk2 mk2boot mk2trans mk2proc
+ helloworld-image phase-image boot-fallback-selftest image boot_test transitions_test process_test
 
-all: mk2
+all: image
 
 $(BUILD):
 	mkdir -p $@
@@ -126,7 +122,7 @@ $(BUILD):
 # bytes are deterministic, so the same bytes reappear in any placement
 # build, and an image that boots a *different* resident-driver set or
 # carries its own fixtures cannot disturb another image's store.  The
-# production modules live under build-mk2/sys/modules/.  Each image embeds the boot module plus (in self-test builds) the
+# production modules live under build/sys/modules/.  Each image embeds the boot module plus (in self-test builds) the
 # fixtures through a generated assembly blob emitted by tools/modpack.py.
 
 MODULES   := $(BUILD)/modules
@@ -135,17 +131,17 @@ MODULES   := $(BUILD)/modules
 # 46 T3).  A driver's local headers resolve through same-directory quote
 # includes.
 MOD_CFLAGS := -mz80 -c --nostdinc --Werror $(KOS_SDCC_OPT) \
-              -I abi -I drivers/include -I platform/zephyr80mk2/public \
+              -I abi -I drivers/include -I platform/zephyr80/public \
               -I $(BUILD) -I drivers/sio
 
 $(MODULES):
 	mkdir -p $@
 
-# --- bank-6 resident drivers ------------------------------
-# The SIO, IOC, HID, V9958 and console driver stacks are bank-6 drivers:
+# --- driver-domain resident drivers ------------------------------
+# The SIO, IOC, HID, V9958 and console driver stacks are driver-domain drivers:
 # each is packed as a driver image (MOD module_type 2) into the recovery
 # store, listed by the boot manifest `drivers.man` (KOS_DRIVERS, in load
-# order) and installed in the native DAT driver domain by the loader
+# order) and installed in the DAT driver domain by the loader
 # (kernel/driver/driver_loader.c). The hot tier is _CODE with
 # its BSS in the _DRIVER_IO address range 8000h-BFFFh; the boot
 # tier is _BOOT/_BOOT_DATA, and the V9958 font is a bulk segment the
@@ -156,7 +152,7 @@ $(MODULES):
 # init, the *_boot.c halves the boot tier.  Every image is a separate
 # object set, so each packed byte is identical across placement builds.
 DRV_CFLAGS := -mz80 -c --nostdinc --Werror $(KOS_SDCC_OPT) \
-              -I abi -I drivers/include -I platform/zephyr80mk2/public \
+              -I abi -I drivers/include -I platform/zephyr80/public \
               -I $(BUILD)
 # The phase instrument's C half: the same switch the kernel build gets
 # (KOS_PHASE_FLAGS is empty unless the phase-image sub-make sets it).
@@ -169,12 +165,12 @@ $(MODULES)/sio.rel: drivers/sio/sio.c drivers/sio/sio.h \
 	$(SDCC) $(DRV_HOT) $< -o $@
 
 $(MODULES)/sio_io.rel: drivers/sio/sio_io.asm \
-		platform/zephyr80mk2/public/hardware.inc | $(MODULES)
+		platform/zephyr80/public/hardware.inc | $(MODULES)
 	$(SDASZ80) $(ASFLAGS) -o $@ $<
 
 $(MODULES)/sio_driver.rel: drivers/sio/sio_proto.c drivers/sio/sio.h \
 		drivers/include/driver.h $(DRV_PROTOCOL_H) \
-		platform/zephyr80mk2/public/hardware.h | $(MODULES)
+		platform/zephyr80/public/hardware.h | $(MODULES)
 	$(SDCC) $(DRV_HOT) $< -o $@
 
 $(MODULES)/sio_boot.rel: drivers/sio/sio_boot.c drivers/sio/sio.h \
@@ -200,7 +196,7 @@ $(BUILD)/ioc_phase_build.inc:
 	@printf 'ioc_phase_build = %s\n' $(if $(KOS_PHASE_FLAGS),1,0) > $@
 
 $(MODULES)/ioc_io.rel: drivers/ioc/ioc_io.asm \
-		platform/zephyr80mk2/public/hardware.inc \
+		platform/zephyr80/public/hardware.inc \
 		$(BUILD)/ioc_phase_build.inc | $(MODULES)
 	$(SDASZ80) $(ASFLAGS) -I$(BUILD) -o $@ $<
 
@@ -217,11 +213,11 @@ $(MODULES)/ioc_boot.rel: drivers/ioc/ioc_boot.c drivers/ioc/ioc_driver.h \
 
 $(MODULES)/timer.rel: drivers/timer/timer.c \
 		drivers/include/driver.h \
-		platform/zephyr80mk2/public/hardware.h | $(MODULES)
+		platform/zephyr80/public/hardware.h | $(MODULES)
 	$(SDCC) $(DRV_HOT) $< -o $@
 
 $(MODULES)/timer_io.rel: drivers/timer/timer_io.asm \
-		platform/zephyr80mk2/public/hardware.inc | $(MODULES)
+		platform/zephyr80/public/hardware.inc | $(MODULES)
 	$(SDASZ80) $(ASFLAGS) -o $@ $<
 
 $(MODULES)/timer_driver.rel: drivers/timer/timer_proto.c \
@@ -229,7 +225,7 @@ $(MODULES)/timer_driver.rel: drivers/timer/timer_proto.c \
 	$(SDCC) $(DRV_HOT) $< -o $@
 
 $(MODULES)/timer_boot.rel: drivers/timer/timer_boot.c \
-		platform/zephyr80mk2/public/hardware.h | $(MODULES)
+		platform/zephyr80/public/hardware.h | $(MODULES)
 	$(SDCC) $(DRV_BOOT) $< -o $@
 
 # The sound card's hot image: protocol and lifecycle in C, every E0h-E4h
@@ -237,19 +233,19 @@ $(MODULES)/timer_boot.rel: drivers/timer/timer_boot.c \
 # DRIVER_IO batch is the copy_in target, so one write call carries up to
 # 32 pairs.
 $(MODULES)/sound_io.rel: drivers/sound/sound_io.asm \
-		platform/zephyr80mk2/public/hardware.inc | $(MODULES)
+		platform/zephyr80/public/hardware.inc | $(MODULES)
 	$(SDASZ80) $(ASFLAGS) -o $@ $<
 
 $(MODULES)/sound_driver.rel: drivers/sound/sound_proto.c \
 		drivers/include/driver.h abi/kos/protocol.h abi/kos/ksound.h \
 		abi/kos/ipc.h abi/kos/errno.h \
-		platform/zephyr80mk2/public/hardware.h | $(MODULES)
+		platform/zephyr80/public/hardware.h | $(MODULES)
 	$(SDCC) $(DRV_HOT) $< -o $@
 
 # The controller latches' image: the dispatch and its two latch reads,
 # all in one assembly file and all hot.
 $(MODULES)/joy_io.rel: drivers/joy/joy_io.asm \
-		platform/zephyr80mk2/public/hardware.inc | $(MODULES)
+		platform/zephyr80/public/hardware.inc | $(MODULES)
 	$(SDASZ80) $(ASFLAGS) -o $@ $<
 
 $(MODULES)/hid.rel: drivers/hid/hid.c drivers/hid/hid_driver.h \
@@ -265,14 +261,14 @@ $(MODULES)/v9958.rel: drivers/v9958/v9958.c drivers/v9958/v9958_driver.h \
 	$(SDCC) $(DRV_HOT) $< -o $@
 
 $(MODULES)/v9958_io.rel: drivers/v9958/v9958_io.asm \
-		platform/zephyr80mk2/public/hardware.inc | $(MODULES)
+		platform/zephyr80/public/hardware.inc | $(MODULES)
 	$(SDASZ80) $(ASFLAGS) -o $@ $<
 
 $(MODULES)/v9958_driver.rel: drivers/v9958/v9958_proto.c \
 		drivers/v9958/v9958_driver.h \
 		drivers/include/driver.h $(DRV_PROTOCOL_H) \
 		abi/kos/console_render.h abi/kos/kvideo.h \
-		platform/zephyr80mk2/public/hardware.h | $(MODULES)
+		platform/zephyr80/public/hardware.h | $(MODULES)
 	$(SDCC) $(DRV_HOT) $< -o $@
 
 $(MODULES)/v9958_boot.rel: drivers/v9958/v9958_boot.c \
@@ -304,7 +300,7 @@ $(MODULES)/console-serial.rel: drivers/console/console_proto.c \
 		abi/kos/errno.h abi/kos/console_render.h | $(MODULES)
 	$(SDCC) $(DRV_HOT) -DKOS_CONSOLE_SERIAL=1 $< -o $@
 
-# The filesystem driver's hot image, bank-6 driver code.  Its read-ahead
+# The filesystem driver's hot image, driver-domain driver code.  Its read-ahead
 # ring, the cache bookkeeping and the handle pools are `_DRIVER_IO`; the IOC
 # dependency is host-resolved at pack time (`depends`).
 $(MODULES)/iocfat.rel: drivers/iocfat/iocfat.c \
@@ -345,7 +341,7 @@ $(MODULES)/sdcc_indirect_calls.rel: drivers/runtime/sdcc_indirect_calls.asm \
 # The image's driver set: the load order the system file declares.  Every
 # driver's image is <id>.mod in this build's module directory, packed from
 # the resolved manifest tools/systemgen.py wrote for it.  The packer links
-# each image at its final bank-6 address against the whole set it is loaded
+# each image at its final driver-domain address against the whole set it is loaded
 # with (--set, in load order): the tier plan, the endpoint numbers and the
 # inter-driver dependencies are all host-computed, so every image of one
 # build must see the same set, and every pack reads the whole set's objects
@@ -387,18 +383,18 @@ $(BUILD)/user/sdk/gfx/font4_builtin.inc: \
 	@mkdir -p $(dir $@)
 	$(PYTHON) tools/fontpack.py table4x6 $< $@
 
-# --- native user programs (SDK) ------------------------
+# --- user programs (SDK) ------------------------
 # Every EXE is built by one exe_program line from user/sdk/exe.mk.  The
 # sources compile with exactly -I abi -I user/sdk/include plus their own
 # directory (extended only by explicit test-owned INCLUDES), crt0 and libkos
 # are linked, the manifest is generated from the link map, and exepack packs
-# and validates build-mk2/sys/user/<name>.exe.  STAGE=1 additionally copies the
-# result to build-mk2/sys/modules, which the recovery manifests consume.
+# and validates build/sys/user/<name>.exe.  STAGE=1 additionally copies the
+# result to build/sys/modules, which the recovery manifests consume.
 
 include user/sdk/exe.mk
 
 # Explicit simulator probe; omitted from production targets and stores.
-# On Zephyr-80 Mk2 the probe's object rows use views in the zone `view`.
+# On Zephyr-80 the probe's object rows use views in the zone `view`.
 $(eval $(call exe_program,perf_probe,tests/perf,probe.c,STACK=512,\
 	ZONES=view=4+2))
 $(eval $(call exe_program,perf_printf,tests/perf,printf.c,STACK=512))
@@ -418,7 +414,7 @@ $(eval $(call exe_program,monitor,user/monitor,\
 	hexdump.c status.c,\
 	STACK=512,STAGE=1,INCLUDES=user/sdk/include/kos))
 
-# The native shell: `/system/shell.exe`, the production boot program and
+# The shell: `/system/shell.exe`, the production boot program and
 # an ordinary SDK program with no far code.  STAGE=1 puts the packed
 # program where a system file's store consumes it, beside its monitor.
 $(eval $(call exe_program,shell,user/shell,\
@@ -465,7 +461,7 @@ $(eval $(call exe_program,xobject,tests/target/process,\
 $(eval $(call exe_program,xzone,tests/target/process,\
 	xzone.c,STACK=384))
 
-# The placed data-zone probe: ZONES= is a Zephyr-80 Mk2 option.  Its
+# The placed data-zone probe: ZONES= is a Zephyr-80 option.  Its
 # helpers run in a CODE segment at 8000h, beside the data zone.
 $(eval $(call exe_program,zview,tests/target/process,\
 	zview.c zview_home.c zview_bulk.asm,STACK=384,\
@@ -622,12 +618,12 @@ $(eval $(call exe_program,gfxtest,tests/gfx,\
 
 # The placement probe (tests/test_exeplace.py): sources pinned to every
 # zone, so each kind of crossing goes through a veneer.  Zephyr-80 only:
-# the Mk2 placement probes are the ezaccept programs.
+# the placement probes are the ezaccept programs.
 
 all: $(EXE_USER_ROOT)/gfxtest.exe
 
 # The KRES KonaOS edition outcome programs: card programs the KRES
-# native replays run from the shell (tests/test_kres_native.py), in no
+# replays run from the shell (tests/test_kres_native.py), in no
 # store.  `LIBS=kres` links libkres after the program objects, before
 # libkos.  krestest installs the full adapter; kresread installs the
 # read side only, and its map proves a reader links no mutation
@@ -637,7 +633,7 @@ $(eval $(call exe_program,krestest,tests/kres,\
 $(eval $(call exe_program,kresread,tests/kres,\
 	kresread.c,STACK=384,LIBS=kres))
 # kresload: the catalog cache and the stepwise loader, a reader; on
-# Zephyr-80 Mk2 its XMEM loader views an object in the zone `view`.
+# Zephyr-80 its XMEM loader views an object in the zone `view`.
 $(eval $(call exe_program,kresload,tests/kres,\
 	kresload.c,STACK=384,LIBS=kres,ZONES=view=4+1))
 
@@ -758,21 +754,15 @@ $(eval $(call exe_program,beat,tests/beat,\
 	beat.c,STACK=384,STAGE=1,\
 	INCLUDES=user/sdk/include/kos))
 
-# Extended-memory outcome programs: the checks the image boots
-# (`KOS_BOOT_PROGRAM=/system/xmem_selftest.exe`), the child it SYS_EXECs
-# while its aperture is open, and the far-code program it SYS_EXECs last.
-# All are ordinary SDK programs; xmem_far links two far halves into the
-# _FAR1/_FAR2 areas at 8000h (FAR1=/FAR2=: one far segment per bank,
-# ids 1 and 2) and its container declares the two FAR_CODE
-# segments (SEGMENTS=).
-# On Zephyr-80 Mk2 the window rows are views in the data zone `win`.
+# XMEM allocation/view checks, nested child, and CODE-segment call fixtures.
+# xmem_far declares two CODE segments in exec; DATA views use win.
 $(eval $(call exe_program,xmem_selftest,tests/xmem,\
 	xmem_selftest.c,STACK=512,STAGE=1,ZONES=win=4+2))
 
 $(eval $(call exe_program,xmem_child,tests/xmem,\
 	xmem_child.c,STACK=256,STAGE=1))
 
-# On Zephyr-80 Mk2 the two far halves are CODE segments 1 and 2 of one
+# On Zephyr-80 the two far halves are CODE segments 1 and 2 of one
 # CODE zone at 8000h.
 $(eval $(call exe_program,xmem_far,tests/xmem,\
 	xmem_far.c xmem_far_code.c xmem_far_code2.c,STACK=384,STAGE=1,\
@@ -842,11 +832,11 @@ $(MODULES)/exe-fixtures.stamp: tests/subsys/gen_exe_fixtures.py \
 # tarball and builds a program with no OS source (docs/sdk.md, "Using the
 # standalone SDK"); tests/test_sdk_package.py builds the tarball
 # out-of-tree and runs the result.  The SDK is built for BOARD: `make sdk
-# BOARD=mk2` assembles build-mk2/sys/kos-sdk-<version>-mk2/, whose
-# libraries carry the Mk2 mapping members and whose mk/board.mk makes
-# every program it builds a Mk2 EXE.
+# ` assembles build/sys/kos-sdk-<version>/, whose
+# libraries carry the mapping members and whose mk/board.mk makes
+# every program it builds a EXE.
 
-KOS_SDK_NAME := kos-sdk-$(KOS_SDK_VERSION)-mk2
+KOS_SDK_NAME := kos-sdk-$(KOS_SDK_VERSION)
 KOS_SDK_DIR     := $(BUILD)/$(KOS_SDK_NAME)
 KOS_SDK_TARBALL := $(BUILD)/$(KOS_SDK_NAME).tar.gz
 
@@ -858,7 +848,7 @@ SDK_INPUTS := $(wildcard abi/kos/*.h) \
 	$(wildcard user/sdk/gfx/src/*) \
 	$(wildcard user/sdk/gfx/src/backends/v9958/*) \
 	$(wildcard user/sdk/template/*) $(wildcard user/sdk/examples/*) \
-	docs/sdk.md docs/tui.md docs/exe-format.md mk/kos.mk \
+	docs/sdk.md docs/exe-format.md mk/kos.mk \
 	formats/include/exe.h \
 	tools/exepack.py tools/exemanifest.py tools/exeplace.py tools/ihx.py tools/kimg.py tools/kimglz.py \
 	tools/exerun.py tools/pcmconv.py tools/sdkpack.py
@@ -871,7 +861,7 @@ $(KOS_SDK_TARBALL): $(EXE_SDK_RELEASE_LIB) $(EXE_LIBTUI) $(EXE_LIBTUI_WIDE) \
 		$(EXE_LIBTUI_WIDGETS) $(EXE_LIBGFX) $(EXE_LIBKRES) \
 		$(EXE_LIBSND) \
 		$(EXE_CRT0) $(BUILD)/host/kres $(SDK_INPUTS)
-	$(PYTHON) tools/sdkpack.py --version $(KOS_SDK_VERSION) --board $(BOARD) \
+	$(PYTHON) tools/sdkpack.py --version $(KOS_SDK_VERSION) \
 		--libkos $(EXE_SDK_RELEASE_LIB) --libtui $(EXE_LIBTUI) \
 		--libtui-wide $(EXE_LIBTUI_WIDE) \
 		--libtui-widgets $(EXE_LIBTUI_WIDGETS) \
@@ -900,8 +890,8 @@ endif
 $(BUILD)/recovery.romfs: $(BUILD)/store.json $(DRV_SET_MODS) \
 		$(MODULES)/drivers.man $(MODULES)/drivers.plan.json \
 		$(KOS_STORE_FILES) $(EXE_FIXTURES) tools/romfspack.py \
-		platform/zephyr80mk2/private/memory.inc platform/zephyr80mk2/public/hardware.inc | $(BUILD)
-	$(PYTHON) tools/romfspack.py --memory-inc platform/zephyr80mk2/private/memory.inc pack \
+		platform/zephyr80/private/memory.inc platform/zephyr80/public/hardware.inc | $(BUILD)
+	$(PYTHON) tools/romfspack.py --memory-inc platform/zephyr80/private/memory.inc pack \
 		$(BUILD)/store.json $@ --objdir $(MODULES)
 
 # --- acceptance-only driver objects (tests/) --------------------------------
@@ -917,14 +907,14 @@ $(BUILD)/recovery.romfs: $(BUILD)/store.json $(DRV_SET_MODS) \
 # and `con`'s hot-segment slow buffer (area _HOT), the deliberate driver-side
 # buffer outside 8000h-BFFFh the path-C copy case needs.  --dataseg DRIVER_IO
 # names the data area after the rule it has to satisfy: the loader places it
-# inside the native driver domain's 8000h-BFFFh. These
+# inside the driver domain's 8000h-BFFFh. These
 # test drivers also get the platform-private IRQ constants
-# (platform/zephyr80mk2/private/irq.h) that the `irqx` driver programs CTC0
+# (platform/zephyr80/private/irq.h) that the `irqx` driver programs CTC0
 # with; the production driver roots stay public-only.
 $(MODULES)/ipc_%.rel: tests/target/ipc/%.c tests/target/include/ipc_test.h \
 		drivers/include/driver.h | $(MODULES)
 	$(SDCC) $(MOD_CFLAGS) --dataseg DRIVER_IO -Itests/target/include \
-		-Iplatform/zephyr80mk2/private $< -o $@
+		-Iplatform/zephyr80/private $< -o $@
 
 $(MODULES)/ipc_%_boot.rel: tests/target/ipc/%_boot.c \
 		tests/target/include/ipc_test.h drivers/include/driver.h | $(MODULES)
@@ -991,7 +981,7 @@ $(BOOT_PROGRAM_H): $(SYSTEM_STAMP)
 	    > $@
 
 
-# The plan report: the packed set's tier bases and the two bank-6 ledgers,
+# The plan report: the packed set's tier bases and the two driver-domain ledgers,
 # which tools/pack_image.py reads for its driver ledger lines.
 $(MODULES)/drivers.plan.json: $(DRV_SET_MODS) tools/modpack.py | $(MODULES)
 	$(PYTHON) tools/modpack.py plan $@ $(DRV_SET_MODS)
@@ -1028,43 +1018,43 @@ $(BUILD)/host/kres: $(KRES_CORE_SRC) tools/kres/main.c \
 	   -o $@ $(KRES_CORE_SRC) tools/kres/main.c
 
 # Supported application fixtures use their standalone SDK build roots.
-SUPPORTED_APPS := ColecoGo DonkeyKong GfxDemo KonaCommander KonaEdit PadStat \
+SUPPORTED_APPS := ColecoGo GfxDemo KonaCommander KonaEdit PadStat \
 	PCMPlay PView RTBench SC2 SDBench SNTracker VGMPlayer ZTRCheck
 WOH_APP ?= ../WestOfHouse/app
-.PHONY: native-apps native-woh
-native-apps: sdk
+.PHONY: apps woh
+apps: sdk
 	@for app in $(SUPPORTED_APPS); do \
-	 $(MAKE) -C UserSoftware/$$app BOARD=mk2 || exit $$?; done
+	 $(MAKE) -C UserSoftware/$$app || exit $$?; done
 
-native-woh: sdk
-	$(MAKE) -C $(WOH_APP) KOS_BOARD=mk2 KOS_SDK_ROOT=$(abspath $(KOS_SDK_DIR))
+woh: sdk
+	$(MAKE) -C $(WOH_APP) KOS_SDK_ROOT=$(abspath $(KOS_SDK_DIR))
 
 # Discovery starts only after every retained fixture is built.
 test: check-fast
 
 check:
 	@$(MAKE) all >/dev/null
-	@before=$$(sha256sum $(MK2_IMAGE) | cut -d' ' -f1); \
+	@before=$$(sha256sum $(SYSTEM_IMAGE) | cut -d' ' -f1); \
 	 $(MAKE) clean >/dev/null && $(MAKE) all >/dev/null || exit $$?; \
-	 after=$$(sha256sum $(MK2_IMAGE) | cut -d' ' -f1); \
+	 after=$$(sha256sum $(SYSTEM_IMAGE) | cut -d' ' -f1); \
 	 test "$$before" = "$$after" || { echo "check: rebuild differs"; exit 1; }; \
 	 echo "check: reproducible rebuild $$after"
 	@$(MAKE) check-fast
 
-.PHONY: native-test-fixtures
-native-test-fixtures: all kres-host \
+.PHONY: test-fixtures
+test-fixtures: all kres-host \
 		$(addprefix $(EXE_USER_ROOT)/,$(addsuffix .exe,$(KOS_PROGRAMS))) \
 		$(MODULES)/v9958-6x8.font
 
-check-fast: native-test-fixtures sdk mk2boot mk2trans mk2proc acceptance-images native-apps native-woh
+check-fast: test-fixtures sdk boot_test transitions_test process_test acceptance-images apps woh
 	$(PYTHON) -m unittest discover -s tests -v
-	$(PYTHON) tools/mapcheck.py mk2 $(MK2_DIR)/$(MK2_LINK_NAME).map \
-		$(MK2_RESIDENCY) platform/zephyr80mk2/private/memory.inc \
-		--objdir $(MK2_DIR) --drivers $(MODULES)/drivers.plan.json
-	$(PYTHON) tools/pack_image.py --board mk2 $(MK2_DIR)/$(MK2_LINK_NAME).ihx \
-		$(MK2_DIR)/$(MK2_LINK_NAME).map $(BUILD)/recovery.romfs $(MK2_IMAGE) \
-		platform/zephyr80mk2/private/memory.inc
-	sha256sum $(MK2_IMAGE)
+	$(PYTHON) tools/mapcheck.py $(SYSTEM_DIR)/$(SYSTEM_LINK_NAME).map \
+		$(SYSTEM_RESIDENCY) platform/zephyr80/private/memory.inc \
+		--objdir $(SYSTEM_DIR) --drivers $(MODULES)/drivers.plan.json
+	$(PYTHON) tools/pack_image.py $(SYSTEM_DIR)/$(SYSTEM_LINK_NAME).ihx \
+		$(SYSTEM_DIR)/$(SYSTEM_LINK_NAME).map $(BUILD)/recovery.romfs $(SYSTEM_IMAGE) \
+		platform/zephyr80/private/memory.inc
+	sha256sum $(SYSTEM_IMAGE)
 	@echo "make check: OK"
 
 clean:
@@ -1081,21 +1071,21 @@ mod-test: $(DRV_SET_MODS)
 	@echo "mod-test: OK"
 
 
-romfs-test: mk2
-	$(PYTHON) tools/romfspack.py --memory-inc platform/zephyr80mk2/private/memory.inc \
+romfs-test: image
+	$(PYTHON) tools/romfspack.py --memory-inc platform/zephyr80/private/memory.inc \
 		validate $(BUILD)/recovery.romfs
-	$(PYTHON) tools/romfspack.py --memory-inc platform/zephyr80mk2/private/memory.inc \
+	$(PYTHON) tools/romfspack.py --memory-inc platform/zephyr80/private/memory.inc \
 		dump $(BUILD)/recovery.romfs
 	$(PYTHON) -m unittest discover -s tests -p 'test_romfs.py' -v
 	@echo "romfs-test: OK"
 
-exe-test: mk2 fs-image boot-corrupt-image $(MODULES)/exetest.exe $(MODULES)/exe-fixtures.stamp
+exe-test: image fs-image boot-corrupt-image $(MODULES)/exetest.exe $(MODULES)/exe-fixtures.stamp
 	$(PYTHON) tools/exepack.py validate $(MODULES)/exetest.exe
 	$(PYTHON) tools/exepack.py dump $(MODULES)/exetest.exe
 	$(PYTHON) -m unittest discover -s tests -p 'test_exe.py' -v
 	@echo "exe-test: OK"
 
-monitor-test: mk2 $(MODULES)/monitor.exe
+monitor-test: image $(MODULES)/monitor.exe
 	$(PYTHON) tools/exepack.py validate $(MODULES)/monitor.exe
 	$(PYTHON) tools/exepack.py dump $(MODULES)/monitor.exe
 	$(PYTHON) -m unittest discover -s tests -p 'test_monitor.py' -v
@@ -1125,11 +1115,11 @@ v9958-test: $(MODULES)/v9958.mod $(MODULES)/v9958-6x8.font
 	$(PYTHON) -m unittest discover -s tests -p 'test_v9958.py' -v
 	@echo "v9958-test: OK"
 
-# Each acceptance image uses the native nucleus and its own assets.
+# Each acceptance image uses the nucleus and its own assets.
 define ACCEPTANCE_IMAGE
 .PHONY: $(1)-image
 $(1)-image:
-	$$(MAKE) BUILD=$(2)/sys MK2_DIR=$(2) SYSTEM=$(3) $(4) $(2)/konaos$(5).bin
+	$$(MAKE) BUILD=$(2)/sys SYSTEM_DIR=$(2) SYSTEM=$(3) $(4) $(2)/konaos$(5).bin
 endef
 $(eval $(call ACCEPTANCE_IMAGE,console-serial,build-console-serial-selftest,console-serial,,-console-serial-selftest))
 $(eval $(call ACCEPTANCE_IMAGE,console-missing,build-console-serial-fail-selftest,console-serial-missing,,-console-serial-fail-selftest))
@@ -1141,7 +1131,7 @@ $(eval $(call ACCEPTANCE_IMAGE,ns,build-ns-selftest,ns,,-ns-selftest))
 $(eval $(call ACCEPTANCE_IMAGE,boot-missing,build-boot-missing-selftest,boot-missing,,-boot-missing-selftest))
 $(eval $(call ACCEPTANCE_IMAGE,boot-corrupt,build-boot-corrupt-selftest,boot-corrupt,,-boot-corrupt-selftest))
 $(eval $(call ACCEPTANCE_IMAGE,hello,build-helloworld,helloworld,,-helloworld))
-$(eval $(call ACCEPTANCE_IMAGE,phase,build-phase,production,KOS_PHASE_FLAGS=-DKOS_IOC_PHASES=1,-mk2))
+$(eval $(call ACCEPTANCE_IMAGE,phase,build-phase,production,KOS_PHASE_FLAGS=-DKOS_IOC_PHASES=1,))
 
 acceptance-images: console-serial-image console-missing-image driver-init-fail-image \
 	fs-image ipc-image xmem-image ns-image boot-missing-image boot-corrupt-image \
@@ -1167,226 +1157,226 @@ helloworld-image: hello-image
 phase-test: phase-image
 	$(PYTHON) -m unittest tests.test_readpath -v
 
-# Zephyr-80 Mk2 boot proof image (test-only, no nucleus): pass-mode start,
+# Zephyr-80 boot proof image (test-only, no nucleus): pass-mode start,
 # DAT programming, the common page, the ROM-to-RAM copy, the mapped handoff
-# and the IOC reset back to the ROM boot view (tests/test_mk2_boot.py).
+# and the IOC reset back to the ROM boot view (tests/test_boot.py).
 # The image is the whole 512 KiB flash (sim and MAME `-flash`).
 
-MK2BOOT_DIR := build-mk2boot
+BOOT_TEST_DIR := build-boot-test
 
-mk2boot: $(MK2BOOT_DIR)/mk2boot.bin $(SIM_CORE_LIB)
-	@echo "mk2boot image: $(MK2BOOT_DIR)/mk2boot.bin"
+boot_test: $(BOOT_TEST_DIR)/boot_test.bin $(SIM_CORE_LIB)
+	@echo "boot_test image: $(BOOT_TEST_DIR)/boot_test.bin"
 
-$(MK2BOOT_DIR)/mk2boot.bin: tests/target/mk2boot/mk2boot.asm \
-		platform/zephyr80mk2/public/hardware.inc
-	@mkdir -p $(MK2BOOT_DIR)
-	$(SDASZ80) -plosgff -Iplatform/zephyr80mk2/public \
-		-o $(MK2BOOT_DIR)/mk2boot.rel $<
-	$(SDLDZ80) -m -w -i $(MK2BOOT_DIR)/mk2boot.ihx $(MK2BOOT_DIR)/mk2boot.rel
-	makebin -s 524288 $(MK2BOOT_DIR)/mk2boot.ihx $@
+$(BOOT_TEST_DIR)/boot_test.bin: tests/target/boot/boot_test.asm \
+		platform/zephyr80/public/hardware.inc
+	@mkdir -p $(BOOT_TEST_DIR)
+	$(SDASZ80) -plosgff -Iplatform/zephyr80/public \
+		-o $(BOOT_TEST_DIR)/boot_test.rel $<
+	$(SDLDZ80) -m -w -i $(BOOT_TEST_DIR)/boot_test.ihx $(BOOT_TEST_DIR)/boot_test.rel
+	makebin -s 524288 $(BOOT_TEST_DIR)/boot_test.ihx $@
 
-# Zephyr-80 Mk2 transitions image (test-only, BOARD=mk2): the kernel's
-# transition sources assembled for Mk2 - the syscall gate, page zero, the
+# Zephyr-80 transitions image (test-only, ): the kernel's
+# transition sources assembled for - the syscall gate, page zero, the
 # IRQ executive, its vectors, init and code end, the event core, the
-# Mk2 mapping state and the view operations - around a bootstrap, stub
+# mapping state and the view operations - around a bootstrap, stub
 # dispatchers and a process in the working bank
-# (tests/test_mk2_transitions.py).  The image is the whole 512 KiB
-# flash, including the native gate cost fixture.
+# (tests/test_transitions.py).  The image is the whole 512 KiB
+# flash, including the gate cost fixture.
 
-MK2TRANS_DIR := build-mk2trans
-MK2TRANS_ASFLAGS := $(KOS_BOARD_ASFLAGS.mk2)
-MK2TRANS_INC := $(wildcard platform/zephyr80mk2/*/*.inc) \
-	kernel/memory/mk2/map_ops.inc platform/zephyr80mk2/public/hardware.inc
-MK2TRANS_KERNEL := kernel/syscall/page_zero.asm kernel/syscall/entry.asm \
+TRANSITIONS_TEST_DIR := build-transitions-test
+TRANSITIONS_TEST_ASFLAGS := $(KOS_ASFLAGS)
+TRANSITIONS_TEST_INC := $(wildcard platform/zephyr80/*/*.inc) \
+	kernel/memory/map_ops.inc platform/zephyr80/public/hardware.inc
+TRANSITIONS_TEST_KERNEL := kernel/syscall/page_zero.asm kernel/syscall/entry.asm \
 	kernel/irq/entry.asm kernel/irq/vectors.asm kernel/irq/init.asm \
-	kernel/event/event_common.asm kernel/memory/mk2/banking.asm \
-	kernel/memory/mk2/view_ops.asm kernel/irq/code_end.asm
-MK2TRANS_RELS := $(MK2TRANS_DIR)/mk2trans.rel \
-	$(foreach src,$(MK2TRANS_KERNEL),$(MK2TRANS_DIR)/$(subst /,_,$(basename $(src))).rel)
-MK2TRANS_LINK := -b _CODE=0x2000 -b _DATA=0x4000 -b _PROC=0x6000 \
+	kernel/event/event_common.asm kernel/memory/mapping.asm \
+	kernel/memory/view_ops.asm kernel/irq/code_end.asm
+TRANSITIONS_TEST_RELS := $(TRANSITIONS_TEST_DIR)/transitions_test.rel \
+	$(foreach src,$(TRANSITIONS_TEST_KERNEL),$(TRANSITIONS_TEST_DIR)/$(subst /,_,$(basename $(src))).rel)
+TRANSITIONS_TEST_LINK := -b _CODE=0x2000 -b _DATA=0x4000 -b _PROC=0x6000 \
 	-b _COMMON=0xE000
 
-mk2trans: $(MK2TRANS_DIR)/mk2trans.bin \
-		$(MK2TRANS_DIR)/exec/proof.json $(SIM_CORE_LIB)
-	@echo "mk2trans image: $(MK2TRANS_DIR)/mk2trans.bin"
+transitions_test: $(TRANSITIONS_TEST_DIR)/transitions_test.bin \
+		$(TRANSITIONS_TEST_DIR)/exec/proof.json $(SIM_CORE_LIB)
+	@echo "transitions_test image: $(TRANSITIONS_TEST_DIR)/transitions_test.bin"
 
-$(MK2TRANS_DIR)/mk2trans.rel: tests/target/mk2trans/mk2trans.asm \
-		$(MK2TRANS_INC)
-	@mkdir -p $(MK2TRANS_DIR)
-	$(SDASZ80) -plosgff $(MK2TRANS_ASFLAGS) -o $@ $<
+$(TRANSITIONS_TEST_DIR)/transitions_test.rel: tests/target/transitions/transitions_test.asm \
+		$(TRANSITIONS_TEST_INC)
+	@mkdir -p $(TRANSITIONS_TEST_DIR)
+	$(SDASZ80) -plosgff $(TRANSITIONS_TEST_ASFLAGS) -o $@ $<
 
-define MK2TRANS_RULE
-$(MK2TRANS_DIR)/$(subst /,_,$(basename $(1))).rel: $(1) $(MK2TRANS_INC)
-	@mkdir -p $(MK2TRANS_DIR)
-	$(SDASZ80) -plosgff $(MK2TRANS_ASFLAGS) -o $$@ $$<
+define TRANSITIONS_TEST_RULE
+$(TRANSITIONS_TEST_DIR)/$(subst /,_,$(basename $(1))).rel: $(1) $(TRANSITIONS_TEST_INC)
+	@mkdir -p $(TRANSITIONS_TEST_DIR)
+	$(SDASZ80) -plosgff $(TRANSITIONS_TEST_ASFLAGS) -o $$@ $$<
 endef
-$(foreach src,$(MK2TRANS_KERNEL),$(eval $(call MK2TRANS_RULE,$(src))))
+$(foreach src,$(TRANSITIONS_TEST_KERNEL),$(eval $(call TRANSITIONS_TEST_RULE,$(src))))
 
-$(MK2TRANS_DIR)/mk2trans.bin: $(MK2TRANS_RELS)
-	$(SDLDZ80) -m -w -i $(MK2TRANS_DIR)/mk2trans.ihx $(MK2TRANS_LINK) \
-		$(MK2TRANS_RELS)
-	makebin -s 524288 $(MK2TRANS_DIR)/mk2trans.ihx $@
+$(TRANSITIONS_TEST_DIR)/transitions_test.bin: $(TRANSITIONS_TEST_RELS)
+	$(SDLDZ80) -m -w -i $(TRANSITIONS_TEST_DIR)/transitions_test.ihx $(TRANSITIONS_TEST_LINK) \
+		$(TRANSITIONS_TEST_RELS)
+	makebin -s 524288 $(TRANSITIONS_TEST_DIR)/transitions_test.ihx $@
 
-# Zephyr-80 Mk2 processes image (test-only, BOARD=mk2): the nucleus's
+# Zephyr-80 processes image (test-only, ): the nucleus's
 # page allocator, page copy, view operations, launch gate, process lifecycle,
-# page loader and extended-memory family built for Mk2 (C with
-# -DKOS_BOARD_MK2 over the Mk2 platform roots), with the transitions
+# page loader and extended-memory family built for (C with
+# the platform include roots), with the transitions
 # image's kernel sources, around a bootstrap, a C syscall dispatcher and
-# one program (tests/test_mk2_processes.py).  The image is the whole
+# one program (tests/test_processes.py).  The image is the whole
 # 512 KiB flash.
 
-MK2PROC_DIR := build-mk2proc
-MK2PROC_CFLAGS := -mz80 -c --nostdinc --Werror $(KOS_SDCC_OPT) \
-	-DKOS_TARGET_TEST_BUILD=1 -DKOS_BOARD_MK2=1 -I . $(KOS_MK2_PLATFORM_CFLAGS)
-MK2PROC_ASM := tests/target/mk2proc/mk2proc.asm \
-	$(filter-out kernel/irq/code_end.asm,$(MK2TRANS_KERNEL)) \
+PROCESS_TEST_DIR := build-process-test
+PROCESS_TEST_CFLAGS := -mz80 -c --nostdinc --Werror $(KOS_SDCC_OPT) \
+	-DKOS_TARGET_TEST_BUILD=1 -I . $(KOS_PLATFORM_CFLAGS)
+PROCESS_TEST_ASM := tests/target/process_fixture/process_test.asm \
+	$(filter-out kernel/irq/code_end.asm,$(TRANSITIONS_TEST_KERNEL)) \
 	kernel/process/launch.asm \
-	kernel/memory/mk2/page_copy.asm kernel/runtime/sdcc_helpers.asm
-MK2PROC_C := tests/target/mk2proc/mk2proc_kernel.c \
-	kernel/memory/mk2/pages.c kernel/memory/mk2/view.c \
+	kernel/memory/page_copy.asm kernel/runtime/sdcc_helpers.asm
+PROCESS_TEST_C := tests/target/process_fixture/process_test_kernel.c \
+	kernel/memory/pages.c kernel/memory/view.c \
 	kernel/process/process.c kernel/process/exec.c kernel/syscall/xmem.c \
 	kernel/event/event_syscall.c
-MK2PROC_H := $(wildcard abi/kos/*.h kernel/include/*.h kernel/event/*.h \
-	kernel/memory/mk2/*.h kernel/syscall/*.h formats/include/*.h \
-	platform/zephyr80mk2/*/*.h)
-MK2PROC_REL = $(MK2PROC_DIR)/$(subst /,_,$(basename $(1))).rel
-MK2PROC_RELS := $(foreach src,$(MK2PROC_ASM) $(MK2PROC_C) \
-	kernel/irq/code_end.asm,$(call MK2PROC_REL,$(src)))
-MK2PROC_LINK := -b _CODE=0x2000 -b _DATA=0x6000 -b _PROG=0x0100 \
+PROCESS_TEST_H := $(wildcard abi/kos/*.h kernel/include/*.h kernel/event/*.h \
+	kernel/memory/*.h kernel/syscall/*.h formats/include/*.h \
+	platform/zephyr80/*/*.h)
+PROCESS_TEST_REL = $(PROCESS_TEST_DIR)/$(subst /,_,$(basename $(1))).rel
+PROCESS_TEST_RELS := $(foreach src,$(PROCESS_TEST_ASM) $(PROCESS_TEST_C) \
+	kernel/irq/code_end.asm,$(call PROCESS_TEST_REL,$(src)))
+PROCESS_TEST_LINK := -b _CODE=0x2000 -b _DATA=0x6000 -b _PROG=0x0100 \
 	-b _BOOT=0x1000 -b _COMMON=0xE000
 
-mk2proc: $(MK2PROC_DIR)/mk2proc.bin $(SIM_CORE_LIB)
-	@echo "mk2proc image: $(MK2PROC_DIR)/mk2proc.bin"
+process_test: $(PROCESS_TEST_DIR)/process_test.bin $(SIM_CORE_LIB)
+	@echo "process_test image: $(PROCESS_TEST_DIR)/process_test.bin"
 
-define MK2PROC_ASM_RULE
-$(call MK2PROC_REL,$(1)): $(1) $(MK2TRANS_INC) kernel/runtime/fastcopy.inc
-	@mkdir -p $(MK2PROC_DIR)
-	$(SDASZ80) -plosgff $(MK2TRANS_ASFLAGS) -o $$@ $$<
+define PROCESS_TEST_ASM_RULE
+$(call PROCESS_TEST_REL,$(1)): $(1) $(TRANSITIONS_TEST_INC) kernel/runtime/fastcopy.inc
+	@mkdir -p $(PROCESS_TEST_DIR)
+	$(SDASZ80) -plosgff $(TRANSITIONS_TEST_ASFLAGS) -o $$@ $$<
 endef
-$(foreach src,$(MK2PROC_ASM) kernel/irq/code_end.asm,$(eval $(call MK2PROC_ASM_RULE,$(src))))
+$(foreach src,$(PROCESS_TEST_ASM) kernel/irq/code_end.asm,$(eval $(call PROCESS_TEST_ASM_RULE,$(src))))
 
-define MK2PROC_C_RULE
-$(call MK2PROC_REL,$(1)): $(1) $(MK2PROC_H)
-	@mkdir -p $(MK2PROC_DIR)
-	$(SDCC) $(MK2PROC_CFLAGS) -o $$@ $$<
+define PROCESS_TEST_C_RULE
+$(call PROCESS_TEST_REL,$(1)): $(1) $(PROCESS_TEST_H)
+	@mkdir -p $(PROCESS_TEST_DIR)
+	$(SDCC) $(PROCESS_TEST_CFLAGS) -o $$@ $$<
 endef
-$(foreach src,$(MK2PROC_C),$(eval $(call MK2PROC_C_RULE,$(src))))
+$(foreach src,$(PROCESS_TEST_C),$(eval $(call PROCESS_TEST_C_RULE,$(src))))
 
-$(MK2PROC_DIR)/mk2proc.bin: $(MK2PROC_RELS)
-	$(SDLDZ80) -m -w -i $(MK2PROC_DIR)/mk2proc.ihx $(MK2PROC_LINK) \
-		$(MK2PROC_RELS)
-	makebin -s 524288 $(MK2PROC_DIR)/mk2proc.ihx $@
+$(PROCESS_TEST_DIR)/process_test.bin: $(PROCESS_TEST_RELS)
+	$(SDLDZ80) -m -w -i $(PROCESS_TEST_DIR)/process_test.ihx $(PROCESS_TEST_LINK) \
+		$(PROCESS_TEST_RELS)
+	makebin -s 524288 $(PROCESS_TEST_DIR)/process_test.ihx $@
 
-# The transitions image's executable-zone pair (test-only, BOARD=mk2,
-# built by `make mk2trans`): the transitions image's kernel sources, the
+# The transitions image's executable-zone pair (test-only, ,
+# built by `make transitions_test`): the transitions image's kernel sources, the
 # event core and the production view and activation operations
-# (kernel/memory/mk2/view_ops.asm) included, and zone state
-# (kernel/memory/mk2/view.c), around a bootstrap and a stub dispatcher
-# (tests/target/mk2trans/exec/xp_kernel.asm), and a separately linked program
-# with the SDK's Mk2 veneer engine and banked-call adapter
-# (user/sdk/src/mk2/vcall.asm, bcall.asm): its permanent code at 0100h, its
+# (kernel/memory/view_ops.asm) included, and zone state
+# (kernel/memory/view.c), around a bootstrap and a stub dispatcher
+# (tests/target/transitions/exec/xp_kernel.asm), and a separately linked program
+# with the SDK's veneer engine and banked-call adapter
+# (user/sdk/src/vcall.asm, bcall.asm): its permanent code at 0100h, its
 # data at 1800h, and three CODE overlays linked at their zone bases in
-# their own record streams (tagged 1xxxxh-3xxxxh; tests/test_mk2_transitions.py
+# their own record streams (tagged 1xxxxh-3xxxxh; tests/test_transitions.py
 # places them in SRAM).  SDCC takes a __banked definition's bank (b_<fn>)
 # from the trailing digits of its code segment's name, so segment n's area
-# is _XSEG<n>.  proof.py writes build-mk2trans/exec/proof.json: the
+# is _XSEG<n>.  proof.py writes build-transitions-test/exec/proof.json: the
 # measurements, the byte ledger and the source hashes.
 
-MK2EXEC_DIR := $(MK2TRANS_DIR)/exec
-MK2EXEC_SRC := tests/target/mk2trans/exec
-MK2EXEC_KASM := $(MK2EXEC_SRC)/xp_kernel.asm \
-	$(MK2TRANS_KERNEL) \
+EXEC_TEST_DIR := $(TRANSITIONS_TEST_DIR)/exec
+EXEC_TEST_SRC := tests/target/transitions/exec
+EXEC_TEST_KASM := $(EXEC_TEST_SRC)/xp_kernel.asm \
+	$(TRANSITIONS_TEST_KERNEL) \
 	kernel/runtime/sdcc_helpers.asm
-MK2EXEC_KC := kernel/memory/mk2/view.c
-MK2EXEC_PASM := $(MK2EXEC_SRC)/xp_prog.asm $(MK2EXEC_SRC)/xp_veneers.asm \
-	user/sdk/src/mk2/vcall.asm user/sdk/src/mk2/bcall.asm
-MK2EXEC_PC := $(MK2EXEC_SRC)/xp_main.c $(MK2EXEC_SRC)/xp_ova.c \
-	$(MK2EXEC_SRC)/xp_ovb.c $(MK2EXEC_SRC)/xp_ovc.c
-MK2EXEC_CFLAGS := -mz80 -c --nostdinc --Werror -I $(MK2EXEC_SRC)
-MK2EXEC_SEG.xp_ova := --codeseg XSEG1
-MK2EXEC_SEG.xp_ovb := --codeseg XSEG2
-MK2EXEC_SEG.xp_ovc := --codeseg XSEG3
-MK2EXEC_REL = $(MK2EXEC_DIR)/$(1)/$(subst /,_,$(basename $(2))).rel
-MK2EXEC_KRELS := $(foreach src,$(filter-out kernel/irq/code_end.asm,$(MK2EXEC_KASM)) \
-	$(MK2EXEC_KC) kernel/irq/code_end.asm,$(call MK2EXEC_REL,kernel,$(src)))
-MK2EXEC_PRELS := $(foreach src,$(MK2EXEC_PASM) $(MK2EXEC_PC),$(call MK2EXEC_REL,prog,$(src)))
-MK2EXEC_KLINK := -b _CODE=0x2000 -b _DATA=0x4000 -b _COMMON=0xE000
-MK2EXEC_PLINK := -b _CODE=0x0100 -b _DATA=0x1800 -b _XSEG1=0x18000 \
+EXEC_TEST_KC := kernel/memory/view.c
+EXEC_TEST_PASM := $(EXEC_TEST_SRC)/xp_prog.asm $(EXEC_TEST_SRC)/xp_veneers.asm \
+	user/sdk/src/vcall.asm user/sdk/src/bcall.asm
+EXEC_TEST_PC := $(EXEC_TEST_SRC)/xp_main.c $(EXEC_TEST_SRC)/xp_ova.c \
+	$(EXEC_TEST_SRC)/xp_ovb.c $(EXEC_TEST_SRC)/xp_ovc.c
+EXEC_TEST_CFLAGS := -mz80 -c --nostdinc --Werror -I $(EXEC_TEST_SRC)
+EXEC_TEST_SEG.xp_ova := --codeseg XSEG1
+EXEC_TEST_SEG.xp_ovb := --codeseg XSEG2
+EXEC_TEST_SEG.xp_ovc := --codeseg XSEG3
+EXEC_TEST_REL = $(EXEC_TEST_DIR)/$(1)/$(subst /,_,$(basename $(2))).rel
+EXEC_TEST_KRELS := $(foreach src,$(filter-out kernel/irq/code_end.asm,$(EXEC_TEST_KASM)) \
+	$(EXEC_TEST_KC) kernel/irq/code_end.asm,$(call EXEC_TEST_REL,kernel,$(src)))
+EXEC_TEST_PRELS := $(foreach src,$(EXEC_TEST_PASM) $(EXEC_TEST_PC),$(call EXEC_TEST_REL,prog,$(src)))
+EXEC_TEST_KLINK := -b _CODE=0x2000 -b _DATA=0x4000 -b _COMMON=0xE000
+EXEC_TEST_PLINK := -b _CODE=0x0100 -b _DATA=0x1800 -b _XSEG1=0x18000 \
 	-b _XSEG2=0x28000 -b _XSEG3=0x36000
 
-$(MK2EXEC_DIR)/proof.json: $(MK2EXEC_DIR)/xp_kernel.bin \
-		$(MK2EXEC_DIR)/xp_prog.ihx $(MK2EXEC_SRC)/proof.py \
-		$(MK2EXEC_SRC)/xpsim.py $(SIM_CORE_LIB)
-	$(PYTHON) $(MK2EXEC_SRC)/proof.py $(MK2EXEC_DIR)
+$(EXEC_TEST_DIR)/proof.json: $(EXEC_TEST_DIR)/xp_kernel.bin \
+		$(EXEC_TEST_DIR)/xp_prog.ihx $(EXEC_TEST_SRC)/proof.py \
+		$(EXEC_TEST_SRC)/xpsim.py $(SIM_CORE_LIB)
+	$(PYTHON) $(EXEC_TEST_SRC)/proof.py $(EXEC_TEST_DIR)
 
-define MK2EXEC_KASM_RULE
-$(call MK2EXEC_REL,kernel,$(1)): $(1) $(MK2TRANS_INC) kernel/runtime/fastcopy.inc
-	@mkdir -p $(MK2EXEC_DIR)/kernel
-	$(SDASZ80) -plosgff $(MK2TRANS_ASFLAGS) -o $$@ $$<
+define EXEC_TEST_KASM_RULE
+$(call EXEC_TEST_REL,kernel,$(1)): $(1) $(TRANSITIONS_TEST_INC) kernel/runtime/fastcopy.inc
+	@mkdir -p $(EXEC_TEST_DIR)/kernel
+	$(SDASZ80) -plosgff $(TRANSITIONS_TEST_ASFLAGS) -o $$@ $$<
 endef
-$(foreach src,$(MK2EXEC_KASM),$(eval $(call MK2EXEC_KASM_RULE,$(src))))
+$(foreach src,$(EXEC_TEST_KASM),$(eval $(call EXEC_TEST_KASM_RULE,$(src))))
 
-define MK2EXEC_KC_RULE
-$(call MK2EXEC_REL,kernel,$(1)): $(1) $(MK2PROC_H)
-	@mkdir -p $(MK2EXEC_DIR)/kernel
-	$(SDCC) $(filter-out -DKOS_TARGET_TEST_BUILD=1,$(MK2PROC_CFLAGS)) -o $$@ $$<
+define EXEC_TEST_KC_RULE
+$(call EXEC_TEST_REL,kernel,$(1)): $(1) $(PROCESS_TEST_H)
+	@mkdir -p $(EXEC_TEST_DIR)/kernel
+	$(SDCC) $(filter-out -DKOS_TARGET_TEST_BUILD=1,$(PROCESS_TEST_CFLAGS)) -o $$@ $$<
 endef
-$(foreach src,$(MK2EXEC_KC),$(eval $(call MK2EXEC_KC_RULE,$(src))))
+$(foreach src,$(EXEC_TEST_KC),$(eval $(call EXEC_TEST_KC_RULE,$(src))))
 
-define MK2EXEC_PASM_RULE
-$(call MK2EXEC_REL,prog,$(1)): $(1)
-	@mkdir -p $(MK2EXEC_DIR)/prog
+define EXEC_TEST_PASM_RULE
+$(call EXEC_TEST_REL,prog,$(1)): $(1)
+	@mkdir -p $(EXEC_TEST_DIR)/prog
 	$(SDASZ80) -plosgff -Iabi -o $$@ $$<
 endef
-$(foreach src,$(MK2EXEC_PASM),$(eval $(call MK2EXEC_PASM_RULE,$(src))))
+$(foreach src,$(EXEC_TEST_PASM),$(eval $(call EXEC_TEST_PASM_RULE,$(src))))
 
-define MK2EXEC_PC_RULE
-$(call MK2EXEC_REL,prog,$(1)): $(1) $(MK2EXEC_SRC)/xp.h
-	@mkdir -p $(MK2EXEC_DIR)/prog
-	$(SDCC) $(MK2EXEC_CFLAGS) $(MK2EXEC_SEG.$(notdir $(basename $(1)))) -o $$@ $$<
+define EXEC_TEST_PC_RULE
+$(call EXEC_TEST_REL,prog,$(1)): $(1) $(EXEC_TEST_SRC)/xp.h
+	@mkdir -p $(EXEC_TEST_DIR)/prog
+	$(SDCC) $(EXEC_TEST_CFLAGS) $(EXEC_TEST_SEG.$(notdir $(basename $(1)))) -o $$@ $$<
 endef
-$(foreach src,$(MK2EXEC_PC),$(eval $(call MK2EXEC_PC_RULE,$(src))))
+$(foreach src,$(EXEC_TEST_PC),$(eval $(call EXEC_TEST_PC_RULE,$(src))))
 
-$(MK2EXEC_DIR)/xp_kernel.bin: $(MK2EXEC_KRELS)
-	$(SDLDZ80) -m -w -u -i $(MK2EXEC_DIR)/xp_kernel.ihx $(MK2EXEC_KLINK) \
-		$(MK2EXEC_KRELS)
-	makebin -s 524288 $(MK2EXEC_DIR)/xp_kernel.ihx $@
+$(EXEC_TEST_DIR)/xp_kernel.bin: $(EXEC_TEST_KRELS)
+	$(SDLDZ80) -m -w -u -i $(EXEC_TEST_DIR)/xp_kernel.ihx $(EXEC_TEST_KLINK) \
+		$(EXEC_TEST_KRELS)
+	makebin -s 524288 $(EXEC_TEST_DIR)/xp_kernel.ihx $@
 
-$(MK2EXEC_DIR)/xp_prog.ihx: $(MK2EXEC_PRELS)
-	$(SDLDZ80) -m -w -u -i $@ $(MK2EXEC_PLINK) $(MK2EXEC_PRELS)
+$(EXEC_TEST_DIR)/xp_prog.ihx: $(EXEC_TEST_PRELS)
+	$(SDLDZ80) -m -w -u -i $@ $(EXEC_TEST_PLINK) $(EXEC_TEST_PRELS)
 
-# Zephyr-80 Mk2 production image (BOARD=mk2): the whole nucleus built for
-# Mk2 and laid out in the pages the system DAT maps (architecture 2.7.6,
-# config/residency-mk2.json): the fixed objects at 2000h-5CFFh (system
+# Zephyr-80 production image (): the whole nucleus built for
+# and laid out in the pages the system DAT maps (architecture 2.7.6,
+# config/residency.json): the fixed objects at 2000h-5CFFh (system
 # entries 1-2), each cold set at 6000h-9FFFh (entries 3-4; set n >= 1
 # linked at n * 10000h + 6000h), the copy windows A000h-DFFFh empty,
 # common at E000h.  The board's source list
-# below builds the native nucleus and production recovery store, with
+# below builds the nucleus and production recovery store, with
 # drivers/programs/SDK under $(BUILD). tools/pack_image.py lays out ROM.
 
-MK2_DIR ?= build-mk2
-MK2_IMAGE := $(MK2_DIR)/konaos$(if $(PK_SUFFIX),$(PK_SUFFIX),-mk2).bin
-MK2_LINK_NAME := $(if $(PK_SUFFIX),konaos,konaos-mk2)
-MK2_RESIDENCY := config/residency-mk2.json
-MK2_CFLAGS := -mz80 -c --nostdinc --Werror $(KOS_SDCC_OPT) \
-	-DKOS_BOARD_MK2=1 -I . $(KOS_MK2_PLATFORM_CFLAGS) -I $(MK2_DIR) \
+SYSTEM_DIR ?= build
+SYSTEM_IMAGE := $(SYSTEM_DIR)/konaos$(PK_SUFFIX).bin
+SYSTEM_LINK_NAME := konaos
+SYSTEM_RESIDENCY := config/residency.json
+SYSTEM_CFLAGS := -mz80 -c --nostdinc --Werror $(KOS_SDCC_OPT) \
+	 -I . $(KOS_PLATFORM_CFLAGS) -I $(SYSTEM_DIR) \
 	$(KOS_SYSTEM_CFLAGS) $(KOS_PHASE_FLAGS)
 # stem:source; residency declarations use these object stems.
-MK2_ASM_SRCS := start_mk2:boot/mk2/start.asm \
+SYSTEM_ASM_SRCS := start:boot/start.asm \
 	page_zero:kernel/syscall/page_zero.asm \
 	syscall_entry:kernel/syscall/entry.asm \
 	irq_entry:kernel/irq/entry.asm irq_vectors:kernel/irq/vectors.asm \
 	platform_irq:kernel/irq/init.asm \
 	event_common:kernel/event/event_common.asm \
-	banking_mk2:kernel/memory/mk2/banking.asm \
-	view_ops_mk2:kernel/memory/mk2/view_ops.asm \
-	page_copy_mk2:kernel/memory/mk2/page_copy.asm \
-	dat_map_mk2:kernel/memory/mk2/dat_map.asm \
-	cold_call_mk2:kernel/memory/mk2/cold_call.asm \
+	mapping:kernel/memory/mapping.asm \
+	view_ops:kernel/memory/view_ops.asm \
+	page_copy:kernel/memory/page_copy.asm \
+	dat_map:kernel/memory/dat_map.asm \
+	cold_call:kernel/memory/cold_call.asm \
 	process_launch:kernel/process/launch.asm \
 	sdcc_helpers:kernel/runtime/sdcc_helpers.asm \
 	diag_io:kernel/syscall/diag_io.asm ipc_asm:kernel/ipc/ipc_asm.asm
-MK2_C_SRCS := main:kernel/main.c syscall:kernel/syscall.c \
+SYSTEM_C_SRCS := main:kernel/main.c syscall:kernel/syscall.c \
 	diag:kernel/syscall/diag.c event:kernel/event/event.c \
 	event_syscall:kernel/event/event_syscall.c xmem:kernel/syscall/xmem.c \
 	rt:kernel/syscall/rt.c irq:kernel/irq/irq.c irq_sources:kernel/irq/ctc.c \
@@ -1397,99 +1387,98 @@ MK2_C_SRCS := main:kernel/main.c syscall:kernel/syscall.c \
 	driver_loader:kernel/driver/driver_loader.c \
 	vfs_router:kernel/vfs/router.c vfs_dev:kernel/vfs/dev.c \
 	vfs_fs:kernel/vfs/fs.c vfs_system:kernel/vfs/system.c \
-	object:kernel/syscall/object.c pages_mk2:kernel/memory/mk2/pages.c \
-	view_mk2:kernel/memory/mk2/view.c \
+	object:kernel/syscall/object.c pages:kernel/memory/pages.c \
+	view:kernel/memory/view.c \
 	personality:kernel/syscall/personality.c
 # Compiled into the common page.
-MK2_COMMON_C_SRCS := early_console:kernel/early_console.c \
+SYSTEM_COMMON_C_SRCS := early_console:kernel/early_console.c \
 	panic:kernel/panic.c
-MK2_STEM = $(word 1,$(subst :, ,$(1)))
-MK2_SRC = $(word 2,$(subst :, ,$(1)))
-MK2_COLD := $(shell $(PYTHON) tools/mapcheck.py mk2 --cold-stems \
-	$(MK2_RESIDENCY))
-MK2_H := $(wildcard abi/kos/*.h kernel/include/*.h kernel/*/*.h \
-	kernel/memory/mk2/*.h formats/include/*.h drivers/include/*.h \
-	platform/zephyr80mk2/*/*.h platform/zephyr80mk2/public/hardware.h)
-MK2_INC := $(MK2TRANS_INC) platform/zephyr80mk2/private/irq.inc
-# The compiled objects, and the link's: tools/mapcheck.py mk2 --link
-# copies them to $(MK2_LINK_DIR) with each cold set's areas named and every
+SYSTEM_STEM = $(word 1,$(subst :, ,$(1)))
+SYSTEM_SRC = $(word 2,$(subst :, ,$(1)))
+SYSTEM_COLD := $(shell $(PYTHON) tools/mapcheck.py --cold-stems \
+	$(SYSTEM_RESIDENCY))
+SYSTEM_H := $(wildcard abi/kos/*.h kernel/include/*.h kernel/*/*.h \
+	kernel/memory/*.h formats/include/*.h drivers/include/*.h \
+	platform/zephyr80/*/*.h platform/zephyr80/public/hardware.h)
+SYSTEM_INC := $(TRANSITIONS_TEST_INC) platform/zephyr80/private/irq.inc
+# The compiled objects, and the link's: tools/mapcheck.py --link
+# copies them to $(SYSTEM_LINK_DIR) with each cold set's areas named and every
 # reference into a set from outside it renamed to its veneer, and writes
-# the veneers (config/residency-mk2.json).  The link order: the bootstrap
+# the veneers (config/residency.json).  The link order: the bootstrap
 # first, the veneers and irq_code_end last in _CODE.
-MK2_OBJS := $(foreach s,$(MK2_ASM_SRCS) $(MK2_C_SRCS) $(MK2_COMMON_C_SRCS),\
-	$(MK2_DIR)/$(call MK2_STEM,$(s)).rel) $(MK2_DIR)/irq_code_end.rel
-MK2_LINK_DIR := $(MK2_DIR)/link
-MK2_RELS := $(foreach s,$(MK2_ASM_SRCS) $(MK2_C_SRCS) $(MK2_COMMON_C_SRCS),\
-	$(MK2_LINK_DIR)/$(call MK2_STEM,$(s)).rel) \
-	$(MK2_LINK_DIR)/cold_veneers.rel $(MK2_LINK_DIR)/irq_code_end.rel
-MK2_LINK := -b _CODE=0x2000 -b _WINDOW=0x6000 -b _COLD1=0x16000 \
+SYSTEM_OBJS := $(foreach s,$(SYSTEM_ASM_SRCS) $(SYSTEM_C_SRCS) $(SYSTEM_COMMON_C_SRCS),\
+	$(SYSTEM_DIR)/$(call SYSTEM_STEM,$(s)).rel) $(SYSTEM_DIR)/irq_code_end.rel
+SYSTEM_LINK_DIR := $(SYSTEM_DIR)/link
+SYSTEM_RELS := $(foreach s,$(SYSTEM_ASM_SRCS) $(SYSTEM_C_SRCS) $(SYSTEM_COMMON_C_SRCS),\
+	$(SYSTEM_LINK_DIR)/$(call SYSTEM_STEM,$(s)).rel) \
+	$(SYSTEM_LINK_DIR)/cold_veneers.rel $(SYSTEM_LINK_DIR)/irq_code_end.rel
+SYSTEM_LINK := -b _CODE=0x2000 -b _WINDOW=0x6000 -b _COLD1=0x16000 \
 	-b _COMMON=0xE000
 
-# The image and the Mk2 builds of the programs tests/test_mk2_programs.py
-# and tests/test_mk2_personality.py run from the card (the SDK demo, the
+# The image and the builds of the programs tests/test_programs.py
+# and tests/test_personality.py run from the card (the SDK demo, the
 # process and EXE v2 outcome programs, the placement probe, the
 # personality probe, the large-object probe and the data-zone probes).
-# The target always builds for Mk2: `make mk2` is `make BOARD=mk2`.
-MK2_PROGRAMS := $(addprefix $(EXE_USER_ROOT)/,hello.exe exetest.exe \
+SYSTEM_PROGRAMS := $(addprefix $(EXE_USER_ROOT)/,hello.exe exetest.exe \
 	exe2probe.exe exe2seg.exe exe2big.exe persona.exe \
 	xobject.exe xzone.exe zview.exe zaccept.exe ezaccept.exe ezlow.exe \
 	ezdyn.exe kresload.exe)
 
-mk2: $(MK2_IMAGE) $(MK2_PROGRAMS) $(SIM_CORE_LIB)
-	@echo "mk2 image: $(MK2_IMAGE)"
+image: $(SYSTEM_IMAGE) $(SYSTEM_PROGRAMS) $(SIM_CORE_LIB)
+	@echo "image: $(SYSTEM_IMAGE)"
 
-define MK2_ASM_RULE
-$(MK2_DIR)/$(call MK2_STEM,$(1)).rel: $(call MK2_SRC,$(1)) $(MK2_INC) kernel/runtime/fastcopy.inc
-	@mkdir -p $(MK2_DIR)
-	$(SDASZ80) -plosgff $(MK2TRANS_ASFLAGS) -o $$@ $$<
+define SYSTEM_ASM_RULE
+$(SYSTEM_DIR)/$(call SYSTEM_STEM,$(1)).rel: $(call SYSTEM_SRC,$(1)) $(SYSTEM_INC) kernel/runtime/fastcopy.inc
+	@mkdir -p $(SYSTEM_DIR)
+	$(SDASZ80) -plosgff $(TRANSITIONS_TEST_ASFLAGS) -o $$@ $$<
 endef
-$(foreach s,$(MK2_ASM_SRCS) irq_code_end:kernel/irq/code_end.asm,\
-	$(eval $(call MK2_ASM_RULE,$(s))))
+$(foreach s,$(SYSTEM_ASM_SRCS) irq_code_end:kernel/irq/code_end.asm,\
+	$(eval $(call SYSTEM_ASM_RULE,$(s))))
 
-define MK2_C_RULE
-$(MK2_DIR)/$(call MK2_STEM,$(1)).rel: $(call MK2_SRC,$(1)) $(MK2_H) \
-		$(MK2_DIR)/boot_program.h $(MK2_RESIDENCY)
-	@mkdir -p $(MK2_DIR)
-	$(SDCC) $(MK2_CFLAGS) $(2) \
-		$(if $(filter $(call MK2_STEM,$(1)),$(MK2_COLD)),--codeseg WINDOW --dataseg WINDOW_DATA) \
+define SYSTEM_C_RULE
+$(SYSTEM_DIR)/$(call SYSTEM_STEM,$(1)).rel: $(call SYSTEM_SRC,$(1)) $(SYSTEM_H) \
+		$(SYSTEM_DIR)/boot_program.h $(SYSTEM_RESIDENCY)
+	@mkdir -p $(SYSTEM_DIR)
+	$(SDCC) $(SYSTEM_CFLAGS) $(2) \
+		$(if $(filter $(call SYSTEM_STEM,$(1)),$(SYSTEM_COLD)),--codeseg WINDOW --dataseg WINDOW_DATA) \
 		$$< -o $$@
 endef
-$(foreach s,$(MK2_C_SRCS),$(eval $(call MK2_C_RULE,$(s),)))
-$(foreach s,$(MK2_COMMON_C_SRCS),$(eval $(call MK2_C_RULE,$(s),--codeseg COMMON)))
+$(foreach s,$(SYSTEM_C_SRCS),$(eval $(call SYSTEM_C_RULE,$(s),)))
+$(foreach s,$(SYSTEM_COMMON_C_SRCS),$(eval $(call SYSTEM_C_RULE,$(s),--codeseg COMMON)))
 
 # The production system's boot setting (tools/systemgen.py).
-$(MK2_DIR)/boot_program.h: $(BOOT_PROGRAM_H)
-	@mkdir -p $(MK2_DIR)
+$(SYSTEM_DIR)/boot_program.h: $(BOOT_PROGRAM_H)
+	@mkdir -p $(SYSTEM_DIR)
 	cp $< $@
 
-$(MK2_LINK_DIR)/cold_veneers.asm: $(MK2_OBJS) $(MK2_RESIDENCY) \
-		tools/mapcheck.py platform/zephyr80mk2/private/memory.inc
-	rm -rf $(MK2_LINK_DIR)
-	$(PYTHON) tools/mapcheck.py mk2 --link $(MK2_RESIDENCY) \
-		platform/zephyr80mk2/private/memory.inc $(MK2_DIR) \
-		$(MK2_LINK_DIR) $@.tmp
+$(SYSTEM_LINK_DIR)/cold_veneers.asm: $(SYSTEM_OBJS) $(SYSTEM_RESIDENCY) \
+		tools/mapcheck.py platform/zephyr80/private/memory.inc
+	rm -rf $(SYSTEM_LINK_DIR)
+	$(PYTHON) tools/mapcheck.py --link $(SYSTEM_RESIDENCY) \
+		platform/zephyr80/private/memory.inc $(SYSTEM_DIR) \
+		$(SYSTEM_LINK_DIR) $@.tmp
 	mv $@.tmp $@
 
-$(MK2_LINK_DIR)/cold_veneers.rel: $(MK2_LINK_DIR)/cold_veneers.asm
-	$(SDASZ80) -plosgff $(MK2TRANS_ASFLAGS) -o $@ $<
+$(SYSTEM_LINK_DIR)/cold_veneers.rel: $(SYSTEM_LINK_DIR)/cold_veneers.asm
+	$(SDASZ80) -plosgff $(TRANSITIONS_TEST_ASFLAGS) -o $@ $<
 
-$(MK2_DIR)/$(MK2_LINK_NAME).ihx $(MK2_DIR)/$(MK2_LINK_NAME).map &: \
-		$(MK2_LINK_DIR)/cold_veneers.rel
-	$(SDLDZ80) -n -m -w -i $(MK2_DIR)/$(MK2_LINK_NAME).ihx $(MK2_LINK) \
-		$(MK2_RELS)
+$(SYSTEM_DIR)/$(SYSTEM_LINK_NAME).ihx $(SYSTEM_DIR)/$(SYSTEM_LINK_NAME).map &: \
+		$(SYSTEM_LINK_DIR)/cold_veneers.rel
+	$(SDLDZ80) -n -m -w -i $(SYSTEM_DIR)/$(SYSTEM_LINK_NAME).ihx $(SYSTEM_LINK) \
+		$(SYSTEM_RELS)
 
-$(MK2_IMAGE): $(MK2_DIR)/$(MK2_LINK_NAME).ihx $(MK2_DIR)/$(MK2_LINK_NAME).map \
-		$(BUILD)/recovery.romfs $(MK2_RESIDENCY) \
+$(SYSTEM_IMAGE): $(SYSTEM_DIR)/$(SYSTEM_LINK_NAME).ihx $(SYSTEM_DIR)/$(SYSTEM_LINK_NAME).map \
+		$(BUILD)/recovery.romfs $(SYSTEM_RESIDENCY) \
 		$(MODULES)/drivers.plan.json \
 		tools/mapcheck.py tools/pack_image.py \
-		platform/zephyr80mk2/private/memory.inc
-	$(PYTHON) tools/mapcheck.py mk2 $(MK2_DIR)/$(MK2_LINK_NAME).map \
-		$(MK2_RESIDENCY) platform/zephyr80mk2/private/memory.inc \
-		--objdir $(MK2_DIR) \
+		platform/zephyr80/private/memory.inc
+	$(PYTHON) tools/mapcheck.py $(SYSTEM_DIR)/$(SYSTEM_LINK_NAME).map \
+		$(SYSTEM_RESIDENCY) platform/zephyr80/private/memory.inc \
+		--objdir $(SYSTEM_DIR) \
 		--drivers $(MODULES)/drivers.plan.json
-	$(PYTHON) tools/pack_image.py --board mk2 $(MK2_DIR)/$(MK2_LINK_NAME).ihx \
-		$(MK2_DIR)/$(MK2_LINK_NAME).map $(BUILD)/recovery.romfs $@ \
-		platform/zephyr80mk2/private/memory.inc
+	$(PYTHON) tools/pack_image.py $(SYSTEM_DIR)/$(SYSTEM_LINK_NAME).ihx \
+		$(SYSTEM_DIR)/$(SYSTEM_LINK_NAME).map $(BUILD)/recovery.romfs $@ \
+		platform/zephyr80/private/memory.inc
 
 # --- physical-hardware serial smoke checks ----------------------------------
 # Requires the board connected at 115200 8N1 on SIO0/B and the matching image
@@ -1500,8 +1489,8 @@ $(MK2_IMAGE): $(MK2_DIR)/$(MK2_LINK_NAME).ihx $(MK2_DIR)/$(MK2_LINK_NAME).map \
 # the mode, flash it, then run the mode:
 #
 #   mode                          image to flash                              build with
-#   smoke-hardware                build-mk2/konaos-mk2.bin                          make
-#   smoke-hardware-hwtest         build-mk2/konaos-mk2.bin                          make
+#   smoke-hardware                build/konaos.bin                          make
+#   smoke-hardware-hwtest         build/konaos.bin                          make
 #   smoke-hardware-subsystem      build-subsys-selftest/konaos-subsys-selftest.bin
 #                                                                             make subsystem-selftest
 #   smoke-hardware-process        build-process-selftest/konaos-process-selftest.bin
@@ -1538,11 +1527,11 @@ hardware-images: all \
 	@echo "hardware-images: every smoke image is built under build*/"
 
 smoke-hardware:
-	@$(call smoke_preflight,build-mk2/konaos-mk2.bin,all)
+	@$(call smoke_preflight,build/konaos.bin,all)
 	$(PYTHON) tools/serial_smoke.py --mode normal --port $(or $(SERIAL_PORT),$(KOS_SERIAL_PORT))
 
 smoke-hardware-hwtest:
-	@$(call smoke_preflight,build-mk2/konaos-mk2.bin,all)
+	@$(call smoke_preflight,build/konaos.bin,all)
 	$(PYTHON) tools/serial_smoke.py --mode hwtest --port $(or $(SERIAL_PORT),$(KOS_SERIAL_PORT))
 
 # Console mode: the console-serial variant, whose whole dynamic console

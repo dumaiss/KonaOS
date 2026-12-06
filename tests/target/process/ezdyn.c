@@ -1,4 +1,4 @@
-/* KonaOS data-only CODE segment probe (test only, Zephyr-80 Mk2).
+/* KonaOS data-only CODE segment probe (test only, Zephyr-80).
  *
  * Built with ZONES=dz=4+2/code DATASEGS=zdyn@dz: segment zdyn
  * (ezdyn_d.c) holds data only.  Permanent code finds its view and handle

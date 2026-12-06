@@ -1,5 +1,5 @@
 /**
- * kimg.h: native SDK implementation/contracts. Public declarations own
+ * kimg.h: SDK implementation/contracts. Public declarations own
  * caller-facing behavior; definitions document local state and ordering.
  */
 
@@ -21,7 +21,7 @@
  * Sixteen-byte KIMGv1 on-disk header:magic,version,mode,flags0,palette
  * count,width/height,payload size. Host file owns immutable LE metadata
  * followed by RGB triples and packed pixels; target consumer validates before
- * drawing, no decoded buffer ownership. Native SDCC layout is packed without
+ * drawing, no decoded buffer ownership. SDCC layout is packed without
  * inserted field padding; multibyte fields are little-endian. Size/offset assertions pin layout where present. This record owns no allocation.
  */
 struct kimg_header {

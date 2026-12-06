@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """User SDK acceptance tests.
 
-The SDK is the only way a native EXE is built: `user/sdk/` provides crt0,
+The SDK is the only way a EXE is built: `user/sdk/` provides crt0,
 libkos and klibc, `user/sdk/exe.mk` provides the one-line `exe_program`
-rule, and the public native ABI lives once in `abi/kos/`.  These tests pin
+rule, and the public ABI lives once in `abi/kos/`.  These tests pin
 that contract:
 
 * `libkos` is one object per source, exports only the SDK surface and
@@ -19,7 +19,7 @@ that contract:
   unmodified production launcher, prints the greeting and is re-executed
   after a clean exit 0.
 
-The named native build artifacts are required prerequisites.
+The named build artifacts are required prerequisites.
 """
 
 import json
@@ -60,11 +60,11 @@ EXE_MK = os.path.join(SDK_DIR, "exe.mk")
 # a thin wrapper that sets the in-tree roots and includes this file.
 RULE_MK = os.path.join("mk", "kos.mk")
 
-LIBKOS = os.path.join("build-mk2", "sys", "user", "sdk", "libkos.lib")
-HELLO_OBJDIR = os.path.join("build-mk2", "sys", "user", "hello")
+LIBKOS = os.path.join("build", "sys", "user", "sdk", "libkos.lib")
+HELLO_OBJDIR = os.path.join("build", "sys", "user", "hello")
 HELLO_JSON = os.path.join(HELLO_OBJDIR, "hello.json")
 HELLO_MAP = os.path.join(HELLO_OBJDIR, "hello.map")
-HELLO_EXE = os.path.join("build-mk2", "sys", "user", "hello.exe")
+HELLO_EXE = os.path.join("build", "sys", "user", "hello.exe")
 
 IMAGE_SUBDIR = "build-helloworld"
 IMAGE_NAME = "konaos-helloworld.bin"
@@ -149,7 +149,7 @@ def _ar_members(path):
     return names
 
 
-def _rule_sources(variable, board="mk2"):
+def _rule_sources(variable):
     """The source list of one ``:=`` assignment in user/sdk/exe.mk, a
     per-board list (``$(NAME.$(KOS_BOARD))``) expanded for `board` (the
     tree's build/ is the Zephyr-80 build)."""
@@ -276,7 +276,7 @@ class TestSdkLibrary(unittest.TestCase):
         self.assertNotIn("runtime.rel", self.members)
 
     def test_library_is_named_libkos_and_lives_under_the_sdk_build(self):
-        self.assertTrue(LIBKOS.startswith(os.path.join("build-mk2", "sys", "user")))
+        self.assertTrue(LIBKOS.startswith(os.path.join("build", "sys", "user")))
         self.assertTrue(all(name.endswith(".rel") for name in self.members))
 
     def test_no_archive_member_is_kernel_code(self):
@@ -308,7 +308,7 @@ class TestHelloExe(unittest.TestCase):
                 raise AssertionError(
                     "%s has not been built; run make build/user/hello.exe"
                     % path)
-        cls.manifest = exepack.load_manifest(os.path.join(ROOT, HELLO_JSON), board="mk2")
+        cls.manifest = exepack.load_manifest(os.path.join(ROOT, HELLO_JSON))
         cls.symbols = _symbols(HELLO_MAP)
         cls.image = Path(os.path.join(ROOT, HELLO_EXE)).read_bytes()
 
@@ -331,7 +331,7 @@ class TestHelloExe(unittest.TestCase):
                          self.symbols.get("l__RCONST", (0,))[0])
 
     def test_container_validates_and_enters_after_low_data(self):
-        fields, geometry = exepack.validate_image(self.image, board="mk2")
+        fields, geometry = exepack.validate_image(self.image)
         self.assertEqual(fields["entry_offset"], 0x5D)
         self.assertEqual(geometry["entry"], LOAD_BASE + 0x5D)
         self.assertEqual(geometry["image_size"], self.manifest["image_size"])
@@ -410,7 +410,7 @@ class TestSdkBoundary(unittest.TestCase):
         # carries; `iobench` is the I/O bench the filesystem image's
         # store and a card copy carry;
         # `hwtest` is the production store's feature exerciser and the
-        # runner of those outcome programs; `shell` is the native shell,
+        # runner of those outcome programs; `shell` is the shell,
         # the store's boot program; `iomix`/`iomix_child` and `iostream`
         # are the console-order and stream outcome programs the filesystem
         # image's store carries (`tests/test_io_sim.py`); `readphase` is
@@ -439,11 +439,11 @@ class TestSdkBoundary(unittest.TestCase):
         # pointer example (`tests/test_gfx.py`); `joy` is the
         # game-controller outcome program (`tests/test_joy.py`); `serial`
         # is the serial-hold card program (`tests/test_serial.py`);
-        # `persona` is the Mk2 personality probe
-        # (`tests/test_mk2_personality.py`); `xobject` the Mk2
-        # large-object probe, `xzone` the Mk2 data-zone probe and `zview`
+        # `persona` is the personality probe
+        # (`tests/test_personality.py`); `xobject` the
+        # large-object probe, `xzone` the data-zone probe and `zview`
         # the placed one; `zaccept` combines different zone widths and a
-        # large object (`tests/test_mk2_programs.py`); `ezaccept` and
+        # large object (`tests/test_programs.py`); `ezaccept` and
         # `ezlow` are the executable-zone acceptance programs
         # (`tests/test_exec_zones.py`).
         self.assertEqual(sorted(set(name for name, _d, _s, _o in programs)),
@@ -586,18 +586,18 @@ class TestSdkBoundary(unittest.TestCase):
 
 
 class TestZonesRule(unittest.TestCase):
-    """The program rule's ZONES= option (mk/kos.mk): Mk2 only, and it
+    """The program rule's ZONES= option (mk/kos.mk): only, and it
     hands the zones to the header, the placer and the manifest."""
 
     def make(self, board):
         tmp = tempfile.mkdtemp(prefix="koszonesrule-")
         with open(os.path.join(tmp, "Makefile"), "w") as handle:
-            handle.write("KOS_SDK_ROOT := %s\nKOS_BOARD := %s\n"
+            handle.write("KOS_SDK_ROOT := %s\n"
                          "KOS_RULES := %s\nKOS_TOOLS := %s\n"
                          "include $(KOS_RULES)\n"
                          "$(eval $(call exe_program,zp,.,zp.c,"
                          "ZONES=story=2+3:work=5+1))\n"
-                         % (tmp, board, os.path.join(ROOT, RULE_MK),
+                         % (tmp, os.path.join(ROOT, RULE_MK),
                             os.path.join(ROOT, "tools")))
         os.mkdir(os.path.join(tmp, "lib"))
         for name in ("zp.c", "lib/crt0.rel", "lib/libkos.lib"):
@@ -606,7 +606,7 @@ class TestZonesRule(unittest.TestCase):
                               capture_output=True, text=True)
 
     def test_zones_reaches_the_header_the_placer_and_the_manifest(self):
-        result = self.make("mk2")
+        result = self.make("zephyr80")
         self.assertEqual(result.returncode, 0, result.stderr)
         out = result.stdout
         self.assertIn("exepack.py zones 'story=2+3:work=5+1' "
@@ -625,7 +625,7 @@ class TestProgramRuleSdkInputs(unittest.TestCase):
         tmp = tempfile.mkdtemp(prefix="kossdkrule-")
         self.addCleanup(shutil.rmtree, tmp)
         with open(os.path.join(tmp, "Makefile"), "w") as handle:
-            handle.write("KOS_SDK_ROOT := %s\nKOS_BOARD := mk2\n"
+            handle.write("KOS_SDK_ROOT := %s\n"
                          "KOS_RULES := %s\nKOS_TOOLS := %s\n"
                          "include $(KOS_RULES)\n"
                          "$(eval $(call exe_program,zp,.,zp.c,%s))\n"
@@ -671,21 +671,17 @@ class TestProgramRuleSdkInputs(unittest.TestCase):
                       "kres_load.rel+kres_catalog.rel)'", result.stdout)
 
 
-class TestMk2LayoutRule(unittest.TestCase):
-    """The program rule's Zephyr-80 Mk2 layout options (mk/kos.mk):
-    OVERLAYS=, DATASEGS=, PERMANENT=, PRIVATE= and STACK_TOP= reach zones.h, the
-    placer and the manifest; the Zephyr-80 far layout is refused on Mk2
-    naming its Mk2 spelling, and the Mk2 options are refused on
-    Zephyr-80."""
+class TestLayoutRule(unittest.TestCase):
+    """Placement options reach zones.h, the placer and the manifest."""
 
-    def make(self, board, options):
+    def make(self, options):
         tmp = tempfile.mkdtemp(prefix="koslayoutrule-")
         with open(os.path.join(tmp, "Makefile"), "w") as handle:
-            handle.write("KOS_SDK_ROOT := %s\nKOS_BOARD := %s\n"
+            handle.write("KOS_SDK_ROOT := %s\n"
                          "KOS_RULES := %s\nKOS_TOOLS := %s\n"
                          "include $(KOS_RULES)\n"
                          "$(eval $(call exe_program,zp,.,zp.c vm.c,%s))\n"
-                         % (tmp, board, os.path.join(ROOT, RULE_MK),
+                         % (tmp, os.path.join(ROOT, RULE_MK),
                             os.path.join(ROOT, "tools"), options))
         os.mkdir(os.path.join(tmp, "lib"))
         for name in ("zp.c", "vm.c", "a.bin", "b.bin", "lib/crt0.rel",
@@ -695,7 +691,7 @@ class TestMk2LayoutRule(unittest.TestCase):
                               capture_output=True, text=True)
 
     def test_the_options_reach_the_header_the_placer_and_the_manifest(self):
-        result = self.make("mk2", "ZONES=exec=4+2/code:story=6+1,"
+        result = self.make("ZONES=exec=4+2/code:story=6+1,"
                            "OVERLAYS=vm@exec,DATASEGS=lv@story,"
                            "PERMANENT=zp.c,STACK_TOP=0x8000,"
                            "PLACE=vm.c=vm")
@@ -706,15 +702,14 @@ class TestMk2LayoutRule(unittest.TestCase):
                       "--datasegs 'lv@story'", out)
         self.assertRegex(out, r"exeplace.py link \S+ build/user/zp/place "
                          r"256 build/user/zp/zp.rel "
-                         r"'build/user/zp/vm.rel=vm'\s+--board=mk2 "
+                         r"'build/user/zp/vm.rel=vm'\s+"
                          r"'--zones=exec=4\+2/code:story=6\+1' "
                          r"'--overlays=vm@exec' '--datasegs=lv@story' "
                          r"--stack-top=0x8000")
         self.assertIn("--stack-top 0x8000", out)
-        self.assertIn("--board mk2", out)
 
     def test_a_data_only_segment_reaches_zones_h_and_the_placer(self):
-        result = self.make("mk2", "ZONES=exec=4+2/code:story=6+1,"
+        result = self.make("ZONES=exec=4+2/code:story=6+1,"
                            "OVERLAYS=vm@exec,DATASEGS=lv@story:zdyn@exec,"
                            "PLACE=vm.c=vm:zp.c=zdyn,STACK_TOP=0x8000")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -736,36 +731,18 @@ class TestMk2LayoutRule(unittest.TestCase):
         self.assertRegex(text, r"#define SEG_LV\s+3u")
 
     def test_private_sources_reach_the_placer(self):
-        result = self.make("mk2", "ZONES=exec=4+2/code,OVERLAYS=vm@exec,"
+        result = self.make("ZONES=exec=4+2/code,OVERLAYS=vm@exec,"
                            "PLACE=vm.c=vm,PRIVATE=vm.c:src/zp.c")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("'--private=build/user/zp/vm.rel' "
                       "'--private=build/user/zp/zp.rel'", result.stdout)
 
-    def test_an_unplaced_mk2_program_names_the_conventional_stack_top(self):
-        result = self.make("mk2", "BLOBS=a.bin:b.bin")
+    def test_an_unplaced_program_names_the_conventional_stack_top(self):
+        result = self.make("BLOBS=a.bin:b.bin")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("--stack-top 0xE000", result.stdout)
         self.assertIn("--blobs blobs/a.bin:blobs/b.bin", result.stdout)
         self.assertNotIn("zp.seg.json", result.stdout)
-
-    def test_the_zephyr_80_far_layout_names_its_mk2_spelling(self):
-        cases = {
-            "FAR1=vm.c": "zp: FAR1= is the Zephyr-80 far layout; on "
-                         "Zephyr-80 Mk2 declare a CODE zone and a named "
-                         "overlay: ZONES=exec=4+2/code OVERLAYS=far1@exec "
-                         "PLACE=<source>=far1",
-            "DATA2=vm.c": "zp: DATA2= is the Zephyr-80 far layout; on "
-                          "Zephyr-80 Mk2 declare a DATA zone and a bound "
-                          "DATA segment",
-            "RESIDENT=vm.c": "zp: RESIDENT= is the Zephyr-80 layout; on "
-                             "Zephyr-80 Mk2 write PERMANENT=vm.c",
-        }
-        for option, words in cases.items():
-            result = self.make("mk2", option)
-            self.assertNotEqual(result.returncode, 0, option)
-            self.assertIn(words, result.stderr, option)
-
 
 
 class TestSdkSplitterInSimulator(unittest.TestCase):
@@ -790,7 +767,7 @@ class TestSdkSplitterInSimulator(unittest.TestCase):
     def setUpClass(cls):
         if not os.path.exists(os.path.join(ROOT, HELLO_JSON)):
             raise AssertionError("hello.exe has not been built")
-        manifest = exepack.load_manifest(os.path.join(ROOT, HELLO_JSON), board="mk2")
+        manifest = exepack.load_manifest(os.path.join(ROOT, HELLO_JSON))
         ihx_path = os.path.join(ROOT, HELLO_OBJDIR, manifest["input"])
         cls.image = ihx.parse_ihx(Path(ihx_path).read_text())
         cls.manifest = manifest
@@ -953,7 +930,7 @@ class TestHelloWorldImage(ConsoleReplay, unittest.TestCase):
     IMAGE_NAME = IMAGE_NAME
     GREETING = "Hello, KonaOS!"
     REPORT = "boot: /system/hello.exe exit 0"
-    MONITOR = "KonaOS native monitor"
+    MONITOR = "KonaOS monitor"
     CONSOLE_BOUND = "console: driver OK"
 
     @classmethod

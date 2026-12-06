@@ -1,5 +1,5 @@
 /*
- * KonaOS Mk2 real-time interrupt routing (architecture 4.12).
+ * KonaOS real-time interrupt routing (architecture 4.12).
  *
  * The IO controller pulses NMI. Every page-zero image carries JP
  * KOS_RT_VECTOR at 0066h, installed by bootstrap or exec. The common vector
@@ -168,7 +168,7 @@ void kos_rt_info(uint16_t block)
 	record[5] = 0u;
 	record[6] = 0u;
 	record[7] = 0u;
-	if (kos_syscall_bank_write(args->buffer,
+	if (kos_syscall_copy_to_caller(args->buffer,
 				   (uint16_t)sizeof(struct kos_rt_info)) != 0u) {
 		kos_syscall_error(KOS_EFAULT);
 		return;

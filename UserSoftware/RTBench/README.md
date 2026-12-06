@@ -17,7 +17,7 @@ t2048 = request + 4 * block
 ## Build
 
 ```sh
-make BOARD=mk1        # or make (Mk2)
+make
 ```
 
 The program is `build/user/rtbench.exe`.

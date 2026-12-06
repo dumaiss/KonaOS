@@ -1,6 +1,6 @@
 /* KonaOS user runtime: common status/error output.
  *
- * The status vocabulary shared by the monitor and, later, the native
+ * The status vocabulary shared by the monitor and, later, the
  * diagnostic suite.  Strings are written through the console component;
  * the transfer result is deliberately ignored because a broken console
  * is reported through the program's exit status instead.
@@ -19,7 +19,7 @@ void zrt_status_err_arg(void);
 void zrt_status_err_command(void);
 
 /* "ERR: <code>\r\n" - unexpected driver failure, where <code> is the
- * magnitude of the negated native error (two uppercase hex digits). */
+ * magnitude of the negated error (two uppercase hex digits). */
 void zrt_status_err_code(int status);
 
 #endif /* KONAOS_USER_STATUS_H */

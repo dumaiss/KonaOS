@@ -34,18 +34,7 @@ import exeplace  # noqa: E402
 import ihx  # noqa: E402
 from test_hwtest_sim import HwtestReplay  # noqa: E402
 
-BUILD = os.path.join(ROOT, "build-mk2", "sys", "user")
-PLACETEST = os.path.join(BUILD, "placetest.exe")
-PLACED = os.path.join(BUILD, "placetest", "place")
-CHECKS = ("home to far1", "home to far1, stack arguments",
-          "home to far2, 8 bits", "far1 to far2 and home",
-          "far2 through a resident pointer", "handler while far1 runs")
-
-
-
-
-
-
+BUILD = os.path.join(ROOT, "build", "sys", "user")
 def module(name, areas, symbols, words=()):
     """A relocatable module as text.  areas: [(name, size, T bytes)];
     symbols: [(name, area index or None for a reference)]; words: [(area
@@ -111,10 +100,10 @@ def leaf(name, size):
 
 
 
-# --- Zephyr-80 Mk2: permanent runs and named segments -----------------------
+# --- Zephyr-80: permanent runs and named segments -----------------------
 
 FIXTURES = os.path.join(HERE, "target", "execplace")
-MK2_TOOLS = os.path.join(ROOT, "tools")
+SYSTEM_TOOLS = os.path.join(ROOT, "tools")
 P1 = {"zones": "aux=3+1/code:exec=4+2/code:story=6+1/data",
       "overlays": "ova@exec:ovb@exec:ovc@aux", "datasegs": "lvl@story",
       "stack_top": 0x6000,
@@ -124,7 +113,7 @@ P1_SOURCES = ("crt0.asm", "bcall.asm", "main.c", "ova.c", "ova_asm.asm",
               "ovb.c", "ovc.c", "lvl.c")
 
 
-class Mk2Program(object):
+class ExecutableProgram(object):
     """A fixture program built with the real SDCC, placer, linker, manifest
     tool and packer: sources from tests/target/execplace or generated text
     ({name: text}), compiled the way mk/kos.mk compiles a program."""
@@ -162,8 +151,8 @@ class Mk2Program(object):
     def placed(self, stack=256, zones="", overlays="", datasegs="",
                stack_top=0xE000, pins=None, permanent=(), declared=(),
                private=()):
-        """exeplace's Mk2 placed link; the placement (or None)."""
-        return exeplace.placed_link_mk2(
+        """exeplace's placed link; the placement (or None)."""
+        return exeplace.placed_link(
             self.lk, self.place, stack, set(self.obj(p) for p in permanent),
             {self.obj(k): v for k, v in (pins or {}).items()},
             set(self.obj(d) for d in declared), exeplace.HEADROOM,
@@ -185,7 +174,7 @@ class Mk2Program(object):
         with open(self.manifest, "w") as handle:
             json.dump(manifest, handle)
         self.exe = os.path.join(self.dir, "prog.exe")
-        report = exepack.pack(self.manifest, self.exe, board="mk2")
+        report = exepack.pack(self.manifest, self.exe)
         return placement, report
 
     def symbols(self):
@@ -200,13 +189,13 @@ class Mk2Program(object):
                     row["payload_offset"] + row["image_size"]]
 
 
-def mk2_program(test, *args, **kw):
-    program = Mk2Program(*args, **kw)
+def make_program(test, *args, **kw):
+    program = ExecutableProgram(*args, **kw)
     test.addCleanup(shutil.rmtree, program.dir)
     return program
 
 
-class TestMk2Segments(unittest.TestCase):
+class TestSegments(unittest.TestCase):
     """Two overlays sharing an 8000h CODE zone, a third in a 6000h CODE
     zone of another width, a bound DATA segment at C000h and the stack low
     at 6000h, linked with no relocation: each segment at its zone base,
@@ -214,7 +203,7 @@ class TestMk2Segments(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.program = Mk2Program()
+        cls.program = ExecutableProgram()
         cls.placement, cls.report = cls.program.build(**P1)
         cls.sym = cls.program.symbols()
 
@@ -326,7 +315,7 @@ class TestMk2Segments(unittest.TestCase):
         self.assertEqual((row["image_size"], row["bss_size"]), (256, 64))
 
     def test_the_generated_rule_holds_on_the_placed_objects(self):
-        self.assertEqual(exeplace.verify(self.placement["objects"], "mk2"), [])
+        self.assertEqual(exeplace.verify(self.placement["objects"]), [])
         moved = []
         tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, tmp)
@@ -338,7 +327,7 @@ class TestMk2Segments(unittest.TestCase):
             with open(target, "wb") as handle:
                 handle.write(text.encode("latin-1"))
             moved.append(target)
-        problems = exeplace.verify(moved, "mk2")
+        problems = exeplace.verify(moved)
         self.assertTrue(any("_b_entry from CODE segment 1 into CODE "
                             "segment 2" in p for p in problems), problems)
 
@@ -354,12 +343,12 @@ class TestMk2Segments(unittest.TestCase):
         self.assertIn("_a_back -> 1 'ova'", text)
 
 
-class TestMk2Streams(unittest.TestCase):
+class TestStreams(unittest.TestCase):
     """The packer separates the record streams of the areas sharing a zone
     by the modules that wrote them, not by address."""
 
     def setUp(self):
-        self.program = mk2_program(self)
+        self.program = make_program(self)
         self.placement, self.report = self.program.build(**P1)
 
     def relink(self, edit):
@@ -391,8 +380,7 @@ class TestMk2Streams(unittest.TestCase):
             json.dump(manifest, handle)
         with open(os.path.join(self.program.dir, "prog.ihx")) as handle:
             self.assertNotEqual(handle.read(), before)
-        report = exepack.pack(self.program.manifest, self.program.exe,
-                              board="mk2")
+        report = exepack.pack(self.program.manifest, self.program.exe)
         self.assertEqual({s["id"]: s["sha256"] for s in report["segments"]},
                          digests)
 
@@ -407,7 +395,7 @@ class TestMk2Streams(unittest.TestCase):
         with open(ihx_path, "w") as handle:
             handle.write("\n".join(kept) + "\n")
         with self.assertRaises(exepack.ExeError) as caught:
-            exepack.pack(self.program.manifest, self.program.exe, board="mk2")
+            exepack.pack(self.program.manifest, self.program.exe)
         self.assertIn("at 8000h, the placed objects own 2", str(caught.exception))
 
     def test_without_the_placed_objects_overlapping_areas_are_refused(self):
@@ -417,7 +405,7 @@ class TestMk2Streams(unittest.TestCase):
         with open(self.program.manifest, "w") as handle:
             json.dump(manifest, handle)
         with self.assertRaises(exepack.ExeError) as caught:
-            exepack.pack(self.program.manifest, self.program.exe, board="mk2")
+            exepack.pack(self.program.manifest, self.program.exe)
         self.assertIn("overlapping areas need the placed objects",
                       str(caught.exception))
 
@@ -449,10 +437,10 @@ class TestMk2Streams(unittest.TestCase):
         with open(path, "w") as handle:
             json.dump(hand, handle)
         out = os.path.join(self.program.dir, "hand.exe")
-        exepack.pack(path, out, board="mk2")
+        exepack.pack(path, out)
         with open(out, "rb") as handle:
             self.assertEqual(handle.read(), generated)
-        for row, error in (({"kind": "FAR_CODE"}, "EXE_EXEC_ERR_SEG_KIND"),
+        for row, error in (({"kind": "INVALID"}, "EXE_EXEC_ERR_SEG_KIND"),
                            ({"zone": 3}, "EXE_EXEC_ERR_ZONE"),
                            ({"zone": 1}, "EXE_EXEC_ERR_SEGMENT"),
                            ({"zone": 0}, "EXE_EXEC_ERR_ZONE"),
@@ -465,19 +453,19 @@ class TestMk2Streams(unittest.TestCase):
             with open(path, "w") as handle:
                 json.dump(bad, handle)
             with self.assertRaises(exepack.ExeError, msg=row) as caught:
-                exepack.pack(path, out, board="mk2")
+                exepack.pack(path, out)
             self.assertEqual(caught.exception.code, error, row)
 
 
-class TestMk2Determinism(unittest.TestCase):
+class TestDeterminism(unittest.TestCase):
     def test_a_repeated_build_gives_the_same_container(self):
-        program = mk2_program(self)
+        program = make_program(self)
         _placement, first = program.build(**P1)
         _placement, second = program.build(**P1)
         self.assertEqual(first, second)
 
     def test_a_repeated_placement_writes_nothing(self):
-        program = mk2_program(self)
+        program = make_program(self)
         first = program.placed(**P1)
         files = []
         for root, _dirs, names in os.walk(program.place):
@@ -500,11 +488,11 @@ def big(name, size, calls=()):
     return "\n".join(lines)
 
 
-class TestMk2Layouts(unittest.TestCase):
+class TestLayouts(unittest.TestCase):
     """Flexible stack and permanent runs."""
 
     def test_16k_permanent_40k_data_8k_common_with_the_stack_at_4000h(self):
-        program = mk2_program(self, ("crt0.asm",), {
+        program = make_program(self, ("crt0.asm",), {
             "main.c": "extern const unsigned char tab[30000];\n"
                       "extern unsigned char work[2048];\n"
                       "int perm(int x);\nint main(void)\n{\n"
@@ -529,7 +517,7 @@ class TestMk2Layouts(unittest.TestCase):
         self.assertEqual(program.payload(report, 1)[:3], bytes((9, 8, 7)))
 
     def test_a_low_stack_with_two_code_zones(self):
-        program = mk2_program(self, ("crt0.asm",), {
+        program = make_program(self, ("crt0.asm",), {
             "main.c": "int f1(int x);\nint f2(int x);\nint main(void)\n"
                       "{\n    return f1(1) + f2(2);\n}\n",
             "f1.c": big("f1", 9000, ["f2"]), "f2.c": big("f2", 5000)})
@@ -547,7 +535,7 @@ class TestMk2Layouts(unittest.TestCase):
         """Permanent fills 0100h-7FFFh and C000h up to the stack: an
         internal BSS area is zero payload, the last run ends with the BSS
         tail."""
-        program = mk2_program(self, ("crt0.asm",), {
+        program = make_program(self, ("crt0.asm",), {
             "main.c": "int f1(int x);\nextern unsigned char low[20000];\n"
                       "extern unsigned char high[3000];\nint main(void)\n"
                       "{\n    return f1(low[0] + high[1]);\n}\n",
@@ -571,7 +559,7 @@ class TestMk2Layouts(unittest.TestCase):
         self.assertEqual(image[0x8000 - 0x100:0xC000 - 0x100], bytes(0x4000))
 
     def test_a_plain_program_that_fits_links_as_written(self):
-        program = mk2_program(self, ("crt0.asm",), {
+        program = make_program(self, ("crt0.asm",), {
             "main.c": "int main(void)\n{\n    return 0;\n}\n"})
         self.assertIsNone(program.placed())
         with open(program.lk) as a, open(os.path.join(program.place,
@@ -582,7 +570,7 @@ class TestMk2Layouts(unittest.TestCase):
         """Every __banked definition permanent (ordinal 0) and no CODE
         segment: the program links as written plus an all-zero bank
         table, which the adapter's archive member reads."""
-        program = mk2_program(self, ("crt0.asm", "bcall.asm"), {
+        program = make_program(self, ("crt0.asm", "bcall.asm"), {
             "main.c": "int f(int x) __banked;\n"
                       "int f(int x) __banked\n{\n    return x;\n}\n"
                       "int main(void)\n{\n    return f(1);\n}\n"})
@@ -606,7 +594,7 @@ class TestMk2Layouts(unittest.TestCase):
                                    ("a.rel#2", "z")])
 
     def test_an_oversized_plain_program_gets_a_complete_plan(self):
-        program = mk2_program(self, ("crt0.asm",), {
+        program = make_program(self, ("crt0.asm",), {
             "main.c": "int m1(int x);\nint m2(int x);\nint m3(int x);\n"
                       "int m4(int x);\nint main(void)\n{\n    return "
                       "m1(1) + m2(2) + m3(3) + m4(4);\n}\n",
@@ -626,7 +614,7 @@ class TestMk2Layouts(unittest.TestCase):
         self.assertEqual(where, ["ovl1", "ovl2", "permanent", "permanent"])
 
     def test_an_explicit_layout_gains_no_implicit_zone(self):
-        program = mk2_program(self, ("crt0.asm",), {
+        program = make_program(self, ("crt0.asm",), {
             "main.c": "int m1(int x);\nint m2(int x);\nint main(void)\n"
                       "{\n    return m1(1) + m2(2);\n}\n",
             "m1.c": big("m1", 20000), "m2.c": big("m2", 20000)})
@@ -637,13 +625,13 @@ class TestMk2Layouts(unittest.TestCase):
                       str(caught.exception))
 
 
-class TestMk2Refusals(unittest.TestCase):
+class TestRefusals(unittest.TestCase):
     """Every unsafe edge and geometry is refused with its module, symbol,
     segment and zone."""
 
     def refusal(self, error=exeplace.PlaceError, generated=None, **kw):
         sources = P1_SOURCES if generated is None else ("crt0.asm",)
-        program = mk2_program(self, sources, generated)
+        program = make_program(self, sources, generated)
         args = dict(P1)
         args.update(kw)
         with self.assertRaises(error) as caught:
@@ -747,19 +735,6 @@ class TestMk2Refusals(unittest.TestCase):
         self.assertIn("8 segments and 1 BLOBS rows exceed the 8-row table",
                       str(caught.exception))
 
-    def test_the_zephyr_80_layout_names_its_migration(self):
-        message = self.refusal(pins=dict(P1["pins"], **{"ovb.rel": "far1"}))
-        self.assertIn("ovb.rel=far1 is the Zephyr-80 layout", message)
-        self.assertIn("OVERLAYS=far1@exec PLACE=", message)
-        message = self.refusal(pins=dict(P1["pins"], **{"ovb.rel":
-                                                         "resident"}))
-        self.assertIn("PLACE=", message)
-        self.assertIn("=permanent", message)
-        message = self.refusal(generated={
-            "main.c": "int main(void)\n{\n    return 0;\n}\n",
-            "far.asm": "\t.module far\n\t.area _FAR1\n\tret\n"},
-            zones="", overlays="", datasegs="", stack_top=0xE000, pins={})
-        self.assertIn("area _FAR1 is the Zephyr-80 far layout", message)
 
     def test_a_relative_branch_into_another_segment_is_refused(self):
         message = self.refusal(generated={
@@ -801,14 +776,14 @@ DYN_ARGS = {"zones": "exec=4+2/code:story=6+1/data",
                      "dyn1.rel": "zdyn", "lvl.rel": "lvl"}}
 
 
-class TestMk2DataOnly(unittest.TestCase):
+class TestDataOnly(unittest.TestCase):
     """A DATASEGS item naming a CODE zone: a data-only CODE segment whose
     image is its sources' areas in PLACE= order, zeroed storage
     included, between the overlays and the DATA segments."""
 
     @classmethod
     def setUpClass(cls):
-        cls.program = Mk2Program(("crt0.asm", "lvl.c"), DYN)
+        cls.program = ExecutableProgram(("crt0.asm", "lvl.c"), DYN)
         cls.placement, cls.report = cls.program.build(**DYN_ARGS)
         cls.sym = cls.program.symbols()
 
@@ -836,7 +811,7 @@ class TestMk2DataOnly(unittest.TestCase):
 
     def test_permanent_references_hold_the_rule(self):
         self.assertEqual(exeplace.verify(
-            self.placement["objects"], "mk2", data_only=[2]), [])
+            self.placement["objects"],  data_only=[2]), [])
 
     def test_the_report_and_declaration_name_it(self):
         with open(os.path.join(self.program.place, "placement.txt")) as h:
@@ -856,9 +831,9 @@ class TestMk2DataOnly(unittest.TestCase):
         self.assertRegex(text, r"#define SEG_LVL\s+3u")
 
 
-class TestMk2DataOnlyRefusals(unittest.TestCase):
+class TestDataOnlyRefusals(unittest.TestCase):
     def refusal(self, generated, **kw):
-        program = mk2_program(self, ("crt0.asm", "lvl.c"), generated)
+        program = make_program(self, ("crt0.asm", "lvl.c"), generated)
         args = dict(DYN_ARGS)
         args.update(kw)
         with self.assertRaises(exeplace.PlaceError) as caught:
@@ -900,12 +875,12 @@ PRIV_ARGS = {"zones": "exec=4+2/code", "overlays": "ova@exec",
              "datasegs": "", "stack_top": 0xE000, "pins": {"ova.rel": "ova"}}
 
 
-class TestMk2Private(unittest.TestCase):
+class TestPrivate(unittest.TestCase):
     """PRIVATE=: a source pinned to a CODE segment keeps its data and
     constants in that segment."""
 
     def built(self, generated=PRIV, **kw):
-        program = mk2_program(self, ("crt0.asm",), generated)
+        program = make_program(self, ("crt0.asm",), generated)
         args = dict(PRIV_ARGS)
         args.update(kw)
         placement, report = program.build(**args)
@@ -919,7 +894,7 @@ class TestMk2Private(unittest.TestCase):
         self.assertEqual((ova["name"], ova["bss"]), ("ova", 40))
         self.assertEqual(sum(r["const"] + r["data"]
                              for r in placement["runs"]), 0)
-        self.assertEqual(exeplace.verify(placement["objects"], "mk2"), [])
+        self.assertEqual(exeplace.verify(placement["objects"]), [])
         self.assertEqual(self.payload_tab(program, report, sym),
                          bytes((9, 8, 7, 6)))
 
@@ -936,7 +911,7 @@ class TestMk2Private(unittest.TestCase):
                              for r in placement["runs"]), 44)
 
     def test_a_reference_from_another_segment_is_refused(self):
-        program = mk2_program(self, ("crt0.asm",), dict(PRIV, **{
+        program = make_program(self, ("crt0.asm",), dict(PRIV, **{
             "main.c": "extern const unsigned char ova_tab[4];\n"
                       "int ova_f(int x);\nint main(void)\n{\n"
                       "    return ova_tab[0] + ova_f(1);\n}\n"}))
@@ -948,7 +923,7 @@ class TestMk2Private(unittest.TestCase):
         self.assertIn("main.rel code", message)
 
     def test_an_unpinned_source_is_refused(self):
-        program = mk2_program(self, ("crt0.asm",), PRIV)
+        program = make_program(self, ("crt0.asm",), PRIV)
         with self.assertRaises(exeplace.PlaceError) as caught:
             program.placed(private=("main.rel",), **PRIV_ARGS)
         self.assertIn("is not pinned to a CODE segment", str(caught.exception))
@@ -972,14 +947,14 @@ HELD_ARGS = {"zones": "exec=4+2/code", "overlays": "ova@exec:ovb@exec",
              "stack_top": 0xE000}
 
 
-class LibProgram(Mk2Program):
+class LibProgram(ExecutableProgram):
     """A placed program linking the library libh.lib (HELD_LIB): pins and
     declarations name its members as lib<name>.lib(<member>.rel)."""
 
     def __init__(self, main=HELD_MAIN):
         call_hl = "\t.module callhl\n\t.area _CODE\n___sdcc_call_hl::\n" \
                   "\tjp\t(hl)\n"
-        Mk2Program.__init__(self, ("crt0.asm",), {
+        ExecutableProgram.__init__(self, ("crt0.asm",), {
             "main.c": main, "callhl.asm": call_hl})
         members = []
         for name, text in HELD_LIB.items():
@@ -1005,7 +980,7 @@ class LibProgram(Mk2Program):
     def placed(self, stack=256, zones="", overlays="", datasegs="",
                stack_top=0xE000, pins=None, permanent=(), declared=None,
                private=()):
-        return exeplace.placed_link_mk2(
+        return exeplace.placed_link(
             self.lk, self.place, stack,
             set(self.obj(p) for p in permanent),
             {self.name(k): v for k, v in (pins or {}).items()},
@@ -1013,19 +988,19 @@ class LibProgram(Mk2Program):
             exepack.parse_zones(zones), overlays, datasegs, stack_top, [])
 
 
-class TestMk2HeldMembers(unittest.TestCase):
+class TestHeldMembers(unittest.TestCase):
     """A pointer member the SDK declares with the members that call
     through its pointers (MEMBER@CALLER+CALLER, mk/kos.mk) may be pinned
     to a CODE segment: its callers go with it, and the placer refuses a
     caller or an address of it anywhere else."""
 
-    def program(self, main=HELD_MAIN):
+    def make_program(self, main=HELD_MAIN):
         program = LibProgram(main)
         self.addCleanup(shutil.rmtree, program.dir)
         return program
 
     def refusal(self, program=None, **kw):
-        program = program or self.program()
+        program = program or self.make_program()
         args = dict(HELD_ARGS)
         args.update(kw)
         with self.assertRaises(exeplace.PlaceError) as caught:
@@ -1038,13 +1013,13 @@ class TestMk2HeldMembers(unittest.TestCase):
                 if p.endswith("_%s.rel" % module)][0]
 
     def test_the_member_and_its_callers_share_the_pinned_segment(self):
-        program = self.program()
+        program = self.make_program()
         placement, report = program.build(
             pins={HK: "ova"}, declared={HK: (UT,)},
             **dict(HELD_ARGS, overlays="ova@exec"))
         self.assertEqual((self.where(placement, "hk"),
                           self.where(placement, "ut")), ("ova", "ova"))
-        self.assertEqual(exeplace.verify(placement["objects"], "mk2"), [])
+        self.assertEqual(exeplace.verify(placement["objects"]), [])
         self.assertEqual([r["id"] for r in report["segments"]], [1])
         with open(os.path.join(program.place, "placement.txt")) as handle:
             text = handle.read()
@@ -1052,7 +1027,7 @@ class TestMk2HeldMembers(unittest.TestCase):
                          r"through the pointers of libh\.lib\(hk\.rel\)")
 
     def test_unpinned_it_is_permanent_as_without_callers(self):
-        program = self.program()
+        program = self.make_program()
         with_callers = program.placed(pins={"main.rel": "ova"},
                                       declared={HK: (UT,)}, **HELD_ARGS)
         without = program.placed(pins={"main.rel": "ova"},
@@ -1074,7 +1049,7 @@ class TestMk2HeldMembers(unittest.TestCase):
                       "permanent (pinned permanent)", message)
 
     def test_an_address_taken_outside_the_segment_is_refused(self):
-        program = self.program(HELD_MAIN.replace(
+        program = self.make_program(HELD_MAIN.replace(
             "int main(void)", "void *grab(void)\n{\n    return "
             "(void *)hk_install;\n}\nint main(void)"))
         message = self.refusal(program, pins={HK: "ova", "main.rel": "ovb"},
@@ -1099,16 +1074,16 @@ class TestMk2HeldMembers(unittest.TestCase):
                                            "libkres.lib(kres_catalog.rel)")})
 
 
-class TestMk2Options(unittest.TestCase):
+class TestOptions(unittest.TestCase):
     def test_the_options_reach_the_placer(self):
         opts, rest = exeplace.option_args(
             ["a.rel", "--zones=exec=4+2/code", "--overlays=vm@exec",
-             "--datasegs=", "--stack-top=0x4000", "--board=mk2", "b.rel=vm",
+             "--datasegs=", "--stack-top=0x4000", "b.rel=vm",
              "--private=b.rel", "--private=c.rel"])
         self.assertEqual(rest, ["a.rel", "b.rel=vm"])
         self.assertEqual(opts, {"zones": "exec=4+2/code", "overlays":
                                 "vm@exec", "datasegs": "", "stack-top":
-                                "0x4000", "board": "mk2",
+                                "0x4000",
                                 "private": "b.rel:c.rel"})
 
     def test_the_permanent_runs_avoid_every_zone_and_the_stack(self):
@@ -1161,7 +1136,7 @@ class TestLibraryPointers(unittest.TestCase):
     def test_every_declared_member_is_in_its_library(self):
         libs = os.path.join(BUILD, "sdk")
         if not os.path.exists(os.path.join(libs, "libtui.lib")):
-            self.fail("required native artifact missing; run make")
+            self.fail("required artifact missing; run make")
         declared = self.declared()
         self.assertIn("tui_mouse.rel", declared["tui"])
         for name, members in declared.items():
@@ -1182,7 +1157,7 @@ class TestLibraryPointers(unittest.TestCase):
     def zones(self, program):
         path = os.path.join(BUILD, program, "place", "placement.json")
         if not os.path.exists(path):
-            self.fail("required native artifact missing; run make")
+            self.fail("required artifact missing; run make")
         with open(path) as handle:
             placement = json.load(handle)
         with open(os.path.join(BUILD, program, "place",
@@ -1207,7 +1182,7 @@ class TestLibraryPointers(unittest.TestCase):
                          r"the SDK declares it reached through function pointers")
 
 
-class TestMk2Headroom(unittest.TestCase):
+class TestHeadroom(unittest.TestCase):
     def layout(self):
         zones = exepack.parse_zones("exec=4+2/code")
         return zones, exepack.parse_segments("one@exec:two@exec", "", zones)
@@ -1226,9 +1201,9 @@ class TestMk2Headroom(unittest.TestCase):
                 modules = [leaf("main", 28000), caller("a", 7000, ["_b"]),
                            caller("b", 7000, ["_a"])]
                 modules.extend(leaf(name, size) for name, size in sizes.items())
-                plan, edges = exeplace.mk2_place(modules, 256, 0x8000, zones, segments,
+                plan, edges = exeplace.place(modules, 256, 0x8000, zones, segments,
                     set(), {"main.rel": "permanent", "a.rel": "one", "b.rel": "two"}, headroom=headroom)
-                need, bad = exeplace.mk2_veneers(plan, edges)
+                need, bad = exeplace.veneers(plan, edges)
                 self.assertFalse(bad)
                 self.assertEqual(dict(need), {"_b": "two", "_a": "one"})
                 self.assertEqual(plan.runs, [(0x0100, 0x7F00)])
@@ -1243,7 +1218,7 @@ class TestMk2Headroom(unittest.TestCase):
                 for name in set(sizes) - kept:
                     self.assertIn(plan.where[(name + ".rel", "code")], ("one", "two"))
 
-    def test_the_headroom_option_reaches_the_native_placer(self):
+    def test_the_headroom_option_reaches_the_placer(self):
         self.assertEqual(exeplace.HEADROOM, 64)
         self.assertEqual(exeplace.split_args(["a.rel", "--headroom=200"])[3], 200)
         self.assertEqual(exeplace.split_args(["a.rel"])[3], 64)
@@ -1251,7 +1226,7 @@ class TestMk2Headroom(unittest.TestCase):
     def test_permanent_pins_that_overflow_name_their_units(self):
         zones, segments = self.layout()
         with self.assertRaises(exeplace.PlaceError) as caught:
-            exeplace.mk2_place([leaf("alpha", 30000), leaf("beta", 30000)], 256,
+            exeplace.place([leaf("alpha", 30000), leaf("beta", 30000)], 256,
                 0xE000, zones, segments, set(), {"alpha.rel": "permanent", "beta.rel": "permanent"})
         for name in ("alpha.rel", "beta.rel"):
             self.assertIn(name, str(caught.exception))
@@ -1261,7 +1236,7 @@ class TestUnplaced(unittest.TestCase):
     def test_a_program_that_fits_links_as_written(self):
         lk = os.path.join(BUILD, "gfxtest", "gfxtest.lk")
         if not os.path.exists(lk):
-            self.fail("required native artifact missing; run make")
+            self.fail("required artifact missing; run make")
         with open(os.path.join(BUILD, "gfxtest", "place",
                                "placed.lk")) as handle:
             placed = handle.read()

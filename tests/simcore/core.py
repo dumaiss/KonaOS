@@ -98,7 +98,7 @@ class CoreState(ctypes.Structure):
                  ("prof", ctypes.c_void_p)])
 
 
-# The optional profiler (z80core.h, struct core_prof): Mk2 only.
+# The optional profiler (z80core.h, struct core_prof): only.
 PROF_PHYS = 1 << 20
 PROF_CTX_MAX = 16
 PROF_CLASSES = 8
@@ -130,7 +130,7 @@ class ProfState(ctypes.Structure):
 
 
 class Profile:
-    """A profiler attached to a Mk2 `Z80` (`z.profile = Profile(z, n)`
+    """A profiler attached to a `Z80` (`z.profile = Profile(z, n)`
     or `Profile(z, n).attach()`): `nctx` host contexts plus the two the
     core selects itself, `nmi_ctx` and `irq_ctx` (the last two).  The
     arrays are the C core's own memory; `enabled` starts it, `ctx`
@@ -288,7 +288,7 @@ class _CounterView:
 
 
 class _EntryView:
-    """`Mk2Mapper.entries`: a list-like view of the C int32[16]."""
+    """`DatMapper.entries`: a list-like view of the C int32[16]."""
 
     def __init__(self, array):
         self._a = array
@@ -336,9 +336,9 @@ def make_core_class(Machine, Ctc, tables):
             raise AssertionError("a C-bound CTC is advanced by the core")
 
     class MapperView(Machine.Mapper):
-        """A Mk2Mapper whose state lives in the C core and whose
+        """A DatMapper whose state lives in the C core and whose
         translation runs there; reset, I/O decode and the entry pattern
-        are Mk2Mapper's (z80sim.py)."""
+        are DatMapper's (z80sim.py)."""
 
         def __init__(self, cpu, seed, strict):
             object.__setattr__(self, "_cpu", cpu)
@@ -380,7 +380,7 @@ def make_core_class(Machine, Ctc, tables):
 
         CORE = "c"
 
-        def __init__(self, page0, page1, board="mk2", mapper_seed=1,
+        def __init__(self, page0, page1, mapper_seed=1,
                      mapper_strict=True):
             c = CoreState()
             object.__setattr__(self, "_c", c)
@@ -430,7 +430,7 @@ def make_core_class(Machine, Ctc, tables):
                          ACCEPT(accept))
             object.__setattr__(self, "_callbacks", callbacks)
             c.io_in, c.io_out, c.clock, c.accept = callbacks
-            super().__init__(page0, page1, board, mapper_seed, mapper_strict)
+            super().__init__(page0, page1, mapper_seed, mapper_strict)
             self._bind_memory()
 
         def _make_mapper(self, seed, strict):

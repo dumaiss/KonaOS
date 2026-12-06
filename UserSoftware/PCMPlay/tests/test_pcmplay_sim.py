@@ -1,6 +1,6 @@
 """PCMPlay on the production image in the Zephyr-80 simulator.
 
-Boots the native Mk2 production image with the
+Boots the production image with the
 emulated Afternoon Blend card,
 the CTC and the IOC card peer (tests/snd_harness.py), runs pcmplay.exe
 (a client of libsnd's snd_pcm_*) from the card and checks the DAC's byte
@@ -23,10 +23,10 @@ ZEPHYR = os.path.abspath(os.path.join(ROOT, "..", ".."))
 EXE = os.path.join(ROOT, "build", "user", "pcmplay.exe")
 sys.path.insert(0, os.path.join(ZEPHYR, "tests"))
 
-from replay import BOARDS, Mk2Board, app_board  # noqa: E402
+from replay import IMAGE_PATHS, Board  # noqa: E402
 
-BOARD = app_board()
-SPEC = BOARDS[BOARD]
+BOARD = "zephyr80"
+SPEC = IMAGE_PATHS
 IMAGE = os.path.join(ZEPHYR, SPEC["subdir"], SPEC["image"])
 sys.path.insert(0, os.path.join(ROOT, "build", SPEC["sdk"], "tools"))
 
@@ -39,8 +39,8 @@ except ImportError:
     SndReplay = unittest.TestCase
     HARNESS = False
 if HARNESS:
-    class SndReplay(Mk2Board, SndReplay):  # noqa: F811
-        """The sound harness on the Mk2 image."""
+    class SndReplay(Board, SndReplay):  # noqa: F811
+        """The sound harness on the image."""
 
 DAC = 0xE4
 RT_VECTOR = 0xEF08              # JP target: the handler, or the idle RETN
@@ -56,7 +56,7 @@ def pattern(count, seed=0):
 
 
 @unittest.skipUnless(HARNESS and os.path.isfile(EXE),
-                     "needs ZephyrOS build-mk2/konaos-mk2.bin and pcmplay.exe")
+                     "needs ZephyrOS build/konaos.bin and pcmplay.exe")
 class PcmPlaySim(SndReplay):
 
     def setUp(self):

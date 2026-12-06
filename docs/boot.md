@@ -4,11 +4,11 @@
 
 This explains the reset image, SRAM initialization and managed boot lifecycle. [Memory](memory.md) owns page/DAT/stack geometry; [ROMFS](romfs-format.md) owns recovery bytes. Boot uses physical 8 KiB pages throughout.
 
-Boot is a succession of execution environments, each of which establishes the conditions needed by the next. It begins on a bare processor, without the ordinary facilities of an operating system: there is no allocator, process context, usable native syscall interface, driver registry or filesystem. By the time the shell begins execution, those facilities must exist and agree on the ownership and visibility of memory.
+Boot is a succession of execution environments, each of which establishes the conditions needed by the next. It begins on a bare processor, without the ordinary facilities of an operating system: there is no allocator, process context, usable syscall interface, driver registry or filesystem. By the time the shell begins execution, those facilities must exist and agree on the ownership and visibility of memory.
 
 Two dependencies determine the sequence. First, the bootstrap must establish writable memory without relying on a stack in that memory. Second, the nucleus must load its device drivers before it can rely on external storage. The first problem is solved by the stackless ROM bootstrap and the second by carrying a recovery filesystem in ROM. The resulting system can initialize its own software environment even when the SD card is absent.
 
-It is useful to distinguish the boot image from the boot program. The image contains everything needed to establish the configured system, including its native executables and drivers. The boot program is an ordinary executable selected by that configuration and launched after the system is ready. The shell is not part of the early assembly bootstrap.
+It is useful to distinguish the boot image from the boot program. The image contains everything needed to establish the configured system, including its executables and drivers. The boot program is an ordinary executable selected by that configuration and launched after the system is ready. The shell is not part of the early assembly bootstrap.
 
 ## Keeping ROM visible
 
@@ -37,17 +37,17 @@ The critical transition is not simply the point at which RAM has been filled. It
 
 ## Boot stages and their owners
 
-[The bootstrap](../boot/mk2/start.asm) owns reset vectors, copy mappings, SRAM stubs and C runtime entry. [The image packer](../tools/pack_image.py) places linked bytes and recovery data. [Kernel main](../kernel/main.c) initializes allocators/events/RT/IRQs, validates VFS/ROMFS, loads drivers and runs the launcher. [The system description](../systems/production.json) selects driver/store content and boot program.
+[The bootstrap](../boot/start.asm) owns reset vectors, copy mappings, SRAM stubs and C runtime entry. [The image packer](../tools/pack_image.py) places linked bytes and recovery data. [Kernel main](../kernel/main.c) initializes allocators/events/RT/IRQs, validates VFS/ROMFS, loads drivers and runs the launcher. [The system description](../systems/production.json) selects driver/store content and boot program.
 
 ## Low entry vectors
 
-RST 30h, RST 28h and NMI page-zero stubs connect native processes to common gates. Their addresses are [memory/ABI contracts](abi.md), not application entry points. Driver boot/init use the [driver bootstrap interface](../drivers/include/driver.h). The EXE startup block and entry/stack admission belong to [EXE](exe-format.md).
+RST 30h, RST 28h and NMI page-zero stubs connect processes to common gates. Their addresses are [memory/ABI contracts](abi.md), not application entry points. Driver boot/init use the [driver bootstrap interface](../drivers/include/driver.h). The EXE startup block and entry/stack admission belong to [EXE](exe-format.md).
 
 ### The low vectors and the shared destination
 
-The processor's RST and NMI entry addresses are logical addresses, regardless of which physical page happens to supply page zero. A native process cannot rely on a copy of the nucleus occupying those addresses in its own map. KonaOS constructs low stubs in the relevant page-zero images instead. The stubs reach entry code in the common page, where a context change will not remove the executing instructions.
+The processor's RST and NMI entry addresses are logical addresses, regardless of which physical page happens to supply page zero. A process cannot rely on a copy of the nucleus occupying those addresses in its own map. KonaOS constructs low stubs in the relevant page-zero images instead. The stubs reach entry code in the common page, where a context change will not remove the executing instructions.
 
-These vectors provide the bridge between the initial machine setup and later process execution. The bootstrap creates the system's own low-page image; the native executable loader will subsequently create the low-page image of each process. Both must agree with the common crossing code. The bootstrap must therefore finish constructing the system vectors before handing off to the normal runtime.
+These vectors provide the bridge between the initial machine setup and later process execution. The bootstrap creates the system's own low-page image; the executable loader will subsequently create the low-page image of each process. Both must agree with the common crossing code. The bootstrap must therefore finish constructing the system vectors before handing off to the normal runtime.
 
 ## ROM layout
 
@@ -72,7 +72,7 @@ The file is 512 KiB, with unused bytes filled with `FFh`. The recovery store has
 | The store exceeds 288 KiB | Packing fails with `recovery store is … bytes, capacity …`. The tool exits with status 1 without writing a new image. It does not merely warn, truncate the store or spill into pages `2Ch–3Fh`. |
 | The configured store overlaps the nucleus image or extends beyond the ROM | Packing fails with a layout error; the tool does not shift either region to make it fit. |
 
-The reserved area comes from `KOS_ROMFS_FIRST_PAGE`, `KOS_ROMFS_PAGE_COUNT` and `KOS_ROMFS_CAPACITY` in the [platform memory layout](../platform/zephyr80mk2/private/memory.inc), with matching definitions for the target reader in [memory.h](../platform/zephyr80mk2/private/memory.h). Enlarging or moving it is an explicit layout change, not something that adding a driver triggers automatically. The build checks the configured boundary; it does not choose a new one. A failed pack leaves any existing output image untouched, so that file still belongs to the earlier successful build.
+The reserved area comes from `KOS_ROMFS_FIRST_PAGE`, `KOS_ROMFS_PAGE_COUNT` and `KOS_ROMFS_CAPACITY` in the [platform memory layout](../platform/zephyr80/private/memory.inc), with matching definitions for the target reader in [memory.h](../platform/zephyr80/private/memory.h). Enlarging or moving it is an explicit layout change, not something that adding a driver triggers automatically. The build checks the configured boundary; it does not choose a new one. A failed pack leaves any existing output image untouched, so that file still belongs to the earlier successful build.
 
 The packer checks the store's outer size and placement; [romfspack.py](../tools/romfspack.py) handles its contents. At boot, the ROMFS reader checks the header's declared image size against the configured capacity, then checks the directory and each file's bounds before any driver loads. The reported last page is build output, not a separate ROMFS field that the reader compares. A malformed store stops boot through the early-console diagnostic path.
 
@@ -100,7 +100,7 @@ Production launches `/system/shell.exe`. The launcher attempts console reset bef
 
 ### The runtime handoff
 
-When the bootstrap enters common SRAM, the instructions no longer depend on low ROM staying mapped. It can establish the final system page zero and finish the translator state. Both DAT contexts must retain the common page at their highest entry so that the native crossing machinery can later use it. Early mapper programming occurred before a writable mirror was available; this is why final initialization explicitly writes the full mirror state rather than assuming the initial values were recorded.
+When the bootstrap enters common SRAM, the instructions no longer depend on low ROM staying mapped. It can establish the final system page zero and finish the translator state. Both DAT contexts must retain the common page at their highest entry so that the crossing machinery can later use it. Early mapper programming occurred before a writable mirror was available; this is why final initialization explicitly writes the full mirror state rather than assuming the initial values were recorded.
 
 Only after the stack is ready does conventional subroutine execution become safe. The C runtime must then establish the data expected by the linked nucleus. The ROM-to-RAM copy and C initialization are separate activities: one installs the page images and the other initializes the runtime sections according to their link layout. A zero-initialized section has no requirement to carry a full copy of its eventual zero bytes in the ROM payload.
 
@@ -116,13 +116,13 @@ The read-only ROMFS solves the remaining bootstrap dependency. Its directory mus
 
 The driver sequence is determined by the host configuration. A provider that depends on another service needs that dependency to have been resolved and made available by the time it is initialized. Doing this work during system composition reduces the need for runtime service discovery on the Z80. The [driver image](module-format.md) and [device chapter](devices.md) explain the contracts that make that composition possible.
 
-### Launching the first native program
+### Launching the first program
 
 Before each launch cycle, the launcher asks the CONSOLE service to reset. This is a deliberate preparation step, separate from driver initialization: it clears leftover input and restores the display's terminal defaults so the next boot program does not inherit a screen or parser state left by the previous one. It runs for the first launch, each relaunch and each monitor fallback attempt. It needs the drivers to be available first, which is why it appears after their initialization. The launcher continues even if this reset fails or no console is configured.
 
 With the V9958 console, CONSOLE forwards the display reset to VIDEO, which resets the terminal parser, attributes and pointer state and runs the display initialization again. The serial-only console drains input but does not reset a remote terminal's display. Serial-rescue ownership and tee settings survive a console reset.
 
-The launcher does not simply jump into a shell embedded in the nucleus. It resolves and loads the configured executable through the established native execution machinery. The loader gives the program its primary pages, constructs its startup environment, and prepares any segment objects. The program runs in the working context with its own stack and the shared high page. At this point the same native ABI that a subsequently launched application uses is available to the shell.
+The launcher does not simply jump into a shell embedded in the nucleus. It resolves and loads the configured executable through the established execution machinery. The loader gives the program its primary pages, constructs its startup environment, and prepares any segment objects. The program runs in the working context with its own stack and the shared high page. At this point the same ABI that a subsequently launched application uses is available to the shell.
 
 ```mermaid
 sequenceDiagram
@@ -164,7 +164,7 @@ This arrangement separates recovery and launch policy from the implementation of
 | Bootstrap copy map | Fixed, both cold sets and common have SRAM backing. System low stubs exist. | Transfer instruction fetch to common SRAM. |
 | Common SRAM | Both mirror arrays describe the final mappings and SP is established. | CALL, PUSH and C runtime initialization. |
 | System context | Page ownership, idle RT route and IRQ infrastructure exist. | Validate recovery metadata and call driver boot/init. |
-| Native working context | Entry, permanent stack, startup block and shared common are visible together. | Start the selected EXE and use the native gates. |
+| working context | Entry, permanent stack, startup block and shared common are visible together. | Start the selected EXE and use the gates. |
 
 At a reset failure, record the last completed boundary. A ROMFS diagnostic already implies successful SRAM handoff and C startup. A shell-load diagnostic also implies that required driver initialization completed. Those observations narrow the fault before a monitor command is available.
 
@@ -178,7 +178,7 @@ Mirror-first updates are mandatory once common SRAM is available. Early boot wri
 
 Corrupt recovery metadata is diagnosed through the polled early console and panics before normal driver execution. A required driver load/init failure stops boot; there is no automatic serial fallback that treats it as success. The normal console can be absent or fail after driver initialization, with diagnostics falling back to early output.
 
-The native reboot syscall requests IOC reset: missing IOC is `ENODEV`, RT ownership can refuse it, and a returning reset attempt is `EIO` regardless of provider result. It does not locally jump to ROM or prove every peripheral has stopped.
+The reboot syscall requests IOC reset: missing IOC is `ENODEV`, RT ownership can refuse it, and a returning reset attempt is `EIO` regardless of provider result. It does not locally jump to ROM or prove every peripheral has stopped.
 
 ### Power-on, reboot and returning to the console
 
@@ -195,15 +195,15 @@ For example, a graphics program can take exclusive ownership of the V9958 VDP an
 
 This device-release path normally runs before the parent resumes. It does not require a machine reboot, and an ordinary shell child returning does not pass through the boot launcher's console-reset step. If the shell itself exits, the launcher adds that separate reset before starting its successor. Cleanup invokes the driver restoration path, but a hardware failure can still prevent the display from recovering.
 
-`SYS_REBOOT` takes a different route: it sends the IOC reset request directly. It does not first exit the process, release all handles or run a general console/device restoration sequence. A program that needs to give a device back while the native system is still running must release it itself. After a successful hardware reset, bootstrap and driver initialization rebuild the native environment. The distinction matters because resetting the CPU is not the same operation as restoring a device for a still-running shell.
+`SYS_REBOOT` takes a different route: it sends the IOC reset request directly. It does not first exit the process, release all handles or run a general console/device restoration sequence. A program that needs to give a device back while the system is still running must release it itself. After a successful hardware reset, bootstrap and driver initialization rebuild the environment. The distinction matters because resetting the CPU is not the same operation as restoring a device for a still-running shell.
 
 ### Recovery is not a single fallback
 
-It matters where boot fails. Before common memory and the stack exist, native software cannot be invoked to inspect the machine. A failure during nucleus initialization occurs in a different environment: code and writable memory exist, but the configured console and filesystem providers may not. The polled early serial path is valuable precisely because it requires fewer dependencies than those providers.
+It matters where boot fails. Before common memory and the stack exist, software cannot be invoked to inspect the machine. A failure during nucleus initialization occurs in a different environment: code and writable memory exist, but the configured console and filesystem providers may not. The polled early serial path is valuable precisely because it requires fewer dependencies than those providers.
 
 A required driver failure is not equivalent to a missing shell. Continuing after an essential provider fails would present later programs with a configuration that the system never successfully established. A shell load failure, by contrast, occurs after the launcher is reached and allows a monitor to be attempted using the already established environment. This explains why the production system has both a fatal boot path and a program-level fallback rather than treating every failure as a reason to start the monitor.
 
-Once native programs are running, reboot is another boundary: it requests the hardware controller to reset the machine, not a software return to the bootstrap's first address. Jumping to ROM without resetting the mapper, device state and real-time source would not recreate the conditions assumed by reset code. The documented errors distinguish a request that cannot be issued from an attempt that fails to reset the machine.
+Once programs are running, reboot is another boundary: it requests the hardware controller to reset the machine, not a software return to the bootstrap's first address. Jumping to ROM without resetting the mapper, device state and real-time source would not recreate the conditions assumed by reset code. The documented errors distinguish a request that cannot be issued from an attempt that fails to reset the machine.
 
 ## Early console and image capacity
 
@@ -213,7 +213,7 @@ Copy units and recovery capacity are fixed by platform constants. Stack reservat
 
 | Source | Responsibility |
 |---|---|
-| [Reset/runtime source](../boot/mk2/start.asm) | Stackless copy and handoff |
+| [Reset/runtime source](../boot/start.asm) | Stackless copy and handoff |
 | [Main](../kernel/main.c) | Initialization, failure policy and launcher |
 | [ROMFS reader](../kernel/romfs/romfs.c) | Store admission |
 | [Driver loader](../kernel/driver/driver_loader.c) | Persistent domains and boot/init |

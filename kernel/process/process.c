@@ -1,5 +1,5 @@
 /*
- * KonaOS Mk2 process lifecycle.
+ * KonaOS process lifecycle.
  *
  * Owns the fixed seven-entry process table and synchronous exec teardown.
  * Memory is owned through the page allocator; launch.asm saves the exact
@@ -13,8 +13,8 @@
 #include "kernel.h"
 #include "kernel/vfs/vfs.h"
 #include "kernel/syscall/xmem.h"
-#include "kernel/memory/mk2/pages.h"
-#include "kernel/memory/mk2/view.h"
+#include "kernel/memory/pages.h"
+#include "kernel/memory/view.h"
 
 /* Common-resident gates (kernel/process/launch.asm). */
 void kos_process_launch(const struct kos_process_launch_req *req);
@@ -38,11 +38,11 @@ uint16_t process_last_status;
  */
 uint8_t process_running_pid = PROCESS_NO_PROCESS;
 
-/* Process memory is owned through kernel/memory/mk2/pages.c. */
+/* Process memory is owned through kernel/memory/pages.c. */
 
 /**
  * Reserve the lowest FREE slot, including pid 0, as SUSPENDED. Initialize
- * invalid bank, kernel parent and zero flags; pages/CWD are not allocated
+ * invalid page0, kernel parent and zero flags; pages/CWD are not allocated
  * here. Return pid 0..6 or -KOS_ENOSPC. Caller serializes process lifecycle
  * and completes loading or releases the slot.
  */
@@ -53,7 +53,7 @@ int process_slot_alloc(void)
 	for (pid = 0; pid < PROCESS_TABLE_SIZE; ++pid) {
 		if (process_table[pid].state == PROCESS_FREE) {
 			process_table[pid].state = PROCESS_SUSPENDED;
-			process_table[pid].bank = PROCESS_NO_PROCESS;
+			process_table[pid].page0 = PROCESS_NO_PROCESS;
 			process_table[pid].parent = PROCESS_KERNEL_PARENT;
 			process_table[pid].flags = 0;
 			return (int)pid;
@@ -65,7 +65,7 @@ int process_slot_alloc(void)
 /**
  * Roll back a valid prepared slot; out-of-range pid is ignored. Close VFS
  * state, invalidate activations/views before object pages, release RT
- * ownership and remaining pages, then mark FREE with invalid bank. No parent
+ * ownership and remaining pages, then mark FREE with invalid page0. No parent
  * continuation is resumed. Caller must not release the executing process
  * through this helper.
  *
@@ -91,7 +91,7 @@ void process_slot_release(uint8_t pid)
 	(void)kos_pages_release(pid);
 	/* Phase 3: Publish reusable slot only after owned resources are released. */
 	process_table[pid].state = PROCESS_FREE;
-	process_table[pid].bank = PROCESS_NO_PROCESS;
+	process_table[pid].page0 = PROCESS_NO_PROCESS;
 }
 
 /**
@@ -127,12 +127,12 @@ uint8_t process_current_pid(void)
  * current pid. This is a physical page identity, not an aperture or complete
  * mapping.
  */
-uint8_t process_current_bank(void)
+uint8_t process_current_page0(void)
 {
 	if (process_running_pid >= PROCESS_TABLE_SIZE) {
 		return 0xFF; /* no RUNNING process */
 	}
-	return process_table[process_running_pid].bank;
+	return process_table[process_running_pid].page0;
 }
 
 /**
@@ -160,7 +160,7 @@ void process_launch(const struct process_child *child)
 	/*
 	 * The parent keeps its exact mapping, zones included (the gate keeps
 	 * its DAT block per depth); the child runs on its own image with no
-	 * zone shown.  The launch gate loads the image unless the bank holds
+	 * zone shown.  The launch gate loads the image unless the page0 holds
 	 * it.
 	 */
 	/* Phase 1: Select loaded child image; active-count invariant selects saved
@@ -185,7 +185,7 @@ void process_launch(const struct process_child *child)
 	/* Phase 3: Build stable stack request only after loader/provider/workspace
 	 * lifetimes have ended.
 	 */
-	req.bank = child->bank;
+	req.page0 = child->page0;
 	req.entry = child->entry;
 	req.index = index;
 	req.stack_top = child->stack_top;
@@ -210,7 +210,7 @@ void process_launch(const struct process_child *child)
  * process_launch. path is a borrowed NUL-terminated VFS path, absolute or
  * relative to root; path and status must be nonnull, readable/writable in
  * stable system storage. On success write the child exit status after
- * resumption and return EXE_EXEC_OK. Translate native prepare errors to
+ * resumption and return EXE_EXEC_OK. Translate prepare errors to
  * EXE_EXEC_ERR_ROMFS/TYPE/NOSPACE/READ, preserving granular validation codes;
  * failed preparation does not write status.
  *
@@ -304,7 +304,7 @@ void process_exit(uint16_t status)
 	kos_xmem_release_process(pid);
 	kos_rt_release_process(pid);
 	/*
-	 * Its pages are free and the working bank's identity is dropped:
+	 * Its pages are free and the working page0's identity is dropped:
 	 * the child's image row is reused by the next child, so a cached
 	 * copy of it is never trusted.  The parent's image is the running
 	 * one again.

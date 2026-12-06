@@ -33,7 +33,7 @@ Usage:
     romfspack.py validate <recovery.romfs> [--memory-inc PATH]
     romfspack.py dump <recovery.romfs> [--memory-inc PATH]
 
-The default geometry comes from platform/zephyr80mk2/private/memory.inc so the host
+The default geometry comes from platform/zephyr80/private/memory.inc so the host
 tools and the target cannot drift.  Exit status: 0 success, 1 rejected
 image/manifest, 2 usage error.
 """
@@ -60,12 +60,12 @@ TYPE_FLAGS = {"MOD": FLAG_MOD, "EXE": FLAG_EXE, "DATA": FLAG_DATA}
 U32_MAX = 0xFFFFFFFF
 
 DEFAULT_MEMORY_INC = (
-    Path(__file__).resolve().parent.parent / "platform" / "zephyr80mk2" /
+    Path(__file__).resolve().parent.parent / "platform" / "zephyr80" /
     "private" / "memory.inc"
 )
 
 # Geometry defaults; overridden from the platform declarations.  The
-# values are declarative and must match platform/zephyr80mk2/private/memory.h.
+# values are declarative and must match platform/zephyr80/private/memory.h.
 DEFAULT_GEOMETRY = {
     "page_size": 0x2000,
     "first_page": 8,
@@ -316,7 +316,7 @@ def pack(manifest_path, out_path, objdir=None, geom=None):
             raise RomfsError("%s: entry must be an object" % where)
         name = entry.get("name")
         name_bytes = _validate_name(name, where)
-        # Native VFS path comparison is ASCII case-insensitive, so two
+        # VFS path comparison is ASCII case-insensitive, so two
         # entries whose names differ only in case would be unreachable.
         folded = name_bytes.upper()
         if folded in names:

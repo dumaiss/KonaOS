@@ -30,7 +30,7 @@ recorded transcript:
 * the client's own verdict line reports every check, and the monitor
   reports a zero exit status.
 
-The named native build artifacts are required prerequisites.
+The named build artifacts are required prerequisites.
 """
 
 import os
@@ -58,7 +58,7 @@ PANIC = "PANIC"
 # and the DEVICE table's bounds hand out 3 and up in call order.
 TRANSCRIPT = [
     "KonaOS 0.0\r\n",
-    "platform: Zephyr-80 Mk2\r\n",
+    "platform: Zephyr-80\r\n",
     "kernel entry: OK\r\n",
     "serial: OK\r\n",
     "console: driver OK\r\n",

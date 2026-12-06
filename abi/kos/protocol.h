@@ -1,4 +1,4 @@
-/* KonaOS versioned driver protocols (public native ABI).
+/* KonaOS versioned driver protocols (public ABI).
  *
  * A resident driver exports endpoints; a client reaches one with the IPC
  * envelope of abi/kos/ipc.h (a bound handle, call, the fixed 32-byte
@@ -9,7 +9,7 @@
  *
  *   console   class 6, instance 0: buffered WRITE, READ, GETC, POLL
  *   HID       class 4, instance 0: translated text input
- *   video     class 2, instance 0: the seven native VIDEO operations and
+ *   video     class 2, instance 0: the seven VIDEO operations and
  *                                  the character-output path
  *   serial    class 1, instance 0: SIO0/B character input and output
  *   IOC       class 5, instance 0: the command/reply lane, the bulk
@@ -242,14 +242,14 @@
 
 /* --- video driver (class KOS_CLASS_VIDEO) -------------------------------
  *
- * The V9958 driver: the seven native VIDEO operations (KVIDEO_CTRL_WRITE
+ * The V9958 driver: the seven VIDEO operations (KVIDEO_CTRL_WRITE
  * .. KVIDEO_RESET) and the character-output path the console composes.
  * A directly attached video chip implements "write control/register
  * bytes", "write VRAM data bytes", "write palette bytes", "write
  * indirect-register bytes", "present" and "reset"; it does not implement
  * packet types.
  *
- *   KVIDEO_OP_SEND  (0)  arg0 = the native VIDEO operation; desc IN with
+ *   KVIDEO_OP_SEND  (0)  arg0 = the VIDEO operation; desc IN with
  *                        arg0 = offset, arg1 = payload length for the
  *                        five streaming operations.  PRESENT and RESET
  *                        take no descriptor and length 0.  Returns 0 or
@@ -300,7 +300,7 @@
 
 #define KVIDEO_POINTER_HIDE 0xFFFFu /* KVIDEO_OP_POINTER arg1: hide      */
 
-/* The native VIDEO operations (the KVIDEO_OP_SEND argument; exact values,
+/* The VIDEO operations (the KVIDEO_OP_SEND argument; exact values,
  * not Virtual Drip packet numbers). */
 #define KVIDEO_CTRL_WRITE     1u
 #define KVIDEO_DATA_WRITE     2u
@@ -357,7 +357,7 @@
  * (drivers/include/ioc.h owns the transport surface and its error
  * codes; drivers/include/ioc_protocol.h owns the command
  * vocabulary).  The driver owns the wire framing, sequence, CRC, lane
- * setup and the READY/DONE bulk admission; a client sees native frames.
+ * setup and the READY/DONE bulk admission; a client sees frames.
  *
  *   KIOC_OP_COMMAND     (0)  arg0 = request type, arg1 = request DATA
  *                            length (0..24), payload[0..arg1-1] = request
@@ -472,7 +472,7 @@
 #define KIOC_COMMAND_READ_CAPACITY 20u
 #define KIOC_COMMAND_READ_BUFFER   22u
 
-/* The native frame geometry the IOC protocol moves (drivers/include/
+/* The frame geometry the IOC protocol moves (drivers/include/
  * ioc.h): TYPE, STATUS, LENGTH, DATA[26]. */
 #define KIOC_PROTOCOL_FRAME_SIZE 29u
 #define KIOC_PROTOCOL_FRAME_DATA 26u
@@ -630,7 +630,7 @@
  * Twenty-four-byte optional FILE read instrument snapshot: two modulo-channel
  * bytes per phase, valid bitmap, flags and path tag. Provider owns singleton
  * capture; caller owns reply copy. Interpret only valid stamps and bounded LCM
- * interval, not a monotonic full clock. Native SDCC layout is packed without
+ * interval, not a monotonic full clock. SDCC layout is packed without
  * inserted field padding; multibyte fields are little-endian. Size/offset assertions pin layout where present. This record owns no allocation.
  */
 struct kfile_phases {

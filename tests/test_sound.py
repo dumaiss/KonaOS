@@ -27,14 +27,14 @@ from test_hwtest_sim import HwtestReplay  # noqa: E402
 from replay import SHELL_PROMPT  # noqa: E402
 from z80sim import Ctc, IocCommandPeer, SoundPeer  # noqa: E402
 
-SOUND_EXE = os.path.join(ROOT, "build-mk2", "sys", "user", "sound.exe")
+SOUND_EXE = os.path.join(ROOT, "build", "sys", "user", "sound.exe")
 MANIFEST = os.path.join(ROOT, "drivers", "sound", "sound.json")
 SOUND_IO = os.path.join(ROOT, "drivers", "sound", "sound_io.asm")
 SOUND_PROTO = os.path.join(ROOT, "drivers", "sound", "sound_proto.c")
 SOUND_SDK = os.path.join(ROOT, "user", "sdk", "src", "sound.c")
 PRODUCTION = os.path.join(ROOT, "systems", "production.json")
-DRIVER_PLAN = os.path.join(ROOT, "build-mk2", "sys", "modules", "drivers.plan.json")
-SOUND_REPORT = os.path.join(ROOT, "build-mk2", "sys", "modules", "sound.report.json")
+DRIVER_PLAN = os.path.join(ROOT, "build", "sys", "modules", "drivers.plan.json")
+SOUND_REPORT = os.path.join(ROOT, "build", "sys", "modules", "sound.report.json")
 
 # The INFO record: version 1, direct I/O + batched write + DAC, four PSGs
 # at E0h-E3h, the DAC at E4h, 3,579,545 Hz little-endian, 12 zero bytes.

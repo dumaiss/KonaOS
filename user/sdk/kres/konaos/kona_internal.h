@@ -30,7 +30,7 @@ int kres_kona_size(void *ctx, uint32_t *out);
 int kres_kona_read(void *ctx, void *dst, unsigned int size);
 /**
  * Seek the borrowed handle to the requested absolute offset and reduce
- * nonnegative positions to success. Native signed-long offset
+ * nonnegative positions to success. signed-long offset
  * representability is a caller obligation.
  */
 int kres_kona_seek(void *ctx, uint32_t offset);

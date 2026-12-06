@@ -6,7 +6,7 @@ Two builds of one script interpreter (tests/zvm/harness.c):
   test` does), run as a process;
 * the target: the Z80 assembly core (libzvm/src/z80/*.asm) linked with
   the interpreter and tests/zvm/target_rt.asm at fixed addresses, run in
-  tests/z80sim.py with an explicit Mk2 SRAM map.  The test performs the story
+  tests/z80sim.py with an explicit SRAM map.  The test performs the story
   backend's byte and page callbacks at their stops: the page callback
   lends 8 KiB regions of the story at C000h (one window, like West of
   House's story zone) and counts the switches.  The view vector (RST 28h
@@ -213,7 +213,7 @@ class Run:
     def _view(self, z):
         """RST 28h ENTER (H = 3) and LEAVE (H = 4) of a CODE view; the
         resident area is copied out of and into the zone as the top
-        changes (kernel/memory/mk2/view_ops.asm: CODE views stack per
+        changes (kernel/memory/view_ops.asm: CODE views stack per
         zone; a LEAVE names the top's cookie).  Not modelled: other
         operations, zones and the pool's limits."""
         h, l = z.hl >> 8, z.hl & 0xFF

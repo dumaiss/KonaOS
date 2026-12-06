@@ -23,18 +23,18 @@ Use GNU Make, SDCC 4.5 with Z80 tools (`sdcc`, `sdasz80`, `sdldz80`,
 and the simulator library. Run these commands from the source checkout:
 
 ```sh
-make KOS_JOBS=1                         # build-mk2/konaos-mk2.bin
-make sdk KOS_JOBS=1                     # build-mk2/sys/kos-sdk-0.2.0-mk2.tar.gz
+make KOS_JOBS=1                         # build/konaos.bin
+make sdk KOS_JOBS=1                     # build/sys/kos-sdk-0.2.0.tar.gz
 ```
 
 The SDK version is selected by [config/sdk.mk](config/sdk.mk). Its unpacked
-root is `build-mk2/sys/kos-sdk-0.2.0-mk2/`. Follow the
+root is `build/sys/kos-sdk-0.2.0/`. Follow the
 [standalone tutorial](docs/tutorials.md#1-build-and-run-a-program) to build a
 program without rebuilding the OS. Emulator execution additionally needs MAME,
 a compatible image/map and the KonaOS plugin; ordinary compilation does not.
 
 [Image selection](docs/development.md#image-selection) explains isolated
-`BUILD`/`MK2_DIR` outputs and focused image targets. `make check` performs a
+`BUILD`/`SYSTEM_DIR` outputs and focused image targets. `make check` performs a
 clean rebuild and broad validation, including an external WestOfHouse application
 prerequisite. `make clean` deletes `build*` directories. Preserve required
 artifacts and read the [validation workflow](docs/development.md#validation-and-measurement)
@@ -55,9 +55,9 @@ image have distinct roles. Do not expect a production monitor prompt on serial.
 |---|---|
 | `boot/`, `kernel/` | Reset/bootstrap and nucleus |
 | `drivers/` | Resident drivers, manifests and driver callback interface |
-| `abi/kos/`, `formats/` | Public native records and container layouts |
+| `abi/kos/`, `formats/` | Public records and container layouts |
 | `platform/`, `config/`, `linker/`, `systems/` | Board, residency, link and image selection |
-| `mk/kos.mk`, `user/sdk/` | Native program rule, libraries, headers and examples |
+| `mk/kos.mk`, `user/sdk/` | program rule, libraries, headers and examples |
 | `user/`, `UserSoftware/` | System programs and applications |
 | `tools/`, `tests/` | Host utilities and software validation |
 | `docs/` | Architecture, practical guides and validation records |

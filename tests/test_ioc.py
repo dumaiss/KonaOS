@@ -8,7 +8,7 @@ without executing target code:
     bulk-lane ports, register/status values, packet constants, polling
     budgets, scan/FIFO bounds, the deployed CRC-bypass mode, and the HID
     doorbell, value-identical between hardware.h and hardware.inc;
-  - drivers/include/ioc.h: native frame layout, operation order,
+  - drivers/include/ioc.h: frame layout, operation order,
     capability limits, semantic status and the transport error set;
   - the internal transport-class error codes added to errno.h;
   - the packed ioc.mod container, manifest, ROMFS entry and boot order
@@ -54,7 +54,7 @@ IOC_PROTOCOL_H = os.path.join(ROOT, "drivers", "include", "ioc_protocol.h")
 DRIVER_H = os.path.join(ROOT, "drivers", "ioc", "ioc_driver.h")
 DRIVER_C = os.path.join(ROOT, "drivers", "ioc", "ioc.c")
 DRIVER_ASM = os.path.join(ROOT, "drivers", "ioc", "ioc_io.asm")
-# The driver is a bank-6 driver image.  The driver half owns
+# The driver is a driver-domain driver image.  The driver half owns
 # the protocol dispatch and the init entry, the boot half the lane
 # programming, and the image description lives in the driver directory.
 PROTO_C = os.path.join(ROOT, "drivers", "ioc", "ioc_proto.c")
@@ -63,8 +63,8 @@ MANIFEST = os.path.join(ROOT, "drivers", "ioc", "ioc.json")
 PRODUCTION_SYSTEM = os.path.join(ROOT, "systems", "production.json")
 MAIN_C = os.path.join(ROOT, "kernel", "main.c")
 MAKEFILE = os.path.join(ROOT, "Makefile")
-MOD = os.path.join(ROOT, "build-mk2", "sys", "modules", "ioc.mod")
-MAP = os.path.join(ROOT, "build-mk2", "konaos-mk2.map")
+MOD = os.path.join(ROOT, "build", "sys", "modules", "ioc.mod")
+MAP = os.path.join(ROOT, "build", "konaos.map")
 
 
 def _read(path, mode="r"):
@@ -419,7 +419,7 @@ class TestIocDriverArtifact(unittest.TestCase):
         syms = modpack_symbols(MAP)
         # The one `_ioc_`-prefixed family the nucleus owns is the class
         # shim that publishes the driver to a bank-7 module; the driver
-        # itself is a bank-6 image.
+        # itself is a driver-domain image.
         linked = [name for name in syms
                   if name.startswith("_ioc_") and
                   not name.startswith("_ioc" + "_shim_")]
@@ -472,7 +472,7 @@ class TestIocSourceDiscipline(unittest.TestCase):
     def test_one_channel_reset_per_lane_in_init_only(self):
         # Command lane: exactly one reset, in the boot tier's ioc_hw_init
         # (the boot segment is where the one-shot lane programming runs,
-        # through the native syscall gate).
+        # through the syscall gate).
         self.assertEqual(self.boot.count("KOS_IOC_WR0_RESET_CHANNEL"), 1)
         hw_init = self.boot.split("void ioc_hw_init")[1].split(
             "void ioc_boot_entry")[0]
@@ -630,7 +630,7 @@ def read_fault_proof(fault, transient, enabled):
     """
     from perf_os_sdk import Runner, PATTERN, get
     from simcore.core import Profile
-    r = Runner('mk2', profile=False)
+    r = Runner('zephyr80', profile=False)
     z = r.boot()
     r.fresh_cache()
     r.open_large()
@@ -676,8 +676,8 @@ def read_fault_proof(fault, transient, enabled):
                 data_ok=get(z, 0xA000, 512) == PATTERN[:512])
 
 
-@require(os.path.isfile(os.path.join(ROOT, 'build-mk2', 'konaos-mk2.bin')),
-                     'make BOARD=mk2 builds the image')
+@require(os.path.isfile(os.path.join(ROOT, 'build', 'konaos.bin')),
+                     'make builds the image')
 class TestIocReadRecovery(unittest.TestCase):
     FAULTS = ('stall', 'no_dcd', 'header_type', 'header_seq', 'header_len', 'header_status')
 

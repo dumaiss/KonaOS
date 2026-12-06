@@ -1,14 +1,14 @@
-# Native register ABI
+# Register ABI
 
 ## The assembly interface
 
-This is the assembly-facing register/crossing reference for native programs. [Public ABI headers](../abi/kos/syscall.h) own selectors and packed records; SDK headers own C signatures. The C compiler's private calling convention is not the syscall ABI.
+This is the assembly-facing register/crossing reference for programs. [Public ABI headers](../abi/kos/syscall.h) own selectors and packed records; SDK headers own C signatures. The C compiler's private calling convention is not the syscall ABI.
 
 The ABI is the point at which an independently built program asks the operating system to perform an operation. Its definition must remain meaningful even when the caller and nucleus were compiled with different internal layouts. It describes the selector, registers, byte layout of arguments, result convention and state that survives the crossing. In contrast, an ordinary SDCC function call depends on the compiler's convention for passing parameters, saving registers and returning values.
 
-An SDK function is the bridge between those two contracts. It can accept ordinary C arguments, construct a packed native request, invoke the register ABI and translate the result back to the C interface. An assembly program can construct the same request without using the C wrapper. Neither program needs to know the nucleus's link address, internal C signature or current cold-set placement.
+An SDK function is the bridge between those two contracts. It can accept ordinary C arguments, construct a packed request, invoke the register ABI and translate the result back to the C interface. An assembly program can construct the same request without using the C wrapper. Neither program needs to know the nucleus's link address, internal C signature or current cold-set placement.
 
-The Z80's RST instruction is useful for such a boundary because its entry address is fixed. KonaOS installs a low-page trampoline in each executable context rather than requiring the nucleus to occupy the application's ordinary address space. The native ABI is thus independent of the physical pages that contain either computation.
+The Z80's RST instruction is useful for such a boundary because its entry address is fixed. KonaOS installs a low-page trampoline in each executable context rather than requiring the nucleus to occupy the application's ordinary address space. The ABI is thus independent of the physical pages that contain either computation.
 
 ## Why there are two RST entry points
 
@@ -52,7 +52,7 @@ Dispatch takes place in fixed nucleus code, so it can select cold code or a driv
 | Boundary | Contract |
 |---|---|
 | RST 30h input | A = selector; HL = argument-block logical address where required |
-| Carried error | Carry set, A = native errno |
+| Carried error | Carry set, A = errno |
 | Successful gate result | Carry clear, HL = primary result; CALL primary result is signed and may be negative |
 | Preserved on ordinary returning syscall path | BC, DE, IX, IY, caller SP, exact working map and saved IFF state |
 | Unspecified/result state | AF/HL are result state; other flags and alternate registers have no general syscall guarantee |
@@ -65,12 +65,12 @@ CALL's [32-byte frame](../abi/kos/ipc.h) has a six-byte prefix, 24-byte payload 
 
 ### Interpreting the result of a service request
 
-There are two questions after CALL: did the native crossing and request dispatch succeed, and what did the provider report about its operation? A malformed argument record or invalid handle may prevent the system from reaching the endpoint. A valid, dispatched READ can still return a negative I/O error from the provider. These cases must not be treated as interchangeable.
+There are two questions after CALL: did the crossing and request dispatch succeed, and what did the provider report about its operation? A malformed argument record or invalid handle may prevent the system from reaching the endpoint. A valid, dispatched READ can still return a negative I/O error from the provider. These cases must not be treated as interchangeable.
 
 ```mermaid
 flowchart TB
     Entry["RST 30h returns"] --> Carry{"Carry set?"}
-    Carry -->|Yes| Error["Native errno in A<br/>Provider output is not a completed result"]
+    Carry -->|Yes| Error["errno in A<br/>Provider output is not a completed result"]
     Carry -->|No| Result["HL contains the primary result"]
     Result --> Call["For CALL: interpret HL as signed provider status"]
     Call --> Sign{"Negative?"}
@@ -80,11 +80,11 @@ flowchart TB
 
 CALL also has status fields in its frame and enclosing argument block. An early refusal may leave incoming bytes unchanged, so a wrapper cannot blindly examine an old payload or status value before interpreting the actual result. For a read, a positive count is progress, not necessarily the full request. For a failed device write, a negative status does not certify that no earlier bytes were emitted.
 
-This distinction lets one native gate carry many protocol vocabularies while retaining a consistent structural failure convention. The exact binary records follow.
+This distinction lets one gate carry many protocol vocabularies while retaining a consistent structural failure convention. The exact binary records follow.
 
 ### RST 30h selector inventory
 
-Fields are listed in increasing address order. The widths are in bits. A field of type u16 used as a pointer is a logical address in the caller's map. Set reserved fields to zero. Unless a row says otherwise, its HL result is the carry-clear result; refusals use carry set with native errno in A. Only CALL interprets its primary result as a signed provider status.
+Fields are listed in increasing address order. The widths are in bits. A field of type u16 used as a pointer is a logical address in the caller's map. Set reserved fields to zero. Unless a row says otherwise, its HL result is the carry-clear result; refusals use carry set with errno in A. Only CALL interprets its primary result as a signed provider status.
 
 | number | name | block (in) | result | Details |
 |---|---|---|---| --- |
@@ -118,20 +118,19 @@ Fields are listed in increasing address order. The widths are in bits. A field o
 
 ### Diagnostic records
 
-Diagnostic memory access uses the caller's current logical map, including active views. It does not select an arbitrary physical page or a second address space. The public records still name their first byte `bank`; **set it to zero**. The table keeps the exact names from [diag.h](../abi/kos/diag.h) so they can be matched to C declarations and assembly offsets.
+Diagnostic memory access uses the caller's current logical map, including active views. It does not select an arbitrary physical page or a second address space.
 
 | Selector | Argument at HL | Result | Details |
 |---|---|---| --- |
-| 28h MEM_READ | bank:u8 = 0, reserved:u8 = 0, address:u16 | Byte in HL, addresses 0000h–DFFFh | [Memory inspection](monitor.md#inspection-ranges) |
-| 29h MEM_WRITE | bank:u8 = 0, value:u8, address:u16 | Write one byte, addresses 0100h–DFFFh | [Memory inspection](monitor.md#inspection-ranges) |
+| 28h MEM_READ | address:u16 | Byte in HL, addresses 0000h–DFFFh | [Memory inspection](monitor.md#inspection-ranges) |
+| 29h MEM_WRITE | address:u16, value:u8 | Write one byte, addresses 0100h–DFFFh | [Memory inspection](monitor.md#inspection-ranges) |
 | 2Ah IO_IN | port:u8 | Byte in HL, ports 10h–FFh | [I/O checks and effects](monitor.md#command-refusals-and-port-effects) |
 | 2Bh IO_OUT | port:u8, value:u8 | Write one byte to an admitted port | [I/O checks and effects](monitor.md#command-refusals-and-port-effects) |
-| 2Ch BANK_INFO | None | Fixed result H = 01h, L = 0; no physical-memory inventory | [Diagnostic limits](monitor.md#diagnostic-limits), [record meaning](#diagnostic-records) |
-| 2Dh SYSTEM_INFO | Writable 13-byte record | size:u8, abi:u8, app_mode:u8, os_mode:u8, common_base:u16, kernel_bank:u8, romfs_first_page:u8, irq_unexpected:u16, irq_unclaimed:u16, irq_last_source:u8 | [Monitor information](monitor.md#command-reference), [record meaning](#diagnostic-records) |
+| 2Dh SYSTEM_INFO | Writable 9-byte record | size:u8, abi:u8, common_base:u16, irq_unexpected:u16, irq_unclaimed:u16, irq_last_source:u8 | [Monitor information](monitor.md#command-reference), [record meaning](#diagnostic-records) |
 
-A nonzero `bank` byte returns `EINVAL`. The header constants `KOS_DIAG_MEM_BANK_MAX` (6) and `KOS_DIAG_BANK_MASK` (`7Fh`) do not describe the implemented range; use zero and the fixed `BANK_INFO` result above. These names and constants do not imply physical banks in the memory model.
+Memory addresses resolve through the caller’s current map, including active DATA views. Selector `2Ch` is unassigned and returns `ENOSYS`.
 
-SYSTEM_INFO returns size 13 and version 1. Its `app_mode`, `os_mode`, `kernel_bank` and `romfs_first_page` bytes are zero placeholders; they do not report DAT context selection or ROM placement. `common_base` and the IRQ counters/source contain the corresponding system information.
+SYSTEM_INFO returns size 9 and record version 2. It reports the common base and an atomic snapshot of IRQ counters and the last source.
 
 ### Returned records
 
@@ -139,15 +138,15 @@ Records are packed, in the field order shown, with little-endian multibyte value
 
 | Call | Returned record | Total |
 |---|---|---:|
-| GETINFO | `{size:u8, abi:u8, pid:u8, bank:u8, flags:u16}` | 6 bytes |
+| GETINFO | `{size:u8, abi:u8, pid:u8, page0:u8, flags:u16}` | 6 bytes |
 | RT_INFO | `{region_base:u16, region_size:u16, held:u8, reserved:u8[3]}` | 8 bytes |
 | XMEM_INFO | `{requested:u16, allocated:u16, flags:u16, type:u8, reserved:u8}` | 8 bytes |
 | SEG_INFO | `{size:u16, kind:u8, state:u8, handle:u16, zone:u8, view:u8, base:u16, flags:u16}` | 12 bytes |
-| SYSTEM_INFO | `{size:u8, abi:u8, app_mode:u8, os_mode:u8, common_base:u16, kernel_bank:u8, romfs_first_page:u8, irq_unexpected:u16, irq_unclaimed:u16, irq_last_source:u8}` | 13 bytes |
+| SYSTEM_INFO | `{size:u8, abi:u8, common_base:u16, irq_unexpected:u16, irq_unclaimed:u16, irq_last_source:u8}` | 9 bytes |
 
-GETINFO's field named `bank` holds the physical low-page identity; flag bit zero identifies the kernel launcher as parent. RT_INFO's `held` is 0 when free, 1 for the caller and 2 for another owner; its reserved bytes are zero.
+GETINFO's `page0` field holds the physical low-page identity; flag bit zero identifies the kernel launcher as parent. RT_INFO's `held` is 0 when free, 1 for the caller and 2 for another owner; its reserved bytes are zero.
 
-XMEM_INFO reports sizes in pages for UNITS allocations. In SEG_INFO, an unbound DATA blob has zero zone and base, while a CODE row identifies the loader-prepared view. SYSTEM_INFO's zero placeholders and useful fields are described under [diagnostic records](#diagnostic-records).
+XMEM_INFO reports sizes in pages for UNITS allocations. In SEG_INFO, an unbound DATA blob has zero zone and base, while a CODE row identifies the loader-prepared view. SYSTEM_INFO's fields are described under [diagnostic records](#diagnostic-records).
 
 ### RST 28h view and activation gate
 
@@ -165,17 +164,17 @@ Success clears carry. Refusal sets carry and A gives errno. IX, IY, the alternat
 
 A complete ordinary syscall block lies in `0100h–1FFFh`; normal caller buffers lie in `0100h–DFFFh` without wrap. Specific zero-length paths can bypass buffer validation; a generic zero-length predicate still requires a valid start. Strings use counted non-NUL path bytes (1–127), with a terminator appended only after a successful copy.
 
-Startup at `0080h` is [process ABI data](../abi/kos/process.h). Program low stubs occupy `0000h–00FFh`; executable load base is `0100h`. Multibyte native records are little-endian and follow the target's packed SDCC layout assertions; host consumers decode wire bytes rather than assuming host structure padding.
+Startup at `0080h` is [process ABI data](../abi/kos/process.h). Program low stubs occupy `0000h–00FFh`; executable load base is `0100h`. Multibyte records are little-endian and follow the target's packed SDCC layout assertions; host consumers decode wire bytes rather than assuming host structure padding.
 
-### Entry into a native process
+### Entry into a process
 
 HL points at 0080h. Byte 0 is version 1, byte 1 is the raw tail length (0–125), and byte 2 begins the tail followed by NUL. An empty tail still gets a valid block. The loader supplies a return trap on the permanent stack. Returning directly to that trap reports EFAULT. Use EXIT to return an application status. Copy low startup bytes into ordinary caller storage before naming them as a syscall buffer.
 
-### Native startup is a separate ABI boundary
+### Startup is a separate ABI boundary
 
 The loader supplies a new program with a permanent stack, an entry point and a startup block containing its raw argument tail. It does not call the program's C main as if it were a linked nucleus function. The SDK startup code interprets that block and establishes the C application environment before transferring control to the application's entry routine.
 
-An ordinary return instruction is not the native process-exit protocol. Returning into the loader's trap is a fault; the EXIT operation provides the status that the retained parent continuation expects. This is what allows the shell to resume the EXEC operation that created the child without requiring the shell and child to share a C stack.
+An ordinary return instruction is not the process-exit protocol. Returning into the loader's trap is a fault; the EXIT operation provides the status that the retained parent continuation expects. This is what allows the shell to resume the EXEC operation that created the child without requiring the shell and child to share a C stack.
 
 ## Entry, dispatch and return
 
@@ -187,7 +186,7 @@ A child launch is synchronous; exit returns status through the retained parent c
 
 ### Worked crossing: reading into a DATA view from a CODE segment
 
-Consider a native program whose CODE zone currently exposes a loaded decoder and whose DATA zone exposes part of an image object. The decoder issues a file read into a DATA-zone pointer. Its permanent SDK wrapper builds the CALL block in the low argument area. At entry the logical addresses of both the decoder and the image depend on active views.
+Consider a program whose CODE zone currently exposes a loaded decoder and whose DATA zone exposes part of an image object. The decoder issues a file read into a DATA-zone pointer. Its permanent SDK wrapper builds the CALL block in the low argument area. At entry the logical addresses of both the decoder and the image depend on active views.
 
 ```mermaid
 flowchart TB
@@ -219,15 +218,15 @@ A caller may enter with maskable interrupts enabled or disabled. The gate needs 
 
 The return contract includes the saved IFF state as well as SP, preserved registers and mapping. The exact sampling and final instruction sequence matter because a Z80 can take an interrupt at a boundary between instructions. NMI is a separate case: it cannot be suppressed by the gate's DI sequence. The common-resident RT path must therefore obey the constraints on mapping and stack use explained in the [memory chapter](memory.md#reachability-during-interruptions).
 
-An SDK event callback is not an independent thread with its own full copy of the process's scratch state. Its designated marshaling backup allows the native boundary to preserve certain interrupted requests, but does not make unrelated library singletons, file cursors or device streams generally reentrant.
+An SDK event callback is not an independent thread with its own full copy of the process's scratch state. Its designated marshaling backup allows the boundary to preserve certain interrupted requests, but does not make unrelated library singletons, file cursors or device streams generally reentrant.
 
 ## Error channels
 
-Native errno, signed provider status and internal `EXE_EXEC_ERR_*` loader codes are distinct namespaces. SDK wrappers can collapse or narrow values as their source contracts state. A negative result can follow partial buffer or device effects; cleanup failures are often discarded.
+errno, signed provider status and internal `EXE_EXEC_ERR_*` loader codes are distinct namespaces. SDK wrappers can collapse or narrow values as their source contracts state. A negative result can follow partial buffer or device effects; cleanup failures are often discarded.
 
-Diagnostic public constants and monitor guards do not all describe the implementation's narrower accepted ranges. [Monitor](monitor.md#command-refusals-and-port-effects) documents this discrepancy. Raw native code is privileged enough to issue I/O; these checks are not memory protection against hostile programs.
+Diagnostic public constants and monitor guards do not all describe the implementation's narrower accepted ranges. [Monitor](monitor.md#command-refusals-and-port-effects) documents this discrepancy. Raw code is privileged enough to issue I/O; these checks are not memory protection against hostile programs.
 
-### Native errno values
+### errno values
 
 | value | name | meaning |
 |---|---|---|
@@ -255,7 +254,7 @@ Diagnostic public constants and monitor guards do not all describe the implement
 
 ### Handling a refusal
 
-For EXEC, an invalid argument block, inadmissible tail or malformed image returns carry set with A = EINVAL. A mismatched board returns EBOARD through the same channel. Missing source, exhausted resources and an execution-depth refusal use ENOENT, ENOSPC and EBUSY. Once the child runs and exits, EXEC returns carry clear and its 16-bit exit status in HL. A value such as `FF80h` is a child-supplied status, not a native refusal or a negative CALL result; check carry before interpreting it. A failed EXIT block instead synthesizes EFAULT for the terminating process.
+For EXEC, an invalid argument block, inadmissible tail or malformed image returns carry set with A = EINVAL. A mismatched board returns EBOARD through the same channel. Missing source, exhausted resources and an execution-depth refusal use ENOENT, ENOSPC and EBUSY. Once the child runs and exits, EXEC returns carry clear and its 16-bit exit status in HL. A value such as `FF80h` is a child-supplied status, not a refusal or a negative CALL result; check carry before interpreting it. A failed EXIT block instead synthesizes EFAULT for the terminating process.
 
 For CALL, validate the wrapper before interpreting the frame. An invalid handle or malformed wrapper can fail before dispatch. A descriptor that the endpoint cannot use, an attempted reentrant call or a provider I/O error can surface as signed status. The frame prefix, in bytes, is op at 0, flags at 1, desc at 2, arg0 at 3 and little-endian arg1 at 4. The payload occupies bytes 6–29. Check the result channel before consuming payload or assuming the provider filled an OUT buffer.
 
@@ -271,7 +270,7 @@ Low data and descriptor capacity constrain calls independently of total process 
 | [Dispatcher/range checks](../kernel/syscall.c) | Selector and argument validation |
 | [Object calls](../kernel/syscall/object.c), [SDK calls](../user/sdk/src/ipc.c) | Structural versus signed result channels |
 | [IPC](../kernel/ipc/ipc.c) | Frame status and descriptor lifetime |
-| [View entry](../kernel/memory/mk2/view_ops.asm) | RST 28h transitions |
+| [View entry](../kernel/memory/view_ops.asm) | RST 28h transitions |
 | [Event trampoline](../user/sdk/src/event_entry.asm) | Handler marshaling backup and return |
 
 ## Further reading

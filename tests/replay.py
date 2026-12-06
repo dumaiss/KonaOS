@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """One replay helper for the Z80 image replays.
 
-Image replays boot the Mk2 physical image from reset, run to a marker,
+Image replays boot the physical image from reset, run to a marker,
 read linked state through physical mappings and capture the transcript.
 This module owns that scaffolding; each replay supplies its peers,
 step limits and assertions.
@@ -159,7 +159,7 @@ class Replay:
         instance.subdir = subdir
         instance.image, instance.syms = _load_image(
             root, subdir, image_name,
-            map_name or ("konaos-mk2.map" if image_name == "konaos-mk2.bin" else "konaos.map"))
+            map_name or ("konaos.map" if image_name == "konaos.bin" else "konaos.map"))
         return instance
 
     def load_image(self, subdir=None, image_name=None,
@@ -170,13 +170,13 @@ class Replay:
         self.image_name = image_name or self.IMAGE_NAME
         self.image, self.syms = _load_image(
             self.root, self.subdir, self.image_name,
-            map_name or ("konaos-mk2.map" if self.image_name == "konaos-mk2.bin" else "konaos.map"))
+            map_name or ("konaos.map" if self.image_name == "konaos.bin" else "konaos.map"))
         return self
 
     # -- machine ---------------------------------------------------------
     def make_cpu(self):
-        """Boot the production Mk2 mapping from its real reset vector."""
-        z = Z80(self.image, b"", board="mk2")
+        """Boot the production mapping from its real reset vector."""
+        z = Z80(self.image, b"")
         z.vdp_peer = V9958Peer()
         Ctc().attach(z)
         return z
@@ -413,7 +413,7 @@ class Replay:
         return int.from_bytes(self.nucleus_bytes(z, self.syms[symbol], 2), "little")
 
     def geometry(self):
-        return romfspack.load_geometry(MK2_MEMORY_INC)
+        return romfspack.load_geometry(SYSTEM_MEMORY_INC)
 
     def reserved_stacks(self):
         """The kernel's reserved stack regions as named half-open byte
@@ -583,37 +583,24 @@ class ConsoleReplay(Replay):
         return self.trace(z)
 
 
-# --- the boards ------------------------------------------------------------
-#
-# The applications' replays use the Mk2 production image. `BOARD=mk2`
-# is accepted explicitly, as in the applications' Makefiles.
+# --- Production image paths -------------------------------------------------
 
-BOARDS = {
-    "mk2": {"subdir": "build-mk2", "image": "konaos-mk2.bin",
-            "map": "konaos-mk2.map", "store": "sys/store.json",
-            "modules": "sys/modules", "sdk": "kos-sdk-0.2.0-mk2"},
-}
-MK2_MEMORY_INC = os.path.join(ROOT, "platform", "zephyr80mk2", "private",
+IMAGE_PATHS = {"subdir": "build", "image": "konaos.bin",
+               "map": "konaos.map", "store": "sys/store.json",
+               "modules": "sys/modules", "sdk": "kos-sdk-0.2.0"}
+SYSTEM_MEMORY_INC = os.path.join(ROOT, "platform", "zephyr80", "private",
                               "memory.inc")
 
 
-def app_board(board=None):
-    """The board to replay: `board`, else $BOARD, else mk2."""
-    board = board or os.environ.get("BOARD") or "mk2"
-    if board not in BOARDS:
-        raise ValueError("BOARD must be mk2, not %r" % board)
-    return board
-
-
-class Mk2Board:
-    """The Mk2 production image on the simulator's Mk2 board, as a mixin
+class Board:
+    """The production image on the simulator's board, as a mixin
     for a `ConsoleReplay`: booted from reset (the ROM bootstrap runs, so
     the serial-connect delay runs too and `start_kernel` has nothing to
     call), with the V9958 console, the IOC (keyboard, the card behind
     IOC-FAT, the reset command) and the CTC."""
 
     def make_cpu(self, card=True, files=None):
-        z = Z80(self.image, b"", board="mk2")
+        z = Z80(self.image, b"")
         z.vdp = z.vdp_peer = V9958Peer()
         z.hid = z.ioc_peer = IocCommandPeer(fs2_media=card, fs2_files=files)
         Ctc().attach(z)
@@ -624,19 +611,18 @@ class Mk2Board:
         return z
 
 
-class Mk2ConsoleReplay(Mk2Board, ConsoleReplay):
-    """The Mk2 image with the console lane, `ConsoleReplay`'s interface."""
+class ProductionConsoleReplay(Board, ConsoleReplay):
+    """The image with the console lane, `ConsoleReplay`'s interface."""
 
 
-def splice_store(image, stream, board=None):
+def splice_store(image, stream):
     """`image` with the recovery store `stream` in its store pages."""
-    board = app_board(board)
     data = bytearray(image)
-    lay = pack_image.mk2_layout(MK2_MEMORY_INC)
+    lay = pack_image.layout(SYSTEM_MEMORY_INC)
     window = lay["KOS_ROMFS_WINDOW_SIZE"]
     first = lay["KOS_ROMFS_FIRST_PAGE"]
     count = lay["KOS_ROMFS_PAGE_COUNT"]
-    page_size = pack_image.MK2_PAGE
+    page_size = pack_image.SYSTEM_PAGE
     if len(stream) > window * count:
         raise AssertionError("the store is %d bytes, over its %d"
                              % (len(stream), window * count))
@@ -654,17 +640,15 @@ def splice_store(image, stream, board=None):
     return bytes(data)
 
 
-def board_replay(board=None, programs=None, tmp=None):
-    """The production replay of `board` (see `app_board`).  `programs`
-    ({store name: EXE path}) are put in its recovery store, so the shell
-    runs them as /system/<name>; `tmp` is a scratch directory for that.
-    The replay carries `board`, `modules` (the drivers' build directory)
-    and `sdk` (the SDK directory name an application builds against)."""
-    board = app_board(board)
-    spec = BOARDS[board]
-    cls = Mk2ConsoleReplay
+def board_replay(programs=None, tmp=None):
+    """Boot the production image, optionally adding programs to its ROMFS.
+
+    programs maps store names to EXE paths; tmp holds the generated store.
+    The replay exposes modules and sdk paths for application tests.
+    """
+    spec = IMAGE_PATHS
+    cls = ProductionConsoleReplay
     replay = cls.open(spec["subdir"], spec["image"], spec["map"])
-    replay.board = board
     replay.modules = os.path.join(ROOT, spec["subdir"], spec["modules"])
     replay.sdk = spec["sdk"]
     if programs:
@@ -683,7 +667,7 @@ def board_replay(board=None, programs=None, tmp=None):
         stream, _report = romfspack.pack(
             new_manifest, os.path.join(tmp, "store.romfs"),
             objdir=replay.modules)
-        replay.image = splice_store(replay.image, stream, board)
+        replay.image = splice_store(replay.image, stream)
     return replay
 
 
@@ -711,7 +695,7 @@ def not_built_for(path, board, make):
 
 
 def require_built_for(path, board, make):
-    """Require the native EXE before running the decorated suite."""
+    """Require the EXE before running the decorated suite."""
     def decorate(target):
         original = target.setUpClass.__func__ if isinstance(target, type) else None
         if original is not None:
@@ -739,7 +723,7 @@ def require_built_for(path, board, make):
 # An application's EXE has fixed addresses, so a stop on one of its symbols
 # also checks that the code running is the program's: other code runs at
 # the same addresses (the shell, the nucleus, the drivers).  These helpers
-# identify the current Mk2 process through the working DAT bank and
+# identify the current process through the working DAT bank and
 # the nucleus's running pid. The system DAT bank names nucleus and
 # driver execution.
 

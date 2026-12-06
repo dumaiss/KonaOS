@@ -1,5 +1,5 @@
 # tools/source_doc.py supplies INPUT, OUTPUT_DIRECTORY and STRIP_FROM_PATH.
-PROJECT_NAME           = "KonaOS Mk2 source reference"
+PROJECT_NAME           = "KonaOS source reference"
 PROJECT_BRIEF          = "C, Python and Z80 assembly contracts and source walkthroughs"
 OUTPUT_LANGUAGE        = English
 GENERATE_HTML          = YES

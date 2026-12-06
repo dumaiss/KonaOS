@@ -243,7 +243,7 @@ void snd_noise_apply(uint8_t noise_voice, uint8_t control);
  * machinery, owned by snd_out.asm (the C members read the desired
  * noise control for the tone-2 coupling check). */
 /**
- * Four chips by three tone divisors in native16-bit layout shared with assembly. Desired values
+ * Four chips by three tone divisors in 16-bit layout shared with assembly. Desired values
  * persist independently of shadow validity; invalidation mutes attenuation/noise but does not
  * reset all periods. Foreground/engine serialize writes under exclusive SOUND ownership.
  */

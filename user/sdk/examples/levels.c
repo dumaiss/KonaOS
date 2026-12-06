@@ -1,4 +1,4 @@
-/* Native bound DATA segment `levels`.
+/* bound DATA segment `levels`.
  * Const tables form its image; uninitialized objects form its zeroed BSS.
  * The linker places both at the declared DATA zone base. Initialize
  * writable data at run time: initialized writable objects are refused.

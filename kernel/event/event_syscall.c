@@ -29,7 +29,7 @@
 #include "kernel/irq/irq_private.h"
 #include "kernel/syscall/diag.h"
 #include "kernel/vfs/vfs.h"
-#include "kernel/memory/mk2/view.h"
+#include "kernel/memory/view.h"
 
 #include "mod.h"
 #include "platform.h"
@@ -137,7 +137,7 @@ void kos_event_notify(uint16_t block)
 	}
 	/* Phase 4: reserve free slot under lock, then call driver; refusal frees owner only. */
 	if (row == (struct kos_event_row *)0) {
-		uint8_t bank = process_current_bank();
+		uint8_t bank = process_current_page0();
 		uint8_t token = irq_arch_lock();
 
 		for (i = 0u; i < KOS_EVENT_MAX; ++i) {
@@ -194,7 +194,7 @@ void kos_event_return(void)
 	}
 	/* Masked from here on: the syscall body runs with the caller's
 	 * interrupt state, and every interrupt exit check rewrites
-	 * kos_event_latch, so an interrupt between loading the frame's latch
+	 * kos_event_context, so an interrupt between loading the frame's latch
 	 * and the unwind would hand the program the nucleus's mapping.  The
 	 * enter and the unwind both leave with EI, so nothing restores this. */
 	/* Phase 2: retain exclusion across handler-view cleanup and frame/latch recovery. */
@@ -205,7 +205,7 @@ void kos_event_return(void)
 	kos_event_in_handler[pid] = 0u;
 	frame = kos_event_return_frame();
 	kos_event_frame[pid] = frame;
-	kos_event_latch = kos_event_frame_latch[pid];
+	kos_event_context = kos_event_frame_context[pid];
 	/* Phase 3: reuse frame for next delivery, otherwise restore interrupted execution. */
 	while (kos_event_pick() != 0u) {
 		kos_event_enter();

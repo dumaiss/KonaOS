@@ -35,14 +35,14 @@ sys.path.insert(0, HERE)
 import test_gfx as T  # noqa: E402
 from z80sim import read_symbols  # noqa: E402
 
-MAPFILE = os.path.join(ROOT, "build-mk2", "sys", "user", "gfxtest", "gfxtest.map")
-APP_LSTS = (glob.glob(os.path.join(ROOT, "build-mk2", "sys", "user", "gfxtest",
+MAPFILE = os.path.join(ROOT, "build", "sys", "user", "gfxtest", "gfxtest.map")
+APP_LSTS = (glob.glob(os.path.join(ROOT, "build", "sys", "user", "gfxtest",
                                    "*.lst")) +
-            glob.glob(os.path.join(ROOT, "build-mk2", "sys", "user", "sdk", "gfx",
+            glob.glob(os.path.join(ROOT, "build", "sys", "user", "sdk", "gfx",
                                    "*.lst")) +
-            glob.glob(os.path.join(ROOT, "build-mk2", "sys", "user", "sdk", "gfx",
+            glob.glob(os.path.join(ROOT, "build", "sys", "user", "sdk", "gfx",
                                    "backends", "v9958", "*.lst")))
-OS_MAP = os.path.join(ROOT, "build-mk2", "konaos-mk2.map")
+OS_MAP = os.path.join(ROOT, "build", "konaos.map")
 
 FIGURES = ["glyph", "fill", "line", "filled", "outline", "polyline",
            "row-new", "row-cached", "stripe", "page-switch", "vblank",

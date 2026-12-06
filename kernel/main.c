@@ -1,7 +1,7 @@
 /*
- * KonaOS Mk2 kernel entry.
+ * KonaOS kernel entry.
  *
- * boot/mk2/start.asm enters with interrupts disabled, the system DAT
+ * boot/start.asm enters with interrupts disabled, the system DAT
  * selected, a valid common stack, initialized C runtime and early console.
  * kernel_main checks the DAT mirrors, reserves nucleus pages, initializes
  * events, real-time routing and IRQs, then starts VFS, drivers and the
@@ -23,7 +23,7 @@
 #include "kernel/ipc/ipc.h"
 #include "kernel/vfs/vfs.h"
 #include "kernel/irq/irq_private.h"
-#include "kernel/memory/mk2/pages.h"
+#include "kernel/memory/pages.h"
 
 /*
  * Hardware-smoke host sync.  Diagnostic images built with
@@ -167,9 +167,9 @@ void kernel_serial_connect_delay(void)
 }
 
 /**
- * The nucleus's SRAM pages (the bootstrap, boot/mk2/start.asm): the
+ * The nucleus's SRAM pages (the bootstrap, boot/start.asm): the
  * page-0 image, the nucleus pages and the common page, 00h-terminated
- * (kernel/memory/mk2/pages.h kos_pages_init).
+ * (kernel/memory/pages.h kos_pages_init).
  */
 extern const uint8_t kos_nucleus_pages[];
 
@@ -203,7 +203,7 @@ static void kernel_assert_os_mode(void)
 }
 
 /*
- * --- native boot launcher -------------------------------------------
+ * --- boot launcher -------------------------------------------
  *
  * The launcher starts the configured boot program - the ROMFS shell in
  * the production images - through its `/system` VFS path via the
@@ -508,7 +508,7 @@ static void kernel_boot_launcher(void)
 }
 #if KOS_SMOKE_HOST_SYNC
 /* TEST-ONLY HOOK: hold the first banner byte until the host is listening.
- * The SIO0/B receiver is live from early_console_init (boot/mk2/start.asm);
+ * The SIO0/B receiver is live from early_console_init (boot/start.asm);
  * the channel reset that follows a board reset clears any stale bytes, so
  * the wait is only entered on a fresh boot.  The two-state scan discards
  * every byte that does not continue the sequence, which makes repeated
@@ -598,7 +598,7 @@ void kernel_main(void)
 	irq_init();
 
 	early_console_puts("KonaOS 0.0\r\n");
-	early_console_puts("platform: Zephyr-80 Mk2\r\n");
+	early_console_puts("platform: Zephyr-80\r\n");
 	early_console_puts("kernel entry: OK\r\n");
 	early_console_puts("serial: OK\r\n");
 
@@ -641,7 +641,7 @@ void kernel_main(void)
 	}
 
 	/*
-	 * Native boot launcher: exec the configured program through the
+	 * boot launcher: exec the configured program through the
 	 * process path; normal exits are reported and the program is
 	 * re-executed (see kernel_boot_launcher above).
 	 */

@@ -42,12 +42,12 @@ from replay import ConsoleReplay, STEP_LIMIT, v9958_screen  # noqa: E402
 from test_tui_sim import ROWS, COLS  # noqa: E402
 from z80sim import Ctc, read_symbols  # noqa: E402
 
-IMAGE = os.path.join(ROOT, "build-mk2", "konaos-mk2.bin")
-PROGRAM = os.path.join(ROOT, "build-mk2", "sys", "user", "textbench.exe")
-PROGRAM_MAP = os.path.join(ROOT, "build-mk2", "sys", "user", "textbench",
+IMAGE = os.path.join(ROOT, "build", "konaos.bin")
+PROGRAM = os.path.join(ROOT, "build", "sys", "user", "textbench.exe")
+PROGRAM_MAP = os.path.join(ROOT, "build", "sys", "user", "textbench",
                           "textbench.map")
-MODULES = os.path.join(ROOT, "build-mk2", "sys", "modules")
-KERNEL_MAP = os.path.join(ROOT, "build-mk2", "konaos-mk2.map")
+MODULES = os.path.join(ROOT, "build", "sys", "modules")
+KERNEL_MAP = os.path.join(ROOT, "build", "konaos.map")
 
 ROW_NAMES = ("txt.console", "txt.glyph1", "txt.glyph6", "txt.run1",
              "txt.run6")
@@ -77,7 +77,7 @@ EXPECTED_SIZES = {
 class _Replay(ConsoleReplay):
     def __init__(self, image):
         self.root = ROOT
-        self.subdir = "build-mk2"
+        self.subdir = "build"
         self.image_name = "textbench-replay.bin"
         self.image = image
         self.syms = read_symbols(KERNEL_MAP)
@@ -113,7 +113,7 @@ class TestDirectTextSpike(unittest.TestCase):
             ROOT, "drivers", "v9958", "assets", "font_cp850_6x8.inc"))
         tmp = tempfile.mkdtemp(prefix="textbench-replay-")
         manifest = json.loads(
-            Path(os.path.join(ROOT, "build-mk2", "sys", "store.json")).read_text())
+            Path(os.path.join(ROOT, "build", "sys", "store.json")).read_text())
         manifest["files"] = [entry for entry in manifest["files"]
                              if entry["name"].lower() != "textbench.exe"]
         manifest["files"].append({"name": "textbench.exe", "type": "EXE",

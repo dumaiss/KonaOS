@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """OS/SDK instruction baseline on production bytes and existing simulator peers.
 
-Prerequisites: make [BOARD=mk2], make sdk [BOARD=mk2],
-make perf-probe [BOARD=mk2]. Output is versioned JSON; timing never asserts a
+Prerequisites: make, make sdk, make perf-probe. Output is versioned JSON; timing never asserts a
 historical constant. The probes are card EXEs, never part of a shipped image.
 """
 import argparse
@@ -24,9 +23,9 @@ warnings.filterwarnings('ignore', category=ResourceWarning, module='modpack')
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-sys.path[:0] = [str(HERE), str(ROOT / 'tools')]
+sys.path[:0] = [str(ROOT), str(HERE), str(ROOT / 'tools')]
 import modpack
-from test_mk2_shell import (Mk2ShellReplay, CARD_PROMPT)
+from test_production_shell import (ProductionShellReplay, CARD_PROMPT)
 from z80sim import Ctc, IocCommandPeer, SoundPeer, StopSet, read_symbols
 
 BUCKETS = ('sdk', 'entry_return', 'object_handle', 'ipc', 'mapping',
@@ -97,10 +96,10 @@ class Identity:
         self.symbols = {}
         self.checked_globals = 0
         self.by_page = collections.defaultdict(list)
-        build = ROOT / ('build-mk2')
+        build = ROOT / ('build')
         self.build = build
         self.syms = replay.syms
-        self.kernel_map = build / ('konaos-mk2.map')
+        self.kernel_map = build / ('konaos.map')
         for rel in sorted(build.glob('*.rel')):
             self.add_link_object(rel, self.syms, self.kernel_mapper)
         self.add_link_object(build / 'link/cold_veneers.rel', self.syms,
@@ -154,10 +153,6 @@ class Identity:
                 elif lib:
                     root = (ROOT / lib[1]).parent
                     candidates = list(root.rglob(lib[2]))
-                    # A board member under mk2/ is the Mk2 build's own.
-                    mk2 = [p for p in candidates if 'mk2' in p.relative_to(root).parts]
-                    candidates = (mk2 if board == 'mk2' and mk2 else
-                                  [p for p in candidates if p not in mk2])
                     assert len(candidates) == 1, (lib[2], candidates)
                     linked.append(candidates[0])
             assert linked
@@ -250,9 +245,9 @@ def category(identity):
     if owner.startswith('driver:'):
         return 'driver'
     if any(s in name for s in ('page_copy', 'user_copy', 'window_copy', 'copy_move', 'copy_staged', 'api_copy', 'api_bulk_', 'api_borrow', 'bulk_source', 'bulk_transfer', 'kos_pages_copy',
-                               'pages_move', 'page_side', 'xmem_transfer', 'aux_copy', 'syscall_bank_', 'syscall_buffer_bank')):
+                               'pages_move', 'page_side', 'xmem_transfer', 'aux_copy', 'syscall_copy_')):
         return 'copy_setup'
-    if any(s in name for s in ('cold_', 'dat_map', 'banking', 'domain_enter', 'domain_leave', 'upcall', 'ipc_invoke')):
+    if any(s in name for s in ('cold_', 'dat_map', 'mapping', 'domain_enter', 'domain_leave', 'upcall', 'ipc_invoke')):
         return 'mapping'
     if any(s in name for s in ('object', 'vfs_', 'name', 'xmem_lookup')):
         return 'object_handle'
@@ -464,7 +459,7 @@ def get(z, addr, size):
 
 def tool_flags(board):
     """Compiler flags exactly as make resolves them."""
-    text = subprocess.run(['make', '-pn', 'BOARD=' + board], cwd=ROOT, text=True,
+    text = subprocess.run(['make', '-pn'], cwd=ROOT, text=True,
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout
     flags = {}
     for name in ('CFLAGS', 'EXE_CFLAGS', 'EXE_ASFLAGS'):
@@ -475,7 +470,7 @@ def tool_flags(board):
 
 def memory_ledger(board, runner_replay):
     """Used and free bytes against the limits the build enforces."""
-    map_path = ROOT / ('build-mk2/konaos-mk2.map')
+    map_path = ROOT / ('build/konaos.map')
     areas = {}
     for line in map_path.read_text().splitlines():
         match = re.match(r'(\S+)\s+([0-9A-F]{8})\s+([0-9A-F]{8}) =\s+(\d+)\. bytes \((REL|ABS)', line)
@@ -492,7 +487,7 @@ def memory_ledger(board, runner_replay):
     limits.append(dict(name='common packed run (_COMMON + _COMMON_DATA)', used=size('_COMMON', '_COMMON_DATA'), limit=3072))
     limits.append(dict(name='cold set 0 (_WINDOW + _WINDOW_DATA)', used=size('_WINDOW', '_WINDOW_DATA'), limit=16384))
     limits.append(dict(name='cold set 1 (_COLD1 + _COLD1_DATA)', used=size('_COLD1', '_COLD1_DATA'), limit=16384))
-    plan = json.loads((ROOT / 'build-mk2/sys/modules/drivers.plan.json').read_text())['nucleus']
+    plan = json.loads((ROOT / 'build/sys/modules/drivers.plan.json').read_text())['nucleus']
     for kind in ('boot', 'hot', 'mapped'):
         limits.append(dict(name='driver %s domain' % kind, used=plan['driver_%s_bytes' % kind],
                            limit=plan['driver_%s_capacity_bytes' % kind]))
@@ -513,13 +508,13 @@ def memory_ledger(board, runner_replay):
 class Runner:
     def __init__(self, board, profile):
         self.board, self.profile = board, profile
-        self.build = ROOT / ('build-mk2/sys')
+        self.build = ROOT / ('build/sys')
         self.probe = self.build / 'user/perf_probe.exe'
         self.rows = []
         self.proofs = {}
         self.stdio_states = {}
         self.small = self.other = self.large = None
-        self.replay = (Mk2ShellReplay.open('build-mk2', 'konaos-mk2.bin', 'konaos-mk2.map'))
+        self.replay = (ProductionShellReplay.open('build', 'konaos.bin', 'konaos.map'))
 
     def boot(self, sdk=False, program='perf_probe'):
         """Boot to the prompt; with `sdk`, run the card EXE `program` (the
@@ -656,8 +651,8 @@ class Runner:
             row['copy_pass_bytes'] = sum(c['bytes'] for c in big)
             if row.get('length'):
                 row['copy_pass_equivalents'] = round(row['copy_pass_bytes'] / row['length'], 2)
-        row['command'] = ('python3 tests/perf_os_sdk.py --board %s --output FILE --rows %s'
-                          % (self.board, shlex.quote('^' + re.escape(name) + '$')))
+        row['command'] = ('python3 tests/perf_os_sdk.py --output FILE --rows %s'
+                          % shlex.quote('^' + re.escape(name) + '$'))
         self.rows.append(row)
         print('%s %s %s %d T' % (self.board, 'profile' if self.profile else 'plain', name, result['tstates']), flush=True)
         return row
@@ -868,7 +863,7 @@ class Runner:
         self.sdk_syms = self.replay.syms
 
     def view_rows(self):
-        """Mk2: the probe's views of a 16 KiB object in its data zone
+        """Mapping: the probe's views of a 16 KiB object in its data zone
         (8000h-BFFFh): open, replace and back, close, and stdio reads and
         writes whose buffer is in the open view, at a page edge too."""
         z = self.z
@@ -1056,10 +1051,10 @@ def package_inputs(rows):
 
 
 # Rows whose operation the board does not have, and the rows that measure
-# its successor (Mk2: no aperture; an object is shown through a view in a
+# its successor (Mapping: no aperture; an object is shown through a view in a
 # declared data zone, and the buffers it serves are the sdk.view rows).
 ROW_LINEAGE = {
-    'mk2': [dict(absent=r'^raw\.(file|xmem|descriptor_in)\.(.*\.)?far(_boundary)?(\.|$)',
+    'zephyr80': [dict(absent=r'^raw\.(file|xmem|descriptor_in)\.(.*\.)?far(_boundary)?(\.|$)',
                  operation='a raw syscall whose buffer is in the far window '
                            '(SYS_XMEM_MAP and the RST 28h H = 0 open)',
                  successors=['sdk.view.open', 'sdk.view.replace', 'sdk.view.replace_back',
@@ -1073,13 +1068,12 @@ ROW_LINEAGE = {
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--board', required=True, choices=('mk2',))
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--rows', help='regular expression: write only matching rows (every scenario still runs)')
     args = parser.parse_args()
     started = time.time()
-    plain = Runner(args.board, False)
-    observed = Runner(args.board, True)
+    plain = Runner('zephyr80', False)
+    observed = Runner('zephyr80', True)
     a, b = plain.run(), observed.run()
     assert len(a) == len(b)
     for disabled, enabled in zip(a, b):
@@ -1089,7 +1083,7 @@ def main():
         enabled['repeatability_delta'] = enabled['tstates'] - disabled['tstates']
     assert plain.proofs == observed.proofs
     build = observed.build
-    image = ROOT / ('build-mk2/konaos-mk2.bin')
+    image = ROOT / ('build/konaos.bin')
     sdk = next(build.glob('kos-sdk-*.tar.gz'))
     diff = subprocess.check_output(['git', 'diff', '--binary', 'HEAD'], cwd=ROOT)
     unknown = [(row['buckets']['unknown'] / row['tstates'], row['name']) for row in b]
@@ -1097,7 +1091,7 @@ def main():
     for row in b:
         for name, low in row['stack_low'].items():
             stacks[name] = low if stacks[name] is None else min(stacks[name], low)
-    memory = memory_ledger(args.board, observed.replay)
+    memory = memory_ledger('zephyr80', observed.replay)
     for entry in memory['stacks']:
         low = stacks.get(entry['name'])
         entry['observed_low'] = low
@@ -1105,7 +1099,7 @@ def main():
         entry['margin'] = None if low is None else low - entry['base']
     memory['caller_sp_low'] = stacks.get('caller')
     rows = [row for row in b if not args.rows or re.search(args.rows, row['name'])]
-    output = dict(format='kos-performance/2', board=args.board,
+    output = dict(format='kos-performance/2', board='zephyr80',
                   identity=dict(revision=command('git', 'rev-parse', 'HEAD'),
                                 dirty_status=command('git', 'status', '--short'),
                                 dirty_diff_sha256=hashlib.sha256(diff).hexdigest(),
@@ -1113,8 +1107,8 @@ def main():
                                 probe_sha256=sha(observed.probe),
                                 printf_probe_sha256=sha(observed.build / 'user/perf_printf.exe'),
                                 compiler=command('sdcc', '--version'),
-                                flags=tool_flags(args.board),
-                                peer='IocCommandPeer FS2 default; read_run false; seeded Mk2 mapper; Ctc; SoundPeer; V9958Peer fixed command_busy=4000',
+                                flags=tool_flags('zephyr80'),
+                                peer='IocCommandPeer FS2 default; read_run false; seeded mapper; Ctc; SoundPeer; V9958Peer fixed command_busy=4000',
                                 medium='in-memory FS2 files: SMALL 8192, LARGE 65536, OTHER 8192 bytes',
                                 interrupts='masked for every row except service.*; Ctc attached',
                                 clock_reporting_tstates=0),
@@ -1125,7 +1119,7 @@ def main():
                   memory_ledger=memory,
                   package_inputs=package_inputs(b),
                   rows_filter=args.rows,
-                  row_lineage=ROW_LINEAGE[args.board],
+                  row_lineage=ROW_LINEAGE['zephyr80'],
                   wall_seconds=time.time() - started, rows=rows)
     args.output.write_text(json.dumps(output, indent=2, sort_keys=True) + '\n')
     print('wrote %s (%d rows)' % (args.output, len(rows)))

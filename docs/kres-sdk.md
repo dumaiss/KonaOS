@@ -36,11 +36,11 @@ The portable core uses an installed callback adapter and borrowed context. Host 
 
 The core's portability comes from placing the platform-specific work behind adapters. It needs to read and write bounded byte ranges, move the backing cursor, synchronize storage and perform the file operations required by maintenance. The host can satisfy those requests using its filesystem and heap. The native adapter uses the SDK's FILE interface and can put larger metadata working sets into XMEM.
 
-The same container and catalog semantics apply on both platforms. The differences in adapter capacities and failure behavior are real, however: a catalog can fit the file format while exceeding the native program’s working memory, and the host's file-replacement semantics cannot simply be assumed on the target. Use the adapter’s documented sync and replacement behavior when deciding how to save changes.
+The same container and catalog semantics apply on both platforms. The differences in adapter capacities and failure behavior are real, however: a catalog can fit the file format while exceeding the program’s working memory, and the host's file-replacement semantics cannot simply be assumed on the target. Use the adapter’s documented sync and replacement behavior when deciding how to save changes.
 
 ## Core, cache and staged loaders
 
-Core record/header/catalog code parses metadata, lookup/read code exposes resources, mutation code maintains a working catalog, verify checks full structure, builder creates sealed output and compaction swaps files. Memory/XMEM catalog backends supply sorted working storage and sealed lookup caches. Load descriptors integrate bounded windows with native prepared views.
+Core record/header/catalog code parses metadata, lookup/read code exposes resources, mutation code maintains a working catalog, verify checks full structure, builder creates sealed output and compaction swaps files. Memory/XMEM catalog backends supply sorted working storage and sealed lookup caches. Load descriptors integrate bounded windows with prepared views.
 
 ### Resources, capacity and the catalog
 
@@ -197,13 +197,13 @@ On the target, open the container once, obtain a resource descriptor for an imag
 
 Keep each borrowed container, backend and context alive at the same address until its descriptors are no longer used. Closing a container does not find and invalidate copied descriptors. Relocating or deleting a resource can also leave another descriptor stale; the epoch/start lookup handles some changes, but does not keep every outstanding descriptor in sync.
 
-Adapters must return counts within the requested length and keep scratch buffers and mappings valid throughout an operation. Their sync and rename behavior determines how saves and replacements work. Native reads split requests at 4096 bytes, and the core continues after short reads. Native writes send one request, so a write larger than the descriptor limit fails. Closing an active view and releasing its prepared descriptor are separate steps.
+Adapters must return counts within the requested length and keep scratch buffers and mappings valid throughout an operation. Their sync and rename behavior determines how saves and replacements work. reads split requests at 4096 bytes, and the core continues after short reads. writes send one request, so a write larger than the descriptor limit fails. Closing an active view and releasing its prepared descriptor are separate steps.
 
 ## Partial effects and recovery
 
 Errors can leave payload bytes, file size, capacity growth, append marks or descriptor/catalog fields changed. Header sync may fail after the selecting header was written. Container close attempts flush/close/store release, ignores secondary errors and clears opened state; an ignored error can leave storage cleanup unfinished.
 
-Loader read failure can modify destination bytes without advancing progress; retry repeats that whole step. CLOSE/END/RELEASE errors are ignored. XMEM store release can discard metadata even when `xfree` fails. Native adapter close discards its slot even on failure; seek accepts any nonnegative returned position. Native swap names truncate and can collide, especially short extensions.
+Loader read failure can modify destination bytes without advancing progress; retry repeats that whole step. CLOSE/END/RELEASE errors are ignored. XMEM store release can discard metadata even when `xfree` fails. adapter close discards its slot even on failure; seek accepts any nonnegative returned position. swap names truncate and can collide, especially short extensions.
 
 Compaction suppresses negative iterator termination. A zero short read in sealed copy can abort yet return zero, allowing the outer swap; nonzero short results remain positive. Remaining lengths narrowed before the 512-byte clamp can become zero at 65536 multiples; zero-count host writes can leave zero-fill loops without progress. Final recovery unlink can fail after replacement; attempted recovery rename failure is ignored. These errors can leave an incomplete replacement or a recovery file that still needs attention.
 
@@ -218,7 +218,7 @@ Record/name capacities are format limits; RAM/XMEM caches and signed target coun
 | [Layout](../user/sdk/kres/src/kres_layout.h), [records](../user/sdk/kres/src/kres_records.c), [verify](../user/sdk/kres/src/kres_verify.c) | Record decoding and structural checks |
 | [Read](../user/sdk/kres/src/kres_read.c), [mutation](../user/sdk/kres/src/kres_mut.c) | Resource cursors, working catalog and commit |
 | [Load](../user/sdk/kres/src/kres_load.c), [XMEM windows](../user/sdk/kres/konaos/kres_xmem.c) | Step progress and prepared/active views |
-| [Native adapter](../user/sdk/kres/konaos/kres_adapter.c), [mutable adapter](../user/sdk/kres/konaos/kres_adapter_mut.c) | FILE slots and filesystem names |
+| [adapter](../user/sdk/kres/konaos/kres_adapter.c), [mutable adapter](../user/sdk/kres/konaos/kres_adapter_mut.c) | FILE slots and filesystem names |
 | [XMEM catalog](../user/sdk/kres/konaos/kres_cache_xmem.c), [sealed cache](../user/sdk/kres/src/kres_catalog.c) | Storage growth and lookup publication |
 | [Builder](../user/sdk/kres/src/kres_build.c), [compaction](../user/sdk/kres/src/kres_compact.c) | Ordered output and file replacement |
 | [Host CLI/adapter](../tools/kres/main.c) | Host callbacks and command dispatch |

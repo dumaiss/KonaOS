@@ -1,11 +1,11 @@
 /*
- * KonaOS Mk2 native syscall dispatcher.
+ * KonaOS syscall dispatcher.
  *
  * The assembly gate converts the public register ABI to private C state.
  * Argument blocks occupy 0100h-1FFFh in the caller's page zero, mapped at
  * system entry 0. Buffers occupy 0100h-DFFFh and resolve through the caller
  * page list, including zones; DAT copy windows transfer their bytes.
- * GETINFO keeps the caller's page-0 identity in its bank field.
+ * GETINFO keeps the caller's page-0 identity in its page0 field.
  * Failure returns A = KOS_E*, carry set and HL = 0; success clears carry
  * and returns the primary result in HL. Reserved calls return ENOSYS.
  */
@@ -23,7 +23,7 @@
 
 #include "kernel/event/event.h"
 #include "kernel/ipc/ipc.h"
-#include "kernel/memory/mk2/pages.h"
+#include "kernel/memory/pages.h"
 #include "kernel/vfs/vfs.h"
 
 #include "kernel/irq/irq_private.h"
@@ -74,7 +74,7 @@ uint8_t kos_user_copy_staging[KOS_SYSCALL_STAGE_SIZE];
  * range; neither is checked here. Nonreentrant copy windows/staging, no IRQ
  * use; mapping identity includes open zones.
  */
-uint8_t kos_syscall_bank_read(uint16_t user_src, uint16_t length)
+uint8_t kos_syscall_copy_from_caller(uint16_t user_src, uint16_t length)
 {
 	kos_pages_copy(kos_caller_map(), user_src, (const uint8_t *)0,
 		       (uint16_t)kos_user_copy_staging, length);
@@ -86,7 +86,7 @@ uint8_t kos_syscall_bank_read(uint16_t user_src, uint16_t length)
  * Caller bounds length by KOS_SYSCALL_STAGE_SIZE and validates range. Staging
  * must already be filled; shared copy windows forbid reentry/IRQ use.
  */
-uint8_t kos_syscall_bank_write(uint16_t user_dst, uint16_t length)
+uint8_t kos_syscall_copy_to_caller(uint16_t user_dst, uint16_t length)
 {
 	kos_pages_copy((const uint8_t *)0, (uint16_t)kos_user_copy_staging,
 		       kos_caller_map(), user_dst, length);
@@ -159,17 +159,6 @@ uint8_t kos_syscall_buffer_ok(uint16_t addr, uint16_t len)
 }
 
 /**
- * Ignore addr and return current process page-zero identity for provider
- * buffer ownership. Actual byte translation uses kos_caller_map, including
- * zones; this does not select a mapping.
- */
-uint8_t kos_syscall_buffer_bank(uint16_t addr)
-{
-	(void)addr;
-	return process_current_bank();
-}
-
-/**
  * Decode two-byte exit status from valid caller block and terminate via
  * process_exit. Invalid block terminates with KOS_EFAULT rather than
  * returning an error. Both paths abandon caller stack and never return.
@@ -212,8 +201,8 @@ static void syscall_getinfo(uint16_t block)
 	record[0] = (uint8_t)KOS_GETINFO_SIZE;
 	record[1] = (uint8_t)KOS_GETINFO_ABI;
 	record[2] = pid;
-	/* Mk2: the process's page-0 page (process.h). */
-	record[3] = process_table[pid].bank;
+	/*: the process's page-0 page (process.h). */
+	record[3] = process_table[pid].page0;
 	{
 		uint16_t flags = process_table[pid].flags;
 
@@ -233,7 +222,7 @@ static void syscall_getinfo(uint16_t block)
 static void syscall_reboot(void)
 {
 	/*
-	 * The Mk2 board reboots through the IOC (architecture 2.7.5): the
+	 * The board reboots through the IOC (architecture 2.7.5): the
 	 * IOC driver sends RESET, the controller holds the Z80 in reset,
 	 * stops the RT clock and releases it into the pass-mode ROM view
 	 * (the reset also stops the CTC through the backplane).  The call
@@ -261,7 +250,7 @@ static void syscall_reboot(void)
  * Preflight argument block/current VFS phase/depth/gate-frame capacity and
  * tail before allocating. Hold path workspace only through
  * normalization/preparation, release it before parent suspension. Translate
- * container refusals to EINVAL, NOSPACE to ENOSPC and BOARD to EBOARD; native
+ * container refusals to EINVAL, NOSPACE to ENOSPC and BOARD to EBOARD;
  * errors pass through. Successful child exit publishes status after restored
  * continuation, with no provider/workspace lifetime spanning launch.
  *
@@ -335,7 +324,7 @@ static void syscall_exec(uint16_t block)
 	 * the namespace family's own gate (`object_normalize_path`, exactly
 	 * what `bind` uses): the address travels to a driver-domain provider in
 	 * the bind frame, and a provider reads it while the window shows
-	 * its own bank, so it must name fixed core - never the cold half
+	 * its own page0, so it must name fixed core - never the cold half
 	 * for provider visibility. The loader reads the bound FILE through direct
 	 * page-list descriptors or ROMFS page copy, and never touches workspace.
 	 */
@@ -360,7 +349,7 @@ static void syscall_exec(uint16_t block)
 		 * needs more than the machine has (no free memory for a
 		 * segment, no free slot) is KOS_ENOSPC, and one built for
 		 * another CPU board is KOS_EBOARD, as abi/kos/syscall.h
-		 * documents for SYS_EXEC.  Every other code is a native
+		 * documents for SYS_EXEC.  Every other code is a
 		 * -KOS_E* passed through.
 		 */
 		syscall_error(result == EXE_EXEC_ERR_NOSPACE
@@ -402,7 +391,7 @@ void kernel_syscall_dispatch(void)
 	/*
 	 * The dispatcher is fixed code and the outermost nucleus frame of
 	 * the call: each body is reached through its cold set's veneer
-	 * (kernel/memory/mk2/cold_call.asm), and a body that left without
+	 * (kernel/memory/cold_call.asm), and a body that left without
 	 * returning (an event return, an exit) left its frame behind.
 	 */
 	/* Phase 1: Discard abandoned cold frames only at fixed outermost dispatcher
@@ -429,14 +418,14 @@ void kernel_syscall_dispatch(void)
 	/*
 	 * Extended-memory family: alloc, free, read, write, info, map,
 	 * segment info and segment map (20h-27h, architecture 4.8-6.7); on
-	 * Mk2 20h-26h, where 25h is KOS_ENOSYS and 27h unassigned.
+	 * 20h-26h, where 25h is KOS_ENOSYS and 27h unassigned.
 	 */
 	if (kos_syscall_number >= KOS_SYSCALL_XMEM_ALLOC &&
 	    kos_syscall_number <= KOS_SYSCALL_SEG_INFO) {
 		kos_xmem_dispatch(kos_syscall_number, kos_syscall_args);
 		return;
 	}
-	/* The view calls (2Eh-2Fh) are the family's too on Mk2. */
+	/* The view calls (2Eh-2Fh) are the family's too on. */
 	if (kos_syscall_number == KOS_SYSCALL_VIEW_PREPARE ||
 	    kos_syscall_number == KOS_SYSCALL_VIEW_RELEASE) {
 		kos_xmem_dispatch(kos_syscall_number, kos_syscall_args);
@@ -476,9 +465,6 @@ void kernel_syscall_dispatch(void)
 		break;
 	case KOS_SYSCALL_DIAG_IO_OUT:
 		kos_diag_io_out(kos_syscall_args);
-		break;
-	case KOS_SYSCALL_DIAG_BANK_INFO:
-		kos_diag_bank_info();
 		break;
 	case KOS_SYSCALL_DIAG_SYSTEM_INFO:
 		kos_diag_system_info(kos_syscall_args);

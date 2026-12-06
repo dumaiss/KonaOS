@@ -1,7 +1,7 @@
 /*
  * KonaOS object/namespace syscall dispatcher interface (kernel-private).
  *
- * The stable numbers and packed argument blocks are the public native ABI
+ * The stable numbers and packed argument blocks are the public ABI
  * (abi/kos/object.h); this header is the private seam between the syscall
  * dispatcher (kernel/syscall.c) and the object and namespace bodies
  * (kernel/syscall/object.c).

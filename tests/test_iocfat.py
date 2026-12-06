@@ -18,7 +18,7 @@ source-layout facts that run depends on:
   from the command that reads the medium;
 - each file handle reads ahead into its own ring: two handles read in turn
   never refill each other's ring, and a write or a truncation through one
-  handle drops the other's ring too (simulator, the Mk2 production image).
+  handle drops the other's ring too (simulator, the production image).
 
 Run with: `python3 -m unittest tests.test_iocfat`.
 """
@@ -36,13 +36,13 @@ sys.path.insert(0, os.path.join(ROOT, "tools"))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 
 import modpack  # noqa: E402
-import test_mk2_shell as shell  # noqa: E402
+import test_production_shell as shell  # noqa: E402
 
 MODULE_DIR = os.path.join(ROOT, "drivers", "iocfat")
 MODULE_SRC = os.path.join(MODULE_DIR, "iocfat.c")
 MANIFEST = os.path.join(ROOT, "drivers", "iocfat", "iocfat.json")
-BUILT_MOD = os.path.join(ROOT, "build-mk2", "sys", "modules", "iocfat.mod")
-DRIVER_PLAN = os.path.join(ROOT, "build-mk2", "sys", "modules", "drivers.plan.json")
+BUILT_MOD = os.path.join(ROOT, "build", "sys", "modules", "iocfat.mod")
+DRIVER_PLAN = os.path.join(ROOT, "build", "sys", "modules", "drivers.plan.json")
 READ_ASM = os.path.join(ROOT, "drivers", "iocfat", "iocfat_read.asm")
 PRODUCTION = os.path.join(ROOT, "systems", "production.json")
 IMAGE_SYSTEM = os.path.join(ROOT, "systems", "fs.json")

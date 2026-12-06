@@ -41,12 +41,12 @@ ABI = os.path.join(ROOT, "abi")
 HOST_INC = os.path.join(SND, "host", "include")
 HOST = os.path.join(ROOT, "build", "host", "snd")
 COMPILER = os.path.join(HOST, "snd_compiler")
-SNTEST = os.path.join(ROOT, "build-mk2", "sys", "user", "sndtest.exe")
-ZTRKRES = os.path.join(ROOT, "build-mk2", "sys", "user", "ztrkres.exe")
+SNTEST = os.path.join(ROOT, "build", "sys", "user", "sndtest.exe")
+ZTRKRES = os.path.join(ROOT, "build", "sys", "user", "ztrkres.exe")
 HOST_ZTR = os.path.join(HOST, "host_ztr")
-KRES_TOOL = os.path.join(ROOT, "build-mk2", "sys", "host", "kres")
-SNTEST_MAP = os.path.join(ROOT, "build-mk2", "sys", "user", "sndtest", "sndtest.map")
-SOUND_REPORT = os.path.join(ROOT, "build-mk2", "sys", "modules", "sound.report.json")
+KRES_TOOL = os.path.join(ROOT, "build", "sys", "host", "kres")
+SNTEST_MAP = os.path.join(ROOT, "build", "sys", "user", "sndtest", "sndtest.map")
+SOUND_REPORT = os.path.join(ROOT, "build", "sys", "modules", "sound.report.json")
 SNTEST_SYMS = read_symbols(SNTEST_MAP) if os.path.exists(SNTEST_MAP) else {}
 
 ZTRCHECK_DIR = os.path.join(ROOT, "UserSoftware", "ZTRCheck")
@@ -770,7 +770,7 @@ class TestSndZtrLoad(SndCase):
         if not os.path.exists(KRES_TOOL):
             subprocess.run(["make", "kres-host"], check=True, cwd=ROOT)
         if not os.path.exists(ZTRCHECK_HOST):
-            subprocess.run(["make", "-C", ZTRCHECK_DIR, "all", "BOARD=mk2"],
+            subprocess.run(["make", "-C", ZTRCHECK_DIR, "all", ""],
                            check=True, cwd=ROOT)
         import test_snd_oracle
         test_snd_oracle.build_tools()
@@ -913,8 +913,8 @@ class TestSndZtrLoad(SndCase):
             self.assertFalse(result.stdout.startswith("ztr: refused "),
                              result.stdout.splitlines()[:1])
 
-    @require_built_for(ZTRCHECK_EXE, "mk2",
-                           "make -C UserSoftware/ZTRCheck BOARD=mk2")
+    @require_built_for(ZTRCHECK_EXE, "zephyr80",
+                           "make -C UserSoftware/ZTRCheck ")
     def test_ztrcheck_exe_reports_a_defect_on_target(self):
         with open(os.path.join(ZVG_MALFORMED, "patterns-mask.ztr"),
                   "rb") as handle:
@@ -926,8 +926,8 @@ class TestSndZtrLoad(SndCase):
         self.assertIn("FAIL stream at 18B8: an event stream is malformed",
                       out)
 
-    @require_built_for(ZTRCHECK_EXE, "mk2",
-                           "make -C UserSoftware/ZTRCheck BOARD=mk2")
+    @require_built_for(ZTRCHECK_EXE, "zephyr80",
+                           "make -C UserSoftware/ZTRCheck ")
     def test_ztrcheck_exe_summarizes_a_stamped_song_on_target(self):
         with open(os.path.join(ZVG_FIXTURES, "night-market.ztr"),
                   "rb") as handle:
@@ -1125,8 +1125,8 @@ def song_tick_count(song):
 
 
 @require(os.path.exists(SNTEST), "run make")
-@require_built_for(SNTRACK, "mk2", "make -C UserSoftware/SNTracker "
-                       "BOARD=mk2")
+@require_built_for(SNTRACK, "zephyr80", "make -C UserSoftware/SNTracker "
+                       "")
 class TestSndZtrClient(SndCase):
     """Requirement 4: real playback, paced by the timer."""
 
@@ -1597,8 +1597,8 @@ class TestSndZvgTimed(ZvgTimedCase):
 
 
 @require(os.path.exists(NIGHT), "%s missing" % NIGHT)
-@require_built_for(VGMPLAY, "mk2", "make -C UserSoftware/VGMPlayer "
-                       "BOARD=mk2")
+@require_built_for(VGMPLAY, "zephyr80", "make -C UserSoftware/VGMPlayer "
+                       "")
 class TestVgmplayTimed(ZvgTimedCase):
     def test_night_market_in_vgmplay(self):
         with open(VGMPLAY, "rb") as handle:

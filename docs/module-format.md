@@ -2,7 +2,7 @@
 
 ## Persistent driver images
 
-A MOD is a host-linked driver load plan, not a relocatable application. [mod.h](../formats/include/mod.h) owns exact little-endian record layouts; [driver.h](../drivers/include/driver.h) owns runtime callbacks. The loader allocates native physical domain pages and retains them for system lifetime.
+A MOD is a host-linked driver load plan, not a relocatable application. [mod.h](../formats/include/mod.h) owns exact little-endian record layouts; [driver.h](../drivers/include/driver.h) owns runtime callbacks. The loader allocates physical domain pages and retains them for system lifetime.
 
 ## Execution mapping
 
@@ -109,7 +109,7 @@ Low `0000h–00FFh` holds stubs. Role extents and host-assigned bases are logica
 
 ## Manifest, boot and hot init
 
-`drivers.man` is a flat sequence of 24-byte NUL-padded ROMFS filenames, read one record at a time in load order. The loader obtains the native domain, validates containers, copies segment payloads and zeros declared BSS. Endpoints/publications are installed before invoking the associated driver code.
+`drivers.man` is a flat sequence of 24-byte NUL-padded ROMFS filenames, read one record at a time in load order. The loader obtains the domain, validates containers, copies segment payloads and zeros declared BSS. Endpoints/publications are installed before invoking the associated driver code.
 
 Boot entry runs in its mapped domain and its return value is ignored. Hot init receives a bootstrap bundle and resolved dependencies; nonzero init status fails loading. The dependency-number array is mutable reused storage, so a driver retaining it must copy it. Required driver failure prevents normal boot. Repeated loader admission after success is a no-op; drivers have no unload/restart/fini lifecycle.
 

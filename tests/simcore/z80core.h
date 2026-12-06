@@ -1,7 +1,7 @@
 /* The simulator's Z80 core in C: the opcode chain, the flag results
  * (z80core.c lists where they differ from silicon), block instructions
  * as one step costed up front, the T-state tables (handed in by Python),
- * IM2 interrupts, HALT and the EI delay, the Zephyr-80 Mk2 mapper
+ * IM2 interrupts, HALT and the EI delay, the Zephyr-80 mapper
  * (LS612 DAT, a 1 MiB physical array, the mapper's I/O decode) and the
  * CTC.  Every other port, and the V9958
  * frame clock, call back into Python.  tests/simcore/core.py is the
@@ -46,7 +46,7 @@ struct core_ctc {
 	int64_t expiries[4];
 };
 
-/* The optional profiler (Mk2 board only; NULL: off).  While `enabled`,
+/* The optional profiler (board only; NULL: off).  While `enabled`,
  * every step is charged to a context: `nmi_ctx` from an NMI's acceptance
  * to its RETN, `irq_ctx` from a maskable interrupt's acceptance to its
  * RETI, otherwise the host's `ctx`.  An acceptance's own T-states go to
@@ -155,7 +155,7 @@ int core_accept(struct core *c);
 void core_clock(struct core *c, int64_t tstates);
 int core_rd(struct core *c, int addr);
 void core_wr(struct core *c, int addr, int v);
-/* Mk2: the 20-bit physical address backing logical address `la`. */
+/*: the 20-bit physical address backing logical address `la`. */
 int core_translate(struct core *c, int la);
 
 /* Run up to `limit` iterations of: [stop check] step.

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Generate native format4 loader fixtures with exact refusal codes.
+"""Generate format4 loader fixtures with exact refusal codes.
 
-build_mk2_fixtures returns47 named native positive/negative containers.
-The CLI writes these and a magic-corrupted native boot-program fixture.
-The foreign-format fixture exists only to prove native format refusal.
+build_fixtures returns47 named positive/negative containers.
+The CLI writes these and a magic-corrupted boot-program fixture.
+The foreign-format fixture exists only to prove format refusal.
 """
 
 import sys
@@ -32,25 +32,25 @@ def _image(size=4, fill=0x00):
 
 
 
-# --- the Mk2 loader's containers (format 4) ------------------------------
+# --- the loader's containers (format 4) ------------------------------
 
 PAGE = exepack.SEG_SLOT_SIZE
 
 
-def mk2_zone(first, pages, use):
-    """One Mk2 zone byte; `use` is "data" or "code"."""
+def zone(first, pages, use):
+    """One zone byte; `use` is "data" or "code"."""
     return exepack.zone_byte(first, pages,
                              exepack.ZONE_USE_CODE if use == "code"
                              else exepack.ZONE_USE_DATA)
 
 
-def mk2_payload(seed, length):
+def payload(seed, length):
     """Deterministic segment bytes, different per seed."""
     return bytes((seed * 29 + i * 7 + (i >> 8)) & 0xFF
                  for i in range(length))
 
 
-def mk2_container(image, zones=(0, 0, 0, 0), segments=(), stack_top=0xE000,
+def container(image, zones=(0, 0, 0, 0), segments=(), stack_top=0xE000,
                   stack_size=0x100, bss_size=0x100, entry_offset=0,
                   rows_edit=None, header_edit=None):
     """A format-4 container laid out like the packer: header, primary
@@ -63,14 +63,14 @@ def mk2_container(image, zones=(0, 0, 0, 0), segments=(), stack_top=0xE000,
     as its farthest extent and `file_size` says so.  `header_edit(fields)`
     then changes raw header values.
     """
-    fields = exepack.base_fields_mk2()
+    fields = exepack.base_fields()
     fields.update({"zones": tuple(zones), "stack_top": stack_top,
                    "stack_size": stack_size, "bss_size": bss_size,
                    "entry_offset": entry_offset, "image_size": len(image),
                    "segment_count": len(segments)})
     rows, payloads = [], []
     for index, (overrides, payload) in enumerate(segments):
-        row = exepack.base_segment_row_mk2()
+        row = exepack.base_segment_row()
         row.update({"id": index + 1, "image_size": len(payload)})
         row.update(overrides)
         rows.append(row)
@@ -78,8 +78,8 @@ def mk2_container(image, zones=(0, 0, 0, 0), segments=(), stack_top=0xE000,
     fields["total_segment_pages"] = sum(
         exepack.segment_slots(row["image_size"], row["bss_size"])
         for row in rows)
-    fields["primary_payload_offset"] = exepack.MK2_HEADER_SIZE
-    fields["segment_table_offset"] = exepack.MK2_HEADER_SIZE + len(image)
+    fields["primary_payload_offset"] = exepack.HEADER_SIZE
+    fields["segment_table_offset"] = exepack.HEADER_SIZE + len(image)
     cursor = (fields["segment_table_offset"] +
               len(rows) * exepack.SEGMENT_ENTRY_SIZE)
     for row, payload in zip(rows, payloads):
@@ -95,7 +95,7 @@ def mk2_container(image, zones=(0, 0, 0, 0), segments=(), stack_top=0xE000,
                for row, payload in zip(rows, payloads)]
     extents += [(fields["primary_payload_offset"], image),
                 (fields["segment_table_offset"], table)]
-    size = max([exepack.MK2_HEADER_SIZE] +
+    size = max([exepack.HEADER_SIZE] +
                [at + len(data) for at, data in extents if at < 0x100000])
     body = bytearray(size)
     for at, data in extents:
@@ -104,7 +104,7 @@ def mk2_container(image, zones=(0, 0, 0, 0), segments=(), stack_top=0xE000,
     fields["file_size"] = size
     if header_edit is not None:
         header_edit(fields)
-    body[0:exepack.MK2_HEADER_SIZE] = exepack.build_header(fields)
+    body[0:exepack.HEADER_SIZE] = exepack.build_header(fields)
     return bytes(body)
 
 
@@ -112,18 +112,18 @@ def mk2_container(image, zones=(0, 0, 0, 0), segments=(), stack_top=0xE000,
 # zone 3 on page 5, the stack on page 6.  Two CODE segments in zone 1 (one
 # its whole width, one a page with the zone's own pages behind it), one in
 # zone 2, a bound DATA segment and an unbound blob of two pages.
-MK2_ZONES = (mk2_zone(1, 3, "code"), mk2_zone(4, 1, "code"),
-             mk2_zone(5, 1, "data"), 0)
-MK2_SEGMENTS = (
+SYSTEM_ZONES = (zone(1, 3, "code"), zone(4, 1, "code"),
+             zone(5, 1, "data"), 0)
+SYSTEM_SEGMENTS = (
     ({"kind": exepack.KIND_CODE, "zone": 1, "link_base": 0x2000,
-      "bss_size": 0x0800}, mk2_payload(1, 0x4000)),
+      "bss_size": 0x0800}, payload(1, 0x4000)),
     ({"kind": exepack.KIND_CODE, "zone": 2, "link_base": 0x8000,
-      "bss_size": 0x0100}, mk2_payload(2, 0x1800)),
+      "bss_size": 0x0100}, payload(2, 0x1800)),
     ({"kind": exepack.KIND_CODE, "zone": 1, "link_base": 0x2000},
-     mk2_payload(3, 0x0300)),
+     payload(3, 0x0300)),
     ({"kind": exepack.KIND_DATA, "zone": 3, "link_base": 0xA000,
-      "bss_size": 0x1000}, mk2_payload(4, 0x0040)),
-    ({"bss_size": 0x0010}, mk2_payload(5, 0x2100)),
+      "bss_size": 0x1000}, payload(4, 0x0040)),
+    ({"bss_size": 0x0010}, payload(5, 0x2100)),
 )
 
 
@@ -134,8 +134,8 @@ def _with(segments, index, **overrides):
     return out
 
 
-def build_mk2_fixtures(image=None):
-    """Return [{'name', 'data', 'code'}] for the Mk2 loader.
+def build_fixtures(image=None):
+    """Return [{'name', 'data', 'code'}] for the loader.
 
     `image` is the primary image (default: a RET and three NOPs); the
     valid containers run it.  `code` is the EXE_EXEC_ERR_* name both the
@@ -143,7 +143,7 @@ def build_mk2_fixtures(image=None):
     """
     if image is None:
         image = _image(4)
-    zones, segs = MK2_ZONES, MK2_SEGMENTS
+    zones, segs = SYSTEM_ZONES, SYSTEM_SEGMENTS
     blob = [({}, SEG_PAYLOAD)]
     big = image + bytes(0x2100 - len(image))
 
@@ -163,116 +163,116 @@ def build_mk2_fixtures(image=None):
     def case(name, code, **kw):
         kw.setdefault("zones", zones)
         kw.setdefault("segments", segs)
-        return (name, mk2_container(image, **kw), code)
+        return (name, container(image, **kw), code)
 
     entries = [
-        ("mk2-zones.exe", mk2_container(image, zones, segs), None),
-        ("mk2-plain.exe", mk2_container(image), None),
-        ("mk2-low-stack.exe",
-         mk2_container(image, (0, mk2_zone(2, 4, "data"), 0, 0),
+        ("zones.exe", container(image, zones, segs), None),
+        ("plain.exe", container(image), None),
+        ("low-stack.exe",
+         container(image, (0, zone(2, 4, "data"), 0, 0),
                        stack_top=0x4000, stack_size=0x200),
          None),
         # Header: the format-4 checks in the loader's order.
-        ("mk2-format-3.exe",
-         mk2_container(image, header_edit=put("format_version", 3)),
+        ("invalid-format.exe",
+         container(image, header_edit=put("format_version", 3)),
          "EXE_EXEC_ERR_FORMAT"),
-        case("mk2-bad-abi.exe", "EXE_EXEC_ERR_ABI",
+        case("bad-abi.exe", "EXE_EXEC_ERR_ABI",
              header_edit=put("abi_version", 1)),
-        case("mk2-board-mk1.exe", "EXE_EXEC_ERR_BOARD",
+        case("invalid-board.exe", "EXE_EXEC_ERR_BOARD",
              header_edit=put("board", 0)),
-        case("mk2-header-size.exe", "EXE_EXEC_ERR_HEADER",
+        case("header-size.exe", "EXE_EXEC_ERR_HEADER",
              header_edit=put("header_size", 36)),
-        case("mk2-header-reserved.exe", "EXE_EXEC_ERR_HEADER",
+        case("header-reserved.exe", "EXE_EXEC_ERR_HEADER",
              header_edit=put("reserved", 1)),
-        case("mk2-page-total.exe", "EXE_EXEC_ERR_SEG_SLOTS",
+        case("page-total.exe", "EXE_EXEC_ERR_SEG_SLOTS",
              header_edit=put("total_segment_pages", 129)),
-        case("mk2-table-on-header.exe", "EXE_EXEC_ERR_SEG_TABLE",
+        case("table-on-header.exe", "EXE_EXEC_ERR_SEG_TABLE",
              header_edit=put("segment_table_offset", 32)),
-        case("mk2-table-on-image.exe", "EXE_EXEC_ERR_SEG_TABLE",
+        case("table-on-image.exe", "EXE_EXEC_ERR_SEG_TABLE",
              header_edit=put("segment_table_offset",
-                             exepack.MK2_HEADER_SIZE + len(image) - 1)),
-        case("mk2-image-on-header.exe", "EXE_EXEC_ERR_FILESIZE",
+                             exepack.HEADER_SIZE + len(image) - 1)),
+        case("image-on-header.exe", "EXE_EXEC_ERR_FILESIZE",
              header_edit=put("primary_payload_offset", 39)),
-        case("mk2-image-wrap.exe", "EXE_EXEC_ERR_FILESIZE",
+        case("image-wrap.exe", "EXE_EXEC_ERR_FILESIZE",
              header_edit=put("primary_payload_offset", 0xFFFFFFFF)),
-        case("mk2-stack-top.exe", "EXE_EXEC_ERR_STACK", zones=(0,) * 4,
+        case("stack-top.exe", "EXE_EXEC_ERR_STACK", zones=(0,) * 4,
              segments=blob, stack_top=0xE002),
-        case("mk2-stack-over-top.exe", "EXE_EXEC_ERR_COLLISION",
+        case("stack-over-top.exe", "EXE_EXEC_ERR_COLLISION",
              zones=(0,) * 4, segments=blob, stack_top=0x0100,
              stack_size=0x0102),
-        case("mk2-stack-low.exe", "EXE_EXEC_ERR_COLLISION", zones=(0,) * 4,
+        case("stack-low.exe", "EXE_EXEC_ERR_COLLISION", zones=(0,) * 4,
              segments=blob, stack_top=0x0180, stack_size=0x0100),
-        case("mk2-image-end.exe", "EXE_EXEC_ERR_IMAGE_END", zones=(0,) * 4,
+        case("image-end.exe", "EXE_EXEC_ERR_IMAGE_END", zones=(0,) * 4,
              segments=blob, stack_top=0x0100 + len(image) + 0x0FF,
              stack_size=0x100),
-        case("mk2-bss-end.exe", "EXE_EXEC_ERR_BSS_END", zones=(0,) * 4,
+        case("bss-end.exe", "EXE_EXEC_ERR_BSS_END", zones=(0,) * 4,
              segments=blob, stack_top=0x2000, stack_size=0x1000,
              bss_size=0x1000),
         # Zones: well formed, disjoint, no stack byte, not the entry.
-        case("mk2-zone-use.exe", "EXE_EXEC_ERR_ZONE",
+        case("zone-use.exe", "EXE_EXEC_ERR_ZONE",
              zones=(0xC0 | (1 << 3) | 1, 0, 0, 0), segments=blob),
-        case("mk2-zone-empty.exe", "EXE_EXEC_ERR_ZONE",
-             zones=(mk2_zone(1, 0, "code"), 0, 0, 0), segments=blob),
-        case("mk2-zone-page-7.exe", "EXE_EXEC_ERR_ZONE",
-             zones=(mk2_zone(5, 3, "data"), 0, 0, 0), segments=blob),
-        case("mk2-zone-overlap.exe", "EXE_EXEC_ERR_ZONE",
-             zones=(mk2_zone(1, 2, "code"), mk2_zone(2, 1, "data"), 0, 0),
+        case("zone-empty.exe", "EXE_EXEC_ERR_ZONE",
+             zones=(zone(1, 0, "code"), 0, 0, 0), segments=blob),
+        case("zone-page-7.exe", "EXE_EXEC_ERR_ZONE",
+             zones=(zone(5, 3, "data"), 0, 0, 0), segments=blob),
+        case("zone-overlap.exe", "EXE_EXEC_ERR_ZONE",
+             zones=(zone(1, 2, "code"), zone(2, 1, "data"), 0, 0),
              segments=blob),
-        case("mk2-zone-stack.exe", "EXE_EXEC_ERR_ZONE",
-             zones=(mk2_zone(6, 1, "data"), 0, 0, 0), segments=blob),
-        case("mk2-zone-low-stack.exe", "EXE_EXEC_ERR_ZONE",
-             zones=(mk2_zone(1, 1, "code"), 0, 0, 0), segments=blob,
+        case("zone-stack.exe", "EXE_EXEC_ERR_ZONE",
+             zones=(zone(6, 1, "data"), 0, 0, 0), segments=blob),
+        case("zone-low-stack.exe", "EXE_EXEC_ERR_ZONE",
+             zones=(zone(1, 1, "code"), 0, 0, 0), segments=blob,
              stack_top=0x4000, stack_size=0x2100),
-        ("mk2-entry-in-zone.exe",
-         mk2_container(big, (mk2_zone(1, 2, "code"), 0, 0, 0), blob,
+        ("entry-in-zone.exe",
+         container(big, (zone(1, 2, "code"), 0, 0, 0), blob,
                        entry_offset=0x1F00),
          "EXE_EXEC_ERR_ENTRY"),
         # Rows, in the loader's order.
-        case("mk2-row-id.exe", "EXE_EXEC_ERR_SEGMENT",
+        case("row-id.exe", "EXE_EXEC_ERR_SEGMENT",
              segments=_with(segs, 2, id=4)),
-        case("mk2-row-far-code.exe", "EXE_EXEC_ERR_SEG_KIND",
+        case("row-far-code.exe", "EXE_EXEC_ERR_SEG_KIND",
              segments=_with(segs, 1, kind=1)),
-        case("mk2-row-kind.exe", "EXE_EXEC_ERR_SEG_KIND",
+        case("row-kind.exe", "EXE_EXEC_ERR_SEG_KIND",
              segments=_with(segs, 0, kind=4)),
-        case("mk2-row-empty.exe", "EXE_EXEC_ERR_SEGMENT",
+        case("row-empty.exe", "EXE_EXEC_ERR_SEGMENT",
              segments=_with(segs, 4, image_size=0, bss_size=0x20)),
-        case("mk2-row-mappable.exe", "EXE_EXEC_ERR_SEGMENT",
+        case("row-mappable.exe", "EXE_EXEC_ERR_SEGMENT",
              segments=_with(segs, 3, flags=1)),
-        case("mk2-row-reserved.exe", "EXE_EXEC_ERR_SEGMENT",
+        case("row-reserved.exe", "EXE_EXEC_ERR_SEGMENT",
              segments=_with(segs, 4, reserved=0x0100)),
-        case("mk2-row-size.exe", "EXE_EXEC_ERR_SEGMENT",
+        case("row-size.exe", "EXE_EXEC_ERR_SEGMENT",
              segments=[({"bss_size": 0xFFFF}, SEG_PAYLOAD)]),
-        case("mk2-row-past-file.exe", "EXE_EXEC_ERR_SEGMENT",
+        case("row-past-file.exe", "EXE_EXEC_ERR_SEGMENT",
              rows_edit=rows(r4_image_size=0x2200)),
-        case("mk2-row-wrap.exe", "EXE_EXEC_ERR_SEGMENT",
+        case("row-wrap.exe", "EXE_EXEC_ERR_SEGMENT",
              rows_edit=rows(r4_payload_offset=0xFFFFFFF0)),
-        case("mk2-row-on-header.exe", "EXE_EXEC_ERR_SEGMENT",
+        case("row-on-header.exe", "EXE_EXEC_ERR_SEGMENT",
              rows_edit=rows(r4_payload_offset=8)),
-        case("mk2-row-on-table.exe", "EXE_EXEC_ERR_SEGMENT",
+        case("row-on-table.exe", "EXE_EXEC_ERR_SEGMENT",
              rows_edit=rows(r3_payload_offset=lambda f, r:
                             f["segment_table_offset"] + 4)),
-        case("mk2-row-on-image.exe", "EXE_EXEC_ERR_SEGMENT",
-             rows_edit=rows(r3_payload_offset=exepack.MK2_HEADER_SIZE)),
-        case("mk2-row-on-row.exe", "EXE_EXEC_ERR_SEGMENT",
+        case("row-on-image.exe", "EXE_EXEC_ERR_SEGMENT",
+             rows_edit=rows(r3_payload_offset=exepack.HEADER_SIZE)),
+        case("row-on-row.exe", "EXE_EXEC_ERR_SEGMENT",
              rows_edit=rows(r2_payload_offset=lambda f, r:
                             r[1]["payload_offset"] + 0x17FF)),
-        case("mk2-blob-code.exe", "EXE_EXEC_ERR_SEGMENT",
+        case("blob-code.exe", "EXE_EXEC_ERR_SEGMENT",
              segments=_with(segs, 4, kind=exepack.KIND_CODE)),
-        case("mk2-blob-base.exe", "EXE_EXEC_ERR_SEGMENT",
+        case("blob-base.exe", "EXE_EXEC_ERR_SEGMENT",
              segments=_with(segs, 4, link_base=0xA000)),
-        case("mk2-row-zone-5.exe", "EXE_EXEC_ERR_ZONE",
+        case("row-zone-5.exe", "EXE_EXEC_ERR_ZONE",
              segments=_with(segs, 3, zone=5)),
-        case("mk2-row-no-zone.exe", "EXE_EXEC_ERR_ZONE",
+        case("row-no-zone.exe", "EXE_EXEC_ERR_ZONE",
              segments=_with(segs, 3, zone=4)),
-        case("mk2-code-in-data.exe", "EXE_EXEC_ERR_ZONE",
+        case("code-in-data.exe", "EXE_EXEC_ERR_ZONE",
              segments=_with(segs, 1, zone=3, link_base=0xA000)),
-        case("mk2-data-in-code.exe", "EXE_EXEC_ERR_ZONE",
+        case("data-in-code.exe", "EXE_EXEC_ERR_ZONE",
              segments=_with(segs, 3, zone=2, link_base=0x8000)),
-        case("mk2-row-base.exe", "EXE_EXEC_ERR_SEGMENT",
+        case("row-base.exe", "EXE_EXEC_ERR_SEGMENT",
              segments=_with(segs, 0, link_base=0x4000)),
-        case("mk2-row-width.exe", "EXE_EXEC_ERR_SEGMENT",
+        case("row-width.exe", "EXE_EXEC_ERR_SEGMENT",
              segments=_with(segs, 1, bss_size=0x0801)),
-        case("mk2-pages.exe", "EXE_EXEC_ERR_SEG_SLOTS",
+        case("pages.exe", "EXE_EXEC_ERR_SEG_SLOTS",
              header_edit=put("total_segment_pages", 7)),
     ]
     return [{"name": name, "data": data, "code": code}
@@ -285,10 +285,10 @@ def main(argv):
         return 2
     outdir = Path(argv[0])
     outdir.mkdir(parents=True, exist_ok=True)
-    fixtures = build_mk2_fixtures()
+    fixtures = build_fixtures()
     for fixture in fixtures:
         (outdir / fixture["name"]).write_bytes(fixture["data"])
-    plain = next(f["data"] for f in fixtures if f["name"] == "mk2-plain.exe")
+    plain = next(f["data"] for f in fixtures if f["name"] == "plain.exe")
     corrupt = bytearray(plain)
     corrupt[0] ^= 1
     (outdir / "exe-bad-magic.exe").write_bytes(corrupt)

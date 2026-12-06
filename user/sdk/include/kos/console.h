@@ -1,5 +1,5 @@
 /**
- * console.h: native SDK implementation/contracts. Public declarations own
+ * console.h: SDK implementation/contracts. Public declarations own
  * caller-facing behavior; definitions document local state and ordering.
  */
 
@@ -73,7 +73,7 @@ int console_render(const void *stream, unsigned int length);
 int console_info(struct kconsole_info *out);
 
 /**
- * Require writable nonnull native six-byte record (SDK performs direct copy).
+ * Require writable nonnull six-byte record (SDK performs direct copy).
  * Marshal GETINFO through shared scratch, copy after success and return6 or
  * negative syscall error. bank field is process page-zero identity, not
  * physical-bank ownership.

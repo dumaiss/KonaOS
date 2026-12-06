@@ -1,6 +1,6 @@
 /*
  * Diagnostic syscalls validate complete argument blocks before touching
- * state. Memory transfers use kernel/memory/mk2/page_copy.asm and the
+ * state. Memory transfers use kernel/memory/page_copy.asm and the
  * caller page list; port helpers leave mapping unchanged.
  */
 
@@ -39,13 +39,13 @@ void kos_syscall_error(uint8_t err);
  * range; neither is checked here. Nonreentrant copy windows/staging, no IRQ
  * use; mapping identity includes open zones.
  */
-uint8_t kos_syscall_bank_read(uint16_t user_src, uint16_t length);
+uint8_t kos_syscall_copy_from_caller(uint16_t user_src, uint16_t length);
 /**
  * Copy length staging bytes to validated caller-map user_dst, returning zero.
  * Caller bounds length by KOS_SYSCALL_STAGE_SIZE and validates range. Staging
  * must already be filled; shared copy windows forbid reentry/IRQ use.
  */
-uint8_t kos_syscall_bank_write(uint16_t user_dst, uint16_t length);
+uint8_t kos_syscall_copy_to_caller(uint16_t user_dst, uint16_t length);
 /**
  * Return whether addr starts in 0100h..DFFFh and len fits below E000h without
  * wrap. Zero length still needs valid start; no memory access or page
@@ -53,21 +53,14 @@ uint8_t kos_syscall_bank_write(uint16_t user_dst, uint16_t length);
  */
 uint8_t kos_syscall_buffer_ok(uint16_t addr, uint16_t len);
 /**
- * Ignore addr and return current process page-zero identity for provider
- * buffer ownership. Actual byte translation uses kos_caller_map, including
- * zones; this does not select a mapping.
- */
-uint8_t kos_syscall_buffer_bank(uint16_t addr);
-
-/**
- * Validate request, bank=0, reserved=0 and address <= KOS_DIAG_MEM_READ_MAX,
+ * Validate request, address <= KOS_DIAG_MEM_READ_MAX,
  * then read one byte of caller current mapping. Publish byte or EINVAL; low
  * page-zero inspection is permitted within diagnostic limits. Copy helper
  * does not report runtime failure.
  */
 void kos_diag_mem_read(uint16_t block);
 /**
- * Validate request, bank=0 and KOS_DIAG_MEM_WRITE_MIN..MAX, then write one
+ * Validate request, KOS_DIAG_MEM_WRITE_MIN..MAX, then write one
  * caller-map byte. Publish zero or EINVAL; no arbitrary physical-page access
  * is offered.
  */
@@ -84,12 +77,6 @@ void kos_diag_io_in(uint16_t block);
  * hardware acknowledgment.
  */
 void kos_diag_io_out(uint16_t block);
-/**
- * Publish bank mask 01h in high result byte and current diagnostic bank zero
- * in low byte. Diagnostic bank zero denotes caller mapping, not physical SRAM
- * page zero.
- */
-void kos_diag_bank_info(void);
 /**
  * Validate output block then fill fixed size/ABI/common-base fields and
  * atomic IRQ dispatch counters directly in caller page zero. Return record

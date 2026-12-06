@@ -614,7 +614,7 @@ static const uint8_t iocfat_status_table[] = {
 };
 
 /**
- * Translate FS2 status to native negative errno; OK 0, NO_HANDLE maps EMFILE
+ * Translate FS2 status to negative errno; OK 0, NO_HANDLE maps EMFILE
  * for open allocation or ESTALE otherwise, defined status table maps
  * contiguous errors, unknown EIO. No mutation or transport validation.
  */
@@ -1262,7 +1262,7 @@ static int iocfat_file_close(uint8_t object)
 /*
  * The read path (iocfat_read.asm). iocfat_read is KFILE_OP_READ's body: the
  * read's leading whole blocks of an uncached file go straight from the card
- * into the caller's buffer while the nucleus lends it (borrow: page 0 on Mk2)
+ * into the caller's buffer while the nucleus lends it (borrow: page 0 on)
  * and the handle's ring does not hold them - no ring, no copy - and the rest
  * through iocfat_file_read, which serves the bytes from the handle's ring (one
  * copy_out per run of consecutive blocks) or from a cache slot (one

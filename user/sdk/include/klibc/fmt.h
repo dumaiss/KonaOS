@@ -1,5 +1,5 @@
 /**
- * fmt.h: native SDK implementation/contracts. Public declarations own
+ * fmt.h: SDK implementation/contracts. Public declarations own
  * caller-facing behavior; definitions document local state and ordering.
  */
 
@@ -57,7 +57,7 @@ int printf(const char *fmt, ...);
  * NUL when size>0; return would-be unsigned16 count as int (>=32768 appears
  * negative, not errno). Require nonnull writable dst for positive size and
  * readable fmt/valid varargs; NULL dst selects console sink even for size0.
- * Count/width bounds follow printf contract; no native error result.
+ * Count/width bounds follow printf contract; no error result.
  */
 int snprintf(char *dst, unsigned int size, const char *fmt, ...);
 

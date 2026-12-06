@@ -22,7 +22,7 @@ sys.path.insert(0, os.path.join(ROOT, "tests"))
 import snd_harness as H  # noqa: E402
 
 ZTR_TRACE = os.path.join(ROOT, "build", "host", "snd", "ztr_trace")
-PROGRAM = os.path.join(ROOT, "build-mk2", "sys", "user", "sndtest.exe")
+PROGRAM = os.path.join(ROOT, "build", "sys", "user", "sndtest.exe")
 
 FIELDS = ("n", "v", "p", "f", "m0", "m1", "m2", "m3", "m4")
 

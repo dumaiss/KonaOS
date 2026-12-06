@@ -1,4 +1,4 @@
-; nsgate.asm: native SDK entry contracts and ordered implementation below.
+; nsgate.asm: SDK entry contracts and ordered implementation below.
 
 	.module nsgate
 

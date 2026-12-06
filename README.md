@@ -7,9 +7,9 @@ starts the shell; the monitor is a diagnostic program and boot fallback.
 
 ## Online documentation
 
-- **[KonaOS Developers Manual](https://dumaiss.github.io/ZephyrOS/Sites/KonaOS-Developers-Manual/index.html)**
-- **[KonaOS Developers Workshop](https://dumaiss.github.io/ZephyrOS/Sites/KonaOS-Developers-Workshop/index.html)**
-- **[KonaOS SDK Reference](https://dumaiss.github.io/ZephyrOS/Sites/KonaOS-SDK-Reference/index.html)**
+- **[KonaOS Developers Manual](https://dumaiss.github.io/KonaOS/Sites/KonaOS-Developers-Manual/index.html)**
+- **[KonaOS Developers Workshop](https://dumaiss.github.io/KonaOS/Sites/KonaOS-Developers-Workshop/index.html)**
+- **[KonaOS SDK Reference](https://dumaiss.github.io/KonaOS/Sites/KonaOS-SDK-Reference/index.html)**
 
 ## Start writing an application with VS Code
 

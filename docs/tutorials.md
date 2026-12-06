@@ -157,9 +157,9 @@ your logical size separately and bound every offset/count against it.
 Next use the SDK's two placement examples. `fardemo` calls a CODE segment
 through a permanent veneer and checks that the previous mapping is restored.
 `fardata` opens a bound DATA segment while calling a separate CODE segment.
-Both use Mk2 named zones and loader-prepared views. The `far` names and SDCC's
+Both use named zones and loader-prepared views. The `far` names and SDCC's
 `__banked` annotation describe the compiler call convention; the
-[Mk2 veneer](../user/sdk/src/mk2/vcall.asm) implements it with RST 28h
+[CODE veneer](../user/sdk/src/mk2/vcall.asm) implements it with RST 28h
 ENTER/LEAVE operations, not fixed physical banks.
 
 Copy the kit's `examples/` directory to your working area, then run:

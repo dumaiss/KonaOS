@@ -128,7 +128,7 @@ caller's map, and port access is raw I/O after minimum-port admission; consult
 [monitor](monitor.md) before writing device ports. Arbitrary kernel-map inspection
 is not supplied by a wider help constant.
 
-For program debugging, `make run KOS_MAME=...` needs a compatible Zephyr-80 Mk2
+For program debugging, `make run KOS_MAME=...` needs a compatible Zephyr-80
 MAME build or emulator bundle, ROM image, matching nucleus map (`konaos-mk2.map` for production) and the KonaOS Lua
 plugin. Outside a bundle provide `KOS_FLASH`, `KOS_OSMAP` and `KOS_MAME_PLUGINS`.
 Use `KOS_RUN`, `KOS_RUN_ARGS`, `KOS_ASSETS`, `KOS_MAME_ARGS=-debug` and
@@ -170,7 +170,7 @@ tested. This is a shared-machine workflow, not a memory requirement of the OS.
 
 1. Select a system whose console matches the available display/HID or serial
    setup. Build the image, record its 512 KiB length and SHA-256, and retain its
-   matching map and manifest. Check board revision, ROM device and programmer
+   matching map and manifest. Check the board configuration, ROM device and programmer
    wiring against the actual machine; this repository provides no universal
    flash command.
 2. Program that exact ROM image using the board's external programmer and verify

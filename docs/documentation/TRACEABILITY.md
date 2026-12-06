@@ -137,8 +137,8 @@ A documentation worker discovering an implementation defect must report it separ
 
 - Code examples compile with the supported SDK.
 - Build commands work in the documented environment.
-- Tutorials do not rely on retired Mk1 functionality.
-- Tool invocations use the current Mk2 formats.
+- Tutorials use implemented functionality from the supported source.
+- Tool invocations use the supported native formats.
 - External dependencies are documented.
 - Missing prerequisites are reported, not silently skipped.
 
@@ -148,7 +148,7 @@ A documentation worker discovering an implementation defect must report it separ
 - Architecture sections follow the prescribed schema.
 - Public API contracts are not duplicated inconsistently.
 - No planned feature is presented as implemented.
-- No current document describes Mk1 as an active target.
+- Current chapters describe the OS and machine directly, without revision comparisons.
 - Documentation terminology is consistent across the repository.
 
 ### Qualitative review

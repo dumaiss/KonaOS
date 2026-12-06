@@ -129,7 +129,7 @@ Diagnostic memory access uses the caller's current logical map, including active
 | 2Ch BANK_INFO | None | Fixed result H = 01h, L = 0; no physical-memory inventory | [Diagnostic limits](monitor.md#diagnostic-limits), [record meaning](#diagnostic-records) |
 | 2Dh SYSTEM_INFO | Writable 13-byte record | size:u8, abi:u8, app_mode:u8, os_mode:u8, common_base:u16, kernel_bank:u8, romfs_first_page:u8, irq_unexpected:u16, irq_unclaimed:u16, irq_last_source:u8 | [Monitor information](monitor.md#command-reference), [record meaning](#diagnostic-records) |
 
-A nonzero `bank` byte returns `EINVAL`. The header constants `KOS_DIAG_MEM_BANK_MAX` (6) and `KOS_DIAG_BANK_MASK` (`7Fh`) do not describe the implemented range; use zero and the fixed `BANK_INFO` result above. These names and constants do not imply physical banks in the Mk2 memory model.
+A nonzero `bank` byte returns `EINVAL`. The header constants `KOS_DIAG_MEM_BANK_MAX` (6) and `KOS_DIAG_BANK_MASK` (`7Fh`) do not describe the implemented range; use zero and the fixed `BANK_INFO` result above. These names and constants do not imply physical banks in the memory model.
 
 SYSTEM_INFO returns size 13 and version 1. Its `app_mode`, `os_mode`, `kernel_bank` and `romfs_first_page` bytes are zero placeholders; they do not report DAT context selection or ROM placement. `common_base` and the IRQ counters/source contain the corresponding system information.
 

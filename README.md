@@ -1,6 +1,6 @@
 # KonaOS
 
-KonaOS is the native operating system for the Zephyr-80 Mk2: a trusted,
+KonaOS is the native operating system for the Zephyr-80: a trusted,
 single-tasking Z80 system with LS612 mapped memory, resident drivers, typed
 handles and one namespace (`/system`, `/fs`, `/dev`). The production system
 starts the shell; the monitor is a diagnostic program and boot fallback.

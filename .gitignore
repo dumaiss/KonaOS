@@ -7,6 +7,8 @@
 /build-*/
 work/
 docs/validation/
+/docs/source-doc/
+/docs/.source-doc-*/
 
 # Object files
 *.o

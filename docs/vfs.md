@@ -99,7 +99,7 @@ Process exit releases handles first, then residual subscriptions and CWD. Parent
 
 ### Why the router needs fixed workspace
 
-Path normalization and provider mediation require temporary memory. On Mk2, code may execute in a cold window while the provider it calls displaces that window. A path string or a saved route record that lives in the displaced set would no longer refer to the original bytes when the driver attempts to use it. Stable workspace in the fixed nucleus allows a normalized path to cross such a boundary.
+Path normalization and provider mediation require temporary memory. Code may execute in a cold window while the provider it calls displaces that window. A path string or a saved route record that lives in the displaced set would no longer refer to the original bytes when the driver attempts to use it. Stable workspace in the fixed nucleus allows a normalized path to cross such a boundary.
 
 The [workspace](../kernel/vfs/workspace.c) is one 512-byte buffer: four 128-byte path slots alias the same bytes used for data staging. Callers must finish using temporary pointers before another operation reuses those bytes. A persistent binding records provider identity in the handle table instead.
 

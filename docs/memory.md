@@ -2,7 +2,7 @@
 
 ## Address translation
 
-The useful way to think about memory on the Mk2 is to separate three questions that are often interchangeable on a machine with a flat address space: **which bytes exist, who owns them, and which addresses currently expose them?** A Z80 instruction contains, or computes, a sixteen-bit logical address. It does not carry the identity of the physical storage to which that address refers. KonaOS must therefore manage the relationship between a running computation and its current mapping as carefully as it manages allocations.
+The useful way to think about memory on the Zephyr-80 is to separate three questions that are often interchangeable on a machine with a flat address space: **which bytes exist, who owns them, and which addresses currently expose them?** A Z80 instruction contains, or computes, a sixteen-bit logical address. It does not carry the identity of the physical storage to which that address refers. KonaOS must therefore manage the relationship between a running computation and its current mapping as carefully as it manages allocations.
 
 The operating system does not attempt to make the full megabyte look like one contiguous C heap. Ordinary instructions operate on the visible 64 KiB. Storage beyond that view is reached either by copying data or by temporarily substituting pages into selected logical regions. The system uses the same hardware mechanism to reach ROM, switch between the nucleus and an application, expose resident drivers and overlay parts of a program. Those uses have different lifetimes and constraints, despite being implemented with the same mapper.
 

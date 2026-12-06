@@ -1,6 +1,6 @@
 # Source documentation style
 
-The supported Mk2 source, public layouts and linked behavior establish the facts.
+The supported source, public layouts and linked behavior establish the facts.
 A comment disproved by source is a contradiction to correct. An ABI discrepancy
 requiring executable changes is a separate finding. Material policy changes
 require owner approval. Use these conventions without inventing alternate schemas.
@@ -305,8 +305,7 @@ expression depth and helper decomposition. Detection never certifies quality.
 Describe current behavior in the present tense. Dates, package identifiers and
 change history belong in working or validation records. Explain reasons without
 historical framing. Do not invent errors, stack bounds, timing or cleanup guarantees.
-Mk2 is the sole supported architecture. Separate implemented behavior, limitations
-and proposals. Source comments describe actual ignored failures as well as checked ones.
+Use KonaOS and Zephyr-80 without hardware-revision labels or comparisons to earlier designs. Preserve exact source paths, build commands and API identifiers where they are needed to use the system. Separate implemented behavior, limitations and proposals. Source comments describe actual ignored failures as well as checked ones.
 
 Production contract rules do not apply to tests: tests have one purpose/prerequisite
 catalogue at tests/README.md, including application-local tests by path. Do not

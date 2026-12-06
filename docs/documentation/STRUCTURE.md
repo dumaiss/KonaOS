@@ -129,7 +129,7 @@ Document nucleus organization, memory mapping, processes, syscall gates, common/
 
 Provide practical guides for locating, modifying, testing and debugging subsystems.
 
-Examples must come from the supported Mk2 platform.
+Examples must come from the supported Zephyr-80 platform.
 
 Do not treat retired or nonfunctional experiments as supported examples.
 
@@ -159,7 +159,7 @@ The top-level README must provide clear entry points for application, driver and
 
 Preserve established public documentation paths where practical.
 
-In particular, the existing KonaOS Programmer's Guide should eventually be replaced with the Mk2 version at its established path, using the appropriate document-generation and validation workflow.
+In particular, the existing KonaOS Programmer's Guide should eventually be replaced with a source-verified guide at its established path, using the appropriate document-generation and validation workflow.
 
 Do not generate the final Programmer's Guide before its underlying references have been reconciled.
 
@@ -188,7 +188,7 @@ Do not generate the final Programmer's Guide before its underlying references ha
 Markdown links to header contracts rather than maintaining competing error or
 field tables. Wire-format layout tables belong to their ABI reference and are
 checked against assertions; unrelated guides link to them. Source is authoritative;
-the obsolete Programmer's Guide supplies no implementation facts. Its Mk2
+the obsolete Programmer's Guide supplies no implementation facts. Its
 replacement is generated only after the references agree.
 
 ## Temporary review copies

@@ -5,6 +5,12 @@ single-tasking Z80 system with LS612 mapped memory, resident drivers, typed
 handles and one namespace (`/system`, `/fs`, `/dev`). The production system
 starts the shell; the monitor is a diagnostic program and boot fallback.
 
+## Online documentation
+
+- **[KonaOS Developers Manual](https://dumaiss.github.io/ZephyrOS/Sites/KonaOS-Developers-Manual/index.html)**
+- **[KonaOS Developers Workshop](https://dumaiss.github.io/ZephyrOS/Sites/KonaOS-Developers-Workshop/index.html)**
+- **[KonaOS SDK Reference](https://dumaiss.github.io/ZephyrOS/Sites/KonaOS-SDK-Reference/index.html)**
+
 ## Where to start
 
 | Task | Practical route | Contracts and explanation |

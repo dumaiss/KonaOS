@@ -1020,14 +1020,10 @@ $(BUILD)/host/kres: $(KRES_CORE_SRC) tools/kres/main.c \
 # Supported application fixtures use their standalone SDK build roots.
 SUPPORTED_APPS := ColecoGo GfxDemo KonaCommander KonaEdit PadStat \
 	PCMPlay PView RTBench SC2 SDBench SNTracker VGMPlayer ZTRCheck
-WOH_APP ?= ../WestOfHouse/app
-.PHONY: apps woh
+.PHONY: apps
 apps: sdk
 	@for app in $(SUPPORTED_APPS); do \
 	 $(MAKE) -C UserSoftware/$$app || exit $$?; done
-
-woh: sdk
-	$(MAKE) -C $(WOH_APP) KOS_SDK_ROOT=$(abspath $(KOS_SDK_DIR))
 
 # Discovery starts only after every retained fixture is built.
 test: check-fast
@@ -1046,7 +1042,7 @@ test-fixtures: all kres-host \
 		$(addprefix $(EXE_USER_ROOT)/,$(addsuffix .exe,$(KOS_PROGRAMS))) \
 		$(MODULES)/v9958-6x8.font
 
-check-fast: test-fixtures sdk boot_test transitions_test process_test acceptance-images apps woh
+check-fast: test-fixtures sdk boot_test transitions_test process_test acceptance-images apps
 	$(PYTHON) -m unittest discover -s tests -v
 	$(PYTHON) tools/mapcheck.py $(SYSTEM_DIR)/$(SYSTEM_LINK_NAME).map \
 		$(SYSTEM_RESIDENCY) platform/zephyr80/private/memory.inc \

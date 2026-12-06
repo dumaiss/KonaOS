@@ -140,9 +140,12 @@ check the runner's displayed mapping. Emulator behavior is a debugging aid;
 
 Choose a focused build/check for the changed behavior. `make check` invokes
 `clean`, rebuilds, checks reproducibility and runs broad discovery. `check-fast`
-also builds applications and `woh`; its external prerequisite is
-`WOH_APP` (default `../WestOfHouse/app`). Do not invoke it just to validate prose
-or compile an application. `make clean` removes `build*` artifacts and prior
+builds application and test fixtures from this repository before running the
+suite. No external game checkout or game build is required. These are OS
+validation targets, not SDK application setup steps. To build and run your own
+application, use the [VS Code starter](../README.md#start-writing-an-application-with-vs-code)
+or the [standalone tutorial](tutorials.md#1-build-and-run-a-program). Do not invoke
+the broad validation targets just to validate prose or compile an application. `make clean` removes `build*` artifacts and prior
 acceptance images. Copy required artifacts/evidence before authorized cleaning.
 
 When measuring, compare an uninstrumented image with a deliberately instrumented

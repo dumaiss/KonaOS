@@ -89,8 +89,8 @@ a compatible image/map and the KonaOS plugin; ordinary compilation does not.
 
 [Image selection](docs/development.md#image-selection) explains isolated
 `BUILD`/`SYSTEM_DIR` outputs and focused image targets. `make check` performs a
-clean rebuild and broad validation, including an external WestOfHouse application
-prerequisite. `make clean` deletes `build*` directories. Preserve required
+clean rebuild and broad validation of the OS and application fixtures. It is not
+required to set up the starter or build your own application. `make clean` deletes `build*` directories. Preserve required
 artifacts and read the [validation workflow](docs/development.md#validation-and-measurement)
 before either command. A build target's existence is not hardware acceptance.
 

@@ -37,8 +37,7 @@ the containers the runs left on the card back with the host tool:
   and its bytes checked; one resource loaded in steps of 1 byte to
   4 KiB into memory and into an XMEM object through
   views (byte for byte, no view left), a cancel mid-load leaving nothing
-  to step; the cached lookup's cost in a catalog of West of
-  House's shape, against the 5 ms target, and the loader's 2 KiB step
+  to step; the cached lookup's cost in a synthetic 413-entry catalog, against the 5 ms target, and the loader's 2 KiB step
   beside kres_read_direct (informational).
 
 The card holds KEEP.TXT untouched in every run, exactly as the
@@ -651,14 +650,14 @@ class TestKresCache(KresReplay, CacheChecks):
 
 # The cached lookup's target: 5 ms at 10 MHz.
 LOOKUP_TARGET = 50_000
-# The WoH-shaped catalog cache's build, both passes through views:
+# The synthetic catalog cache's build, both passes through views:
 # 15,500,239 T measured (two sequential catalog reads of 26 KiB are
 # about 9.8 M of it) + 10 %.
 BUILD_PIN = 17_050_000
 
 
-def woh_shape():
-    """A catalog of West of House's shape: 413 resources, 410 of them
+def catalog_shape():
+    """A synthetic catalog: 413 resources, 410 of them
     room-R-state-S.img/.wht pairs (names of 18-21 bytes), the image
     first in the walk 4 KiB long."""
     files = {}
@@ -742,13 +741,13 @@ class TestKresCacheNative(ProductionShellReplay, unittest.TestCase, CacheChecks)
         return calls
 
     def test_lookup_and_loader_costs(self):
-        """A WoH-shaped catalog (413 entries, 52 catalog records): three
+        """A synthetic catalog (413 entries, 52 catalog records): three
         lookups read the catalog (the cost today), the same three cached
         stay within 5 ms each; the loader's 2 KiB steps beside one
         kres_read_direct of 2 KiB (informational)."""
         with open(KRESLOAD_SYSTEM_EXE, "rb") as handle:
             program = handle.read()
-        files = woh_shape()
+        files = catalog_shape()
         shape = pack(files)
         width = max(len(name) for name in files) + 9
         names = ["room-1-state-1.img", "room-100-state-2.wht", "zork1.z3"]

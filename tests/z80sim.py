@@ -3,8 +3,8 @@
 model (`Machine`, its memory and device peers) around the C Z80 core
 (`Z80`, tests/simcore).
 
-Models the LS612 DAT, its reset/pass mode and one 1 MiB physical
-memory array: the lower half is ROM and the upper half is SRAM.
+Models the LS612 DAT, its reset/pass mode and one 2 MiB physical
+memory array: 512 KiB ROM, 512 KiB absent PMA, then 1 MiB SRAM.
 """
 
 import os
@@ -2538,16 +2538,16 @@ class Ctc:
 class DatMapper:
     """Zephyr-80 memory mapper: the 74LS612 DAT (architecture 2.7).
 
-    Sixteen 7-bit page entries (system 0-7, working 8-15), the control
+    Sixteen 8-bit page entries (system 0-7, working 8-15), the control
     bits DAT_BANK and MAP_ENABLE, and the translation
-    `physical = page << 13 | (logical & 1FFFh)` over 128 pages of 8 KiB:
-    pages 00h-3Fh are ROM (physical 00000h-7FFFFh), 40h-7Fh SRAM
-    (80000h-FFFFFh).  With MAP_ENABLE = 0 (pass mode) logical
-    0000h-FFFFh is the first 64 KiB of ROM whatever the entries hold.
+    `physical = page << 13 | (logical & 1FFFh)` over 256 pages of 8 KiB:
+    pages 00h-3Fh are ROM (000000h-07FFFFh), 40h-7Fh are absent
+    PMA (080000h-0FFFFFh), and 80h-FFh are SRAM (100000h-1FFFFFh).
+    With MAP_ENABLE = 0 (pass mode) logical 0000h-FFFFh is the first 64 KiB of ROM whatever the entries hold.
 
     I/O decode, from the full 16-bit port (OUT (n),A drives A on
     A8-A15): the mapper owns low byte 00h-0Fh.  A15 = 0 writes entry
-    (low & 0Fh) with the low seven data bits; A15 = 1 with low byte 0Fh
+    (low & 0Fh) with all eight data bits; A15 = 1 with low byte 0Fh
     writes the control byte (D0 DAT_BANK, D1 MAP_ENABLE, D2-D7 ignored);
     A15 = 1 with any other low byte writes nothing.  A8-A14 are not
     decoded: every value of them aliases.  No register reads back.
@@ -2556,19 +2556,17 @@ class DatMapper:
     a seeded generator, a different pattern on every reset, standing in
     for the undefined LS612 power-on contents.
 
-    Strict mode (`strict`, the default) checks the wiring-agnostic rule
-    of 2.7.4: the entry inputs' wiring (data bus or A8-A14) is open, so
-    an entry write must present the page on both, and one whose data
-    byte and A8-A14 disagree raises SystemExit.  Code that deliberately
-    drives another B (the decode tests) constructs the mapper non-strict.
+    Strict mode (`strict`, the default) reports actual accesses to absent
+    PMA. Translation and port aliases are valid in either mode.
     """
 
     ENTRIES = 16
     PAGE_SHIFT = 13
     PAGE_MASK = 0x1FFF
     ROM_PAGES = 0x40
-    SRAM_BASE = 0x80000
-    PHYS_SIZE = 0x100000
+    PMA_BASE = 0x80000
+    SRAM_BASE = 0x100000
+    PHYS_SIZE = 0x200000
     CONTROL_LOW = 0x0F
     DAT_BANK = 0x01
     MAP_ENABLE = 0x02
@@ -2586,7 +2584,7 @@ class DatMapper:
 
     def _pattern(self):
         while True:
-            vals = [self._rng.randrange(128) for _ in range(self.ENTRIES)]
+            vals = [self._rng.randrange(256) for _ in range(self.ENTRIES)]
             if len(set(vals)) >= 8 and vals != list(self.entries):
                 return vals
 
@@ -2598,17 +2596,18 @@ class DatMapper:
             self.entries[index] = page
 
     def physical(self, la):
-        """The 20-bit physical address backing logical address `la`."""
+        """The 21-bit physical address backing logical address `la`."""
         la &= 0xFFFF
         if not self.map_enable:
             return la
-        page = self.entries[(self.dat_bank << 3) | (la >> 13)] & 0x7F
+        page = self.entries[(self.dat_bank << 3) | (la >> 13)] & 0xFF
         return (page << self.PAGE_SHIFT) | (la & self.PAGE_MASK)
 
     def translate(self, la):
-        """(device, physical address): device is "rom" or "sram"."""
+        """(device, physical address): device is "rom", "pma" or "sram"."""
         pa = self.physical(la)
-        return ("sram" if pa >= self.SRAM_BASE else "rom"), pa
+        return ("sram" if pa >= self.SRAM_BASE else
+                "pma" if pa >= self.PMA_BASE else "rom"), pa
 
     def io_write(self, port, value):
         """One I/O write at the 16-bit port; True when the mapper took it."""
@@ -2616,11 +2615,7 @@ class DatMapper:
         if low > self.CONTROL_LOW:
             return False
         if not port & 0x8000:
-            if self.strict and (value & 0x7F) != ((port >> 8) & 0x7F):
-                raise SystemExit(
-                    "sim: entry %d write %02Xh at port %04Xh: data and "
-                    "A8-A14 disagree" % (low, value & 0xFF, port & 0xFFFF))
-            self.entries[low] = value & 0x7F
+            self.entries[low] = value & 0xFF
             return True
         if low == self.CONTROL_LOW:
             self.dat_bank = value & self.DAT_BANK
@@ -3103,17 +3098,20 @@ class Machine:
 
     def __init__(self, page0, page1, mapper_seed=1,
                  mapper_strict=True):
-        """ROM content at physical 0 and SRAM at 80000h, each up to
-        512 KiB; unspecified bytes read FFh. `mapper_strict` checks
-        wiring-agnostic DAT writes (DatMapper)."""
+        """Load up to 512 KiB ROM and 1 MiB SRAM at their physical bases.
+
+        Unspecified bytes read FFh; strict mode diagnoses absent PMA access.
+        """
         # A8-A15 during IN/OUT: A for (n) forms, B for (C) forms.
         self.io_high = 0
-        half = DatMapper.SRAM_BASE
-        if len(page0) > half or len(page1) > half:
-            raise ValueError("Zephyr-80: image over 512 KiB")
+        if len(page0) > DatMapper.PMA_BASE:
+            raise ValueError("Zephyr-80: ROM image over 512 KiB")
+        if len(page1) > DatMapper.PHYS_SIZE - DatMapper.SRAM_BASE:
+            raise ValueError("Zephyr-80: SRAM image over 1 MiB")
         self.phys = bytearray([FILL] * DatMapper.PHYS_SIZE)
         self.phys[0:len(page0)] = page0
-        self.phys[half:half + len(page1)] = page1
+        base = DatMapper.SRAM_BASE
+        self.phys[base:base + len(page1)] = page1
         self.mapper = self._make_mapper(mapper_seed, mapper_strict)
         self.pc = 0
         self.sp = 0
@@ -3309,11 +3307,19 @@ class Machine:
         return DatMapper(seed, strict)
 
     def rd(self, addr):
-        return self.phys[self.mapper.physical(addr)]
+        pa = self.mapper.physical(addr)
+        if DatMapper.PMA_BASE <= pa < DatMapper.SRAM_BASE:
+            if self.mapper.strict:
+                raise SystemExit("sim: PMA read at physical %06Xh" % pa)
+            return FILL
+        return self.phys[pa]
 
     def wr(self, addr, v):
         pa = self.mapper.physical(addr)
-        if pa >= DatMapper.SRAM_BASE:      # ROM writes are ignored
+        if DatMapper.PMA_BASE <= pa < DatMapper.SRAM_BASE:
+            if self.mapper.strict:
+                raise SystemExit("sim: PMA write at physical %06Xh" % pa)
+        if pa >= DatMapper.SRAM_BASE:      # ROM and absent PMA ignore writes
             self.phys[pa] = v & 0xFF
 
     def rd16(self, addr):

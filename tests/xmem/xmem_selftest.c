@@ -174,6 +174,110 @@ static unsigned int count_pages(void)
 	return big * (LARGEST / 8192u) + (count - big);
 }
 
+/* Exercise every free physical page using existing unit objects. Distinct
+ * object/page/byte patterns expose aliases beyond the 16-bit byte offset. */
+static int pool_pattern(unsigned int handle, unsigned int units,
+                        unsigned int seed, int verify)
+{
+    unsigned int page, offset, i;
+    for (page = 0u; page < units; ++page) {
+        for (offset = 0u; offset < 8192u; offset += BLK) {
+            unsigned long address = (unsigned long)page * 8192ul + offset;
+            for (i = 0u; i < BLK; ++i) {
+                pattern[i] = (unsigned char)(((i & 1u) ? seed : page) +
+                                            offset / BLK + i);
+            }
+            if (verify) {
+                if (xread(handle, address, buf, BLK) != (int)BLK) return 0;
+                for (i = 0u; i < BLK; ++i)
+                    if (buf[i] != pattern[i]) return 0;
+            } else if (xwrite(handle, address, pattern, BLK) != (int)BLK) {
+                return 0;
+            }
+        }
+    }
+    return 1;
+}
+
+static void full_pool(void)
+{
+    unsigned int units[XMEM_OBJECTS];
+    unsigned int count, left, i, round;
+    int handle, ok;
+    check("pool-spare-slot", (pages + 15u) / 16u + 1u <= XMEM_OBJECTS - 2u);
+    for (round = 0u; round < 2u; ++round) {
+        console_puts("xmem-pool: begin\r\n");
+        count = 0u;
+        left = pages;
+        ok = 1;
+        while (left != 0u && count < XMEM_OBJECTS - 3u) {
+            unsigned int take = left > 16u ? 16u : left;
+            handle = xalloc(take, KOS_XMEM_FLAG_UNITS);
+            if (handle < 1) { ok = 0; break; }
+            held[count] = (unsigned int)handle;
+            units[count++] = take;
+            left -= take;
+        }
+        check("pool-all-pages", ok && left == 0u);
+        console_puts("xmem-pool: live\r\n");
+        check("pool-page-refusal", xalloc(1u, KOS_XMEM_FLAG_UNITS) == -KOS_ENOSPC);
+        for (i = 0u; i < count; ++i)
+            if (!pool_pattern(held[i], units[i], i + round * 11u, 0)) ok = 0;
+        for (i = 0u; i < count; ++i)
+            if (!pool_pattern(held[i], units[i], i + round * 11u, 1)) ok = 0;
+        check("pool-patterns", ok);
+        /* Alternating holes and odd-sized replacements force a page list
+         * across multiple released extents, while other objects stay live. */
+        left = 0u;
+        for (i = round; i < count; i += 2u) {
+            left += units[i];
+            (void)xfree(held[i]);
+            held[i] = 0u;
+        }
+        while (left != 0u) {
+            unsigned int take = left > 13u ? 13u : left;
+            handle = xalloc(take, KOS_XMEM_FLAG_UNITS);
+            if (handle < 1) { ok = 0; break; }
+            for (i = 0u; i < XMEM_OBJECTS && held[i] != 0u; ++i) {}
+            if (i == XMEM_OBJECTS) { ok = 0; break; }
+            held[i] = (unsigned int)handle;
+            units[i] = take;
+            if (i >= count) count = i + 1u;
+            left -= take;
+        }
+        console_puts("xmem-pool: fragmented\r\n");
+        for (i = 0u; i < count; ++i)
+            if (held[i] && !pool_pattern(held[i], units[i], i + 71u, 0)) ok = 0;
+        for (i = 0u; i < count; ++i)
+            if (held[i] && !pool_pattern(held[i], units[i], i + 71u, 1)) ok = 0;
+        check("pool-fragmented", ok && left == 0u);
+        for (i = 0u; i < count; ++i) {
+            unsigned int slot = round ? count - i - 1u : i;
+            if (held[slot]) (void)xfree(held[slot]);
+            held[slot] = 0u;
+        }
+        console_puts("xmem-pool: end\r\n");
+        check("pool-recovered", count_pages() == pages);
+        for (i = 0u; i < XMEM_OBJECTS; ++i) held[i] = 0u;
+    }
+}
+
+/* Ordinary pressure leaves enough capacity for the next existing lifecycle,
+ * forcing its primary/segment/object pages to the upper end of the pool. */
+static unsigned int hold_pressure(unsigned int leave)
+{
+    unsigned int left = pages > leave ? pages - leave : 0u;
+    unsigned int count = 0u;
+    while (left != 0u && count < XMEM_OBJECTS - 3u) {
+        unsigned int take = left > 16u ? 16u : left;
+        int handle = xalloc(take, KOS_XMEM_FLAG_UNITS);
+        if (handle < 1) break;
+        held[count++] = (unsigned int)handle;
+        left -= take;
+    }
+    return count;
+}
+
 static void fill_aperture(unsigned int base, unsigned int length,
 			  unsigned char value)
 {
@@ -436,6 +540,8 @@ int main(int argc, char **argv)
 
 	/* Checks page/object ownership and cleanup across mapped calls. */
 	pages = count_pages();
+	for (i = 0u; i < XMEM_OBJECTS; ++i) held[i] = 0u;
+	full_pool();
 	count = fill_until_full(8192u, 0u);
 	check("fill-pages",
 	      pages >= 4u &&
@@ -472,7 +578,7 @@ int main(int argc, char **argv)
 
 	/* Exhaustion: 16 KiB objects take the pages two by two. */
 	count = fill_until_full(16384u, 0u);
-	check("exhaustion-16k-count", count == pages / 2u);
+	check("exhaustion-16k-count", count == ((pages / 2u < XMEM_OBJECTS - 2u) ? pages / 2u : XMEM_OBJECTS - 2u));
 	check("exhaustion-16k",
 	      xalloc(16384u, 0u) == -KOS_ENOSPC);
 	release_held(count);
@@ -581,8 +687,8 @@ int main(int argc, char **argv)
 
 			child_tail(tail, anchor);
 			write_aperture_string(0x8100u, CHILD_PATH);
-			count = fill_until_full(8192u, 0u);
-			release_held(count);
+			count = hold_pressure(16u);
+			console_puts("xmem-pressure: child\r\n");
 			status = run((const char *)0x8100u, tail);
 			check("exec-status", status == CHILD_STATUS);
 			check("exec-view-restored", vopen(&va) == -KOS_EBUSY);
@@ -591,9 +697,9 @@ int main(int argc, char **argv)
 			      read_aperture(0x8F00u) == 0x77u &&
 			      read_aperture(APERTURE_MID) == 0x77u &&
 			      read_aperture(APERTURE_END - 1u) == 0x77u);
-			after = fill_until_full(8192u, 0u);
-			check("exec-child-released", after == count);
-			release_held(after);
+			release_held(count);
+			after = count_pages();
+			check("exec-child-released", after == pages);
 		}
 
 		/* Replace: the second anchor's view takes the first's place
@@ -614,14 +720,14 @@ int main(int argc, char **argv)
 
 	/* Checks page/object ownership and cleanup across mapped calls. */
 	if (stage == 0) {
-		unsigned int before = fill_until_full(8192u, KOS_XMEM_FLAG_NONE);
+		unsigned int before = count_pages();
 
-		release_held(before);
+		count = hold_pressure(40u);
+		console_puts("xmem-pressure: far\r\n");
 		status = run(FAR_PATH, "");
 		check("far-program-status", status == FAR_STATUS);
-		count = fill_until_full(8192u, KOS_XMEM_FLAG_NONE);
-		check("far-program-released", count == before);
 		release_held(count);
+		check("far-program-released", count_pages() == before);
 	}
 
 	/* Checks page/object ownership and cleanup across mapped calls. */

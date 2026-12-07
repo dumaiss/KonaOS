@@ -262,11 +262,14 @@ class TraceSpan(BaseSpan):
         elif op == 0xED and ext in (0xB3, 0xBB):
             port_io = ('out', z.c, z.b or 256)
         value_a = z.a
+        entry_port = ((z.a << 8) | ext) if op == 0xD3 else z.bc if op == 0xED and ext & 0xC7 == 0x41 else None
         super().step(z)
         t = z.tstates - before
         self.steps += 1
-        mapper_port = port_io is not None and port_io[1] <= 15 and self.has_mapper
-        if self.has_mapper and ((op == 0xD3 and ext <= 15) or (op == 0xED and ext & 0xC7 == 0x41 and port_io[1] <= 15)):
+        mapper_port = (self.has_mapper and entry_port is not None and
+                       (entry_port & 255) <= 15 and
+                       (not entry_port & 0x8000 or (entry_port & 255) == 15))
+        if mapper_port:
             self.dat_instr += 1
         # -- system-DAT writes -------------------------------------------
         if mapper_port and port_io[0] == 'out':
@@ -274,10 +277,8 @@ class TraceSpan(BaseSpan):
             self.cur_bank_new = z.mapper.dat_bank
             changed = False
             exact = None
-            if op == 0xD3 and ext <= 15 and ext != 0x0F:
-                exact = ext
-            elif op == 0xED and ext & 0xC7 == 0x41 and z.c <= 15 and z.c != 0x0F:
-                exact = z.c
+            if entry_port is not None and not entry_port & 0x8000 and entry_port & 255 <= 15:
+                exact = entry_port & 15
             seen = set()
             for e in range(16):
                 if entries[e] != self.cur[e]:
@@ -515,7 +516,7 @@ class DriverModel:
 
     def phys(self, logical):
         return self.domain[logical >> 13] * 8192 + (logical & 8191)
-        return 0x80000 + 6 * 65536 + logical
+        return 0x100000 + 6 * 65536 + logical
 
     def totals(self):
         by_role = {}
@@ -644,9 +645,9 @@ class Roles:
         self.page0 = trace['dat_start'][8] if trace.get('dat_start') else None
 
     def of(self, page):
-        if page == 0x7F:
+        if page == 0xFF:
             return 'common'
-        if page in (0x40, 0x41, 0x42):
+        if page in (0x80, 0x81, 0x82):
             return 'nucleus'
         if page in self.cold:
             return 'nucleus'
@@ -657,7 +658,7 @@ class Roles:
         if page in self.caller:
             return 'caller'
         return 'object'
-        bank, sub = ((page - 0x40) >> 3), page & 7
+        bank, sub = ((page - 0x80) >> 3), page & 7
         if bank == 6:
             return 'cache' if sub < 3 else 'driver'
         if bank == 7:
@@ -805,12 +806,12 @@ def replay_events(start, events):
 
 def entry_category(entry, page, identity, roles):
     domain = identity.domain
-    if page == 0x7F:
+    if page == 0xFF:
         return 'common'
-    if entry in (1, 2) and page in (0x41, 0x42):
+    if entry in (1, 2) and page in (0x81, 0x82):
         return 'fixed'
     if entry == 0:
-        if page == 0x40:
+        if page == 0x80:
             return 'system-low'
         if page == roles.page0:
             return 'caller-page0'
@@ -872,9 +873,9 @@ def page_entry(pa, identity, trace):
     for entry in (3, 4, 5, 6):
         if domain[entry] == page:
             return entry
-    if page in (0x40, 0x41, 0x42):
-        return page - 0x40
-    if page == 0x7F:
+    if page in (0x80, 0x81, 0x82):
+        return page - 0x80
+    if page == 0xFF:
         return 7
     if trace.get('working_start') and page == trace['working_start'][0]:
         return 0

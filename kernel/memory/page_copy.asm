@@ -20,10 +20,9 @@
 ; Interface (kernel-internal, kernel/memory/pages.h):
 ;
 ;   struct kos_page_copy_req {
-;       uint8_t  src_page;  a page 00h-7Fh: src is the offset in it;
-;                           KOS_PAGE_DIRECT: src is a nucleus address;
-;                           KOS_PAGE_ZEROES: the chunk is zero-filled
-;       uint8_t  dst_page;  a page, or KOS_PAGE_DIRECT
+;       uint8_t  flags;     bits 0/1/2: source-direct/source-zero/destination-direct
+;       uint8_t  src_page;  ordinary unsigned physical page ID
+;       uint8_t  dst_page;  ordinary unsigned physical page ID
 ;       uint16_t src;
 ;       uint16_t dst;
 ;       uint16_t length;    1-2000h, inside both pages (the caller chunks)
@@ -74,8 +73,9 @@
 	.globl _kos_driver_copy
 	.globl kos_driver_copy_stack, kos_driver_copy_stack_top
 
-KOS_PAGE_ZEROES = 0x80		; pages.h
-KOS_PAGE_DIRECT = 0xFF
+COPY_SRC_DIRECT = 1		; pages.h
+COPY_SRC_ZERO = 2
+COPY_DST_DIRECT = 4
 
 	.area _CODE
 
@@ -105,6 +105,9 @@ KOS_PAGE_DIRECT = 0xFF
 ; ----------------------------------------------------------------------
 _kos_page_copy::
 	; Phase 1: decode entire request while its storage remains visible.
+	ld	a,(hl)
+	ld	(page_kind),a		; fresh raw-call kind, distinct from wrapper mode
+	inc	hl
 	ld	c,(hl)			; C = src_page
 	inc	hl
 	ld	b,(hl)			; B = dst_page
@@ -124,19 +127,23 @@ _kos_page_copy::
 	ld	l,a
 	push	hl			; stack: src, length
 	; Phase 2: resolve destination before optional source window remap.
+	ld	a,(page_kind)
+	bit	2,a
+	jr	nz,page_dst_ready
 	ld	a,b
-	cp	#KOS_PAGE_DIRECT
-	jr	z,page_dst_ready
+	ld	l,c			; pending source page survives raw BC clobber
 	KOS_DAT_REMAP KOS_DAT_COPY_DST_ENTRY
+	ld	c,l
 	ld	hl,#KOS_DAT_COPY_DST_BASE
 	add	hl,de
 	ex	de,hl			; DE = the destination in its window
 page_dst_ready:
+	ld	a,(page_kind)
+	bit	1,a
+	jr	nz,page_zero
+	bit	0,a
+	jr	nz,page_src_ready
 	ld	a,c
-	cp	#KOS_PAGE_ZEROES
-	jr	z,page_zero
-	cp	#KOS_PAGE_DIRECT
-	jr	z,page_src_ready
 	KOS_DAT_REMAP KOS_DAT_COPY_SRC_ENTRY
 	pop	bc			; BC = length
 	pop	hl
@@ -169,11 +176,12 @@ page_zero:
 
 ; The page-list forms: one request (pages_req, struct kos_page_copy_req)
 ; per chunk, each side resolved through its map.
-REQ_SRC_PAGE = 0
-REQ_DST_PAGE = 1
-REQ_SRC      = 2
-REQ_DST      = 4
-REQ_LENGTH   = 6
+REQ_FLAGS    = 0
+REQ_SRC_PAGE = 1
+REQ_DST_PAGE = 2
+REQ_SRC      = 3
+REQ_DST      = 5
+REQ_LENGTH   = 7
 
 ; ----------------------------------------------------------------------
 ; Routine: _kos_pages_zero
@@ -206,8 +214,6 @@ _kos_pages_zero::			; HL = dst_map, DE = dst, stack: length
 	pop	bc
 	pop	hl			; HL = length
 	push	bc
-	ld	a,#KOS_PAGE_ZEROES
-	ld	(pages_req + REQ_SRC_PAGE),a
 	ld	a,#1
 	; Phase 2: join shared loop; it filters zero length before raw request.
 	jr	pages_start
@@ -285,20 +291,41 @@ pages_loop:				; HL = the bytes left
 	ret	z
 	ld	(pages_left),hl
 	ld	(pages_req + REQ_LENGTH),hl
+	; Every chunk starts with fresh kind and deterministic ignored operands.
+	xor	a
+	ld	(pages_req + REQ_FLAGS),a
+	ld	(pages_req + REQ_SRC_PAGE),a
+	ld	hl,#0
+	ld	(pages_req + REQ_SRC),hl
 	; Phase 2: resolve destination/source and clamp to nearest page boundary.
 	ld	de,(pages_dst)
 	ld	hl,(pages_dst_map)
 	call	pages_side
 	ld	(pages_req + REQ_DST_PAGE),a
+	ld	a,#0
+	jr	nc,pages_dst_kind
+	ld	a,#COPY_DST_DIRECT
+pages_dst_kind:
+	ld	(pages_req + REQ_FLAGS),a
 	ld	(pages_req + REQ_DST),de
 	call	pages_clamp
 	ld	a,(pages_zero)
 	or	a
-	jr	nz,pages_move
+	jr	z,pages_copy_source
+	ld	a,(pages_req + REQ_FLAGS)
+	or	#COPY_SRC_ZERO
+	ld	(pages_req + REQ_FLAGS),a
+	jr	pages_move
+pages_copy_source:
 	ld	de,(pages_src)
 	ld	hl,(pages_src_map)
 	call	pages_side
 	ld	(pages_req + REQ_SRC_PAGE),a
+	jr	nc,pages_src_kind
+	ld	a,(pages_req + REQ_FLAGS)
+	or	#COPY_SRC_DIRECT
+	ld	(pages_req + REQ_FLAGS),a
+pages_src_kind:
 	ld	(pages_req + REQ_SRC),de
 	call	pages_clamp
 	; Phase 3: copy one nonzero chunk and advance/debit for next iteration.
@@ -315,7 +342,7 @@ pages_move:
 	ld	hl,(pages_left)
 	or	a
 	sbc	hl,de
-	jr	pages_loop
+	jp	pages_loop
 
 ; ----------------------------------------------------------------------
 ; Routine: _kos_driver_copy
@@ -365,9 +392,10 @@ _kos_driver_copy::			; HL = src_map, DE = src,
 	call	pages_start
 	; Phase 3: restore windows before switching back to caller SP.
 	pop	bc
+	ld	h,b			; preserve second window without another push
 	ld	a,c
 	KOS_DAT_SET KOS_DAT_COPY_SRC_ENTRY
-	ld	a,b
+	ld	a,h
 	KOS_DAT_SET KOS_DAT_COPY_DST_ENTRY
 	ld	sp,(driver_copy_sp)
 	ret
@@ -379,7 +407,7 @@ _kos_driver_copy::			; HL = src_map, DE = src,
 ; Entry:
 ;   HL=map or0 for direct, DE=address, caller checked map index.
 ; Exit:
-;   A=page or DIRECT; DE=offset or original direct address; HL=room to page
+;   A=physical page or deterministic zero for direct, carry=direct; DE=offset or original direct address; HL=room to page
 ;   end or FFFFh direct.
 ; Clobbers:
 ;   AF, DE, HL; BC/IX/IY and alternate sets untouched.
@@ -410,11 +438,12 @@ pages_side:
 	ld	a,(hl)			; A = the page
 	ld	hl,#0x2000
 	or	a
-	sbc	hl,de
+	sbc	hl,de			; 2000h-offset(0..1FFFh): carry-clear
 	ret
 pages_direct:
-	ld	a,#KOS_PAGE_DIRECT
+	xor	a			; ignored direct page byte
 	ld	hl,#0xFFFF
+	scf
 	ret
 
 ; ----------------------------------------------------------------------
@@ -445,8 +474,10 @@ pages_clamp:
 
 	.area _DATA
 
+page_kind:
+	.ds	1
 pages_req:
-	.ds	8
+	.ds	9
 pages_src_map:
 	.ds	2
 pages_src:

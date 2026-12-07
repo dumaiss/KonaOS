@@ -92,7 +92,7 @@ def rows(P):
         return outer
 
     def enter_a_story(z):
-        P.rst28(z, OP_OPEN, P.arm_data_view(z, 3, 10, [0x66]))
+        P.rst28(z, OP_OPEN, P.arm_data_view(z, 3, 10, [0xA6]))
         return enter_a(z)
 
     def full(z):
@@ -147,7 +147,7 @@ def rows(P):
         out[row]["note"] = "%s round trip minus call.direct.nop" % raw
 
     def data_story(z):
-        P.rst28(z, OP_OPEN, P.arm_data_view(z, 3, 10, [0x66]))
+        P.rst28(z, OP_OPEN, P.arm_data_view(z, 3, 10, [0xA6]))
         return P.start_scenario(z, "_s_data")
     for name, s in (("scenario.a_b_a", scen("_s_aba")),
                     ("scenario.a_c_a", scen("_s_cross")),

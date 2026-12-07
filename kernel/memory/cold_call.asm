@@ -120,9 +120,10 @@ kos_cold_call::
 	inc	hl
 	ld	(cold_sp),hl
 	; Phase 3: map target pair only after caller return/pages are in fixed frame.
+	ld	h,b			; frame cursor published; keep second page off stack
 	ld	a,c
 	KOS_DAT_SET KOS_COLD_FIRST_ENTRY
-	ld	a,b
+	ld	a,h
 	KOS_DAT_SET KOS_COLD_FIRST_ENTRY+1
 	ld	a,(cold_a)
 	ld	hl,(cold_hl)

@@ -160,7 +160,7 @@ class TestRtReplay(HwtestReplay):
         # six objects retain their exact pattern, including offset0066h.
         self.assert_nmi_entries(z)
         found = []
-        for page in range(0x40, 0x80):
+        for page in range(0x80, 0x100):
             data = bytes(z.phys[page * 0x2000:(page + 1) * 0x2000])
             for obj in range(6):
                 expected = bytes((at ^ (at >> 8) ^ (obj * 0x35)) & 0xFF for at in range(0x2000))

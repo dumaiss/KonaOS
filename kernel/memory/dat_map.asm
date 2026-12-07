@@ -7,7 +7,7 @@
 ; set (entries 3-4) and the domain's page 0 for a bulk-map span or a
 ; boot entry (entry 0) are installed and put back through them.  Each entry is
 ; written mirror
-; first, then with the wiring-agnostic entry write (KOS_DAT_SET_NEXT,
+; first, then with the full-byte data-bus entry write (KOS_DAT_SET_NEXT,
 ; map_ops.inc), so the mirrors describe the mapping in force or the
 ; one the next OUT installs at every instruction boundary: an interrupt
 ; that saves and restores the mirror between two entries puts back exactly

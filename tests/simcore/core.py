@@ -5,7 +5,7 @@ the board class `z80sim.Machine` whose registers and counters live in the
 C `struct core` (z80core.h) and whose `step()` and `run()` run the C core.  Memory stays the Python bytearrays: the core
 writes through their buffers, so `z.phys[...]` and `z.rd()` see the same
 bytes. The instance keeps its mapper state (16 entries, the
-control bits) in the C struct and the 1 MiB physical array in `z.phys`;
+control bits) in the C struct and the 2 MiB physical array in `z.phys`;
 `z.mapper` is a view that reads and writes that state, and translates
 through the C core.  Ports other than the mapper call the instance's `io_in` /
 `io_out` attributes, so wrappers installed on an instance (the CTC's, a
@@ -99,7 +99,7 @@ class CoreState(ctypes.Structure):
 
 
 # The optional profiler (z80core.h, struct core_prof): only.
-PROF_PHYS = 1 << 20
+PROF_PHYS = 1 << 21
 PROF_CTX_MAX = 16
 PROF_CLASSES = 8
 MASK_OWNER_NMI = PROF_PHYS

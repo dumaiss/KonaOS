@@ -32,9 +32,9 @@ KOS_NUCLEUS_BASE        = 0x2000
 KOS_NUCLEUS_END         = 0xA000
 KOS_NUCLEUS_FIRST_ENTRY = 1
 KOS_NUCLEUS_ENTRIES     = 4
-KOS_SYSTEM_PAGE0        = 0x40
-KOS_NUCLEUS_FIRST_PAGE  = 0x41
-KOS_COMMON_PAGE         = 0x7F
+KOS_SYSTEM_PAGE0        = 0x80
+KOS_NUCLEUS_FIRST_PAGE  = 0x81
+KOS_COMMON_PAGE         = 0xFF
 
 ; The ROM image: 512 KiB, 64 pages.  ROM page L (00h-07h) holds the
 ; linked image's logical page L: 00h the reset and boot view (the
@@ -57,7 +57,7 @@ KOS_ROMFS_STAGING_SIZE  = 128
 KOS_COLD_SETS           = 2
 KOS_COLD_FIRST_ENTRY    = 3
 KOS_COLD_FIRST_ROM_PAGE = 0x03
-KOS_COLD_FIRST_PAGE     = 0x43
+KOS_COLD_FIRST_PAGE     = 0x83
 
 ; The driver domain: resident drivers' logical layout on up to
 ; KOS_DRIVER_DOMAIN_PAGES allocated pages

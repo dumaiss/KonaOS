@@ -39,10 +39,10 @@ MAP = os.path.join(BUILD, "process_test.map")
 LIMIT = 6000000
 
 PAGE = 0x2000
-KERNEL_PAGES = {1: 0x41, 2: 0x42, 3: 0x43, 7: 0x7F}
-NUCLEUS = (0x40, 0x41, 0x42, 0x43, 0x44, 0x7F)
-SYSTEM_PAGE0 = 0x40
-COMMON_PAGE = 0x7F
+KERNEL_PAGES = {1: 0x81, 2: 0x82, 3: 0x83, 7: 0xFF}
+NUCLEUS = (0x80, 0x81, 0x82, 0x83, 0x84, 0xFF)
+SYSTEM_PAGE0 = 0x80
+COMMON_PAGE = 0xFF
 OWNER_FREE, OWNER_NUCLEUS = 0x00, 0x80
 DAT_STATE = 0xEF10                    # memory.inc KOS_DAT_STATE_BASE
 DAT_CACHED = 0xEF21
@@ -148,13 +148,13 @@ class ProcessFixtureCase(unittest.TestCase):
         return self.sym("_kos_dat_images") + 8 * pid
 
     def owners(self, z):
-        return self.kbytes(z, "_kos_page_owner", 64)
+        return self.kbytes(z, "_kos_page_owner", 128)
 
     def free_pages(self, z):
         return self.owners(z).count(OWNER_FREE)
 
     def owned(self, z, pid):
-        return [0x40 + i for i, o in enumerate(self.owners(z))
+        return [0x80 + i for i, o in enumerate(self.owners(z))
                 if o == pid + 1]
 
     # ---- the running program's view (its working bank) ----------------
@@ -267,11 +267,11 @@ class TestPages(ProcessFixtureCase):
         z = self.boot()
         owners = self.owners(z)
         for page in NUCLEUS:
-            self.assertEqual(owners[page - 0x40], OWNER_NUCLEUS)
+            self.assertEqual(owners[page - 0x80], OWNER_NUCLEUS)
         image = self.image(z, 0)
         self.assertEqual(sorted(image[:7]), self.owned(z, 0))
         self.assertEqual(image[7], COMMON_PAGE)
-        self.assertEqual(self.free_pages(z), 64 - len(NUCLEUS) - 7)
+        self.assertEqual(self.free_pages(z), 128 - len(NUCLEUS) - 7)
         self.assert_program_context(z, 0)
         self.assertEqual(cached(z), self.image_addr(0))
         self.assertEqual(self.kword(z, "_kos_dat_running"),
@@ -1119,9 +1119,9 @@ class TestViewPrepareRange(ViewCase):
         one-byte XMEM_READ of a marked page)."""
         marker = bytes([0xA5, page]) + le16(handle)
         self.write_at(z, handle, page * PAGE, 0x0800, marker)
-        for phys in range(0x40, 0x80):
+        for phys in range(0x80, 0x100):
             if bytes(z.phys[phys * PAGE:phys * PAGE + 4]) == marker and \
-                    self.owners(z)[phys - 0x40] == 1:
+                    self.owners(z)[phys - 0x80] == 1:
                 return phys
         self.fail("page %d of %04Xh not found" % (page, handle))
 

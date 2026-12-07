@@ -144,15 +144,16 @@ The CPU puts a 16-bit address on its bus. With translation enabled, the top thre
 flowchart TB
     subgraph Contexts["Logical address spaces"]
         direction LR
-        System["System context<br/>0000h–1FFFh: system/lent page 0<br/>2000h–5FFFh: fixed nucleus<br/>6000h–9FFFh: cold pair or driver<br/>A000h–BFFFh: source window/driver<br/>C000h–DFFFh: destination window/driver<br/>E000h–FFFFh: common page 7Fh"]
-        Working["Working context<br/>0000h–1FFFh: process low page<br/>2000h–5FFFh: primary or zone<br/>6000h–9FFFh: primary or zone<br/>A000h–BFFFh: primary or zone<br/>C000h–DFFFh: primary or zone<br/>E000h–FFFFh: common page 7Fh"]
+        System["System context<br/>0000h–1FFFh: system/lent page 0<br/>2000h–5FFFh: fixed nucleus<br/>6000h–9FFFh: cold pair or driver<br/>A000h–BFFFh: source window/driver<br/>C000h–DFFFh: destination window/driver<br/>E000h–FFFFh: common page FFh"]
+        Working["Working context<br/>0000h–1FFFh: process low page<br/>2000h–5FFFh: primary or zone<br/>6000h–9FFFh: primary or zone<br/>A000h–BFFFh: primary or zone<br/>C000h–DFFFh: primary or zone<br/>E000h–FFFFh: common page FFh"]
     end
     classDef addressMap text-align:left,white-space:nowrap,min-width:340px;
     class System,Working addressMap;
     System --> DAT["LS612 DAT<br/>Selected context translates each logical region"]
     Working --> DAT
     DAT --> ROM["Physical pages 00h–3Fh<br/>512 KiB ROM"]
-    DAT --> SRAM["Physical pages 40h–7Fh<br/>512 KiB SRAM"]
+    DAT --> PMA["Physical pages 40h–7Fh<br/>Absent PMA"]
+    DAT --> SRAM["Physical pages 80h–FFh<br/>1 MiB SRAM"]
 ```
 
 The DAT holds both sets of eight entries. Selecting a context changes which eight are used together. Editing an entry changes the page visible in that region when its context is selected. Both contexts keep their highest region on the same SRAM page. A gate executing there can switch contexts and still fetch its next instruction. Low page-zero stubs at the Z80's fixed entry addresses forward system calls, view changes and NMI into code that survives the transition. The remainder of the two address spaces can serve substantially different purposes.
@@ -163,7 +164,7 @@ Software mirrors record the intended DAT entries. A mapper writes the mirror **b
 
 ### Mapper programming and control
 
-The mapper occupies low I/O ports `00h–0Fh`. The upper Z80 I/O address distinguishes entry writes from control writes; decoding only the low byte is insufficient.
+The mapper occupies low I/O ports `00h–0Fh`. I/O A15 distinguishes entry access (clear) from control access (set), while the control register responds only at low byte `0Fh`. A8–A14 are ignored by the DAT address decode.
 
 | Access | Meaning |
 |---|---|
@@ -171,7 +172,7 @@ The mapper occupies low I/O ports `00h–0Fh`. The upper Z80 I/O address disting
 | Low ports `08h–0Fh`, I/O A15 clear | Write working entries 0–7. |
 | `BC=800Fh`, `OUT (C),A` | Write the memory-control byte. |
 
-Each entry contains a physical page number `00h–7Fh`. An entry write presents that number on both D0–D6 and A8–A14. `OUT (n),A` does this directly: with A=`2Ah`, `OUT (02h),A` addresses port `2A02h`. A register-addressed entry write uses `OUT (C),A` with B equal to A. `OUTI` and `OTIR`, or an unrelated B value, do not put the page number on both sets of lines. The control access instead requires B=`80h`, C=`0Fh`; it is not an entry write.
+Each entry contains a full-byte physical page number `00h–FFh`, carried on D0–D7. The low port byte selects one of the sixteen entries when A15 is clear. A15 set together with low port byte `0Fh` selects the control register; other A15-set mapper-slot writes have no effect. For `OUT (C),A` entry writes, B’s bit 7 must be clear; its lower seven bits do not select physical-page aliases. DAT entry writes and control writes therefore use distinct A15 decode paths. `0F0Fh` still writes entry 15 even with B=C; `800Fh` writes control. `OUT (n),A` drives A on the high address byte, so it cannot generally program an eight-bit entry independently of A15. No extra mapper ports are required.
 
 | Control bit | Meaning |
 |---|---|

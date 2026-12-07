@@ -124,7 +124,7 @@ def _load_image(root, subdir, image_name, map_name):
 
 def driver_physical(z, syms, address):
     """Physical identity from the production driver's eight-page domain."""
-    at = 0x80000 + syms["_kos_driver_domain"]
+    at = 0x100000 + syms["_kos_driver_domain"]
     page = z.phys[at + (address >> 13)]
     return (page << 13) | (address & 0x1FFF)
 
@@ -389,10 +389,10 @@ class Replay:
     def nucleus_address(self, address):
         """Physical SRAM identity of a linked nucleus address, including tags."""
         if address >= 0x16000:
-            return 0x8A000 + address - 0x16000
+            return 0x10A000 + address - 0x16000
         if address >= COMMON_BASE:
-            return 0xFE000 + address - COMMON_BASE
-        return 0x80000 + address
+            return 0x1FE000 + address - COMMON_BASE
+        return 0x100000 + address
 
     def nucleus_bytes(self, z, address, count):
         at = self.nucleus_address(address)

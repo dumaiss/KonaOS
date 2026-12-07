@@ -112,7 +112,7 @@ dat_restore_loaded:
 	ret
 
 ; Macro: DAT_LOAD_ENTRY
-; Loader expansion: n=working slot0..7, HL=image cursor. AF clobbered, HL
+; Loader expansion: n=working slot0..7, HL=image cursor. AF/BC clobbered, HL
 ; unchanged. KOS_DAT_SET writes entry8+n mirror before OUT; caller invalidates
 ; cached identity before all eight expansions and publishes after them. System
 ; mapping and masked IRQs required.
@@ -132,7 +132,7 @@ dat_restore_loaded:
 ; Clobbers:
 ;   AF; preserves HL, BC, DE, IX/IY and alternate registers.
 ; Stack:
-;   One saved HL word beyond CALL frame locally; not a whole-path/NMI
+;   Saved HL/BC words beyond CALL frame locally; not a whole-path/NMI
 ;   maximum.
 ; Mapping:
 ;   Working context must not be selected; image, code, stack remain visible.
@@ -148,6 +148,7 @@ dat_restore_loaded:
 kos_dat_load_working::
 	; Phase 1: retain source identity and invalidate it before writes.
 	push	hl
+	push	bc			; one stable-stack save for the batch
 	xor	a
 	ld	(KOS_DAT_CACHED + 1),a
 	; Phase 2: install all eight slots in order, mirror first.
@@ -167,6 +168,7 @@ kos_dat_load_working::
 	inc	hl
 	DAT_LOAD_ENTRY 7
 	; Phase 3: publish pointer only after final hardware entry write.
+	pop	bc
 	pop	hl
 	ld	(KOS_DAT_CACHED),hl
 	ret

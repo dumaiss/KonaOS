@@ -31,9 +31,9 @@
 #define KOS_NUCLEUS_END             0xA000u
 #define KOS_NUCLEUS_FIRST_ENTRY     1u
 #define KOS_NUCLEUS_ENTRIES         4u
-#define KOS_SYSTEM_PAGE0            0x40u
-#define KOS_NUCLEUS_FIRST_PAGE      0x41u
-#define KOS_COMMON_PAGE             0x7Fu
+#define KOS_SYSTEM_PAGE0            0x80u
+#define KOS_NUCLEUS_FIRST_PAGE      0x81u
+#define KOS_COMMON_PAGE             0xFFu
 
 /* The ROM image: 512 KiB, 64 pages; ROM pages 00h-07h hold the linked
  * image's logical pages and cold set 1, the recovery store follows (see
@@ -53,7 +53,7 @@
 #define KOS_COLD_SETS               2u
 #define KOS_COLD_FIRST_ENTRY        3u
 #define KOS_COLD_FIRST_ROM_PAGE     0x03u
-#define KOS_COLD_FIRST_PAGE         0x43u
+#define KOS_COLD_FIRST_PAGE         0x83u
 
 /* The driver domain: logical driver layout on up to KOS_DRIVER_DOMAIN_PAGES
  * allocated pages, its pages 3-6 mapped at system entries

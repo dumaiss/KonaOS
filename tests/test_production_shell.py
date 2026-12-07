@@ -44,9 +44,9 @@ SYSTEM_IMAGE = "konaos.bin"
 SYSTEM_MAP = "konaos.map"
 
 PAGE = 0x2000
-SET0_PAGES = (0x43, 0x44)       # memory.inc KOS_COLD_FIRST_PAGE, set 0
-FIXED_PAGES = (0x41, 0x42)      # system entries 1-2
-SRAM_FIRST, SRAM_PAGES = 0x40, 0x40
+SET0_PAGES = (0x83, 0x84)       # memory.inc KOS_COLD_FIRST_PAGE, set 0
+FIXED_PAGES = (0x81, 0x82)      # system entries 1-2
+SRAM_FIRST, SRAM_PAGES = 0x80, 0x80
 BOOT_SIO = (b"KonaOS 0.0\r\n"
             b"platform: Zephyr-80\r\n"
             b"kernel entry: OK\r\n"
@@ -294,7 +294,7 @@ class TestIrqTrampoline(ProductionShellCase):
         out = mapper + code.rindex(bytes([0xED, 0x79]))  # OUT (C),A
         at = self.nucleus(self.syms["_kos_driver_domain"])
         domain = bytes(z.phys[at:at + 8])
-        mirror = 0xEF10 - 0xE000 + 0x7F * PAGE     # KOS_DAT_SYSTEM
+        mirror = 0xEF10 - 0xE000 + 0xFF * PAGE     # KOS_DAT_SYSTEM
         seen = {}
 
         def lagging(_step):
@@ -389,8 +389,8 @@ class ProductionCallHarness(ProductionShellCase):
             if self.watch is not None:
                 self.watch(z)
             op, ext = z.rd(z.pc), z.rd(z.pc + 1)
-            if ((op == 0xED and ext & 0xC7 == 0x41 and z.c <= 15) or
-                    (op == 0xD3 and ext <= 15)):
+            if ((op == 0xED and ext & 0xC7 == 0x41 and z.c <= 15 and not z.b & 0x80) or
+                    (op == 0xD3 and ext <= 15 and not z.a & 0x80)):
                 self.dat_writes += 1
             if op == 0xED and ext in (0xA0, 0xA8, 0xB0, 0xB8):
                 pages = (z.mapper.physical(z.hl) >> 13,
@@ -631,7 +631,7 @@ class TestDriverCopyStack(ProductionCallHarness):
                 (callers if m.pc == entry else copy_sps).append(m.sp)
             op, ext = m.rd(m.pc), m.rd(m.pc + 1)
             written = None
-            if op == 0xD3 and ext <= 7:
+            if op == 0xD3 and ext <= 7 and not m.a & 0x80:
                 written = ext                   # OUT (n),A: entry n
             elif op == 0xED and ext & 0xC7 == 0x41 and m.c <= 7 and \
                     m.b < 0x80:
@@ -658,6 +658,96 @@ class TestDriverCopyStack(ProductionCallHarness):
         row = v9958_screen(z.vdp.vram, z.vdp.regs[23])[self.ROW]
         self.assertEqual("".join(cell[0] for cell in row[:len(text)]),
                          text.decode("ascii"))
+
+    def test_driver_copy_irq_rt_overlap_reaches_reserved_high_water(self):
+        """Actual driver copy and IM2 gate plus existing legal RT handler.
+
+        Instrumentation lives on the host. The RT handler is assembled from
+        tests/rt/rt_handler.asm, placed in the owner's common RT region. No
+        test push contributes to measured SP, and no copy executes in IRQ.
+        """
+        import pathlib
+        import subprocess
+        import tempfile
+        z = self.z
+        root = pathlib.Path(HERE).parent
+        with tempfile.TemporaryDirectory() as directory:
+            base = pathlib.Path(directory)
+            subprocess.run(['sdasz80','-o',str(base/'rt.rel'),
+                            str(root/'tests/rt/rt_handler.asm')], check=True)
+            subprocess.run(['sdldz80','-i','-b','_CODE=0xFC10',
+                            str(base/'rt.ihx'),str(base/'rt.rel')], check=True)
+            subprocess.run(['makebin','-s','65536',str(base/'rt.ihx'),
+                            str(base/'rt.bin')], check=True)
+            handler = (base/'rt.bin').read_bytes()[0xFC10:0xFC1C]
+        # Common RT bytes are isolated owner fixture storage, disjoint from
+        # copy scratch/stacks and normal nucleus/common code.
+        self.put(z, 0xFC10, handler)
+        self.put(z, 0xF100, b'\x00\x00')
+        vector = bytes(z.rd(0xEF08+i) for i in range(3))
+        self.put(z, 0xEF08, b'\xC3\x10\xFC')
+        top = self.syms['kos_driver_copy_stack_top']
+        low = self.syms['kos_driver_copy_stack']
+        self.assertEqual(top-low, 18)
+        state = {'minimum':top}
+        text = b'IRQ and RT overlap at the deepest driver copy frame'
+        stream = self.stream(text)
+        self.put(z, self.BUFFER, stream)
+        entry = self.syms['_kos_driver_copy']
+        irq_gate = self.syms['irq_common_entry']
+        def watch(m):
+            if m.pc == entry and m.mapper.physical(m.pc) == self.nucleus(m.pc):
+                state['entry_sp'] = m.sp
+                state['return_pc'] = m.rd(m.sp) | m.rd(m.sp+1)<<8
+                state['entry_windows'] = tuple(m.mapper.entries)
+            if 'irq' not in state and m.sp == top-10 and m.iff1:
+                state['irq'] = m.pc
+                state['windows'] = tuple(m.mapper.entries)
+                state['iff'] = (m.iff1,m.iff2)
+                # The saved caller-SP word immediately below the reservation
+                # is a live lower guard, compared after IRQ/RT return.
+                state['lower_guard'] = bytes(m.rd(low-2+i) for i in range(2))
+                state['upper_guard'] = bytes(m.rd(top+i) for i in range(2))
+                m.assert_int(TestIrqTrampoline.CTC2_VECTOR)
+            if ('irq' in state and 'nmi' not in state and m.pc == irq_gate
+                    and m.sp == top-14):
+                state['nmi'] = m.nmi_count
+                m.nmi_pending = True
+            if ('nmi' in state and 'resumed' not in state and m.pc == state['irq']
+                    and m.sp == top-10 and m.nmi_count == state['nmi']+1):
+                self.assertEqual(tuple(m.mapper.entries),state['windows'])
+                self.assertEqual((m.iff1,m.iff2),state['iff'])
+                self.assertEqual(bytes(m.rd(low-2+i) for i in range(2)),state['lower_guard'])
+                self.assertEqual(bytes(m.rd(top+i) for i in range(2)),state['upper_guard'])
+                state['resumed'] = True
+            if ('resumed' in state and 'copy_returned' not in state and
+                    m.pc == state['return_pc']):
+                self.assertEqual(m.sp,state['entry_sp']+8)
+                self.assertEqual(tuple(m.mapper.entries),state['entry_windows'])
+                state['copy_returned'] = True
+            if low-4 <= m.sp <= top:
+                state['minimum'] = min(state['minimum'],m.sp)
+        self.watch = watch
+        try:
+            status,carry = self.raw_call(self.STDOUT,self.RENDER,self.BUFFER,
+                                        len(stream),self.DESC_IN,enabled=True)
+        finally:
+            self.watch = None
+            self.put(z, 0xEF08, vector)
+        self.assertEqual(carry,0)
+        self.assertGreaterEqual(status,0)
+        self.assertIn('nmi',state)
+        self.assertEqual(z.nmi_count,state['nmi']+1)
+        self.assertEqual(top-state['minimum'],18)
+        self.assertTrue(state.get('resumed'))
+        self.assertTrue(state.get('copy_returned'))
+        self.assertEqual(z.rd(0xF100),1)
+        self.assertTrue(z.iff1 and z.iff2)
+        self.assert_exact()
+        row = v9958_screen(z.vdp.vram,z.vdp.regs[23])[self.ROW]
+        self.assertEqual(''.join(cell[0] for cell in row[:len(text)]),text.decode())
+        print('production driver-copy stack high-water',top-state['minimum'],
+              'IRQ PC',hex(state['irq']),'caller SP',hex(state['entry_sp']))
 
 
 class FileCallHarness(ProductionCallHarness):

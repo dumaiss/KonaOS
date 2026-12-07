@@ -160,6 +160,7 @@ _ipc_irq_trampoline::
 	push	hl			; entries 5, 6
 	ld	hl,(KOS_DAT_SYSTEM + 3)
 	push	hl			; entries 3, 4
+	push	bc			; callback context; fixed ISR stack survives remaps
 	ld	hl,(_kos_driver_domain + 3)
 	ld	a,l
 	KOS_DAT_SET 3
@@ -170,8 +171,7 @@ _ipc_irq_trampoline::
 	KOS_DAT_SET 5
 	ld	a,h
 	KOS_DAT_SET 6
-	ld	h,b
-	ld	l,c			; HL = the context
+	pop	hl			; callback context, balanced before handler
 	; Phase 3 — Run handler only after domain mirror-before-OUT writes.
 	call	ipc_irq_enter
 	pop	hl

@@ -4,7 +4,7 @@
 
 The useful way to think about memory on the Zephyr-80 is to separate three questions that are often interchangeable on a machine with a flat address space: **which bytes exist, who owns them, and which addresses currently expose them?** A Z80 instruction contains, or computes, a sixteen-bit logical address. It does not carry the identity of the physical storage to which that address refers. KonaOS must therefore manage the relationship between a running computation and its current mapping as carefully as it manages allocations.
 
-The operating system does not attempt to make the full megabyte look like one contiguous C heap. Ordinary instructions operate on the visible 64 KiB. Storage beyond that view is reached either by copying data or by temporarily substituting pages into selected logical regions. The system uses the same hardware mechanism to reach ROM, switch between the nucleus and an application, expose resident drivers and overlay parts of a program. Those uses have different lifetimes and constraints, despite being implemented with the same mapper.
+The operating system does not attempt to make the full physical address space look like one contiguous C heap. Ordinary instructions operate on the visible 64 KiB. Storage beyond that view is reached either by copying data or by temporarily substituting pages into selected logical regions. The system uses the same hardware mechanism to reach ROM, switch between the nucleus and an application, expose resident drivers and overlay parts of a program. Those uses have different lifetimes and constraints, despite being implemented with the same mapper.
 
 This chapter follows that mechanism from the hardware upwards. The [execution overview](architecture.md#5-from-shell-to-child-and-back) explains the process lifecycle; the [ABI](abi.md) defines the callable interfaces. Here the concern is what those operations mean for memory visibility and why their ordering matters.
 
@@ -12,12 +12,15 @@ This chapter follows that mechanism from the hardware upwards. The [execution ov
 
 A Z80 logical address has eight 8 KiB regions. The DAT has sixteen slots arranged as two eight-entry contexts: system and working. With mapping enabled, `physical = (page << 13) | (logical & 1FFFh)`. The crossing code selects a context using either the fixed value zero (system) or the physical page number of the working context’s page zero; this identity does not carry a full page map.
 
-| Physical pages | Backing | Capacity |
-|---|---|---|
-| `00h–3Fh` | ROM | 512 KiB |
-| `40h–7Fh` | SRAM | 512 KiB |
+| Physical pages | Physical byte addresses | Backing | Capacity |
+|---|---|---|---|
+| `00h–3Fh` | `000000h–07FFFFh` | ROM | 512 KiB |
+| `40h–7Fh` | `080000h–0FFFFFh` | Absent PMA | 512 KiB address range |
+| `80h–FFh` | `100000h–1FFFFFh` | SRAM | 1 MiB |
 
-ROM has no writable RAM shadow. System entry 7 and working entry 15 both map common SRAM page `7Fh`.
+ROM has no writable RAM shadow. PMA selects no device: hardware read values are unspecified; the simulator contract is `FFh` reads and ignored writes, with strict diagnostics for unexpected access. Strict access detection belongs to validation, not a hardware exception or application capability. MAME models the same three regions; its debugger names PMA explicitly and its physical SRAM share begins at `100000h`. System entry 7 and working entry 15 both map common SRAM page `FFh`.
+
+All eligible SRAM pages form one pool. A page's high bit or value does not change its supported allocation, placement, mapping or copy roles. Nucleus/driver reservations and logical-layout constraints still apply. SRAM's end-exclusive page value is `100h`, so range arithmetic must be wider than a page byte.
 
 ### Translating an address
 
@@ -31,29 +34,30 @@ flowchart TB
     end
     Context["Selected context: system or working"] --> DAT["DAT slot"]
     Region --> DAT
-    DAT --> Page["Physical page: bits 19:13"]
-    Page --> Physical["Physical address: 20 bits"]
+    DAT --> Page["Physical page: bits 20:13"]
+    Page --> Physical["Physical address: 21 bits"]
     Offset -->|Unchanged| Physical
     Physical --> Memory["Physical memory"]
 ```
 
 ```mermaid
 flowchart TB
-    subgraph Space["Physical address space: 1 MiB, high to low"]
-        Common["FE000h–FFFFFh: SRAM page 7Fh, common"]
-        Owned["8E000h–FDFFFh: SRAM pages 47h–7Eh
+    subgraph Space["Physical address space: 2 MiB, high to low"]
+        Common["1FE000h–1FFFFFh: SRAM page FFh, common"]
+        Owned["10E000h–1FDFFFh: SRAM pages 87h–FEh
 Assigned by physical page owner"]
-        Nucleus["80000h–8DFFFh: SRAM pages 40h–46h
+        Nucleus["100000h–10DFFFh: SRAM pages 80h–86h
 System page zero, fixed and cold nucleus"]
+        PMA["80000h–FFFFFh: absent PMA pages 40h–7Fh"]
         ROM["00000h–7FFFFh: ROM pages 00h–3Fh
 Bootstrap, nucleus and recovery store"]
-        Common ~~~ Owned ~~~ Nucleus ~~~ ROM
+        Common ~~~ Owned ~~~ Nucleus ~~~ PMA ~~~ ROM
     end
     classDef address text-align:left;
-    class Common,Owned,Nucleus,ROM address;
+    class Common,Owned,Nucleus,PMA,ROM address;
 ```
 
-For example, logical address `6123h` selects region 3 with offset `0123h`. When system entry 3 contains `43h`, the physical address is `86123h`. If the entry instead contains `45h`, exactly the same logical address reaches `8A123h`. Nothing changes in the instruction that accesses the address. This is what makes it possible for two separately linked cold sets to occupy the same logical range.
+For example, logical address `6123h` selects region 3 with offset `0123h`. When system entry 3 contains `83h`, the physical address is `106123h`. If the entry instead contains `85h`, exactly the same logical address reaches `10A123h`. Nothing changes in the instruction that accesses the address. This is what makes it possible for two separately linked cold sets to occupy the same logical range.
 
 The converse is equally important: two consecutive logical regions can select completely unrelated physical pages. Arithmetic on a logical pointer remains meaningful within a visible range, but one cannot use that arithmetic to infer physical contiguity. A transfer that crosses the end of an 8 KiB page must consult the next page of the appropriate mapping or object.
 
@@ -61,7 +65,7 @@ The converse is equally important: two consecutive logical regions can select co
 
 A context change does not suspend the CPU. After the instruction selecting the new context, the CPU fetches the next instruction at its current PC. A routine that changes mappings must be able to continue executing at that address, and any stack or data it needs must remain reachable as well.
 
-By mapping physical page `7Fh` in the highest region of both contexts, KonaOS creates a place for code and state that survive a complete change of context. The common page is not a privileged protection region. A trusted program can address it, and the mapper does not enforce a distinction between kernel and application mode. Its purpose is continuity of execution, not isolation.
+By mapping physical page `FFh` in the highest region of both contexts, KonaOS creates a place for code and state that survive a complete change of context. The common page is not a privileged protection region. A trusted program can address it, and the mapper does not enforce a distinction between kernel and application mode. Its purpose is continuity of execution, not isolation.
 
 Page zero solves a different problem. The Z80 enters RST and NMI handlers at fixed low addresses, irrespective of the active DAT. Every executable page-zero image needs the appropriate low stubs so that those entries can transfer control to their common destinations. Sharing the high page alone would not be sufficient: the CPU must first reach it from the correct low vector.
 
@@ -69,14 +73,14 @@ Page zero solves a different problem. The Z80 enters RST and NMI handlers at fix
 
 | System entry | Logical extent | Role |
 |---|---|---|
-| 0 | `0000h–1FFFh` | System page zero `40h`, lent to caller/driver page zero for crossings |
-| 1–2 | `2000h–5FFFh` | Fixed nucleus pages `41h–42h`; never remapped |
-| 3–4 | `6000h–9FFFh` | Selected cold pair (`43h–44h` or `45h–46h`) or driver-domain pages |
+| 0 | `0000h–1FFFh` | System page zero `80h`, lent to caller/driver page zero for crossings |
+| 1–2 | `2000h–5FFFh` | Fixed nucleus pages `81h–82h`; never remapped |
+| 3–4 | `6000h–9FFFh` | Selected cold pair (`83h–84h` or `85h–86h`) or driver-domain pages |
 | 5 | `A000h–BFFFh` | Source copy window or driver-domain page |
 | 6 | `C000h–DFFFh` | Destination copy window or driver-domain page |
-| 7 | `E000h–FFFFh` | Common page `7Fh`; never remapped |
+| 7 | `E000h–FFFFh` | Common page `FFh`; never remapped |
 
-The page allocator reserves system page zero, fixed/cold pages and common page. It allocates remaining SRAM pages by owner. Drivers retain nucleus-owned domain pages; process objects and primary pages are released at process exit.
+The page allocator reserves system page zero (`80h`), fixed nucleus (`81h–82h`), both cold sets (`83h–86h`) and common (`FFh`). The 120 pages `87h–FEh` are gross eligible SRAM; later roles such as drivers, processes and objects share that pool. Drivers retain nucleus-owned domain pages; process objects and primary pages are released at process exit.
 
 ### The system context is a working environment, not a permanent flat kernel
 
@@ -84,7 +88,7 @@ The system entries are best understood as windows with distinct responsibilities
 
 | Logical range | System: cold code | System: driver call | Working: process |
 |---|---|---|---|
-| `E000h–FFFFh` | Common page `7Fh` | Common page `7Fh` | Common page `7Fh` |
+| `E000h–FFFFh` | Common page `FFh` | Common page `FFh` | Common page `FFh` |
 | `C000h–DFFFh` | Destination window | Driver hot page | Primary / zone |
 | `A000h–BFFFh` | Source window | Driver hot page | Primary / zone |
 | `8000h–9FFFh` | Cold pair, upper | Driver hot page | Primary / zone |
@@ -196,7 +200,7 @@ The bootstrap copies ROM-backed nucleus pages and constructs stubs before select
 
 ### DAT write ordering
 
-Before a partial or zone update, the mapper invalidates the cached working-image identity. Each DAT entry write stores the software mirror before executing the OUT that changes the hardware. The [mirror transition](#the-mirror-describes-intent-before-completion) below shows why these steps cannot be treated as one atomic operation.
+Before a partial or zone update, the mapper invalidates the cached working-image identity. Each DAT entry write stores the full-byte software mirror before executing `OUT (C),A` with B bit 7 clear; B is selected independently of the page byte. `0F0Fh` writes entry 15; `800Fh` writes control. Each hardware write follows the mirror store. The [mirror transition](#the-mirror-describes-intent-before-completion) below shows why these steps cannot be treated as one atomic operation.
 
 The cache identifies a complete eight-entry working image. Its identity is published only after a complete image load or a return to the home mapping with no active zones. A partial update must not leave an old complete-image identity usable.
 
@@ -218,6 +222,8 @@ For a runtime object, any open referring view produces `EBUSY` before prepared d
 
 Raw copies map fixed windows, split at page boundaries and leave ordinary window mappings changed. Driver copies use private fixed scratch and stack, saving and restoring the windows before restoring caller SP. The [copy-window example](#copy-windows-accessing-two-physical-pages-without-moving-the-cpu) below shows how the two windows select source and destination independently.
 
+The private nine-byte raw request carries separate source-direct, source-zero and destination-direct flags. Its two page bytes remain unsigned physical page identities, including `80h` and `FFh`; neither page value is a copy-operation sentinel. Page-list wrappers choose the operation kind explicitly and retain the existing chunking/windows. This representation is private to the nucleus and does not change executable records or the SDK/public ABI.
+
 Raw in-page chunk primitives require nonzero lengths and their documented bounds. Zero-fill with length zero underflows; the page-list wrappers explicitly accept zero.
 
 ### Cold-set calls: making a limited window reusable
@@ -227,17 +233,17 @@ The fixed nucleus cannot contain every loader, filesystem and management operati
 ```mermaid
 sequenceDiagram
     participant Set0 as Cold set 0
-    participant Fixed as Fixed veneer (pages 41h, 42h)
+    participant Fixed as Fixed veneer (pages 81h, 82h)
     participant Set1 as Cold set 1
-    Note over Set0,Set1: Before call: entries 3–4 map pages 43h, 44h
+    Note over Set0,Set1: Before call: entries 3–4 map pages 83h, 84h
     Set0->>Fixed: Call cold set 1
     Fixed->>Fixed: Save pair and return PC
-    Fixed->>Fixed: Map pages 45h, 46h at entries 3–4
+    Fixed->>Fixed: Map pages 85h, 86h at entries 3–4
     Fixed->>Set1: Execute callee
     Set1->>Fixed: Return
-    Fixed->>Fixed: Restore pages 43h, 44h at entries 3–4
+    Fixed->>Fixed: Restore pages 83h, 84h at entries 3–4
     Fixed->>Set0: Resume caller
-    Note over Set0,Set1: Entries 1–2 retain pages 41h, 42h throughout
+    Note over Set0,Set1: Entries 1–2 retain pages 81h, 82h throughout
 ```
 
 The veneer resides outside the window. It retains the caller's mapping and return information in a bounded frame, switches the pair and calls the target. On the way back it restores the pair before returning to the old address. The limit is **eight outstanding cold-call frames** (`COLD_DEPTH` in [cold_call.asm](../kernel/memory/cold_call.asm)). Each nested veneer call uses one frame; attempting a ninth call panics. Cold data has the same visibility restriction as cold code: an address into the old set may silently designate unrelated bytes in the new one. A cross-set call must therefore use stable data rather than export an ordinary pointer into a displaced set. A call from a driver has a stronger restriction because it occupies the cold window itself.

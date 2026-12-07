@@ -39,9 +39,9 @@ LIMIT = 4000000
 PAGE = 0x2000
 DAT_STATE = 0xEF10
 DAT_CACHED = 0xEF21
-KERNEL_PAGES = {1: 0x41, 2: 0x42, 7: 0x7F}
+KERNEL_PAGES = {1: 0x81, 2: 0x82, 7: 0xFF}
 PROCESS_PID = 1
-PROCESS_IMAGE = (0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x7F)
+PROCESS_IMAGE = (0x90, 0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0xFF)
 CTL_WORKING = 0x03
 CTC3_VECTOR = 0x06
 NMI_STUB = bytes([0xC3, 0x08, 0xEF])
@@ -62,10 +62,10 @@ EXEC_ZONES = (zone(USE_CODE, 4, 2), zone(USE_CODE, 3, 1),
 STORY_ZONES = (zone(USE_DATA, 2, 5), 0, 0, 0)
 
 # Program tags (the link's 64 KiB slice) -> (logical base, first page).
-SEGMENTS = {1: (0x8000, 0x60), 2: (0x8000, 0x62), 3: (0x6000, 0x64)}
+SEGMENTS = {1: (0x8000, 0xA0), 2: (0x8000, 0xA2), 3: (0x6000, 0xA4)}
 SEGMENT_ZONE = {1: 1, 2: 1, 3: 2}
 SEGMENT_OBJECT = {1: 1, 2: 2, 3: 3}
-DATA_PAGES = (0x66, 0x67, 0x68, 0x69, 0x6A)
+DATA_PAGES = (0xA6, 0xA7, 0xA8, 0xA9, 0xAA)
 
 OP_OPEN, OP_CLOSE, OP_ENTER, OP_LEAVE, OP_REPLACE = 1, 2, 3, 4, 5
 EINVAL, EBUSY, ENOSPC = 0x02, 0x04, 0x06
@@ -91,12 +91,12 @@ def hardware(z):
 
 
 def mirror(z):
-    base = 0x7F * PAGE | (DAT_STATE & 0x1FFF)
+    base = 0xFF * PAGE | (DAT_STATE & 0x1FFF)
     return tuple(z.phys[base:base + 17])
 
 
 def cached(z):
-    base = 0x7F * PAGE | (DAT_CACHED & 0x1FFF)
+    base = 0xFF * PAGE | (DAT_CACHED & 0x1FFF)
     return z.phys[base] | (z.phys[base + 1] << 8)
 
 

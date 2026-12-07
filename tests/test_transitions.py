@@ -50,12 +50,12 @@ MAP = os.path.join(BUILD, "transitions_test.map")
 LIMIT = 4000000
 
 PAGE = 0x2000
-COMMON = 0x7F * PAGE                  # physical base of the common page
-PROCESS_PAGE0 = 0x50
+COMMON = 0xFF * PAGE                  # physical base of the common page
+PROCESS_PAGE0 = 0x90
 PROCESS_PID = 1                       # transitions_test.asm PROCESS_PID
-SYSTEM_PAGE0 = 0x40
-PROCESS_IMAGE = [0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x7F]
-SYSTEM_IMAGE = [0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x7F]
+SYSTEM_PAGE0 = 0x80
+PROCESS_IMAGE = [0x90, 0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0xFF]
+SYSTEM_IMAGE = [0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0xFF]
 DAT_STATE = 0xEF10                    # memory.inc KOS_DAT_STATE_BASE
 DAT_CACHED = 0xEF21
 CTL_SYSTEM, CTL_WORKING = 0x02, 0x03
@@ -64,14 +64,14 @@ P_TALLY = 0x0180
 CTC3_VECTOR = 0x06
 NMI_STUB = bytes([0xC3, 0x08, 0xEF])  # JP KOS_RT_VECTOR
 
-KERNEL_DATA_PAGE = 0x42              # _DATA at 4000h, system entry 2
+KERNEL_DATA_PAGE = 0x82              # _DATA at 4000h, system entry 2
 # Views (kernel/memory/view.h): zone 1 of the process is pages 4-5
 # (working entries 12-13), clear of its code (page 3) and stack (page 2).
 ZONE_PLAN = 0x40 | (2 << 3) | 4
 ZONE_ENTRY = 12
 VIEW_SIZE = 13
 VIEW_A, VIEW_B = (2 << 3) | 3, (5 << 3) | 1
-PAGES_A, PAGES_B = (0x60, 0x61), (0x62, 0x63)
+PAGES_A, PAGES_B = (0xA0, 0xA1), (0xA2, 0xA3)
 OP_OPEN, OP_CLOSE = 1, 2
 EINVAL, EBUSY = 0x02, 0x04
 VIEW_OPEN = 0x80
@@ -274,11 +274,11 @@ class TestGate(BoardCase):
 
     def test_a_remapped_working_entry_survives_the_call(self):
         z = self.boot()
-        z.a = 0x5A
+        z.a = 0x9A
         z.pc = self.sym("p_remap")
         self.run_to(z, "p_remap_done")
         remapped = list(PROCESS_IMAGE)
-        remapped[5] = 0x5A
+        remapped[5] = 0x9A
         self.assertEqual(list(hardware(z)[8:16]), remapped)
         self.assertEqual(cached(z) >> 8, 0)      # no image matches it
         for number in (SYS_LOAD, SYS_NOP, SYS_LOAD):
@@ -338,11 +338,11 @@ class TestIrq(BoardCase):
         # The nested system context: the caller has a working entry
         # remapped, the body system entry 4; the IRQ returns into both.
         z = self.boot()
-        z.a = 0x5A
+        z.a = 0x9A
         z.pc = self.sym("p_remap")
         self.run_to(z, "p_remap_done")
-        z.phys[0x48 * PAGE] = 0xC4
-        z.phys[self.page0(ARGS)] = 0x48
+        z.phys[0x88 * PAGE] = 0xC4
+        z.phys[self.page0(ARGS)] = 0x88
         self.set_regs(z, 5)
         z.a, z.h, z.l = SYS_REMAP, ARGS >> 8, ARGS & 0xFF
         z.pc = self.sym("p_call")
@@ -351,7 +351,7 @@ class TestIrq(BoardCase):
         working = hardware(z)[8:16]
         self.run_to(z, "sys_remap_mapped")
         inside = snapshot(z)
-        self.assertEqual(z.mapper.entries[4], 0x48)
+        self.assertEqual(z.mapper.entries[4], 0x88)
         self.take_irq(z)
         self.run_to(z, "sys_remap_mapped")
         self.assertEqual(snapshot(z)[1:], inside[1:])
@@ -359,7 +359,7 @@ class TestIrq(BoardCase):
         self.assert_preserved(z, before)
         self.assertEqual((z.h << 8 | z.l), 0xC4)
         self.assertEqual(hardware(z)[8:16], working)
-        self.assertEqual(z.mapper.entries[4], 0x44)
+        self.assertEqual(z.mapper.entries[4], 0x84)
         self.assertEqual(mirror(z), hardware(z))
 
 
@@ -448,6 +448,38 @@ class TestViews(BoardCase):
     def zone(self, z):
         return hardware(z)[ZONE_ENTRY:ZONE_ENTRY + 2]
 
+    def test_every_legal_view_suffix_start_and_count(self):
+        # Same home pages keep the fixture's code/stack mapped while every
+        # validated suffix range must still issue its complete set of writes.
+        for first in range(1, 7):
+            for count in range(1, 8-first):
+                with self.subTest(first=first, count=count):
+                    z = self.boot()
+                    row = self.kdata("_kos_zone_state", 8 * PROCESS_PID)
+                    z.phys[row:row+8] = bytes([0x40 | count << 3 | first]) + bytes(7)
+                    view = 9
+                    at = self.kdata("_kos_views", VIEW_SIZE)
+                    pages = PROCESS_IMAGE[first:first+count]
+                    z.phys[at:at+VIEW_SIZE] = (bytes([1, PROCESS_PID, 1, 0, 0,
+                                                     8+first, count]) +
+                                              bytes(pages) + bytes(6-count))
+                    for op in (OP_OPEN, OP_CLOSE):
+                        z.hl = op << 8 | view
+                        z.pc = self.sym("p_view")
+                        end = self.sym("p_view_done")
+                        written = []
+                        for _ in range(2000):
+                            if z.pc == end:
+                                break
+                            if z.rd(z.pc) == 0xED and z.rd(z.pc+1) == 0x79 and z.c < 16 and not z.b & 0x80:
+                                written.append(z.c)
+                            z.step()
+                        else:
+                            self.fail("view suffix did not finish")
+                        self.assertFalse(z.f & 1)
+                        self.assertEqual(written, list(range(8+first, 8+first+count)))
+                        self.assertEqual(mirror(z), hardware(z))
+
     def test_open_and_close_change_only_the_zone_entries(self):
         z = self.boot()
         self.arm_views(z)
@@ -491,9 +523,9 @@ class TestViews(BoardCase):
         view = (7 << 3) | 2
         at = self.kdata("_kos_views", 7 * VIEW_SIZE)
         z.phys[at:at + VIEW_SIZE] = (bytes([2, PROCESS_PID, 2, 0, 0, 9, 1,
-                                            0x64]) + bytes(5))
+                                            0xA4]) + bytes(5))
         self.view_op(z, OP_OPEN, view)
-        self.assertEqual(hardware(z)[9], 0x64)
+        self.assertEqual(hardware(z)[9], 0xA4)
         self.assertEqual(cached(z) >> 8, 0)
         self.view_op(z, OP_CLOSE, view)
         self.assertEqual(hardware(z)[9], PROCESS_IMAGE[1])
@@ -552,17 +584,17 @@ class TestNmiInjection(BoardCase):
         return lambda z: z.pc == end
 
     def seq_remap_load(self, z):
-        z.a = 0x5A
+        z.a = 0x9A
         z.pc = self.sym("p_remap")
         self.run_to(z, "p_remap_done")
         return self.seq_gate(z, SYS_LOAD)
 
     def seq_remap(self, z):
-        z.phys[self.page0(ARGS)] = 0x48
+        z.phys[self.page0(ARGS)] = 0x88
         return self.seq_gate(z, SYS_REMAP)
 
     def seq_working_remap(self, z):
-        z.a = 0x5B
+        z.a = 0x9B
         z.pc = self.sym("p_remap")
         end = self.sym("p_remap_done")
         return lambda z: z.pc == end
@@ -792,7 +824,7 @@ class ExecCase(unittest.TestCase):
         self.assertEqual(self.P.rst28(z, op, value, e=e), (1, error, 0))
         self.assertEqual(self.P.kernel_state(z), before)
 
-    def story_view(self, z, pages=(0x66,), index=15, gen=1):
+    def story_view(self, z, pages=(0xA6,), index=15, gen=1):
         """A prepared DATA view of the story zone (page 2)."""
         return self.P.arm_data_view(z, STORY, 10, list(pages), index, gen)
 
@@ -880,7 +912,7 @@ class TestExecVeneers(ExecCase):
         z = self.P.boot()
         self.P.start_fragment(z, "p_v16")
         while not (z.pc == self.P.p("_a16") and
-                   z.mapper.entries[12] == 0x60):
+                   z.mapper.entries[12] == 0xA0):
             z.step()
         frame = self.frame_stack(z)
         self.assertEqual(len(frame), 3)
@@ -894,7 +926,7 @@ class TestExecVeneers(ExecCase):
         sp = z.sp
         self.P.start_scenario(z, "_s_banked")
         while not (z.pc == self.P.p("_bk_a32") and
-                   z.mapper.entries[12] == 0x60):
+                   z.mapper.entries[12] == 0xA0):
             z.step()
         caller_sp = z.sp + 5
         self.assertEqual(z.rd(z.sp + 2), self.P.tops(z)[0])
@@ -956,7 +988,7 @@ class TestExecRecursion(ExecCase):
         z = self.P.boot()
         done = self.P.start_scenario(z, "_s_aba")
         self.assertEqual(self.pages_run(z, done),
-                         [0x60, 0x62, 0x60, 0x62, 0x60])
+                         [0xA0, 0xA2, 0xA0, 0xA2, 0xA0])
         self.assertEqual(self.P.pword(z, "_r16"), 0x1111)
         self.assertEqual(self.byte(z, "_xp_ran"), RAN_A | RAN_B)
         self.assert_clean(z)
@@ -980,8 +1012,8 @@ class TestExecRecursion(ExecCase):
         while z.pc != self.P.p("p_done"):
             if z.pc == self.P.p("_a_leaf"):
                 # C (zone 2) stays shown while A runs again in zone 1.
-                both = (z.mapper.entries[11] == 0x64 and
-                        z.mapper.entries[12] == 0x60)
+                both = (z.mapper.entries[11] == 0xA4 and
+                        z.mapper.entries[12] == 0xA0)
             z.step()
         self.assertTrue(both)
         self.assertEqual(self.P.pword(z, "_r16"), 0x2111)
@@ -1028,7 +1060,7 @@ class TestExecRefusals(ExecCase):
                       0x80 | 1, data):
             with self.subTest(view=value):
                 self.refused(z, OP_ENTER, value, EINVAL)
-        foreign = self.P.arm_data_view(z, 1, 12, [0x60, 0x55], index=14,
+        foreign = self.P.arm_data_view(z, 1, 12, [0xA0, 0x95], index=14,
                                        pid=OTHER_PID)
         self.P.kput(z, "_kos_views", bytes([(foreign & 7) | 0x88]),
                     13 * (foreign >> 3))
@@ -1069,7 +1101,7 @@ class TestExecRefusals(ExecCase):
         self.refused(z, OP_LEAVE, inner, EBUSY)            # in a handler
         self.P.kput(z, "_kos_event_in_handler", b"\x00", xpsim.PROCESS_PID)
         self.assertEqual(self.P.rst28(z, OP_LEAVE, inner)[0], 0)
-        self.assertEqual(hardware(z)[12:14], (0x60, 0x55))  # A again
+        self.assertEqual(hardware(z)[12:14], (0xA0, 0x95))  # A again
         self.assertEqual(self.P.rst28(z, OP_LEAVE, outer)[0], 0)
         self.refused(z, OP_LEAVE, outer, EINVAL)           # left already
         self.assert_clean(z)
@@ -1147,15 +1179,15 @@ class TestExecViews(ExecCase):
         written, (carry, cookie) = self.writes(z, OP_ENTER,
                                                self.P.views[1])
         self.assertEqual((carry, written), (0, [12, 13]))
-        self.assertEqual(hardware(z)[10:14], (0x66, 0x53, 0x60, 0x55))
+        self.assertEqual(hardware(z)[10:14], (0xA6, 0x93, 0xA0, 0x95))
         written, result = self.writes(z, OP_ENTER, self.P.views[3])
         self.assertEqual(written, [11])
-        self.assertEqual(hardware(z)[10:14], (0x66, 0x64, 0x60, 0x55))
+        self.assertEqual(hardware(z)[10:14], (0xA6, 0xA4, 0xA0, 0x95))
         written, result = self.writes(z, OP_LEAVE, result[1])
         self.assertEqual(written, [11])
         written, result = self.writes(z, OP_LEAVE, cookie)
         self.assertEqual((result, written), ((0, 0), [12, 13]))
-        self.assertEqual(hardware(z)[10:14], (0x66, 0x53, 0x54, 0x55))
+        self.assertEqual(hardware(z)[10:14], (0xA6, 0x93, 0x94, 0x95))
 
     def test_a_data_view_keeps_the_identity_dropped_across_activations(self):
         """Identity is the running image only when no zone has a top: a
@@ -1173,13 +1205,13 @@ class TestExecViews(ExecCase):
 
     def test_an_overlay_reads_a_data_view_and_makes_a_syscall(self):
         z = self.P.boot()
-        z.phys[0x66 * xpsim.PAGE] = 0x5A
+        z.phys[0xA6 * xpsim.PAGE] = 0x5A
         view = self.story_view(z)
         self.P.rst28(z, OP_OPEN, view)
         self.P.scenario(z, "_s_data")
         self.assertEqual(self.P.pword(z, "_r16"), 0x015A)
         self.assertEqual(self.P.tops(z), bytes([0, 0, view, 0]))
-        self.assertEqual(hardware(z)[10:14], (0x66, 0x53, 0x54, 0x55))
+        self.assertEqual(hardware(z)[10:14], (0xA6, 0x93, 0x94, 0x95))
         self.P.rst28(z, OP_CLOSE, view)
         self.assert_clean(z)
 
@@ -1196,9 +1228,9 @@ class TestExecViews(ExecCase):
 
     def test_replace_swaps_the_top_and_writes_its_zone_once(self):
         z = self.P.boot()
-        below = self.story_view(z, (0x67,), index=13)
-        old = self.story_view(z, (0x68,), index=14)
-        new = self.story_view(z, (0x69,), index=15)
+        below = self.story_view(z, (0xA7,), index=13)
+        old = self.story_view(z, (0xA8,), index=14)
+        new = self.story_view(z, (0xA9,), index=15)
         self.P.rst28(z, OP_OPEN, below)
         self.P.rst28(z, OP_OPEN, old)
         before = hardware(z)
@@ -1206,7 +1238,7 @@ class TestExecViews(ExecCase):
         self.assertEqual((result, written), ((0, 0), [10]))
         changed = [r for r in range(17) if hardware(z)[r] != before[r]]
         self.assertEqual(changed, [10])
-        self.assertEqual(hardware(z)[10], 0x69)
+        self.assertEqual(hardware(z)[10], 0xA9)
         pool = self.P.views_pool(z)
         rec = lambda v: pool[13 * (v >> 3):13 * (v >> 3) + 13]
         self.assertEqual(rec(old)[0], old & 7)               # closed
@@ -1214,16 +1246,16 @@ class TestExecViews(ExecCase):
         self.assertEqual(rec(new)[3], below)                  # below kept
         self.assertEqual(self.P.tops(z)[2], new)
         self.assertEqual(self.P.rst28(z, OP_CLOSE, new)[0], 0)
-        self.assertEqual(hardware(z)[10], 0x67)
+        self.assertEqual(hardware(z)[10], 0xA7)
         self.assertEqual(self.P.rst28(z, OP_CLOSE, below)[0], 0)
         self.assert_clean(z)
 
     def test_replace_refuses_before_anything_changes(self):
         z = self.P.boot()
-        va = self.story_view(z, (0x67,), index=12)
-        vb = self.story_view(z, (0x68,), index=13)
-        vc = self.story_view(z, (0x69,), index=14)
-        foreign = self.P.arm_data_view(z, STORY, 10, [0x6A], index=11,
+        va = self.story_view(z, (0xA7,), index=12)
+        vb = self.story_view(z, (0xA8,), index=13)
+        vc = self.story_view(z, (0xA9,), index=14)
+        foreign = self.P.arm_data_view(z, STORY, 10, [0xAA], index=11,
                                        pid=OTHER_PID)
         self.P.rst28(z, OP_OPEN, va)
         self.P.rst28(z, OP_OPEN, vb)
@@ -1245,9 +1277,9 @@ class TestExecViews(ExecCase):
 
     def test_a_handler_replaces_only_its_own_views(self):
         z = self.P.boot()
-        va = self.story_view(z, (0x67,), index=12)
-        vb = self.story_view(z, (0x68,), index=13)
-        vc = self.story_view(z, (0x69,), index=14)
+        va = self.story_view(z, (0xA7,), index=12)
+        vb = self.story_view(z, (0xA8,), index=13)
+        vc = self.story_view(z, (0xA9,), index=14)
         self.P.rst28(z, OP_OPEN, va)
         self.P.kput(z, "_kos_event_in_handler", b"\x01", xpsim.PROCESS_PID)
         self.refused(z, OP_REPLACE, vb, EINVAL, e=va)
@@ -1256,7 +1288,7 @@ class TestExecViews(ExecCase):
         pool = self.P.views_pool(z)
         self.assertEqual(pool[13 * (vc >> 3)] & 0xC0, 0xC0)
         self.assertEqual(pool[13 * (vc >> 3) + 3], va)
-        self.assertEqual(hardware(z)[10], 0x69)
+        self.assertEqual(hardware(z)[10], 0xA9)
 
 
 class TestExecLifetime(ExecCase):
@@ -1307,8 +1339,8 @@ class ExecInjectionCase(ExecCase):
             return P.start_fragment(z, "p_rst", hl=(OP_LEAVE << 8) | c)
 
         def replace(z):
-            old = self.story_view(z, (0x67,), index=14)
-            new = self.story_view(z, (0x68,), index=15)
+            old = self.story_view(z, (0xA7,), index=14)
+            new = self.story_view(z, (0xA8,), index=15)
             P.rst28(z, OP_OPEN, old)
             return P.start_fragment(z, "p_rst", hl=(OP_REPLACE << 8) | new,
                                     de=old)

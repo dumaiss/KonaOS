@@ -2,7 +2,7 @@
  * (z80core.c lists where they differ from silicon), block instructions
  * as one step costed up front, the T-state tables (handed in by Python),
  * IM2 interrupts, HALT and the EI delay, the Zephyr-80 mapper
- * (LS612 DAT, a 1 MiB physical array, the mapper's I/O decode) and the
+ * (LS612 DAT, a 2 MiB physical array, the mapper's I/O decode) and the
  * CTC.  Every other port, and the V9958
  * frame clock, call back into Python.  tests/simcore/core.py is the
  * ctypes side; struct layouts here and there must match.
@@ -57,7 +57,7 @@ struct core_ctc {
  * that instruction's physical address, the handler's entry for an IRQ
  * acceptance, MASK_OWNER_NMI for an NMI's) and ends at the step that sets
  * it.  tests/simcore/core.py's ProfState mirrors the layout. */
-#define PROF_PHYS (1 << 20)
+#define PROF_PHYS (1 << 21)
 #define PROF_CTX_MAX 16
 #define PROF_CLASSES 8
 #define MASK_OWNER_NMI PROF_PHYS
@@ -138,11 +138,12 @@ struct core {
 	int64_t rt_acc;
 	int64_t rt_ticks;
 	int64_t nmi_count;
-	/* 16 DAT entries and one 1 MiB physical array:
-	 * 00000h-7FFFFh ROM, 80000h-FFFFFh SRAM. */
+	/* 16 DAT entries and one 2 MiB physical array:
+	 * 000000h-07FFFFh ROM, 080000h-0FFFFFh absent PMA,
+	 * 100000h-1FFFFFh SRAM. */
 	int32_t dat_bank;
 	int32_t map_enable;
-	int32_t dat_strict;  /* nonzero: an entry write's data must be A8-A14 */
+	int32_t dat_strict;  /* nonzero: diagnose actual absent PMA accesses */
 	int32_t dat[16];
 	uint8_t *phys;
 	int64_t phys_len;
@@ -155,7 +156,7 @@ int core_accept(struct core *c);
 void core_clock(struct core *c, int64_t tstates);
 int core_rd(struct core *c, int addr);
 void core_wr(struct core *c, int addr, int v);
-/*: the 20-bit physical address backing logical address `la`. */
+/*: the 21-bit physical address backing logical address `la`. */
 int core_translate(struct core *c, int la);
 
 /* Run up to `limit` iterations of: [stop check] step.

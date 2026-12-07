@@ -40,10 +40,10 @@ ITEMS = (
       "test_decoder.TestTranslation.test_code_runs_across_a_bank_switch_from_mapped_memory",
       "test_boot.TestBoot.test_payload_runs_from_the_common_page",
       "test_transitions.TestNmiInjection.test_an_nmi_after_every_instruction")),
-    (5, "Normal OUT (n),A mapper writes honor the actual Z80 upper I/O "
-        "address byte; the 800Fh control write never alters a DAT entry.",
+    (5, "Full-byte DAT entry writes require A15 clear and allow A8-A14 "
+        "aliases; the 800Fh control write never alters a DAT entry.",
      ("test_decoder.TestPortDecode",
-      "test_decoder.TestStrictEntryWrites")),
+      "test_decoder.TestStrictAccesses")),
     (6, "ROM reads, ignored ROM writes, SRAM writes and explicit ROM-to-RAM "
         "boot copying follow the physical memory map.",
      ("test_decoder.TestReset.test_pass_mode_shows_the_first_64k_of_rom",

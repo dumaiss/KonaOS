@@ -7,7 +7,7 @@
 /* Zephyr-80 hardware constants (C visible): the LS612 DAT mapper
  * (architecture 2.7.2, 2.7.4).
  *
- * Sixteen 7-bit entries, the system bank (entries 0-7) and the working
+ * Sixteen 8-bit entries, the system bank (entries 0-7) and the working
  * bank (entries 8-15), each translating one 8 KiB logical page; the
  * control register selects the bank and enables mapping.  Peripheral
  * constants below name the supported SIO, CTC, IOC, sound and video cards.
@@ -19,12 +19,14 @@
 
 /* --- Mapper ports --- */
 
-/* Entry n is written at low I/O port n with I/O A15 = 0, the page on both
- * D0-D6 and A8-A14 (the entry inputs' wiring is open). */
+/* Entry n is written with I/O A15 = 0; D0-D7 carry the page. A8-A14 are
+ * ignored by the DAT address decode. */
 #define KOS_DAT_SYSTEM_PORT         0x00u
 #define KOS_DAT_WORKING_PORT        0x08u
-/* The control register: the 16-bit port 800Fh (A15 = 1, low byte 0Fh). */
+/* A15 selects control access; low byte 0Fh selects the control register. */
 #define KOS_DAT_CONTROL_PORT        0x800Fu
+#define KOS_DAT_ENTRY_SELECT_MASK   0x8000u
+#define KOS_DAT_ADDRESS_ALIAS_MASK  0x7F00u
 
 /* --- Control register --- */
 
@@ -38,11 +40,13 @@
 #define KOS_DAT_ENTRIES             8u
 #define KOS_DAT_PAGE_SHIFT          13u
 #define KOS_DAT_PAGE_SIZE           0x2000u
-#define KOS_DAT_PAGE_MASK           0x7Fu
+#define KOS_DAT_PAGE_MASK           0xFFu
 #define KOS_DAT_ROM_FIRST           0x00u /* 00h-3Fh: the 512 KiB ROM */
 #define KOS_DAT_ROM_PAGES           0x40u
-#define KOS_DAT_SRAM_FIRST          0x40u /* 40h-7Fh: the 512 KiB SRAM */
-#define KOS_DAT_SRAM_PAGES          0x40u
+#define KOS_DAT_PMA_FIRST           0x40u /* 40h-7Fh: absent physical memory */
+#define KOS_DAT_PMA_PAGES           0x40u
+#define KOS_DAT_SRAM_FIRST          0x80u /* 80h-FFh: the 1 MiB SRAM */
+#define KOS_DAT_SRAM_PAGES          0x80u
 
 /* --- I/O ports --- */
 

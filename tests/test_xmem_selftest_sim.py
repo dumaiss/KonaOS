@@ -49,9 +49,24 @@ CHILD_LINES = ["xmem-child: begin\r\n", "xmem-child: own memory\r\n",
                "xmem-child: PASS\r\n"] * 2
 
 # Every outcome the parent's program reaches, in order.
-OUTCOMES = ['startup-version', 'startup-tail', 'console-write', 'anchor-alloc', 'anchor-info', 'alloc-zero-rejected', 'alloc-flags-rejected', 'alloc-mappable-rejected', 'alloc-oversized', 'size-1', 'size-8191', 'size-8192', 'size-8193', 'boundary-first', 'boundary-last', 'boundary-slot', 'whole-object', 'range-read-end', 'range-read-straddle', 'range-write-end', 'range-offset', 'range-buffer', 'stale-free', 'stale-reused', 'stale-read-live', 'stale-info-live', 'largest-alloc', 'largest-head', 'largest-tail', 'largest-whole', 'no-zeroing', 'multi-alloc', 'multi-contents', 'multi-distinct', 'fill-pages', 'exhaustion-pages', 'scattered-alloc', 'scattered-whole', 'exhaustion-16k-count', 'exhaustion-16k', 'exhaustion-16k-refill', 'objects-32', 'objects-33-refused', 'objects-handles', 'objects-reuse', 'objects-stale', 'view-prepare', 'view-second', 'view-past-object', 'aperture-open', 'aperture-direct', 'aperture-xmem-read', 'identity-write', 'identity-read', 'exec-status', 'exec-view-restored', 'exec-parent-object-intact', 'exec-child-released', 'view-replace', 'aperture-close', 'far-program-status', 'far-program-released', 'hold-anchors']
+OUTCOMES = ['startup-version', 'startup-tail', 'console-write', 'anchor-alloc', 'anchor-info', 'alloc-zero-rejected', 'alloc-flags-rejected', 'alloc-mappable-rejected', 'alloc-oversized', 'size-1', 'size-8191', 'size-8192', 'size-8193', 'boundary-first', 'boundary-last', 'boundary-slot', 'whole-object', 'range-read-end', 'range-read-straddle', 'range-write-end', 'range-offset', 'range-buffer', 'stale-free', 'stale-reused', 'stale-read-live', 'stale-info-live', 'largest-alloc', 'largest-head', 'largest-tail', 'largest-whole', 'no-zeroing', 'multi-alloc', 'multi-contents', 'multi-distinct', 'pool-spare-slot', 'pool-all-pages', 'pool-page-refusal', 'pool-patterns', 'pool-fragmented', 'pool-recovered', 'pool-all-pages', 'pool-page-refusal', 'pool-patterns', 'pool-fragmented', 'pool-recovered', 'fill-pages', 'exhaustion-pages', 'scattered-alloc', 'scattered-whole', 'exhaustion-16k-count', 'exhaustion-16k', 'exhaustion-16k-refill', 'objects-32', 'objects-33-refused', 'objects-handles', 'objects-reuse', 'objects-stale', 'view-prepare', 'view-second', 'view-past-object', 'aperture-open', 'aperture-direct', 'aperture-xmem-read', 'identity-write', 'identity-read', 'exec-status', 'exec-view-restored', 'exec-parent-object-intact', 'exec-child-released', 'view-replace', 'aperture-close', 'far-program-status', 'far-program-released', 'hold-anchors']
 
 CHECKS = len(OUTCOMES)
+
+# The target's `stage` option skips its stage==0 object-limit block and
+# separately launched far-program block; hwtest runs far as its next stage.
+# Keep the standalone74 and staged67 summaries tied to named outcomes.
+BOOT_ONLY_OUTCOMES = frozenset(('objects-32', 'objects-33-refused',
+                               'objects-handles', 'objects-reuse',
+                               'objects-stale', 'far-program-status',
+                               'far-program-released'))
+STAGE_OUTCOMES = [name for name in OUTCOMES if name not in BOOT_ONLY_OUTCOMES]
+STAGE_CHECKS = len(STAGE_OUTCOMES)
+
+# Every-byte verification of the full SRAM pool twice needs a larger guest
+# instruction budget than the former small-object fixture. Wall timeout is
+# imposed by the validation runner independently.
+POOL_STEP_LIMIT = 2000000000
 
 # The far-code program's outcomes, in order; it is
 # /system/xmem_far.exe, SYS_EXECed by the parent above.
@@ -85,7 +100,7 @@ class XmemSelftestReplay(Replay, unittest.TestCase):
     def setUp(self):
         self.load_image()
 
-    def boot(self, limit=STEP_LIMIT):
+    def boot(self, limit=POOL_STEP_LIMIT):
         """Boot until the verdict or the launcher's exit report (the
         image's boot program runs once; the launcher would relaunch it)."""
         z = self.make_cpu()
@@ -94,7 +109,7 @@ class XmemSelftestReplay(Replay, unittest.TestCase):
                        limit=limit, halt_ok=True, panic=None)
         return z, z.sio_tx.decode("ascii", "replace")
 
-    def boot_to_report(self, limit=STEP_LIMIT):
+    def boot_to_report(self, limit=POOL_STEP_LIMIT):
         """Boot past the program's verdict to the launcher's exit report,
         which is printed after the exited program's objects are gone."""
         z = self.make_cpu()
@@ -106,6 +121,84 @@ class XmemSelftestReplay(Replay, unittest.TestCase):
 
 
 class TestXmemSelftest(XmemSelftestReplay):
+    def test_full_pool_owner_census(self):
+        """Observe ordinary target allocations without changing allocator state."""
+        # Source asserts the packed 26-byte row; these offsets follow the
+        # explicit uint8_t fields and requested:uint16_t before pages[16].
+        from pathlib import Path
+        source = Path(ROOT, "kernel/syscall/xmem.c").read_text()
+        self.assertIn('sizeof(struct xmem_object) == 26', source)
+        self.assertIn('#define XMEM_MAX_OBJECTS 32u', source)
+        self.assertIn('#define XMEM_MAX_PAGES   KOS_XMEM_MAX_UNITS', source)
+        fields = source[source.index('struct xmem_object {'):source.index('};', source.index('struct xmem_object {'))]
+        self.assertEqual(re.findall(r'uint(?:8|16)_t\s+(\w+)', fields),
+                         ['used','pid','gen','count','flags','type','requested','pages','seg','zone'])
+        z = self.make_cpu()
+        self.start_kernel(z)
+        # Static table has no exported linker symbol. Decode its relocated
+        # immediate in the public allocator using the current emitted listing.
+        listing = Path(ROOT, IMAGE_SUBDIR, "xmem.lst").read_text()
+        local = re.search(r"([0-9A-F]{8})\s+\d+ _kos_xmem_alloc::", listing)
+        reference = re.search(r"([0-9A-F]{8}) 11r00r00.*ld\s+de, #_xmem_table\s*$",
+                              listing[local.end():], re.M)
+        instruction = self.syms["_kos_xmem_alloc"] + int(reference[1],16)-int(local[1],16)
+        snapshots = []
+        for turn in range(2):
+            self.run_until(z, ["xmem-pool: begin\r\n"], since=len(z.sio_tx), limit=POOL_STEP_LIMIT)
+            operand = self.nucleus_bytes(z, instruction, 3)
+            self.assertEqual(operand[0], 0x11)
+            table = 0x10000 | int.from_bytes(operand[1:], 'little')
+            before = self.nucleus_bytes(z, self.syms["_kos_page_owner"], 128)
+            free = {0x80+i for i, owner in enumerate(before) if owner == 0}
+            rows = self.nucleus_bytes(z, table, 26*32)
+            self.assertGreaterEqual(sum(rows[i*26] == 0 for i in range(32)),
+                                    (len(free)+15)//16+1)
+            for marker in ("live", "fragmented"):
+                self.run_until(z, ["xmem-pool: %s\r\n" % marker], since=len(z.sio_tx), limit=POOL_STEP_LIMIT)
+                after = self.nucleus_bytes(z, self.syms["_kos_page_owner"], 128)
+                self.assertTrue(all(after[p-0x80] for p in free))
+                self.assertTrue(all(after[i] == owner for i, owner in enumerate(before) if owner))
+                rows = self.nucleus_bytes(z, table, 26*32)
+                owned = []
+                scattered = False
+                for i in range(32):
+                    row = rows[i*26:(i+1)*26]
+                    if row[0]:
+                        selected = row[8:8+row[3]]
+                        for page in selected:
+                            self.assertTrue(0x80 <= page <= 0xFF)
+                            self.assertEqual(after[page-0x80], row[1]+1)
+                        scattered |= any(b != a+1 for a,b in zip(selected, selected[1:]))
+                        owned.extend(p for p in row[8:8+row[3]] if p in free)
+                if marker == "fragmented":
+                    self.assertTrue(scattered, "replacement did not cross a released extent")
+                self.assertEqual(set(owned), free)
+                self.assertEqual(len(owned), len(free))
+                self.assertGreater(sum(rows[i*26] == 0 for i in range(32)), 0)
+                snapshots.append((turn, marker, len(free), min(free), max(free)))
+            self.run_until(z, ["xmem-pool: end\r\n"], since=len(z.sio_tx), limit=POOL_STEP_LIMIT)
+            self.assertEqual(self.nucleus_bytes(z, self.syms["_kos_page_owner"], 128), before)
+        print("full-pool census:", snapshots)
+
+    def test_pressure_places_process_and_code_segments_in_upper_sram(self):
+        z = self.make_cpu()
+        self.start_kernel(z)
+        self.run_until(z, ["xmem-pool: begin\r\n"], limit=POOL_STEP_LIMIT)
+        original = self.nucleus_bytes(z, self.syms['_kos_page_owner'],128)
+        observed = []
+        for marker, minimum in (("xmem-child: begin\r\n", 0xE0),
+                                ("xmem-far: far code says hello\r\n", 0xC0)):
+            self.run_until(z, [marker], since=len(z.sio_tx), limit=POOL_STEP_LIMIT)
+            working = tuple(z.mapper.entries[8:15])
+            self.assertTrue(all(minimum <= page <= 0xFE for page in working), working)
+            self.assertEqual(z.mapper.entries[15], 0xFF)
+            observed.append((marker.strip(), working))
+        self.run_until(z, [PASS, FAIL], since=len(z.sio_tx), limit=POOL_STEP_LIMIT)
+        self.assertIn(PASS.encode(), bytes(z.sio_tx))
+        self.assertNotIn(FAIL.encode(), bytes(z.sio_tx))
+        self.assertEqual(self.nucleus_bytes(z,self.syms['_kos_page_owner'],128),original)
+        print("ordinary-pressure role maps:", observed)
+
     def test_boot_lanes_and_verdict(self):
         z, sio = self.boot()
 

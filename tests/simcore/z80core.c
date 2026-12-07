@@ -64,11 +64,21 @@ int core_translate(struct core *c, int la)
 
 	la &= 0xFFFF;
 	if (!c->map_enable) return la;
-	page = c->dat[(c->dat_bank << 3) | (la >> 13)] & 0x7F;
+	page = c->dat[(c->dat_bank << 3) | (la >> 13)] & 0xFF;
 	return (page << 13) | (la & 0x1FFF);
 }
 
-/* memory: ROM (below 80000h) is never written. */
+/* PMA is absent regardless of the host backing bytes. */
+static int absent(struct core *c, int pa, const char *access)
+{
+	char msg[96];
+	if (pa < 0x80000 || pa >= 0x100000) return 0;
+	if (c->dat_strict) {
+		snprintf(msg, sizeof(msg), "sim: PMA %s at physical %06Xh", access, pa);
+		if (!c->err) core_exit(c, msg);
+	}
+	return 1;
+}
 static int rd(struct core *c, int addr)
 {
 	int pa = core_translate(c, addr);
@@ -80,6 +90,7 @@ static int rd(struct core *c, int addr)
 		}
 		return 0;
 	}
+	if (absent(c, pa, "read")) return 0xFF;
 	return c->phys[pa];
 }
 
@@ -94,28 +105,18 @@ static void wr(struct core *c, int addr, int v)
 		}
 		return;
 	}
-	if (pa >= 0x80000) c->phys[pa] = (uint8_t)(v & 0xFF);
+	if (absent(c, pa, "write")) return;
+	if (pa >= 0x100000) c->phys[pa] = (uint8_t)(v & 0xFF);
 }
 
-/* DatMapper.io_write: 1 when the mapper took the write.  Strict mode
- * (architecture 2.7.4, wiring-agnostic writes): an entry write whose data
- * byte and A8-A14 disagree stops the run. */
+/* DatMapper.io_write: address aliases do not constrain the data byte. */
 static int io_write(struct core *c, int port, int value)
 {
 	int low = port & 0xFF;
-	char msg[96];
 
 	if (low > 0x0F) return 0;
 	if (!(port & 0x8000)) {
-		if (c->dat_strict && (value & 0x7F) != ((port >> 8) & 0x7F)) {
-			snprintf(msg, sizeof(msg),
-				 "sim: entry %d write %02Xh at port %04Xh: "
-				 "data and A8-A14 disagree", low, value & 0xFF,
-				 port & 0xFFFF);
-			core_exit(c, msg);
-			return 1;
-		}
-		c->dat[low] = value & 0x7F;
+		c->dat[low] = value & 0xFF;
 		return 1;
 	}
 	if (low == 0x0F) {
@@ -1442,6 +1443,8 @@ static int step_one(struct core *c)
 
 static int prof_byte(struct core *c, int pa)
 {
+	/* Lookahead is inspection, not an actual guest access. */
+	if (pa >= 0x80000 && pa < 0x100000) return 0xFF;
 	return (c->phys != NULL && pa < c->phys_len) ? c->phys[pa] : 0;
 }
 

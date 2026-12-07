@@ -69,7 +69,8 @@ def outcome(z):
 
 def memory_digest(z):
     h = hashlib.sha256()
-    h.update(z.phys[0x80000:])
+    # Preserve the fuzz workload's initialized 512 KiB SRAM span.
+    h.update(z.phys[0x100000:0x180000])
     return h.hexdigest()
 
 
@@ -128,7 +129,7 @@ class OpcodeFuzzTrace(unittest.TestCase):
                           im=rng.choice((0, 1, 2)))
             if rng.random() < 0.9:
                 values["b"] = rng.choice((0, 0, 1, 2))
-            pages = rng.sample(range(0x40, 0x80), 16)
+            pages = rng.sample(range(0x80, 0xC0), 16)
             bank = rng.randrange(2)
             flags = {"iff1": rng.random() < 0.5, "iff2": rng.random() < 0.5,
                      "halted": rng.random() < 0.02,

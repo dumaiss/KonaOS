@@ -58,6 +58,7 @@ import exepack  # noqa: E402
 import gen_exe_fixtures as fixtures  # noqa: E402
 import pcmconv  # noqa: E402
 from replay import STEP_LIMIT  # noqa: E402
+from test_xmem_selftest_sim import STAGE_CHECKS as XMEM_CHECKS  # noqa: E402
 from test_production_shell import (CARD_PROMPT, SYSTEM_DIR, SYSTEM_IMAGE,  # noqa: E402
                             SYSTEM_MAP, ProductionShellReplay)
 from z80sim import IocCommandPeer, SoundPeer, read_symbols  # noqa: E402
@@ -68,8 +69,8 @@ SDK_NAME = "kos-sdk-0.2.0"
 PCMPLAY = os.path.join(ROOT, "UserSoftware", "PCMPlay")
 
 PAGE = 0x2000
-SRAM_FIRST, SRAM_PAGES = 0x40, 0x40
-COMMON_PAGE = 0x7F
+SRAM_FIRST, SRAM_PAGES = 0x80, 0x80
+COMMON_PAGE = 0xFF
 VIEW_VECTOR = 0x0028
 WINDOW = range(0x8000, 0xC000)
 RT_VECTOR, RT_IDLE = 0xEF08, 0xEF0B     # memory.inc KOS_RT_VECTOR, _IDLE
@@ -640,7 +641,7 @@ class TestExerciser(ProgramCase):
         the card keeps no trace of the files stage."""
         z = self.boot({})
         fresh = self.run_line(z, "hwtest", limit=BUDGET)
-        for line in ("xmem-selftest: 56 checks, 0 failures",
+        for line in (f"xmem-selftest: {XMEM_CHECKS} checks, 0 failures",
                      "xmem-selftest: view-replace OK",
                      "xmem-far: 33 checks, 0 failures",
                      "xmem-far: bk-recursion OK", "xmem-far: bk-2-view OK",

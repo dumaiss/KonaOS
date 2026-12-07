@@ -961,11 +961,15 @@ class TestEventDeadlineReplay(EventsReplayMixin, FsSelftestSimBase):
         per_delivery = self.cost_per_delivery(log, deliveries)
         totals = tuple(sum(row[key] for row in self.delivery_spans)
                        for key in ("handoff", "save", "restore"))
-        # IRQ arrival phase contributes eight 4203-T interruptions to the
-        # fifty 2091-T save spans. Restore spans are fifty 6503-T bases
-        # plus one 3748-T and two 3806-T timer IRQs; the deadline bounds
-        # above are phase-free.
-        self.assertEqual(totals, (92250, 138174, 336510))
+        # Eight timer IRQs interrupt the fifty unchanged2091-T save spans.
+        # Each IRQ adds101T: eight SET expansions add88T and context
+        # PUSH BC/POP HL replaces LD H,B/LD L,C (+21-8=13T).
+        # Restore base6540 = old6503 + gate SET11 + cold pair SET22
+        # + LD H,B4. Measurement ends at unwind, before a cold return.
+        # Its three IRQs similarly grow3748/3806 by101T. Functional
+        # deadline bounds above remain phase-free and unchanged.
+        self.assertEqual(totals, (50 * 1845, 50 * 2091 + 8 * 4304,
+                                  50 * 6540 + 3849 + 2 * 3907))
         self.assertEqual(per_delivery, sum(totals) / deliveries)
         share = per_delivery * 50.0 / TSTATES_PER_SECOND
         print("events: mechanism %.2f T/delivery, %.5f%% CPU at 50 Hz"

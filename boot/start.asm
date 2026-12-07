@@ -135,7 +135,7 @@
 
 ; Macro: BOOT_ENTRY
 ; Pass-mode boot expansion: n=DAT entry0..15, HL=ROM table cursor; load page,
-; advance HL, then KOS_DAT_SET. AF/HL clobbered; no stack or alternate-
+; advance HL, then KOS_DAT_SET. AF/BC/HL clobbered; no stack or alternate-
 ; register use. Mirror stores are ineffective before RAM exists; only
 ; stackless boot uses this exception.
 	.macro	BOOT_ENTRY n

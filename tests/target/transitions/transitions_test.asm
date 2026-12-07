@@ -78,7 +78,7 @@ nmi_stub::
 	jp	KOS_RT_VECTOR
 
 	.org	KOS_PAGE_ZERO_END
-; Pass mode, no RAM: program both banks with B = A (wiring-agnostic), map,
+; Pass mode, no RAM: program both banks with B = C (slot aliases), map,
 ; copy ROM pages into SRAM through entry 1 (source) and entry 2
 ; (destination), then the final images.  The last loop remaps entry 0
 ; from ROM page 00h to its SRAM copy under the running code.
@@ -87,7 +87,7 @@ boot:
 	ld	c,#0
 boot_entry:
 	ld	a,(hl)
-	ld	b,a
+	ld	b,c
 	out	(c),a
 	inc	hl
 	inc	c
@@ -102,10 +102,12 @@ boot_copy:
 	ld	a,(hl)
 	cp	#0xFF
 	jr	z,boot_final
-	out	(KOS_DAT_SYSTEM_PORT + 1),a
+	ld	bc,#KOS_DAT_SYSTEM_PORT + 1
+	out	(c),a
 	inc	hl
 	ld	a,(hl)
-	out	(KOS_DAT_SYSTEM_PORT + 2),a
+	ld	bc,#KOS_DAT_SYSTEM_PORT + 2
+	out	(c),a
 	inc	hl
 	exx
 	ld	hl,#0x2000
@@ -119,7 +121,7 @@ boot_final:
 	ld	c,#0
 boot_final_entry:
 	ld	a,(hl)
-	ld	b,a
+	ld	b,c
 	out	(c),a
 	inc	hl
 	inc	c
@@ -129,18 +131,18 @@ boot_final_entry:
 	jp	t_start
 
 boot_image::
-	.db	0x00, 0x01, 0x41, 0x43, 0x44, 0x45, 0x46, 0x7F
-	.db	0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x7F
+	.db	0x00, 0x01, 0x81, 0x83, 0x84, 0x85, 0x86, 0xFF
+	.db	0x90, 0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0xFF
 copy_table::
-	.db	0x01, 0x41		; kernel code
-	.db	0x03, 0x53		; process code
-	.db	0x07, 0x7F		; common
-	.db	0x00, 0x40		; the system page-0 image
-	.db	0x00, 0x50		; the process page-0 image
+	.db	0x01, 0x81		; kernel code
+	.db	0x03, 0x93		; process code
+	.db	0x07, 0xFF		; common
+	.db	0x00, 0x80		; the system page-0 image
+	.db	0x00, 0x90		; the process page-0 image
 	.db	0xFF
 final_image::
-	.db	0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x7F
-	.db	0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x7F
+	.db	0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0xFF
+	.db	0x90, 0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0xFF
 
 ; ---- the process (working bank, 6000h) ------------------------------------
 
@@ -292,7 +294,7 @@ sys_remap_done::
 sys_post:
 	call	t_post
 	ld	hl,#0x0777
-	jr	sys_ok
+	jp	sys_ok
 
 ; kos_event_return (kernel/event/event_syscall.c) for the one process.
 sys_event_return:
@@ -471,9 +473,9 @@ t_copy_len::
 	.db	16, 16, 16, 16
 
 t_process_image::
-	.db	0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x7F
+	.db	0x90, 0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0xFF
 t_other_image::
-	.db	0x60, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x7F
+	.db	0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xFF
 
 	.area	_DATA
 ; The process lifecycle's state the view operations read (kernel/process/

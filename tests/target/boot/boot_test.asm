@@ -6,8 +6,7 @@
 ;
 ;   ROM page 0, pass mode (logical = physical ROM 0000h-FFFFh, no RAM):
 ;     1. DI; program all sixteen DAT entries from `dat_image` with
-;        OUT (C),A and B = A: the page on D0-D6 and A8-A14 (I/O A15 = 0,
-;        pages are below 80h), whichever the entry inputs are wired to.
+;        OUT (C),A and B = C: the full page on D0-D7 with I/O A15 = 0.
 ;        No stack exists yet: nothing here pushes, calls or writes
 ;        memory.
 ;     2. MAP_ENABLE with DAT_BANK = 0.  Entry 0 maps ROM page 00h, so the
@@ -30,7 +29,7 @@
 ;        the IOC drives the Z80 reset and the board returns to pass mode
 ;        at 0000h.  Second boot: `done`, HALT.
 ;
-; Common page layout (SRAM page 7Fh, logical E000h-FFFFh):
+; Common page layout (SRAM page FFh, logical E000h-FFFFh):
 ;   E000h-E3FFh   payload code and strings (copied from ROM page 07h)
 ;   FE00h-FE0Fh   software mirror of DAT entries 0-15
 ;   FE10h         software mirror of the control byte
@@ -87,7 +86,7 @@ boot:
 	ld	c,#0			; C = entry 0
 boot_entry:
 	ld	a,(hl)
-	ld	b,a			; B = A: wiring-agnostic, A15 = 0
+	ld	b,c
 	out	(c),a
 	inc	hl
 	inc	c
@@ -106,24 +105,24 @@ boot_mapped::				; first instruction under the system DAT
 	jp	payload
 
 ; Entries 0-7: the system DAT; 8-15: the working DAT.  Page 00h-3Fh is
-; ROM, 40h-7Fh SRAM; 7Fh is the common page of both.
+; ROM, 80h-FFh SRAM; FFh is the common page of both.
 dat_image::
 	.db	0x00			; 0  0000h ROM page 0: code, vectors
 	.db	0x07			; 1  2000h ROM page 7: the payload
-	.db	0x40			; 2  4000h SRAM
+	.db	0x80			; 2  4000h SRAM
 	.db	0x05			; 3  6000h ROM page 5: "SYS-05"
-	.db	0x41			; 4  8000h SRAM check page (system)
-	.db	0x43			; 5  A000h SRAM
-	.db	0x44			; 6  C000h SRAM
-	.db	0x7F			; 7  E000h SRAM common page
+	.db	0x81			; 4  8000h SRAM check page (system)
+	.db	0x83			; 5  A000h SRAM
+	.db	0x84			; 6  C000h SRAM
+	.db	0xFF			; 7  E000h SRAM common page
 	.db	0x00			; 8  0000h ROM page 0: vectors
-	.db	0x45			; 9  2000h SRAM
-	.db	0x46			; 10 4000h SRAM
+	.db	0x85			; 9  2000h SRAM
+	.db	0x86			; 10 4000h SRAM
 	.db	0x06			; 11 6000h ROM page 6: "WRK-06"
-	.db	0x42			; 12 8000h SRAM check page (working)
-	.db	0x47			; 13 A000h SRAM
-	.db	0x48			; 14 C000h SRAM
-	.db	0x7F			; 15 E000h SRAM common page
+	.db	0x82			; 12 8000h SRAM check page (working)
+	.db	0x87			; 13 A000h SRAM
+	.db	0x88			; 14 C000h SRAM
+	.db	0xFF			; 15 E000h SRAM common page
 
 ; ---- ROM pages 5 and 6: one check string per map --------------------------
 

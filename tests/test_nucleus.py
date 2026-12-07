@@ -47,9 +47,9 @@ LIMIT = 4000000
 BOOT_LIMIT = 40000000
 
 PAGE = 0x2000
-SYSTEM_PAGE0, COMMON_PAGE = 0x40, 0x7F
-NUCLEUS_PAGES = (0x41, 0x42, 0x43, 0x44)   # memory.inc, entries 1-4
-SET1_PAGES, SET1_ROM = (0x45, 0x46), 0x05   # memory.inc, cold set 1
+SYSTEM_PAGE0, COMMON_PAGE = 0x80, 0xFF
+NUCLEUS_PAGES = (0x81, 0x82, 0x83, 0x84)   # memory.inc, entries 1-4
+SET1_PAGES, SET1_ROM = (0x85, 0x86), 0x05   # memory.inc, cold set 1
 SYSTEM_DAT = (SYSTEM_PAGE0,) + NUCLEUS_PAGES + (0x00, 0x00, COMMON_PAGE)
 CTL_SYSTEM, CTL_WORKING = 0x02, 0x03
 DAT_STATE, DAT_CACHED = 0xEF10, 0xEF21
@@ -404,7 +404,15 @@ class TestRomfs(NucleusCase):
         z.phys[common(req):common(req) + 5] = bytes(
             [page, offset & 0xFF, offset >> 8, length, 0])
         z.a = 0xFF
-        self.call(z, "_rom_access_copy", hl=req)
+        requests = []
+        def observe(_flags):
+            if z.pc == self.syms["_kos_page_copy"]:
+                requests.append(bytes(z.rd(z.hl+i) for i in range(9)))
+        self.call(z, "_rom_access_copy", hl=req, observe=observe)
+        destination = self.syms["_rom_access_staging"]
+        self.assertEqual(requests, [bytes([4, page, 0, offset & 255,
+                         offset >> 8, destination & 255, destination >> 8,
+                         length, 0])])
         self.assertEqual(z.a, 0)
         staging = nucleus(self.syms["_rom_access_staging"])
         self.assertEqual(bytes(z.phys[staging:staging + length]),
@@ -417,9 +425,9 @@ class TestPageCopy(NucleusCase):
     driver load (system bank selected), with the request in common memory."""
 
     LENGTHS = (1, 15, 16, 17, 511, 512, 513, 8192)
-    SRC_PAGE, DST_PAGE, ROM_PAGE = 0x50, 0x52, ROMFS_FIRST_PAGE
+    SRC_PAGE, DST_PAGE, ROM_PAGE = 0xE0, 0xE2, ROMFS_FIRST_PAGE
     DIRECT = 0x6000              # nucleus entries 3-4: 16 KiB of RAM
-    ZEROES, DIRECT_KIND = 0x80, 0xFF
+    ZEROES, DIRECT_KIND = "zero", "direct"
     CANARY = 0xA5
 
     def machine_at_driver_load(self):
@@ -427,8 +435,13 @@ class TestPageCopy(NucleusCase):
 
     def request(self, z, src_page, dst_page, src, dst, length):
         req = self.syms["kos_gate_stack"] + 0x100
-        z.phys[common(req):common(req) + 8] = bytes(
-            [src_page, dst_page, src & 0xFF, src >> 8, dst & 0xFF,
+        flags = (2 if src_page == self.ZEROES else
+                 1 if src_page == self.DIRECT_KIND else 0)
+        flags |= 4 if dst_page == self.DIRECT_KIND else 0
+        src_page = 0 if isinstance(src_page, str) else src_page
+        dst_page = 0 if isinstance(dst_page, str) else dst_page
+        z.phys[common(req):common(req) + 9] = bytes(
+            [flags, src_page, dst_page, src & 0xFF, src >> 8, dst & 0xFF,
              dst >> 8, length & 0xFF, length >> 8])
         return req
 

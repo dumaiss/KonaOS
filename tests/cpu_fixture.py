@@ -9,7 +9,7 @@ from z80sim import Z80
 def flat_machine(image=b"", *, mapper_strict=True):
     """Eight consecutive SRAM pages in both banks, mapped as one 64KiB RAM."""
     z = Z80(b"", image,  mapper_strict=mapper_strict)
-    z.mapper.entries[:] = list(range(0x40, 0x48)) * 2
+    z.mapper.entries[:] = list(range(0x80, 0x88)) * 2
     z.mapper.dat_bank = 0
     z.mapper.map_enable = 1
     return z
@@ -17,4 +17,4 @@ def flat_machine(image=b"", *, mapper_strict=True):
 
 def flat_memory(z):
     """The physical SRAM span selected by flat_machine's initial mappings."""
-    return memoryview(z.phys)[0x80000:0x90000]
+    return memoryview(z.phys)[0x100000:0x110000]

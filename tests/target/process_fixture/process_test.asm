@@ -15,16 +15,16 @@
 ;
 ; Physical pages (system DAT after boot):
 ;
-;   0 40h  the system page-0 image (a copy of ROM page 0)
-;   1 41h  kernel code (_CODE, 2000h)
-;   2 42h  kernel code (4000h), the ISR stack at 5F00h
-;   3 43h  kernel data (_DATA, 6000h)
-;   4 44h
+;   0 80h  the system page-0 image (a copy of ROM page 0)
+;   1 81h  kernel code (_CODE, 2000h)
+;   2 82h  kernel code (4000h), the ISR stack at 5F00h
+;   3 83h  kernel data (_DATA, 6000h)
+;   4 84h
 ;   5 --   the source copy window
 ;   6 --   the destination copy window
-;   7 7Fh  common
+;   7 FFh  common
 ;
-; The nucleus's pages (40h-44h, 7Fh) are reserved from process_test_nucleus;
+; The nucleus's pages (80h-84h, FFh) are reserved from process_test_nucleus;
 ; every other SRAM page is the allocator's.  ROM page 0 holds the reset
 ; view, the low stubs, the program (0100h) and the bootstrap (1000h).
 ; -----------------------------------------------------------------------------
@@ -93,7 +93,7 @@ p_end::
 ; ---- the bootstrap (ROM page 0, 1000h) --------------------------------------
 
 	.area	_BOOT
-; Pass mode, no RAM: program both banks with B = A (wiring-agnostic), map,
+; Pass mode, no RAM: program both banks with B = 0 (A15-clear entry writes), map,
 ; copy ROM pages into SRAM through entry 1 (source) and entry 2
 ; (destination), then the final images.  The last loop remaps entry 0
 ; from ROM page 00h to its SRAM copy under the running code.
@@ -102,7 +102,7 @@ boot:
 	ld	c,#0
 boot_entry:
 	ld	a,(hl)
-	ld	b,a
+	ld	b,#0
 	out	(c),a
 	inc	hl
 	inc	c
@@ -117,10 +117,10 @@ boot_copy:
 	ld	a,(hl)
 	cp	#0xFF
 	jr	z,boot_final
-	out	(KOS_DAT_SYSTEM_PORT + 1),a
+	KOS_DAT_SET 1
 	inc	hl
 	ld	a,(hl)
-	out	(KOS_DAT_SYSTEM_PORT + 2),a
+	KOS_DAT_SET 2
 	inc	hl
 	exx
 	ld	hl,#0x2000
@@ -134,7 +134,7 @@ boot_final:
 	ld	c,#0
 boot_final_entry:
 	ld	a,(hl)
-	ld	b,a
+	ld	b,#0
 	out	(c),a
 	inc	hl
 	inc	c
@@ -144,26 +144,26 @@ boot_final_entry:
 	jp	t_start
 
 boot_image::
-	.db	0x00, 0x01, 0x41, 0x43, 0x44, 0x45, 0x46, 0x7F
-	.db	0x00, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x7F
+	.db	0x00, 0x01, 0x81, 0x83, 0x84, 0x85, 0x86, 0xFF
+	.db	0x00, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0xFF
 copy_table::
-	.db	0x01, 0x41		; kernel code, 2000h
-	.db	0x02, 0x42		; kernel code, 4000h
-	.db	0x07, 0x7F		; common
-	.db	0x00, 0x40		; the system page-0 image
+	.db	0x01, 0x81		; kernel code, 2000h
+	.db	0x02, 0x82		; kernel code, 4000h
+	.db	0x07, 0xFF		; common
+	.db	0x00, 0x80		; the system page-0 image
 	.db	0xFF
 ; Working bank: a placeholder (the system image); the first launch loads
 ; the program's image.
 final_image::
-	.db	0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x7F
-	.db	0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x7F
+	.db	0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0xFF
+	.db	0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0xFF
 
 ; ---- kernel data the build provides (system bank) ----------------------------
 
 	.area	_CODE
 ; The nucleus's SRAM pages (pages.h kos_pages_init), 00h-terminated.
 _process_test_nucleus::
-	.db	0x40, 0x41, 0x42, 0x43, 0x44, 0x7F, 0x00
+	.db	0x80, 0x81, 0x82, 0x83, 0x84, 0xFF, 0x00
 ; The program (kernel/include/process.h struct process_program).
 _process_test_program::
 	.db	0x00			; ROM page

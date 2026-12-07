@@ -101,13 +101,13 @@ class TestAccounting(unittest.TestCase):
         for profile in (False, True):
             with self.subTest(profile=profile):
                 z = self.machine(b"")
-                z.mapper.entries[1] = 0x48
+                z.mapper.entries[1] = 0x88
                 z.mapper.dat_bank = 1
                 # Common switches to system, which reaches the same logical
                 # stop before switching back to the caller's working bank.
                 flat_memory(z)[0xE200:0xE20A] = bytes([
                     0x01, 0x0F, 0x80, 0x3E, 2, 0xED, 0x79, 0xC3, 0, 0x30])
-                z.phys[0x48 * 8192 + 0x1000:0x48 * 8192 + 0x1007] = bytes([
+                z.phys[0x88 * 8192 + 0x1000:0x88 * 8192 + 0x1007] = bytes([
                     0x3E, 3, 0xED, 0x79, 0xC3, 0, 0x30])
                 flat_memory(z)[0x3004:0x3007] = bytes([0xC3, 0, 0x30])
                 z.pc = 0xE200
@@ -118,6 +118,34 @@ class TestAccounting(unittest.TestCase):
                     self.assertEqual(z.pc, 0x3000)
                     self.assertGreater(result["tstates"], 0)
                     self.assertEqual(perf.run_span(z, 0x3000, identity)["tstates"], 0)
+
+    def test_entry15_same_value_writes_are_counted_and_control_is_separate(self):
+        # Two identical FFh entry15 writes at alias0F0Fh, then control800Fh.
+        z = self.machine(bytes([0x01, 0x0F, 0x0F, 0x3E, 0xFF,
+                                0xED, 0x79, 0xED, 0x79,
+                                0x01, 0x0F, 0x80, 0x3E, 2, 0xED, 0x79]))
+        span = perf.Span(FakeIdentity(), z)
+        while z.pc != 0x110:
+            span.step(z)
+        self.assertEqual(span.finish(z)["counts"]["dat_writes"], 2)
+        self.assertEqual(z.mapper.entries[15], 0xFF)
+        self.assertEqual((z.mapper.map_enable, z.mapper.dat_bank), (1, 0))
+
+    def test_ledger_distinguishes_same_value_entry15_from_control(self):
+        import ledger_copy_residency as ledger
+        identity = FakeIdentity()
+        identity.cold_pages = set()
+        z = self.machine(bytes([0x01, 0x0F, 0x0F, 0x3E, 0xFF,
+                                0xED, 0x79, 0xED, 0x79,
+                                0x01, 0x0F, 0x80, 0x3E, 2, 0xED, 0x79]))
+        z.mapper.entries[15] = 0xFF
+        trace = ledger.TraceSpan(identity, z)
+        while z.pc != 0x110:
+            trace.step(z)
+        self.assertEqual(trace.dat_instr, 3)  # entries plus control
+        self.assertEqual([(e["entry"], e["same"]) for e in trace.dat_events],
+                         [(15, True), (15, True)])
+        self.assertEqual(trace.counts["dat_writes"], 2)  # entry-only metric
 
     def test_an_unrolled_ldi_sequence_is_one_run(self):
         # LD BC,10; LD HL,2000h; LD DE,3000h; LDI x4; NOP

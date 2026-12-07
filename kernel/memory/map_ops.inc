@@ -9,15 +9,15 @@
 ; The mapping value names the context in
 ; force: 00h is the system bank; any other value is the working bank, and
 ; the value is the page of its logical page 0 - the program's page-0
-; image, an SRAM page (40h-7Fh), which also names the program.  The
+; image, an SRAM page (80h-FFh), which also names the program.  The
 ; working bank's full contents are tracked separately: KOS_DAT_CACHED is
 ; the 8-byte image it holds (memory.inc).
 ;
 ; NMI rule (architecture 2.7.6): every operation writes the mirror before
 ; the OUT, so at every instruction boundary the mirrors describe the
 ; mapping in force or the one the next OUT installs.  An NMI handler never
-; uses these operations.  Entry writes are wiring-agnostic: OUT (n),A puts
-; the page on D0-D6 and A8-A14.  The control register needs BC = 800Fh.
+; uses these operations.  Entry writes put the full page on D0-D7 with I/O A15 clear;
+; A8-A14 are aliases. The control register needs BC = 800Fh.
 ;
 ; The including file includes hardware.inc and memory.inc first.
 ;
@@ -42,7 +42,7 @@
 ;                          back if a body replaced it, and system entry 0
 ;                          its own page.  Interrupts masked.  A, F.
 ;                          3 bytes; with kos_dat_restore 101 T to the
-;                          system bank, 130 T to a program, 279 T closing
+;                          system bank, 130 T to a program, 290 T closing
 ;                          a crossing (+ KOS_DAT_LOAD_WORKING when the
 ;                          body replaced the image).
 ;   KOS_MAP_SYSTEM         select the system bank (A ignored).  A, BC.
@@ -62,7 +62,7 @@
 ;                          remapped), opens the crossing, maps the caller's
 ;                          page 0 as system entry 0 and selects the system
 ;                          bank.  Interrupts masked.  A, F, BC, DE, HL.
-;                          242 T (a remapped working bank: +214 T).
+;                          253 T (a remapped working bank: +214 T).
 ;   KOS_MAP_GATE_SUSPEND   the launch of a child from a syscall body at
 ;                          depth kos_proc_index: the open crossing's state
 ;                          (the gate's DAT block) is kept for that depth
@@ -88,23 +88,23 @@
 ;   KOS_DAT_SET n          A = page, n = entry 0-15 (constant): write
 ;                          one entry, mirror first.  The image identity
 ;                          is the caller's (kos_dat_load_working).
-;                          5 bytes, 24 T.
+;                          BC clobbered, no stack. 8 bytes, 35 T.
 ;   KOS_DAT_REMAP n        A = page, n = entry 0-15 (constant): remap one
 ;                          entry.  0-7: KOS_DAT_SET.  8-15 also marks
 ;                          the working bank as holding no image first:
-;                          HL; 10 bytes, 44 T.
+;                          BC, HL; 13 bytes, 55 T.
 ;   KOS_DAT_SET_AT         A = page, C = system entry 0-7 (a register): write
-;                          it, mirror first, OUT (C),A with B = A.  F, B,
-;                          HL.  9 bytes, 52 T.
+;                          it, mirror first, OUT (C),A with B = 0. F, B,
+;                          HL. 9 bytes, 47 T.
 ;   KOS_DAT_SET_NEXT       (DE) = page, C = entry 0-15 (a register),
 ;                          HL = its mirror: write it, mirror first, OUT
-;                          (C),A with B = A, then step DE, HL and C to the
+;                          (C),A with B = C, then step DE, HL and C to the
 ;                          next entry (the mirrors share one high byte).
 ;                          AF, B, C, DE, HL.  8 bytes, 44 T.
 ;   KOS_DAT_LOAD_WORKING   HL = an 8-byte image: load it into the working
 ;                          bank, which must not be selected.  Interrupts
 ;                          masked.  A, F.  3 bytes, kos_dat_load_working
-;                          371 T.
+;                          480 T.
 ;   KOS_DAT_SELECT_VIA     A = control byte, HL = two writable bytes in
 ;                          the mapping in force: install A from there -
 ;                          the mirror, then OUT (C),A written at HL and
@@ -216,17 +216,18 @@
 	.endm
 
 ; Macro: KOS_DAT_SET
-; A=page,n=constant entry0..15. Mirror store then immediate OUT(n),A puts page
-; on D0-D6 and A8-A14. Registers/flags/alternates preserved, no stack/IFF
-; effect. Caller owns cache identity and executability; low port must keep A15
-; clear.
+; Raw constant writer: A=full-byte page,n=constant entry0..15. Mirror store
+; precedes LD BC,slot/OUT(C),A (A15=0). BC clobbered; all other registers,
+; flags and alternates preserved. Eight bytes/35T, no stack/IFF effect.
+; Caller owns cache identity, executability and any live-BC preservation.
 	.macro	KOS_DAT_SET n
 	ld	(KOS_DAT_SYSTEM + (n)),a
-	out	(KOS_DAT_SYSTEM_PORT + (n)),a
+	ld	bc,#KOS_DAT_SYSTEM_PORT + (n)
+	out	(c),a
 	.endm
 
 ; Macro: KOS_DAT_SET_AT
-; A=page,C=system entry0..7. Compute mirror HL, store first, B=A for OUT(C),A.
+; A=page,C=system entry0..7. Compute mirror HL, store first, B=0 for OUT(C),A.
 ; Clobbers F/B/HL; A/C/DE/IX/IY/alternates preserved, no stack/IFF effect.
 ; Caller keeps code/stack outside changed entry and serializes span.
 	.macro	KOS_DAT_SET_AT
@@ -237,12 +238,11 @@
 	ld	b,#0
 	add	hl,bc
 	ld	(hl),a
-	ld	b,a
 	out	(c),a
 	.endm
 
 ; Macro: KOS_DAT_SET_NEXT
-; DE=page cursor,C=entry,HL=mirror cursor. Read page into A, store mirror, B=A
+; DE=page cursor,C=validated entry0..15,HL=mirror cursor. Read page into A, store mirror, B=C
 ; then OUT; increment DE/L/C. Clobbers A/B/C/DE/L/F (INC L/C retain carry);
 ; H/IX/IY/alternates preserved. Seven instructions/eight bytes per expansion.
 ; No stack/IFF effect; cursor low-byte increments require same-high-byte
@@ -256,7 +256,7 @@
 	.endif
 	ld	a,(de)
 	ld	(hl),a
-	ld	b,a
+	ld	b,c
 	out	(c),a
 	inc	de
 	inc	l
@@ -265,8 +265,8 @@
 
 ; Macro: KOS_DAT_REMAP
 ; A=page,n=entry. Working entries clear cached-pointer high byte before
-; KOS_DAT_SET, clobbering HL only in that case; registers/flags otherwise
-; preserved. No stack/IFF change. Caller prevents code/stack disappearance and
+; KOS_DAT_SET, clobbering HL only in that case; BC clobbered always.
+; Other registers/flags preserved. No stack/IFF change. Caller prevents code/stack disappearance and
 ; serializes identity changes.
 	.macro	KOS_DAT_REMAP n
 	.ifge	(n) - KOS_DAT_ENTRIES

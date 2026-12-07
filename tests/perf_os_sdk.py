@@ -167,11 +167,11 @@ class Identity:
 
     def kernel_mapper(self, addr):
         if addr >= 0x10000:
-            page = 0x43 + 2 * (addr >> 16) + (((addr & 65535) - 0x6000) >> 13)
+            page = 0x83 + 2 * (addr >> 16) + (((addr & 65535) - 0x6000) >> 13)
         elif addr >= 0xE000:
-            page = 0x7F
+            page = 0xFF
         else:
-            page = 0x40 + (addr >> 13)
+            page = 0x80 + (addr >> 13)
         return page * 8192 + (addr & 8191)
 
     def kernel_bytes(self, z, symbol, size):
@@ -316,8 +316,8 @@ class Span:
         block = not interrupt and op == 0xED and ext in BLOCK_COPY
         # Record all mapper writes, including rewrites to the same value.
         if not interrupt:
-            port = ext if op == 0xD3 else z.c if op == 0xED and ext & 0xC7 == 0x41 else None
-            if port is not None and port <= (15 if z.mapper else 0):
+            port = ((z.a << 8) | ext) if op == 0xD3 else z.bc if op == 0xED and ext & 0xC7 == 0x41 else None
+            if port is not None and (port & 255) <= (15 if z.mapper else 0) and not port & 0x8000:
                 self.counts['dat_writes'] += 1
             if op == 0xF7:
                 self.counts['syscalls'] += 1

@@ -41,8 +41,9 @@ uint8_t rom_access_copy(const struct rom_access_req *req)
 	    req->length > (uint16_t)(KOS_ROMFS_WINDOW_SIZE - req->offset)) {
 		return (uint8_t)KOS_EINVAL;
 	}
+	copy.flags = KOS_PAGE_COPY_DST_DIRECT;
 	copy.src_page = req->page;
-	copy.dst_page = KOS_PAGE_DIRECT;
+	copy.dst_page = 0u;
 	copy.src = req->offset;
 	copy.dst = (uint16_t)rom_access_staging;
 	copy.length = req->length;

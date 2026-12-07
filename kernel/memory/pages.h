@@ -76,18 +76,20 @@ uint8_t kos_pages_release(uint8_t pid);
 
 /* --- moving bytes (page_copy.asm) ---------------------------------------- */
 
-#define KOS_PAGE_ZEROES 0x80u /* page_copy.asm: zero-fill the chunk     */
-#define KOS_PAGE_DIRECT 0xFFu
+#define KOS_PAGE_COPY_SRC_DIRECT 0x01u
+#define KOS_PAGE_COPY_SRC_ZERO   0x02u
+#define KOS_PAGE_COPY_DST_DIRECT 0x04u
 
 /**
- * Kernel-owned borrowed 8-byte packed request consumed synchronously by
- * assembly; SDCC size assertion pins layout. src_page/dst_page select physical
- * pages or DIRECT; src may be ZEROES. src/dst are offsets for pages, full
+ * Kernel-owned borrowed 9-byte packed request consumed synchronously by
+ * assembly; SDCC size assertion pins layout. flags select source-direct/source-zero/destination-direct (bits 0/1/2);
+ * src_page/dst_page are ordinary unsigned physical page IDs. src/dst are offsets for pages, full
  * nucleus addresses for DIRECT. length is 1..2000h within both physical pages;
  * direct addresses/request/stack stay outside both copy windows. No overlap-
  * safe memmove guarantee.
  */
 struct kos_page_copy_req {
+	uint8_t  flags;
 	uint8_t  src_page;
 	uint8_t  dst_page;
 	uint16_t src;
@@ -96,8 +98,14 @@ struct kos_page_copy_req {
 };
 
 #if defined(__SDCC)
-_Static_assert(sizeof(struct kos_page_copy_req) == 8,
-	       "the page copy request must be 8 packed bytes");
+_Static_assert(sizeof(struct kos_page_copy_req) == 9,
+	       "the page copy request must be 9 packed bytes");
+_Static_assert(__builtin_offsetof(struct kos_page_copy_req, flags) == 0, "copy flags offset");
+_Static_assert(__builtin_offsetof(struct kos_page_copy_req, src_page) == 1, "copy src_page offset");
+_Static_assert(__builtin_offsetof(struct kos_page_copy_req, dst_page) == 2, "copy dst_page offset");
+_Static_assert(__builtin_offsetof(struct kos_page_copy_req, src) == 3, "copy src offset");
+_Static_assert(__builtin_offsetof(struct kos_page_copy_req, dst) == 5, "copy dst offset");
+_Static_assert(__builtin_offsetof(struct kos_page_copy_req, length) == 7, "copy length offset");
 #endif
 
 /**
@@ -105,7 +113,7 @@ _Static_assert(sizeof(struct kos_page_copy_req) == 8,
  * context; req, code and stack remain visible outside entries 5/6. No
  * range/page validation or returned error. Remaps copy windows as needed and
  * leaves them changed; caller owns their serialized use. Runs under caller
- * IFF; not IRQ/reentrant. ZEROES with length=0 is invalid even though ordinary
+ * IFF; not IRQ/reentrant. Source-zero with length=0 is invalid even though ordinary
  * fast copy checks zero.
  */
 void kos_page_copy(const struct kos_page_copy_req *req);

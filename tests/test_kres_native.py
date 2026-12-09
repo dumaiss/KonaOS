@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""The KRES KonaOS edition: native replays on the production image.
+"""The KRES KonaOS edition: replays on the production image.
 
 Boots the production image with a writable card, runs krestest and
 kresread from the shell and checks their printed outcomes, then reads
 the containers the runs left on the card back with the host tool:
 
-- host to native: a container packed by `build/host/kres pack` is read
+- host to native: a container packed by `build/sys/host/kres pack` is read
   by `krestest read`, and its checksums match;
-- native build: `krestest build` makes a sealed container the host
+- build: `krestest build` makes a sealed container the host
   tool verifies, byte for byte;
 - native to host: `krestest edit` makes a container the host tool
   verifies; B extracts to the written pattern; the growth moved B to a
@@ -31,6 +31,15 @@ the containers the runs left on the card back with the host tool:
   relocate the catalog each time, the host tool verifies and reads the
   result, and on-card compaction reclaims the abandoned areas.
 
+- the catalog cache and the stepwise loader (native kresload):
+  a host-packed container's catalog cached in an XMEM object, a sorted
+  walk, every resource by name with no adapter read during the lookups
+  and its bytes checked; one resource loaded in steps of 1 byte to
+  4 KiB into memory and into an XMEM object through
+  views (byte for byte, no view left), a cancel mid-load leaving nothing
+  to step; the cached lookup's cost in a synthetic 413-entry catalog, against the 5 ms target, and the loader's 2 KiB step
+  beside kres_read_direct (informational).
+
 The card holds KEEP.TXT untouched in every run, exactly as the
 filesystem suite's runs do.
 
@@ -43,6 +52,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from tests.required import require
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -50,13 +60,19 @@ sys.path.insert(0, HERE)
 
 from replay import SHELL_PROMPT  # noqa: E402
 from test_hwtest_sim import HwtestReplay  # noqa: E402
-from z80sim import IocCommandPeer  # noqa: E402
+from test_production_shell import (CARD_PROMPT, SYSTEM_DIR, SYSTEM_IMAGE,  # noqa: E402
+                            SYSTEM_MAP, ProductionShellReplay)
+from z80sim import IocCommandPeer, read_symbols  # noqa: E402
 
-TOOL = os.path.join(ROOT, "build", "host", "kres")
-KRESTEST_EXE = os.path.join(ROOT, "build", "user", "krestest.exe")
-KRESREAD_EXE = os.path.join(ROOT, "build", "user", "kresread.exe")
-KRESREAD_MAP = os.path.join(ROOT, "build", "user", "kresread",
+TOOL = os.path.join(ROOT, "build", "sys", "host", "kres")
+KRESTEST_EXE = os.path.join(ROOT, "build", "sys", "user", "krestest.exe")
+KRESREAD_EXE = os.path.join(ROOT, "build", "sys", "user", "kresread.exe")
+KRESREAD_MAP = os.path.join(ROOT, "build", "sys", "user", "kresread",
                             "kresread.map")
+KRESLOAD_EXE = os.path.join(ROOT, "build", "sys", "user", "kresload.exe")
+SYSTEM_USER = os.path.join(ROOT, SYSTEM_DIR, "sys", "user")
+KRESLOAD_SYSTEM_EXE = os.path.join(SYSTEM_USER, "kresload.exe")
+KRESLOAD_SYSTEM_MAP = os.path.join(SYSTEM_USER, "kresload", "kresload.map")
 
 KEEP_NAME = "KEEP.TXT"
 KEEP_CONTENT = b"keep me on the card"
@@ -134,7 +150,7 @@ class KresReplay(HwtestReplay):
         self.load_image()
         for path in (KRESTEST_EXE, KRESREAD_EXE):
             if not os.path.exists(path):
-                self.skipTest("%s missing; run make" % path)
+                self.fail("%s missing; run make" % path)
 
     def start(self, files):
         """Boot to the card shell with `files` on the card plus the
@@ -206,8 +222,105 @@ class KresReplay(HwtestReplay):
         return None
 
 
+# kresload's container: CACHE_N resources R0000.. (pattern_many) and
+# ZBIG (BIG_BYTES of pattern_big).
+CACHE_N = 413
+BIG_BYTES = 10000
+
+
+def pattern_big(start=0, count=BIG_BYTES):
+    return bytes((j * 11 + (j >> 8) + 7) & 0xFF
+                 for j in range(start, start + count))
+
+
+def pack(files):
+    """A sealed container of `files` (name -> bytes) from the host
+    tool."""
+    with tempfile.TemporaryDirectory() as tmp:
+        src = os.path.join(tmp, "src")
+        os.mkdir(src)
+        for name, data in files.items():
+            with open(os.path.join(src, name), "wb") as handle:
+                handle.write(data)
+        packed = os.path.join(tmp, "out.kpr")
+        subprocess.run([TOOL, "pack", src, packed], check=True,
+                       capture_output=True)
+        with open(packed, "rb") as handle:
+            return handle.read()
+
+
+def hash_slots(entries):
+    """The catalog cache's hash slots: a power of two at least twice the
+    entries."""
+    slots = 2
+    while slots < 2 * entries:
+        slots <<= 1
+    return slots
+
+
+def cache_container():
+    files = {"R%04d" % i: pattern_many(i) for i in range(CACHE_N)}
+    files["ZBIG"] = pattern_big()
+    return pack(files)
+
+
+class CacheChecks:
+    """The native cache mode's memory and view-loader outcomes."""
+
+    def check_cache_trace(self, trace):
+        values = {}
+        loads = []
+        xloads = []
+        for line in trace.splitlines():
+            parts = line.split(" ")
+            if not parts or parts[0] != "kresload:":
+                continue
+            if parts[1] == "cache-load":
+                loads.append(tuple(int(v) for v in parts[2:]))
+            elif parts[1] == "cache-xload":
+                xloads.append(tuple(int(v) for v in parts[2:]))
+            else:
+                values[parts[1]] = [int(v) for v in parts[2:]]
+        self.assertEqual(values["cache-open"], [0])
+        self.assertEqual(values["cache-bytes"],
+                         [0, (CACHE_N + 1) * 14 + 2 * hash_slots(CACHE_N + 1)],
+                         "every entry packed to 5 + 9 bytes, 2 a slot")
+        self.assertEqual(values["cache-catalog"], [0])
+        self.assertEqual(values["cache-walk"], [CACHE_N + 1])
+        self.assertEqual(values["cache-lookup-reads"], [0],
+                         "no adapter read in any lookup")
+        self.assertEqual(values["cache-bad"], [0])
+        self.assertEqual(values["cache-big"], [0, BIG_BYTES])
+        # (step, bytes, steps, last result, mismatches)
+        self.assertEqual(loads, [(1, 64, 64, 0, 0), (7, 1000, 143, 0, 0),
+                                 (512, 4096, 8, 0, 0),
+                                 (4096, 4096, 1, 0, 0),
+                                 (4096, 3, 1, 0, 0)])
+        # The cancel: the step before it loaded 512 bytes; after it
+        # nothing is left to step and nothing is read.
+        self.assertEqual(values["cache-cancel"], [512, 0, 0])
+        self.assertGreaterEqual(values["cache-xobject"][0], 1)
+        # (step, bytes, last result, mismatches, view id left)
+        self.assertEqual(xloads, [(4096, BIG_BYTES, 0, 0, 0),
+                                  (2048, BIG_BYTES, 0, 0, 0),
+                                  (8192, BIG_BYTES, 0, 0, 0),
+                                  (7, 700, 0, 0, 0),
+                                  (512, 1000, 0, 0, 0)])
+        # Kept view: (step, bytes, last result, mismatches read
+        # through the view after each step, kept after the last,
+        # view id after the cancel).
+        self.assertEqual(values["cache-xkeep"],
+                         [2048, BIG_BYTES, 0, 0, 1, 0])
+        self.assertEqual(values["cache-xcancel"], [4096, 0, 0])
+        # A whole resource into the object: its size and bytes;
+        # longer than max; missing.
+        self.assertEqual(values["cache-xget"],
+                         [BIG_BYTES, 0, -6, -5])
+        self.assertEqual(values["cache-close"], [0])
+
+
 class TestKresNative(KresReplay):
-    def test_host_to_native_read_readonly_and_read_map(self):
+    def test_host_to_read_readonly_and_read_map(self):
         """Host-packed container -> krestest read; readonly refusals;
         kresread (the read-only link program) on the card."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -299,7 +412,7 @@ class TestKresNative(KresReplay):
         self.assertEqual(self.line_value(trace, "edit-second-open"), -23)
         return z, self.card_bytes(z, "EDITED.KPR")
 
-    def test_native_to_host_growth_commit_compact_and_extract(self):
+    def test_to_host_growth_commit_compact_and_extract(self):
         """The edit run, read back by the host tool, then compact and
         extract on the card."""
         z, edited = self._run_edit_boot()
@@ -308,7 +421,7 @@ class TestKresNative(KresReplay):
             with open(path, "wb") as handle:
                 handle.write(edited)
 
-            # Native to host: verify passes, B extracts byte for byte.
+            # to host: verify passes, B extracts byte for byte.
             self.run_tool("verify", path)
             self.assertEqual(self.tool_bytes(path, "B"),
                              pattern_data(EDIT_BYTES))
@@ -398,7 +511,7 @@ class TestKresNative(KresReplay):
             self.assertEqual(self.tool_bytes(path, "B"),
                              pattern_data(EDIT_BYTES))
 
-    def test_native_build_seals_a_container(self):
+    def test_build_seals_a_container(self):
         """krestest build's sealed container, verified and read back
         by the host tool and by krestest read."""
         z = self.start({})
@@ -434,7 +547,7 @@ class TestKresNative(KresReplay):
                                    "DATA": (DATA_BYTES, DATA_SUM)})
         self.run_to(z, SHELL_PROMPT, since=since)
 
-    def test_large_catalog_host_to_native(self):
+    def test_large_catalog_host_to(self):
         """1,024 host-packed resources: opened read-only, walked in
         name order, every one found by name, misses refused."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -469,7 +582,7 @@ class TestKresNative(KresReplay):
         self.assertEqual(self.card_bytes(z, "MANY.KPR"), image,
                          "the sealed container is unchanged")
 
-    def test_native_catalog_growth_and_compaction(self):
+    def test_catalog_growth_and_compaction(self):
         """40 resources created on the card across four commits: the
         catalog relocates at each, the host tool reads the result, and
         on-card compaction reclaims the abandoned areas."""
@@ -514,6 +627,160 @@ class TestKresNative(KresReplay):
                 self.assertEqual(self.tool_bytes(path, "R%04d" % i),
                                  pattern_data(10 + i)[i:i + 10])
         self.run_to(z, SHELL_PROMPT, since=since)
+
+
+class TestKresCache(KresReplay, CacheChecks):
+    """kresload on the production image: the catalog cache in
+    XMEM and the memory loader."""
+
+    def test_cached_catalog_and_memory_loads(self):
+        if not os.path.exists(KRESLOAD_EXE):
+            self.fail("%s missing; run make" % KRESLOAD_EXE)
+        with open(KRESLOAD_EXE, "rb") as handle:
+            program = handle.read()
+        image = cache_container()
+        z = self.start({"CACHE.KPR": image, "KRESLOAD.EXE": program})
+        since = len(z.glyphs)
+        self.run_command(z, "/fs/kresload.exe cache %d" % CACHE_N,
+                         "kresload: cache-close", since,
+                         limit=400_000_000)
+        self.check_cache_trace(self.trace(z, since))
+        self.assertEqual(self.card_bytes(z, "CACHE.KPR"), image)
+
+
+# The cached lookup's target: 5 ms at 10 MHz.
+LOOKUP_TARGET = 50_000
+# The synthetic catalog cache's build, both passes through views:
+# 15,500,239 T measured (two sequential catalog reads of 26 KiB are
+# about 9.8 M of it) + 10 %.
+BUILD_PIN = 17_050_000
+
+
+def catalog_shape():
+    """A synthetic catalog: 413 resources, 410 of them
+    room-R-state-S.img/.wht pairs (names of 18-21 bytes), the image
+    first in the walk 4 KiB long."""
+    files = {}
+    room, state = 1, 1
+    while len(files) < 410:
+        stem = "room-%d-state-%d" % (room, state)
+        files[stem + ".img"] = bytes(4096 if not files else 16)
+        files[stem + ".wht"] = bytes(8)
+        state += 1
+        if state > 2:
+            room, state = room + 1, 1
+    files["WoHTitle.img"] = bytes(16)
+    files["advent4.pcm"] = bytes(16)
+    files["zork1.z3"] = bytes(16)
+    return files
+
+
+@require(os.path.exists(KRESLOAD_SYSTEM_EXE),
+                     "make builds kresload")
+class TestKresCacheNative(ProductionShellReplay, unittest.TestCase, CacheChecks):
+    """kresload on the Zephyr-80 production image: the catalog
+    cache in XMEM, the memory and view loaders, and the costs."""
+
+    def setUp(self):
+        self.load_image(SYSTEM_DIR, SYSTEM_IMAGE, SYSTEM_MAP)
+
+    def boot(self, files):
+        z = self.make_cpu(True, files)
+        self.run_to(z, CARD_PROMPT)
+        return z
+
+    def test_cached_catalog_memory_and_view_loads(self):
+        with open(KRESLOAD_SYSTEM_EXE, "rb") as handle:
+            program = handle.read()
+        image = cache_container()
+        z = self.boot({"CACHE.KPR": image, "KRESLOAD.EXE": program})
+        since = len(z.glyphs)
+        z.hid.hid_queue.extend(b"/fs/kresload.exe cache %d\r" % CACHE_N)
+        self.run_to_pattern(z, r"\n/> $", limit=1_500_000_000,
+                            since=since)
+        self.check_cache_trace(self.trace(z, since))
+        pool = self.nucleus(self.syms["_kos_views"])
+        self.assertEqual([z.phys[pool + 13 * i] & 7 for i in range(16)],
+                         [0] * 16, "no view left prepared")
+        self.assertEqual(bytes(z.ioc_peer.fs2_files[("CACHE.KPR",)]),
+                         image)
+
+    def time_calls(self, z, names, since):
+        """Run the time mode to the prompt with each call of `names`
+        (the program's own) timed entry to return: [(name, T-states)]
+        in call order, interrupt services included."""
+        syms = read_symbols(KRESLOAD_SYSTEM_MAP)
+        entries = {syms["_" + name]: name for name in names}
+        shell_page0 = z.mapper.entries[8]
+        pending = {}
+        calls = []
+
+        def mine():
+            return (z.mapper.dat_bank == 1 and
+                    z.mapper.entries[8] != shell_page0)
+
+        def hook(_step):
+            if mine():
+                # The callee pops its stack arguments: past the return
+                # address, SP is above the entry's.
+                if z.pc in pending and z.sp > pending[z.pc][2]:
+                    name, start, _sp = pending.pop(z.pc)
+                    calls.append((name, z.tstates - start))
+                elif z.pc in entries:
+                    back = z.rd(z.sp) | (z.rd(z.sp + 1) << 8)
+                    pending[back] = (entries[z.pc], z.tstates, z.sp)
+            return set(entries) | set(pending)
+
+        def tick(_step):
+            self.pump(z)
+            return bool(re.search(r"\n/> $", "".join(z.glyphs[since:])))
+
+        self.assertIsNotNone(self.drive(z, 1_500_000_000,
+                                        watch=set(entries), hook=hook,
+                                        tick=tick))
+        return calls
+
+    def test_lookup_and_loader_costs(self):
+        """A synthetic catalog (413 entries, 52 catalog records): three
+        lookups read the catalog (the cost today), the same three cached
+        stay within 5 ms each; the loader's 2 KiB steps beside one
+        kres_read_direct of 2 KiB (informational)."""
+        with open(KRESLOAD_SYSTEM_EXE, "rb") as handle:
+            program = handle.read()
+        files = catalog_shape()
+        shape = pack(files)
+        width = max(len(name) for name in files) + 9
+        names = ["room-1-state-1.img", "room-100-state-2.wht", "zork1.z3"]
+        z = self.boot({"SHAPE.KPR": shape, "KRESLOAD.EXE": program})
+        since = len(z.glyphs)
+        z.hid.hid_queue.extend(("/fs/kresload.exe time /fs/SHAPE.KPR %s\r"
+                                % " ".join(names)).encode("ascii"))
+        calls = self.time_calls(z, ("kres_get", "kres_cache_catalog",
+                                    "kres_catalog_bytes", "kres_load_step",
+                                    "kres_read_direct"), since)
+        trace = self.trace(z, since)
+        self.assertIn("kresload: time-open 0 413", trace)
+        self.assertIn("kresload: time-cache 0 %d %d"
+                      % (413 * width + 2 * hash_slots(413), width), trace)
+        self.assertIn("kresload: time-load 0 2048 2048 2048", trace)
+        for name in names:
+            self.assertEqual(trace.count("kresload: time-get %s 0\n"
+                                         % name), 2, trace)
+        gets = [t for name, t in calls if name == "kres_get"]
+        self.assertEqual(len(gets), 7, calls)
+        uncached, cached = gets[:3], gets[3:6]
+        for name, t in calls:
+            print("kres cost: %-18s %9d T" % (name, t))
+        for t in cached:
+            self.assertLessEqual(t, LOOKUP_TARGET,
+                                 "a cached lookup %d T (target 5 ms)" % t)
+        self.assertGreater(min(uncached), 4 * max(cached))
+        # The cache built in place through views: both catalog passes
+        # (the size, then the build) within BUILD_PIN.
+        build = sum(t for name, t in calls
+                    if name in ("kres_catalog_bytes", "kres_cache_catalog"))
+        self.assertLessEqual(build, BUILD_PIN,
+                             "the catalog cache built in %d T" % build)
 
 
 if __name__ == "__main__":

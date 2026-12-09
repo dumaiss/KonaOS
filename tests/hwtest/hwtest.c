@@ -201,7 +201,7 @@ static void hw_stage_verdict(const char *name, const char *verdict,
 }
 
 /* A stage program that did not pass: `status` is the child's u16 exit
- * status, or the negated native code when the exec itself failed. */
+ * status, or the negated code when the exec itself failed. */
 static void hw_stage_status(const char *name, int status)
 {
 	if (status < 0) {
@@ -523,7 +523,7 @@ static void hw_check(const char *label, int ok)
 }
 
 /* The two hex digits of a call result, as the monitor's `ERR:` row writes
- * them: the negated native code, or 00 for an accepted call. */
+ * them: the negated code, or 00 for an accepted call. */
 static unsigned int hw_code(int status)
 {
 	return (status < 0) ? ((unsigned int)(-status) & 0xFFu) : 0u;

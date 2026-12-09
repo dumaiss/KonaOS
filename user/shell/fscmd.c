@@ -1,4 +1,4 @@
-/* KonaOS native shell: the file built-ins.
+/* KonaOS shell: the file built-ins.
  *
  * `ls cat stat cp mv rm mkdir rmdir` run in the shell's own process on
  * the SDK's file and namespace words only; the providers do the work.

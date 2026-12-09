@@ -52,7 +52,7 @@ from maptools import (  # noqa: E402
 DRIVER_H = os.path.join(ROOT, "drivers", "v9958", "v9958_driver.h")
 DRIVER_C = os.path.join(ROOT, "drivers", "v9958", "v9958.c")
 DRIVER_ASM = os.path.join(ROOT, "drivers", "v9958", "v9958_io.asm")
-# The video core is a bank-6 driver image with three tiers -
+# The video core is a driver-domain driver image with three tiers -
 # hot (the core, the renderer and the port layer, including the display
 # reset), boot (the one-shot bring-up entry) and bulk (the font).
 PROTO_C = os.path.join(ROOT, "drivers", "v9958", "v9958_proto.c")
@@ -64,8 +64,8 @@ MANIFEST = os.path.join(ROOT, "drivers", "v9958", "v9958.json")
 PRODUCTION_SYSTEM = os.path.join(ROOT, "systems", "production.json")
 MAIN_C = os.path.join(ROOT, "kernel", "main.c")
 MAKEFILE = os.path.join(ROOT, "Makefile")
-MOD = os.path.join(ROOT, "build", "modules", "v9958.mod")
-FONT_BIN = os.path.join(ROOT, "build", "modules", "v9958-6x8.font")
+MOD = os.path.join(ROOT, "build", "sys", "modules", "v9958.mod")
+FONT_BIN = os.path.join(ROOT, "build", "sys", "modules", "v9958-6x8.font")
 MAP = os.path.join(ROOT, "build", "konaos.map")
 
 PINNED_FONT_SHA256 = (
@@ -217,7 +217,7 @@ class TestFontAsset(unittest.TestCase):
 
     def test_built_font_artifact_matches(self):
         if not os.path.exists(FONT_BIN):
-            self.skipTest("build/modules/v9958-6x8.font missing")
+            self.fail("build/modules/v9958-6x8.font missing")
         data = _read(FONT_BIN, "rb")
         self.assertEqual(len(data), 2048)
         import hashlib
@@ -254,7 +254,7 @@ class TestDriverArtifact(unittest.TestCase):
 
     def test_packed_container_and_the_mapped_font(self):
         if not os.path.exists(MOD):
-            self.skipTest("build/modules/v9958.mod missing; build first")
+            self.fail("build/modules/v9958.mod missing; build first")
         data = _read(MOD, "rb")
         info = modpack.parse_container(data, "v9958.mod")
         # The image carries its host-built publications (`/dev/video`).
@@ -632,13 +632,13 @@ class TestMapcheckRules(unittest.TestCase):
     def test_v9958_symbols_are_module_only(self):
         self.assertIn("_v9958_", mapcheck.STATIC_V9958_PREFIXES)
         with self.assertRaises(mapcheck.MapError):
-            mapcheck.check_symbols({}, {"_v9958_send": 0x2000})
+            mapcheck.check_symbol_exclusions({"_v9958_send": 0x2000})
         with self.assertRaises(mapcheck.MapError):
-            mapcheck.check_symbols({}, {"_v9958_module_init": 0x3000})
+            mapcheck.check_symbol_exclusions({"_v9958_module_init": 0x3000})
 
     def test_production_map_has_no_linked_v9958_symbols(self):
         if not os.path.exists(MAP):
-            self.skipTest("build/konaos.map missing; build first")
+            self.fail("build/konaos.map missing; build first")
         syms = {}
         with open(MAP) as handle:
             for line in handle:

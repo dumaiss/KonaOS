@@ -19,7 +19,7 @@
  * COPY (architecture 4.9) is the same idea one step
  * further in: it repeats a descriptor copy into this driver's own I/O
  * buffer with the timer armed on a short time constant, so the delivery
- * arrives while the copy primitive holds its mode-10 aperture window open
+ * arrives while the copy primitive holds its copy windows mapped
  * (path B).  The IRQ gate must restore that exact latch - mode, Q and
  * P = 1 - and the copy must finish with the bytes intact.
  */
@@ -148,7 +148,6 @@ static int16_t irqx_copies(struct kos_ipc_frame *frame)
 }
 
 extern const uint8_t irqx_mapped[IPC_SPAN_BYTES];
-static __sfr __at 0x00 irqx_latch;
 static const uint8_t *irqx_pattern; /* set at init (echo.c's note) */
 
 /* IPC_OP_IRQX_SPAN (ipc_test.h): deliveries inside a bulk-map span return
@@ -176,9 +175,6 @@ static int16_t irqx_span(struct kos_ipc_frame *frame)
 		di
 	__endasm;
 	irqx_timer_stop();
-	if ((irqx_latch & 0x07u) != 6u) {
-		ok = 0u;
-	}
 	pattern = irqx_pattern;
 	for (i = 0u; i < IPC_SPAN_BYTES; ++i) {
 		if (*pattern++ != (uint8_t)(0xC0u + i)) {
@@ -219,7 +215,7 @@ uint8_t ipc_irqx_init(const struct driver_boot *boot)
 	irqx_pattern = irqx_mapped;
 	/* The endpoint is installed by the resident loader from the image
 	 * metadata; the IRQ claim is the driver's own bring-up step, run
-	 * here in the mode-11 window where the fixed core (and so the
+	 * with fixed nucleus code (and so the
 	 * bootstrap interface) is visible. */
 	(void)boot->api->irq_claim(IPC_IRQ_CTC0, (uint16_t)irqx_handler, 0u);
 	return 0u;

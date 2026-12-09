@@ -8,7 +8,7 @@ outcome program the image boots (`/system/fs_selftest.exe`):
 - with a writable card, every outcome line reports OK, the verdict carries
   the pinned check count, the nested-exec child reports its own stdout and
   the image hands the console to the monitor; the child also runs once
-  copied onto the card itself, so an exec whose path only the bank-6
+  copied onto the card itself, so an exec whose path only the driver-domain
   filesystem provider can read stays covered;
 - with no card, the program takes its card-absent branch, `/system` stays
   usable and the verdict carries the reduced count;
@@ -35,7 +35,7 @@ from z80sim import IocCommandPeer
 
 IMAGE_SUBDIR = "build-fs-selftest"
 IMAGE_NAME = "konaos-fs-selftest.bin"
-PLAN = os.path.join("build-fs-selftest", "modules", "drivers.plan.json")
+PLAN = os.path.join("build-fs-selftest", "sys", "modules", "drivers.plan.json")
 
 PASS = "fs-selftest: PASS\r\n"
 FAIL = "fs-selftest: FAIL"
@@ -156,7 +156,7 @@ class TestFsSelftestWritableCard(FsSelftestSimBase):
         self.assertNotIn("fs-child: FAIL", sio)
 
         # The image then handed the console to the monitor.
-        self.assertIn("KonaOS native monitor\r\n", sio)
+        self.assertIn("KonaOS monitor\r\n", sio)
         self.assertIn(PROMPT, sio)
 
     def test_the_child_leaks_nothing_behind_it(self):
@@ -172,18 +172,18 @@ class TestFsSelftestWritableCard(FsSelftestSimBase):
         # The driver's pools: two file slots and one directory slot, all
         # free once the child's leaked handles are gone.
         base = self.driver_base()
-        bank = z.banks[6]
+        bank = lambda address: z.phys[self.driver_physical(z, address)]
         for slot in range(2):
-            self.assertEqual(bank[base + FILE_SLOT_SIZE * slot], 0,
+            self.assertEqual(bank(base + FILE_SLOT_SIZE * slot), 0,
                              "driver file slot %d is still in use" % slot)
-        self.assertEqual(bank[base + 2 * FILE_SLOT_SIZE], 0,
+        self.assertEqual(bank(base + 2 * FILE_SLOT_SIZE), 0,
                          "the driver's directory slot is still in use")
 
         # The kernel's handle table: only the two standard handles the
         # running parent owns may be live.
         table = self.syms["_vfs_handles"]
         live = [index for index in range(VFS_HANDLE_MAX)
-                if z.bank7[table + VFS_DESC_STRIDE * index] != VFS_DESC_FREE]
+                if self.nucleus_bytes(z, table + VFS_DESC_STRIDE * index, 1)[0] != VFS_DESC_FREE]
         self.assertEqual(len(live), 2,
                          "handle table holds %r live entries" % live)
 

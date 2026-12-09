@@ -1,3 +1,7 @@
+/* IRQ executive owns these fixed common reservations for the kernel lifetime.
+ * Their geometry matches irq.inc; stack capacities are not proofs of complete
+ * handler/NMI nesting bounds. Only installed IM2 vectors are valid entries. */
+
 /* Zephyr-80 IRQ/vector mapping constants (C visible).
  *
  * IM2 vector-page geometry, the common IRQ transition state/stack

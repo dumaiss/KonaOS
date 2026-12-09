@@ -1,23 +1,10 @@
-/* KonaOS native process ABI (public).
- *
- * The syscall-visible process contract shared by the kernel, modules and
- * native user programs: the startup block every native process receives,
- * the getinfo record, the descriptor flags the kernel publishes, and the
- * exec nesting limit.  The kernel's private process lifecycle interface
- * (process table, prepare/launch) stays in kernel/include/process.h,
- * which includes this header.
- *
- * Startup block v1 lives in the process's own page zero,
- * inside the caller-visible low window that stays mapped in both mode 10
- * and mode 11:
- *
- *   0080h  u8  version = KOS_STARTUP_VERSION
- *   0081h  u8  tail_length  0..KOS_STARTUP_TAIL_MAX
- *   0082h  ... tail bytes, then one NUL (always NUL-terminated)
- *
- * The kernel transports the tail byte-exact; user space owns parsing (the
- * SDK crt0, docs/sdk.md).  The launch gate enters the program with
- * HL = KOS_STARTUP_BASE.  A program that ignores HL needs no glue.
+/**
+ * process/startup ABI. Loader writes version1 raw tail
+ * block0080h..00FFh in process page zero and launches with HL=0080h on
+ * permanent stack. Raw bytes are transported verbatim; SDK copies tail before
+ * crossings can reuse page zero, then parses it. GETINFO six-byte record uses
+ * process slot pid and physical page-zero identity. Synchronous exec nesting and
+ * record layouts below are stable ABI values.
  */
 
 #ifndef KOS_PROCESS_H
@@ -29,7 +16,14 @@
 #define KOS_STARTUP_VERSION  1u      /* block version byte               */
 #define KOS_STARTUP_TAIL_MAX 125u    /* largest accepted args_length     */
 
-/* The startup block as a C view over page zero at KOS_STARTUP_BASE. */
+/**
+ * 128-byte startup view at0080h: version1,length<=125,raw tail plus NUL.
+ * Loader owns page-zero construction; program borrows until crossing can reuse
+ * page zero. crt0 copies tail into permanent data before parsing. SDCC
+ * layout is packed without inserted field padding; multibyte fields are
+ * little-endian. Size/offset assertions pin the layout where present. This
+ * record owns no allocation.
+ */
 struct kos_startup {
 	uint8_t version;                              /* = 1            */
 	uint8_t length;                               /* 0..TAIL_MAX    */
@@ -43,11 +37,18 @@ struct kos_startup {
 #define KOS_GETINFO_ABI  1u
 #define KOS_PROCESS_FLAG_KERNEL_PARENT 0x0001u
 
+/**
+ * Six-byte GETINFO v1 snapshot: size/ABI/pid, physical page-zero identity, and parent flag bits. Caller owns
+ * writable copy; pid is slot0..6, page0 is not a free-page allocator result.
+ * SDCC layout is packed without inserted field padding; multibyte
+ * fields are little-endian. Size/offset assertions pin the layout where
+ * present. This record owns no allocation.
+ */
 struct kos_info_record {
 	uint8_t  size;  /* = KOS_GETINFO_SIZE  */
 	uint8_t  abi;   /* = KOS_GETINFO_ABI   */
 	uint8_t  pid;   /* process slot 0-6    */
-	uint8_t  bank;  /* application bank 0-6 */
+	uint8_t  page0;  /* process page-zero identity */
 	uint16_t flags; /* KOS_PROCESS_FLAG_*  */
 };
 
@@ -64,6 +65,8 @@ _Static_assert(sizeof(struct kos_startup) == 2u + KOS_STARTUP_TAIL_MAX + 1u,
 	       "the startup block view must match the page-zero layout");
 _Static_assert(sizeof(struct kos_info_record) == KOS_GETINFO_SIZE,
 	       "getinfo record must be 6 packed bytes");
+_Static_assert(__builtin_offsetof(struct kos_info_record, page0) == 3,
+               "getinfo page0 offset");
 _Static_assert(__builtin_offsetof(struct kos_info_record, flags) == 4,
 	       "getinfo flags offset");
 #endif

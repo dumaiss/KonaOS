@@ -1,0 +1,34 @@
+# tools/source_doc.py supplies INPUT, OUTPUT_DIRECTORY and STRIP_FROM_PATH.
+PROJECT_NAME           = "KonaOS source reference"
+PROJECT_BRIEF          = "C, Python and Z80 assembly contracts and source walkthroughs"
+OUTPUT_LANGUAGE        = English
+GENERATE_HTML          = YES
+HTML_OUTPUT            = .
+GENERATE_LATEX         = NO
+GENERATE_XML           = NO
+HAVE_DOT               = NO
+QUIET                  = YES
+WARNINGS               = YES
+WARN_IF_UNDOCUMENTED   = NO
+WARN_IF_DOC_ERROR      = YES
+EXTRACT_ALL            = YES
+EXTRACT_STATIC         = YES
+EXTRACT_PRIVATE        = YES
+EXTRACT_LOCAL_CLASSES  = YES
+FULL_PATH_NAMES        = YES
+SOURCE_BROWSER         = YES
+INLINE_SOURCES         = NO
+STRIP_CODE_COMMENTS    = NO
+REFERENCES_RELATION    = YES
+REFERENCED_BY_RELATION = YES
+SEARCHENGINE           = YES
+GENERATE_TREEVIEW      = YES
+SORT_MEMBER_DOCS       = YES
+PYTHON_DOCSTRING       = YES
+ENABLE_PREPROCESSING   = YES
+MACRO_EXPANSION        = YES
+EXPAND_ONLY_PREDEF     = YES
+PREDEFINED            = __SDCC=1 __z88dk_fastcall= __naked= __banked= __nonbanked= \
+                        __reentrant= __critical= "__at(x)=" "__interrupt(x)=" \
+                        "__sdcccall(x)="
+RECURSIVE              = NO

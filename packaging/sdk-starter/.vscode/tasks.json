@@ -1,0 +1,21 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "KonaOS: build and validate",
+      "type": "shell",
+      "command": "make || exit $?; found=0; for exe in build/user/*.exe; do [ -f \"$exe\" ] || continue; found=1; python3 \"$KOS_SDK_ROOT/tools/exepack.py\" validate \"$exe\" || exit; done; [ \"$found\" = 1 ]",
+      "options": { "cwd": "${workspaceFolder}", "shell": { "executable": "/bin/bash", "args": ["-c"] } },
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": "$gcc"
+    },
+    {
+      "label": "KonaOS: run",
+      "type": "process",
+      "command": "make",
+      "args": ["run"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    }
+  ]
+}

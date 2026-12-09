@@ -51,13 +51,14 @@ sys.path.insert(0, os.path.join(ROOT, "tools"))
 
 import pack_image  # noqa: E402
 import romfspack  # noqa: E402
-from replay import ConsoleReplay, STEP_LIMIT  # noqa: E402
+from replay import splice_store  # noqa: E402
+from replay import ConsoleReplay, STEP_LIMIT, driver_physical  # noqa: E402
 from z80sim import Ctc, read_symbols  # noqa: E402
 
-BUILD = os.path.join(ROOT, "build")
+BUILD = os.path.join(ROOT, "build", "sys")
 MODULES = os.path.join(BUILD, "modules")
-IMAGE = os.path.join(BUILD, "konaos.bin")
-KERNEL_MAP = os.path.join(BUILD, "konaos.map")
+IMAGE = os.path.join(ROOT, "build", "konaos.bin")
+KERNEL_MAP = os.path.join(ROOT, "build", "konaos.map")
 STORE = os.path.join(BUILD, "store.json")
 PROGRAM_MAP = os.path.join(BUILD, "user", "iobench", "iobench.map")
 IOBENCH = os.path.join(BUILD, "user", "iobench.exe")
@@ -116,23 +117,6 @@ def die(message):
 
 # --- store splicing (the bench's program into the production store) ------
 
-def splice_store(image, stream):
-    data = bytearray(image)
-    window = pack_image.ROMFS_WINDOW_SIZE
-    for page in range(pack_image.ROMFS_FIRST_PAGE,
-                      pack_image.ROMFS_FIRST_PAGE +
-                      pack_image.ROMFS_PAGE_COUNT):
-        base = page * pack_image.PAGE_SIZE
-        data[base:base + window] = bytes([pack_image.FILL]) * window
-    logical = 0
-    while logical < len(stream):
-        page = pack_image.ROMFS_FIRST_PAGE + logical // window
-        offset = logical % window
-        chunk = min(window - offset, len(stream) - logical)
-        base = page * pack_image.PAGE_SIZE + offset
-        data[base:base + chunk] = stream[logical:logical + chunk]
-        logical += chunk
-    return bytes(data)
 
 
 def pack_store_with_bench():
@@ -330,7 +314,7 @@ def build_ranges():
                             key=lambda pair: pair[1])
     kernel_bounds = {name: address for name, address in kernel_symbols}
     staging = []
-    for name in ("_api_copy_in", "_ipc_nucleus_copy_in"):
+    for name in ("_api_copy_in",):
         start = kernel_bounds[name]
         end = None
         for other, address in kernel_symbols:
@@ -349,20 +333,17 @@ def build_ranges():
     return ranges, program
 
 
-def classify(ranges, decoder, pc, latch):
-    """The bucket for (pc, latch), preferring the most specific range."""
-    bank = decoder.bank_of(pc, latch)
-    if bank == 7:
+def classify(ranges, replay, z, pc):
+    """Charge the instruction using its physical DAT identity before execution."""
+    if z.mapper.dat_bank == 1 and pc < 0xE000:
+        return "SDK and libc (program)"
+    driver = (0x6000 <= pc < 0xE000 and
+              z.mapper.physical(pc) == driver_physical(z, replay.syms, pc))
+    if not driver:
         for lo, hi in ranges["_staging_kernel"]:
             if lo <= pc < hi:
                 return "V9958 dispatch and staging"
         return "syscall gate and kernel IPC"
-    if bank == 0 and pc >= 0xE000:
-        return "syscall gate and kernel IPC"
-    if bank in range(0, 6):
-        return "SDK and libc (program)"
-    if bank != 6:
-        return "other: unclassified"
     # The specific ranges first, the whole-module remainder last.
     for name in ("V9958 dispatch and staging", "wrapper (private stack, R#8)",
                  "parser (term_feed)", "fast path (term_write)",
@@ -402,7 +383,7 @@ def run_profile(replay, z, ranges, program):
     started = time.time()
     for _step in range(STEP_LIMIT):
         pc = z.pc
-        latch = z.latch
+        step_bucket = classify(ranges, replay, z, pc)
         op = z.rd(pc)
         is_timer_call = (op == 0xCD and
                          z.rd16((pc + 1) & 0xFFFF) == timer_now)
@@ -435,15 +416,14 @@ def run_profile(replay, z, ranges, program):
                     phase = "finish"
 
         if is_stream_call:
-            stream_caller = classify(ranges, z.decoder, pc, latch)
+            stream_caller = step_bucket
 
         before = z.tstates
-        replay.skip_delay(z)
         replay.feed(z)
         z.step()
         spent = z.tstates - before
         if phase == "measure":
-            bucket = classify(ranges, z.decoder, pc, latch)
+            bucket = step_bucket
             if pc == stream_indirect and stream_caller is not None:
                 bucket = stream_caller
             span["buckets"][bucket] += spent

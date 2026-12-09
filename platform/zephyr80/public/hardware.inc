@@ -1,16 +1,52 @@
+; Constant ownership: mirror hardware.h values for assembly consumers; no
+; storage or implicit I/O. Physical DAT pages are 8 KiB, eight entries per
+; context. Device owners implement serialization, waits and failure handling;
+; polling budgets are iterations, not unconditional elapsed-time guarantees.
+
 ; -----------------------------------------------------------------------------
-; Zephyr-80 hardware constants (assembly visible).
+; Zephyr-80 hardware constants (assembly visible): the LS612 DAT mapper
+; (architecture 2.7.2, 2.7.4).
 ;
-; Raw I/O port numbers, latch fields, memory modes, and SIO/CTC register
-; values.  Memory-region geometry is declared in memory.inc; IM2 vector-page
-; and IRQ transition wiring constants are declared in irq.inc.
+; Sixteen 8-bit entries, the system bank (entries 0-7) and the working bank
+; (entries 8-15), each translating one 8 KiB logical page; the control
+; register selects the bank and enables mapping.  Peripheral constants
+; below name the supported SIO, CTC, IOC, sound and video cards.
 ;
 ; Keep this file value-identical with hardware.h (parity-tested).
 ; -----------------------------------------------------------------------------
 
-; --- I/O ports ---
+; --- Mapper ports ---
 
-KOS_MEMCTL_PORT         = 0x00
+; Entry n is written with I/O A15 = 0; D0-D7 carry the page, while A8-A14
+; are ignored by the DAT address decode.
+KOS_DAT_SYSTEM_PORT     = 0x00
+KOS_DAT_WORKING_PORT    = 0x08
+; A15 selects control access; low byte 0Fh selects the control register.
+KOS_DAT_CONTROL_PORT    = 0x800F
+KOS_DAT_ENTRY_SELECT_MASK = 0x8000
+KOS_DAT_ADDRESS_ALIAS_MASK = 0x7F00
+
+; --- Control register ---
+
+KOS_DAT_BANK            = 0x01	; D0: 0 = system bank, 1 = working bank
+KOS_DAT_MAP_ENABLE      = 0x02	; D1: 0 = pass (boot) view, 1 = mapped
+KOS_DAT_CTL_SYSTEM      = 0x02	; mapped, system bank
+KOS_DAT_CTL_WORKING     = 0x03	; mapped, working bank
+
+; --- Pages ---
+
+KOS_DAT_ENTRIES         = 8	; entries per bank, one per logical page
+KOS_DAT_PAGE_SHIFT      = 13
+KOS_DAT_PAGE_SIZE       = 0x2000
+KOS_DAT_PAGE_MASK       = 0xFF
+KOS_DAT_ROM_FIRST       = 0x00	; 00h-3Fh: the 512 KiB ROM
+KOS_DAT_ROM_PAGES       = 0x40
+KOS_DAT_PMA_FIRST       = 0x40	; 40h-7Fh: absent physical memory
+KOS_DAT_PMA_PAGES       = 0x40
+KOS_DAT_SRAM_FIRST      = 0x80	; 80h-FFh: the 1 MiB SRAM
+KOS_DAT_SRAM_PAGES      = 0x80
+
+; --- I/O ports ---
 
 KOS_SIO0A_DATA          = 0x20
 KOS_SIO0A_CTRL          = 0x21
@@ -41,30 +77,6 @@ KOS_SOUND_PSG_CLOCK_HZ  = 3579545
 ;     FFh pad 1) ---
 KOS_JOY0_PORT           = 0xFC
 KOS_JOY1_PORT           = 0xFF
-
-; --- Memory/banking latch fields ---
-
-KOS_BANK_MASK           = 0x07
-KOS_LATCH_NON_BANK_MASK = 0xF8
-KOS_MEM_MODE0           = 0x08
-KOS_MEM_MODE1           = 0x10
-KOS_MODE_MASK           = 0x18
-KOS_ROM_PAGE_SHIFT      = 5
-KOS_ROM_PAGE_MASK       = 0xE0
-
-; Memory modes (MEM_DECODER rev 12; D4:D3 are a mapping select, not
-; feature flags).  Only mode 00 answers reads from ROM, and it answers
-; every read from ROM: code running there must be mirrored in the ROM
-; page and must not use a stack.  08h is a flat 64 KiB view of the
-; selected SRAM bank with no ROM and no common region.
-KOS_MODE_BOOT           = 0x00
-KOS_MODE_FLAT           = 0x08
-KOS_MODE_APPLICATION    = 0x10
-KOS_MODE_OS             = 0x18
-
-; Boot-ROM page assignment
-KOS_BOOT_OS_ROM_PAGE    = 1
-KOS_BOOT_OS_BANK        = 7
 
 ; --- SIO RR0 status bits ---
 

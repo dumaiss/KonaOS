@@ -1,21 +1,54 @@
-/* Zephyr-80 hardware constants (C visible).
+/* Constant ownership: paired C/assembly platform definitions, no storage.
+ * DAT page ids are physical 8-KiB pages, eight logical entries per selected
+ * context. Port masks/register words are hardware vocabulary; the owning
+ * driver implements serialization, waits and error policy. Poll counts are
+ * iteration budgets rather than unconditional wall-clock guarantees. */
+
+/* Zephyr-80 hardware constants (C visible): the LS612 DAT mapper
+ * (architecture 2.7.2, 2.7.4).
  *
- * Raw I/O port numbers, latch fields, memory modes, and SIO/CTC register
- * values live here (and in hardware.inc for assembly).  Memory-region
- * geometry is declared in memory.h; IM2 vector-page and IRQ transition
- * wiring constants are declared in irq.h.  Kernel code includes
- * "platform.h" rather than hard-coding board constants; a
- * hardware-owning driver implementation includes this narrow header
- * directly.
+ * Sixteen 8-bit entries, the system bank (entries 0-7) and the working
+ * bank (entries 8-15), each translating one 8 KiB logical page; the
+ * control register selects the bank and enables mapping.  Peripheral
+ * constants below name the supported SIO, CTC, IOC, sound and video cards.
+ * Keep this file value-identical with hardware.inc (parity-tested).
  */
 
 #ifndef ZEPHYR80_HARDWARE_H
 #define ZEPHYR80_HARDWARE_H
 
-/* --- I/O ports --- */
+/* --- Mapper ports --- */
 
-/* Memory/banking latch (decoded across 00h-0Fh; software uses 00h). */
-#define KOS_MEMCTL_PORT             0x00u
+/* Entry n is written with I/O A15 = 0; D0-D7 carry the page. A8-A14 are
+ * ignored by the DAT address decode. */
+#define KOS_DAT_SYSTEM_PORT         0x00u
+#define KOS_DAT_WORKING_PORT        0x08u
+/* A15 selects control access; low byte 0Fh selects the control register. */
+#define KOS_DAT_CONTROL_PORT        0x800Fu
+#define KOS_DAT_ENTRY_SELECT_MASK   0x8000u
+#define KOS_DAT_ADDRESS_ALIAS_MASK  0x7F00u
+
+/* --- Control register --- */
+
+#define KOS_DAT_BANK                0x01u /* D0: 0 system, 1 working */
+#define KOS_DAT_MAP_ENABLE          0x02u /* D1: 0 pass, 1 mapped */
+#define KOS_DAT_CTL_SYSTEM          0x02u
+#define KOS_DAT_CTL_WORKING         0x03u
+
+/* --- Pages --- */
+
+#define KOS_DAT_ENTRIES             8u
+#define KOS_DAT_PAGE_SHIFT          13u
+#define KOS_DAT_PAGE_SIZE           0x2000u
+#define KOS_DAT_PAGE_MASK           0xFFu
+#define KOS_DAT_ROM_FIRST           0x00u /* 00h-3Fh: the 512 KiB ROM */
+#define KOS_DAT_ROM_PAGES           0x40u
+#define KOS_DAT_PMA_FIRST           0x40u /* 40h-7Fh: absent physical memory */
+#define KOS_DAT_PMA_PAGES           0x40u
+#define KOS_DAT_SRAM_FIRST          0x80u /* 80h-FFh: the 1 MiB SRAM */
+#define KOS_DAT_SRAM_PAGES          0x80u
+
+/* --- I/O ports --- */
 
 /* Z80 SIO channel 0 */
 #define KOS_SIO0A_DATA              0x20u
@@ -33,7 +66,7 @@
 #define KOS_SIO1B_CTRL              0x33u
 /* Z80 CTC, one port per *physical* channel.  The board wires the CTC's
  * CS0 (pin 18) to A1 and CS1 (pin 19) to A0 (the Zephyr-80 CP/M BIOS's
- * "Measured again on 2026-09-15", ctc-and-real-time-programming.md),
+ * measured CTC channel wiring),
  * so the port address's A0 bit selects the chip's CS1 and its A1 bit
  * CS0: the channel select is A0*2 + A1.  Channel 1 therefore answers
  * 42h and channel 2 answers 41h, and a program that writes 42h meaning
@@ -63,30 +96,6 @@
  * are the sound card's. */
 #define KOS_JOY0_PORT               0xFCu
 #define KOS_JOY1_PORT               0xFFu
-
-/* --- Memory/banking latch fields --- */
-
-#define KOS_BANK_MASK               0x07u   /* D2..D0 selected SRAM bank   */
-#define KOS_LATCH_NON_BANK_MASK     0xF8u   /* D7..D3 (bank update keeps)  */
-#define KOS_MEM_MODE0               0x08u   /* D3 memory-mode bit 0        */
-#define KOS_MEM_MODE1               0x10u   /* D4 memory-mode bit 1        */
-#define KOS_MODE_MASK               0x18u   /* D4:D3 memory mode           */
-#define KOS_ROM_PAGE_SHIFT          5
-#define KOS_ROM_PAGE_MASK           0xE0u   /* D7..D5 selected ROM page    */
-
-/* Memory modes (MEM_DECODER rev 12; D4:D3 are a mapping select, not
- * feature flags).  Only mode 00 answers reads from ROM, and it answers
- * every read from ROM: code running there must be mirrored in the ROM
- * page and must not use a stack.  08h is a flat 64 KiB view of the
- * selected SRAM bank with no ROM and no common region. */
-#define KOS_MODE_BOOT               0x00u   /* ROM access / RAM destination */
-#define KOS_MODE_FLAT               0x08u   /* flat selected SRAM bank     */
-#define KOS_MODE_APPLICATION        0x10u
-#define KOS_MODE_OS                 0x18u
-
-/* Boot-ROM page assignment */
-#define KOS_BOOT_OS_ROM_PAGE        1
-#define KOS_BOOT_OS_BANK            7
 
 /* --- SIO RR0 status bits --- */
 
@@ -295,7 +304,7 @@
 #define KOS_V9958_REG_R27           27u
 #define KOS_V9958_REG_R46           46u
 
-/* Required register values from the bring-up record: R#0=0Ah (M5+M3:
+/* Required register values from the bring-up record: R#0=0Ah (bits3 and1:
  * GRAPHIC 6), R#2=1Fh (real-V9958 page-zero addressing), R#8=08h (VR=1,
  * 64Kx4 DRAMs), R#9=88h (212 lines, interlace), R#25 WTE=1/VDS=0. */
 #define KOS_V9958_R0_G6             0x0Au
@@ -365,27 +374,37 @@
  * prescaler 256, falling edge, automatic trigger, time constant follows,
  * then the constant. */
 #define KOS_CTC0_VECTOR_BASE        0x00u
+/**
+ * CTC control word: software reset plus control marker; stops a physical
+ * channel without changing CPU IFF.
+ */
 #define KOS_CTC_RESET               (KOS_CTC_CTRL_SOFT_RESET | \
                                      KOS_CTC_CTRL_CONTROL_WORD)
+/**
+ * Timer2 tick control: IRQ enabled, /256 prescale, time-constant follows,
+ * automatic timer mode; pair with KOS_CTC2_TIME_CONSTANT.
+ */
 #define KOS_CTC2_CONTROL_TIMER      (KOS_CTC_CTRL_INTERRUPT_ENABLE | \
                                      KOS_CTC_CTRL_PRESCALER_256 | \
                                      KOS_CTC_CTRL_TIME_CONSTANT | \
                                      KOS_CTC_CTRL_CONTROL_WORD)
 #define KOS_CTC2_TIME_CONSTANT      250u
 
-/* CTC3 event-timer programming (physical channel 3, port 43h): the timer
- * driver's second channel, timer mode on the same 10 MHz clock and 256
- * prescaler, loaded once per deadline for the final stretch.  Every load
- * is reset, control word and constant (the software-reset bit restarts
- * the channel from any state, including the power-on one); a constant of
- * 0 means 256 counts, the longest single load (KOS_CTC3_REACH). */
+/**
+ * CTC3 event load control for physical channel 3, port 43h: timer mode on
+ * the 10 MHz system clock with /256 prescaler. Each deadline load writes
+ * reset/control then time constant; software reset restarts from any state.
+ * Constant 0 means 256 counts, the KOS_CTC3_REACH maximum single load.
+ * Driver owns deadline scheduling and rearm.
+ */
 #define KOS_CTC3_CONTROL_LOAD       (KOS_CTC2_CONTROL_TIMER | \
                                      KOS_CTC_CTRL_SOFT_RESET)
 #define KOS_CTC3_REACH              256u
 
-/* CTC0 interrupt test programming (physical channel 0 only): reset, then
- * arm the constant.  The CTC0 vector mapping is declared in irq.h; the
- * bank-7 ISR stack bounds in memory.h. */
+/**
+ * CTC0 control for interrupt test programming; reset, IRQ enable, /256 and
+ * following constant. Production uses only its reset path.
+ */
 #define KOS_CTC0_CONTROL_TEST       (KOS_CTC_CTRL_INTERRUPT_ENABLE | \
                                      KOS_CTC_CTRL_PRESCALER_256 | \
                                      KOS_CTC_CTRL_TIME_CONSTANT | \

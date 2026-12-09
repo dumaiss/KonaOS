@@ -63,7 +63,7 @@ python3 -S -m unittest discover -s tests -p test_kimg.py -v
 - Same-size and already-target-size crops bypass resize calls.
 - Configured unsharp masking is checked after resize; default conversion does
   not invoke it. Tuning values do not enable it on their own.
-- Native pixel payloads and optional G6 palettes pack unchanged. Wrong lengths,
+- pixel payloads and optional G6 palettes pack unchanged. Wrong lengths,
   geometry, palette formats and convert-only flags on `pack` are rejected.
 - Optimized output is deterministic after clearing both caches.
 - No existing golden fixtures were regenerated or replaced.

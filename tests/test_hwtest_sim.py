@@ -14,7 +14,7 @@ A third replay copies one of the store's programs onto the card and runs
 it from there as the shell's child (`FS_CHILD.EXE tail-42`: the shell's
 `path` starts with `.`, which is the card, so the bare name resolves
 through the card provider).  `SYS_EXEC` stages the caller's path in the
-fixed core, outside the window the bank-6 filesystem provider replaces,
+fixed core, outside the window the driver-domain filesystem provider replaces,
 so the provider can resolve it.  The replay holds that behaviour: the
 program loads and reports from the card medium, and the FS2 request log
 proves the provider read it there.
@@ -25,7 +25,7 @@ replay `make check` runs, so it checks outcomes only.  It is the longest
 replay in the suite by far: the exerciser and its nested programs run
 for tens of millions of steps.
 
-Skipped when the production image has not been built.
+The named build artifacts are required prerequisites.
 """
 
 import os
@@ -43,6 +43,7 @@ from replay import SHELL_PROMPT, ConsoleReplay  # noqa: E402
 # store when the drive is empty.
 SHELL_PROMPT_NO_CARD = "/system> "
 from z80sim import Ctc, IocCommandPeer  # noqa: E402
+from test_xmem_selftest_sim import STAGE_CHECKS as XMEM_CHECKS, POOL_STEP_LIMIT  # noqa: E402
 
 # The FS2 requests the card program's load must produce: the open, its
 # reads and the close (see tools/z80sim.py's driver constants).
@@ -71,12 +72,12 @@ NOTE_ABSENT = b" (card absent)"
 # The stage programs report their own verdicts through the console the
 # owner watches; the counts are the ones the standalone replays pin (the
 # far program's includes the banked-call checks).
-CONSOLE_EVIDENCE = ("xmem-selftest: 61 checks, 0 failures",
-                    "xmem-far: 37 checks, 0 failures",
+CONSOLE_EVIDENCE = (f"xmem-selftest: {XMEM_CHECKS} checks, 0 failures",
+                    "xmem-far: 33 checks, 0 failures",
                     "fs-selftest: 37 checks, 0 failures",
                     "fs-child: PASS")
-CONSOLE_ABSENT_EVIDENCE = ("xmem-selftest: 61 checks, 0 failures",
-                           "xmem-far: 37 checks, 0 failures",
+CONSOLE_ABSENT_EVIDENCE = (f"xmem-selftest: {XMEM_CHECKS} checks, 0 failures",
+                           "xmem-far: 33 checks, 0 failures",
                            "fs-selftest: 8 checks, 0 failures",
                            "fs-child: card absent")
 
@@ -91,7 +92,10 @@ KEEP_CONTENT = b"keep me on the card"
 # inspect it once per step, which costs more than the emulation itself
 # at this length.
 CHUNK = 500000
-STEP_BUDGET = 100000000
+# The old100M budget stopped during the first full-pool fragmented pass.
+# Reuse the standalone every-byte/two-round XMEM bound plus the existing
+# budget for the remaining exerciser stages; runner wall timeout stays bounded.
+STEP_BUDGET = POOL_STEP_LIMIT + 100000000
 PANIC = b"PANIC"
 
 # The exerciser's rate probe (tests/hwtest/hwtest.c): the busy loop is
@@ -159,7 +163,6 @@ class HwtestReplay(ConsoleReplay, unittest.TestCase):
         steps = 0
         while steps < budget:
             for _ in range(CHUNK):
-                self.skip_delay(z)
                 self.feed(z)
                 z.step()
             steps += CHUNK
@@ -246,7 +249,7 @@ class TestExerciserOnTheMeasurementImage(HwtestReplay):
     lane still works with the instrument in it - and no receive overran
     its three-byte FIFO, which is the fault the first board run hit
     (docs/validation/2026-10-16-m13-read-path-measure.md, section 6).
-    Skipped when the measurement image has not been built."""
+    The named build artifacts are required prerequisites."""
 
     IMAGE_SUBDIR = "build-phase"
 

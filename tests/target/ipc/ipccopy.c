@@ -1,32 +1,6 @@
-/* KonaOS IPC acceptance: the caller-buffer probe (test artifact).
- *
- * The ipc-selftest image boots this program; it measures the chained
- * 512-byte read and a single descriptor copy_out for every caller-buffer
- * location the copy paths cover, then starts the promoted
- * conformance client (/system/ipc.exe) and folds its verdict into its own
- * line.
- *
- * The five addresses are the correction's matrix:
- *
- *   0100h  caller window                      path A (two LDIRs, mode 11)
- *   3000h  primary bank, clear of the aperture path B (aperture LDIR)
- *   7000h  primary bank, clear of the aperture path B
- *   C000h  primary bank, clear of the aperture path B
- *   9000h  primary bank behind the aperture    path C (chunked gate)
- *
- * Path classification is done from the outside, by the simulator replay:
- * it sees which latches the copy resolver writes (a mode-10 write with
- * page 1 is path B, none at all in a call is path A, the bank-copy gate's
- * mode-10 writes with page 0 are path C) and it reads the resolver's path
- * counters out of the image.  This program only drives the protocol and
- * checks that the bytes arrive.
- *
- * The program is linked with its code above the buffer window
- * (LOWBASE=0x0300, CODEBASE=0x0344, NO_CRT0), so 0100h-02FFh is a plain
- * 512-byte buffer
- * with no code or data of this program in it: that is the only way a EXE
- * can exercise the caller window itself.
- */
+/* Caller-buffer probe: exercises descriptor copies at several logical
+ * addresses, checks transferred bytes and then runs the IPC client.
+ * Its custom entry layout leaves 0100h-02FFh available as a copy buffer. */
 
 #include "kos.h"
 
@@ -310,7 +284,7 @@ void ipc_copy_entry(void)
 
 	/* Path B with the timer armed and the delivery inside the window:
 	 * the caller buffer is in the primary bank clear of the aperture, so
-	 * every copy opens the mode-10 window. */
+	 * every copy uses the mapped copy windows. */
 	fill_probe_pattern(PROBE_CALLER_HIGH1);
 	expect = probe_pattern_sum(PROBE_CALLER_HIGH1);
 	MEASURE('V', copies = irqx_copies((void *)PROBE_CALLER_HIGH1));

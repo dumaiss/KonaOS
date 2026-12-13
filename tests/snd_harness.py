@@ -97,6 +97,28 @@ def split_ticks(writes, marker=(MARKER_PORT, MARKER_VALUE)):
     return ticks, marks, orphans, trailing
 
 
+def tick_code_ranges(mapfile, zvg=False, ztr=False, include_dispatch=True):
+    """Assembly tick owners from the final map, independent of archive order.
+
+    Include libsnd engine/dispatch/shadow/output instructions, excluding SDK
+    syscall wrappers and provider/IRQ mappings. Member ownership is map evidence.
+    """
+    owners = {"snd_voice", "snd_out"}
+    if include_dispatch: owners.add("snd_tick")
+    if zvg: owners.add("snd_zvg_dec")
+    if ztr: owners.update(("snd_ztr_dec", "snd_tick_ztr"))
+    symbols = []
+    with open(mapfile) as handle:
+        lines = handle.readlines()
+    for line in lines:
+        match = re.match(r"\s+([0-9A-F]{8})\s+([A-Za-z_]\w*)\s+(\w+)\s*$", line)
+        if match:
+            symbols.append((int(match[1],16),match[3]))
+    symbols.sort()
+    return [(address,symbols[i+1][0]) for i,(address,owner) in enumerate(symbols[:-1])
+            if owner in owners and symbols[i+1][0]>address]
+
+
 def port_to_chip(port):
     """The PSG a card port belongs to, or None."""
     if SoundPeer.FIRST_PORT <= port <= SoundPeer.LAST_PORT - 1:
@@ -168,7 +190,7 @@ class SndReplay(HwtestReplay):
         """The card's (port, value, tstate) writes since `since`."""
         return z.sound_peer.writes[since:]
 
-    def profiled(self, z, until, budget=STEP_BUDGET, every=0x1FF):
+    def profiled(self, z, until, budget=STEP_BUDGET, every=0x1FF, code_ranges=None, program_entry=None):
         """Step one instruction at a time until `until(z)` is true,
         attributing each step's T-states to the program's code.
 
@@ -180,7 +202,8 @@ class SndReplay(HwtestReplay):
         """
         marks = []
         intervals = []
-        state = {"current": 0}
+        state = {"current": 0, "app": 0}
+        self.profile_app_intervals = []
         inner = z.sound_peer.write
 
         def write(port, value):
@@ -189,18 +212,29 @@ class SndReplay(HwtestReplay):
                     (MARKER_PORT, MARKER_VALUE)):
                 marks.append(z.tstates)
                 intervals.append(state["current"])
-                state["current"] = 0
+                self.profile_app_intervals.append(state["app"])
+                state["current"] = state["app"] = 0
 
         z.sound_peer.write = write
         steps = 0
+        self.profile_app_stack_min = 0xE000
+        program_latch = None
         while steps < budget:
             before = z.tstates
             pc_before = z.pc
+            if program_entry is not None and pc_before == program_entry and z.mapper.dat_bank == 1:
+                program_latch = z.mapper.entries[8]
+            if (program_latch is not None and z.mapper.dat_bank == 1 and
+                    z.mapper.entries[8] == program_latch and 0x100 <= pc_before < 0xE000):
+                self.profile_app_stack_min = min(self.profile_app_stack_min, z.sp)
             in_app = z.mapper.dat_bank == 1 and 0x0100 <= pc_before < 0xE000
             self.feed(z)
             z.step()
             if in_app:
-                state["current"] += z.tstates - before
+                cost = z.tstates - before
+                state["app"] += cost
+                if code_ranges is None or any(a <= pc_before < b for a,b in code_ranges):
+                    state["current"] += cost
             if steps % every == 0:
                 self.pump(z)
                 if until(z):

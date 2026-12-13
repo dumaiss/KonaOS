@@ -41,6 +41,22 @@ Useful options are:
 
 Compilation performs encode/decode round-trip validation before writing output. A failed compilation can leave an older output file in place; output publication is a direct write, not an atomic rename or cleanup transaction.
 
+## Standalone SDK authoring
+
+In the unpacked SDK, the same tools are under `tools/snd`. From its `examples`
+directory, run `make snd-assets`, or invoke them explicitly:
+
+```sh
+mkdir -p build
+python3 ../tools/snd/csmc.py snd-assets/RunawayCircuit.csm build/RunawayCircuit.ztr
+python3 ../tools/snd/fur2ztr.py snd-assets/night-market.txt build/night-market.ztr
+```
+
+The SDK ships this guide as both `csm-language.md` and `CSM-Language.md`; both
+files come from this one maintained source. The runtime phrase parser accepts
+only lowercase pitch/rest tokens with optional integer tick durations and
+standalone bar separators. It does not parse CSM declarations or operators.
+
 ## Complete small score
 
 This is a complete CSM file, not a fragment:

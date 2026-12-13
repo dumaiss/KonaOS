@@ -97,6 +97,13 @@ int snd_open(void)
 	/* Phase 4: Initialize ports/descriptors and publish rates only after admission. */
 	snd_load_ports(&info);
 	snd_voice_init();
+	{
+		uint8_t voice;
+		for (voice = 0u; voice < SND_VOICE_COUNT; ++voice) {
+			snd_voice_active[voice] = 0u;
+			snd_phrase_owned[voice] = 0u;
+		}
+	}
 	snd_shadow_invalidate();
 	snd_output_mode = SND_OUTPUT_DIRECT;
 	snd_reserved_voices = 0u;

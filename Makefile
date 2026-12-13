@@ -586,6 +586,25 @@ $(eval $(call exe_program,sndtest,tests/snd,\
 	sndtest.c sndtest_put.asm,STACK=384,LIBS=snd,INCLUDES=user/sdk/snd/src))
 
 all: $(EXE_USER_ROOT)/sndtest.exe
+$(eval $(call exe_program,ztrtest,tests/snd,\
+	ztrtest.c sndtest_put.asm,STACK=384,LIBS=snd,INCLUDES=user/sdk/snd/src))
+all: $(EXE_USER_ROOT)/ztrtest.exe
+
+$(eval $(call exe_program,sndstress,tests/snd,\
+	sndstress.c sndstress_tick.c,STACK=512,LIBS=snd:gfx,PERMANENT=sndstress_tick.c,INCLUDES=user/sdk/snd/src))
+$(eval $(call exe_program,sndmanual,tests/snd,\
+	sndmanual.c,STACK=384,LIBS=snd))
+$(eval $(call exe_program,ztrmem,tests/snd,\
+	ztrmem.c,STACK=384,LIBS=snd))
+all: $(EXE_USER_ROOT)/sndstress.exe $(EXE_USER_ROOT)/sndmanual.exe $(EXE_USER_ROOT)/ztrmem.exe
+
+$(eval $(call exe_program,sndmatrix,tests/snd,\
+	sndmatrix.c,STACK=384,LIBS=snd,INCLUDES=user/sdk/snd/src))
+all: $(EXE_USER_ROOT)/sndmatrix.exe
+
+$(eval $(call exe_program,sndparse,tests/snd,\
+	sndparse.c,STACK=384,LIBS=snd))
+all: $(EXE_USER_ROOT)/sndparse.exe
 
 # The libsnd PCM outcome program (tests/test_snd_pcm.py).
 $(eval $(call exe_program,sndpcm,tests/snd,sndpcm.c,STACK=384,LIBS=snd))
@@ -848,10 +867,12 @@ SDK_INPUTS := $(wildcard abi/kos/*.h) \
 	$(wildcard user/sdk/gfx/src/*) \
 	$(wildcard user/sdk/gfx/src/backends/v9958/*) \
 	$(wildcard user/sdk/template/*) $(wildcard user/sdk/examples/*) \
-	docs/sdk.md docs/exe-format.md mk/kos.mk \
+	docs/sdk.md docs/exe-format.md docs/snd-sdk.md docs/csm-language.md docs/ZTR-Format.md mk/kos.mk \
 	formats/include/exe.h \
 	tools/exepack.py tools/exemanifest.py tools/exeplace.py tools/ihx.py tools/kimg.py tools/kimglz.py \
-	tools/exerun.py tools/pcmconv.py tools/sdkpack.py
+	tools/exerun.py tools/pcmconv.py tools/sdkpack.py \
+	UserSoftware/SNTracker/tools/csmc.py UserSoftware/SNTracker/tools/csm_language.py \
+	UserSoftware/SNTracker/tools/fur2ztr.py $(wildcard user/sdk/examples/snd-assets/*)
 
 sdk: $(KOS_SDK_TARBALL)
 	@echo "sdk: $(KOS_SDK_DIR)"

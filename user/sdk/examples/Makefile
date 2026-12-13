@@ -44,3 +44,16 @@ $(eval $(call exe_program,fardata,.,fardata.c levels.c fardata_far.c,\
 .DEFAULT_GOAL := all
 all: hello fardemo files fardata tui_demo tui_keys tui_dialog tui_mouse \
 	gfx_mouse
+
+# Sound examples retain caller buffers/readers while timer callbacks tick.
+$(eval $(call exe_program,snd-notes,.,snd-notes.c,STACK=512,LIBS=snd))
+$(eval $(call exe_program,snd-ztr-file,.,snd-ztr-file.c,STACK=512,LIBS=snd))
+$(eval $(call exe_program,snd-ztr-kres,.,snd-ztr-kres.c,STACK=512,LIBS=snd:kres))
+$(eval $(call exe_program,snd-zvg,.,snd-zvg.c,STACK=512,LIBS=snd))
+all: snd-notes snd-ztr-file snd-ztr-kres snd-zvg
+
+.PHONY: snd-assets
+snd-assets:
+	mkdir -p build/snd
+	python3 $(KOS_SDK_ROOT)/tools/snd/csmc.py snd-assets/RunawayCircuit.csm build/snd/RunawayCircuit.ztr
+	python3 $(KOS_SDK_ROOT)/tools/snd/fur2ztr.py snd-assets/night-market.txt build/snd/night-market.ztr

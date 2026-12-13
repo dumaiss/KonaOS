@@ -50,7 +50,7 @@ from pathlib import Path
 
 TOOL_FILES = ("exepack.py", "exemanifest.py", "exeplace.py", "ihx.py", "kimg.py", "kimglz.py",
               "exerun.py", "pcmconv.py")
-DOC_FILES = ("sdk.md", "exe-format.md")
+DOC_FILES = ("sdk.md", "exe-format.md", "snd-sdk.md", "csm-language.md", "ZTR-Format.md")
 SDK_INCLUDE = "user/sdk/include"
 SDK_TEMPLATE = "user/sdk/template"
 SDK_EXAMPLES = "user/sdk/examples"
@@ -196,8 +196,18 @@ def tree_files(root, headers, abi, libkos, libtui, libtui_wide,
                            "fardata_far.c", "levels.c", "tui_demo.c",
                            "tui_keys.c", "tui_dialog.c", "tui_mouse.c",
                            "gfx_mouse.c")]
+    files += [("tools/snd/" + name, root / "UserSoftware" / "SNTracker" / "tools" / name)
+              for name in ("csmc.py", "csm_language.py", "fur2ztr.py")]
+    files += [("examples/" + name, root / SDK_EXAMPLES / name)
+              for name in ("snd-example.h", "snd-notes.c", "snd-ztr-file.c",
+                           "snd-ztr-kres.c", "snd-zvg.c", "snd-notes.README.md",
+                           "snd-ztr-file.README.md", "snd-ztr-kres.README.md",
+                           "snd-zvg.README.md", "snd-assets/RunawayCircuit.csm",
+                           "snd-assets/night-market.txt", "snd-assets/run-shortwaits.zvg")]
     files += [("docs/%s" % name, root / "docs" / name)
               for name in DOC_FILES]
+    # One maintained guide, with the documented distribution alias.
+    files.append(("docs/CSM-Language.md", root / "docs" / "csm-language.md"))
     return files
 
 

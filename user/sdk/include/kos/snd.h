@@ -170,6 +170,48 @@ typedef struct snd_instrument_simple {
 	uint8_t noise_rate;      /* 0..3; 3 couples the chip's tone 2 */
 } snd_instrument_simple_t;
 
+/* Foreground phrase events. Parsing accepts only whitespace-separated lower-case
+ * pitches c0..b7 (A0-based range), optional #/b and @ticks, ~ rests and |.
+ * Required outputs are nonnull. Failure sets written=0 without touching events;
+ * error_offset is the offending token's byte offset, 0 for bad arguments/length.
+ * Text is NUL-terminated, <=65534 bytes; capacity/count <=16383 events.
+ * Events and outputs must not overlap text
+ * or each other; event capacity>0 requires storage. Durations are 1..65535. */
+#define SND_PHRASE_NOTE 0u
+#define SND_PHRASE_REST 1u
+#define SND_PHRASE_NO_ERROR 65535u
+typedef struct snd_phrase_event {
+	uint8_t kind;
+	snd_note_t note;
+	uint16_t ticks;
+} snd_phrase_event_t;
+int snd_phrase_parse(const char *text, uint16_t default_ticks,
+                     snd_phrase_event_t *events, uint16_t capacity,
+                     uint16_t *written, uint16_t *error_offset);
+/* Compile a defined tone instrument with note_for envelope/gate semantics.
+ * NULL buffer returns exact byte size including final silence/END. Failure sets
+ * written=0 and leaves buffer unchanged; capacity failure is ENOSPC, invalid
+ * arguments/events/size overflow EINVAL. Count must be <=16383; nonzero count
+ * requires events. Zero events compile to silence/END.
+ * All input/output spans and result scalars must be disjoint. Output storage
+ * must not overlap any borrowed playback program, including a completed phrase
+ * whose caller has not explicitly stopped/silenced/closed all borrowing voices.
+ * Compilation neither reserves a voice nor changes playback. */
+int snd_phrase_compile(const snd_phrase_event_t *events, uint16_t count,
+                       uint8_t instrument, uint8_t *buffer,
+                       uint16_t capacity, uint16_t *written);
+/* Start borrows validated tone-only bytecode, <=4 immediate commands between
+ * positive waits, with exact final ATTEN(0)/END. No copy or allocation. Buffer
+ * must remain readable, resident and immutable; transient DATA views are invalid.
+ * One immutable program may feed multiple voices. For safe reuse, borrow lasts
+ * until explicit stop/silence/close of every borrower, even after natural END.
+ * Active manual/phrase or stream ownership refuses EBUSY without replacement.
+ * New publication/stop preserve entry IFF; NMI must not consume phrase state.
+ * Stop detaches immediately; silence is emitted on the next tick. Inactive stop
+ * succeeds, but cannot stop a manually owned voice. */
+int snd_phrase_start(snd_voice_t voice, const uint8_t *program, uint16_t bytes);
+int snd_phrase_stop(snd_voice_t voice);
+
 /* snd_get_info's record: the card and the current session. */
 /**
  * Caller-owned snapshot filled by snd_get_info only after provider info succeeds. SDK

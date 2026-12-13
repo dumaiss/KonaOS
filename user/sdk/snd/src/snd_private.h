@@ -56,6 +56,24 @@
  * catch-up ZVG tick never overflows it. */
 #define SND_BATCH_MAX 60u
 
+/* Foreground-only shared compiler; NULL buffer counts exact bytes. */
+int snd_compile_note_event(uint8_t *buffer, uint16_t capacity,
+                           uint16_t *written, snd_note_t note,
+                           uint16_t gate_ticks,
+                           const struct snd_instrument_simple *instrument,
+                           uint8_t retain_silence);
+int snd_compile_note_program(uint8_t *buffer, uint16_t capacity,
+                            uint16_t *written, snd_note_t note,
+                            uint16_t gate_ticks,
+                            const struct snd_instrument_simple *instrument);
+int snd_compile_release_program(uint8_t *buffer, uint16_t capacity,
+                               uint16_t *written, uint8_t from_level,
+                               uint8_t release_ticks);
+int snd_tone_voice_usable(snd_voice_t voice);
+extern uint8_t snd_phrase_owned[SND_VOICE_COUNT];
+/* A=voice, DE=program, IFF preserved. NULL program atomically detaches. */
+void snd_phrase_publish(snd_voice_t voice, const uint8_t *program);
+
 /* --- C-owned state (snd.c, snd_manual.c) ------------------------------- */
 
 /**

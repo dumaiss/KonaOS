@@ -81,6 +81,7 @@ int kos_reader_read_full(const kos_reader_t *reader, uint32_t offset,
 
 int snd_handle = 1;
 uint16_t snd_reserved_voices;
+uint8_t snd_phrase_owned[SND_VOICE_COUNT];
 uint16_t snd_active_rate;
 uint16_t snd_manual_rate;
 unsigned int snd_overruns;

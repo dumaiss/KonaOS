@@ -210,6 +210,121 @@ A player can finish interpreting its source before the application has stopped d
 
 On normal shutdown, stop the delivery mechanism before retiring its code or data, stop/close the stream, and release the backing source and sound session in the order required by their contracts. For PCM, ensure the RT clock and installed route are dealt with before freeing storage that the real-time path depends on. Close attempts to release the hardware, but ignored cleanup errors can leave a peripheral active.
 
+## Caller-buffer phrases
+
+`#include "kos/snd.h"` exposes a foreground parser, compiler and borrowed-program
+player. Parser and compiler are separate archive members; a manual-only consumer
+extracts neither. There is one assembly voice engine for manual and phrase
+programs. No phrase parsing, envelope compilation, allocation or source I/O runs
+inside `snd_tick`.
+
+```c
+static snd_phrase_event_t events[16];
+static uint8_t program[512];
+uint16_t count, error, bytes;
+/* Define instrument 0 and open the sound session first. */
+if (snd_phrase_parse("c4@8 e4@8 g4@8 | ~@4", 8,
+                     events, 16, &count, &error) == 0 &&
+    snd_phrase_compile(events, count, 0, program, sizeof(program), &bytes) == 0) {
+    if (snd_phrase_start(0, program, bytes) == 0) {
+        /* Keep program resident and immutable while timer callbacks tick. */
+        /* ... foreground application work / snd_service ... */
+        snd_phrase_stop(0);  /* detaches now; silence reaches output next tick */
+    }
+}
+```
+
+Use permanent application storage for asynchronous programs; a transient DATA
+view or a local array that leaves scope cannot be borrowed safely. The player
+cannot prove an allocation's lifetime or mapping. For conservative safe reuse,
+stop, explicitly silence or close every borrowing voice before modifying storage,
+even if playback seems complete. The same immutable program can feed two voices.
+Natural END releases internal active ownership; the API deliberately has no
+completion query. A new start refuses an active manual or phrase voice. Manual
+note_on/for/off refuse an active phrase, and stream reservations and noise-rate 3
+coupling apply in both admission orders. `snd_phrase_stop` is idempotent for an
+inactive voice and refuses a different current owner. Explicit `snd_voice_silence`
+and close can terminate a phrase.
+
+### Grammar and output state
+
+The parser accepts whitespace-separated lowercase `c d e f g a b`, optional `#`
+or `b`, and one octave digit 0–7; `~` is a rest. A token may append `@` followed
+by decimal ticks 1–65535. A standalone `|` is ignored. Attached bars, uppercase
+notes, signs, declarations, braces and CSM operators are errors. Whitespace is
+ASCII space, tab, CR, LF, vertical tab or form feed. Default ticks must be nonzero.
+Empty, whitespace-only and bars-only input produces zero events.
+
+Notes use the SDK's A0-based numbering: `a0=0`, `c4=39`, `cb4=38`, `b#3=39`.
+Apply the accidental before range checking: `c0` is below the table and fails.
+Octave 8 spelling is outside this grammar, even though the SDK table has higher
+indices. Custom divisor tables keep the same indices; phrase compilation rejects
+a selected divisor above 1023 rather than creating an invalid program.
+
+Text is NUL-terminated and at most 65534 bytes; 65535 is the success error-offset
+sentinel. Event capacity/count is at most 16383, so four-byte target records do
+not overflow a 16-bit span. On failure, written is 0 and event storage is untouched.
+The error offset is the byte offset of the offending token start, including
+capacity failure; invalid arguments/overlong input report 0. Required output
+pointers and text must be nonnull; capacity>0 requires event storage. Capacity 0
+can accept an empty phrase. Parsing is not a sizing API.
+
+`SND_PHRASE_NOTE` events carry a valid SDK note; `SND_PHRASE_REST` has canonical
+note 0. Both carry nonzero 16-bit ticks. Compiler instrument ids refer to defined,
+copied tone instruments. Compile needs no sound session or voice and does not
+publish playback. Passing NULL buffer computes the exact required bytes including
+terminal silence/END, regardless of capacity. A zero-event compile produces a
+silent terminating program. Each note uses note_for's attack/decay/gate/release
+shape, followed by its full silent tail; a rest explicitly holds silence. Long
+runs split before 16-bit overflow. Standalone manual-note bytes retain their
+existing terminal behavior.
+
+Compiler failure sets written 0 and leaves output storage untouched. Invalid
+arguments/events/instruments and unrepresentable byte counts return `-KOS_EINVAL`;
+insufficient byte capacity returns `-KOS_ENOSPC`. Inputs, output buffers and output
+scalars must not overlap each other; compilation destinations must not overlap
+borrowed playback programs. These are caller preconditions, not portable dynamic
+alias/lifetime checks. All input spans must be readable and target-addressable,
+and all output spans writable for their stated capacity.
+
+### Publication, validation and timing
+
+Start accepts only a fully readable, bounded tone program in ordinary application
+addresses 0100h–DFFFh, with no address-wrap. Legal operations are 10-bit PERIOD,
+linear ATTEN, positive WAIT8/WAIT16 and exact final END preceded by silence. NOISE,
+unknown operations, truncated operands, trailing bytes, zero waits and more than
+four immediate commands between waits are refused. Caller immutability preserves
+the validated termination bound. Invalid calls preserve playback.
+
+New phrase publication and detach atomically update cursor, active owner and work
+flags while preserving entry IRQ state. They use the existing common IRQ-source
+sentinel to repair the Z80 LD A,I sampling-boundary race; PCM NMI does not touch
+that sentinel or phrase state. This guarantee belongs to the new primitive;
+existing manual install/clear still use unconditional EI. Foreground setup APIs
+remain serialized and callbacks must not reenter them. Stop detaches before it
+returns; pending mute is consumed by the next tick, or close flushes it before
+release.
+
+The measured two-voice ordinary-tick limit is 22,500 attributed library T-states,
+with per-window cost at most an equivalent internal-program workload plus 10%
+and 256 T-states. Attributed engine/shadow/dispatch cost excludes SDK syscall
+wrappers and system/IRQ/provider execution. End-to-end service cost is recorded
+separately. Catch-up remains capped 16; parsing T-states/token is informational.
+Physical board timing is pending.
+
+## Standalone sound examples and authoring
+
+The unpacked SDK's `examples/Makefile` builds `snd-notes`, `snd-ztr-file`,
+`snd-ztr-kres` and `snd-zvg`. Each has a same-name README with build/run commands.
+The note example plays a chord followed by a timer phrase. Reader examples play
+120 timer ticks and then stop, so their sources remain alive for the complete
+demonstration. Timer setup unwinds partial subscriptions on failure.
+
+`make snd-assets` converts shipped `RunawayCircuit.csm` and `night-market.txt`
+using `tools/snd/csmc.py`, `csm_language.py` and `fur2ztr.py`. The SDK includes
+[CSM language](csm-language.md) and [ZTR-Format.md](ZTR-Format.md). No external
+song checkout, source-tree headers or libraries are required.
+
 ## Serialization and ownership
 
 Only one of ZVG/ZTR may be tick-active under `snd_tick`. Both formats can open with disjoint voice masks, so the application must keep them from ticking together. Manual/stream claims and active manual voices are different checks. Keep tables, tick closure and backing reader lifetime valid until stop/close; foreground file I/O never belongs in the resident decoder/NMI.
@@ -229,6 +344,72 @@ If PCM input ends early, the player marks the source exhausted and drains the bu
 The configured capacities are sixteen voices, 86-byte manual programs, 60-pair batch output, 256-byte ZVG ring and two 1024-byte ZTR order buffers. ZTR has separate fixed order/pattern/instrument/macro capacities in [snd_private.h](../user/sdk/snd/src/snd_private.h); a song within the format limits can still exceed the player’s tables.
 
 Ticks must complete within the application's chosen service/timer budget. ZVG may issue repeated resident WRITE commands within one tick with no independent per-tick instruction/write bound. Measure the longest tick with the chosen stream and leave foreground time to refill. Listen to and measure the output on the board when evaluating sound quality.
+
+## Acceptance crosswalk
+
+| Behavior | Maintained evidence |
+|---|---|
+| Strict grammar, diagnostics, null/capacity/overflow and untouched outputs | `tests.test_snd_phrase.TestPhraseHost`, `TestPhraseParserCost` |
+| Exact sizing, envelope bytes, long waits and silent gate/release tails | `TestPhraseHost`; target `TestPhraseReplay` and hand-computed WAIT boundary model |
+| Two voices, completion, stop/reuse/restart, close and IFF boundary IRQs | `TestPhraseReplay`, `TestPhrasePublication` |
+| Stream/noise reservation in both directions | `tests.test_snd` ZTR/ZVG ownership cases; phrase host noise case |
+| Manual archive isolation and five linked-size/stack variants | `tests.test_sdk_package` sound matrix plus manual/memory fixtures |
+| Unpacked SDK tools, two local conversions and all four example runs | `TestSdkPackage.test_sound_tools_assets_examples_and_link_matrix` |
+| Normal tool test discovery | `tests.test_snd_tools`; direct tools discovery also runs |
+| 50/60 Hz × DIRECT/BATCH × ZTR/ZVG/twelve manual voices | `TestSoundTimingMatrix` |
+| Timer ZTR plus 128-glyph 4x6 foreground rows, 600 ticks with zero failures | `TestPhraseStress` |
+| Manual envelopes, ZTR/ZVG oracles and PCM preservation | `tests.test_snd`, `tests.test_snd_oracle`, `tests.test_snd_pcm` |
+
+The graphics stress fixture keeps its timer callback/decoder/output closure and
+shared state permanent, while foreground setup/service and glyph code use the
+supported CODE aperture. It renders 128 four-pixel glyphs across the complete
+512-pixel row, without clipping away workload. Link placement and replay mapping
+checks establish software residency; neither establishes electrical hardware
+behavior.
+
+### Measured software footprints and timing
+
+The ordinary address space starts at 0100h and has stack top E000h. These
+current linked examples retain at least 512 bytes below the allocated stack;
+image bytes include constants, SDK runtime bytes and linker padding. Raw maps
+also distinguish CODE, constants and writable areas.
+
+| Consumer | Image bytes | BSS bytes | Stack bytes | Gap below stack |
+|---|---:|---:|---:|---:|
+| Manual-only fixture | 20,270 | 19,996 | 384 | 16,438 |
+| Phrase (`snd-notes`) | 27,579 | 20,670 | 512 | 8,327 |
+| ZVG (`snd-zvg`) | 30,210 | 22,510 | 512 | 3,856 |
+| Memory ZTR fixture | 21,700 | 19,419 | 384 | 15,585 |
+| KRES ZTR (`snd-ztr-kres`) | 33,935 | 21,465 | 512 | 1,176 |
+
+Factored manual code grows 527 bytes and BSS 16 bytes against the measured
+source baseline using the same linked consumer and every changed extracted
+member, including ZTR ownership admission; the three phrase members add 2,948 code bytes and no static
+BSS. Caller event/program arrays are additional application storage. The parser
+cost is 44,713 T-states for five mixed note/rest tokens (8,942.6 per token),
+including both validation and publication passes; this is informational.
+
+| Two-voice workload | Library T-states | All application T-states | Wall T-states |
+|---|---:|---:|---:|
+| DIRECT, elapsed 1 | 9,330 | 9,446 | 9,446 |
+| BATCH, elapsed 1 | 20,768 | 25,058 | 57,378 |
+| DIRECT, four immediate commands, elapsed 1 | 10,804 | 10,920 | 10,920 |
+| BATCH, four immediate commands, elapsed 1 | 22,242 | 26,532 | 58,852 |
+| DIRECT, elapsed 16 | 15,238 | 15,354 | 15,354 |
+| BATCH, elapsed 16 | 26,676 | 30,966 | 63,286 |
+
+These maxima include invalid-shadow refresh, starts, note/rest transitions and
+END. The four-command admission-limit case is also measured; its equivalent
+internal-buffer BATCH maximum is 22,261 T-states, within the comparator. These
+are defined workload measurements plus a bounded-command proof, not exhaustive
+measurements of every possible bytecode/instrument/address combination. The
+ordinary-tick 22,500 library limit and per-window comparator apply to elapsed 1;
+elapsed 16 is separately bounded catch-up evidence. At the simulator's 10 MHz
+CPU clock, 50/60 Hz provides 200,000/166,666 T-states per period. The separate
+format matrix's worst wall cost is 76,339 T-states (twelve manual voices,
+BATCH refresh), below either period. The graphics stress completed 600 ticks per
+mode/rate with zero underruns, overruns or missed events, rendering 930/887 full
+rows in DIRECT/BATCH at 50 Hz and 773/742 at 60 Hz. Physical timing remains pending.
 
 ## Implementation locator
 

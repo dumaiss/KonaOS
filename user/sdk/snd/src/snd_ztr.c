@@ -1206,6 +1206,16 @@ int snd_ztr_open(const kos_reader_t *source)
 		result = -KOS_EBUSY;
 		goto fail;
 	}
+	{
+		uint8_t voice;
+		for (voice = 0u; voice < SND_VOICE_COUNT; ++voice) {
+			if ((snd_ztr_mask & (uint16_t)(1u << voice)) != 0u &&
+			    snd_phrase_owned[voice] != 0u) {
+				result = -KOS_EBUSY;
+				goto fail;
+			}
+		}
+	}
 	/* A larger order than the order buffer is -KOS_ENOSPC. */
 	if (largest_order_total() > SND_ZTR_ORDER_STREAM) {
 		result = -KOS_ENOSPC;

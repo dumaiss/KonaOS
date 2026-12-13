@@ -72,6 +72,13 @@ BAD_ABI_NAME = "abi-probe.exe"
 # under include/abi/ where "kos/…" resolves to them (the SDK's first
 # include root, exactly like the OS tree's -I abi -I user/sdk/include).
 SDK_FILES = {
+    "tools/snd/csmc.py", "tools/snd/csm_language.py", "tools/snd/fur2ztr.py",
+    "docs/snd-sdk.md", "docs/csm-language.md", "docs/CSM-Language.md", "docs/ZTR-Format.md",
+    "examples/snd-example.h", "examples/snd-notes.c", "examples/snd-ztr-file.c",
+    "examples/snd-ztr-kres.c", "examples/snd-zvg.c", "examples/snd-notes.README.md",
+    "examples/snd-ztr-file.README.md", "examples/snd-ztr-kres.README.md",
+    "examples/snd-zvg.README.md", "examples/snd-assets/RunawayCircuit.csm",
+    "examples/snd-assets/night-market.txt", "examples/snd-assets/run-shortwaits.zvg",
     "VERSION",
     "include/kos.h",
     "include/tui.h",
@@ -339,7 +346,8 @@ class TestSdkPackage(unittest.TestCase):
                                                       "tui_demo", "tui_keys",
                                                       "tui_dialog",
                                                       "tui_mouse",
-                                                      "gfx_mouse"]),
+                                                      "gfx_mouse", "snd-notes", "snd-ztr-file",
+                                                      "snd-ztr-kres", "snd-zvg"]),
                                         ("tui", ["tui_sdkprobe",
                                                  "widget_sdkprobe"])):
                 workdir = os.path.join(source, directory)
@@ -539,7 +547,8 @@ class TestSdkPackage(unittest.TestCase):
         program with the SDK alone; no compile or link names the OS tree."""
         self.assertEqual(sorted(self._build()),
                          ["fardata", "fardemo", "files", "gfx_mouse",
-                          "hello", "tui_demo", "tui_dialog", "tui_keys",
+                          "hello", "snd-notes", "snd-ztr-file", "snd-ztr-kres", "snd-zvg",
+                          "tui_demo", "tui_dialog", "tui_keys",
                           "tui_mouse", "tui_sdkprobe", "widget_sdkprobe"])
 
     def test_the_run_target_alone_needs_the_emulator(self):
@@ -643,6 +652,59 @@ class TestSdkPackage(unittest.TestCase):
         replay.send_line(z, "/system/%s" % BAD_ABI_NAME, ABI_REFUSAL)
         refused = "".join(z.glyphs[start:])
         self.assertNotIn(GREETING, refused, "the refused EXE still ran")
+
+    def test_sound_tools_assets_examples_and_link_matrix(self):
+        """Convert with only shipped tools and run SDK-built sound examples."""
+        from tests.snd_harness import SndReplay
+        built=self._build()
+        examples=Path(self.build_copy)/'examples'
+        result=subprocess.run(['make','snd-assets'],cwd=examples,stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT,text=True)
+        self.assertEqual(result.returncode,0,result.stdout)
+        self.assertNotIn(ROOT,result.stdout)
+        assets=examples/'build/snd'
+        for song in ['RunawayCircuit.ztr','night-market.ztr']:
+            dumped=subprocess.run([sys.executable,str(Path(self.build_copy)/'tools/snd/fur2ztr.py'),
+                                   '--dump',str(assets/song)],stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+            self.assertEqual(dumped.returncode,0,dumped.stdout[-2000:])
+        kres=Path(self.build_copy)/'tools/kres'
+        container=assets/'music.kpr'
+        for args in [['create',str(container)],['import',str(container),str(assets/'night-market.ztr'),'song'],
+                     ['verify',str(container)]]:
+            subprocess.run([str(kres),*args],check=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+        cases=[('snd-notes',b'',{}),
+               ('snd-ztr-file',b' /fs/song.ztr',{'SONG.ZTR':(assets/'RunawayCircuit.ztr').read_bytes()}),
+               ('snd-ztr-file',b' /fs/song.ztr',{'SONG.ZTR':(assets/'night-market.ztr').read_bytes()}),
+               ('snd-ztr-kres',b' /fs/music.kpr song',{'MUSIC.KPR':container.read_bytes()}),
+               ('snd-zvg',b' /fs/song.zvg 2',{'SONG.ZVG':(examples/'snd-assets/run-shortwaits.zvg').read_bytes()})]
+        for name,args,files in cases:
+            replay=SndReplay();replay.setUp()
+            files=dict(files,**{'SOUND.EXE':Path(built[name]).read_bytes()})
+            z,since=replay.start(files,b'/fs/sound.exe'+args+b'\r')
+            header=exepack.parse_header(files['SOUND.EXE'])
+            replay.profiled(z,lambda z:name+': PASS' in replay.trace(z,since),
+                            budget=100_000_000,program_entry=0x100+header['entry_offset'])
+            used=0xE000-replay.profile_app_stack_min
+            self.assertLessEqual(used+8,512,name)  # IRQ PC/AF + coincident PCM NMI PC/AF reserve
+            print('SDK stack:',name,'app',used,'with asynchronous reserve',used+8)
+            self.assertTrue(any(0xe0<=port<=0xe3 for port,_value,_time in replay.collect(z,since)))
+        evidence=Path(ROOT)/'build/host/snd-sdk-evidence'
+        evidence.mkdir(parents=True,exist_ok=True)
+        for name in ['snd-notes','snd-ztr-file','snd-ztr-kres','snd-zvg']:
+            exe=Path(built[name]);report=json.loads((exe.parent/name/(name+'.report.json')).read_text())
+            self.assertLessEqual(report['image']['size']+report['bss']['size'],56064,name)
+            self.assertEqual(report['stack']['size'],512,name)
+            for suffix in ['map','report.json']:
+                shutil.copyfile(exe.parent/name/(name+'.'+suffix),evidence/(name+'.'+suffix))
+            shutil.copyfile(exe,evidence/(name+'.exe'))
+        for name in ['sndmanual','ztrmem']:
+            report=json.loads((Path(ROOT)/'build/sys/user'/name/(name+'.report.json')).read_text())
+            self.assertLessEqual(report['image']['size']+report['bss']['size'],56192,name)
+        manual=(Path(ROOT)/'build/sys/user/sndmanual/sndmanual.map').read_text()
+        for member in ['snd_phrase_parse','snd_phrase_compile','snd_phrase_play']:
+            self.assertNotIn('[ '+member+'.rel ]',manual)
+        for member in ['snd_phrase_parse','snd_phrase_compile']:
+            self.assertIn('[ '+member+'.rel ]',(evidence/'snd-notes.map').read_text())
 
 
 if __name__ == "__main__":

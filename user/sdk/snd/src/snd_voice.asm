@@ -27,6 +27,9 @@
 	.globl _snd_voice_clear
 	.globl _snd_voice_level
 	.globl _snd_desc_page
+	.globl _snd_phrase_publish
+	.globl _snd_releasing
+	.globl _snd_phrase_owned
 	.globl _snd_voice_active
 	.globl _snd_programs
 	.globl _snd_level_table
@@ -43,6 +46,9 @@
 	.globl snd_put_period
 	.globl snd_put_atten
 	.globl snd_put_noise
+
+IRQ_LAST_SOURCE  = 0xFE06		; public kos/rt.h sentinel protocol
+IRQ_NO_SOURCE    = 0xFF
 
 SND_VOICE_COUNT   = 16
 SND_PROGRAM_BYTES = 86
@@ -576,6 +582,9 @@ _op_end:
 	ld	hl, #_snd_voice_active
 	add	hl, de
 	ld	(hl), #0
+	ld	hl, #_snd_phrase_owned
+	add	hl, de
+	ld	(hl), #0
 	pop	hl
 	inc	l
 	inc	l			; VD_CURSOR + 1
@@ -873,5 +882,86 @@ _snd_voice_clear::
 	add	hl, de
 	ld	(hl), #0
 ; Phase 4: Unconditionally enable IRQ before return; NMI was never masked.
+	ld	hl, #_snd_phrase_owned
+	add	hl, de
+	ld	(hl), #0
+	ei
+	ret
+
+; A=validated tone voice, DE=resident immutable program or NULL to detach.
+; Public IRQ sentinel protocol (kos/rt.h KOS_IRQ_LAST_SOURCE/NO_SOURCE):
+; every IRQ entry writes FE06; NMI never does. Clear before sampling. An IRQ
+; coincident with LD A,I can clear P/V on affected Z80s; the sentinel repairs
+; that false-negative without assuming minimum IRQ spacing. No client may
+; overwrite the sentinel in this critical sequence. NMI does not use
+; descriptors. Foreground APIs are serialized; ticks can only finish a voice
+; during validation. Publish owner/cursor/flags/work in one IRQ-masked section.
+_snd_phrase_publish::
+	ld	c, a
+	ld	a, #IRQ_NO_SOURCE
+	ld	(IRQ_LAST_SOURCE), a
+	ld	a, i
+	di
+	jp	pe, _phrase_enabled
+	ld	a, (IRQ_LAST_SOURCE)
+	cp	#IRQ_NO_SOURCE
+	jr	nz, _phrase_enabled
+	ld	a, #1
+	or	a			; P/V=0: disabled entry without an IRQ
+	jr	_phrase_save_iff
+_phrase_enabled:
+	xor	a			; P/V=1: enabled sample or intervening IRQ
+_phrase_save_iff:
+	push	af
+	ld	a, c
+	call	_descriptor_for_a
+	ld	a, d
+	or	e
+	jr	z, _phrase_detach
+	ld	(hl), #VF_ACTIVE
+	inc	l
+	ld	(hl), #0
+	inc	l
+	ld	(hl), #0
+	inc	l
+	ld	(hl), e
+	inc	l
+	ld	(hl), d
+	inc	l
+	ld	(hl), #0
+	ld	b, #1
+	jr	_phrase_owner
+_phrase_detach:
+	ld	(hl), #VF_ATTEN_PENDING
+	inc	l
+	ld	(hl), #0xFF
+	inc	l
+	ld	(hl), #0xFF
+	inc	l
+	ld	(hl), #0
+	inc	l
+	ld	(hl), #0
+	inc	l
+	ld	(hl), #0
+	inc	l
+	ld	(hl), #0x0F
+	ld	b, #0
+_phrase_owner:
+	ld	e, c
+	ld	d, #0
+	ld	hl, #_snd_phrase_owned
+	add	hl, de
+	ld	(hl), b
+	ld	hl, #_snd_voice_active
+	add	hl, de
+	ld	(hl), b
+	ld	hl, #_snd_releasing
+	add	hl, de
+	ld	(hl), #0
+	ld	a, #1
+	ld	(_snd_voice_work), a
+	ld	(_snd_due_work), a
+	pop	af
+	ret	po
 	ei
 	ret

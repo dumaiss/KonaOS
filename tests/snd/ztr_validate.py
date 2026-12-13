@@ -24,8 +24,8 @@ import snd_harness as H  # noqa: E402
 from ztr_state_diff import parse_line, oracle_state  # noqa: E402
 from z80sim import read_symbols  # noqa: E402
 
-PROGRAM = os.path.join(ROOT, "build", "sys", "user", "sndtest.exe")
-MAPFILE = os.path.join(ROOT, "build", "sys", "user", "sndtest", "sndtest.map")
+PROGRAM = os.path.join(ROOT, "build", "sys", "user", "ztrtest.exe")
+MAPFILE = os.path.join(ROOT, "build", "sys", "user", "ztrtest", "ztrtest.map")
 SYMS = read_symbols(MAPFILE)
 
 
@@ -64,9 +64,9 @@ def engine_run(song_name, ticks, batch=False, profile=False):
     with open(os.path.join(ROOT, "tests", "snd", "fixtures", song_name),
               "rb") as handle:
         song = handle.read()
-    command = b"/fs/sndtest.exe ztr /fs/run.ztr%s\r" % (
+    command = b"/fs/ztrtest.exe ztr /fs/run.ztr%s\r" % (
         b" batch" if batch else b"")
-    z, since = replay.start({"SNDTEST.EXE": program, "RUN.ZTR": song},
+    z, since = replay.start({"ZTRTEST.EXE": program, "RUN.ZTR": song},
                             command)
     tick_entry = SYMS["_snd_ztr_tick"]
     tick_return = None

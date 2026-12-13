@@ -239,6 +239,22 @@ An application with a foreground event loop can periodically process input, draw
 
 Before introducing callbacks into an existing application, identify its shared scratch and libraries that assume serialization. A callback must not independently reuse an interrupted FILE cursor, TUI model, graphics upload state or request scratch without a contract that makes the operation safe. The event mechanism preserves the continuation and certain designated SDK state; it does not make every library reentrant. The [audio](snd-sdk.md) chapter provides a concrete producer/consumer example and the [ABI](abi.md) describes the underlying crossing.
 
+## Sound phrases and standalone authoring
+
+The SDK distributes `libsnd.lib`, `kos/snd.h`, four sound examples and three
+standard-library-only Python authoring tools in `tools/snd`. In `examples`,
+`make snd-notes snd-ztr-file snd-ztr-kres snd-zvg` builds the programs and
+`make snd-assets` converts the shipped CSM/Furnace sources. Each example's README
+has its card command and source lifetime rules. See [snd-sdk.md](snd-sdk.md) for
+the phrase parser/compiler, caller-buffer ownership, timing/capacity acceptance,
+and [CSM language](csm-language.md) for host authoring.
+
+Parser and compiler are separate archive members. A manual-only application
+extracts neither. Event arrays are foreground compiler inputs and can be reused
+after compilation returns. Only the compiled playback program stays resident and
+immutable through explicit stop/silence/close. Compilation
+is foreground work; only the existing assembly bytecode engine runs per tick.
+
 ## Reporting failures
 
 Failed calls can retain partial buffers/output or local state; see [files](filesystem.md), [graphics](gfx-sdk.md), [KRES](kres-sdk.md), [audio](snd-sdk.md) and [TUI](tui-sdk.md). Some SDK cleanup paths discard provider/refusal status. Check the result of the operation that requests the work, and use explicit flush, completion or close results wherever the API exposes them. Cleanup that discards a status cannot confirm that operation succeeded; a failure occurring only during such cleanup may not be observable by the application. Once local state is discarded, the library cannot retry or reconstruct the operation on the application's behalf.

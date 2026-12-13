@@ -130,16 +130,21 @@ def main():
     if opt.pc and opt.window is None:
         ap.error("--pc needs --window")
 
+    global MAPFILE, PROGRAM, C_LISTINGS
+    fixture = "ztrtest" if opt.args[0].startswith("ztr") else "sndtest"
+    MAPFILE = os.path.join(ROOT, "build", "sys", "user", fixture, fixture + ".map")
+    PROGRAM = os.path.join(ROOT, "build", "sys", "user", fixture + ".exe")
+    C_LISTINGS += glob.glob(os.path.join(ROOT, "build", "sys", "user", fixture, "*.lst"))
     with tempfile.TemporaryDirectory() as scratch:
         addrs, names, lines = symbols(scratch)
-    files = {"SNDTEST.EXE": open(PROGRAM, "rb").read()}
+    files = {fixture.upper() + ".EXE": open(PROGRAM, "rb").read()}
     for item in opt.file:
         name, path = item.split("=", 1)
         files[name] = open(path, "rb").read()
 
     p = Profile()
     p.setUp()
-    command = ("/fs/sndtest.exe %s\r" % " ".join(opt.args)).encode()
+    command = ("/fs/%s.exe %s\r" % (fixture, " ".join(opt.args))).encode()
     z, since = p.start(files, command)
     marks = [0]
     inner = z.sound_peer.write

@@ -8,15 +8,15 @@
 ; in HL, the second in L or DE, the rest on the stack, popped by the
 ; callee; int16 results leave in DE.  IX and IY are untouched.
 ;
-; The rings: one per file handle slot, IOCFAT_RING_BLOCKS / 2 consecutive
-; blocks of one file each, the two halves of iocfat_ring.  The ring of the
-; handle reading is the current one (`_iocfat_ring_first` .. `_iocfat_ring
-; _key`, 12 bytes); the other handle's is kept in rg_other, and rg_select
-; exchanges the two when the reading handle changes, so every check here,
-; in iocfat_cfile.asm and in iocfat.c addresses the current ring as fixed
-; memory.  A write, a truncate, a cache drop and the directory staging drop
-; both rings (iocfat_ring_drop); a close forgets its own
-; (iocfat_ring_forget).
+; Two physical rings retain at most two of four FILE instances. The current
+; record is most recently selected; a miss takes an invalid record first,
+; otherwise the other (least recently selected). Independent slot-owner bytes
+; identify instances; content keys can be shared by duplicate read-only opens.
+; The complete 12-byte record, including its physical payload address, swaps
+; with rg_other. No payload is copied. Both direct-borrow and fallback entry
+; select/touch residency, even when the borrow fills no ring bytes. Per-FILE
+; next survives eviction. Global writes/truncate/cache/directory staging drop
+; both rings; close releases only the departing instance's association.
 ;
 ; struct iocfat_file (21 bytes, iocfat.c): used 0, flags 1, token 2..3,
 ; generation 4..7, offset 8..11, size 12..15, key 16, next 17..20.
@@ -778,11 +778,11 @@ tk_stamp:
 ; Routine: rg_select
 ;
 ; Purpose:
-;   Select FILE slot own ring as current.
+;   Select one of two shared rings by independent FILE instance owner.
 ; Entry:
-;   HL=one of two valid FILE slots, initialized ring state.
+;   HL=one of four valid FILE slots, initialized ring state.
 ; Exit:
-;   Swap current/other ring metadata only if selected slot differs;
+;   Keep resident owner or claim invalid/LRU record as current;
 ;   payload buffers not copied.
 ; Clobbers:
 ;   AF,BC,DE,HL; IX/IY/alternate sets untouched locally.
@@ -797,7 +797,7 @@ tk_stamp:
 ;
 ; Algorithm details:
 ;   The rings.
-;   rg_select: HL = the reading handle; its slot's ring becomes the current.
+;   rg_select: HL = a live FILE; select or claim its shared resident ring.
 ;   rg_holds: HL = a file.  CY when the current ring holds the block at its
 ;     position, A = the block's index in the ring.
 ;   void iocfat_ring_drop(void): both rings forget their blocks.
@@ -806,19 +806,48 @@ tk_stamp:
 ;
 ; ----------------------------------------------------------------------
 rg_select:
-	ld	de,#_iocfat + FILE_BYTES
+	; Compute independent instance owner 0..3 from the packed FILE address.
+	ld	de,#_iocfat
 	or	a
-	sbc	hl,de			; Z: handle slot 1
+	sbc	hl,de
+	ld	a,#0xFF
+	ld	de,#FILE_BYTES
+rg_owner:
+	inc	a
+	or	a
+	sbc	hl,de
+	jr	nc,rg_owner
+	ld	c,a
 	ld	a,(rg_slot)
-	jr	z,rg_want1
+	cp	c
+	ret	z			; current is MRU
+	ld	a,(rg_other_slot)
+	cp	c
+	jr	z,rg_pick_other
+	; Miss: prefer invalid current, then invalid other; otherwise other LRU.
+	ld	a,(_iocfat_ring_key)
 	or	a
+	jr	z,rg_claim
+rg_pick_other:
+	push	bc
+	call	rg_swap
+	pop	bc
+	ld	a,(rg_slot)
+	cp	c
 	ret	z
-	jr	rg_swap
-rg_want1:
-	or	a
-	ret	nz
+rg_claim:
+	ld	a,c
+	ld	(rg_slot),a
+	xor	a
+	ld	(_iocfat_ring_key),a
+	ld	(_iocfat_ring_count),a
+	ret
 rg_swap:
-	xor	#1
+	ld	a,(rg_slot)
+	ld	hl,#rg_other_slot
+	ld	c,(hl)
+	ld	(hl),a
+	ld	a,c
 	ld	(rg_slot),a
 	ld	hl,#_iocfat_ring_first
 	ld	de,#rg_other
@@ -916,6 +945,11 @@ _iocfat_ring_drop::
 	xor	a
 	ld	(_iocfat_ring_key),a
 	ld	(rg_other + RING_STATE - 1),a
+	dec	a
+	ld	(rg_slot),a
+	ld	(rg_other_slot),a
+	ld	a,#1
+	ld	(_iocfat_ring_lost),a
 	ret
 
 ; ----------------------------------------------------------------------
@@ -947,6 +981,23 @@ rg_forget_other:
 	ld	hl,#rg_other + RING_STATE - 1
 	cp	(hl)
 	ret	nz
+	ld	(hl),#0
+	ret
+
+ ; Release only the departing instance; cached content keys may be shared.
+_iocfat_ring_release::
+	ld	hl,#rg_slot
+	cp	(hl)
+	jr	nz,rg_release_other
+	ld	(hl),#0xFF
+	ld	hl,#_iocfat_ring_key
+	ld	(hl),#0
+rg_release_other:
+	ld	hl,#rg_other_slot
+	cp	(hl)
+	ret	nz
+	ld	(hl),#0xFF
+	ld	hl,#rg_other + RING_STATE - 1
 	ld	(hl),#0
 	ret
 
@@ -1926,7 +1977,7 @@ rf_transfer_at:
 
 	.area _DRIVER_IO
 ; The current ring (its fields public for iocfat.c and iocfat_cfile.asm),
-; then the other handle slot's, the same 12 bytes.
+; then the other physical ring's, the same 12 bytes.
 _iocfat_ring_first::
 	.ds	4			; the first block's file offset
 _iocfat_ring_address::
@@ -1941,6 +1992,8 @@ rg_other:
 	.ds	4
 _iocfat_ring1_address::
 	.ds	RING_STATE - 4
+rg_other_slot:
+	.ds	1			; other owner 0..3 or FF empty
 rg_slot:
 	.ds	1			; the handle slot of the current ring
 _iocfat_read_done::

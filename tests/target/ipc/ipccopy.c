@@ -293,7 +293,7 @@ void ipc_copy_entry(void)
 	check("apcopy-sum", IPC_FRAME_WORD(req.frame.payload, 0u) == expect);
 	check("apcopy-irq", req.frame.payload[2] >= 1u);
 
-	/* The handle pool is one global 12-entry table and a suspended
+	/* The handle pool is one global 24-entry table and a suspended
 	 * parent keeps its handles while the child runs, so the probe hands
 	 * its five back before starting the client: the client binds six of
 	 * its own plus the two standard handles every process owns. */

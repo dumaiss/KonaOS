@@ -196,11 +196,16 @@ Descriptor requests are bounded at 4096 bytes; buffered stdio uses 512-byte bloc
 | Resource | Capacity and scope | Source |
 |---|---|---|
 | Stdio streams | Four FILE slots per process, each with a 512-byte buffer; `fopen` returns `NULL` when all are occupied | [Stdio implementation](../user/sdk/src/stdio.c) |
-| VFS handles | Twelve rows system-wide, shared by all processes, including standard handles and suspended parents; handle numbers are process-local | [Process handles and CWD](vfs.md#process-handles-and-cwd) |
-| IOC-FAT file instances | Two slots shared by clients of the provider (`IOCFAT_FILE_HANDLES`); exhaustion returns `EMFILE` | [IOC-FAT implementation](../drivers/iocfat/iocfat.c) |
+| VFS handles | 24 rows system-wide, shared by all processes, including standard handles and suspended parents; handle numbers are process-local | [Process handles and CWD](vfs.md#process-handles-and-cwd) |
+| IOC-FAT file instances | Four slots shared by clients of the provider (`IOCFAT_FILE_HANDLES`); exhaustion returns `EMFILE` | [IOC-FAT implementation](../drivers/iocfat/iocfat.c) |
 | IOC-FAT directory instances | One provider slot (`IOCFAT_DIR_HANDLES`), used for internal traversal and enumeration, including a parked continuation; this is not a per-process directory allowance | [IOC-FAT implementation](../drivers/iocfat/iocfat.c) |
 
 These are fixed pool capacities, not measured occupancy. Other providers have their own instance limits. Larger file offsets do not make a single target count or mapped memory span larger than its 16-bit representation.
+
+IOC-FAT retains two shared 1 KiB read-ahead rings for four independent FILE instances. Current and other metadata track instance ownership independently of cached path identity; selection uses invalid rings first and then the less recently selected resident. Reads by a third or fourth active file can evict prefetched bytes. Closing a file releases its ring ownership. Writes, truncation, namespace changes and media resets invalidate affected content. Four open files therefore do not provide four persistent prefetch windows. Direct reads participate in residency selection.
+
+The FS2 provider must advertise at least four FILE slots and one directory slot in a valid CAPS v1 reply. Insufficient or malformed capability replies leave `/fs` unavailable while recovery through `/system` remains usable.
+
 
 ## Implementation locator
 

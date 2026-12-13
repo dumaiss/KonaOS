@@ -12,7 +12,7 @@
  * copy is `DRIVER_IO` (8000h-BFFFh), and the FS2 cache and the transfer
  * staging live there. Driver-to-driver data movement is direct: the IOC
  * driver's staged reply frame and bulk buffer are driver-domain memory, so one
- * same-domain copy reaches them (4.9). Ownership and limits: - two file
+ * same-domain copy reaches them (4.9). Ownership and limits: - four file
  * handles and one directory handle, matching the CAPS v1 slot counts, so
  * provider exhaustion is KOS_EMFILE; - paths are packed into 11-byte
  * upper-case 8.3 FCB names; a component FatFs cannot represent is rejected
@@ -101,6 +101,8 @@
  * in the firmware tree are mailbox offsets; the IOC class driver strips the
  * mailbox header, so these are DATA-relative.
  */
+#define FS2_OFF_CAP_FILES      10u
+#define FS2_OFF_CAP_DIRS       11u
 #define FS2_OFF_CAP_VERSION        0u
 #define FS2_OFF_CAP_STATUS_VERSION 1u
 #define FS2_OFF_CAP_FLAGS          2u
@@ -159,7 +161,7 @@
 /* --- instance state --------------------------------------------------- */
 
 #define IOCFAT_NAME_LEN      11u
-#define IOCFAT_FILE_HANDLES  2u
+#define IOCFAT_FILE_HANDLES  4u
 #define IOCFAT_DIR_HANDLES   1u
 #define IOCFAT_BLOCK_SIZE    512u
 #define IOCFAT_PUSH_MAX      16u
@@ -246,8 +248,8 @@ struct iocfat_dir {
  * takes a block the cache holds straight from its slot (bulk_copy_out);
  * other blocks go through the reading handle's ring below, IOCFAT_RING_BLOCKS
  * / 2 consecutive blocks of one file in DRIVER_IO, which the bulk receive
- * fills and copy_out reads.  One ring per handle keeps two files read in
- * turn (a sound stream and a scene) from evicting each other's read-ahead.
+ * fills and copy_out reads.  Two shared rings retain the two most recently selected FILE instances.
+ * Content keys remain independent of residency and per-instance cursors.
  */
 #if KOS_IOC_PHASES
 /*
@@ -295,7 +297,7 @@ struct iocfat_cslot {
 };
 
 /**
- * Private permanent FS instance: mounted/read_only/generation plus two FILE
+ * Private permanent FS instance: mounted/read_only/generation plus four FILE
  * and one directory slots. Init zeroes entire record; controller media
  * generation invalidates borrowed tokens/caches.
  */
@@ -367,7 +369,7 @@ static uint8_t iocfat_name[IOCFAT_NAME_LEN];
 static uint8_t iocfat_name2[IOCFAT_NAME_LEN];
 /*
  * The read-ahead rings, also the write and enumeration staging, in DRIVER_IO
- * (8000h-BFFFh): one ring per file handle slot, the two halves of iocfat_ring.
+ * (8000h-BFFFh): two shared rings, the two halves of iocfat_ring.
  * Their state is iocfat_read.asm's: the current ring (the reading handle's) at
  * fixed addresses, the other kept beside it; the path buffer's address is
  * captured once, as a word.
@@ -394,6 +396,7 @@ extern uint16_t iocfat_ring1_address; /* the other one's                */
  */
 extern void iocfat_ring_drop(void);
 extern void iocfat_ring_forget(uint8_t key);
+extern void iocfat_ring_release(uint8_t slot);
 /**
  * Permanent driver cache-identity storage; runtime iocfat_cfiles pointer
  * avoids fragmented relocations. Initialization invalidates all records.
@@ -913,35 +916,36 @@ static int iocfat_resolve(const char *path, uint8_t count, uint8_t leaf)
 /* --- handle pools ----------------------------------------------------- */
 
 /**
- * Reserve first unused of two FILE slots and return object 1/2, or 0 full.
+ * Reserve first unused of four FILE slots and return object 1..4, or 0 full.
  * Caller fills token/generation/flags/position/cache key or clears used on
  * failure; no controller allocation here.
  */
 static uint8_t iocfat_file_alloc(void)
 {
-	if (iocfat.files[0].used == 0u) {
-		iocfat.files[0].used = 1u;
-		return 1u;
-	}
-	if (iocfat.files[1].used == 0u) {
-		iocfat.files[1].used = 1u;
-		return 2u;
+	uint8_t i;
+	for (i = 0u; i < IOCFAT_FILE_HANDLES; ++i) {
+		if (iocfat.files[i].used == 0u) {
+			iocfat.files[i].used = 1u;
+			return i + 1u;
+		}
 	}
 	return 0u;
 }
 
 /**
- * Return borrowed live FILE slot only for object 1/2 with used set, otherwise
+ * Return borrowed live FILE slot only for object 1..4 with used set, otherwise
  * NULL. Slot expires on close/reset; generation must be checked separately
  * before controller use.
  */
 struct iocfat_file *iocfat_file_get(uint8_t object)
 {
-	if (object == 1u && iocfat.files[0].used != 0u) {
-		return &iocfat.files[0];
+	struct iocfat_file *file;
+	if (object == 0u || object > IOCFAT_FILE_HANDLES) {
+		return (struct iocfat_file *)0;
 	}
-	if (object == 2u && iocfat.files[1].used != 0u) {
-		return &iocfat.files[1];
+	file = &iocfat.files[object - 1u];
+	if (file->used != 0u) {
+		return file;
 	}
 	return (struct iocfat_file *)0;
 }
@@ -1224,16 +1228,13 @@ static int iocfat_file_close(uint8_t object)
 		return (-KOS_EINVAL);
 	}
 	/*
-	 * A cached file's blocks outlive the instance; an uncached instance's ring
-	 * would be read by the next open of its slot.
+	 * Cached blocks may outlive an instance, but ring residency never does.
 	 */
 	/*
-	 * Phase 2 — Forget uncached ring and clear stale local slot without
+	 * Phase 2 — Release instance residency and clear stale local slot without
 	 * controller close.
 	 */
-	if ((handle->key & IOCFAT_KEY_UNCACHED) != 0u) {
-		iocfat_ring_forget(handle->key);
-	}
+	iocfat_ring_release(object - 1u);
 	if (iocfat_file_generation(handle) != 0) {
 		handle->used = 0u;
 		return (-KOS_ESTALE);
@@ -1289,11 +1290,12 @@ _Static_assert(sizeof(struct iocfat_file) == 21 &&
 	       __builtin_offsetof(struct iocfat_file, key) == 16 &&
 	       __builtin_offsetof(struct iocfat_file, next) == 17 &&
 	       __builtin_offsetof(struct iocfat_instance, files) == 0 &&
+	       __builtin_offsetof(struct iocfat_instance, read_only) == 96 &&
 	       sizeof(struct iocfat_cslot) == 9 &&
 	       __builtin_offsetof(struct iocfat_cslot, valid) == 1 &&
 	       __builtin_offsetof(struct iocfat_cslot, block) == 3 &&
 	       __builtin_offsetof(struct iocfat_cslot, stamp) == 7 &&
-	       IOCFAT_CACHE_SLOTS == 32u && IOCFAT_FILE_HANDLES == 2u &&
+	       IOCFAT_CACHE_SLOTS == 32u && IOCFAT_FILE_HANDLES == 4u &&
 	       __builtin_offsetof(struct kos_ipc_frame, payload) == 6 &&
 	       KIOC_COMMAND_READ_CAPACITY == 20u &&
 	       KIOC_COMMAND_READ_BUFFER == 22u &&
@@ -2550,7 +2552,9 @@ uint8_t iocfat_init(const struct driver_boot *boot)
 	    iocfat_reply.data[FS2_OFF_CAP_STATUS_VERSION] !=
 		    FS2_CAP_STATUS_VERSION ||
 	    iocfat_reply.data[FS2_OFF_CAP_TOKEN_BYTES] !=
-		    FS2_CAP_TOKEN_BYTES) {
+		    FS2_CAP_TOKEN_BYTES ||
+	    iocfat_reply.data[FS2_OFF_CAP_FILES] < IOCFAT_FILE_HANDLES ||
+	    iocfat_reply.data[FS2_OFF_CAP_DIRS] < IOCFAT_DIR_HANDLES) {
 		return 0u;
 	}
 	chunk_max = iocfat_get16(&iocfat_reply.data[FS2_OFF_CAP_CHUNK_MAX]);

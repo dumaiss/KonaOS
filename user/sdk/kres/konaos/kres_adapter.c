@@ -2,9 +2,9 @@
  *
  * The kres_io half a sealed-container reader needs: open/close/size/
  * read/seek/sync over the SDK file API, with the 8.3 swap-name mapping
- * compaction's temporary and recovery files need.  The card serves at
- * most two open files system-wide, so this member holds two slots,
- * keyed by the container each was opened for.
+ * compaction's temporary and recovery files need. This member holds two
+ * process-local container-context slots independently of the provider
+ * FILE capacity, keyed by the container each was opened for.
  *
  * Programs that mutate install `kres_io_konaos` (the mutation-side
  * member); programs that only read install `kres_io_konaos_read` and
@@ -178,7 +178,7 @@ int kres_kona_open(void *ctx, const char *path, unsigned int flags)
 		}
 		if (slot < 0) {
 			(void)close((unsigned int)handle);
-			return -KOS_EBUSY; /* the card serves two files */
+			return -KOS_EBUSY; /* both adapter context slots are occupied */
 		}
 	} else {
 		/* A reopen after the create fallback closes the old. */

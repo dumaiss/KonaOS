@@ -13,8 +13,7 @@ the containers the runs left on the card back with the host tool:
   verifies; B extracts to the written pattern; the growth moved B to a
   fresh extent (the old one is unreferenced) and the commit advances
   the area and generation;
-- the two-slot rule, from the same run: a container opens beside a
-  direct file, a second container is refused;
+- four provider slots let two containers coexist beside a direct file;
 - growth and commit: the same run compacted shortens the file
   (truncate), keeps B intact and leaves no recovery name;
 - mid-flush cutoff: an `edit2` replay stopped after the second
@@ -407,9 +406,8 @@ class TestKresNative(KresReplay):
                       "edit-create2", "edit-delete", "edit-flush",
                       "edit-close"):
             self.assertEqual(self.line_value(trace, label), 0)
-        # The two-slot rule: both card slots were held, so the second
-        # container open is refused (KOS_EMFILE).
-        self.assertEqual(self.line_value(trace, "edit-second-open"), -23)
+        # Four provider slots allow the extra file and both containers.
+        self.assertEqual(self.line_value(trace, "edit-second-open"), 0)
         return z, self.card_bytes(z, "EDITED.KPR")
 
     def test_to_host_growth_commit_compact_and_extract(self):

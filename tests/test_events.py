@@ -961,15 +961,18 @@ class TestEventDeadlineReplay(EventsReplayMixin, FsSelftestSimBase):
         per_delivery = self.cost_per_delivery(log, deliveries)
         totals = tuple(sum(row[key] for row in self.delivery_spans)
                        for key in ("handoff", "save", "restore"))
-        # Eight timer IRQs interrupt the fifty unchanged2091-T save spans.
+        # The current deterministic image phase interrupts seven of the fifty
+        # unchanged2091-T save spans. The capacity-table initialization can
+        # shift IRQ phase without changing any mechanism base span.
         # Each IRQ adds101T: eight SET expansions add88T and context
         # PUSH BC/POP HL replaces LD H,B/LD L,C (+21-8=13T).
         # Restore base6540 = old6503 + gate SET11 + cold pair SET22
         # + LD H,B4. Measurement ends at unwind, before a cold return.
-        # Its three IRQs similarly grow3748/3806 by101T. Functional
+        # Its three IRQs use the two shorter3849-T and one longer3907-T
+        # variants (3748/3806 plus101T). Functional
         # deadline bounds above remain phase-free and unchanged.
-        self.assertEqual(totals, (50 * 1845, 50 * 2091 + 8 * 4304,
-                                  50 * 6540 + 3849 + 2 * 3907))
+        self.assertEqual(totals, (50 * 1845, 50 * 2091 + 7 * 4304,
+                                  50 * 6540 + 2 * 3849 + 3907))
         self.assertEqual(per_delivery, sum(totals) / deliveries)
         share = per_delivery * 50.0 / TSTATES_PER_SECOND
         print("events: mechanism %.2f T/delivery, %.5f%% CPU at 50 Hz"

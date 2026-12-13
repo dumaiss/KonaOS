@@ -81,7 +81,7 @@
 #define HW_PROGRAM "/fs/HWTEST/CHILD.EXE"
 
 /* kernel/vfs/vfs.h VFS_HANDLE_MAX: the process handle pool. */
-#define FD_MAX 12u
+#define FD_MAX 24u
 
 /* A handle value no process can own. */
 #define BAD_HANDLE 90u
@@ -664,16 +664,15 @@ static void hw_release_table(unsigned char *handles, unsigned int count)
 	}
 }
 
-/* The descriptor pool is one fixed-core table for every owner
+/* The descriptor pool is one global cold-set-0 table for every owner
  * (kernel/vfs/vfs.h), so the monitor's bound handles are part of it too
- * and the number this process can hold is the documented 12 minus what
+ * and the number this process can hold is the documented 24 minus what
  * the live processes already hold.  The stage therefore pins the
  * behaviour - the fill ends on EMFILE, every slot comes back, the same
  * capacity is there afterwards - instead of a count the monitor decides. */
 static void hw_check_table(void)
 {
 	unsigned char handles[FD_MAX];
-	unsigned char again[FD_MAX];
 	unsigned char type = 0u;
 	unsigned int count;
 	unsigned int second;
@@ -684,10 +683,10 @@ static void hw_check_table(void)
 	hw_check_status("table-emfile", result, -KOS_EMFILE);
 	hw_release_table(handles, count);
 
-	second = hw_fill_table(again, &result);
+	second = hw_fill_table(handles, &result);
 	hw_check_status("table-restored", result, -KOS_EMFILE);
 	hw_check("table-restored-count", second == count);
-	hw_release_table(again, second);
+	hw_release_table(handles, second);
 
 	result = bind("/dev/console", 0u, &type);
 	hw_check_accepted("table-reuse", result);
@@ -706,7 +705,7 @@ static void hw_stage_namespace(int card)
 	ns_failures = 0u;
 	ns_fail_detail[0] = '\0';
 	/* A clean table for the exhaustion row: the runner's own lane
-	 * handle would otherwise occupy one of the twelve slots. */
+	 * handle would otherwise occupy one of the 24 slots. */
 	hw_lane_close();
 
 	/* The real production publications and the type each carries. */

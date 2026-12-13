@@ -64,7 +64,7 @@ A namespace operation such as STAT or RENAME, by contrast, operates on a name. I
 
 ## Process handles and CWD
 
-A single table of **12 handle rows serves the whole system**, as defined by `VFS_HANDLE_MAX` in [vfs.h](../kernel/vfs/vfs.h). Handle numbers are process-local: standard stdout/stdin are 1/2, ordinary binds begin at 3. Rows retain owner, protocol and provider identity; identical numbers in different processes identify different rows. There is no separate per-process quota: one process can occupy all 12 rows, but standard handles and suspended parents' handles all draw from that same pool. With both standard handles and no other owners, ten rows remain for ordinary bindings. BIND reports `EMFILE` when the pool is exhausted.
+A single table of **24 handle rows serves the whole system**, as defined by `VFS_HANDLE_MAX` in [vfs.h](../kernel/vfs/vfs.h). Handle numbers are process-local: standard stdout/stdin are 1/2, ordinary binds begin at 3. Rows retain owner, protocol and provider identity; identical numbers in different processes identify different rows. There is no separate per-process quota: one process can occupy all 24 rows, but standard handles and suspended parents' handles all draw from that same pool. With both standard handles and no other owners, 22 rows remain for ordinary bindings. BIND reports `EMFILE` when the pool is exhausted.
 
 CWD has one canonical-path slot for each execution-depth owner, with four slots under `KOS_EXEC_MAX_DEPTH` in [process.h](../abi/kos/process.h). A child receives a copied CWD and fresh console bindings, not inherited FILE cursors or arbitrary parent handles. During EXEC, the loader calls `vfs_process_start`, which creates new stdout/stdin rows pointing to the current `/console` publication's endpoint and object—the same console service, not a newly created console. It does not copy the parent's rows or call provider acquisition for these standard bindings. If the publication is missing or the handle pool fills, startup can continue with absent or partial standard bindings. See [handle startup](../kernel/vfs/handles.c) and [From shell to child and back](architecture.md#5-from-shell-to-child-and-back).
 
@@ -131,7 +131,7 @@ Path and arithmetic limits are concrete:
 
 ## Finite tables and workspace
 
-Handle rows, CWD slots, publications, descriptors and workspace are finite independent resources. The handle pool has 12 global rows and CWD has four owner slots. The publication registry has 16 global rows (`VFS_NS_PUB_MAX`), shared by device publications and grouping nodes; publishing objects does not allocate a separate registry per process. These limits are defined in [vfs.h](../kernel/vfs/vfs.h).
+Handle rows, CWD slots, publications, descriptors and workspace are finite independent resources. The handle pool has 24 global rows and CWD has four owner slots. The publication registry has 16 global rows (`VFS_NS_PUB_MAX`), shared by device publications and grouping nodes; publishing objects does not allocate a separate registry per process. These limits are defined in [vfs.h](../kernel/vfs/vfs.h).
 
 IPC descriptors cap a single captured buffer at 4096 bytes; application stream libraries split larger operations. Callers can use successive synchronous operations once the previous operation has finished with shared scratch memory. Nested router calls must follow the [workspace lifetime rules](#why-the-router-needs-fixed-workspace); there is no queue or lock that makes them safe automatically.
 

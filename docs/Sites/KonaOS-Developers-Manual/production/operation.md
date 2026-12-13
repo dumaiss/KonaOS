@@ -123,8 +123,8 @@ Compare the same output with the emulator. Agreement on argument parsing and fil
 | EXE segments | Eight rows, up to 128 rounded backing pages in the container | Actual free backing and slots can stop a smaller program |
 | Prepared views and activations | Sixteen descriptors and sixteen levels | Closing an active view restores mapping. Releasing a descriptor recovers its slot |
 | Process chain | Four process slots | A nested synchronous launch still occupies its parent’s slot |
-| Card provider | Two open files and one directory | Serialized asset access can release scarce physical contexts |
-| VFS | Twelve shared handle rows | Names and handles also consume other tables |
+| Card provider | Four open files and one directory | Serialized asset access can release scarce physical contexts |
+| VFS | 24 shared handle rows | Names and handles also consume other tables |
 | Buffered stdio | Four stream slots, 512-byte buffers | Assess both stream and underlying provider availability |
 | IPC transfer | Up to 4,096 descriptor bytes per transfer | Check the complete mapped range and loop for larger objects |
 | TUI | Four saved windows, eight nested batches | A modal save area is a separate bounded resource |

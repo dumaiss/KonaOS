@@ -157,7 +157,7 @@ class IocCommandPeer:
                  fs2_caps_fault=None, fs2_read_fault=None,
                  fs2_write_fault=None, fs2_generation=None,
                  fs2_stale_path=None, fs2_read_run=False,
-                 fs2_run_fault=None):
+                 fs2_run_fault=None, fs2_file_slots=4):
         self.ptr = 0
         self.wr = {}
         self.rx = collections.deque()
@@ -284,13 +284,14 @@ class IocCommandPeer:
         self.fs2_resolver = []
         self.fs2_dirs = {()}
         self.fs2_files = {}
-        # Two file slots and one directory slot (CAPS v1).
-        self.fs2_slots = [None, None]   # [path, writable, cookie]
+        # Four FILE slots and one DIR; FS2 token/cookie model mirrors fs2.c.
+        self.fs2_file_slots = fs2_file_slots
+        self.fs2_slots = [None] * self.fs2_file_slots   # [path, writable, cookie]
         # A file open for writing keeps its directory entry's size until
         # a sync or the close (FatFs updates the entry then), and STAT
         # and READDIR read the entry: path -> the committed size.
         self.fs2_committed = {}
-        self.fs2_cookies = [1, 1]
+        self.fs2_cookies = [1] * self.fs2_file_slots
         self.fs2_dir = None             # [path, cookie] or None
         self.fs2_dir_cookie = 1
         for name, content in (fs2_files or {}).items():
@@ -818,7 +819,7 @@ class IocCommandPeer:
         """Simulate a media change: advance the generation and drop every
         context (the firmware's fs2_media_invalidated)."""
         self.fs2_generation = (self.fs2_generation % 0xFFFFFFFF) + 1
-        self.fs2_slots = [None, None]
+        self.fs2_slots = [None] * self.fs2_file_slots
         self.fs2_committed = {}
         self.fs2_dir = None
         self.fs2_resolver = []
@@ -876,7 +877,7 @@ class IocCommandPeer:
         return len(self.fs2_files[path])
 
     def _fs2_close_all(self):
-        self.fs2_slots = [None, None]
+        self.fs2_slots = [None] * self.fs2_file_slots
         self.fs2_committed = {}
 
     def _build_fs2_reply(self, rtype, seq, data):
@@ -971,11 +972,12 @@ class IocCommandPeer:
         out[4:8] = self.fs2_generation.to_bytes(4, "little")
         out[8:10] = (128 if self.fs2_caps_fault == "chunk"
                      else 512).to_bytes(2, "little")
-        out[10] = 2   # file slots
-        out[11] = 1   # directory slots
+        out[10] = self.fs2_file_slots   # file slots
+        out[11] = 0 if self.fs2_caps_fault == 'no_dirs' else 1
         out[12] = 16  # resolver components
         out[13] = 2   # token bytes
-        return self._fs2_reply(self.CMD_FS2_CAPS, seq, self.ST_FS2_OK, out)
+        return self._fs2_reply(self.CMD_FS2_CAPS, seq, self.ST_FS2_OK,
+                               out[:10] if self.fs2_caps_fault == 'short' else out)
 
     def _fs2_open(self, seq, data, writable):
         rtype = self.CMD_FS2_OPEN_RW if writable else self.CMD_FS2_OPEN_RO

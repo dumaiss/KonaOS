@@ -29,6 +29,7 @@ The named build artifacts are required prerequisites.
 """
 
 import os
+import re
 import sys
 import unittest
 
@@ -64,7 +65,7 @@ BEGIN = b"hwtest: begin\r\n"
 LANE_LINES = (BEGIN, b"hwtest: xmem+far PASS\r\n", b"hwtest: files PASS\r\n",
               b"hwtest: timer PASS\r\n",
               b"hwtest: namespace+handles PASS\r\n")
-SUMMARY = b"hwtest: 4/4 "
+TERMINAL_SUMMARY = re.compile(rb"(?:^|\r?\n)hwtest: [0-4]/4 (?:PASS|FAIL)[^\r\n]*\r?\n")
 PASS = b"hwtest: 4/4 PASS"
 FILE_ABSENT = b"hwtest: files card absent\r\n"
 NOTE_ABSENT = b" (card absent)"
@@ -130,6 +131,17 @@ def _busy_loop_tstates(reads, expected):
     return min(gaps, key=lambda gap: abs(gap - expected))
 
 
+class TestTerminalSummaryRecognition(unittest.TestCase):
+    def test_complete_failure_summary_stops_without_becoming_a_pass(self):
+        failed = b"hwtest: 3/4 FAIL\r\n"
+        self.assertIsNotNone(TERMINAL_SUMMARY.search(failed))
+        self.assertNotIn(PASS, failed)
+        self.assertIsNotNone(TERMINAL_SUMMARY.search(b"hwtest: 4/4 PASS (card absent)\r\n"))
+        self.assertIsNone(TERMINAL_SUMMARY.search(b"hwtest: 3/4 FA"))
+        self.assertIsNone(TERMINAL_SUMMARY.search(b"hwtest: namespace+handles FAIL\r\n"))
+        self.assertIsNone(TERMINAL_SUMMARY.search(b"hwtest: 5/4 PASS\r\n"))
+
+
 class HwtestReplay(ConsoleReplay, unittest.TestCase):
     """The production image and the emulated device peers it boots."""
 
@@ -167,7 +179,7 @@ class HwtestReplay(ConsoleReplay, unittest.TestCase):
                 z.step()
             steps += CHUNK
             fresh = bytes(z.sio_tx)[start:]
-            if SUMMARY in fresh or PANIC in fresh:
+            if TERMINAL_SUMMARY.search(fresh) is not None or PANIC in fresh:
                 self.pump(z)
                 return fresh
         self.pump(z)

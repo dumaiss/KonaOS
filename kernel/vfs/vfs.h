@@ -175,7 +175,7 @@ int vfs_path_normalize_at(const char *base, const char *path, char *out,
 
 /* --- the global handle table ------------------------------------------
  *
- * One global fixed-core pool of VFS_HANDLE_MAX entries; every entry is owner
+ * One global cold-set-0 WINDOW_DATA pool of VFS_HANDLE_MAX entries; every entry is owner
  * tagged, and the handle a process names is the per-process number `bind`
  * handed out (1 and 2 are the standard console handles).  A suspended
  * parent keeps its handles while a child runs (single-tasking), so the
@@ -185,7 +185,7 @@ int vfs_path_normalize_at(const char *base, const char *path, char *out,
  * A bound FILE instance keeps its immutable metadata (the file size the
  * provider's bind reported, and - for the in-process ROMFS provider - the
  * source metadata and the read position) inline in the entry. */
-#define VFS_HANDLE_MAX 12u
+#define VFS_HANDLE_MAX 24u
 #define VFS_FD_NONE 0xFFu
 
 /*

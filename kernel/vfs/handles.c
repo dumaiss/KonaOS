@@ -4,7 +4,7 @@
 /*
  * Process filesystem state. Owns the single global handle table and the
  * per-process CWD pool that expose the namespace to programs. Both are
- * `_DATA` state; the provider handles they hold never leave the kernel, and
+ * `WINDOW_DATA` in nucleus cold set 0; the provider handles they hold never leave the kernel, and
  * the handle a process names is its own per-process number. The table is
  * global, not per-process: KonaOS is single-tasking, so a suspended parent's
  * handles stay allocated while its child runs. A full table is KOS_EMFILE;

@@ -459,7 +459,8 @@ class TestSdkBoundary(unittest.TestCase):
                           "mouse", "ns",
                           "nschild", "perf_printf", "perf_probe", "persona", "readermap", "readertest",
                           "readphase", "rt", "serial",
-                          "shell", "sndpcm", "sndprobe", "sndtest", "sound",
+                          "shell", "sndmanual", "sndmatrix", "sndparse", "sndpcm",
+                          "sndprobe", "sndstress", "sndtest", "sound",
                           "textbench", "timer",
                           "tui_core_probe", "tui_demo", "tui_dialog",
                           "tui_keys", "tui_mdeclared", "tui_mouse",
@@ -470,7 +471,7 @@ class TestSdkBoundary(unittest.TestCase):
                           "xmem_child",
                           "xmem_far",
                           "xmem_selftest", "xobject", "xzone", "zaccept",
-                          "ztrkres", "zview"])
+                          "ztrkres", "ztrmem", "ztrtest", "zview"])
         names = [name for name, _d, _s, _o in programs]
         self.assertEqual(len(names), len(set(names)))
         for name, directory, _sources, _options in programs:

@@ -7,7 +7,7 @@
 ;
 ; struct iocfat_file (21 bytes, iocfat.c): used 0, flags 1, token 2..3,
 ; generation 4..7, offset 8..11, size 12..15, key 16, next 17..20.
-; iocfat.read_only is byte 54 of the `iocfat` instance.
+; iocfat.read_only is byte 96 of the `iocfat` instance.
 ; -----------------------------------------------------------------------------
 
 	.module iocfat_trunc
@@ -24,7 +24,7 @@
 FILE_FLAGS     = 1
 FILE_OFFSET    = 8
 FILE_SIZE      = 12
-INST_READ_ONLY = 54
+INST_READ_ONLY = 96
 
 FS2_CMD_TRUNCATE = 0x40
 

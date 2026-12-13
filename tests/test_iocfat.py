@@ -16,7 +16,7 @@ source-layout facts that run depends on:
 - the acceptance image, its store manifest and the SDK programs are wired;
 - the one documented "no media" answer: the driver decides the card state
   from the command that reads the medium;
-- each file handle reads ahead into its own ring: two handles read in turn
+- two active file instances retain independent shared-ring residency: they read in turn
   never refill each other's ring, and a write or a truncation through one
   handle drops the other's ring too (simulator, the production image).
 

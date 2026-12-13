@@ -117,7 +117,7 @@ Here early EOF is an error because the **format** promises a complete record. Fo
 
 ### The two positions in a stream
 
-`fopen` supports r, w and a byte-stream modes with an optional b suffix. Update modes with a plus are refused. It returns a pointer or NULL, and occupies one of four process-local stream slots. Each slot has a 512-byte buffer. The provider has its own instance limits. IOC-FAT has two file instances across its clients and one directory instance. The global VFS pool holds twelve binding rows shared by processes, including a suspended shell. Running out of any one of these can prevent a new open.
+`fopen` supports r, w and a byte-stream modes with an optional b suffix. Update modes with a plus are refused. It returns a pointer or NULL, and occupies one of four process-local stream slots. Each slot has a 512-byte buffer. The provider has its own instance limits. IOC-FAT has four file instances across its clients and one directory instance. The global VFS pool holds 24 binding rows shared by processes, including a suspended shell. Running out of any one of these can prevent a new open.
 
 A refill may consume 512 underlying bytes so the parser can consume three. `ftell` describes the stream’s logical position while the provider cursor can already be at the end of the refill. Bypassing the stream to seek the raw handle creates two incompatible accounts of what should come next. On output, the logical position advances as bytes are accepted into memory. They can still be awaiting a provider write.
 

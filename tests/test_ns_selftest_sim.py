@@ -69,7 +69,7 @@ TRANSCRIPT = [
     "ns: call /dev/video whoami -> 4E53\r\n",
     "ns: call ping -> 4E53 1234\r\n",
     "ns: /dev/serial/0 -> 1\r\n",
-    "ns: handle table 10 bound, refuse -23\r\n",
+    "ns: handle table 22 bound, refuse -23\r\n",
     "ns: file read 24, first sio.mod\r\n",
     "ns: file size 72\r\n",
     "ns: /dev entry serial type 0 container\r\n",

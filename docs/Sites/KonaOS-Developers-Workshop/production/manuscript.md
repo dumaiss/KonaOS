@@ -70,7 +70,7 @@ Output has the reverse problem. `fwrite` can report items accepted into a buffer
 
 ### Why a third file can fail
 
-Four stdio slots live in a process. Twelve VFS handle rows serve the entire system, including suspended parents. The external IOC-FAT provider has two file instances and one directory instance. These are independent limits. A music player holding a song and a log can run out at its third card open even when stdio can still allocate a slot. A useful experiment is to close the log and retry the same path. Changing the buffer size cannot release a provider instance.
+Four stdio slots live in a process. 24 VFS handle rows serve the entire system, including suspended parents. The external IOC-FAT provider has four file instances and one directory instance. These are independent limits. Four held card files prevent a fifth card open even when a client can still allocate a stdio slot. A useful experiment is to close the log and retry the same path. Changing the buffer size cannot release a provider instance.
 
 For directory traversal, retain the directory descriptor or namespace cookie and the caller-owned result array across calls. Consume only entries returned this time. Copy a name before reusing the result buffer. A zero count ends the loop. On some providers a failure after partial enumeration can look like early completion, so a backup program needs a stronger completeness check than a listing tool.
 

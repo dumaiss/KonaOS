@@ -16,6 +16,7 @@ import os
 import re
 import sys
 import unittest
+from functools import cached_property
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -120,18 +121,6 @@ def _load_image(root, subdir, image_name, map_name):
     with open(bin_path, "rb") as handle:
         image = handle.read()
     return image, read_symbols(os.path.join(root, subdir, map_name))
-
-
-def driver_physical(z, syms, address):
-    """Physical identity from the production driver's eight-page domain."""
-    at = 0x100000 + syms["_kos_driver_domain"]
-    page = z.phys[at + (address >> 13)]
-    return (page << 13) | (address & 0x1FFF)
-
-
-def in_driver(z, syms, address):
-    return (z.mapper.map_enable and z.mapper.dat_bank == 0 and
-            z.mapper.physical(address) == driver_physical(z, syms, address))
 
 
 class Replay:
@@ -398,13 +387,38 @@ class Replay:
         at = self.nucleus_address(address)
         return bytes(z.phys[at:at + count])
 
-    def driver_physical(self, z, address):
-        domain = self.nucleus_bytes(z, self.syms["_kos_driver_domain"], 8)
-        return (domain[address >> 13] << 13) | (address & 0x1FFF)
+    @cached_property
+    def checked_link(self):
+        """The selected image's checked linked declarations."""
+        return self.report(os.path.join(self.subdir, "konaos.checked.json"))
 
-    def driver_here(self, z, address):
+    def driver_physical(self, z, address, zone=None):
+        """Find a LINK-tagged or explicitly zoned address on its physical page.
+
+        CODE groups share logical addresses. A logical CODE address must
+        name a zone unless the linked extents identify one unambiguous group.
+        Canonical DATA addresses resolve while that DATA is unmapped.
+        """
+        zones = {area_zone for start, size, area_zone, _ in
+                 self.checked_link["areas"].values()
+                 if area_zone.startswith("driver_") and
+                 (zone is None or zone == area_zone) and
+                 ((start <= address < start + size) if address > 0xFFFF else
+                  ((start & 0xFFFF) <= address < (start & 0xFFFF) + size))}
+        if len(zones) != 1:
+            raise AssertionError(f"ambiguous driver backing for {address:#x}: {sorted(zones)}")
+        zone, = zones
+        provider = self.checked_link["providers"][zone]
+        mapping = provider["code"] if "code" in provider else provider["data"]
+        slots = self.checked_link["rom_load"][zone]["slots"]
+        address &= 0xFFFF
+        page = mapping["pages"][slots.index(address >> 13)]
+        return (page << 13) | (address & 0x1FFF)
+
+    def driver_here(self, z, address, zone=None):
         return (z.mapper.map_enable and z.mapper.dat_bank == 0 and
-                z.mapper.physical(address) == self.driver_physical(z, address))
+                z.mapper.physical(address & 0xFFFF) ==
+                self.driver_physical(z, address, zone))
 
     def read(self, z, symbol):
         return self.nucleus_bytes(z, self.syms[symbol], 1)[0]
@@ -746,13 +760,6 @@ def process_here(replay, z):
     if z.mapper.dat_bank != 1:
         return None
     return _nucleus_bytes(replay, z, "_process_running_pid", 1)[0]
-
-
-def in_driver_domain(replay, z):
-    """True in the system DAT bank with driver domain entries 3-6."""
-    domain = _nucleus_bytes(replay, z, "_kos_driver_domain", 8)
-    return (z.mapper.dat_bank == 0 and
-            tuple(z.mapper.entries[3:7]) == tuple(domain[3:7]))
 
 
 if __name__ == "__main__":  # pragma: no cover - manual smoke check

@@ -10,7 +10,7 @@
  * Normal load failures release views, objects and pages and attempt source
  * unbind; the unexpected missing-handle branch has no explicit unbind. The child
  * becomes RUNNING only through the common launch gate.
- * Loader metadata stays in its cold set; cross-set inputs use stack copies.
+ * Loader metadata stays in the selected VFS view. Inputs crossing a view use stable storage.
  */
 
 #include "kernel/syscall/rt.h"
@@ -19,7 +19,7 @@
 #include "kos/syscall.h"
 #include "kos/object.h"
 #include "kos/protocol.h"
-#include "romfs.h"
+#include "kernel/romfs/placement.h"
 #include "kernel/ipc/ipc.h"
 #include "kernel/syscall/diag.h"
 #include "kernel/syscall/xmem.h"
@@ -40,14 +40,14 @@
 				       (length)))
 
 /**
- * Serialized loader cold-set-0 header scratch, stable for the whole load.
- * Never pass its pointer to a callee that evicts this cold set; copy cross-
+ * Serialized loader VFS header scratch, stable for the whole load.
+ * Never pass its pointer to a callee that evicts the active VFS view; copy cross-
  * set inputs to stack first.
  */
 static struct exe_header exe_pending_header;
 
 /**
- * Serialized loader cold-set-0 segment rows, bounded by EXE_MAX_SEGMENTS and
+ * Serialized loader VFS segment rows, bounded by EXE_MAX_SEGMENTS and
  * retained through validation/load. exe_clash consults this exact storage;
  * rows are not reentrant or independent caller state.
  */
@@ -466,9 +466,9 @@ static int exec_payload(const struct vfs_handle_entry *file,
 			uint16_t length);
 
 /**
- * Reset serialized exec_pos to unknown, then read the fixed header into cold
+ * Reset serialized exec_pos to unknown, then read the fixed header into VFS
  * loader-owned scratch. Convert payload READ refusal to FILESIZE; propagate
- * other results. No allocation, and no scratch pointer escapes this cold set.
+ * other results. No allocation, and no scratch pointer escapes the active VFS view.
  */
 static int exec_read_header(const struct vfs_handle_entry *file)
 {
@@ -503,7 +503,7 @@ static void exec_close(const struct vfs_handle_entry *file, uint8_t pid)
 		     (length))
 
 /**
- * Read the declared segment table into serialized cold loader scratch when
+ * Read the declared segment table into serialized VFS loader scratch when
  * nonempty, then validate all rows. Header has passed validation; return read
  * or row error unchanged. No process resources are acquired.
  */
@@ -535,27 +535,23 @@ extern const uint8_t kos_process_page_zero_vector[];
  * gate owns subsequent mapping/activation behavior.
  */
 extern const uint8_t kos_view_vector[];
-/**
- * Immutable loader-local JP KOS_RT_VECTOR template copied to child 0066h. The
- * common RT vector target is independent mutable routing state.
- */
-static const uint8_t exec_nmi_entry[3] = {
-	0xC3u, (uint8_t)KOS_RT_VECTOR, (uint8_t)(KOS_RT_VECTOR >> 8)
-};
+/** Link-resolved common NMI forwarding cell copied to child 0066h. */
+extern const uint8_t kos_process_nmi_vector[];
 
 /**
  * Reserve slot, optional inherited CWD and seven primary pages, then
  * construct zone plan, page zero and startup tail. zones must point to four
  * readable bytes; NULL is not accepted. Tail window/length is prevalidated by
- * caller. Copy zones to stack before crossing to cold set 1, which evicts
+ * caller. Copy zones to stack before crossing to another prepared view, which can displace
  * loader metadata. Return pid or negative error; allocation refusals release
- * the slot/resources. Page copies cannot report failure after allocation.
+ * the slot/resources. Preserving copy windows restore their predecessor after each transfer.
+ * Page copies cannot report failure after allocation.
  *
  * Implementation walkthrough:
  * 1. Reserve slot before optional inherited CWD; refusal leaves no pages held.
  * 2. Invalidate cached image before allocating seven pages and publishing child
  * identity.
- * 3. Copy four required zone bytes to stack before cold-set crossing evicts header
+ * 3. Copy four required zone bytes to stack before the manager view displaces the header
  * storage.
  * 4. Initialize page zero/vectors before copying startup metadata and caller tail.
  */
@@ -609,11 +605,10 @@ static int exec_child_pages(uint8_t parent_pid, uint16_t args,
 		? PROCESS_FLAG_KERNEL_PARENT : 0;
 	/*
 	 * Every zone page's default backing is the page the child owns at
-	 * that entry: no other allocation.  The plan crosses to cold set 1
-	 * as a copy on the stack: `zones` is the header in this set's
-	 * window, which the crossing evicts.
+	 * that entry: no other allocation.  The four zone bytes travel on the common stack because the manager
+	 * view displaces the header's VFS backing.
 	 */
-	/* Phase 3: Copy four required zone bytes to stack before cold-set crossing evicts
+	/* Phase 3: Copy the zone bytes to stack before the manager view displaces
 	 * header storage.
 	 */
 	{
@@ -629,24 +624,24 @@ static int exec_child_pages(uint8_t parent_pid, uint16_t args,
 	/* Phase 4: Initialize page zero/vectors before copying startup metadata and
 	 * caller tail.
 	 */
-	kos_pages_zero(image, 0u, KOS_PAGE_ZERO_END);
-	kos_pages_copy((const uint8_t *)0,
+	kos_driver_zero(image, 0u, KOS_PAGE_ZERO_END);
+	kos_driver_copy((const uint8_t *)0,
 		       (uint16_t)kos_process_page_zero_vector, image, 0x0030u,
 		       3u);
-	kos_pages_copy((const uint8_t *)0, (uint16_t)kos_view_vector, image,
+	kos_driver_copy((const uint8_t *)0, (uint16_t)kos_view_vector, image,
 		       KOS_VIEW_VECTOR, 3u);
-	kos_pages_copy((const uint8_t *)0, (uint16_t)exec_nmi_entry, image,
+	kos_driver_copy((const uint8_t *)0, (uint16_t)kos_process_nmi_vector, image,
 		       KOS_NMI_ENTRY, 3u);
 	head[0] = KOS_STARTUP_VERSION;
 	head[1] = (uint8_t)args_length;
-	kos_pages_copy((const uint8_t *)0, (uint16_t)head, image,
+	kos_driver_copy((const uint8_t *)0, (uint16_t)head, image,
 		       KOS_STARTUP_BASE, 2u);
 	/*
 	 * The caller's raw tail, byte-exact, through its current mapping;
 	 * the NUL after it is page zero's.
 	 */
 	if (args_length != 0u) {
-		kos_pages_copy(kos_caller_map(), args, image,
+		kos_driver_copy(kos_caller_map(), args, image,
 			       (uint16_t)(KOS_STARTUP_BASE + 2u), args_length);
 	}
 	return (int)pid;
@@ -681,9 +676,9 @@ int process_prepare_program(const struct process_program *program,
 	for (i = 0u; i < KOS_DAT_ENTRIES; ++i) {
 		rom[i] = (uint8_t)(program->page + i);
 	}
-	kos_pages_copy(rom, program->offset, image, EXE_LOAD_BASE,
+	kos_driver_copy(rom, program->offset, image, EXE_LOAD_BASE,
 		       program->size);
-	kos_pages_zero(image, (uint16_t)(EXE_LOAD_BASE + program->size),
+	kos_driver_zero(image, (uint16_t)(EXE_LOAD_BASE + program->size),
 		       program->bss);
 
 	child->pid = pid;
@@ -715,8 +710,7 @@ struct exec_dat {
  * Implementation walkthrough:
  * 1. Use ROMFS direct-page path when available; short read refuses immediately.
  * 2. Snapshot destination system page ids on stack before provider can evict
- * loader
- * cold data.
+ * loader DATA.
  * 3. Stream descriptor-bounded chunks, seeking only when requested offset differs
  * from cursor.
  * 4. Advance optimistic cursor before provider call; any failed/short read aborts
@@ -736,14 +730,14 @@ static int exec_payload(const struct vfs_handle_entry *file,
 	 * immediately.
 	 */
 	if (file->endpoint == VFS_NS_FILE_ENDPOINT) {
-		if (romfs_read_pages(&file->u.ns.romfs, offset, map, addr,
+		if (kos_romfs_read(&file->u.ns.romfs, offset, map, addr,
 				     length) != (int)length) {
 			return EXE_EXEC_ERR_READ;
 		}
 		return EXE_EXEC_OK;
 	}
 	/* Phase 2: Snapshot destination system page ids on stack before provider can
-	 * evict loader cold data.
+	 * evict loader DATA.
 	 */
 	if (map == (const uint8_t *)0) {
 		here = *(volatile const struct exec_dat *)KOS_DAT_SYSTEM;
@@ -791,11 +785,37 @@ static int exec_payload(const struct vfs_handle_entry *file,
 	return EXE_EXEC_OK;
 }
 
+/** Allocate one segment while preserving the caller's prepared FILE context. */
+static int exec_segment_alloc(uint8_t pid, const struct exe_segment *segment,
+			      uint8_t *pages)
+{
+	struct kos_xmem_system_request request;
+
+	request.op = KOS_XMEM_MANAGER_SEGMENT_ALLOC;
+	request.view = pid;
+	request.expected = segment->id;
+	request.offset = (uint16_t)((uint16_t)segment->kind << 8) | segment->zone;
+	request.size = (uint16_t)(segment->image_size + segment->bss_size);
+	request.buffer = pages;
+	return kos_xmem_system_invoke(&request);
+}
+
+/** Pin the child's filled CODE segment under serialized manager ownership. */
+static int exec_segment_view(uint8_t pid, uint8_t id)
+{
+	struct kos_xmem_system_request request;
+
+	request.op = KOS_XMEM_MANAGER_CODE_VIEW;
+	request.view = pid;
+	request.expected = id;
+	return kos_xmem_system_invoke(&request);
+}
+
 /**
  * Load primary payload/BSS, allocate and fill each segment object, then pin
  * CODE views only after all segment bytes are ready. Header/table are
- * validated cold-set-0 scratch; only pid/id and stack page lists cross to
- * cold set 1. Return first failure without local rollback; process_prepare
+ * validated VFS scratch. Only pid/id and stack page lists cross the native
+ * manager view. Return first failure without local rollback; process_prepare
  * owns source unbind and process_slot_release for all partial allocations.
  *
  * Implementation walkthrough:
@@ -820,7 +840,7 @@ static int exec_load_child(const struct vfs_handle_entry *file,
 	if (result != EXE_EXEC_OK) {
 		return result;
 	}
-	kos_pages_zero(image, (uint16_t)(EXE_LOAD_BASE + header->image_size),
+	kos_driver_zero(image, (uint16_t)(EXE_LOAD_BASE + header->image_size),
 		       header->bss_size);
 	/* Phase 2: Allocate each segment, transfer payload and zero BSS; outer owner
 	 * rolls back failures.
@@ -829,11 +849,7 @@ static int exec_load_child(const struct vfs_handle_entry *file,
 	for (i = 0u; i < header->segment_count; ++i, ++segment) {
 		uint8_t pages[KOS_DAT_ENTRIES]; /* the gate stack: common */
 
-		if (kos_xmem_segment_alloc(pid, segment->id, segment->kind,
-					   segment->zone,
-					   (uint16_t)(segment->image_size +
-						      segment->bss_size),
-					   pages) != 0) {
+		if (exec_segment_alloc(pid, segment, pages) != 0) {
 			return EXE_EXEC_ERR_NOSPACE;
 		}
 		result = exec_payload(file, segment->payload_offset, pages, 0u,
@@ -841,7 +857,7 @@ static int exec_load_child(const struct vfs_handle_entry *file,
 		if (result != EXE_EXEC_OK) {
 			return result;
 		}
-		kos_pages_zero(pages, segment->image_size, segment->bss_size);
+		kos_driver_zero(pages, segment->image_size, segment->bss_size);
 	}
 	/* Phase 3: After segment loading, publish pinned CODE views; no unresolved
 	 * provider state crosses launch.
@@ -849,7 +865,7 @@ static int exec_load_child(const struct vfs_handle_entry *file,
 	segment = exe_pending_segments;
 	for (i = 0u; i < header->segment_count; ++i, ++segment) {
 		if (segment->kind == EXE_SEG_KIND_CODE) {
-			result = kos_xmem_code_view(pid, segment->id);
+			result = exec_segment_view(pid, segment->id);
 			if (result < 0) {
 				return result;
 			}
@@ -864,7 +880,7 @@ static int exec_load_child(const struct vfs_handle_entry *file,
  * child resources. parent_pid is a valid process id or PROCESS_KERNEL_PARENT.
  * args_length is 0..KOS_STARTUP_TAIL_MAX; args is ignored at zero, otherwise
  * a caller-prevalidated current-map buffer. Copy the tail verbatim and append
- * NUL in child startup block at 0080h. Loader scratch stays in cold storage
+ * NUL in child startup block at 0080h. Loader scratch stays in VFS storage
  * rather than placing buffers larger than 32 bytes on the SYS_EXEC common
  * gate stack; preparation fully returns before launch. Return negative
  * provider/allocation error or granular EXE_EXEC_ERR_*; child is written only

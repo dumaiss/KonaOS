@@ -14,7 +14,6 @@
 """
 
 import binascii
-import json
 import os
 import re
 import shutil
@@ -48,7 +47,6 @@ ZTRKRES = os.path.join(ROOT, "build", "sys", "user", "ztrkres.exe")
 HOST_ZTR = os.path.join(HOST, "host_ztr")
 KRES_TOOL = os.path.join(ROOT, "build", "sys", "host", "kres")
 SNTEST_MAP = os.path.join(ROOT, "build", "sys", "user", "sndtest", "sndtest.map")
-SOUND_REPORT = os.path.join(ROOT, "build", "sys", "modules", "sound.report.json")
 SNTEST_SYMS = read_symbols(SNTEST_MAP) if os.path.exists(SNTEST_MAP) else {}
 
 ZTRCHECK_DIR = os.path.join(ROOT, "UserSoftware", "ZTRCheck")
@@ -536,8 +534,7 @@ class TestSndModes(SndCase):
             self.assertEqual(tick, want, "pair %d" % pair)
 
     def test_batch_makes_one_sound_write_per_tick(self):
-        with open(SOUND_REPORT, encoding="utf-8") as handle:
-            dispatch = json.load(handle)["endpoints"][0]["dispatch"]
+        dispatch = self.checked_link["drivers"]["sound"]["endpoints"][0]["dispatch"]
         with open(SNTEST, "rb") as handle:
             program = handle.read()
         z, since = self.start({"SNDTEST.EXE": program},
@@ -556,11 +553,10 @@ class TestSndModes(SndCase):
         since_glyph = len(z.glyphs)
         steps = 0
         while steps < 12000000:
-            pc_before = z.pc
             self.feed(z)
-            z.step()
-            if pc_before == dispatch:
+            if z.pc == dispatch and self.driver_here(z, dispatch, "driver_small"):
                 state["hits"] += 1
+            z.step()
             if steps % 0x1FF == 0:
                 self.pump(z)
                 if "PASS" in "".join(z.glyphs[since_glyph:]):

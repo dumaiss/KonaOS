@@ -3,9 +3,8 @@ simulator.
 
 The image boots the resident-driver model: the recovery store lists the
 SIO, IOC, HID, V9958 and CONSOLE drivers in the manifest order, the
-nucleus driver loader installs their DAT domain and runs their boot tiers
-and inits, and the build-selected console driver - not a kernel binding
-and with no runtime fallback - forwards the console protocol to the
+nucleus driver loader installs their checked bindings and runs their boot
+and init entries. The build-selected console driver forwards the console protocol to the
 input/output drivers its manifest names.  The production image is the
 same source and store the physical acceptance image is built from.
 
@@ -14,8 +13,8 @@ Coverage, all against those linked bytes:
 * production boot: the early console prints its banner and nothing else
   (the driver transcript and the boot line `console: driver OK` travel
   over the console driver, i.e. on the V9958 lane), the store's manifest
-  lists the drivers in load order and every image is a driver
-  container exporting exactly one endpoint at version 1;
+  lists the drivers in load order and binds each selected protocol
+  endpoint at version 1;
 * the shell boot and the scripted visible monitor session: the nucleus
   writes its boot line through the console driver, the shell is the boot
   program and prompts on the V9958, `monitor` starts the store's monitor
@@ -210,34 +209,26 @@ class TestProductionImage(ConsoleReplayBase):
                          MONITOR_SHA256)
 
     def assert_driver_store(self):
-        manifest = self.manifest_names(os.path.join(ROOT, "build", "sys",
-                                                    "modules",
-                                                    "drivers.man"))
+        files = self.romfs_entries()
+        manifest = self.manifest_names(os.path.join(ROOT, "build", "sys", "modules", "drivers.man"))
         self.assertEqual(manifest, [name for name, _classes in DRIVER_SET])
+        generation = self.checked_link["driver_generation"]
         for name, classes in DRIVER_SET:
-            path = os.path.join(ROOT, "build", "sys", "modules", name)
-            with open(path, "rb") as handle:
-                info = modpack.parse_container(handle.read(), name)
-            # The flat plan: one endpoint per protocol the image serves
-            # (HID serves the keyboard and the mouse), and every
-            # endpoint carries its publications (the joy endpoint two,
-            # one per pad).
-            self.assertEqual([(ep["class"], ep["instance"], ep["version"])
-                              for ep in info["endpoints"]],
+            record = files[name]["payload"]
+            info = modpack.parse_bound(record, name)
+            selected = self.checked_link["drivers"][name.removesuffix(".mod")]
+            self.assertEqual(record, modpack.bound_container(selected, generation), name)
+            self.assertEqual([(klass, instance, version)
+                              for klass, instance, version, _flags, _number, _dispatch
+                              in info["endpoints"]],
                              [(klass, 0, 1) for klass in classes], name)
-            self.assertEqual(sorted({pub["number"]
-                                     for pub in info["publications"]}),
-                             sorted(ep["number"]
-                                    for ep in info["endpoints"]), name)
-            # The console image's required dependencies (no optional
-            # dependency and no runtime fallback).  The
-            # other images' dependencies are pinned by their own tests.
+            self.assertEqual({number for _name, _type, number, _object in info["publications"]},
+                             {endpoint[4] for endpoint in info["endpoints"]}, name)
             if name in CONSOLE_DEPS:
-                self.assertEqual([(dep["class"], dep["instance"])
-                                  for dep in info["dependencies"]],
+                self.assertEqual([(klass, instance) for klass, instance, _ in info["dependencies"]],
                                  list(CONSOLE_DEPS[name]), name)
-                for dep in info["dependencies"]:
-                    self.assertGreater(dep["number"], 0, name)
+                for _, _, number in info["dependencies"]:
+                    self.assertGreater(number, 0, name)
 
     def test_console_manifests_select_the_build(self):
         """The two CONSOLE manifests differ only in what the build

@@ -202,7 +202,7 @@ entry_iff1:
 ; Stack:
 ;   Ordinary CALL frame on gate stack, no SP switch.
 ; Mapping:
-;   Fixed code/globals; C dispatcher uses cold veneers, resets abandoned
+;   Fixed code/globals; C dispatcher uses checked services, settles abandoned
 ;   veneer state at entry.
 ; Interrupts:
 ;   C body runs with caller IFF selected by gate; gate masks on return

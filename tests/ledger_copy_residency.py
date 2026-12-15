@@ -2,14 +2,12 @@
 """Copy ledger, driver residency, system-DAT occupancy and working sets.
 
 Host-side analysis on production bytes and the existing simulator peers. It
-reuses the performance runner's identity (linked objects, driver layout from
-tools/modpack.py) and its rows, and adds a trace to each span: every payload
+reuses the performance runner's checked linked identity and its rows, and adds a trace to each span: every payload
 copy pass with its linked site, byte count and T-states; every system-DAT
 write; and the driver code and state a call actually executes and touches.
 Nothing here is part of an image.
 
-Prerequisites: make [], make sdk [], make perf-probe
-[]. Output is versioned JSON ("kos-ledger/1").
+Prerequisites: make image sdk perf-probe. Output is versioned JSON.
 """
 import argparse
 import collections
@@ -49,7 +47,7 @@ PORT_GROUP = {0x30: 'ioc_bulk', 0x32: 'ioc_command', 0x22: 'sio_data', 0xA0: 'vd
 PIO_GAP = 300           # steps between port accesses of one loop
 COPY_GAP = 12           # the runner's own run definition
 SYSTEM_ENTRIES = 8
-STAGES = ('driver', 'copy', 'cold', 'interrupt', 'nucleus')
+STAGES = ('driver', 'copy', 'policy', 'interrupt', 'nucleus')
 
 _Z80_LEN = pack_image._Z80_LENGTH
 _INDEXED = pack_image._INDEX_DISPLACEMENT
@@ -198,10 +196,10 @@ class TraceSpan(BaseSpan):
         name = who[1] + ' ' + who[2]
         if any(s in name for s in ('page_copy', 'pages_copy', 'pages_move', 'page_side',
                                    'copy_move', 'user_copy', 'bank_copy', 'aux_copy',
-                                   'copy_staged', 'domain_switch', 'ipc_common', 'xmem_transfer')):
+                                   'copy_staged', 'service_gate', 'xmem_transfer')):
             return 'copy'
-        if self.has_mapper and (pa >> 13) in self.identity.cold_pages:
-            return 'cold'
+        if self.has_mapper and (pa >> 13) in self.identity.policy_pages:
+            return 'policy'
         return 'nucleus'
 
     def close_stage(self, t):
@@ -461,149 +459,125 @@ def data_labels(path, area):
     return labels
 
 
-CODE_AREAS = ('_CODE', '_BOOT', '_WINDOW', '_COLD1', '_COMMON', '_HOME', '_MAPPED', '_KOS_SDK_CODE')
-SKIP_AREAS = ('_CABS', '_DABS', '_GSINIT', '_GSFINAL', '_INITIALIZER', '_HEADER')
+def area_split(obj, area, listing, role):
+    """Attribute the checked contribution's code, const, initialized and zero bytes."""
+    if role == 'const':
+        return dict(code=0, const=area.size, data=0, bss=0, const_known=True)
+    if role == 'code':
+        ranges = const_ranges(listing, area.name, area.size)
+        const = sum(size for offset, size in ranges or () if 0 <= offset < area.size)
+        return dict(code=area.size - const, const=const, data=0, bss=0, const_known=ranges is not None)
+    initialized = min(area.size, sum(len(chunk.data) for chunk in obj.chunks
+                                    if obj.areas[chunk.area_index].name == area.name))
+    return dict(code=0, const=0, data=initialized, bss=area.size - initialized, const_known=True)
 
 
-def original_area(name):
-    """The area a cold-set object's listing names (the link copies rename
-    each cold set's areas)."""
-    return {'_COLD1': '_WINDOW', '_COLD1_DATA': '_WINDOW_DATA'}.get(name, name)
-
-
-def area_split(obj, area, listing, listed_area=None):
-    """code, const, data and bss bytes of one object area."""
-    initialized = sum(len(c.data) for c in obj.chunks if obj.areas[c.area_index].name == area.name)
-    if area.name in CODE_AREAS:
-        consts = const_ranges(listing, listed_area or area.name, area.size)
-        const = sum(size for _, size in consts) if consts else 0
-        return dict(code=area.size - const, const=const, data=0, bss=0, const_known=consts is not None)
-    if initialized:
-        initialized = min(initialized, area.size)
-        return dict(code=0, const=0, data=initialized, bss=area.size - initialized, const_known=True)
-    return dict(code=0, const=0, data=0, bss=area.size, const_known=True)
+def linked_object(identity, name):
+    binary = identity.build / (name + '.rel')
+    listing = binary.with_suffix('.lst')
+    obj = modpack.parse_rel(binary.read_text(), str(binary))
+    areas = {}
+    for area in obj.areas:
+        span = identity.areas.get(f'{name}:{area.name}')
+        if span is None:
+            continue
+        base, size, zone, role = span
+        if area.size != size:
+            raise AssertionError(f'{name}:{area.name}: checked contribution size differs')
+        part = area_split(obj, area, listing, role)
+        part.update(base=base, size=size, zone=zone, role=role)
+        areas[area.name] = part
+    return dict(name=name, listing=listing.exists(), areas=areas), obj
 
 
 class DriverModel:
-    """One driver's linked layout: objects, areas, references."""
+    """One driver's checked contributions and resolved references."""
 
-    def __init__(self, board, identity, plan_row, modules, domain):
-        self.board = board
-        self.name = plan_row['name'][:-4]
-        self.row = plan_row
+    def __init__(self, identity, name, names):
         self.identity = identity
-        self.manifest = modpack.load_manifest(str(modules.parent / 'drivers' / (self.name + '.json')), str(modules))
-        self.layout = modpack.build_driver_layout(self.manifest)
-        self.symbols = modpack.build_symbol_table(self.manifest)
-        self.domain = domain
-        self.report = identity.reports[self.name]
-        self.objects = []
-        for index, obj in enumerate(self.manifest['objects']):
-            areas = {}
-            listing = Path(obj.path).with_suffix('.lst')
-            for area in obj.areas:
-                if (index, area.name) not in self.layout['instance_offset'] or not area.size:
-                    continue
-                segment = self.layout['segments'][self.layout['area_segment'][area.name]]
-                role = segment['role']
-                base = plan_row.get(role + '_base')
-                entry = area_split(obj, area, listing)
-                entry.update(size=area.size, role=role,
-                             base=None if base is None else base + self.layout['instance_offset'][(index, area.name)])
-                areas[area.name] = entry
-            self.objects.append(dict(name=Path(obj.path).stem, index=index, areas=areas,
-                                     listing=listing.exists()))
+        self.name = name
+        self.row = identity.link['drivers'][name]
+        self.names = set(names)
+        self.objects, self.rels = [], {}
+        for name in names:
+            entry, rel = linked_object(identity, name)
+            self.objects.append(entry)
+            self.rels[name] = rel
 
     def phys(self, logical):
-        return self.domain[logical >> 13] * 8192 + (logical & 8191)
-        return 0x100000 + 6 * 65536 + logical
+        return self.identity.kernel_mapper(logical)
 
     def totals(self):
-        by_role = {}
+        by_zone = {}
         for obj in self.objects:
             for area in obj['areas'].values():
-                total = by_role.setdefault(area['role'], collections.Counter())
+                total = by_zone.setdefault(area['zone'], collections.Counter())
                 for key in ('code', 'const', 'data', 'bss'):
                     total[key] += area[key]
-        return {role: dict(counts) for role, counts in by_role.items()}
+        return {zone: dict(counts) for zone, counts in by_zone.items()}
 
     def data_objects(self):
-        """(logical lo, logical hi, symbol) of every state object: io, bulk,
-        mapped and boot data, from listings and global symbols."""
+        """Linked extents of named mutable driver objects."""
         found = []
         for obj in self.objects:
-            rel = self.manifest['objects'][obj['index']]
+            rel = self.rels[obj['name']]
             listing = Path(rel.path).with_suffix('.lst')
             for name, area in obj['areas'].items():
-                if name in CODE_AREAS or area['base'] is None:
+                if area['role'] in ('code', 'const'):
                     continue
-                labels = data_labels(listing, name) or \
-                    [(s.value, s.name) for s in rel.symbols if s.kind == 'def' and s.area is not None
-                     and rel.areas[s.area].name == name]
-                labels = sorted(set(labels))
+                labels = data_labels(listing, name) or [
+                    (sym.value, sym.name) for sym in rel.symbols if sym.kind == 'def'
+                    and sym.area is not None and rel.areas[sym.area].name == name]
+                labels = { (offset - area['base'] if offset >= area['base'] else offset, label)
+                           for offset, label in labels }
+                labels = sorted((offset, label) for offset, label in labels if 0 <= offset < area['size'])
                 if not labels or labels[0][0] != 0:
-                    labels.insert(0, (0, '<%s>' % name))
-                for i, (offset, label) in enumerate(labels):
-                    end = labels[i + 1][0] if i + 1 < len(labels) else area['size']
+                    labels.insert(0, (0, f'<{name}>'))
+                for index, (offset, label) in enumerate(labels):
+                    end = labels[index + 1][0] if index + 1 < len(labels) else area['size']
                     if end > offset:
-                        found.append((area['base'] + offset, area['base'] + end, obj['name'] + ':' + label.lstrip('_'),
-                                      area['role']))
+                        found.append((area['base'] + offset, area['base'] + end,
+                                      obj['name'] + ':' + label.lstrip('_'), area['zone']))
         return found
 
     def references(self):
-        """Every relocation, resolved by modpack's own rules: (source logical
-        address, target logical address, kind, symbol, resolved)."""
-        refs, unresolved = [], []
-        layout = self.layout
-        for index, obj in enumerate(self.manifest['objects']):
-            for chunk in obj.chunks:
-                area = obj.areas[chunk.area_index]
-                if (index, area.name) not in layout['instance_offset']:
-                    continue
-                role = layout['segments'][layout['area_segment'][area.name]]['role']
-                base = self.row.get(role + '_base')
-                if base is None:
-                    continue
-                for mode, rtp, ref in chunk.relocs:
-                    site_offset = layout['instance_offset'][(index, area.name)] + chunk.addr + rtp - modpack.A_BYTES
-                    try:
-                        target, target_area = modpack.resolve_relocation_area(
-                            self.manifest, layout, self.symbols, index, mode, ref)
-                    except modpack.ModError as exc:
-                        unresolved.append(str(exc))
-                        continue
-                    addend = chunk.data[rtp - modpack.A_BYTES] | (chunk.data[rtp - modpack.A_BYTES + 1] << 8)
-                    segment = layout['area_segment'][target_area]
-                    trole = layout['segments'][segment]['role']
-                    tbase = self.row.get(trole + '_base')
-                    symbol = obj.symbols[ref].name if mode & modpack.R_SYM else '<%s>' % target_area
-                    refs.append(dict(site=base + site_offset, site_role=role, site_area=area.name,
-                                     target=None if tbase is None else tbase + target + addend,
-                                     target_role=trole, target_area=target_area, symbol=symbol,
-                                     object=Path(obj.path).stem))
-        return refs, unresolved
+        """Use checked relocation records, including references to fixed adapters."""
+        refs = []
+        for edge in self.identity.link['edges']:
+            if 'operand' not in edge:
+                continue  # Control-flow proofs without a relocation.
+            name, section, _ = edge['operand'].split(':', 2)
+            if name not in self.names:
+                continue
+            _, _, zone, _ = self.identity.areas[f'{name}:{section}']
+            refs.append(dict(site=edge['site'], site_role=zone, site_area=section,
+                             target=edge['target'], target_role=edge['target_zone'],
+                             symbol=edge['symbol'], object=name, kind=edge['kind']))
+        return refs, []
 
 
-def extend_identity(identity, board, replay, z):
-    """What the trace needs beyond the runner's identity."""
-    modules = ROOT / replay.STORE
-    domain = identity.domain
-    identity.models = {}
+def extend_identity(identity, replay):
+    """Index independently checked physical owners for copy and call attribution."""
     identity.replay_for_ledger = replay
-    for row in identity.plan['drivers']:
-        model = DriverModel(board, identity, row, modules, domain)
-        identity.models[model.name] = model
+    identity.models = {name: DriverModel(identity, name, objects)
+                       for name, objects in identity.plan['driver_owners'].items()}
     identity.data_pages = collections.defaultdict(list)
     for model in identity.models.values():
         for lo, hi, name, role in model.data_objects():
-            if role not in ('io', 'bulk'):
-                continue
             for logical, end in split_logical(lo, hi):
                 pa = model.phys(logical)
-                identity.data_pages[pa >> 13].append((pa, pa + (end - logical), 'driver:' + model.name, name, role))
-    identity.cold_pages = set()
-    for addr in (0x6000, 0x8000, 0x16000, 0x18000):
-        identity.cold_pages.add(identity.kernel_mapper(addr) >> 13)
+                identity.data_pages[pa >> 13].append(
+                    (pa, pa + end - logical, 'driver:' + model.name, name, role))
+    identity.policy_pages = {page for name in ('vfs', 'services', 'loader', 'manager', 'metadata', 'boot')
+                             for page in identity.zones[name]['pages']}
+    identity.cache_pages = set(identity.zones['driver_cache']['pages'])
+    identity.driver_pages = {page for name, zone in identity.zones.items()
+                             if name.startswith('driver_') and name not in ('driver_cache', 'driver_stack')
+                             for page in zone['pages']}
+    identity.page_slots = collections.defaultdict(set)
+    for zone in identity.zones.values():
+        for page, slot in zip(zone['pages'], zone['slots']):
+            identity.page_slots[page].add(slot)
 
     def data_owner(pa):
         for lo, hi, owner, _, _ in identity.data_pages.get(pa >> 13, ()):
@@ -637,10 +611,9 @@ class Roles:
 
     def __init__(self, board, identity, trace):
         self.board = board
-        domain = identity.domain
-        self.cache = set(domain[0:3])
-        self.driver = set(domain[3:7])
-        self.cold = set(identity.cold_pages)
+        self.cache = identity.cache_pages
+        self.driver = identity.driver_pages
+        self.policy = identity.policy_pages
         self.caller = set(trace['dat_start'][8:15]) if trace.get('dat_start') else set()
         self.page0 = trace['dat_start'][8] if trace.get('dat_start') else None
 
@@ -649,7 +622,7 @@ class Roles:
             return 'common'
         if page in (0x80, 0x81, 0x82):
             return 'nucleus'
-        if page in self.cold:
+        if page in self.policy:
             return 'nucleus'
         if page in self.cache:
             return 'cache'
@@ -658,15 +631,6 @@ class Roles:
         if page in self.caller:
             return 'caller'
         return 'object'
-        bank, sub = ((page - 0x80) >> 3), page & 7
-        if bank == 6:
-            return 'cache' if sub < 3 else 'driver'
-        if bank == 7:
-            return 'nucleus'
-        if bank == 0 and sub == 7:
-            return 'staging'
-        return 'caller'
-
     def dominant(self, pages):
         total = collections.Counter()
         for page, n in pages.items():
@@ -709,7 +673,7 @@ def classify_pass(p, roles, ctx):
         # A short request is still payload when the nucleus mover carries it
         # between the cache or ring and the caller; a path string or a frame
         # field is not.
-        mover = any(m in function for m in ('page_copy', 'bank_copy', 'domain_switch_end', 'common_begin'))
+        mover = any(m in function for m in ('page_copy', 'bank_copy', 'common_begin'))
         if not mover or 'common' in (src, dst) or any(m in chain for m in ('syscall_copy_from_caller', 'syscall_copy_to_caller', 'copy_path')):
             return 'other', 'short fixed-size move: frame field, generation or restore bytes (control, not payload)', False
     if src in ('driver', 'common') and dst in ('driver', 'common'):
@@ -805,7 +769,6 @@ def replay_events(start, events):
 
 
 def entry_category(entry, page, identity, roles):
-    domain = identity.domain
     if page == 0xFF:
         return 'common'
     if entry in (1, 2) and page in (0x81, 0x82):
@@ -821,14 +784,12 @@ def entry_category(entry, page, identity, roles):
             return 'caller'
         return 'other'
     if entry in (3, 4, 5, 6):
-        if page == domain[entry]:
-            return 'domain'
-        if page in roles.cold:
-            return 'cold'
+        if page in roles.policy:
+            return 'policy'
         if page in roles.caller:
             return 'copy-window:caller'
         if page in roles.driver or page in roles.cache:
-            return 'copy-window:driver'
+            return 'driver-view' if entry in identity.page_slots[page] else 'copy-window:driver'
         return 'copy-window:object'
     return 'other'
 
@@ -854,8 +815,6 @@ def occupancy(row, identity, roles):
 def function_sizes(identity):
     """Linked size of every driver function (all page splits summed)."""
     sizes = collections.Counter()
-    for items in identity.by_page.values():
-        pass
     seen = set()
     for lo, hi, owner, module, label, logical in identity.ranges:
         if owner.startswith('driver:') and (lo, hi) not in seen:
@@ -867,19 +826,10 @@ def function_sizes(identity):
 def page_entry(pa, identity, trace):
     """The system entry a driver instruction reaches physical `pa` through."""
     page = pa >> 13
-    domain = identity.domain
-    if domain is None:
-        return None
-    for entry in (3, 4, 5, 6):
-        if domain[entry] == page:
-            return entry
-    if page in (0x80, 0x81, 0x82):
-        return page - 0x80
-    if page == 0xFF:
-        return 7
     if trace.get('working_start') and page == trace['working_start'][0]:
         return 0
-    return None
+    slots = identity.page_slots.get(page, ())
+    return next(iter(slots)) if len(slots) == 1 else None
 
 
 def working_set(row, identity):
@@ -917,7 +867,6 @@ def summarize_row(row, identity, board):
     roles = Roles(board, identity, trace)
     row['ledger_groups'] = group_passes(classify_row(row, roles, identity))
     row['ledger_copy_bytes'] = sum(p['bytes'] for p in trace['passes'] if p['kind'] == 'copy')
-    row['domain'] = list(identity.domain) if identity.domain else None
     row['class_totals'] = class_totals(row['ledger_groups'])
     payload_bytes = sum(g['bytes'] for g in row['ledger_groups'] if g['payload'] and g['kind'] == 'copy')
     row['payload_copy_bytes'] = payload_bytes
@@ -1008,13 +957,13 @@ def function_graph(model):
         source = site[2] if site[0] != 'unknown' else '<%s>' % r['site_area']
         if r['target'] is None:
             continue
-        target_data = data_at(r['target']) if r['target_role'] in ('io', 'bulk', 'mapped') else None
+        target_data = data_at(r['target'])
         if target_data:
             data_edges[source].add(target_data[0])
             kinds['%s>%s' % (r['site_role'], target_data[1])] += 1
         else:
-            who = identity.lookup(model.phys(r['target'])) if r['target_role'] in ('hot', 'boot') else None
-            if who and who[0] != 'unknown':
+            who = identity.lookup(model.phys(r['target'])) if r['target_role'] in identity.zones else None
+            if who and who[0] == 'driver:' + model.name:
                 code_edges[source].add(who[2])
                 kinds['%s>%s' % (r['site_role'], 'code')] += 1
             else:
@@ -1040,45 +989,36 @@ def reachable(graph, roots):
 
 
 def residency(identity, board, replay, rows, handlers_observed):
-    """The per-driver and per-cold-set ledger."""
+    """Linked driver extents, references, and IRQ reachability."""
     report = dict(drivers={}, handlers=irq_handlers())
     sizes = function_sizes(identity)
     defs_by_name = collections.defaultdict(list)
     for name, model in identity.models.items():
         graph = function_graph(model)
         totals = model.totals()
-        segments = {s['role']: s for s in model.report['segments']}
-        check = {}
-        for role, total in totals.items():
-            seg = segments[role]
-            image = total['code'] + total['const'] + total['data']
-            check[role] = dict(image_bytes=image, report_image=seg['image_size'], bss_bytes=total['bss'],
-                               report_bss=seg['bss_size'],
-                               agrees=image == seg['image_size'] and total['bss'] == seg['bss_size'])
-        shared = [o for o in model.objects if o['name'] == 'sdcc_indirect_calls']
-        for o in model.objects:
-            for sym in model.manifest['objects'][o['index']].symbols:
+        expected = collections.Counter()
+        for name in model.names:
+            for key, (_, size, zone, _) in identity.areas.items():
+                if key.startswith(name + ':'):
+                    expected[zone] += size
+        check = {zone: dict(bytes=sum(total.values()), checked_bytes=expected[zone],
+                            agrees=sum(total.values()) == expected[zone])
+                 for zone, total in totals.items()}
+        for rel in model.rels.values():
+            for sym in rel.symbols:
                 if sym.kind == 'def':
-                    defs_by_name[sym.name].append(name)
-        report['drivers'][name] = dict(
-            segments={r: dict(base=s['base'], image_bytes=s['image_size'], bss_bytes=s['bss_size'])
-                      for r, s in segments.items()},
-            totals=totals, size_check=check,
-            objects=[dict(name=o['name'], listing=o['listing'],
-                          areas={a: {k: v for k, v in area.items()} for a, area in o['areas'].items()})
-                     for o in model.objects],
-            shared_runtime_bytes=sum(a['code'] + a['const'] for o in shared for a in o['areas'].values()),
-            dependencies=model.row['dependencies'],
+                    defs_by_name[sym.name].append(model.name)
+        report['drivers'][model.name] = dict(
+            totals=totals, size_check=check, objects=model.objects,
+            dependencies=model.row['dependencies'], endpoints=model.row['endpoints'],
             references=dict(count=graph['count'], by_kind=dict(graph['kinds']),
                             unresolved=graph['unresolved'], indirect_call_sites=graph['indirect']),
             function_graph=dict(code={k: sorted(v) for k, v in graph['code'].items()},
                                 data={k: sorted(v) for k, v in graph['data'].items()}),
             entries=entry_footprint(model))
-    # Names defined by two drivers: the shared runtime object and nothing else.
-    shared_names = {n: sorted(set(d)) for n, d in defs_by_name.items() if len(set(d)) > 1 and not n.startswith('.')}
-    report['symbols_defined_in_more_than_one_driver'] = shared_names
-    report['cross_driver_static_references'] = sum(
-        1 for n in defs_by_name.values() if False)
+    report['symbols_defined_in_more_than_one_driver'] = {
+        name: sorted(set(drivers)) for name, drivers in defs_by_name.items()
+        if len(set(drivers)) > 1 and not name.startswith('.')}
     # IRQ reachability by relocation closure from each claimed handler.
     irq_code, irq_state = set(), set()
     for item in report['handlers']:
@@ -1106,56 +1046,30 @@ def residency(identity, board, replay, rows, handlers_observed):
 
 
 def entry_footprint(model):
-    """Bytes of the driver in each system entry of the domain."""
-    out = collections.defaultdict(lambda: collections.Counter())
-    for role, key, size_key in (('hot', 'hot_base', 'image_size'), ('io', 'io_base', 'bss_size')):
-        segment = next((s for s in model.report['segments'] if s['role'] == role), None)
-        base = model.row.get(key)
-        if segment is None or base is None:
-            continue
-        size = segment[size_key]
-        for lo, hi in split_logical(base, base + size):
-            out[lo >> 13][role] += hi - lo
-    return {str(e): dict(v) for e, v in sorted(out.items())}
+    """Checked driver bytes at each canonical system slot."""
+    out = collections.defaultdict(collections.Counter)
+    for obj in model.objects:
+        for area in obj['areas'].values():
+            base = area['base'] & 0xFFFF
+            for lo, hi in split_logical(base, base + area['size']):
+                out[lo >> 13][area['role']] += hi - lo
+    return {str(entry): dict(totals) for entry, totals in sorted(out.items())}
 
 
 def kernel_residency(identity, board):
-    """Code, constant, data and BSS bytes of each kernel residency set, by
-    object, from the linked objects and their listings."""
-    sets = ({'cold set 0': ('_WINDOW', '_WINDOW_DATA'), 'cold set 1': ('_COLD1', '_COLD1_DATA'),
-             'common': ('_COMMON', '_COMMON_DATA'),
-             'fixed region': ('_CODE', '_DATA', '_INITIALIZED', '_INITIALIZER', '_GSINIT', '_GSFINAL', '_HOME')})
-    result = {name: dict(total=collections.Counter(), objects=[]) for name in sets}
-    # The linked inputs in link/ have cold-set area names per set.
-    rels = sorted((identity.build / 'link').glob('*.rel'))
-    for rel in rels:
-        obj = modpack.parse_rel(rel.read_text(), str(rel))
-        if not any(sym.kind == 'def' and sym.name in identity.syms for sym in obj.symbols):
-            continue                  # not an input of the linked image
-        listing = rel.with_suffix('.lst')
-        if not listing.exists():
-            listing = identity.build / (rel.stem + '.lst')
-        for name, areas in sets.items():
-            row = collections.Counter(object=rel.stem)
-            for area in obj.areas:
-                if area.name in areas and area.size:
-                    part = area_split(obj, area, listing, original_area(area.name))
-                    for key in ('code', 'const', 'data', 'bss'):
-                        row[key] += part[key]
-                    row['const_known'] = row.get('const_known', 1) and int(part['const_known'])
-            if sum(row[k] for k in ('code', 'const', 'data', 'bss')):
-                result[name]['objects'].append(dict(row))
-                for key in ('code', 'const', 'data', 'bss'):
-                    result[name]['total'][key] += row[key]
-    areas = perf.memory_ledger(board, identity.replay_for_ledger)['areas'] if hasattr(identity, 'replay_for_ledger') else {}
-    for name, entry in result.items():
-        entry['total'] = dict(entry['total'])
-        entry['map_area_bytes'] = sum(areas.get(a, {}).get('size', 0) for a in sets[name]) if areas else None
-        entry['agrees_with_map'] = ((entry['map_area_bytes'] == sum(entry['total'].values()))
-                                    if areas and name != 'fixed region' else None)
-        entry['objects'].sort(key=lambda r: -(r['code'] + r['const'] + r['data'] + r['bss']))
-        entry['object_count'] = len(entry['objects'])
-        entry['objects'] = entry['objects'][:14]
+    """Kernel counts by linked placement group and object."""
+    drivers = {name for model in identity.models.values() for name in model.names}
+    result = {}
+    for name in identity.plan['order']:
+        if name in drivers:
+            continue
+        obj, _ = linked_object(identity, name)
+        for area in obj['areas'].values():
+            zone = result.setdefault(area['zone'], dict(total=collections.Counter(), objects={}))
+            row = zone['objects'].setdefault(name, collections.Counter())
+            for kind in ('code', 'const', 'data', 'bss'):
+                row[kind] += area[kind]
+                zone['total'][kind] += area[kind]
     return result
 
 
@@ -1199,7 +1113,7 @@ def merge_rows(name, parts, **meta):
 class LedgerRunner(perf.Runner):
     def boot(self, sdk=False):
         z = super().boot(sdk)
-        extend_identity(self.identity, self.board, self.replay, z)
+        extend_identity(self.identity, self.replay)
         return z
 
     def add(self, name, result, **kw):
@@ -1289,15 +1203,22 @@ class LedgerRunner(perf.Runner):
         z.sound_peer = perf.SoundPeer()
         r.run_to(z, perf.CARD_PROMPT)
         z.hid.hid_queue.extend(b'/fs/PERF.EXE\r')
-        start = r.syms['__cold_process_prepare']
-        stop = r.syms['_kos_process_launch']
-        assert r.drive(z, perf.LIMIT, watch={start}, hook=lambda _: True) is not None
+        start = r.syms['_process_prepare'] & 0xFFFF
+        stop = r.syms['_kos_process_launch'] & 0xFFFF
         self.z = z
         self.identity = perf.Identity(self.board, r, z, None)
-        extend_identity(self.identity, self.board, r, z)
+        extend_identity(self.identity, r)
+        start_physical = self.identity.kernel_mapper(r.syms['_process_prepare'])
+        stop_physical = self.identity.kernel_mapper(r.syms['_kos_process_launch'])
+
+        def at_boundary(address):
+            return z.mapper.dat_bank == 0 and z.mapper.physical(z.pc) == address
+
+        assert r.drive(z, perf.LIMIT, watch={start},
+                       hook=lambda _: at_boundary(start_physical) or None) is not None
         span = TraceSpan(self.identity, z)
         for _ in range(perf.LIMIT):
-            if z.pc == stop and (z.mapper is None or z.mapper.dat_bank == 0):
+            if z.pc == stop and at_boundary(stop_physical):
                 break
             span.step(z)
         else:
@@ -1362,12 +1283,12 @@ def union_path(rows, identity, sizes):
             if e is not None:
                 per_entry[e][kind] += 1
     out['entries'] = {str(e): dict(v) for e, v in sorted(per_entry.items())}
-    out['domain_entries_touched'] = sorted(e for e in per_entry if e in (3, 4, 5, 6))
+    out['window_entries_touched'] = sorted(e for e in per_entry if e in (3, 4, 5, 6))
     out['_functions'] = sorted(functions)
     return out
 
 
-def packing(identity, path, tier_state_bytes):
+def packing(identity, path, state_bytes):
     """One candidate: all io state on one always-mapped page; the code the
     path executes (whole functions, shared runtime included) in contiguous
     groups of entries."""
@@ -1375,12 +1296,11 @@ def packing(identity, path, tier_state_bytes):
     drivers = path['drivers']
     code = sum(d['whole_function_bytes'] for d in drivers.values())
     exact = sum(d['executed_instruction_bytes'] for d in drivers.values())
-    whole = sum(identity.models[o[len('driver:'):]].totals().get('hot', {}).get('code', 0) +
-                identity.models[o[len('driver:'):]].totals().get('hot', {}).get('const', 0)
-                for o in drivers)
+    whole = sum(zone['code'] + zone['const'] for owner in drivers
+                for zone in identity.models[owner[len('driver:'):]].totals().values())
     def pages(n):
         return -(-n // page)
-    return dict(io_page_bytes=tier_state_bytes, io_page_slack=page - tier_state_bytes,
+    return dict(io_page_bytes=state_bytes, io_page_slack=page - state_bytes,
                 executed_function_code_bytes=code, executed_instruction_bytes=exact,
                 whole_driver_code_bytes=whole,
                 code_entries_executed_functions=pages(code), code_entries_whole_drivers=pages(whole),
@@ -1443,8 +1363,6 @@ def build_output(board, runner, perf_json=None):
     identity = runner.identity
     rows = runner.rows
     sizes = function_sizes(identity)
-    domains = {tuple(r['domain']) for r in rows if r.get('domain')}
-    assert len(domains) <= 1, domains
     # Every block-moved byte is inside a classified pass.
     for row in rows:
         if 'block_copy_bytes' in row:
@@ -1468,7 +1386,7 @@ def build_output(board, runner, perf_json=None):
     for row in rows:
         if row.get('path'):
             by_path[row['path']].append(row)
-    tier = sum(m.totals().get('io', {}).get('bss', 0) for m in identity.models.values())
+    state_bytes = sum(sum(m.totals().get('driver_state', {}).values()) for m in identity.models.values())
     paths = {}
     for key, members in sorted(by_path.items()):
         entry = union_path(members, identity, sizes)
@@ -1478,10 +1396,10 @@ def build_output(board, runner, perf_json=None):
         entry['row_names'] = [r['name'] for r in members][:40]
         entry['row_count'] = len(members)
         if entry['drivers']:
-            entry['packing'] = packing(identity, entry, tier)
+            entry['packing'] = packing(identity, entry, state_bytes)
         paths[key] = entry
     resid = residency(identity, board, runner.replay, rows, None)
-    resid['io_state_bytes_all_drivers'] = tier
+    resid['state_bytes_all_drivers'] = state_bytes
     kernel = kernel_residency(identity, board)
     stacks = {}
     for row in rows:
@@ -1499,11 +1417,11 @@ def build_output(board, runner, perf_json=None):
             driver_sp[owner] = min(driver_sp.get(owner, low), low)
     tops = {e['name']: e['top'] for e in memory['stacks']}
     for name, model in identity.models.items():
-        alt = model.report['symbols'].get('_%s_alt_stack_top' % name)
+        alt = identity.syms.get('_%s_alt_stack_top' % name)
         if alt is not None:
-            tops['caller'] = model.row['io_base'] + alt
+            tops['caller'] = alt & 0xFFFF
     resid['driver_stack_high_water'] = {
-        key.replace('|caller', '|private stack in the io block'): dict(
+        key.replace('|caller', '|private stack in driver state'): dict(
             lowest_sp=low, used_bytes=(tops[key.split('|')[1]] - low) if key.split('|')[1] in tops else None)
         for key, low in sorted(driver_sp.items())}
     edges = collections.Counter()
@@ -1518,7 +1436,7 @@ def build_output(board, runner, perf_json=None):
         for k, v in row.get('irq_functions', {}).items():
             irq_seen[k] += v
         for ev in row.get('dat_events', ()):
-            if ev['entry'] == 0 and not ev['same'] and ev['page'] in identity.domain[0:3]:
+            if ev['entry'] == 0 and not ev['same'] and ev['page'] in identity.cache_pages:
                 bulk_users[ev['site']] += 1
     resid['observed_call_edges'] = dict(edges)
     resid['observed_cross_driver_data_bytes'] = dict(cross)
@@ -1528,7 +1446,7 @@ def build_output(board, runner, perf_json=None):
     resid['api_bulk_entries'] = {k: sum(r['counts'].get(k, 0) for r in rows) for k in
                                  ('entry:_api_bulk_read', 'entry:_api_bulk_write', 'entry:_api_bulk_copy_out',
                                   'entry:_api_borrow', 'entry:_api_borrowed')}
-    out = dict(format='kos-ledger/1', board=board, perf_check=perf_check,
+    out = dict(format='kos-ledger/2', board=board, perf_check=perf_check,
                identity=dict(revision=perf.command('git', 'rev-parse', 'HEAD'),
                              dirty_status=perf.command('git', 'status', '--short'),
                              image_sha256=sha(ROOT / ('build/konaos.bin')),
@@ -1537,7 +1455,7 @@ def build_output(board, runner, perf_json=None):
                              peer='IocCommandPeer FS2, read_run false; Ctc; SoundPeer; V9958Peer (the runner\'s configuration)'),
                rows=[compact_row(r) for r in rows],
                paths=paths, residency=resid, kernel_residency=kernel, memory_ledger=memory,
-               tier_io_state_bytes=tier)
+               driver_state_bytes=state_bytes)
     return out
 
 
@@ -1549,12 +1467,8 @@ def coresidency(out):
     for name in names:
         deps = resid['drivers'][name]['dependencies']
         declared[name] = deps
-    # Dependency endpoints are class/instance/number; map them to drivers by plan.
-    ep = {}
-    plan = json.loads((ROOT / 'build/sys/modules/drivers.plan.json').read_text())
-    for d in plan['drivers']:
-        for e in d['endpoints']:
-            ep[(e['class'], e['instance'])] = d['name'][:-4]
+    ep = {(endpoint['class'], endpoint['instance']): name
+          for name, driver in resid['drivers'].items() for endpoint in driver['endpoints']}
     calls = collections.Counter()
     for name, deps in declared.items():
         for dep in deps:
@@ -1573,11 +1487,10 @@ def coresidency(out):
     groups = []
     for pair in tight:
         groups.append(sorted(pair))
-    sizes = {n: resid['drivers'][n]['totals'].get('hot', {}) for n in names}
-    def code(n):
-        return sizes[n].get('code', 0) + sizes[n].get('const', 0)
+    def code(name):
+        return sum(zone['code'] + zone['const'] for zone in resid['drivers'][name]['totals'].values())
     return dict(
-        declared_calls=sorted('%s>%s' % k for k in calls if calls[k] == 0 or True),
+        declared_calls=sorted('%s>%s' % k for k in calls),
         observed_call_edges={'%s>%s' % k: v for k, v in calls.items() if v},
         observed_data_pointer_edges={'%s>%s' % k: v for k, v in data.items()},
         tightly_coupled=groups,
@@ -1607,13 +1520,14 @@ def displacement(out):
         for name, d in resid['drivers'].items():
             part = d['entries'].get(str(entry))
             if part:
-                contents.append(dict(driver=name, code_bytes=part.get('hot', 0), state_bytes=part.get('io', 0)))
+                contents.append(dict(driver=name, code_bytes=part.get('code', 0) + part.get('const', 0),
+                                     state_bytes=part.get('data', 0) + part.get('bss', 0)))
         touched = {}
         for key, p in out['paths'].items():
             e = p['entries'].get(str(entry))
             if e:
                 touched[key] = e
-        result[str(entry)] = dict(holds='driver domain page %d' % entry, contents=contents,
+        result[str(entry)] = dict(holds='prepared and copy window slot %d' % entry, contents=contents,
                                   touched_by_path=touched,
                                   untouched_by_paths=sorted(k for k, p in out['paths'].items()
                                                             if p['drivers'] and str(entry) not in p['entries']))
@@ -1670,7 +1584,7 @@ def tables(out):
         text += ['#### %s (%d T)\n' % (name, r['tstates']),
                  md_table(['class', 'passes', 'bytes', 'T', 'linked site', 'src>dst', 'link addr', 'reason'], lines), '']
     text += ['### System-DAT occupancy by stage (page category held at each entry, by T-states)\n']
-    for stage in ('driver', 'copy', 'cold', 'nucleus'):
+    for stage in ('driver', 'copy', 'policy', 'nucleus'):
         body = []
         for name in CANONICAL:
             r = rows.get(name)
@@ -1693,7 +1607,7 @@ def tables(out):
                      ', '.join('%s %d/%d' % (o[7:], d['executed_instruction_bytes'], d['whole_function_bytes'])
                                for o, d in p['drivers'].items()),
                      sum(v.get('read', 0) + v.get('write', 0) for v in p['state_bytes'].values()),
-                     ','.join(map(str, p['domain_entries_touched'])),
+                     ','.join(map(str, p['window_entries_touched'])),
                      pk['executed_function_code_bytes'], pk['whole_driver_code_bytes'],
                      pk['entries_needed_executed_functions'], pk['entries_needed_whole_drivers'],
                      'yes' if pk['borrow_entry_free_whole_drivers'] else 'no'])

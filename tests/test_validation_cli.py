@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """validator CLIs reject malformed maps, HEX and recovery stores."""
-import os
+import hashlib
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -11,6 +12,7 @@ import unittest
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
 import ihx
+import mapcheck
 
 MEMORY = ROOT / "platform/zephyr80/private/memory.inc"
 RESIDENCY = ROOT / "config/residency.json"
@@ -49,7 +51,7 @@ class ValidatorCLI(unittest.TestCase):
         self.assertEqual(count, 1, name)
 
     def byte(self, addr, value):
-        mem = ihx.parse_ihx(self.hex, top=0x20000)
+        mem = ihx.parse_ihx(self.hex, top=0x100000)
         if value is None:
             mem.pop(addr)
         else:
@@ -62,24 +64,44 @@ class ValidatorCLI(unittest.TestCase):
         hex_path.write_text(self.hex)
         if self.store is not None:
             store.write_bytes(self.store)
-        if tool == "mapcheck":
-            args = [str(map_path), str(RESIDENCY), str(MEMORY), "--objdir", str(BUILD), "--drivers", str(BUILD / "sys/modules/drivers.plan.json")]
-        else:
-            args = [str(hex_path), str(map_path), str(store), str(self.output), str(MEMORY)]
-        return subprocess.run([sys.executable, str(ROOT / "tools" / (tool + ".py"))] + args, text=True, capture_output=True)
+        receipt_path = self.directory / "placement.json"
+        receipt = json.loads((BUILD / "konaos.checked.json").read_text())
+        if map_path.read_bytes() != (BUILD / "konaos.map").read_bytes() or self.hex != (BUILD / "konaos.ihx").read_text() or self.store != (BUILD / "sys/recovery.romfs").read_bytes():
+            # Synthetic vector/store controls check the packer's next
+            # boundary after link identity. Generation admission has its
+            # own unchanged/changed-link integration controls.
+            for key in ("driver_order", "driver_generation", "driver_blobs"):
+                receipt.pop(key)
+            receipt["artifacts"] = {
+                name: hashlib.sha256(value.encode()).hexdigest()
+                for name, value in (("fixture.ihx", self.hex), ("fixture.map", self.map))}
+        receipt_path.write_text(json.dumps(receipt))
+        for rel in BUILD.glob("*.rel"):
+            (self.directory / rel.name).symlink_to(rel)
+        args = [str(hex_path), str(map_path), str(store), str(self.output), str(MEMORY),
+                str(receipt_path)]
+        return subprocess.run([sys.executable, str(ROOT / "tools/pack_image.py"), *args],
+                              text=True, capture_output=True)
 
     def rejects(self, pattern, tool="pack_image"):
-        result = self.run_tool(tool)
-        self.assertNotEqual(result.returncode, 0, result.stdout)
-        self.assertRegex(result.stderr, pattern)
+        if tool == "mapcheck":
+            areas, symbols = mapcheck.parse_map(self.map)
+            constants = json.loads((BUILD / "placement.json").read_text())["constants"]
+            with self.assertRaisesRegex(mapcheck.MapError, pattern):
+                mapcheck.check_reservations(areas, symbols, constants, constants)
+        else:
+            result = self.run_tool(tool)
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertRegex(result.stderr, pattern)
         self.assertFalse(self.output.exists())
 
 
 class TestValidatorCLISuccess(ValidatorCLI):
-    def test_valid_map_passes_mapcheck(self):
-        result = self.run_tool("mapcheck")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("mapcheck: OK", result.stdout)
+    def test_valid_map_passes_the_linked_reservation_checks(self):
+        areas, symbols = mapcheck.parse_map(self.map)
+        constants = json.loads((BUILD / "placement.json").read_text())["constants"]
+        mapcheck.check_reservations(areas, symbols, constants, constants)
+        mapcheck.check_table_sizes(symbols, ROOT)
 
     def test_valid_image_passes_packer(self):
         result = self.run_tool("pack_image")
@@ -162,12 +184,21 @@ class TestMapcheckRejections(ValidatorCLI):
 
 
 class TestPackerRejections(ValidatorCLI):
+    def test_without_checked_placement_packer_refuses_to_write(self):
+        result = subprocess.run([sys.executable, str(ROOT / "tools/pack_image.py"),
+                                 str(BUILD / "konaos.ihx"), str(BUILD / "konaos.map"),
+                                 str(BUILD / "sys/recovery.romfs"), str(self.output), str(MEMORY)],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("checked-placement.json", result.stderr)
+        self.assertFalse(self.output.exists())
+
     def test_out_of_region_byte(self):
         self.byte(0xA000, 0)
-        self.rejects("logical page 5.*does not load")
+        self.rejects("no checked contribution")
 
     def test_bad_stub_target(self):
-        self.byte(0x31, ihx.parse_ihx(self.hex, top=0x20000)[0x31] ^ 1)
+        self.byte(0x31, ihx.parse_ihx(self.hex, top=0x100000)[0x31] ^ 1)
         self.rejects("RST 30h vector byte")
 
     def test_vector_symbol_missing(self):
@@ -196,7 +227,7 @@ class TestPackerRejections(ValidatorCLI):
         self.rejects("irq_vector_page is not at FD00h")
 
     def test_broken_ff_guard(self):
-        self.byte(0xFDFF, ihx.parse_ihx(self.hex, top=0x20000)[0xFDFF] ^ 1)
+        self.byte(0xFDFF, ihx.parse_ihx(self.hex, top=0x100000)[0xFDFF] ^ 1)
         self.rejects(r"word_at\(FDFFh\)")
 
     def test_reset_vector_missing(self):

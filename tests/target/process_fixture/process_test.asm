@@ -17,9 +17,9 @@
 ;
 ;   0 80h  the system page-0 image (a copy of ROM page 0)
 ;   1 81h  kernel code (_CODE, 2000h)
-;   2 82h  kernel code (4000h), the ISR stack at 5F00h
-;   3 83h  kernel data (_DATA, 6000h)
-;   4 84h
+;   2 82h  kernel code (4000h) and the ISR stack (5F00h)
+;   3 83h  kernel data (6000h) and IRQ init (7F00h)
+;   4 84h  XMEM manager code (_PROC_TEST_XMEM, 8000h)
 ;   5 --   the source copy window
 ;   6 --   the destination copy window
 ;   7 FFh  common
@@ -149,6 +149,8 @@ boot_image::
 copy_table::
 	.db	0x01, 0x81		; kernel code, 2000h
 	.db	0x02, 0x82		; kernel code, 4000h
+	.db	0x03, 0x83		; IRQ init, 7F00h
+	.db	0x04, 0x84		; XMEM manager code, 8000h
 	.db	0x07, 0xFF		; common
 	.db	0x00, 0x80		; the system page-0 image
 	.db	0xFF
@@ -250,6 +252,7 @@ t_panic::
 ; The RT vector: the test owns the real-time interrupt.
 	.area	_PROCESS_TEST_RT (ABS)
 	.org	KOS_RT_VECTOR
+kos_rt_vector_entry::
 	jp	t_rt_tick
 	.org	KOS_RT_IDLE
 	retn

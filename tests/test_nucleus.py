@@ -1,29 +1,13 @@
 #!/usr/bin/env python3
-"""The Zephyr-80 production nucleus on the simulator's board.
+"""Boot, IRQ and physical-copy tests for the checked production ROM.
 
-The image (`make `, build/konaos.bin) is the whole
-nucleus built for (architecture 2.7.6): the bootstrap in ROM page 00h
-programs both DAT banks in pass mode, copies the nucleus pages, cold set 1
-and the common page from ROM to SRAM through the copy windows, builds the
-RAM system page-0 image and hands off to kernel_main from common code.
-The nucleus prints its banner, initializes the ROMFS reader over the
-store's ROM pages (read through the source copy window), loads the
-drivers into the driver domain and starts the shell
-(tests/test_production_shell.py drives it).
-
-The tests read the machine back: the early-console transcript, the DAT
-state at the handoff, after irq_init and at the shell's idle, a CTC tick
-taken and counted before the drivers claim the CTC, ROMFS reads against
-the packed image, and tools/mapcheck.py's rules - the regions, the
-cold sets and their veneers - with their negative cases.
-
-The image is a required prerequisite.
+Each movable entry is reached on its linked backing. The reset path is
+checked against the plan and emitted ROM bytes before driver installation.
 """
 
 import json
 import os
 from pathlib import Path
-import re
 import sys
 import tempfile
 import unittest
@@ -41,16 +25,12 @@ from z80sim import Ctc, IocCommandPeer, StopSet, V9958Peer, Z80  # noqa: E402
 BUILD = os.path.join(ROOT, "build")
 IMAGE = os.path.join(BUILD, "konaos.bin")
 MAP = os.path.join(BUILD, "konaos.map")
-RESIDENCY = os.path.join(ROOT, "config", "residency.json")
-PLAN = os.path.join(BUILD, "sys", "modules", "drivers.plan.json")
 LIMIT = 4000000
 BOOT_LIMIT = 40000000
 
 PAGE = 0x2000
 SYSTEM_PAGE0, COMMON_PAGE = 0x80, 0xFF
-NUCLEUS_PAGES = (0x81, 0x82, 0x83, 0x84)   # memory.inc, entries 1-4
-SET1_PAGES, SET1_ROM = (0x85, 0x86), 0x05   # memory.inc, cold set 1
-SYSTEM_DAT = (SYSTEM_PAGE0,) + NUCLEUS_PAGES + (0x00, 0x00, COMMON_PAGE)
+NUCLEUS_PAGES = (0x81, 0x82)
 CTL_SYSTEM, CTL_WORKING = 0x02, 0x03
 DAT_STATE, DAT_CACHED = 0xEF10, 0xEF21
 RT_VECTOR = 0xEF08
@@ -79,12 +59,8 @@ def hardware(z):
 
 
 def fixed_entries(z):
-    """The system entries that never change outside a call (0-2 and 7),
-    and working entry 15: entries 3-4 show the cold set or the driver
-    domain the last call mapped, 5-6 the copy windows or the domain;
-    None gives the boot's."""
-    state = hardware(z) if z is not None else \
-        SYSTEM_DAT + SYSTEM_DAT + (CTL_SYSTEM,)
+    """Return permanent system and common-working entries."""
+    state = hardware(z)
     return state[0:3] + state[7:8] + state[15:16]
 
 
@@ -105,6 +81,9 @@ class NucleusCase(unittest.TestCase):
         with open(MAP) as handle:
             cls.map_text = handle.read()
         cls.syms = z80sim.read_symbols(MAP)
+        cls.plan = json.loads((Path(BUILD) / "placement.json").read_text())
+        cls.checked = json.loads((Path(BUILD) / "konaos.checked.json").read_text())
+        cls.permanent = (SYSTEM_PAGE0, *NUCLEUS_PAGES, COMMON_PAGE, COMMON_PAGE)
 
     def machine(self, ctc=False):
         """The board with the production peers the drivers bring up (the
@@ -116,10 +95,26 @@ class NucleusCase(unittest.TestCase):
             Ctc().attach(z)
         return z
 
+    def physical(self, address):
+        zones = {zone for start, size, zone, role in self.checked["areas"].values()
+                 if start <= address < start + size and role == "code"}
+        zone, = zones
+        backing = self.plan["zones"][zone]
+        slot, offset = divmod(address & 0xFFFF, PAGE)
+        return backing["pages"][backing["slots"].index(slot)] * PAGE + offset
+
     def run_to(self, z, name):
-        reason, _ = z.run(LIMIT, stops=StopSet([self.syms[name]]),
-                          check_first=False)
-        self.assertEqual(reason, "stop", "%s never reached" % name)
+        address = self.syms[name]
+        pc, physical = address & 0xFFFF, self.physical(address)
+        initial = z.tstates
+        while z.tstates - initial < BOOT_LIMIT:
+            reason, _ = z.run(LIMIT, stops=StopSet([pc]), check_first=False)
+            if (reason == "stop" and z.mapper.map_enable and z.mapper.dat_bank == 0 and
+                    z.mapper.physical(pc) == physical):
+                return
+            if reason == "halt":
+                break
+        self.fail(f"{name} never reached on its linked physical page")
 
     def boot(self, z):
         """Run to the shell's idle HALT."""
@@ -130,7 +125,7 @@ class NucleusCase(unittest.TestCase):
     def to_driver_load(self, z):
         """Run to the driver load: the system bank selected, the ROMFS
         reader initialized, no driver loaded yet."""
-        self.run_to(z, "__cold_driver_load_all")
+        self.run_to(z, "_driver_load_all")
         return z
 
     def call(self, z, name, hl=0, de=0, stack=(), a=None, observe=None):
@@ -150,7 +145,9 @@ class NucleusCase(unittest.TestCase):
         z.hl, z.de = hl, de
         if a is not None:
             z.a = a
-        z.pc = self.syms[name]
+        address = self.syms[name]
+        z.pc = address & 0xFFFF
+        self.assertEqual(z.mapper.physical(z.pc), self.physical(address), name)
         z.halted = False
         if observe is None:
             reason, _ = z.run(LIMIT, stops=StopSet([stop]), check_first=False)
@@ -178,27 +175,28 @@ class TestBoot(NucleusCase):
     def test_handoff_state(self):
         z = self.machine()
         self.run_to(z, "_kernel_main")
-        self.assertEqual(hardware(z), SYSTEM_DAT + SYSTEM_DAT + (CTL_SYSTEM,))
+        self.assertEqual(hardware(z), tuple(self.plan["contexts"]["system"]["pages"]) +
+                         (CTL_SYSTEM,))
         self.assertEqual(mirror(z), hardware(z))
         self.assertEqual(cached(z), 0)
         self.assertFalse(z.iff1)
         self.assertGreaterEqual(z.sp, 0xE000)
-        # The nucleus's loaded bytes are the ROM's, copied page by page
-        # (the runtime data after each code run is the C runtime's).
-        for start, end in ((0x2000, self.syms["s__DATA"]),
-                           (0x6000, self.syms["s__WINDOW_DATA"])):
-            copied = bytes(z.phys[nucleus(a)] for a in range(start, end))
-            self.assertEqual(copied, self.rom[start:end])
-        # Cold set 1: ROM pages 05h-06h in SRAM 45h-46h, up to its data.
-        end = self.syms["s__COLD1_DATA"] & 0xFFFF
-        base = SET1_PAGES[0] * PAGE
-        self.assertEqual(bytes(z.phys[base:base + end - 0x6000]),
-                         self.rom[SET1_ROM * PAGE:SET1_ROM * PAGE +
-                                  end - 0x6000])
-        code_end = self.syms["s__COMMON_DATA"]
-        self.assertEqual(
-            bytes(z.phys[COMMON_PAGE * PAGE:common(code_end)]),
-            self.rom[7 * PAGE:code_end])
+
+        # Every emitted byte of copied CODE matches its checked ROM backing.
+        from tools.ihx import parse_ihx
+        linked = parse_ihx((Path(BUILD) / "konaos.ihx").read_text(), top=0x100000)
+        for name, (start, size, zone, role) in self.checked["areas"].items():
+            if role != "code" or zone == "page0":
+                continue
+            backing = self.checked["rom_load"][zone]
+            for address in range(start, start + size):
+                if address not in linked:
+                    continue
+                slot, offset = divmod(address & 0xFFFF, PAGE)
+                index = backing["slots"].index(slot)
+                rom = backing["pages"][index] * PAGE + offset
+                ram = self.plan["zones"][zone]["pages"][index] * PAGE + offset
+                self.assertEqual(z.phys[ram], self.rom[rom], f"{name}:{address:05X}h")
         # The RAM system page-0 image: the low stubs and nothing else.
         page0 = bytearray(0x100)
         entry = self.syms["kos_syscall_entry"]
@@ -208,19 +206,17 @@ class TestBoot(NucleusCase):
         self.assertEqual(bytes(z.phys[base:base + 0x100]), bytes(page0))
 
     def test_mapping_after_irq_init(self):
-        z = self.machine()
-        self.run_to(z, "_vfs_init")
-        self.assertEqual(hardware(z), SYSTEM_DAT + SYSTEM_DAT + (CTL_SYSTEM,))
+        z = self.to_driver_load(self.machine())
         self.assertEqual(mirror(z), hardware(z))
         self.assertTrue(z.iff1)
         self.assertEqual((z.im, z.i), (2, 0xFD))
         self.boot(z)
-        self.assertEqual(fixed_entries(z), fixed_entries(None))
+        self.assertEqual(fixed_entries(z), self.permanent)
         self.assertEqual(mirror(z), hardware(z))
 
     def test_a_ctc_tick_is_taken_and_counted(self):
         z = self.machine(ctc=True)
-        self.run_to(z, "_vfs_init")
+        self.run_to(z, "_kernel_boot_drivers")
         # Channel 2 as the timer driver programs it, armed from outside:
         # nothing in this image claims its vector.
         z.ctc.write(0x40, 0x00)
@@ -231,7 +227,7 @@ class TestBoot(NucleusCase):
         self.assertEqual(bytes(z.sio_tx), TRANSCRIPT)
         delivered = z.ctc.delivered[IRQ_CTC2]
         self.assertGreater(delivered, 0)
-        self.assertEqual(fixed_entries(z), fixed_entries(None))
+        self.assertEqual(fixed_entries(z), self.permanent)
         self.assertEqual(mirror(z), hardware(z))
         out = self.syms["kos_gate_stack"]
         self.call(z, "_irq_diag_counters", hl=out)
@@ -321,7 +317,7 @@ class TestRomfs(NucleusCase):
         text, record = scratch + 0x140, scratch + 0x100
         data = name.encode("ascii") + b"\0"
         z.phys[common(text):common(text) + len(data)] = data
-        self.assertEqual(self.call(z, "_romfs_lookup_ci", hl=text,
+        self.assertEqual(self.call(z, "_kos_romfs_lookup", hl=text,
                                    de=record), 0)
         raw = z.phys[common(record):common(record) + 10]
         offset = int.from_bytes(raw[0:4], "little")
@@ -337,15 +333,15 @@ class TestRomfs(NucleusCase):
         at = boundary - offset - 0x80
         self.assertLess(at + 0x100, size)
         buf = self.syms["kos_gate_stack"]
-        got = self.call(z, "_romfs_read", hl=record,
-                        stack=(at & 0xFFFF, at >> 16, buf, 0x100))
+        got = self.call(z, "_kos_romfs_read", hl=record,
+                        stack=(at & 0xFFFF, at >> 16, 0, buf, 0x100))
         self.assertEqual(got, 0x100)
         logical = offset + at
         self.assertEqual(bytes(z.phys[common(buf):common(buf) + 0x100]),
                          self.rom[store + logical:store + logical + 0x100])
         # The copy windows hold whatever the last copy mapped; the rest of
         # the mapping is untouched.
-        self.assertEqual(fixed_entries(z), fixed_entries(None))
+        self.assertEqual(fixed_entries(z), self.permanent)
         self.assertEqual(mirror(z), hardware(z))
 
     def test_data_resource_wrappers_preserve_bytes_and_refuse_invalid_imports(self):
@@ -368,7 +364,9 @@ class TestRomfs(NucleusCase):
         original = self.rom
         try:
             self.rom = splice_store(original, stream)
-            z = self.to_driver_load(self.machine())
+            z = self.machine()
+            self.run_to(z, "_kernel_boot_drivers")
+            self.assertEqual(self.call(z, "_kos_romfs_init"), 0)
         finally:
             self.rom = original
         scratch = self.syms["kos_gate_stack"]
@@ -389,7 +387,7 @@ class TestRomfs(NucleusCase):
             self.assertEqual(self.call(z, "_romfs_resource_read", hl=name, de=offset, stack=(buf, count)), count)
             actual = bytes(z.phys[common(buf):common(buf) + count])
             self.assertEqual(actual, payload[offset:offset + count])
-            self.assertEqual(self.call(z, "_romfs_read", hl=record, stack=(offset, 0, buf + 16, count)), count)
+            self.assertEqual(self.call(z, "_kos_romfs_read", hl=record, stack=(offset, 0, 0, buf + 16, count)), count)
             self.assertEqual(actual, bytes(z.phys[common(buf + 16):common(buf + 16) + count]))
         self.assertEqual(self.call(z, "_romfs_resource_read", hl=name, de=size, stack=(buf, 1)), 0xFFFE)
         self.assertEqual(self.call(z, "_romfs_resource_read", hl=name, stack=(0, 1)), 0xFFFE)
@@ -426,7 +424,7 @@ class TestPageCopy(NucleusCase):
 
     LENGTHS = (1, 15, 16, 17, 511, 512, 513, 8192)
     SRC_PAGE, DST_PAGE, ROM_PAGE = 0xE0, 0xE2, ROMFS_FIRST_PAGE
-    DIRECT = 0x6000              # nucleus entries 3-4: 16 KiB of RAM
+    DIRECT = 0x6000              # active system CODE/DATA aperture
     ZEROES, DIRECT_KIND = "zero", "direct"
     CANARY = 0xA5
 
@@ -480,7 +478,7 @@ class TestPageCopy(NucleusCase):
 
     def test_zero_fill_lengths_with_canaries(self):
         z = self.machine_at_driver_load()
-        base = nucleus(self.DIRECT)
+        base = z.mapper.physical(self.DIRECT)
         for length in self.LENGTHS:
             off = 0 if length == 8192 else 0x00F1 % (0x2000 - length)
             want = bytearray([0xFF]) * 0x2000
@@ -499,7 +497,7 @@ class TestPageCopy(NucleusCase):
 
     def test_direct_and_page_combinations(self):
         z = self.machine_at_driver_load()
-        base = nucleus(self.DIRECT)
+        base = z.mapper.physical(self.DIRECT)
         for length in self.LENGTHS:
             data = bytes((i * 5 + 3 * length) & 0xFF for i in range(length))
             at = 0 if length == 8192 else 0x10
@@ -550,7 +548,7 @@ class TestPageCopy(NucleusCase):
             with self.subTest(length=length, kind="direct"):
                 self.run_copy(z, self.ROM_PAGE, self.DIRECT_KIND, 0,
                               self.DIRECT, length)
-                base = nucleus(self.DIRECT)
+                base = z.mapper.physical(self.DIRECT)
                 self.assertEqual(bytes(z.phys[base:base + length]), want)
 
     def test_interrupt_flags_survive(self):
@@ -562,164 +560,28 @@ class TestPageCopy(NucleusCase):
             self.assertEqual((z.iff1, z.iff2), (flag, flag))
 
 
-class TestMapcheck(NucleusCase):
-    def test_system_only_state_and_irq_setup_are_fixed(self):
-        for name in ("kos_dat_gate_shadow", "kos_dat_gate_shadow_end",
-                     "_kos_dat_images", "_kos_dat_images_end",
-                     "_kos_dat_running", "_irq_arch_init"):
-            with self.subTest(symbol=name):
-                self.assertGreaterEqual(self.syms[name], 0x2000)
-                self.assertLess(self.syms[name], 0x5D00)
+class TestLinkedReservations(NucleusCase):
+    def test_geometry_matches_the_checked_reservations(self):
+        areas, symbols = mapcheck.parse_map(self.map_text)
+        constants = self.plan["constants"]
+        mapcheck.check_reservations(areas, symbols, constants, constants)
+        mapcheck.check_table_sizes(symbols, ROOT)
+        self.assertEqual(self.checked["reservations"]["stacks"]["driver_stack"],
+                         [symbols["kos_driver_stack"], symbols["kos_driver_stack_top"]])
+        self.assertEqual(self.plan["objects"]["platform_irq"]["place"], "loader")
 
-    def residency(self):
-        return mapcheck.load_residency(RESIDENCY)
+    def test_missing_copy_stack_is_refused(self):
+        areas, symbols = mapcheck.parse_map(self.map_text)
+        constants = self.plan["constants"]
+        symbols.pop("kos_driver_copy_stack_top")
+        with self.assertRaisesRegex(mapcheck.MapError, "kos_driver_copy_stack"):
+            mapcheck.check_reservations(areas, symbols, constants, constants)
 
-    def check(self, map_text, residency=None, objdir=BUILD, plan=None):
-        return mapcheck.check(map_text, residency or self.residency(),
-                                  ROOT, objdir, plan_path=plan)
-
-    def link(self, residency):
-        with tempfile.TemporaryDirectory() as out:
-            return mapcheck.cold_link(residency, BUILD, out)
-
-    def test_the_image_passes(self):
-        ledger = self.check(self.map_text)
-        self.assertGreaterEqual(ledger["fixed_room"], 0)
-        self.assertEqual(len(ledger["set_room"]), 2)
-        for room in ledger["set_room"]:
-            self.assertGreaterEqual(room, 0)
-        self.assertLessEqual(ledger["common_used"], ledger["common_ceiling"])
-
-    @require(os.path.isfile(PLAN), "make plans the "
-                         "driver set")
-    def test_no_stack_lies_under_a_remap(self):
-        """The driver copies run on the nucleus's own stack, so the V9958
-        driver's private stack may lie in the copy windows; a copy on the
-        caller's stack, or on a stack the map does not define, fails."""
-        ledger = self.check(self.map_text, plan=PLAN)
-        self.assertGreaterEqual(ledger["driver_stacks"], 1)
-        residency = self.residency()
-        for row in residency.remaps:
-            if row["entries"] == [5, 6]:
-                row["stack"] = "caller"
-        with self.assertRaisesRegex(
-                mapcheck.MapError,
-                "v9958.mod private stack _v9958_alt_stack .* system entry "
-                "5, which .* remaps on the caller's stack"):
-            self.check(self.map_text, residency, plan=PLAN)
-        text = re.sub(r".*\bkos_driver_copy_stack(_top)?\b.*\n", "",
-                      self.map_text)
-        self.assertNotEqual(text, self.map_text)
-        with self.assertRaisesRegex(mapcheck.MapError,
-                                    "kos_driver_copy_stack, which the map "
-                                    "does not define"):
-            self.check(text, plan=PLAN)
-
-    def test_a_nucleus_stack_in_a_remapped_entry_fails(self):
-        text = self.map_text + ("     00007000  stray_stack    stray\n"
-                                "     00007010  stray_stack_top    stray\n")
-        with self.assertRaisesRegex(mapcheck.MapError,
-                                    "nucleus stack stray_stack .* entry 3"):
-            self.check(text)
-
-    def test_an_object_in_a_copy_window_fails(self):
-        text = self.map_text + \
-            "_STRAY                              0000B000    00000010 =  " \
-            "16. bytes (REL,CON)\n"
-        with self.assertRaisesRegex(mapcheck.MapError, "copy windows"):
-            self.check(text)
-        text = self.map_text + "     0000C123  _stray_symbol    stray\n"
-        with self.assertRaisesRegex(mapcheck.MapError, "copy windows"):
-            self.check(text)
-
-    def test_a_table_size_mismatch_fails(self):
-        end = self.syms["_kos_acts_end"]
-        text = re.sub(r"%08X(\s+_kos_acts_end)" % end,
-                      lambda m: "%08X%s" % (end + 4, m.group(1)),
-                      self.map_text)
-        self.assertNotEqual(text, self.map_text)
+    def test_wrong_table_size_is_refused(self):
+        _, symbols = mapcheck.parse_map(self.map_text)
+        symbols["_kos_acts_end"] += 4
         with self.assertRaisesRegex(mapcheck.MapError, "KOS_ACT_MAX"):
-            self.check(text)
-
-    def test_a_fixed_object_cannot_have_cold_area_bytes(self):
-        with tempfile.TemporaryDirectory() as directory:
-            for filename in os.listdir(BUILD):
-                if filename.endswith(".rel"):
-                    source = os.path.join(BUILD, filename)
-                    destination = os.path.join(directory, filename)
-                    if filename == "ipc.rel":
-                        text = Path(source).read_text()
-                        self.assertIn("A _CODE size ", text)
-                        text = text.replace("A _CODE size ",
-                                            "A _WINDOW size ")
-                        with open(destination, "w") as handle:
-                            handle.write(text)
-                    else:
-                        os.symlink(source, destination)
-            with self.assertRaisesRegex(mapcheck.MapError,
-                                        "fixed object ipc has cold-area bytes"):
-                self.check(self.map_text, objdir=directory)
-
-    def test_a_set_past_its_pages_fails(self):
-        start = self.syms["s__COLD1"]
-        text = re.sub(r"(\s+)%08X(\s+s__COLD1\b)" % start,
-                      lambda m: "%s%08X%s" % (m.group(1), 0x19F00,
-                                              m.group(2)),
-                      self.map_text)
-        self.assertNotEqual(text, self.map_text)
-        with self.assertRaisesRegex(mapcheck.MapError,
-                                    "cold set 1 .* outside"):
-            self.check(text)
-
-    def test_an_undeclared_set_fails(self):
-        text = self.map_text + \
-            "_COLD2                              00026000    00000010 =  " \
-            "16. bytes (REL,CON)\n"
-        with self.assertRaisesRegex(mapcheck.MapError, "undeclared"):
-            self.check(text)
-
-    def test_every_crossing_into_a_set_has_a_veneer(self):
-        """The dispatcher (fixed) reaches the object bodies in set 0 and
-        the extended-memory bodies in set 1 through veneers that name the
-        target and the set's pages."""
-        veneers = {veneer: (symbol, where)
-                   for veneer, symbol, where in self.link(self.residency())}
-        self.assertEqual(veneers["__cold_kos_object_dispatch"],
-                         ("_kos_object_dispatch", 0))
-        self.assertEqual(veneers["__cold_kos_xmem_dispatch"],
-                         ("_kos_xmem_dispatch", 1))
-        z = self.machine()
-        self.run_to(z, "_kernel_main")
-        at = self.syms["__cold_kos_xmem_dispatch"]
-        target = self.syms["_kos_xmem_dispatch"] & 0xFFFF
-        call = self.syms["kos_cold_call"]
-        self.assertEqual(
-            bytes(z.phys[nucleus(at):nucleus(at) + 7]),
-            bytes([0xCD, call & 0xFF, call >> 8, target & 0xFF,
-                   target >> 8]) + bytes(SET1_PAGES))
-
-    def test_set_data_seen_from_outside_the_set_fails(self):
-        """vfs_router (set 0) and vfs_dev read each other's data: in
-        different sets one side's data is unmapped while the other runs."""
-        residency = self.residency()
-        residency.sets[0].remove("vfs_dev")
-        residency.sets[1].append("vfs_dev")
-        with self.assertRaisesRegex(mapcheck.MapError,
-                                    "data of cold set [01]"):
-            self.link(residency)
-
-    def test_driver_reachable_code_cannot_reach_a_set(self):
-        residency = self.residency()
-        residency.driver_api.append("syscall")
-        with self.assertRaisesRegex(mapcheck.MapError,
-                                    "syscall \\(driver_api\\)"):
-            self.link(residency)
-
-    def test_an_unplaced_object_fails_the_link(self):
-        residency = self.residency()
-        residency.sets[1].remove("rt")
-        with self.assertRaisesRegex(mapcheck.MapError, "unplaced.*rt"):
-            self.link(residency)
+            mapcheck.check_table_sizes(symbols, ROOT)
 
 
 if __name__ == "__main__":

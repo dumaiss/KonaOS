@@ -2,6 +2,14 @@
   "schema": "kos-system-1",
   "name": "console-init-fail",
   "drivers": [
+    "sio",
+    "ioc",
+    "hid",
+    "v9958",
+    "console-serial",
+    "timer",
+    "joy",
+    "iocfat",
     "tests/console/manifests/init_fail"
   ],
   "boot": "/system/monitor.exe",

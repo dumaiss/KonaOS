@@ -4,7 +4,7 @@
 The image (`make `, build/konaos.bin) runs on the
 simulator's board with the production peers: the V9958 console, the
 IOC (keyboard input, the card behind IOC-FAT, the reset command) and the
-CTC.  The resident drivers load into the driver domain's pages, the
+CTC. The resident drivers load their linked bindings, the
 console driver binds, and the launcher starts /system/shell.exe from the
 store; the tests type at the shell through the keyboard lane and read
 the screen back.
@@ -25,6 +25,7 @@ The named build artifacts are required prerequisites.
 """
 
 import collections
+import json
 import os
 import struct
 import sys
@@ -60,6 +61,7 @@ SYS_BIND, SYS_CALL = 0x06, 0x07
 KFS_O_READ = 0x01
 KFILE_OP_READ, KFILE_OP_SEEK = 0, 2
 KJOY_OP_READ = 0
+KVIDEO_OP_INFO = 5
 DESC_OUT, DESC_NONE = 1, 0xFF
 
 
@@ -140,6 +142,16 @@ class ProductionShellReplay(Board, ShellReplay):
     def nucleus(self, addr):
         """A fixed-region address as a physical one."""
         return FIXED_PAGES[(addr >> 13) - 1] * PAGE | (addr & 0x1FFF)
+
+    def prepared_pages(self, context):
+        """Return the physical pages from the image's checked link declaration."""
+        with open(os.path.join(ROOT, SYSTEM_DIR, "konaos.checked.json")) as handle:
+            return json.load(handle)["contexts"][context]["pages"]
+
+    def linked_object_pages(self, zone):
+        """Return the image plan's checked backing for an owned physical extent."""
+        with open(os.path.join(ROOT, SYSTEM_DIR, "placement.json")) as handle:
+            return json.load(handle)["zones"][zone]["pages"]
 
     def free_pages(self, z):
         owner = self.nucleus(self.syms["_kos_page_owner"])
@@ -231,12 +243,9 @@ class TestPrograms(ProductionShellCase):
         self.assertIsNotNone(self.drive(z, STEP_LIMIT, watch={launch},
                                         hook=lambda _step: True))
         pid = z.phys[self.nucleus(self.syms["_process_running_pid"])]
-        # The CWD table is cold set 0's data: map the set for the read (a
-        # save area naming entries 3-4).
-        save = STOP + 0x10
-        at = self.nucleus(save)
-        z.phys[at:at + 4] = bytes((3, 2) + SET0_PAGES)
-        self.call_fixed(z, "_kos_dat_span_restore", hl=save)
+        # Read the child's CWD with the linked VFS CODE and DATA visible.
+        page3, page4 = self.prepared_pages("vfs")[3:5]
+        self.call_fixed(z, "sr_map_code", de=page3 | (page4 << 8))
         cwd = self.call_fixed(z, "_vfs_cwd_for", a=pid)
         at = SET0_PAGES[(cwd >> 13) - 3] * PAGE | (cwd & 0x1FFF)
         self.assertEqual(bytes(z.phys[at:at + 8]), b"/system\0")
@@ -273,27 +282,16 @@ class TestReboot(ProductionShellCase):
 
 
 class TestIrqTrampoline(ProductionShellCase):
-    """A driver's interrupt taken inside a span write (a driver call's
-    kos_dat_span_enter, or the copy windows' restore during the call),
-    between the mirror write of a domain entry and its OUT (the NMI
-    rule's order): the mirror already names the domain page while the
-    hardware entry still shows the previous one.  The IRQ trampoline must run the handler on
-    the domain all the same, and the interrupted call must finish with
-    the domain installed."""
+    """The timer forces its prepared mapping even when a foreground write is pending."""
 
     CTC2_VECTOR = 0x04          # the timer driver's channel (CTC base 00h)
-    ENTRY = 6                   # the domain's last entry (3-6)
+    ENTRY = 3                   # first CODE view mirror/OUT pair
 
-    def test_an_irq_between_mirror_and_out_runs_on_the_domain(self):
+    def test_an_irq_between_mirror_and_out_runs_on_its_prepared_map(self):
         z = self.start()
         self.idle(z)
-        # The last of the unrolled entry writes that follow
-        # kos_dat_span_restore (the entry and its write are shared).
-        mapper = self.syms["_kos_dat_span_restore"]
-        code = bytes(z.phys[self.nucleus(mapper):self.nucleus(mapper) + 128])
-        out = mapper + code.rindex(bytes([0xED, 0x79]))  # OUT (C),A
-        at = self.nucleus(self.syms["_kos_driver_domain"])
-        domain = bytes(z.phys[at:at + 8])
+        out = self.syms["sr_map_code3_out"]
+        handler = self.prepared_pages("driver_small")[3:7]
         mirror = 0xEF10 - 0xE000 + 0xFF * PAGE     # KOS_DAT_SYSTEM
         seen = {}
 
@@ -301,14 +299,12 @@ class TestIrqTrampoline(ProductionShellCase):
             if "taken" in seen:
                 # The handler's first instruction (the executive and the
                 # trampoline run in the fixed region, below 6000h): the
-                # domain in force.
-                if 0x5F00 <= z.sp < 0x6000 and z.pc >= 0x6000:
+                # The ISR has reached the actual timer callback.
+                if 0x5F00 <= z.sp < 0x6000 and z.pc == self.syms["_timer_irq_handler"] & 0xFFFF:
                     seen["entries"] = tuple(z.mapper.entries[3:7])
                     return True
                 return None
-            if (z.c == self.ENTRY and z.a == domain[self.ENTRY] and
-                    z.phys[mirror + self.ENTRY] == domain[self.ENTRY] and
-                    z.mapper.entries[self.ENTRY] != domain[self.ENTRY] and
+            if (z.c == self.ENTRY and z.mapper.entries[self.ENTRY] != z.phys[mirror + self.ENTRY] and
                     z.iff1):
                 seen["taken"] = z.mapper.entries[self.ENTRY]
                 z.assert_int(self.CTC2_VECTOR)
@@ -320,7 +316,7 @@ class TestIrqTrampoline(ProductionShellCase):
         self.assertIsNotNone(self.drive(z, STEP_LIMIT, watch={out},
                                         hook=lagging),
                              "no driver call found the entry lagging")
-        self.assertEqual(seen["entries"], tuple(domain[3:7]))
+        self.assertEqual(seen["entries"], tuple(handler))
         # The interrupted call finished and the shell goes on.
         self.run_to_pattern(z, r"\n/system> $", since=since)
         self.idle(z)
@@ -352,7 +348,7 @@ class ProductionCallHarness(ProductionShellCase):
         self.sound = self.bind(z, "/dev/sound")
         self.entries = {}       # dispatch entry -> its endpoint number
         self.actions = []       # one per dispatch entry, in order
-        self.dat_writes = 0
+        self.dat_writes = []
         self.moves = collections.Counter()
         self.watch = None
         self.before = self.mapping()
@@ -362,9 +358,9 @@ class ProductionCallHarness(ProductionShellCase):
         mirror = bytes(z.rd(0xEF10 + i) for i in range(16))  # KOS_DAT_*
         return tuple(z.mapper.entries), z.mapper.dat_bank, mirror
 
-    def assert_exact(self):
+    def assert_exact(self, before=None):
         entries, bank, mirror = self.mapping()
-        self.assertEqual((entries, bank, mirror), self.before)
+        self.assertEqual((entries, bank, mirror), self.before if before is None else before)
         self.assertEqual(bytes(entries), mirror)
 
     def step(self, until):
@@ -389,9 +385,11 @@ class ProductionCallHarness(ProductionShellCase):
             if self.watch is not None:
                 self.watch(z)
             op, ext = z.rd(z.pc), z.rd(z.pc + 1)
-            if ((op == 0xED and ext & 0xC7 == 0x41 and z.c <= 15 and not z.b & 0x80) or
-                    (op == 0xD3 and ext <= 15 and not z.a & 0x80)):
-                self.dat_writes += 1
+            if op == 0xED and ext & 0xC7 == 0x41 and z.c <= 15 and not z.b & 0x80:
+                registers = (z.b, z.c, z.d, z.e, z.h, z.l, 0, z.a)
+                self.dat_writes.append((z.c, registers[(ext >> 3) & 7]))
+            elif op == 0xD3 and ext <= 15 and not z.a & 0x80:
+                self.dat_writes.append((ext, z.a))
             if op == 0xED and ext in (0xA0, 0xA8, 0xB0, 0xB8):
                 pages = (z.mapper.physical(z.hl) >> 13,
                          z.mapper.physical(z.de) >> 13)
@@ -467,12 +465,42 @@ class ProductionCallHarness(ProductionShellCase):
     def sound_payload(self):
         self.put(self.z, self.BUFFER, bytes([4, 0x7F]) * 16)
 
+    def check_open_font_span(self, check):
+        """Run a probe with the checked VIDEO owner's real page-zero span."""
+        z = self.z
+        video = self.bind(z, "/dev/video")
+        font_page = self.linked_object_pages("driver_font")[0]
+        dispatch = self.checked_link["drivers"]["v9958"]["endpoints"][0]["dispatch"]
+
+        def probe(_):
+            self.assertEqual(z.pc, dispatch)
+            self.assertTrue(self.driver_here(z, dispatch, "driver_ui"))
+            # Read the ordinary request frame before replacing its page-zero alias.
+            return_pc, return_sp = z.rd16(z.sp), z.sp + 2
+            self.step(lambda m: m.pc == return_pc and m.sp == return_sp)
+            before = self.mapping()
+            self.assertEqual(self.inject("_api_bulk_map"), 0)
+            self.assertEqual(z.mapper.entries[0], font_page)
+            font_before = bytes(z.phys[font_page * 8192:(font_page + 1) * 8192])
+            check()
+            self.assertEqual(bytes(z.phys[font_page * 8192:(font_page + 1) * 8192]),
+                             font_before)
+            self.inject("_ipc_bulk_unmap")
+            self.assert_exact(before)
+
+        self.actions = [probe]
+        before_call = self.mapping()
+        self.assertEqual(self.raw_call(video, KVIDEO_OP_INFO, self.BUFFER, 16,
+                                       DESC_OUT), (0, 0))
+        self.assertFalse(self.actions)
+        self.assert_exact(before_call)
+
 
 class TestIpcCalls(ProductionCallHarness):
     """Every call leaves the caller's exact mapping (hardware and mirrors)
     and no descriptor a later call could name; an outer descriptor
-    reaches a nested callee, a nested call into the mapped domain remaps
-    nothing, and a span a driver leaks is closed at the endpoint return
+    reaches a nested callee, a nested call with the same CODE keeps that
+    mapping, and a span a driver leaks is closed at the endpoint return
     (architecture 2.7.6, 4.9)."""
 
     def test_descriptor_null_and_failed_calls_leave_no_state(self):
@@ -506,57 +534,63 @@ class TestIpcCalls(ProductionCallHarness):
         self.assert_exact()
 
     def test_an_outer_descriptor_reaches_a_nested_callee(self):
-        """The joystick call carries an OUT descriptor; from its dispatch
-        the test calls the sound endpoint (a nested, same-domain call:
-        no DAT write), whose dispatch copies domain bytes out through the
-        outer descriptor.  The joystick endpoint itself is busy (a
-        re-entry is refused)."""
+        """Sound borrows the outer joystick descriptor and reuses its CODE."""
         z = self.z
         sound = self.endpoint(self.sound)
         joy = self.endpoint(self.joy)
         self.before = self.mapping()
         self.put(z, self.FRAME, bytes(32))
         self.put(z, self.BUFFER, bytes(8))
+        selected = self.checked_link["drivers"]
+        self.assertEqual(selected["joy"]["binding"] ^ selected["sound"]["binding"], 0x0100)
+        data_page = self.linked_object_pages("driver_state")[0]
+        sound_entry = selected["sound"]["endpoints"][0]["dispatch"]
         results = {}
 
         def outer(_z):
             results["reentry"] = self.inject("_api_call", a=joy, l=0,
                                              stack=(self.FRAME,))
-            results["mark"] = self.dat_writes
+            results["mark"] = len(self.dat_writes)
             self.inject("_api_call", a=sound, l=0x7F, stack=(self.FRAME,))
 
         def nested(_z):
-            # Up to the nested dispatch: the domain is already mapped.
-            results["nested_writes"] = self.dat_writes - results["mark"]
-            results["domain"] = bytes(z.rd(0x6000 + i) for i in range(4))
+            # CODE stays live, while the sound binding selects primary DATA.
+            results["nested_writes"] = self.dat_writes[results["mark"]:]
+            self.assertTrue(self.driver_here(z, sound_entry, "driver_small"))
+            results["code_bytes"] = bytes(z.rd(sound_entry + i) for i in range(4))
             results["copied"] = self.inject("_api_copy_out", a=0, de=2,
-                                            stack=(0x6000, 4))
+                                            stack=(sound_entry, 4))
 
         self.actions = [outer, nested]
         self.assertEqual(self.raw_call(self.joy, KJOY_OP_READ, self.BUFFER,
                                        8, DESC_OUT), (0, 0))
         self.assertEqual(results["reentry"], self.EBUSY)
         self.assertEqual(results["copied"], 4)
-        self.assertEqual(results["nested_writes"], 0)
+        self.assertEqual(results["nested_writes"], [(5, data_page)])
         self.assertEqual(bytes(z.rd(self.BUFFER + i) for i in range(8)),
-                         bytes(2) + results["domain"] + bytes(2))
+                         bytes(2) + results["code_bytes"] + bytes(2))
         self.assert_exact()
 
     def test_a_leaked_bulk_span_is_closed_at_the_endpoint_return(self):
         z = self.z
         faults = self.nucleus(self.syms["_ipc_bulk_faults"])
         before = z.phys[faults] | z.phys[faults + 1] << 8
-        domain = self.nucleus(self.syms["_kos_driver_domain"])
+        font = self.linked_object_pages("driver_font")[0]
+        video = self.bind(z, "/dev/video")
         seen = {}
 
         def leak(_z):
+            # Let the real video dispatch read and answer its page-zero
+            # frame before lending the font span in the return path.
+            return_pc, return_sp = z.rd16(z.sp), z.sp + 2
+            self.step(lambda m: m.pc == return_pc and m.sp == return_sp)
             seen["map"] = self.inject("_api_bulk_map")
             seen["entry0"] = z.mapper.entries[0]
             seen["again"] = self.inject("_api_bulk_map")
 
         self.actions = [leak]
-        self.assertEqual(self.raw_call(self.joy, KJOY_OP_READ), (0, 0))
-        self.assertEqual(seen, {"map": 0, "entry0": z.phys[domain],
+        self.assertEqual(self.raw_call(video, KVIDEO_OP_INFO), (0, 0))
+        self.assertEqual(seen, {"map": 0, "entry0": font,
                                 "again": self.EBUSY})
         self.assertEqual(z.phys[faults] | z.phys[faults + 1] << 8,
                          before + 1)
@@ -566,21 +600,18 @@ class TestIpcCalls(ProductionCallHarness):
                          before + 1)
 
     def test_an_nmi_inside_a_span_write(self):
-        """An NMI taken between a domain entry's mirror write and its OUT
+        """An NMI taken between a CODE entry's mirror write and its OUT
         (the routed vector is idle): the call ends in the caller's exact
         mapping."""
         z = self.z
-        restore = self.syms["_kos_dat_span_restore"]
-        code = bytes(z.phys[self.nucleus(restore):
-                            self.nucleus(restore) + 128])
-        out = restore + code.rindex(bytes([0xED, 0x79]))     # OUT (C),A
+        out = self.syms["sr_map_code3_out"]
         taken = []
         count = z.nmi_count
 
         def lagging(m):
             if (not taken and m.pc == out and
                     m.mapper.physical(m.pc) == self.nucleus(out) and
-                    m.mapper.entries[m.c] != m.a):
+                    m.mapper.entries[3] != m.rd(0xEF13)):
                 taken.append(m.c)
                 m.nmi_pending = True
             return False
@@ -592,7 +623,7 @@ class TestIpcCalls(ProductionCallHarness):
         z.iff1 = z.iff2 = False
         z.pc, z.a, z.hl = self.CODE, SYS_CALL, self.BLOCK
         self.step(lambda m: lagging(m) or m.pc == self.CODE + 1)
-        self.assertEqual(taken, [6])
+        self.assertEqual(taken, [3])
         self.assertEqual(z.nmi_count, count + 1)
         self.assertEqual((z.hl, z.f & 1), (0, 0))
         self.assert_exact()
@@ -776,14 +807,18 @@ class FileCallHarness(ProductionCallHarness):
 
     def read(self, handle, offset, buffer, length):
         """Seek and read; returns (status, card reads, block moves of 16
-        bytes or more), the caller's mapping checked exact."""
+        bytes or more), with the caller's mapping checked after both calls."""
+        # Handle opens can settle the kernel's copy windows before a read.
+        before = self.mapping()
         self.seek(handle, offset)
+        self.assert_exact(before)
         reads = self.card_reads()
         self.moves.clear()
+        before = self.mapping()
         status, carry = self.raw_call(handle, KFILE_OP_READ, buffer,
                                       length, DESC_OUT)
         self.assertEqual(carry, 0)
-        self.assert_exact()
+        self.assert_exact(before)
         moves = {k: v for k, v in self.moves.items() if v >= 16}
         return status, self.card_reads() - reads, moves
 
@@ -804,7 +839,6 @@ class TestCacheDelivery(FileCallHarness):
     uncached block, which leaves M's blocks to the cache alone."""
 
     KFILE_OP_WRITE, KFILE_OP_TRUNCATE = 1, 6
-    BULK = 0x1C00               # the cache's bulk base, slot 0
     PATH_RECORDS = 32 * 512     # IOCFAT_CACHE_PATHS_AT
     EXTENT = 32 * 512 + 8 * 128
     WANT = None
@@ -822,13 +856,13 @@ class TestCacheDelivery(FileCallHarness):
         self.assertGreater(self.size, 4096)
         self.assertLess(self.size, self.PATH_RECORDS - 512)
         self.assertNotEqual(self.size % 512, 0)
-        domain = self.nucleus(self.syms["_kos_driver_domain"])
-        self.domain = bytes(self.z.phys[domain:domain + 8])
-        # The extent 1C00h-5FFFh: domain pages 0-2.
-        self.cache_pages = set(self.domain[0:3])
+        self.cache_pages = set(self.linked_object_pages("driver_cache"))
+        self.ring_page = self.prepared_pages("driver_file")[5]
         self.m = self.open_ro("/fs/M.EXE")
         self.s = self.open_ro("/fs/S.EXE")
         self.populate()
+        # Cache tests start with both handles and their copy windows ready.
+        self.before = self.mapping()
 
     def populate(self):
         """Every block of M through the cache, then the ring on S."""
@@ -886,7 +920,7 @@ class TestCacheDelivery(FileCallHarness):
         # The cache was dropped, so no read-ahead: just blocks 1-2.
         status, reads, _ = self.read(self.m, 512, 0x1000, 1024)
         self.assertEqual((status, reads), (1024, 2))
-        ring = self.domain[4], self.domain[5]
+        ring = {self.ring_page}
         status, reads, moves = self.read(self.m, 0, 0x1000, 1536)
         self.assertEqual((status, reads), (1536, 1))
         self.assertEqual(self.bytes_at(0x1000, 1536), self.want[:1536])
@@ -957,10 +991,7 @@ class TestCacheDelivery(FileCallHarness):
                     ("forged", 9, 0, 0, 8)):
                 results[label] = self.inject(name, a=desc, de=offset,
                                              stack=(bulk, length))
-            self.assertEqual(self.inject("_api_bulk_map"), 0)
-            results["span"] = self.inject(name, a=0, de=0,
-                                          stack=(0, 8))
-            self.inject("_ipc_bulk_unmap")
+            results["map_wrong_owner"] = self.inject("_api_bulk_map")
 
         self.put(z, 0x1000, b"\xEE" * 16)
         self.seek(self.m, 0)
@@ -974,7 +1005,11 @@ class TestCacheDelivery(FileCallHarness):
             "extent_wrap": self.EINVAL, "desc_end": self.EINVAL,
             "desc_offset": self.EINVAL, "zero": self.EINVAL,
             "not_live": self.EINVAL, "forged": self.EINVAL,
-            "span": self.EBUSY})
+            "map_wrong_owner": self.EBUSY})
+        self.check_open_font_span(
+            lambda: self.assertEqual(self.inject(name, a=0, de=0, stack=(0, 8)),
+                                     self.EBUSY))
+
         # The read wrote its 16 bytes over the injected copy.
         self.assertEqual(self.bytes_at(0x1000, 16), self.want[:16])
         # Wrong direction: an IN descriptor (the write path's).
@@ -1041,8 +1076,9 @@ class TestCacheDelivery(FileCallHarness):
         status, carry = self.raw_call(self.m, KFILE_OP_READ, 0x1A00, 512,
                                       DESC_OUT, enabled=True)
         self.assertEqual((status, carry), (512, 0))
-        self.assertEqual(handler, [tuple(self.domain[3:7]), self.EBUSY])
-        self.assertNotEqual(state["irq"], tuple(self.domain[5:7]))
+        prepared = self.prepared_pages("driver_small")
+        self.assertEqual(handler, [tuple(prepared[3:7]), self.EBUSY])
+        self.assertNotEqual(state["irq"], tuple(prepared[5:7]))
         self.assertEqual(self.bytes_at(0x1A00, 512), self.want[:512])
         self.assertEqual(sum(v for v in self.moves.values() if v >= 16),
                          512)
@@ -1072,6 +1108,8 @@ class TestPage0DirectRead(FileCallHarness):
         self.assertEqual(len(self.want) // 512, 39)
         self.tail = len(self.want) - 39 * 512
         self.s = self.open_ro("/fs/S.EXE")
+        # The fixture starts after FILE handle setup settles the raw windows.
+        self.before = self.mapping()
         self.stores = collections.Counter()
         self.watch = self.count_stores
 
@@ -1143,7 +1181,7 @@ class TestPage0DirectRead(FileCallHarness):
         """Page 1, an offset inside a block, less than a block, and a
         block the ring holds: the bytes come from the ring (one copy),
         never received into the caller."""
-        ring = set(self.domain_pages()[4:7])
+        ring = {self.prepared_pages("driver_file")[5]}
         for offset, buffer, length in ((0, 0x2000, 512), (100, 0x0200, 512),
                                        (1024, 0x0200, 300)):
             self.stores.clear()
@@ -1159,10 +1197,6 @@ class TestPage0DirectRead(FileCallHarness):
         self.assertEqual((status, reads), (512, 0))
         self.assertEqual(self.bytes_at(0x0200, 512), self.want[1536:2048])
         self.assertTrue({src for src, _ in moves} <= ring, moves)
-
-    def domain_pages(self):
-        domain = self.nucleus(self.syms["_kos_driver_domain"])
-        return bytes(self.z.phys[domain:domain + 8])
 
     def test_the_end_of_the_file(self):
         """The short last block, a read across it and one past the end."""
@@ -1250,6 +1284,7 @@ class TestPage0DirectRead(FileCallHarness):
         def nmi(m):
             self.count_stores(m)
             if "nmi" not in state and self.stores[self.page0()] == 300:
+                self.assertFalse(m.iff1)
                 state["nmi"] = m.nmi_count
                 m.nmi_pending = True
 
@@ -1262,18 +1297,28 @@ class TestPage0DirectRead(FileCallHarness):
 
         self.stores.clear()
 
+        stub = self.syms["irq_ctc2_stub"]
+
         def irq(m):
             self.count_stores(m)
             if "irq" not in state and self.stores[self.page0()] == 300:
-                state["irq"] = True
+                self.assertFalse(m.iff1)
+                state["irq"] = m.tstates
                 m.assert_int(TestIrqTrampoline.CTC2_VECTOR)
+            if "irq" in state and m.pc == stub and m.mapper.physical(stub) == self.nucleus_address(stub):
+                state["serviced"] = m.tstates
 
         self.watch = irq
+        before = self.mapping()
         self.seek(self.s, 512)
+        self.assert_exact(before)
+        before = self.mapping()
         status, carry = self.raw_call(self.s, KFILE_OP_READ, 0x0200, 512,
                                       DESC_OUT, enabled=True)
         self.assertEqual((status, carry), (512, 0))
-        self.assert_exact()
+        self.assertGreater(state["serviced"], state["irq"])
+        self.assertFalse(z.int_pending)
+        self.assert_exact(before)
         self.assertEqual(self.bytes_at(0x0200, 512), self.want[512:1024])
 
     def borrow(self, desc=0, offset=0, length=512, direction=DESC_OUT):
@@ -1336,9 +1381,7 @@ class TestPage0DirectRead(FileCallHarness):
             r["wrong_dir"] = self.borrow(direction=self.DESC_IN)
             r["forged"] = self.borrow(desc=9)
             r["not_live"] = self.borrow(desc=1)
-            self.assertEqual(self.inject("_api_bulk_map"), 0)
-            r["in_span"] = self.borrow()
-            self.inject("_ipc_bulk_unmap")
+            r["map_wrong_owner"] = self.inject("_api_bulk_map")
             mirror = z.rd(0xEF10)                # system entry 0's mirror
             z.wr(0xEF10, mirror ^ 1)
             r["not_callers"] = self.borrow()
@@ -1357,7 +1400,8 @@ class TestPage0DirectRead(FileCallHarness):
             "past": 0, "below": 0, "in_dir": 0, "span_held": self.EBUSY,
             "released": 0, "capped": (0x0264, 500), "zero": 0,
             "desc_end": 0, "wrong_dir": 0, "forged": 0, "not_live": 0,
-            "in_span": 0, "not_callers": 0, "held": 0x0200})
+            "map_wrong_owner": self.EBUSY, "not_callers": 0, "held": 0x0200})
+        self.check_open_font_span(lambda: self.assertEqual(self.borrow(), 0))
         # The held borrow kept the read on the ring; it ended with the
         # dispatch, so the next read of a block the ring lacks is lent.
         self.assertNotIn(self.page0(), self.stores)

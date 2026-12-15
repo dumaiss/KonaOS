@@ -26,6 +26,7 @@ import hashlib
 import io
 import json
 import os
+from pathlib import Path
 import re
 import sys
 import types
@@ -322,22 +323,22 @@ class TestMonitorSourceDependencies(unittest.TestCase):
         self.assertIn("rst\t0x30", body)
 
 
-class TestMapcheckRules(ValidatorCLI):
-    def test_map_with_diagnostic_symbols_passes(self):
-        result = self.run_tool("mapcheck")
-        self.assertEqual(result.returncode, 0, result.stderr)
+class TestLinkedDiagnostics(ValidatorCLI):
+    def test_diagnostics_use_checked_service_code(self):
+        report = json.loads((Path(ROOT) / "build/konaos.checked.json").read_text())
+        areas = report["areas"]
+        self.assertEqual(areas["diag:_SERVICES"][2:], ["services", "code"])
+        self.assertEqual(areas["diag_io:_SERVICES"][2:], ["services", "code"])
+        expected = {"_kos_diag_io_in", "_kos_diag_io_out", "_kos_diag_mem_read",
+                    "_kos_diag_mem_write", "_kos_diag_system_info"}
+        calls = {edge.get("symbol") for edge in report["edges"]
+                 if edge.get("target_zone") == "services"
+                 and edge.get("operand", "").startswith("service:")}
+        self.assertLessEqual(expected, calls)
 
-    def test_diag_routine_must_be_kernel_code(self):
-        self.symbol("_kos_diag_mem_read", 0xE100)
-        self.rejects("fixed/cold code", "mapcheck")
-
-    def test_diag_prefix_sweep(self):
-        self.map += "     0000E140  _kos_diag_future_driver fixture\n"
-        self.rejects("fixed/cold code", "mapcheck")
-
-    def test_missing_diag_symbol_rejected(self):
-        self.symbol("_kos_diag_io_out")
-        self.rejects("map has no diagnostic symbol", "mapcheck")
+    def test_diagnostic_crossing_requires_the_common_gate(self):
+        self.symbol("kos_syscall_entry", 0x6000)
+        self.rejects("kos_syscall_entry must lie in common code", "mapcheck")
 
 
 class _ScriptedLink:

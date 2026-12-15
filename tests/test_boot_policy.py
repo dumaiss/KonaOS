@@ -49,7 +49,7 @@ FS_IMAGE = "konaos-fs-selftest.bin"
 
 # The two production systems boot the shell and relaunch it; every other
 # image runs its program once and ends at the monitor.
-SHELL_BOOT_SYSTEMS = ("production", "console-serial")
+SHELL_BOOT_SYSTEMS = ("production", "console-serial", "residency-growth")
 SHELL_BOOT = "/system/shell.exe"
 
 # The shell's displayed prompt on a card (its CWD is /fs) and the state a

@@ -4,7 +4,7 @@
  * consecutive logical pages 1..6 of its own mapping (formats/include/exe.h,
  * docs/exe-format.md).  The loader copies the EXE's zone bytes into the
  * program's row here; the row lives in the fixed region (system entries 1-2)
- * because the code that reads it runs with no cold set mapped.
+ * so every CODE selection can reach it.
  *
  * Every zone page's default backing is the page the process owns at that
  * entry (_kos_dat_images[pid][page]): the seven-page preallocation already
@@ -29,6 +29,14 @@
 
 #include "kos/types.h"
 #include "process.h"
+#include "view_layout.h"
+
+/**
+ * Return nonzero while foreground system CODE, DATA or a captured system
+ * continuation remains live. Lifecycle uses this at ownership transfer
+ * boundaries. The test does not map or change interrupt state.
+ */
+uint8_t kos_system_scopes_active(void);
 
 /* Zone ids 1..4: index id - 1 in both arrays. */
 #define KOS_ZONES_MAX 4u
@@ -37,8 +45,8 @@
  * Kernel-private packed zone row: plan[4] followed by top[4], size pinned by
  * view.c. Plan bytes come from validated EXE metadata; tops are DATA view ids
  * or CODE activation cookies, zero for home pages. Lifecycle owns
- * initialization/release; fixed storage supports RST28 operations with any
- * cold set selected.
+ * initialization and release. Fixed storage supports RST28 through any
+ * prepared CODE selection.
  */
 struct kos_zone_state {
 	uint8_t plan[KOS_ZONES_MAX]; /* the EXE's zone bytes; 0: no zone      */
@@ -73,20 +81,8 @@ extern struct kos_zone_state kos_zone_state[PROCESS_TABLE_SIZE];
  * references borrowed physical pages, entry/count delimit one validated
  * working zone. below is live only on its zone stack. CODE views are pinned
  * OPEN until process teardown; DATA opens/closes alter flags and top, not
- * object ownership.
+ * object ownership. The field declarations are in view_layout.h.
  */
-struct kos_view {
-	uint8_t gen;                  /* generation and flags (above)      */
-	uint8_t pid;                  /* the owner                         */
-	uint8_t zone;                 /* zone id 1-4                       */
-	uint8_t below;                /* the view under it while open; 0:
-				       * the program's own pages          */
-	uint8_t object;               /* the object's table index          */
-	uint8_t entry;                /* the zone's first working entry    */
-	uint8_t count;                /* the zone's pages                  */
-	uint8_t pages[KOS_VIEW_PAGES];/* the pages entry.. shows           */
-};
-
 /**
  * Global fixed-data pool shared by all processes. Preparation/release own slot
  * lifetime, RST28 mutates DATA flags/below. Live generation low bits prevent
@@ -106,17 +102,8 @@ extern struct kos_view kos_views[KOS_VIEW_MAX];
  * view.c assertions. Each CODE invocation owns one slot until LIFO
  * LEAVE/teardown; cookie combines slot/generation and 80h. below links a
  * cookie or home pages. A freed row retains last generation; it does not own
- * the CODE view/pages.
+ * the CODE view/pages. The field declarations are in view_layout.h.
  */
-struct kos_act {
-	uint8_t gen;   /* the live generation 1-7; free: 0, with the last
-			* generation in bits 3-5                         */
-	uint8_t pid;   /* the owner                                     */
-	uint8_t view;  /* the CODE view entered                         */
-	uint8_t below; /* the zone's top under it: a cookie, or 0 (the
-			* zone's own pages)                              */
-};
-
 /**
  * Fixed global activation pool; RST28 ENTER/LEAVE owns live slots, process
  * teardown frees only that pid. Event handlers cannot own activations;
@@ -140,7 +127,7 @@ extern uint8_t *kos_view_handler;
 /**
  * Set validated pid's four plan bytes from borrowed zones, NULL for zero plan,
  * and clear all tops. Caller resolves old views/activations first; this
- * changes no DAT hardware. Serialized lifecycle call in cold set1; zones
+ * changes no DAT hardware. Serialized lifecycle call in the loader; zones
  * cannot be hidden in its window.
  */
 void kos_zone_plan_set(uint8_t pid, const uint8_t *zones);
@@ -164,7 +151,7 @@ void kos_caller_patch(uint8_t entry, uint8_t count, const uint8_t *pages);
 
 /**
  * Release pid activations, then view records and clear zone plan/tops during
- * rollback or exit. Implemented in kernel/syscall/xmem.c, cold set1; requires
+ * rollback or exit through the XMEM manager. This requires
  * valid pid and serialized lifecycle with references no longer executing.
  * Other process rows survive; no failure return.
  */

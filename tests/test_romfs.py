@@ -21,6 +21,7 @@ sys.path.insert(0, os.path.join(ROOT, "tools"))
 sys.path.insert(0, HERE)
 
 import mapcheck  # noqa: E402
+import kernelplace  # noqa: E402
 import romfspack  # noqa: E402
 from z80sim import read_symbols  # noqa: E402
 from maptools import evaluate, parse_c_header, parse_asm_inc  # noqa: E402
@@ -310,35 +311,36 @@ class TestRomfspack(unittest.TestCase):
 
 
 class TestRomfsMapcheck(unittest.TestCase):
-    def setUp(self):
-        self.text = (Path(ROOT) / "build/konaos.map").read_text()
-        self.residency = mapcheck.load_residency(str(Path(ROOT) / "config/residency.json"))
+    @classmethod
+    def setUpClass(cls):
+        build = Path(ROOT) / "build"
+        cls.plan = json.loads((build / "placement.json").read_text())
+        paths = [build / (name + ".rel") for name in cls.plan["order"]]
+        modules = kernelplace.read_objects(cls.plan, paths)
+        cls.definitions = kernelplace.inspect_objects(cls.plan, modules)
+        cls.areas, cls.symbols = mapcheck.parse_map((build / "konaos.map").read_text())
+        cls.extents = kernelplace.contributions(cls.plan, modules, cls.areas)
 
-    def check_symbol(self, name, value, error):
-        text, count = re.subn(r"(?m)^\s*[0-9A-Fa-f]{8}(\s+" + re.escape(name) + r"\s+.*)$",
-                              lambda m: "%08X%s" % (value, m.group(1)), self.text)
-        self.assertEqual(count, 1)
-        with self.assertRaisesRegex(mapcheck.MapError, error):
-            mapcheck.check(text, self.residency, ROOT)
-
-    def test_romfs_reader_in_common_rejected(self):
-        self.check_symbol("_romfs_read", 0xE200, "_romfs_read.*fixed region")
+    def reject_placement(self, name, address):
+        symbols = self.symbols | {name: address}
+        with self.assertRaisesRegex(kernelplace.PlacementError, name + ".*stay in the nucleus"):
+            kernelplace.check_nucleus_map(self.plan, self.areas, symbols, self.definitions, self.extents)
 
     def test_rom_access_primitive_in_common_rejected(self):
-        self.check_symbol("_rom_access_copy", 0xE200, "_rom_access_copy.*fixed region")
+        self.reject_placement("_rom_access_copy", 0xE200)
 
     def test_rom_access_staging_in_common_rejected(self):
-        self.check_symbol("_rom_access_staging", 0xE200, "_rom_access_staging.*fixed region")
+        self.reject_placement("_rom_access_staging", 0xE200)
 
     def test_rom_access_staging_extent_leaves_data_rejected(self):
-        syms = read_symbols(str(Path(ROOT) / "build/konaos.map"))
-        self.check_symbol("_rom_access_staging", syms["s__DATA"] + syms["l__DATA"] - 127,
-                          "staging buffer leaves fixed data")
+        owner, area, _ = self.definitions["_rom_access_staging"]
+        extent = self.extents[owner, area]
+        self.reject_placement("_rom_access_staging", extent.start + extent.size - 127)
 
     def test_production_rejects_embedded_catalog_symbols(self):
         for symbol in ("_z4_module_boot", "_mod_catalog"):
-            with self.subTest(symbol=symbol), self.assertRaisesRegex(mapcheck.MapError, "embedded catalog"):
-                mapcheck.check(self.text + "\n00002600 " + symbol + "\n", self.residency, ROOT)
+            with self.subTest(symbol=symbol), self.assertRaisesRegex(mapcheck.MapError, symbol):
+                mapcheck.check_symbol_exclusions({symbol: 0x2600}, production=True)
 
 
 class TestBuiltArtifacts(unittest.TestCase):

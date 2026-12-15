@@ -188,7 +188,8 @@ class TestPhaseBuildWiring(unittest.TestCase):
         text = read(MAKEFILE)
         self.assertIn("KOS_PHASE_FLAGS ?=", text)
         self.assertIn("$(KOS_SYSTEM_CFLAGS) $(KOS_PHASE_FLAGS)", text)
-        self.assertIn("DRV_CFLAGS += $(KOS_PHASE_FLAGS)", text)
+        native_flags = text[text.index("KERNEL_DRIVER_CFLAGS ="):text.index("KERNEL_TEST_DRIVER_CFLAGS =")]
+        self.assertIn("$(KOS_PHASE_FLAGS)", native_flags)
 
     def test_only_the_phase_image_passes_the_flag(self):
         text = read(MAKEFILE)
@@ -205,7 +206,7 @@ class TestPhaseBuildWiring(unittest.TestCase):
 
     def test_the_assembly_switch_is_generated_from_the_same_variable(self):
         makefile = read(MAKEFILE)
-        self.assertIn("$(BUILD)/ioc_phase_build.inc:", makefile)
+        self.assertIn("$(SYSTEM_DIR)/ioc_phase_build.inc:", makefile)
         self.assertIn("$(if $(KOS_PHASE_FLAGS),1,0)", makefile)
         asm = read(IOC_ASM)
         self.assertIn('.include "ioc_phase_build.inc"', asm)

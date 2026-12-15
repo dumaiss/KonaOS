@@ -639,9 +639,21 @@ class TestKresCache(KresReplay, CacheChecks):
         image = cache_container()
         z = self.start({"CACHE.KPR": image, "KRESLOAD.EXE": program})
         since = len(z.glyphs)
-        self.run_command(z, "/fs/kresload.exe cache %d" % CACHE_N,
-                         "kresload: cache-close", since,
-                         limit=400_000_000)
+        shell_map = os.path.join(SYSTEM_USER, "shell", "shell.map")
+        idle = read_symbols(shell_map)["_kos_idle_halt"]
+        slot, offset = divmod(idle, 8192)
+        physical = z.mapper.entries[8 + slot] * 8192 + offset
+        z.hid.hid_queue.extend(b"/fs/kresload.exe cache %d\r" % CACHE_N)
+
+        def shell_ready(_):
+            if z.mapper.dat_bank == 1 and z.mapper.physical(z.pc) == physical:
+                self.pump(z)
+                return self.trace(z, since).endswith("\n" + SHELL_PROMPT) or None
+            return None
+
+        # The close marker can be visible before its status digit is drawn.
+        self.assertIsNotNone(self.drive(z, 400_000_000, {idle}, shell_ready),
+                             "cache command did not return to the shell input wait")
         self.check_cache_trace(self.trace(z, since))
         self.assertEqual(self.card_bytes(z, "CACHE.KPR"), image)
 

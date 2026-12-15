@@ -99,7 +99,7 @@ Process exit releases handles first, then residual subscriptions and CWD. Parent
 
 ### Why the router needs fixed workspace
 
-Path normalization and provider mediation require temporary memory. Code may execute in a cold window while the provider it calls displaces that window. A path string or a saved route record that lives in the displaced set would no longer refer to the original bytes when the driver attempts to use it. Stable workspace in the fixed nucleus allows a normalized path to cross such a boundary.
+Path normalization and provider mediation require temporary memory. A provider call can displace the caller's CODE window. A path string or saved route record in that window would become inaccessible for the duration of the call. Stable workspace in the fixed nucleus allows a normalized path to cross such a boundary.
 
 The [workspace](../kernel/vfs/workspace.c) is one 512-byte buffer: four 128-byte path slots alias the same bytes used for data staging. Callers must finish using temporary pointers before another operation reuses those bytes. A persistent binding records provider identity in the handle table instead.
 
@@ -115,7 +115,7 @@ Another filesystem provider would implement the FILE and FS operations appropria
 
 ## Temporary and cached identities
 
-Do not retain normalized-workspace pointers across workspace release or another operation. Driver calls must preserve stable metadata across cold-set remaps. Provider object ids, descriptors and temporary spans have their own shorter lifetimes. Fixed handle memo hits recheck owner/number/endpoint; a cached pointer does not establish permanent identity.
+Do not retain normalized-workspace pointers across workspace release or another operation. Driver calls must preserve stable metadata across prepared CODE and DATA changes. Provider object ids, descriptors and temporary spans have their own shorter lifetimes. Fixed handle memo hits recheck owner/number/endpoint; a cached pointer does not establish permanent identity.
 
 ## Routing and enumeration failures
 

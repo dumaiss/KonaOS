@@ -54,9 +54,7 @@ IOC_PROTOCOL_H = os.path.join(ROOT, "drivers", "include", "ioc_protocol.h")
 DRIVER_H = os.path.join(ROOT, "drivers", "ioc", "ioc_driver.h")
 DRIVER_C = os.path.join(ROOT, "drivers", "ioc", "ioc.c")
 DRIVER_ASM = os.path.join(ROOT, "drivers", "ioc", "ioc_io.asm")
-# The driver is a driver-domain driver image.  The driver half owns
-# the protocol dispatch and the init entry, the boot half the lane
-# programming, and the image description lives in the driver directory.
+# The driver's protocol dispatch, init entry and lane setup use checked CODE.
 PROTO_C = os.path.join(ROOT, "drivers", "ioc", "ioc_proto.c")
 BOOT_C = os.path.join(ROOT, "drivers", "ioc", "ioc_boot.c")
 MANIFEST = os.path.join(ROOT, "drivers", "ioc", "ioc.json")
@@ -227,12 +225,16 @@ class TestIocPlatformConstants(unittest.TestCase):
         self.assertNotEqual(first, second)
         self.assertEqual(serial_smoke.IOC_HOST_SYNC,
                          bytes((first, second)))
-        main = _read(MAIN_C)
-        self.assertIn("#if KOS_SMOKE_HOST_SYNC", main)
-        self.assertIn("KOS_SMOKE_HOST_SYNC_FIRST", main)
-        self.assertIn("KOS_SMOKE_HOST_SYNC_SECOND", main)
-        self.assertLess(main.index("kernel_host_sync_wait();"),
-                        main.index('early_console_puts("KonaOS 0.0'))
+        prepare = _read(os.path.join(ROOT, "kernel", "boot_prepare.c"))
+        self.assertIn("#if KOS_SMOKE_HOST_SYNC", prepare)
+        self.assertIn("KOS_SMOKE_HOST_SYNC_FIRST", prepare)
+        self.assertIn("KOS_SMOKE_HOST_SYNC_SECOND", prepare)
+        self.assertIn("kernel_host_sync_wait();", prepare)
+        link = _load_json(os.path.join(ROOT, "build-console-serial-selftest", "konaos.checked.json"))
+        self.assertTrue(any(root["symbol"] == "_kernel_boot_prepare" and root["context"] == "bootstrap"
+                            for root in link["roots"]))
+        self.assertTrue(any(root["symbol"] == "_kernel_main" and root["zone"] == "loader"
+                            for root in link["roots"]))
         # The images the smoke targets drive carry the flag in their
         # system file's cflags.
         for name in ("console-serial", "console-serial-missing",
@@ -363,16 +365,11 @@ class TestIocDriverArtifact(unittest.TestCase):
         manifest = _load_json(MANIFEST)
         self.assertEqual(manifest["name"], "ioc")
         self.assertEqual(manifest["init"], "ioc_driver_init")
-        roles = [segment["role"] for segment in manifest["segments"]]
-        self.assertEqual(roles, ["hot", "io", "boot"])
-        hot, io, boot = manifest["segments"]
-        self.assertEqual(hot["image_areas"], ["_CODE"])
-        self.assertEqual(io["bss_areas"], ["_DRIVER_IO"])
-        self.assertEqual(boot["image_areas"], ["_BOOT"])
-        self.assertEqual(boot["entry"], "ioc_boot_entry")
-        self.assertEqual(manifest["objects"],
-                         ["ioc.rel", "ioc_io.rel", "ioc_driver.rel",
-                          "ioc_boot.rel", "sdcc_indirect_calls.rel"])
+        self.assertEqual(manifest["boot"], "ioc_boot_entry")
+        placement = _load_json(os.path.join(ROOT, "config", "residency.json"))["kernel"]
+        self.assertEqual(set(placement["driver_objects"]["ioc"]),
+                         {"drv_ioc", "drv_ioc_io", "drv_ioc_driver", "drv_ioc_boot"})
+        self.assertEqual(placement["objects"]["drv_ioc"]["data"], ["driver_state"])
         self.assertEqual(manifest["endpoints"],
                          [{"class": 5, "instance": 0, "version": 1,
                            "dispatch": "ioc_driver_dispatch", "flags": 0,
@@ -388,8 +385,8 @@ class TestIocDriverArtifact(unittest.TestCase):
         self.assertLess(system["drivers"].index("ioc"),
                         system["drivers"].index("hid"))
         order = _read(os.path.join(ROOT, "tools", "modpack.py"))
-        self.assertIn("def cmd_plan", order)
-        main = _read(MAIN_C)
+        self.assertIn("def compose_bound", order)
+        main = _read(os.path.join(ROOT, "kernel", "main_policy.c"))
         self.assertIn("driver_load_all(KOS_DRIVER_MANIFEST_NAME)", main)
         # HID resolves its IOC dependency from the publication the driver
         # declares.
@@ -400,12 +397,8 @@ class TestIocDriverArtifact(unittest.TestCase):
     def test_makefile_targets_and_module_rule(self):
         makefile = _read(MAKEFILE)
         self.assertIn("ioc-test:", makefile)
-        # The driver set and the resolved manifests are the
-        # system file's, and one foreach emits the pack rule per driver.
-        self.assertIn("$(BUILD)/drivers/$(1).json", makefile)
-        self.assertIn("$(MODULES)/$(1).mod: $(BUILD)/drivers/$(1).json",
-                      makefile)
-        self.assertIn("ioc_driver.rel", makefile)
+        self.assertIn("tools/modpack.py compose", makefile)
+        self.assertIn("$(SYSTEM_DIR)/konaos.checked.json", makefile)
         # The declared driver set is the manifest's business: an image
         # boots the drivers its driver set lists.
         system = _load_json(PRODUCTION_SYSTEM)
@@ -413,30 +406,14 @@ class TestIocDriverArtifact(unittest.TestCase):
         self.assertNotIn("KOS_DRIVERS ?=", makefile)
         self.assertNotIn("BOOT_MODS", makefile)
 
-    def test_production_map_has_no_linked_ioc_symbols(self):
-        if not os.path.exists(MAP):
-            self.fail("build/konaos.map missing; build first")
-        syms = modpack_symbols(MAP)
-        # The one `_ioc_`-prefixed family the nucleus owns is the class
-        # shim that publishes the driver to a bank-7 module; the driver
-        # itself is a driver-domain image.
-        linked = [name for name in syms
-                  if name.startswith("_ioc_") and
-                  not name.startswith("_ioc" + "_shim_")]
-        self.assertEqual(linked, [],
-                         "IOC driver symbols must not be linked into "
-                         "the kernel image: %s" % linked)
-
-
-def modpack_symbols(map_path):
-    import re as _re
-    syms = {}
-    with open(map_path) as handle:
-        for line in handle:
-            match = _re.match(r"\s*([0-9A-Fa-f]{8})\s+(\S+)", line)
-            if match:
-                syms[match.group(2)] = int(match.group(1), 16)
-    return syms
+    def test_production_ioc_code_is_in_its_checked_provider(self):
+        link = _load_json(os.path.join(ROOT, "build", "konaos.checked.json"))
+        code = [entry for name, entry in link["areas"].items()
+                if name.startswith(("drv_ioc:", "drv_ioc_")) and entry[3] == "code"]
+        self.assertEqual({zone for _, _, zone, _ in code}, {"driver_file"})
+        dispatch = link["drivers"]["ioc"]["endpoints"][0]["dispatch"]
+        self.assertTrue(any((base & 0xFFFF) <= dispatch < (base & 0xFFFF) + size
+                            for base, size, _, _ in code))
 
 
 class TestMapcheckRules(unittest.TestCase):

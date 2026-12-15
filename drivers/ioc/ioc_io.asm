@@ -108,7 +108,7 @@
 IOC_BYTE_POLLS = 160
 IOC_ADMIT_POLLS = 240
 
-	.area _CODE
+	.area _DRIVER_FILE
 
 ; ---------------------------------------------------------------------------
 ; Raw port primitives.
@@ -2471,7 +2471,7 @@ ioc_cr_call_bc:
 ; transfer, so these are not re-entrant by design (the C busy guard and the
 ; admission state serialize every operation).
 ; ---------------------------------------------------------------------------
-	.area _DRIVER_IO
+	.area _DRIVER_STATE
 ; The command exchange's scratch: its block pointer, the request length,
 ; the entry IFF, the transmit/receive block and the two wire frames
 ; (markers + LEN + header + DATA + CRC: 35 bytes).

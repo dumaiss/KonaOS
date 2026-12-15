@@ -32,7 +32,7 @@ FS2_CMD_TRUNCATE = 0x40
 FR_TOKEN      = 3
 FR_TRUNC_SIZE = 5
 
-	.area _CODE
+	.area _DRIVER_FILE
 
 ; ----------------------------------------------------------------------
 ; Routine: tr_cmp_msb

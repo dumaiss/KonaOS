@@ -45,8 +45,8 @@ static int16_t fat_read(struct kos_ipc_frame *frame)
 	return result;
 }
 
-/* The bulk_copy_out probe (IPC_OP_FAT_BULK, ipc_test.h).  The frame is
- * read before a span opens: inside one it is out of reach. */
+/* The bulk_copy_out probe and refusal to map a cache as a low-page span.
+ * The echo provider separately exercises copying while a real span is open. */
 static int16_t fat_bulk_copy(struct kos_ipc_frame *frame)
 {
 	const uint8_t *p = frame->payload;
@@ -56,20 +56,14 @@ static int16_t fat_bulk_copy(struct kos_ipc_frame *frame)
 	uint16_t from = IPC_FRAME_WORD(p, IPC_BULK_ARG_FROM);
 	uint16_t length = IPC_FRAME_WORD(p, IPC_BULK_ARG_LEN);
 	uint8_t span = p[IPC_BULK_ARG_SPAN];
-	int16_t result;
-
-	if (span != 0u && api->bulk_map() != 0) {
-		return -KOS_EIO;
-	}
-	result = api->bulk_copy_out(desc, at, from, length);
 	if (span != 0u) {
-		api->bulk_unmap();
+		return api->bulk_map();
 	}
-	return result;
+	return api->bulk_copy_out(desc, at, from, length);
 }
 
-/* The endpoint dispatch entry the manifest names: a module-global
- * symbol so the packer can resolve its hot-image offset. */
+/* The manifest names this symbol for the checked link to bind its native
+ * CODE entry. */
 int16_t fat_dispatch(struct kos_ipc_frame *frame)
 {
 	if (frame->op == IPC_OP_FAT_BULK) {

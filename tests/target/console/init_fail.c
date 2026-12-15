@@ -1,22 +1,16 @@
-/* KonaOS required-driver init-failure acceptance driver (test artifact).
- *
- * The one job of this resident driver-domain image is to refuse: its init
- * returns a non-zero status, so the loader must fail the boot explicitly
- * on the early console instead of falling back (architecture 5.3,
- * section 37 "required-driver initialization failure is explicit
- * boot/configuration failure").  It is packed into its own failure store
- * beside `drivers.man`; nothing else in the tree loads it.
- *
- * The hot segment exists because every driver image needs one, and the
- * `_DRIVER_IO` byte gives the segment its declared BSS area.  There is
- * no endpoint, no publication and no dependency: the failure happens
- * before any of those could matter.
- */
+/* Test-only required driver for the terminal initialization refusal. */
 
 #include "driver.h"
+#include "kos/errno.h"
 
-uint8_t init_fail_marker;
+/** Provide a valid unpublished endpoint for the normal checked container. */
+int16_t init_fail_dispatch(struct kos_ipc_frame *frame)
+{
+	(void)frame;
+	return -KOS_ENOSYS;
+}
 
+/** Refuse initialization after the loader has registered the endpoint. */
 uint8_t init_fail_init(const struct driver_boot *boot)
 {
 	(void)boot;

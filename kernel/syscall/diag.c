@@ -9,6 +9,7 @@
 
 #include "kernel.h"
 #include "process.h"
+#include "kos/errno.h"
 
 #include "kernel/memory/pages.h"
 #include "kernel/irq/irq_private.h"
@@ -178,9 +179,8 @@ void kos_diag_system_info(uint16_t block)
 	record[2] = (uint8_t)(KOS_COMMON_BASE & 0xFFu);
 	record[3] = (uint8_t)(KOS_COMMON_BASE >> 8);
 	/*
-	 * The executive's dispatch counters, copied by the fixed-core helper:
-	 * this body is cold-half code and the image's cold half is the
-	 * loaded region, so only the call belongs here.
+	 * The fixed IRQ helper reads the executive's counters while the
+	 * diagnostic service view remains selected.
 	 */
 	irq_diag_counters(&record[4]);
 	kos_syscall_success(KOS_DIAG_SYSTEM_INFO_SIZE);

@@ -23,24 +23,22 @@ KOS_VIEW_VECTOR         = 0x0028
 
 ; The system DAT after the boot (architecture 2.7.6): entry 0 the system
 ; page-0 image (a caller's page 0 for a syscall crossing), entries 1-2 fixed
-; nucleus pages, entries 3-4 selected cold code or driver domain, entries 5-6
-; copy windows (also driver domain), entry 7 the common page.  The nucleus links
+; nucleus pages, entries 3-4 prepared CODE, entries 5-6 DATA or copy
+; windows, and entry 7 the common page.  The nucleus links
 ; inside KOS_NUCLEUS_BASE-
 ; KOS_NUCLEUS_END; SRAM KOS_NUCLEUS_FIRST_PAGE + n backs its logical page
 ; KOS_NUCLEUS_FIRST_ENTRY + n.
 KOS_NUCLEUS_BASE        = 0x2000
-KOS_NUCLEUS_END         = 0xA000
+KOS_NUCLEUS_END         = 0x6000
 KOS_NUCLEUS_FIRST_ENTRY = 1
-KOS_NUCLEUS_ENTRIES     = 4
+KOS_NUCLEUS_ENTRIES     = 2
 KOS_SYSTEM_PAGE0        = 0x80
 KOS_NUCLEUS_FIRST_PAGE  = 0x81
+KOS_XMEM_BOOT_PAGE       = 0x89
 KOS_COMMON_PAGE         = 0xFF
 
-; The ROM image: 512 KiB, 64 pages.  ROM page L (00h-07h) holds the
-; linked image's logical page L: 00h the reset and boot view (the
-; bootstrap and the low entry stubs), 01h-04h the nucleus, 07h the common
-; page; 05h-06h cold set 1.  The recovery store follows, read through
-; the copy windows.
+; ROM pages 00h–07h carry startup and fixed image backing. The recovery
+; store follows. The checked placement also assigns backing beyond the store.
 KOS_ROM_IMAGE_SIZE      = 0x80000
 KOS_ROM_IMAGE_PAGES     = 0x08
 KOS_ROMFS_FIRST_PAGE    = 0x08
@@ -49,25 +47,10 @@ KOS_ROMFS_WINDOW_SIZE   = 0x2000
 KOS_ROMFS_CAPACITY      = 0x48000
 KOS_ROMFS_STAGING_SIZE  = 128
 
-; The cold sets (architecture 2.7.6): page pairs linked at 6000h-9FFFh and
-; mapped at system entries KOS_COLD_FIRST_ENTRY-+1 for the code that runs
-; in them.  Set n is ROM pages KOS_COLD_FIRST_ROM_PAGE + 2n, + 2n + 1,
-; copied at boot to SRAM KOS_COLD_FIRST_PAGE + 2n, + 2n + 1; set 0 is the
-; one the boot DAT maps (nucleus entries 3-4).
-KOS_COLD_SETS           = 2
-KOS_COLD_FIRST_ENTRY    = 3
-KOS_COLD_FIRST_ROM_PAGE = 0x03
-KOS_COLD_FIRST_PAGE     = 0x83
-
-; The driver domain: resident drivers' logical layout on up to
-; KOS_DRIVER_DOMAIN_PAGES allocated pages
-; (domain logical page n holds the linked addresses n * 2000h).  A driver
-; call, handler or init maps domain pages 3-6 at system entries
-; KOS_DRIVER_DOMAIN_FIRST_ENTRY onwards (the hot tier 6000h-DFFFh as
-; linked), a bulk-map span or a boot entry its page 0 at entry 0.
-KOS_DRIVER_DOMAIN_PAGES = 7
-KOS_DRIVER_DOMAIN_FIRST_ENTRY = 3
-KOS_DRIVER_DOMAIN_ENTRIES = 4
+; SRAM page pairs for the boot-installed CODE groups in entries 3–4.
+KOS_VFS_FIRST_PAGE      = 0x83
+KOS_SERVICES_FIRST_PAGE = 0x85
+KOS_LOADER_FIRST_PAGE   = 0x87
 
 ; Fixed driver-call stack below ISR stack; IPC may use per-driver private stacks.
 KOS_DRIVER_STACK_BASE   = 0x5D00

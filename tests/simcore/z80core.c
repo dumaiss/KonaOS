@@ -43,6 +43,21 @@ static void sf(struct core *c, int bit, int on)
 #define SET_SNF(v) sf(c, 0x80, (v) != 0)
 #define SET_PV(v) sf(c, 0x04, (v) != 0)
 
+/** Return whether the encoded Z80 condition is true in F. */
+static int cond(struct core *c, int cc)
+{
+	switch (cc) {
+	case 0: return !ZF;
+	case 1: return ZF;
+	case 2: return !CF;
+	case 3: return CF;
+	case 4: return !PV;
+	case 5: return PV;
+	case 6: return !SNF;
+	default: return SNF;
+	}
+}
+
 static int popcount8(int v)
 {
 	int n = 0;
@@ -92,6 +107,15 @@ static int rd(struct core *c, int addr)
 	}
 	if (absent(c, pa, "read")) return 0xFF;
 	return c->phys[pa];
+}
+
+/** Inspect a physical byte without reporting an access fault.
+ * Timing and profiling lookahead leave fault reporting to the actual fetch.
+ */
+static int peek_byte(struct core *c, int pa)
+{
+	if (pa >= 0x80000 && pa < 0x100000) return 0xFF;
+	return (c->phys != NULL && pa < c->phys_len) ? c->phys[pa] : 0;
 }
 
 static void wr(struct core *c, int addr, int v)
@@ -340,11 +364,14 @@ void core_clock(struct core *c, int64_t tstates)
 		c->err = CORE_PYERR;
 }
 
-/* opcode_cost: the T-states of the instruction at PC. */
-static int64_t opcode_cost(struct core *c)
+/** Decode timing families using the entry flags and B. Execution adds no
+ * branch cycles. The board clock advances once at the step boundary.
+ */
+int64_t core_opcode_cost(struct core *c)
 {
 	int op = rd(c, c->pc);
 
+	/* ED: count all iterations of a block instruction in this step. */
 	if (op == 0xED) {
 		int second = rd(c, (c->pc + 1) & 0xFFFF);
 
@@ -372,6 +399,7 @@ static int64_t opcode_cost(struct core *c)
 		}
 		return c->ed_t[second];
 	}
+	/* CB and indexed CB: the index displacement precedes the operation. */
 	if (op == 0xCB) {
 		int second = rd(c, (c->pc + 1) & 0xFFFF);
 
@@ -380,9 +408,21 @@ static int64_t opcode_cost(struct core *c)
 	if (op == 0xDD || op == 0xFD) {
 		int second = rd(c, (c->pc + 1) & 0xFFFF);
 
-		if (second == 0xCB) return 23;
+		if (second == 0xCB) {
+			int bit_op = peek_byte(c, core_translate(c, (c->pc + 3) & 0xFFFF));
+
+			return (bit_op & 0xC0) == 0x40 ? 20 : 23;
+		}
 		return c->dd_t[second];
 	}
+
+	/* A taken RET reads the stack, a taken CALL writes it, and a taken
+	 * relative branch changes PC. JP cc costs 10 T on either path.
+	 */
+	if ((op & 0xC7) == 0xC0) return cond(c, (op >> 3) & 7) ? 11 : 5;
+	if ((op & 0xC7) == 0xC4) return cond(c, (op >> 3) & 7) ? 17 : 10;
+	if ((op & 0xE7) == 0x20) return cond(c, (op >> 3) & 3) ? 12 : 7;
+	if (op == 0x10) return c->b == 1 ? 8 : 13; /* DJNZ decrements B first. */
 	return c->one_t[op];
 }
 
@@ -432,20 +472,6 @@ static void take_interrupt(struct core *c)
 		return;
 	}
 	accept_pending(c);
-}
-
-static int cond(struct core *c, int cc)
-{
-	switch (cc) {
-	case 0: return !ZF;
-	case 1: return ZF;
-	case 2: return !CF;
-	case 3: return CF;
-	case 4: return !PV;
-	case 5: return PV;
-	case 6: return !SNF;
-	default: return SNF;
-	}
 }
 
 /* ---- arithmetic ----------------------------------------------------- */
@@ -1382,7 +1408,7 @@ static int block_slice(struct core *c)
 		c->b = 1;
 	}
 	c->cycles += 1;
-	cost = opcode_cost(c);
+	cost = core_opcode_cost(c);
 	CKV(1);
 	core_clock(c, cost + 5);
 	CKV(1);
@@ -1427,7 +1453,7 @@ static int step_one(struct core *c)
 		return c->err;
 	}
 	c->cycles += 1;
-	cost = opcode_cost(c);
+	cost = core_opcode_cost(c);
 	CKV(c->err);
 	core_clock(c, cost);
 	CKV(c->err);
@@ -1440,13 +1466,6 @@ static int step_one(struct core *c)
 }
 
 /* ---- the profiler (z80core.h, struct core_prof) --------------------- */
-
-static int prof_byte(struct core *c, int pa)
-{
-	/* Lookahead is inspection, not an actual guest access. */
-	if (pa >= 0x80000 && pa < 0x100000) return 0xFF;
-	return (c->phys != NULL && pa < c->phys_len) ? c->phys[pa] : 0;
-}
 
 static void prof_mask(struct core_prof *p, int owner, int64_t start)
 {
@@ -1478,8 +1497,8 @@ static void prof_unmask(struct core_prof *p, int64_t now)
 static int prof_step(struct core *c, struct core_prof *p)
 {
 	int pa = core_translate(c, c->pc);
-	int op0 = prof_byte(c, pa);
-	int op1 = prof_byte(c, core_translate(c, (c->pc + 1) & 0xFFFF));
+	int op0 = peek_byte(c, pa);
+	int op1 = peek_byte(c, core_translate(c, (c->pc + 1) & 0xFFFF));
 	int halted = c->halted;
 	int iff = c->iff1;
 	int ctx = p->nmi_depth ? p->nmi_ctx : p->irq_depth ? p->irq_ctx

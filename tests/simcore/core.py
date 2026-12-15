@@ -193,6 +193,8 @@ def library():
         lib = ctypes.CDLL(LIBRARY)
         lib.core_step.argtypes = [ctypes.POINTER(CoreState)]
         lib.core_step.restype = ctypes.c_int
+        lib.core_opcode_cost.argtypes = [ctypes.POINTER(CoreState)]
+        lib.core_opcode_cost.restype = ctypes.c_int64
         lib.core_clock.argtypes = [ctypes.POINTER(CoreState), ctypes.c_int64]
         lib.core_clock.restype = None
         lib.core_accept.argtypes = [ctypes.POINTER(CoreState)]
@@ -505,6 +507,14 @@ def make_core_class(Machine, Ctc, tables):
             if err == CORE_EXIT:
                 raise SystemExit(c.msg.decode("ascii"))
             raise IndexError("bytearray index out of range")
+
+        def instruction_tstates(self):
+            """Read the whole opcode cost at PC without executing or clocking it."""
+            c = self._c
+            cost = lib.core_opcode_cost(ctypes.byref(c))
+            if c.err:
+                self._raise(c.err)
+            return cost
 
         def step(self):
             self._sync()

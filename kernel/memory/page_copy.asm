@@ -71,6 +71,7 @@
 	.globl _kos_pages_copy
 	.globl _kos_pages_zero
 	.globl _kos_driver_copy
+	.globl _kos_driver_zero
 	.globl kos_driver_copy_stack, kos_driver_copy_stack_top
 
 COPY_SRC_DIRECT = 1		; pages.h
@@ -103,6 +104,18 @@ COPY_DST_DIRECT = 4
 ;   forward copy remaining bytes. ZEROES length0 underflows and is
 ;   prohibited; no range/error checks, restoration belongs to caller.
 ; ----------------------------------------------------------------------
+	.macro COPY_DAT_SET slot,pending
+	; BC is dead here. Keep the old physical page for an IRQ at OUT.
+	ld	b,a
+	ld	a,(KOS_DAT_SYSTEM + slot)
+	ld	(copy_pending_old),a
+	ld	a,b
+	ld	bc,#slot
+	ld	(KOS_DAT_SYSTEM + slot),a
+pending::
+	out	(c),a
+	.endm
+
 _kos_page_copy::
 	; Phase 1: decode entire request while its storage remains visible.
 	ld	a,(hl)
@@ -132,7 +145,7 @@ _kos_page_copy::
 	jr	nz,page_dst_ready
 	ld	a,b
 	ld	l,c			; pending source page survives raw BC clobber
-	KOS_DAT_REMAP KOS_DAT_COPY_DST_ENTRY
+	COPY_DAT_SET KOS_DAT_COPY_DST_ENTRY,copy_dst_out
 	ld	c,l
 	ld	hl,#KOS_DAT_COPY_DST_BASE
 	add	hl,de
@@ -144,7 +157,7 @@ page_dst_ready:
 	bit	0,a
 	jr	nz,page_src_ready
 	ld	a,c
-	KOS_DAT_REMAP KOS_DAT_COPY_SRC_ENTRY
+	COPY_DAT_SET KOS_DAT_COPY_SRC_ENTRY,copy_src_out
 	pop	bc			; BC = length
 	pop	hl
 	push	de
@@ -214,9 +227,17 @@ _kos_pages_zero::			; HL = dst_map, DE = dst, stack: length
 	pop	bc
 	pop	hl			; HL = length
 	push	bc
+	.ifdef F4B_FULL
+	ld	a,h
+	or	l
+	ret	z
+	ld	a,#1
+	jp	driver_copy_preserve
+	.else
 	ld	a,#1
 	; Phase 2: join shared loop; it filters zero length before raw request.
 	jr	pages_start
+	.endif
 
 ; ----------------------------------------------------------------------
 ; Routine: _kos_pages_copy
@@ -254,7 +275,24 @@ _kos_pages_copy::			; HL = src_map, DE = src,
 	pop	hl			; HL = length
 	push	bc
 	; Phase 2: choose copy mode and fall through shared chunk loop.
+	.ifdef F4B_FULL
+	ld	a,h
+	or	l
+	ret	z
+	ld	bc,(pages_src_map)
+	ld	a,b
+	or	c
+	jr	nz,pages_copy_preserved
+	ld	bc,(pages_dst_map)
+	ld	a,b
+	or	c
+	jr	z,pages_start
+pages_copy_preserved:
 	xor	a
+	jp	driver_copy_preserve
+	.else
+	xor	a
+	.endif
 
 ; ----------------------------------------------------------------------
 ; Routine: pages_start
@@ -362,7 +400,7 @@ pages_move:
 ;   after switch.
 ; Mapping:
 ;   Private stack and scratch outside windows; maps/direct buffers survive
-;   changes, driver domain restored mirror-first.
+;   changes; predecessor entries restored mirror-first.
 ; Interrupts:
 ;   No IFF change, no IRQ/reentrant callers; IRQ stub/NMI may use reserved
 ;   local headroom under their own contracts.
@@ -372,6 +410,15 @@ pages_move:
 ;   both entries before restoring SP and RET. Zero length still takes
 ;   save/restore path; no recoverable copy error.
 ; ----------------------------------------------------------------------
+_kos_driver_zero::			; HL = dst_map, DE = dst, stack: length
+	ld	(pages_dst_map),hl
+	ld	(pages_dst),de
+	pop	bc
+	pop	hl
+	push	bc
+	ld	a,#1
+	jr	driver_copy_preserve
+
 _kos_driver_copy::			; HL = src_map, DE = src,
 	; Phase 1: extract arguments while caller stack is still visible.
 	ld	(pages_src_map),hl	; stack: dst_map, dst, length
@@ -383,20 +430,23 @@ _kos_driver_copy::			; HL = src_map, DE = src,
 	ld	(pages_dst),hl
 	pop	hl			; HL = length
 	push	bc
+	xor	a
+driver_copy_preserve:
 	; Phase 2: claim fixed stack and save both windows before any remap.
 	ld	(driver_copy_sp),sp
 	ld	sp,#kos_driver_copy_stack_top
+copy_stack_active::
 	ld	bc,(KOS_DAT_SYSTEM + KOS_DAT_COPY_SRC_ENTRY)
 	push	bc			; C, B = the windows' pages
-	xor	a
 	call	pages_start
 	; Phase 3: restore windows before switching back to caller SP.
 	pop	bc
 	ld	h,b			; preserve second window without another push
 	ld	a,c
-	KOS_DAT_SET KOS_DAT_COPY_SRC_ENTRY
+	COPY_DAT_SET KOS_DAT_COPY_SRC_ENTRY,copy_restore_src_out
 	ld	a,h
-	KOS_DAT_SET KOS_DAT_COPY_DST_ENTRY
+	COPY_DAT_SET KOS_DAT_COPY_DST_ENTRY,copy_restore_dst_out
+copy_stack_restore::
 	ld	sp,(driver_copy_sp)
 	ret
 
@@ -492,6 +542,8 @@ pages_zero:
 	.ds	1
 driver_copy_sp:
 	.ds	2
+copy_pending_old::
+	.ds	1
 ; The driver copy stack: the saved windows (2 bytes), the loop's return (2) and
 ; kos_page_copy's frame (6), then a maskable interrupt's stub push (4)
 ; and a real-time tick (4) on top.

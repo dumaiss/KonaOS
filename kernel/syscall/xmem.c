@@ -29,11 +29,10 @@
  * Generation zero is invalid; handle >> 4 selects one of 32 rows (bits 4..8).
  * Page count is capacity, not requested-byte initialization.
  */
-#define XMEM_MAX_OBJECTS 32u
 /* Generations 1..7: the object handle is (index << 4) | generation. */
 #define XMEM_GENERATIONS 8u
+#define XMEM_IO_OFFSET_HIGH_LIMIT 4u
 #define XMEM_HANDLE_MAX  ((uint16_t)(XMEM_MAX_OBJECTS * 16u - 1u))
-#define XMEM_MAX_PAGES   KOS_XMEM_MAX_UNITS
 
 /* A loader segment's `seg`: its EXE kind and container id. */
 #define XMEM_SEG(kind, id) ((uint8_t)(((kind) << 4) | (id)))
@@ -41,38 +40,28 @@
 #define XMEM_SEG_ID(seg)   ((uint8_t)((seg) & 0x0Fu))
 
 /**
- * Private packed 26-byte cold-set-1 object row. used publishes lifetime; pid
- * owns allocated count pages and gen wraps 1..7. requested is bytes or units
- * per flags; seg packs kind/id and zone distinguishes bound segment. Views
- * reference table index, so views must be invalidated before row/pages reuse;
- * page contents are undefined on allocation.
+ * Serialized object metadata. Application rows are keyed by PID, system rows
+ * by slot membership. The allocator owns the backing pages.
  */
-struct xmem_object {
-	uint8_t  used;
-	uint8_t  pid;      /* owner */
-	uint8_t  gen;      /* handle generation, 1..7 */
-	uint8_t  count;    /* pages, 1..XMEM_MAX_PAGES */
-	uint8_t  flags;    /* KOS_XMEM_FLAG_* */
-	uint8_t  type;     /* KOS_XMEM_TYPE_* */
-	uint16_t requested;/* bytes asked for (a segment: image + BSS);
-			      units with KOS_XMEM_FLAG_UNITS */
-	uint8_t  pages[XMEM_MAX_PAGES]; /* object offset >> 13 -> page */
-	uint8_t  seg;      /* SEGMENT: XMEM_SEG(kind, id); 0 otherwise */
-	uint8_t  zone;     /* SEGMENT: its row's zone id; 0 unbound    */
-};
-
-/**
- * Serialized cold-set-1 object pool, zero-initialized unused. Page allocator
- * owns physical ownership accounting; object row owns handle generation and
- * segment metadata. Raw row pointers cannot survive cold-set eviction.
- */
-static struct xmem_object xmem_table[XMEM_MAX_OBJECTS];
+struct xmem_object xmem_table[SR_OBJECT_MAX];
+_Static_assert(KOS_PAGE_OWNER_NUCLEUS == SR_ALLOCATOR_TAG &&
+	       SR_LIFECYCLE_TAG_LAST < SR_ALLOCATOR_TAG,
+	       "system backing must use a separate allocator tag");
+_Static_assert(PROCESS_TABLE_SIZE <= SR_OWNER,
+	       "native system view identity is outside application PIDs");
+_Static_assert(XMEM_MAX_OBJECTS == SR_APPLICATION_OBJECTS &&
+	       KOS_VIEW_MAX == SR_APPLICATION_VIEWS &&
+	       KOS_ACT_MAX == SR_APPLICATION_ACTIVATIONS &&
+	       KOS_ZONES_MAX == SR_APPLICATION_ZONES, "unchanged application pools");
 
 #if defined(__SDCC)
-_Static_assert(sizeof(struct xmem_object) == 26,
+_Static_assert(sizeof(struct xmem_object) == SR_OBJECT_SIZE,
 	       "xmem object entry must be 26 packed bytes");
 _Static_assert(XMEM_MAX_PAGES == 16u,
 	       "an object is at most sixteen pages");
+_Static_assert((((XMEM_IO_OFFSET_HIGH_LIMIT - 1u) << 3) |
+	       (0xFFFFu >> KOS_DAT_PAGE_SHIFT)) <= 31u,
+	       "an admitted transfer page index is at most thirty-one");
 _Static_assert((KOS_XMEM_MAX_OBJECT >> KOS_DAT_PAGE_SHIFT) == 7u,
 	       "a byte-sized object is at most seven pages");
 _Static_assert(EXE_MAX_SEGMENTS <= 15u && EXE_SEG_KIND_CODE <= 15u &&
@@ -89,11 +78,19 @@ _Static_assert(KOS_VIEW_PAGES == 6u && KOS_ZONES_MAX == EXE_ZONES_MAX,
 #endif
 
 /**
- * Resolve nonzero bounded handle index/generation for pid; return borrowed
- * live row or NULL for free/stale/foreign handle. Generations wrap 1..7, so
- * identifiers are not globally unique forever. Caller stays in object cold
- * set while using row.
+ * Resolve liveness after pool bounds have been checked. Generations wrap
+ * 1..7. Borrowed rows remain valid while their management data is mapped.
  */
+static struct xmem_object *xmem_lookup_live(uint16_t handle)
+{
+	struct xmem_object *obj = &xmem_table[(uint8_t)(handle >> 4)];
+
+	if (obj->used == 0u || (uint8_t)(handle & 0x0Fu) != obj->gen) {
+		return (struct xmem_object *)0;
+	}
+	return obj;
+}
+
 static struct xmem_object *xmem_lookup(uint16_t handle, uint8_t pid)
 {
 	struct xmem_object *obj;
@@ -101,28 +98,54 @@ static struct xmem_object *xmem_lookup(uint16_t handle, uint8_t pid)
 	if (handle == 0u || handle > XMEM_HANDLE_MAX) {
 		return (struct xmem_object *)0;
 	}
-	obj = &xmem_table[(uint8_t)(handle >> 4)];
-	if (obj->used == 0u || obj->pid != pid ||
-	    (uint8_t)(handle & 0x0Fu) != obj->gen) {
+	obj = xmem_lookup_live(handle);
+	if (obj == (struct xmem_object *)0 || obj->pid != pid) {
 		return (struct xmem_object *)0;
 	}
 	return obj;
 }
 
 /**
- * Return first unused object-table index or XMEM_MAX_OBJECTS sentinel. Does
- * not reserve it; caller serializes lookup and publication.
+ * Resolve a live system-pool handle by slot range and generation.
+ * Membership is independent of the physical allocator tag and row pid.
  */
-static uint8_t xmem_free_index(void)
+static struct xmem_object *system_lookup(uint16_t handle)
 {
-	uint8_t index;
+	struct xmem_object *obj;
+	uint8_t i;
 
-	for (index = 0u; index < XMEM_MAX_OBJECTS; ++index) {
-		if (xmem_table[index].used == 0u) {
-			break;
+	if (handle <= XMEM_HANDLE_MAX || handle >= SR_OBJECT_MAX * 16u) {
+		return (struct xmem_object *)0;
+	}
+	obj = xmem_lookup_live(handle);
+	if (obj == (struct xmem_object *)0 || obj->pid != 0u ||
+	    (obj->type != KOS_XMEM_TYPE_RUNTIME && obj->type != KOS_XMEM_TYPE_SEGMENT) ||
+	    obj->count == 0u || obj->count > XMEM_MAX_PAGES ||
+	    obj->requested == 0u ||
+	    (obj->count < 8u && obj->requested > ((uint16_t)obj->count << KOS_DAT_PAGE_SHIFT))) {
+		return (struct xmem_object *)0;
+	}
+	for (i = 0u; i < obj->count; ++i) {
+		uint8_t page = (uint8_t)(obj->pages[i] - KOS_DAT_SRAM_FIRST);
+		if (page >= KOS_DAT_SRAM_PAGES || kos_page_owner[page] != KOS_PAGE_OWNER_NUCLEUS) {
+			return (struct xmem_object *)0;
 		}
 	}
-	return index;
+	return obj;
+}
+
+/**
+ * Return first unused object-table index in the supplied pool, or FFh. Does
+ * not reserve it; caller serializes lookup and publication.
+ */
+static uint8_t xmem_free_index(uint8_t index, uint8_t end)
+{
+	for (; index < end; ++index) {
+		if (xmem_table[index].used == 0u) {
+			return index;
+		}
+	}
+	return 0xFFu;
 }
 
 /**
@@ -144,11 +167,11 @@ static int xmem_take(uint8_t index, uint8_t pid, uint8_t count,
 	if (obj->gen >= XMEM_GENERATIONS) {
 		obj->gen = 1u;
 	}
-	obj->used = 1u;
-	obj->pid = pid;
+	obj->pid = index < XMEM_MAX_OBJECTS ? pid : 0u;
 	obj->count = count;
 	obj->requested = requested;
 	obj->seg = 0u;
+	obj->used = 1u;
 	return 0;
 }
 
@@ -162,7 +185,8 @@ static void xmem_drop(uint8_t index)
 {
 	struct xmem_object *obj = &xmem_table[index];
 
-	kos_pages_free(obj->pid, obj->pages, obj->count);
+	uint8_t allocator_pid = index < XMEM_MAX_OBJECTS ? obj->pid : KOS_PAGE_PID_NUCLEUS;
+	kos_pages_free(allocator_pid, obj->pages, obj->count);
 	obj->used = 0u;
 }
 
@@ -218,8 +242,8 @@ void kos_xmem_alloc(uint16_t block)
 	/* Phase 3: Reserve pages all-or-none and publish object metadata/handle; no
 	 * mapping or initialization.
 	 */
-	index = xmem_free_index();
-	if (size > limit || index == XMEM_MAX_OBJECTS ||
+	index = xmem_free_index(0u, XMEM_MAX_OBJECTS);
+	if (size > limit || index == 0xFFu ||
 	    xmem_take(index, pid, count, size) != 0) {
 		kos_syscall_error(KOS_ENOSPC);
 		return;
@@ -234,7 +258,7 @@ void kos_xmem_alloc(uint16_t block)
  * Loader-only segment allocation for supported pid/id/kind/zone/nonzero size.
  * Return zero, -EINVAL or -ENOSPC with nothing held on failure; on success
  * copy allocated page ids into writable pages (at least eight bytes,
- * common/stack across cold-set crossing). Store SEGMENT metadata; no
+ * common or stack storage across a CODE crossing). Store SEGMENT metadata; no
  * duplicate-id or full zone-fit validation here, because loader validates
  * rows. Segment pages live until process teardown.
  *
@@ -258,8 +282,8 @@ int kos_xmem_segment_alloc(uint8_t pid, uint8_t id, uint8_t kind,
 		return -KOS_EINVAL;
 	}
 	/* Phase 2: Allocate rounded segment pages; refusal holds no object. */
-	index = xmem_free_index();
-	if (index == XMEM_MAX_OBJECTS ||
+	index = xmem_free_index(0u, XMEM_MAX_OBJECTS);
+	if (index == 0xFFu ||
 	    xmem_take(index, pid,
 		      (uint8_t)((size >> KOS_DAT_PAGE_SHIFT) +
 				((size & (KOS_DAT_PAGE_SIZE - 1u)) != 0u)),
@@ -282,7 +306,7 @@ int kos_xmem_segment_alloc(uint8_t pid, uint8_t id, uint8_t kind,
 
 /**
  * Find first live segment with matching pid/id and write its table index to
- * nonnull index on success. Return borrowed cold row or NULL without touching
+ * nonnull index on success. Return borrowed manager row or NULL without touching
  * index. Caller validates pid before indexing process state later.
  */
 static struct xmem_object *xmem_segment_find(uint8_t pid, uint8_t id,
@@ -306,12 +330,10 @@ static struct xmem_object *xmem_segment_find(uint8_t pid, uint8_t id,
  * Return first view whose low live generation is zero, or KOS_VIEW_MAX. No
  * reservation or mapping occurs; serialized caller owns publication.
  */
-static uint8_t xmem_view_free(void)
+static uint8_t xmem_view_free(struct kos_view *views, uint8_t index, uint8_t end)
 {
-	uint8_t index;
-
-	for (index = 0u; index < KOS_VIEW_MAX; ++index) {
-		if ((kos_views[index].gen & KOS_VIEW_GEN_MASK) == 0u) {
+	for (; index < end; ++index) {
+		if ((views[index].gen & KOS_VIEW_GEN_MASK) == 0u) {
 			break;
 		}
 	}
@@ -322,12 +344,30 @@ static uint8_t xmem_view_free(void)
  * Compute next 1..7 generation from free view saved-last bits. Wrap is
  * intentional and not perpetual uniqueness; index is caller-validated.
  */
-static uint8_t xmem_view_gen(uint8_t index)
+static uint8_t xmem_view_gen(const struct kos_view *view)
 {
-	uint8_t gen = (uint8_t)(((kos_views[index].gen >> KOS_VIEW_LAST_SHIFT) &
+	uint8_t gen = (uint8_t)(((view->gen >> KOS_VIEW_LAST_SHIFT) &
 				 KOS_VIEW_GEN_MASK) + 1u);
 
 	return (gen > KOS_VIEW_GEN_MASK) ? 1u : gen;
+}
+
+static void xmem_view_publish(struct kos_view *view, uint8_t pid, uint8_t zone,
+			      uint8_t object, uint8_t entry, uint8_t count,
+			      uint8_t gen)
+{
+	view->pid = pid;
+	view->zone = zone;
+	view->below = 0u;
+	view->object = object;
+	view->entry = entry;
+	view->count = count;
+	view->gen = gen;
+}
+
+static void xmem_view_invalidate(struct kos_view *view)
+{
+	view->gen = (uint8_t)((view->gen & KOS_VIEW_GEN_MASK) << KOS_VIEW_LAST_SHIFT);
 }
 
 /**
@@ -376,7 +416,7 @@ int kos_xmem_code_view(uint8_t pid, uint8_t id)
 		return -KOS_EINVAL;
 	}
 	/* Phase 2: Refuse table exhaustion before any live descriptor publication. */
-	index = xmem_view_free();
+	index = xmem_view_free(kos_views, 0u, KOS_VIEW_MAX);
 	if (index == KOS_VIEW_MAX) {
 		return -KOS_ENOSPC;
 	}
@@ -388,14 +428,10 @@ int kos_xmem_code_view(uint8_t pid, uint8_t id)
 	for (i = 0u; i < width; ++i) {
 		view->pages[i] = (i < obj->count) ? obj->pages[i] : own[i];
 	}
-	gen = xmem_view_gen(index);
-	view->gen = (uint8_t)(gen | KOS_VIEW_OPEN | KOS_VIEW_CODE);
-	view->pid = pid;
-	view->zone = obj->zone;
-	view->below = 0u;
-	view->object = object;
-	view->entry = (uint8_t)(KOS_DAT_ENTRIES + first);
-	view->count = width;
+	gen = xmem_view_gen(view);
+	xmem_view_publish(view, pid, obj->zone, object,
+			  (uint8_t)(KOS_DAT_ENTRIES + first), width,
+			  (uint8_t)(gen | KOS_VIEW_OPEN | KOS_VIEW_CODE));
 	return (int)(uint8_t)((uint8_t)(index << 3) | gen);
 }
 
@@ -406,12 +442,12 @@ int kos_xmem_code_view(uint8_t pid, uint8_t id)
  * identity/ownership and no open mappings before release mode; no
  * DAT/activation unwind occurs.
  */
-static uint8_t xmem_views_drop(uint8_t index, uint8_t release)
+static uint8_t xmem_views_drop(struct kos_view *view, uint8_t count, uint8_t index,
+			       uint8_t release)
 {
-	struct kos_view *view = kos_views;
 	uint8_t i;
 
-	for (i = 0u; i < KOS_VIEW_MAX; ++i, ++view) {
+	for (i = 0u; i < count; ++i, ++view) {
 		if ((view->gen & KOS_VIEW_GEN_MASK) == 0u ||
 		    view->object != index) {
 			continue;
@@ -421,8 +457,7 @@ static uint8_t xmem_views_drop(uint8_t index, uint8_t release)
 				return 1u;
 			}
 		} else {
-			view->gen = (uint8_t)((view->gen & KOS_VIEW_GEN_MASK) <<
-					      KOS_VIEW_LAST_SHIFT);
+			xmem_view_invalidate(view);
 		}
 	}
 	return 0u;
@@ -471,14 +506,14 @@ void kos_xmem_free(uint16_t block)
 	/* Phase 2: Probe every referring view first; EBUSY preserves all descriptors and
 	 * object pages.
 	 */
-	if (xmem_views_drop(index, 0u) != 0u) {
+	if (xmem_views_drop(kos_views, KOS_VIEW_MAX, index, 0u) != 0u) {
 		kos_syscall_error(KOS_EBUSY);
 		return;
 	}
 	/* Phase 3: Invalidate prepared descriptors only after probe succeeds, then free
 	 * pages/row.
 	 */
-	(void)xmem_views_drop(index, 1u);
+	(void)xmem_views_drop(kos_views, KOS_VIEW_MAX, index, 1u);
 	xmem_drop(index);
 	kos_syscall_success(0);
 }
@@ -506,6 +541,7 @@ static void xmem_transfer(uint16_t block, uint8_t to_caller)
 	uint16_t length;
 	uint8_t page;
 	uint8_t left;
+	uint8_t pages[XMEM_MAX_PAGES];
 
 	/* Phase 1: Validate request and owned handle, preserving zero-length buffer
 	 * exception.
@@ -520,7 +556,7 @@ static void xmem_transfer(uint16_t block, uint8_t to_caller)
 	buffer = args->buffer;
 	if (obj == (struct xmem_object *)0 ||
 	    (length != 0u && !kos_syscall_buffer_ok(buffer, length)) ||
-	    args->offset_high >= 4u) {
+	    args->offset_high >= XMEM_IO_OFFSET_HIGH_LIMIT) {
 		kos_syscall_error(KOS_EINVAL);
 		return;
 	}
@@ -534,12 +570,13 @@ static void xmem_transfer(uint16_t block, uint8_t to_caller)
 	page = (uint8_t)((args->offset_high << 3) |
 			 (args->offset >> KOS_DAT_PAGE_SHIFT));
 	within = args->offset & (KOS_DAT_PAGE_SIZE - 1u);
-	if (page > obj->count ||
-	    (page == obj->count && (within != 0u || length != 0u))) {
+	/* A page past the object wraps the unsigned difference to 225..255. */
+	left = (uint8_t)(obj->count - page);
+	if (left > XMEM_MAX_PAGES ||
+	    (left == 0u && (within != 0u || length != 0u))) {
 		kos_syscall_error(KOS_EINVAL);
 		return;
 	}
-	left = (uint8_t)(obj->count - page);
 	if (left < 8u &&
 	    length > (uint16_t)(((uint16_t)left << KOS_DAT_PAGE_SHIFT) -
 				within)) {
@@ -549,11 +586,22 @@ static void xmem_transfer(uint16_t block, uint8_t to_caller)
 	/* Phase 3: Copy across stable object/caller page lists, then publish byte count;
 	 * no recoverable copy error.
 	 */
+	if (length == 0u) {
+		kos_syscall_success(0);
+		return;
+	}
+	/*
+	 * Capture the page-list suffix before copy hides manager DATA.
+	 * The nonempty transfer has page < obj->count, so left is 1..16.
+	 * Its copy-map index zero corresponds to the validated object page.
+	 */
+	__builtin_memcpy(pages, obj->pages + page, left);
+
 	if (to_caller != 0u) {
-		kos_pages_copy(obj->pages + page, within, kos_caller_map(),
+		kos_driver_copy(pages, within, kos_caller_map(),
 			       buffer, length);
 	} else {
-		kos_pages_copy(kos_caller_map(), buffer, obj->pages + page,
+		kos_driver_copy(kos_caller_map(), buffer, pages,
 			       within, length);
 	}
 	kos_syscall_success(length);
@@ -614,7 +662,7 @@ void kos_xmem_info(uint16_t block)
 	record[5] = 0u;
 	record[6] = obj->type;
 	record[7] = 0u;
-	kos_pages_copy((const uint8_t *)0, (uint16_t)record, kos_caller_map(),
+	kos_driver_copy((const uint8_t *)0, (uint16_t)record, kos_caller_map(),
 		       args->buffer, (uint16_t)sizeof(record));
 	kos_syscall_success(0);
 }
@@ -686,7 +734,7 @@ void kos_seg_info(uint16_t block)
 		}
 	}
 	/* Phase 4: Copy stable stack record to caller map and publish success. */
-	kos_pages_copy((const uint8_t *)0, (uint16_t)record, kos_caller_map(),
+	kos_driver_copy((const uint8_t *)0, (uint16_t)record, kos_caller_map(),
 		       args->buffer, (uint16_t)sizeof(record));
 	kos_syscall_success(0);
 }
@@ -765,7 +813,7 @@ static void kos_view_prepare(uint16_t block)
 		kos_syscall_error(KOS_EINVAL);
 		return;
 	}
-	index = xmem_view_free();
+	index = xmem_view_free(kos_views, 0u, KOS_VIEW_MAX);
 	if (index == KOS_VIEW_MAX) {
 		kos_syscall_error(KOS_ENOSPC);
 		return;
@@ -796,14 +844,10 @@ static void kos_view_prepare(uint16_t block)
 	/* Phase 5: Publish prepared generation, address/span and result id; DAT remains
 	 * untouched.
 	 */
-	gen = xmem_view_gen(index);
-	view->gen = gen;
-	view->pid = pid;
-	view->zone = (uint8_t)(zone + 1u);
-	view->below = 0u;
-	view->object = (uint8_t)(args->handle >> 4);
-	view->entry = (uint8_t)(KOS_DAT_ENTRIES + first);
-	view->count = width;
+	gen = xmem_view_gen(view);
+	xmem_view_publish(view, pid, (uint8_t)(zone + 1u),
+			  (uint8_t)(args->handle >> 4),
+			  (uint8_t)(KOS_DAT_ENTRIES + first), width, gen);
 	args->address = (uint16_t)(((uint16_t)first << KOS_DAT_PAGE_SHIFT) |
 				   within);
 	args->span = span;
@@ -840,7 +884,7 @@ static void kos_view_release(uint16_t block)
 		kos_syscall_error(KOS_EBUSY);
 		return;
 	}
-	view->gen = (uint8_t)((id & KOS_VIEW_GEN_MASK) << KOS_VIEW_LAST_SHIFT);
+	xmem_view_invalidate(view);
 	kos_syscall_success(0);
 }
 
@@ -1023,4 +1067,336 @@ uint8_t kos_xmem_page(uint16_t handle, uint8_t page, uint8_t pid)
 		return 0u;
 	}
 	return obj->pages[page];
+}
+
+/** Check a subspan without overflow, allowing empty one-past-end spans. */
+static uint8_t system_span_ok(uint16_t limit, uint16_t offset, uint16_t length)
+{
+	return offset <= limit && length <= limit - offset;
+}
+
+/** Require a direct operand to survive every system CODE or DATA remap. */
+static uint8_t system_buffer_ok(uint16_t address, uint16_t length)
+{
+	return address >= 0x2000u && address < 0x6000u && length <= 0x6000u - address;
+}
+
+/** Prepare a one-page DATA6 descriptor in the mutable system range. */
+static int system_prepare(struct kos_view *views, uint8_t object, uint16_t offset,
+			  uint16_t length, uint8_t *id)
+{
+	struct xmem_object *obj = &xmem_table[object];
+	struct kos_view *view;
+	uint8_t slot;
+	uint8_t gen;
+	uint8_t i;
+
+	if (length == 0u || !system_span_ok(obj->requested, offset, length) ||
+	    length > KOS_DAT_PAGE_SIZE - (offset & (KOS_DAT_PAGE_SIZE - 1u))) {
+		return -KOS_EINVAL;
+	}
+	slot = xmem_view_free(views, SR_PINNED_MAX, SR_VIEW_MAX);
+	if (slot == SR_VIEW_MAX) {
+		return -KOS_ENOSPC;
+	}
+	view = &views[slot];
+	gen = xmem_view_gen(view);
+	view->pages[0] = obj->pages[offset >> KOS_DAT_PAGE_SHIFT];
+	for (i = 1u; i < KOS_VIEW_PAGES; ++i) {
+		view->pages[i] = 0u;
+	}
+	xmem_view_publish(view, SR_OWNER, 3u, object, 6u, 1u, gen);
+	*id = (uint8_t)((slot << 3) | gen);
+	return 0;
+}
+
+/**
+ * Preflight retirement against visible and obscured descriptors and verify
+ * that each distinct backing page can actually be freed.
+ */
+static uint8_t system_retirable(struct kos_view *views, uint8_t index)
+{
+	const struct xmem_object *obj = &xmem_table[index];
+	uint8_t i;
+	uint8_t j;
+
+	if (obj->type != KOS_XMEM_TYPE_RUNTIME ||
+	    obj->count == 0u || obj->count > XMEM_MAX_PAGES ||
+	    xmem_views_drop(views, SR_VIEW_MAX, index, 0u) != 0u) {
+		return 0u;
+	}
+	for (i = 0u; i < obj->count; ++i) {
+		uint8_t page = (uint8_t)(obj->pages[i] - KOS_DAT_SRAM_FIRST);
+		if (page >= KOS_DAT_SRAM_PAGES ||
+		    kos_page_owner[page] != KOS_PAGE_OWNER_NUCLEUS) {
+			return 0u;
+		}
+		for (j = 0u; j < i; ++j) {
+			if (obj->pages[i] == obj->pages[j]) {
+				return 0u;
+			}
+		}
+	}
+	return 1u;
+}
+
+/** Invalidate views on a preflighted row before freeing its pages. */
+static void kos_xmem_system_retire(struct kos_view *views, uint8_t index)
+{
+	(void)xmem_views_drop(views, SR_VIEW_MAX, index, 1u);
+	xmem_drop(index);
+}
+
+/** Recheck the stable owner word and previous handle before publication. */
+static uint8_t kos_xmem_system_expected(const struct kos_xmem_system_request *req,
+				 const struct xmem_object *old)
+{
+	return *req->owner == req->expected &&
+	       (old == (const struct xmem_object *)0 ||
+		system_lookup(req->expected) == old);
+}
+
+/** Publish the prepared handle to the caller's stable word. */
+static void kos_xmem_system_publish(volatile uint16_t *owner, uint16_t handle)
+{
+	*owner = handle;
+}
+
+/**
+ * Stage a replacement beside the previous object and publish only after the
+ * new descriptor and old retirement are preflighted.
+ *
+ * Phase 1 validates spans and borrowed sources. Phase 2 allocates and fills
+ * new backing using stack page lists. Phase 3 prepares the view, verifies
+ * ownership, and either publishes then retires or discards staging.
+ */
+static int system_replace(struct kos_view *views,
+			  struct kos_xmem_system_request *req)
+{
+	struct xmem_object *old = system_lookup(req->expected);
+	uint8_t old_index = (uint8_t)(req->expected >> 4);
+	uint8_t index;
+	uint8_t view;
+	uint8_t src[XMEM_MAX_PAGES];
+	uint8_t dst[XMEM_MAX_PAGES];
+	uint8_t i;
+	int result;
+	uint8_t count = (uint8_t)((req->size + KOS_DAT_PAGE_SIZE - 1u) >>
+				  KOS_DAT_PAGE_SHIFT);
+
+	/* Phase 1: Validate stable storage and all source and destination spans. */
+	if (!system_buffer_ok((uint16_t)req->owner, 2u) || *req->owner != req->expected ||
+	    (old == (struct xmem_object *)0 && req->expected != 0u) ||
+	    req->size == 0u || req->size > KOS_XMEM_MAX_OBJECT ||
+	    req->preserve > req->size ||
+	    req->preserve > (old == (struct xmem_object *)0 ? 0u : old->requested) ||
+	    req->header_length > req->size ||
+	    (req->header_length != 0u &&
+	      !system_buffer_ok((uint16_t)req->header, req->header_length)) ||
+	    !system_span_ok(req->size, req->append_offset, req->append)) {
+		return -KOS_EINVAL;
+	}
+	if (req->append != 0u) {
+		if (req->source_count == 0u || req->source_count > 7u ||
+		    !system_buffer_ok((uint16_t)req->source, req->source_count) ||
+		    !system_span_ok((uint16_t)req->source_count << KOS_DAT_PAGE_SHIFT,
+				    req->source_offset, req->append)) {
+			return -KOS_EINVAL;
+		}
+		for (i = 0u; i < req->source_count; ++i) {
+			if (req->source[i] >= KOS_DAT_ROM_PAGES) {
+				return -KOS_EINVAL;
+			}
+		}
+	}
+	/* Phase 2: Fill new backing without changing the old row. */
+	index = xmem_free_index(XMEM_MAX_OBJECTS + SR_BOOT_OBJECTS, SR_OBJECT_MAX);
+	if (index == 0xFFu || xmem_take(index, KOS_PAGE_PID_NUCLEUS, count, req->size) != 0) {
+		return -KOS_ENOSPC;
+	}
+	xmem_table[index].type = KOS_XMEM_TYPE_RUNTIME;
+	xmem_table[index].flags = 0u;
+	for (i = 0u; i < count; ++i) {
+		dst[i] = xmem_table[index].pages[i];
+	}
+	kos_driver_zero(dst, 0u, req->size);
+	if (req->preserve != 0u) {
+		for (i = 0u; i < old->count; ++i) {
+			src[i] = old->pages[i];
+		}
+		kos_driver_copy(src, 0u, dst, 0u, req->preserve);
+	}
+	if (req->header_length != 0u) {
+		kos_driver_copy((const uint8_t *)0, (uint16_t)req->header,
+				dst, 0u, req->header_length);
+	}
+	if (req->append != 0u) {
+		for (i = 0u; i < req->source_count; ++i) {
+			src[i] = req->source[i];
+		}
+		kos_driver_copy(src, req->source_offset, dst, req->append_offset, req->append);
+	}
+	/* Phase 3: Prepare and preflight retirement before publishing the owner. */
+	result = system_prepare(views, index, 0u, 1u, &view);
+	if (result != 0) {
+		goto rollback;
+	}
+	if (old != (struct xmem_object *)0 && !system_retirable(views, old_index)) {
+		result = -KOS_EBUSY;
+		goto rollback;
+	}
+	if (!kos_xmem_system_expected(req, old)) {
+		result = -KOS_EINVAL;
+		goto rollback;
+	}
+	/* The rest is serialized foreground publication and non-failing retirement. */
+	kos_xmem_system_publish(req->owner, ((uint16_t)index << 4) | xmem_table[index].gen);
+	if (old != (struct xmem_object *)0) {
+		kos_xmem_system_retire(views, old_index);
+	}
+	req->view = view;
+	return 0;
+
+rollback:
+	kos_xmem_system_retire(views, index);
+	return result;
+}
+
+/**
+ * Run a management request under admitted manager CODE and DATA.
+ * Validate the handle before read, preparation, release or retirement.
+ * Public syscall dispatch has its own entry path before this frame.
+ *
+ * Implementation walkthrough:
+ * 1. Route replacement through staging and owner publication.
+ * 2. Resolve the selected object before checking operation-specific bounds.
+ * 3. Copy through stable page lists, prepare/release a view, or preflight
+ *    retirement before clearing the owner and freeing pages.
+ */
+static int system_manage(struct kos_xmem_system_request *req)
+{
+	struct kos_view *views = kos_system_views();
+	uint8_t index;
+	struct xmem_object *obj;
+	struct kos_view *view;
+	uint8_t map[XMEM_MAX_PAGES];
+	uint8_t i;
+	int rc;
+
+	/* Phase 1: Replacement has its own old-plus-new lifetime. */
+	if (req->op == KOS_XMEM_SYSTEM_REPLACE) {
+		return system_replace(views, req);
+	}
+	if (req->op == KOS_XMEM_MANAGER_PROCESS_RELEASE) {
+		if (req->view >= PROCESS_TABLE_SIZE) {
+			return -KOS_EINVAL;
+		}
+		kos_view_release_process(req->view);
+		kos_xmem_release_process(req->view);
+		return 0;
+	}
+	if (req->op == KOS_XMEM_MANAGER_SEGMENT_ALLOC) {
+		return kos_xmem_segment_alloc(req->view, (uint8_t)req->expected,
+			(uint8_t)(req->offset >> 8), (uint8_t)req->offset, req->size, req->buffer);
+	}
+	if (req->op == KOS_XMEM_MANAGER_CODE_VIEW) {
+		return kos_xmem_code_view(req->view, (uint8_t)req->expected);
+	}
+	if (req->op == KOS_XMEM_MANAGER_PERSONALITY_MAP) {
+		const struct kos_personality_page *list =
+			(const struct kos_personality_page *)req->source;
+
+		for (i = 0u; i < KOS_PERSONALITY_PAGES; ++i) {
+			uint8_t page = kos_xmem_page(list[i].handle, list[i].page, req->view);
+
+			if (page == 0u || list[i].reserved != 0u) {
+				return -KOS_EINVAL;
+			}
+			req->buffer[i] = page;
+		}
+		return 0;
+	}
+	if (req->op == KOS_XMEM_MANAGER_HANDLER_CLOSE) {
+		if (req->view >= PROCESS_TABLE_SIZE) {
+			return -KOS_EINVAL;
+		}
+		kos_view_handler_close(req->view);
+		return 0;
+	}
+	/* Phase 2: Resolve the live row before reading or mutating it. */
+	index = (uint8_t)(req->expected >> 4);
+	obj = system_lookup(req->expected);
+	if (obj == (struct xmem_object *)0) {
+		return -KOS_EINVAL;
+	}
+	/* Phase 3: Check the requested operation before publishing any result. */
+	switch (req->op) {
+	case KOS_XMEM_SYSTEM_READ:
+		if (!system_span_ok(obj->requested, req->offset, req->length) ||
+		    (req->length != 0u &&
+		     !system_buffer_ok((uint16_t)req->buffer, req->length))) {
+			return -KOS_EINVAL;
+		}
+		if (req->length == 0u) {
+			return 0;
+		}
+		for (i = 0u; i < obj->count; ++i) {
+			map[i] = obj->pages[i];
+		}
+		kos_driver_copy(map, req->offset, (const uint8_t *)0,
+				(uint16_t)req->buffer, req->length);
+		return 0;
+	case KOS_XMEM_SYSTEM_PREPARE:
+		rc = system_prepare(views, index, req->offset, req->length, &req->view);
+		if (rc == 0) {
+			req->buffer = (uint8_t *)(0xC000u |
+				(req->offset & (KOS_DAT_PAGE_SIZE - 1u)));
+		}
+		return rc;
+	case KOS_XMEM_SYSTEM_RELEASE:
+		i = req->view >> 3;
+		if (i < SR_PINNED_MAX || i >= SR_VIEW_MAX) {
+			return -KOS_EINVAL;
+		}
+		view = &views[i];
+		if ((req->view & KOS_VIEW_GEN_MASK) == 0u ||
+		    (view->gen & KOS_VIEW_GEN_MASK) != (req->view & KOS_VIEW_GEN_MASK) ||
+		    view->object != index || view->pid != SR_OWNER) {
+			return -KOS_EINVAL;
+		}
+		if ((view->gen & KOS_VIEW_OPEN) != 0u) {
+			return -KOS_EBUSY;
+		}
+		xmem_view_invalidate(view);
+		return 0;
+	case KOS_XMEM_SYSTEM_FREE:
+		if (req->owner != (volatile uint16_t *)0 &&
+		    (!system_buffer_ok((uint16_t)req->owner, 2u) || *req->owner != req->expected)) {
+			return -KOS_EINVAL;
+		}
+		if (!system_retirable(views, index)) {
+			return -KOS_EBUSY;
+		}
+		if (req->owner != (volatile uint16_t *)0) {
+			kos_xmem_system_publish(req->owner, 0u);
+		}
+		kos_xmem_system_retire(views, index);
+		return 0;
+	default:
+		return -KOS_EINVAL;
+	}
+}
+
+/**
+ * Dispatch a gate-admitted XMEM request. Public syscalls publish their own
+ * result and need no system-view lookup or management scratch frame.
+ * Other selectors retain the native manager's return and ownership rules.
+ */
+int kos_xmem_system_manage(struct kos_xmem_system_request *req)
+{
+	if (req->op == KOS_XMEM_MANAGER_DISPATCH) {
+		kos_xmem_dispatch(req->view, req->offset);
+		return 0;
+	}
+	return system_manage(req);
 }

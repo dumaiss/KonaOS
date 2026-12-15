@@ -318,6 +318,13 @@ sys_event_unwind:
 ; The IRQ executive's dispatcher (kernel/irq/irq.c's role): count the
 ; source, record the context, and let CTC3 post the event when armed.
 _irq_dispatch::
+	ld	de,(t_irq_probe)
+	ld	a,d
+	or	e
+	jr	z,t_irq_default
+	push	de
+	ret
+t_irq_default:
 	ld	a,(KOS_DAT_CONTROL)
 	ld	(t_irq_control),a
 	ld	a,(irq_saved_context)
@@ -494,6 +501,8 @@ t_irq_value::
 	.ds	1
 t_irq_count::
 	.ds	7
+t_irq_probe::
+	.ds	2
 t_post_on_irq::
 	.ds	1
 t_rt_count::

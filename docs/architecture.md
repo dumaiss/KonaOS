@@ -15,7 +15,7 @@ This document explains how KonaOS works: how it starts, uses memory, runs progra
 | [filesystem.md](filesystem.md) | File and directory operations, filesystem behaviour and reader interfaces. |
 | [personalities.md](personalities.md) | Whole-machine takeover, destination image requirements and compatibility boundaries. |
 | [exe-format.md](exe-format.md) | executable records, primary images, CODE/DATA segments, zones and loading. |
-| [module-format.md](module-format.md) | MOD driver records, persistent domains, tiers, dependencies and publications. |
+| [module-format.md](module-format.md) | Linked driver bindings, dependencies and publications. |
 | [romfs-format.md](romfs-format.md) | Recovery-store records, directory validation and physical-page layout. |
 | [sdk.md](sdk.md) | program structure, public SDK interfaces, library selection and the standalone SDK. |
 | [gfx-sdk.md](gfx-sdk.md) | Graphics ownership, drawing, image transfer and backend constraints. |
@@ -65,7 +65,7 @@ Compatibility environments such as CP/M do not define the kernel. The [personali
 1. **KonaOS owns the machine while the system is running.** The nucleus sets up CPU and interrupt state, page-zero entries, DAT mappings, transition stacks and entry paths into resident code. Programs and drivers use their defined interfaces rather than depending on private kernel layouts. For direct device access, a program first asks the system for ownership, then lets its SDK backend operate the hardware. Programs are trusted to follow these rules; there is no hardware sandbox.
 2. **Precompute work when the host has the necessary information.** Driver placement, endpoint numbering, dependency resolution, device publications, executable geometry and recovery-store layout are prepared and checked during the build. At runtime, the target checks what it loads, allocates resources and sets up mappings. Doing the planning on the host keeps this work manageable on the Z80. If initialization fails partway through, some resources or services may already be in place.
 3. **Build mechanisms for the execution model the machine actually uses.** Synchronous execution needs saved parent continuations and resource ownership, not a general task scheduler. Typed endpoints and IPC provide modular interfaces across changing mappings. IRQ, NMI and event paths still require explicit rules for shared state, reentrancy, stacks and code visibility.
-4. **Keep track of resident memory.** KonaOS divides nucleus code among fixed regions, cold sets and common memory; resident drivers occupy separately planned tiers and domains. [Residency configuration](../config/residency.json), the linker and host tools check that each part fits in its assigned space. Common memory holds only code and state that must survive mapping changes. Capacity decisions follow these regions and their measured use. See [memory and residency](memory.md) for the actual budgets.
+4. **Keep track of resident memory.** KonaOS divides nucleus code among fixed regions, mapped CODE groups and common memory; resident drivers use prepared CODE views and canonical DATA objects. [Residency configuration](../config/residency.json), the linker and host tools check that each part fits in its assigned space. Common memory holds only code and state that must survive mapping changes. Capacity decisions follow these regions and their measured use. See [memory and residency](memory.md) for the actual budgets.
 5. **Keep the simple program model simple.** A process has seven primary 8 KiB pages below the shared common page. A program that fits its primary image need not declare zones, open extended-memory views or enter additional CODE segments. Programs that use those facilities explicitly accept their placement, lifetime and permanent-stack constraints. The [EXE format](exe-format.md) defines the startup, image, BSS and stack reservations within that address space.
 6. **Platform describes the machine; executable components operate it.** Machine constants and build configuration belong in `platform/zephyr80/`. Bootstrap code belongs in `boot/`, mapping and execution mechanisms in `kernel/`, and active device behaviour in `drivers/`. A mechanism remains kernel code even when it is specific to the Zephyr-80.
 7. **The ABI is separate from the compiler ABI.** selectors, argument records, registers and errors are defined by KonaOS. SDK glue translates ordinary C calls into that [ABI](abi.md); SDCC's calling convention alone is not the operating-system interface. Internal C calls and explicitly defined driver bootstrap callbacks have their own calling conventions.
@@ -86,7 +86,7 @@ The table identifies both implementation responsibilities and the boundaries bet
 | [kernel/ipc/](../kernel/ipc/) | Endpoint dispatch, call frames and descriptor copy paths. | Owns call-frame and descriptor mechanisms; providers implement protocol operations. |
 | [kernel/irq/](../kernel/irq/) | Interrupt entry, dispatch and source control. | Owns interrupt entry and dispatch; drivers handle their devices after dispatch. |
 | [kernel/lib/](../kernel/lib/) | Small shared nucleus helpers. | Shared nucleus implementation support, not a public SDK interface. |
-| [kernel/memory/](../kernel/memory/) | DAT mapping operations, page allocation and copying, cold-set veneers, prepared views and CODE activations. | Owns safe mapping transitions, including instruction and stack reachability. Nucleus assembly uses [map_ops.inc](../kernel/memory/map_ops.inc) for its mapping operations. |
+| [kernel/memory/](../kernel/memory/) | DAT mapping operations, page allocation and copying, native crossing gates, prepared views and CODE activations. | Owns safe mapping transitions, including instruction and stack reachability. Nucleus assembly uses [map_ops.inc](../kernel/memory/map_ops.inc) for its mapping operations. |
 | [kernel/process/](../kernel/process/) | Process records, executable preparation and launch. | Owns process resources and saved execution continuations. |
 | [kernel/romfs/](../kernel/romfs/) | Recovery-store reading and page-copy staging. | Owns the target recovery-store reader; binary records belong to `formats/include/`. |
 | [kernel/runtime/](../kernel/runtime/) | Compiler helper routines. | Owns nucleus compiler support; compiler conventions do not define the ABI. |
@@ -102,7 +102,7 @@ The table identifies both implementation responsibilities and the boundaries bet
 | [platform/zephyr80/private/](../platform/zephyr80/private/) | Nucleus-only machine definitions. | Nucleus-only machine definitions; safe mapping routines remain kernel code. |
 | [systems/](../systems/) | System-image selections and boot policy. | Owns image composition and boot-policy selections, not subsystem implementation. |
 | [config/](../config/) | Residency and SDK configuration. | Owns build-time residency and SDK configuration. |
-| [linker/](../linker/) | Linker scripts. | Owns link-layout declarations; runtime mapping operations remain kernel code. |
+| [config/residency.json](../config/residency.json) | Kernel placement declarations. | Owns object and area placement. The kernel link derives addresses from compiled contributions. |
 | [mk/kos.mk](../mk/kos.mk) | Application build rules shared with the standalone SDK. | Owns the application build rules used both in-tree and by the standalone SDK. |
 | [user/](../user/) | Shell, monitor and program support. | Programs use public interfaces and their own libraries; kernel and driver private headers are not application APIs. |
 | [user/sdk/](../user/sdk/) | Public libraries, headers, template and examples. | Owns application-facing wrappers and libraries; ABI declarations remain in `abi/kos/`. |
@@ -144,7 +144,7 @@ The CPU puts a 16-bit address on its bus. With translation enabled, the top thre
 flowchart TB
     subgraph Contexts["Logical address spaces"]
         direction LR
-        System["System context<br/>0000h–1FFFh: system/lent page 0<br/>2000h–5FFFh: fixed nucleus<br/>6000h–9FFFh: cold pair or driver<br/>A000h–BFFFh: source window/driver<br/>C000h–DFFFh: destination window/driver<br/>E000h–FFFFh: common page FFh"]
+        System["System context<br/>0000h–1FFFh: system/lent page 0<br/>2000h–5FFFh: fixed nucleus<br/>6000h–9FFFh: prepared CODE or transient copy<br/>A000h–BFFFh: prepared DATA5 or copy source<br/>C000h–DFFFh: prepared DATA6 or copy destination<br/>E000h–FFFFh: common page FFh"]
         Working["Working context<br/>0000h–1FFFh: process low page<br/>2000h–5FFFh: primary or zone<br/>6000h–9FFFh: primary or zone<br/>A000h–BFFFh: primary or zone<br/>C000h–DFFFh: primary or zone<br/>E000h–FFFFh: common page FFh"]
     end
     classDef addressMap text-align:left,white-space:nowrap,min-width:340px;
@@ -158,7 +158,7 @@ flowchart TB
 
 The DAT holds both sets of eight entries. Selecting a context changes which eight are used together. Editing an entry changes the page visible in that region when its context is selected. Both contexts keep their highest region on the same SRAM page. A gate executing there can switch contexts and still fetch its next instruction. Low page-zero stubs at the Z80's fixed entry addresses forward system calls, view changes and NMI into code that survives the transition. The remainder of the two address spaces can serve substantially different purposes.
 
-Each process has a **home image**, the list of its seven primary pages followed by common. An active zone can temporarily replace some entries. The system context can likewise lend page zero, select a cold set, run a driver or expose source and destination pages for copying. A copy across a physical page boundary must advance to the next page from the owner's list. Adjacent logical bytes need not belong to adjacent physical pages.
+Each process has a **home image**, the list of its seven primary pages followed by common. An active zone can temporarily replace some entries. The system context can likewise lend page zero, select a prepared CODE view, run a driver or expose source and destination pages for copying. A copy across a physical page boundary must advance to the next page from the owner's list. Adjacent logical bytes need not belong to adjacent physical pages.
 
 Software mirrors record the intended DAT entries. A mapper writes the mirror **before** issuing the corresponding hardware OUT. An NMI can fall between those instructions, so matching mirrors do not necessarily mean that the pending hardware write has happened. Partial changes invalidate the identity used to skip redundant full working-image loads. Once all entries are written, the loader can record which image is in place. Even a correct final map is unsafe if the transition temporarily removes the executing instruction, a datum needed for the next step, or the stack holding the return address. The design of every gate follows from that constraint.
 
@@ -229,13 +229,13 @@ The early console remains the [panic output path](../kernel/panic.c) when the no
 flowchart TB
     Reset["Reset: ROM in pass mode<br/>Fetch at zero; no usable SRAM stack"]
     Reset --> Translation["Enable translation<br/>Keep executing ROM page at logical zero"]
-    Translation --> Copy["Copy ROM into SRAM<br/>Fixed nucleus, cold sets and common image"]
+    Translation --> Copy["Copy ROM into SRAM<br/>Fixed nucleus, movable CODE and common image"]
     Copy --> Vectors["Build low vectors<br/>Construct writable system page zero"]
     Vectors --> Common["Jump into common SRAM<br/>Finish maps and mirrors; select system; set SP"]
     Common --> Runtime["Start C runtime<br/>Copy initialized data; clear designated BSS"]
     Runtime --> Nucleus["Initialize nucleus<br/>Reserve pages; initialize events, RT route and IRQs"]
     Nucleus --> ROMFS["Validate ROMFS<br/>Admit recovery directory before consuming it"]
-    ROMFS --> Drivers["Process drivers.man<br/>Load domain pages; publish services; run boot/init"]
+    ROMFS --> Drivers["Process drivers.man<br/>Install linked bindings; publish services; run boot/init"]
     Drivers --> Shell["Launch shell.exe<br/>Enter process in its working map"]
 ```
 
@@ -247,26 +247,26 @@ A corrupt ROMFS or a required driver initialization failure stops normal boot. P
 
 ## 4. Where nucleus and driver instructions execute
 
-Fixed nucleus pages remain visible in the system context while the two middle regions change roles. Frequent crossing code, bookkeeping and operations that change the windows themselves belong here or in common. Less frequently needed loader and namespace code occupies **cold sets**. Two physical page pairs can link to execute at the same logical addresses. A fixed veneer saves the old pair and return information, selects the callee's pair and transfers control. On return the veneer restores the predecessor before resuming the caller. A pointer into the departing pair loses its meaning for the duration of the call. Data needed across it must travel in stable storage.
+Fixed nucleus pages remain visible in the system context while the two middle regions change roles. Frequent crossing code, bookkeeping and operations that change the windows themselves belong here or in common. The native manager and diagnostic/RT policy use prepared CODE views. Each fixed gate admits the reachable stack and required views before selecting the callee, and restores the predecessor before resuming its caller. A pointer into a departing view loses its meaning during the call. Data needed across a crossing must be in stable storage. See [Memory](memory.md#native-manager-calls) for the mapped paths and remaining integration boundaries.
 
 ```mermaid
 flowchart TB
     App["Application<br/>Working map; process SP"] --> Gate["Common gate<br/>Shared code and stack"]
     Gate --> Dispatch["Nucleus<br/>System context; fixed dispatch"]
-    Dispatch --> Veneer["Fixed veneer"]
-    Veneer --> Cold["Cold set"]
-    Cold --> ColdReturn["Restore predecessor cold pair"]
-    ColdReturn --> Dispatch
-    Dispatch --> Install["Install driver domain<br/>Switch to fixed driver SP"]
+    Dispatch --> PolicyGate["Fixed CODE gate"]
+    PolicyGate --> Policy["Prepared nucleus group"]
+    Policy --> PolicyReturn["Restore captured predecessor"]
+    PolicyReturn --> Dispatch
+    Dispatch --> Install["Admit required DATA and CODE<br/>Switch to fixed driver SP for outer call"]
     Install --> Driver["Resident driver dispatch"]
     Driver -->|"When needed"| Callback["Fixed/common callbacks"]
     Callback --> Driver
-    Driver --> Restore["Restore system windows"]
+    Driver --> Restore["Restore predecessor mappings"]
     Restore --> Return["Shared return gate"]
     Return --> Resume["Application resumes<br/>Same map and SP"]
 ```
 
-A driver endpoint shares the processor with its caller. Its hot code and data occupy system entries 3–6 during dispatch. Those entries displace the cold and copy windows. A driver callback that needs to copy bytes must run from code that remains reachable as those windows change, using a safe stack and restoring the windows before returning to driver code. An ordinary call into displaced cold code would fetch unrelated instructions. This is why an internal nucleus service available to a cold routine is not automatically a service a driver can invoke. The driver bootstrap provides callbacks whose code stays reachable during these operations.
+A driver endpoint selects a prepared CODE view in system entries 3 and 4. Its linked binding also selects any required canonical DATA in entries 5 and 6. Nested driver calls may reuse DATA already mapped by the caller. A call that needs to add a DATA page can do so only with its live stack in stable memory. The fixed callback table stays reachable during dispatch. Copy callbacks use a stable stack while they temporarily map source and destination pages, then restore the interrupted mappings.
 
 The outermost driver call uses the fixed driver stack. IRQ handling has its own fixed ISR stack and a common transition area. A foreground process owns its permanent stack, including any retained event frame. These separate stacks allow the system to restore a suspended computation even when an intervening handler temporarily gives its old logical addresses another meaning.
 
@@ -365,6 +365,15 @@ flowchart LR
 
 The entry point, process stack, low syscall data, veneers, event handlers and their required code and data stay permanent. Syscalls and IRQs preserve the exact interrupted mapping. An event handler cannot enter CODE or close an interrupted DATA view. Its own scoped DATA views can be unwound on event return. A runtime object with an open referring view refuses free. Freeing an eligible runtime object invalidates its prepared descriptors. Loader segments remain owned until process exit. Handles and cookies have wrapping identities, so a saved stale value cannot be treated as permanently unique.
 
+The native system execution path also distinguishes prepared descriptors
+from current activations. Its fixed gates maintain system-bank slots 1–2
+through CODE and DATA remaps. The corresponding working-bank slots 9–10
+belong to the application image. A working-selected root uses common code
+to select system before fetching nucleus code. The system manager and its
+metadata may be displaced during ordinary prepared-view execution.
+See [native system views](memory.md#native-system-views) for pool membership,
+activation bounds, replacement and linked bootstrap inputs.
+
 ### Crossing and transfer costs
 
 At 10 MHz, one Z80 T-state is 0.1 microsecond. The following CPU costs use the simulator's peripheral peers with maskable interrupts disabled. Raw service measurements span `RST 30h` through return; SDK measurements include their probe wrapper through return. Device waits follow the peer model, so these figures describe CPU paths rather than physical card or controller latency.
@@ -412,7 +421,7 @@ Synchronous IPC lets the nucleus lend a bounded buffer and know when to take it 
 sequenceDiagram
     participant App as Application
     participant Kernel as Nucleus
-    participant Driver as Driver domain
+    participant Driver as Prepared driver
     participant Copy as Fixed callback
     App->>App: Fill request and buffer direction/range
     App->>Kernel: CALL handle
@@ -461,7 +470,7 @@ Raw SDK calls issue one request. Buffered streams and explicit loops arrange lar
 
 A device can require attention while a child is running, while a zone is open or while the nucleus is servicing a request. KonaOS uses three execution paths with different entry conditions and budgets.
 
-**A maskable IRQ services hardware.** In IM2 the device-supplied vector selects an entry through a table in common memory. The interrupt source is claimed by a driver so dispatch can find a handler and its domain. An unexpected interrupt or an unclaimed source contributes diagnostic state for the monitor. The transition path preserves the interrupted registers, including alternate state, stack and mapping. The executive uses the fixed ISR stack, maps the owning driver's domain and invokes its installed handler. Drivers can acknowledge hardware and post a notification. They cannot borrow foreground copy scratch during this interruption. Dispatch is non-nested. It restores displaced pages, registers and SP and ends the ordinary enabled path with adjacent EI/RETI. If the interrupted program was displaying object B, it returns to B even if its primary page for that address belongs to a different allocation.
+**A maskable IRQ services hardware.** In IM2 the device-supplied vector selects an entry through a table in common memory. The interrupt source is claimed by a driver so dispatch can find a handler and its prepared mapping. An unexpected interrupt or an unclaimed source contributes diagnostic state for the monitor. The transition path preserves the interrupted registers, including alternate state, stack and mapping. The executive uses the fixed ISR stack, forces the owning handler's prepared mapping and invokes its installed handler. Drivers can acknowledge hardware and post a notification. They cannot borrow foreground copy scratch during this interruption. Dispatch is non-nested. It restores displaced pages, registers and SP and ends the ordinary enabled path with adjacent EI/RETI. If the interrupted program was displaying object B, it returns to B even if its primary page for that address belongs to a different allocation.
 
 **An event delivers work to a process.** The application subscribes on a handle and supplies a permanent handler through the SDK trampoline. A driver may post multiple occurrences while delivery is deferred. Pending/missed state coalesces occurrences and counters can saturate. At an eligible foreground boundary, the nucleus retains an event frame on the permanent process stack and enters the trampoline. The SDK preserves its designated low marshaling state while the handler runs. EVENT_RETURN unwinds handler-scoped views and resumes the interrupted computation or delivers pending work. The frame itself occupies 22 bytes before handler stack growth. The handler and everything it calls must stay mapped, and it must take care with library scratch storage shared with the interrupted code. Event delivery supplies neither an independent thread nor an exact sample clock.
 
@@ -471,13 +480,13 @@ For PCM audio the foreground reads compressed data, decodes it and publishes onl
 
 ### One interruption, two address spaces
 
-Consider a foreground service operation that has entered the nucleus and is using a system window to access an application buffer. At that instant an enabled maskable interrupt arrives from a device whose handler is in the driver domain. The window contents at the interruption are not necessarily the nucleus's normal cold-set contents, nor are they necessarily those of the driver that owns the IRQ.
+Consider a foreground service operation that has entered the nucleus and is using a system window to access an application buffer. At that instant an enabled maskable interrupt arrives from a device whose handler needs its own prepared mapping. The window contents at the interruption are not necessarily the nucleus's loader home pages, nor are they necessarily those of the driver that owns the IRQ.
 
 ```mermaid
 flowchart TB
     Foreground["Foreground operation<br/>System map S; SP holds foreground continuation"]
     Foreground -->|"IRQ"| Common["Common transition<br/>Retain interrupted state"]
-    Common --> Handler["ISR stack and owning driver domain<br/>Acknowledge device; optionally post event"]
+    Common --> Handler["ISR stack and prepared handler map<br/>Acknowledge device; optionally post event"]
     Handler --> Restore["Restore S, interrupted SP and registers"]
     Restore -->|"RETI"| Resume["Foreground operation continues"]
 ```
@@ -486,7 +495,7 @@ The handler cannot treat the windows that it displaced as scratch that belongs t
 
 If the interrupt posted an event, the event and the IRQ have different continuations. Hardware service is complete when the IRQ path returns. Application work can be delivered only at an appropriate foreground boundary and consumes space on the application's permanent stack, not the ISR stack. Multiple notifications can accumulate before then. The application should interpret the delivered count as pending work rather than as a series of precisely timed calls.
 
-The real-time route solves a different problem. An audio sample may be due even while the foreground is updating a DAT entry or while maskable interrupts are disabled. It cannot wait for the event mechanism. Its NMI handler must be able to run without selecting either another driver domain or another application's pages. The fixed/common residency constraints thus become stricter as the timing requirement becomes more immediate.
+The real-time route solves a different problem. An audio sample may be due even while the foreground is updating a DAT entry or while maskable interrupts are disabled. It cannot wait for the event mechanism. Its NMI handler must be able to run with the interrupted mapping intact. The fixed/common residency constraints thus become stricter as the timing requirement becomes more immediate.
 
 | Execution path | Work appropriate to the path | Work to keep out of the path |
 |---|---|---|
@@ -498,7 +507,7 @@ The boundaries matter when choosing where to place a playback routine, an event 
 
 ## 11. Resident drivers and hardware ownership
 
-A driver MOD contains preplaced segments, endpoints, dependencies and publications. The loader allocates persistent domain backing, copies initialized bytes, clears declared BSS and installs endpoint/publication records. A boot entry can use the low boot mapping. Hot initialization receives callbacks and resolved dependencies. A driver that keeps dependency information copies it out of the reused bootstrap array. Normal operation retains hot code and device state for the life of the system. Releasing an application handle gives the driver an opportunity to restore hardware policy. It does not unload the module.
+A driver MOD contains linked entry bindings, endpoints, dependencies and publications. Reset installs CODE and canonical object backing. The loader publishes endpoints and invokes boot entries and initialization in their prepared mappings. Initialization receives callbacks and resolved dependencies. A driver that keeps dependency information copies it out of the reused bootstrap array. Normal operation retains driver code and device state for the life of the system. Releasing an application handle gives the driver an opportunity to restore hardware policy. It does not unload the module.
 
 | Service | What happens behind the interface |
 |---|---|
@@ -514,11 +523,11 @@ Exclusive VIDEO, SOUND or SERIAL binding lets a client obtain the information re
 
 ### Driver images, bootstrap and composition
 
-A MOD is a prelinked load plan. Its `KMOD` header is followed by segment, endpoint, dependency and publication tables, then payloads. Segment records distinguish hot code, boot code, I/O state, bulk storage and mapped low storage. Each records its linked base, initialized bytes and BSS extent. Endpoint records name dispatch entries; dependency records carry resolved peer numbers; publications connect names and protocol types to endpoint/object pairs. The [MOD reference](module-format.md) defines their exact representation.
+A MOD file carries a `KDRV` binding record for a driver linked into the selected image. Its header identifies the linked boot and init entries, their prepared CODE and DATA views, and any bulk backing. The endpoint, dependency and publication tables bind dispatch entries, resolved peer numbers and named objects to the same checked link. Reset installs the linked bytes and reserves their backing pages. The [driver binding reference](module-format.md) defines the records and their link-generation digest.
 
 The host resolves the selected driver set before boot. Required dependencies must resolve in the configured order; an optional unresolved dependency is represented by zero. The target installs the resulting records and backing, rather than relocating arbitrary modules or discovering hardware. A provider's dependency number, its published object identity and a client's handle serve different purposes and are not interchangeable.
 
-Boot code runs with the domain's low page mapped, IRQs masked and the common boot stack available. Hot initialization receives a bootstrap bundle containing the nucleus callback table and resolved dependencies. The callback table remains nucleus-owned; retained dependency numbers must be copied because the loader reuses the dependency array. Persistent state belongs in the driver's resident storage, and runtime code must not depend on boot-only visibility.
+Driver boot runs with its prepared mapping, IRQs masked and the common boot stack available. Initialization receives a bootstrap bundle containing the nucleus callback table and resolved dependencies. The callback table remains nucleus-owned; retained dependency numbers must be copied because the loader reuses the dependency array. Persistent state belongs in the driver's resident storage, and runtime code must not depend on boot-only visibility.
 
 The [bootstrap API](../drivers/include/driver.h) supplies peer calls, descriptor copies, bulk access, early-console access, IRQ claims and event support. It is a function-pointer table with a fixed field order and no version field, so drivers and nucleus need matching definitions. Drivers import this interface rather than nucleus-private symbols. Check each callback before using it from an IRQ or while a page-zero span is open: some need mappings or scratch space that are unavailable there.
 
@@ -606,21 +615,21 @@ flowchart TB
     EXE -->|"Configured programs"| ROMFS["ROMFS"]
     MOD -->|"Selected modules"| ROMFS
     Resources["Resources and drivers.man"] --> ROMFS
-    Nucleus["Reset and fixed/cold/common nucleus images"] --> Checks["Placement checks"]
+    Nucleus["Reset, nucleus and common objects"] --> Checks["Checked kernel placement"]
     ROMFS --> Checks
-    Checks --> ROM["Bootable ROM"]
+    Checks --> ROM["ROM image"]
     SDKInputs["SDK headers, archives, host tools and build rules"] --> SDK["Standalone development kit"]
 ```
 
 The assembler and compiler produce relocatable objects. Archive selection determines which library members participate. For applications the host examines references, assigns permanent and segmented code and data, and generates veneers for crossings. Link results determine entry, stack, zone geometry, payload and zero-fill sizes. Packing turns these into an EXE that the target loader can check and copy without solving placement again. Indirect callbacks matter because ordinary direct-call analysis can miss a dependency that must remain permanent.
 
-For the system, configuration selects the console and other drivers, dependencies and boot program. Module planning assigns logical bases, endpoint numbers, dependency bindings and storage tiers. ROMFS packing includes the manifest and payloads in the selected order. Final packing places reset, linked nucleus regions and the recovery store into the 512 KiB ROM. Residency checks enforce rules such as fixed code remaining reachable during remaps, cold data references staying within their valid lifetime, and common code fitting below reserved interrupt state. The linker can resolve every symbol and still leave code unreachable after a remap; these extra checks catch that problem.
+For the system, configuration selects the console and other drivers, dependencies and boot program. Kernel placement binds the selected drivers’ CODE and DATA, resolves endpoint numbers and dependencies, and checks the linked ownership. ROMFS contains the derived driver records, manifest and selected files. Final packing places reset, linked nucleus regions and the recovery store into the 512 KiB ROM. Kernel object declarations select the link windows. The placement checker checks exact linked operands, DATA visibility, gate transitions and remap writers. ROM packing depends on the checked result. The native profile exercises the shared runtime and manager bindings. The production profile requires the complete verified binding graph before it admits image packing.
 
 Standalone SDK packaging gathers matching headers, libraries, tools and rules so another project can reproduce the application build against the same interfaces. The packager traverses files in a stable order and normalizes archive metadata, including timestamps and ownership, so host directory order and account names do not change the release archive. Debugging uses the ROM, executable and matching map. Record the selected DAT context and physical page with a logical breakpoint, since several routines can execute at one address. A simulator can exercise mapping and failure paths. MAME with the matching machine and debugging plugin can run complete programs and inspect device traffic. Physical interrupt timing, wiring, controller behavior and analog sound require observations on the board.
 
 ### Why placement matters to both host and target
 
-The output of a build is not merely a sequence of Z80 instructions. It is a description of instructions that expect to find particular other instructions and data at particular logical addresses. For permanent code the expectation is straightforward. For CODE segments, cold nucleus sets and resident driver domains the expectation is conditional: the appropriate backing must be selected before those instructions can execute.
+The output of a build is not merely a sequence of Z80 instructions. It is a description of instructions that expect to find particular other instructions and data at particular logical addresses. For permanent code the expectation is straightforward. For application CODE segments and prepared nucleus and driver views the expectation is conditional: each entry requires its declared backing before execution.
 
 A linker gives each symbol an address, but a mapping change can put different bytes at that address. KonaOS's placement tools check this extra wrinkle. A veneer has to stay available while it replaces the region containing its caller. An interrupt callback needs all of its code and data to stay reachable, including anything it calls. When a placement check fails, the problem may be what stays mapped, even if there are plenty of free bytes.
 
@@ -641,16 +650,16 @@ For the practical commands and tools, start with [development](development.md). 
 | `store` | Additional recovery-store files, including the selected boot and fallback programs where required. |
 | `cflags` | Additional image compilation flags. |
 
-System generation emits make inputs, the store manifest, `drivers.man` and resolved driver manifests. Store order places selected MOD images first, followed by `drivers.man` and the requested files. This order and the endpoint/dependency plan must agree with the target loader.
+System generation emits make inputs, the store manifest and `drivers.man`. The checked link resolves endpoint dependencies and driver entry symbols against the selected declarations. Store order places selected MOD images first, followed by `drivers.man` and the requested files. This order and the endpoint/dependency plan must agree with the target loader.
 
 | Host component | What it does |
 |---|---|
 | [systemgen.py](../tools/systemgen.py) | Check image configuration, dependencies, publications and boot policy; generate coordinated build/store inputs. |
 | [exeplace.py](../tools/exeplace.py), [exemanifest.py](../tools/exemanifest.py) | Plan application residency and veneers; derive executable metadata from linked placement. |
 | [exepack.py](../tools/exepack.py) | Validate primary/segment/zone geometry and serialize the EXE. |
-| [modpack.py](../tools/modpack.py) | Plan driver tiers and identities, link their payloads and validate MOD records. |
+| [modpack.py](../tools/modpack.py) | Serialize and validate checked driver metadata. |
 | [romfspack.py](../tools/romfspack.py) | Pack the recovery directory and payload extents. |
-| [mapcheck.py](../tools/mapcheck.py) | Generate cold veneers and check fixed/cold/common residency, external data references, code and data used by driver callbacks and stack/remap compatibility. |
+| [kernelplace.py](../tools/kernelplace.py) | Compile and link from the kernel placement declaration, verify linked windows and crossings, and derive prepared provider records. |
 | [pack_image.py](../tools/pack_image.py) | Validate linked image geometry and entry/vector constraints; assemble ROM and emit common-memory accounting. |
 
 `make check` compares the image hash before and after a clean rebuild, then runs `check-fast`. The latter builds required fixtures and the SDK, runs host and simulator discovery, and repeats map and image checks. The hash comparison catches unexpected differences between builds. Simulator tests exercise the software; timing and device behaviour also need testing on the board.
@@ -696,19 +705,18 @@ When adding something, follow what happens on an error too. A failed load can cl
 
 ### Memory use and available space
 
-The logical layout imposes separate capacities. Fixed nucleus code/data must fit below the driver and ISR stacks. Each cold set has its own 16 KiB backing pair, even though both execute at the same logical addresses. Driver storage has its own persistent domain and tier placement. The [residency configuration](../config/residency.json) and [memory constants](../platform/zephyr80/private/memory.h) define these regions.
+The logical layout imposes separate capacities. Fixed nucleus code/data must fit below the driver and ISR stacks. Prepared CODE groups occupy their own backing and can execute at overlapping logical addresses. Driver CODE groups have their own physical pages. Primary and secondary DATA objects preserve state across CODE changes. The [residency configuration](../config/residency.json) and [memory constants](../platform/zephyr80/private/memory.h) define these regions.
 
-| Region | Logical addresses | Capacity | Used | Remaining |
-|---|---|---:|---:|---:|
-| Fixed nucleus, excluding reserved stacks | `2000h–5CFFh` | 15,616 | 15,069 | 547 |
-| Cold set 0 | `6000h–9FFFh` | 16,384 | 15,679 | 705 |
-| Cold set 1 | `6000h–9FFFh` | 16,384 | 9,308 | 7,076 |
-| Driver hot, including I/O state | `6000h–DFFFh` | 32,768 | 31,058 | 1,710 |
-| Driver boot/bulk | `0000h–5FFFh` | 24,576 | 21,092 | 3,484 |
-| Driver mapped, within boot/bulk | `0100h–1FFFh` | 7,936 | 3,584 | 4,352 |
-| Packed common code/data | `E000h–EBFFh` | 3,072 | 2,675 | 397 |
+| Region | Logical addresses | Capacity |
+|---|---|---:|
+| Fixed nucleus, excluding reserved stacks | `2000h–5CFFh` | 15,616 |
+| Prepared CODE group | `6000h–9FFFh` | 16,384 per group |
+| Driver hot, including I/O state | `6000h–DFFFh` | 32,768 |
+| Driver boot/bulk | `0000h–5FFFh` | 24,576 |
+| Driver mapped, within boot/bulk | `0100h–1FFFh` | 7,936 |
+| Packed common code/data/constants | `E000h–EBFFh` | 3,072 |
 
-These are production-image occupancy figures, not extra reservations. Driver usage totals omit alignment gaps; remaining bytes do not necessarily form one placeable span. The mapped row is a subset of boot/bulk, not additional capacity. The packed common ceiling is separate from RT buffers, vectors and transition state elsewhere in the common page.
+The mapped driver row shares the boot/bulk budget. The packed common ceiling is separate from RT buffers, vectors and transition state elsewhere in the common page.
 
 | Stack reservation | Size | Placement constraint |
 |---|---:|---|
@@ -719,7 +727,7 @@ These are production-image occupancy figures, not extra reservations. Driver usa
 | IRQ transition stack | 128 bytes | Common `FE08h–FE87h`. |
 | Boot/runtime stack | 376 bytes | Common `FE88h–FFFFh`, initial SP `0000h`. |
 
-The placement tools check stack locations and which mappings leave them visible. Call depth and an NMI arriving during a call also matter when sizing a stack. If fixed or common space fills up, look for code that can move to a cold set or run only at boot. A cold call needs a fixed veneer and data that survives the switch; boot-only code must have no runtime callers. Moving bytes is useful only if the code can still run when needed.
+The placement tools check stack locations and which mappings leave them visible. Call depth and an NMI arriving during a call also matter when sizing a stack. If fixed or common space fills up, look for code that can move to a prepared CODE group or run only at boot. A cross-window entry needs a checked gate and stable data. A boot-only section is reachable only during its declared boot context. Moving bytes is useful only if the code can still run when needed.
 
 ## 17. Protection and system boundaries
 
@@ -747,7 +755,7 @@ The platform directory describes the machine. Executable mechanisms remain in bo
 |---|---|
 | Reset path, ROM layout, DAT entries and common-page geometry | Boot loading, process address spaces and safe transitions. |
 | Z80 RST/register ABI, IM2/NMI entry and stack machinery | Service entry, deferred events and real-time ownership. |
-| Cold-set and driver-domain mapping | Resident implementation with explicit reachability and lifetime. |
+| Prepared CODE and driver DATA mapping | Resident implementation with explicit reachability and lifetime. |
 | SIO, CTC, IOC, video and sound register behaviour | Typed protocols, namespace providers and negotiated device ownership. |
 | Linker areas, placement analysis and veneer instruction sequences | Permanent code, declared segments and restored caller continuations. |
 
@@ -773,8 +781,8 @@ The SDK's [ordinary veneers](../user/sdk/src/vcall.asm) and [banked-call adapter
 | Term | Meaning |
 |---|---|
 | DAT context / working image | A hardware set of eight translation entries / the page list used to populate the working context. |
-| Common / fixed / cold | Common is visible in both contexts. Fixed nucleus pages stay visible in system context. Cold sets share a system execution window in turn. |
-| Driver domain | Persistently allocated backing mapped into the system context for driver execution. |
+| Common / fixed / movable | Common is visible in both contexts. Fixed nucleus pages stay visible in system context. Prepared CODE groups share a system execution window in turn. |
+| Prepared driver binding | Linked CODE entry and its required canonical DATA apertures. |
 | Primary page / zone | Ordinary process backing / a declared logical range where alternate backing may appear. |
 | Object / view / activation | An owned list of physical pages / a prepared mapping onto a zone / one entered CODE invocation with a restoration cookie. |
 | Publication / endpoint / protocol | A provider's named offering / its dispatch destination / the operations and results understood there. |
@@ -783,11 +791,11 @@ The SDK's [ordinary veneers](../user/sdk/src/vcall.asm) and [banked-call adapter
 | Reader | A borrowed context and operations through which a consumer reads or seeks in a data source. |
 | Bind / unbind | Acquire / release a process-local binding to a named provider object. |
 | Boot bundle | The callback table and resolved dependencies supplied to a driver's initialization entry. |
-| Boot/bulk tier | Driver storage used for initialization and bulk data, accessed under its declared mapping rules. |
+| Bulk extent | Physical storage owned by the driver, reached through its bulk callbacks or declared page-zero alias. |
 | Copy window | A system-context region temporarily displaying a source or destination physical page. |
-| EXE / MOD / ROMFS | A program container / resident driver load plan / immutable recovery filesystem. |
+| EXE / MOD / ROMFS | A program container / linked driver binding record / immutable recovery filesystem. |
 | Frame | The 32-byte synchronous IPC request/reply record. |
-| Hot tier | Driver code and state reachable during ordinary dispatch and interrupt handling. |
+| Driver CODE view | Prepared executable backing selected for dispatch, initialization or an IRQ handler. |
 | Permanent code/data | Process instructions and state kept visible across every declared zone change. |
 | Protocol type | The operation and result vocabulary of a typed object, distinct from endpoint or handle identity. |
 | Segment | A named CODE or DATA unit in an EXE, backed by loader-owned physical pages. |

@@ -21,7 +21,8 @@
 	.globl kos_proc_gate_context
 	.globl kos_proc_gate_iff
 	.globl kos_process_return_trap
-	.globl _kos_process_page_zero_vector
+	.globl _kos_process_page_zero_vector, _kos_process_nmi_vector
+	.globl kos_rt_vector_entry
 	.globl kos_proc_cont
 	.globl kos_proc_ix
 	.globl kos_proc_context
@@ -274,6 +275,9 @@ launch_iff1:
 	; Phase 4: select child mapping before building its private stack.
 	; Enter working context over the child bank; everything after this OUT is
 	; fetched from common memory.
+	; The saved launcher stack may be outside common. Keep an NMI on
+	; writable common backing until the new image's stack is ready.
+	ld	sp,#kos_gate_stack_top
 	ld	a,(kos_proc_page0)
 	KOS_MAP_APP
 
@@ -556,14 +560,16 @@ _kos_process_continuation_size::
 	ex	de,hl			; SDCC 16-bit return is in DE
 	ret
 
-	.area _COMMON_DATA
-
-; The three bytes every process page zero carries at 0030h.  Emitted as
-; data so the loader can copy one deterministic vector into any bank
-; (C name kos_process_page_zero_vector).
+; Linked jump templates copied into each child page zero. They execute
+; only in the child's vector slots, under the bank active at interruption.
 _kos_process_page_zero_vector::
-	.db	0xC3			; JP kos_syscall_entry
+	.db	0xC3
 	.dw	kos_syscall_entry
+_kos_process_nmi_vector::
+	.db	0xC3
+	.dw	kos_rt_vector_entry
+
+	.area _COMMON_DATA
 
 ; Continuation state (common RAM, kernel-lifetime). Assembly owns and
 ; reads/writes these arrays; C selects depth in the launch/resume request.

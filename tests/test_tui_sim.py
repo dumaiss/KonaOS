@@ -34,7 +34,7 @@ import pack_image  # noqa: E402
 import romfspack  # noqa: E402
 from replay import splice_store  # noqa: E402
 from replay import (ConsoleReplay, SHELL_PROMPT, STEP_LIMIT,  # noqa: E402
-                    v9958_screen, in_driver)
+                    v9958_screen)
 from z80sim import IocCommandPeer, read_symbols  # noqa: E402
 
 TUI_TEST_EXE = os.path.join(ROOT, "build", "sys", "user", "tui_test.exe")
@@ -436,8 +436,7 @@ class TuiSimBase(unittest.TestCase):
         for path in (cls.image_path,
                      os.path.join(ROOT, cls.SUBDIR, "konaos.map" if cls.SUBDIR == "build" else "konaos.map"),
                      os.path.join(ROOT, cls.SUBDIR, "sys", "store.json"),
-                     os.path.join(ROOT, cls.SUBDIR, "sys", "modules",
-                                  "drivers.plan.json")):
+                     os.path.join(ROOT, cls.SUBDIR, "konaos.checked.json")):
             if not os.path.isfile(path):
                 raise AssertionError("%s has not been built" % path)
         cls.tmp = tempfile.mkdtemp(prefix="tui-replay-")
@@ -480,22 +479,20 @@ class TuiSimBase(unittest.TestCase):
 
     @classmethod
     def _console_dispatch(cls):
-        path = os.path.join(ROOT, cls.SUBDIR, "sys", "modules",
-                            "drivers.plan.json")
+        path = os.path.join(ROOT, cls.SUBDIR, "konaos.checked.json")
         plan = json.loads(Path(path).read_text())
-        for driver in plan["drivers"]:
-            if driver["name"].startswith("console"):
+        for name, driver in plan["drivers"].items():
+            if name.startswith("console"):
                 return driver["endpoints"][0]["dispatch"]
         raise AssertionError("the plan carries no console driver")
 
     @classmethod
     def _dispatches(cls):
         """(console, video) endpoint dispatch addresses."""
-        path = os.path.join(ROOT, cls.SUBDIR, "sys", "modules",
-                            "drivers.plan.json")
+        path = os.path.join(ROOT, cls.SUBDIR, "konaos.checked.json")
         plan = json.loads(Path(path).read_text())
         console = video = None
-        for driver in plan["drivers"]:
+        for driver in plan["drivers"].values():
             for endpoint in driver["endpoints"]:
                 if endpoint["class"] == 6:
                     console = endpoint["dispatch"]
@@ -519,10 +516,7 @@ class TuiSimBase(unittest.TestCase):
             vram = len(z.vdp.vram_writes)
             z.step()
             if z.pc == console:
-                try:
-                    if not in_driver(z, self.kernel_symbols, z.pc) or z.rd(z.hl) != 6:
-                        continue
-                except SystemExit:
+                if not replay.driver_here(z, z.pc, "driver_ui") or z.rd(z.hl) != 6:
                     continue
                 seen += 1
                 if seen == index:
@@ -556,10 +550,7 @@ class TuiSimBase(unittest.TestCase):
         """The length of a console WRITE dispatch at the current PC."""
         if z.pc != self.dispatch:
             return None
-        try:
-            if not in_driver(z, self.kernel_symbols, z.pc):
-                return None
-        except SystemExit:
+        if not self.replay.driver_here(z, z.pc, "driver_ui"):
             return None
         if z.rd(z.hl) != 0:  # KCONSOLE_OP_WRITE
             return None
@@ -569,10 +560,7 @@ class TuiSimBase(unittest.TestCase):
         """The length of a console RENDER dispatch at the current PC."""
         if z.pc != self.dispatch:
             return None
-        try:
-            if not in_driver(z, self.kernel_symbols, z.pc):
-                return None
-        except SystemExit:
+        if not self.replay.driver_here(z, z.pc, "driver_ui"):
             return None
         if z.rd(z.hl) != 6:  # KCONSOLE_OP_RENDER
             return None
@@ -580,7 +568,7 @@ class TuiSimBase(unittest.TestCase):
 
     def _boot(self):
         replay = _Replay(self.image, self.SUBDIR)
-        self.kernel_symbols = replay.syms
+        self.replay = replay
         z = replay.make_cpu()
         if self.SERIAL:
             z.hid = z.ioc_peer = IocCommandPeer()
@@ -606,13 +594,12 @@ class TuiSimBase(unittest.TestCase):
         if pending is None:
             if z.pc != self.dispatch:
                 return
-            try:
-                if not in_driver(z, self.kernel_symbols, z.pc) or z.rd(z.hl) != 7:
-                    return
-            except SystemExit:
+            if not self.replay.driver_here(z, z.pc, "driver_ui") or z.rd(z.hl) != 7:
                 return
-            self._grid_pending = (z.hl, z.rd16(z.sp))
-        elif z.pc == pending[1]:
+            target = z.rd16(z.sp)
+            self._grid_pending = (z.hl, target, z.mapper.physical(target))
+        elif (z.pc == pending[1] and z.mapper.dat_bank == 0 and
+              z.mapper.physical(z.pc) == pending[2]):
             z.wr((pending[0] + 6) & 0xFFFF, grid[0])
             z.wr((pending[0] + 7) & 0xFFFF, grid[1])
             self._grid_pending = None

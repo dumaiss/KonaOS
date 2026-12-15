@@ -52,7 +52,7 @@ HID_JSON = os.path.join(ROOT, "drivers", "hid", "hid.json")
 HID_H = os.path.join(ROOT, "drivers", "hid", "hid_driver.h")
 MODULES = os.path.join(ROOT, "build", "sys", "modules")
 HID_MOD = os.path.join(MODULES, "hid.mod")
-PLAN = os.path.join(MODULES, "drivers.plan.json")
+PLAN = os.path.join(ROOT, "build", "konaos.checked.json")
 MOUSE_EXE = os.path.join(ROOT, "build", "sys", "user", "mouse.exe")
 MOUSE_MAP = os.path.join(ROOT, "build", "sys", "user", "mouse", "mouse.map")
 
@@ -196,22 +196,18 @@ class TestMouseArtifacts(unittest.TestCase):
 
     def test_the_container_publishes_both_inputs(self):
         with open(HID_MOD, "rb") as handle:
-            info = modpack.parse_container(handle.read(), "hid.mod")
-        self.assertEqual([(publication["name"], publication["type"])
-                          for publication in info["publications"]],
+            info = modpack.parse_bound(handle.read(), "hid.mod")
+        self.assertEqual([(name, kind) for name, kind, _, _ in info["publications"]],
                          [("/input/keyboard", 4), ("/input/mouse", 11)])
-        self.assertEqual([(endpoint["class"], endpoint["instance"])
-                          for endpoint in info["endpoints"]],
+        self.assertEqual([(kind, instance) for kind, instance, *_ in info["endpoints"]],
                          [(4, 0), (11, 0)])
 
     def test_the_production_set_fits_the_nucleus_tables(self):
         plan = json.loads(read(PLAN))
-        endpoints = sum(len(item["endpoints"]) for item in plan["drivers"])
+        endpoints = sum(len(item["endpoints"]) for item in plan["drivers"].values())
         rows = set()
-        for item in plan["drivers"]:
-            with open(os.path.join(MODULES, item["name"]), "rb") as handle:
-                info = modpack.parse_container(handle.read(), item["name"])
-            for publication in info["publications"]:
+        for item in plan["drivers"].values():
+            for publication in item["publications"]:
                 name = publication["name"]
                 if name == modpack.FS_ROOT:
                     continue

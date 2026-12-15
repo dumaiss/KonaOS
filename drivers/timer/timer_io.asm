@@ -27,7 +27,7 @@
 	.globl _timer_irq_save_disable
 	.globl _timer_irq_restore
 
-	.area _CODE
+	.area _DRIVER_SMALL
 
 ; ----------------------------------------------------------------------
 ; Routine: _timer_irq_save_enable

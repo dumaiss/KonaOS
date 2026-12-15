@@ -138,13 +138,12 @@ static int16_t ioc_driver_reply(struct kos_ipc_frame *frame)
 }
 
 /*
- * The direct form's buffer: a resident caller names a buffer of its own in a
- * payload word (payload[0..1]; payload[22..23] for COMMAND_READ), and the bulk
- * loop moves the bytes straight to or from it. Every resident image is mapped
- * together in driver-domain hot tier (6000h-DFFFh, formats/include/mod.h), so
- * the address is valid here as it is in the caller; anything outside that tier
- * is refused, except that COMMAND_READ (ioc_io.asm) also accepts a buffer
- * inside the live borrow.
+ * A direct-form caller names its own buffer in payload[0..1], or
+ * payload[22..23] for COMMAND_READ. The bulk loop accesses that address
+ * directly. The caller must keep its backing visible under the prepared
+ * IOC CODE/DATA mapping for the entire operation; range validation alone
+ * grants no ownership or mapping. COMMAND_READ also accepts a buffer
+ * inside the live borrow (ioc_io.asm).
  */
 #define IOC_DIRECT_BASE 0x6000u
 #define IOC_DIRECT_END  0xE000u
@@ -168,7 +167,7 @@ static uint8_t *ioc_direct_at(const uint8_t *word, uint16_t length)
 
 /**
  * Decode frame payload[0..1] through ioc_direct_at for length; return borrowed
- * hot-domain pointer or NULL. Caller keeps frame/storage visible.
+ * direct pointer or NULL. Caller keeps frame/storage visible.
  */
 static uint8_t *ioc_direct_buffer(const struct kos_ipc_frame *frame,
 				  uint16_t length)

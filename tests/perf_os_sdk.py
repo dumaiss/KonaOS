@@ -88,7 +88,7 @@ class Identity:
     A .rel global's linked map value minus its object offset establishes
     that object's area base. Every other linked global in the same area
     must agree. Static function entries come from that object's listing.
-    Driver offsets use the production packer's own layout algorithm.
+    Kernel and driver offsets use the checked linked contributions.
     """
     def __init__(self, board, replay, z, program=None):
         self.board = board
@@ -100,39 +100,32 @@ class Identity:
         self.build = build
         self.syms = replay.syms
         self.kernel_map = build / ('konaos.map')
-        for rel in sorted(build.glob('*.rel')):
-            self.add_link_object(rel, self.syms, self.kernel_mapper)
-        self.add_link_object(build / 'link/cold_veneers.rel', self.syms,
-                             self.kernel_mapper)
-        modules = ROOT / replay.STORE
-        domain = self.kernel_bytes(z, '_kos_driver_domain', 8)
-        self.domain = list(domain) if domain else None
-        def driver_mapper(addr):
-            return domain[addr >> 13] * 8192 + (addr & 8191)
-        plan = json.loads((modules / 'drivers.plan.json').read_text())
+        link = replay.checked_link
+        plan = json.loads((build / "placement.json").read_text())
+        self.link = link
         self.plan = plan
-        self.reports = {}
-        for row in plan['drivers']:
-            name = row['name'][:-4]
-            report = json.loads((modules / (name + '.report.json')).read_text())
-            self.reports[name] = report
-            manifest = modpack.load_manifest(str(modules.parent / 'drivers' / (name + '.json')), str(modules))
-            layout = modpack.build_driver_layout(manifest)
-            for i, obj in enumerate(manifest['objects']):
-                bases = {}
-                for area in obj.areas:
-                    if area.name not in layout['area_segment']:
-                        continue
-                    seg = layout['area_segment'][area.name]
-                    role = layout['segments'][seg]['role']
-                    base = row.get(role + '_base')
-                    if base is not None:
-                        bases[area.name] = base + layout['instance_offset'][(i, area.name)]
-                self.add_object(obj, bases, driver_mapper, 'driver:' + name,
-                                Path(obj.path).with_suffix('.lst'))
-            for symbol, addr in report['symbols'].items():
-                if report['symbol_segments'].get(symbol) == 'hot':
-                    self.symbols['driver:' + name + ':' + symbol] = driver_mapper(addr)
+        self.areas = link["areas"]
+        self.zones = plan["zones"]
+        driver_owners = {obj: driver for driver, objects in plan["driver_owners"].items()
+                         for obj in objects}
+        for name in plan["order"]:
+            contributions = {key.split(":", 1)[1]: value
+                             for key, value in self.areas.items()
+                             if key.startswith(name + ":")}
+            rel = build / (name + ".rel")
+            obj = modpack.parse_rel(rel.read_text(), str(rel))
+            bases = {area: value[0] for area, value in contributions.items()}
+            for symbol in obj.symbols:
+                if (symbol.kind == "def" and symbol.area is not None and
+                        symbol.name in self.syms and obj.areas[symbol.area].name in bases):
+                    area = obj.areas[symbol.area].name
+                    linked = symbol.value if obj.areas[symbol.area].flags & 8 else bases[area] + symbol.value
+                    if self.syms[symbol.name] != linked:
+                        raise AssertionError((rel, area, symbol.name, self.syms[symbol.name]))
+                    self.checked_globals += 1
+            kind = "driver:" + driver_owners[name] if name in driver_owners else "kernel"
+            codes = {area for area, value in contributions.items() if value[3] == "code"}
+            self.add_object(obj, bases, self.kernel_mapper, kind, rel.with_suffix(".lst"), codes)
         if program:
             pmap = read_symbols(program / (program.name + '.map'))
             self.program_syms = pmap
@@ -166,17 +159,12 @@ class Identity:
         self.entries = {}
 
     def kernel_mapper(self, addr):
-        if addr >= 0x10000:
-            page = 0x83 + 2 * (addr >> 16) + (((addr & 65535) - 0x6000) >> 13)
-        elif addr >= 0xE000:
-            page = 0xFF
-        else:
-            page = 0x80 + (addr >> 13)
-        return page * 8192 + (addr & 8191)
-
-    def kernel_bytes(self, z, symbol, size):
-        address = self.kernel_mapper(self.syms[symbol])
-        return bytes(z.phys[address:address + size])
+        zones = {zone for start, size, zone, _ in self.areas.values()
+                 if start <= addr < start + size}
+        zone, = zones
+        backing = self.zones[zone]
+        slot, offset = divmod(addr & 65535, 8192)
+        return backing["pages"][backing["slots"].index(slot)] * 8192 + offset
 
     def add_link_object(self, rel, syms, mapper, owner='kernel'):
         obj = modpack.parse_rel(rel.read_text(), str(rel))
@@ -192,18 +180,19 @@ class Identity:
             self.checked_globals += 1
         self.add_object(obj, bases, mapper, owner, rel.with_suffix('.lst'))
 
-    def add_object(self, obj, bases, mapper, owner, listing):
+    def add_object(self, obj, bases, mapper, owner, listing, codes=("_CODE", "_HOME", "_KOS_SDK_CODE")):
         functions = lst_functions(listing)
         for area in obj.areas:
             if area.name not in bases or not area.size:
                 continue
             # Initialized data and BSS never become code identities.
-            if area.name not in ('_CODE', '_WINDOW', '_COLD1', '_COMMON', '_HOME', '_KOS_SDK_CODE'):
+            if area.name not in codes:
                 continue
             base = bases[area.name]
-            labels = [(sym.value, sym.name) for sym in obj.symbols
+            absolute_base = base if area.flags & 8 else 0
+            labels = [(sym.value - absolute_base, sym.name) for sym in obj.symbols
                       if sym.kind == 'def' and sym.area == area.index and not sym.name.startswith('.')]
-            labels += [(offset, name) for where, offset, name in functions if where == area.name]
+            labels += [(offset - absolute_base, name) for where, offset, name in functions if where == area.name]
             labels = sorted(set(labels))
             if not labels or labels[0][0] != 0:
                 labels.insert(0, (0, '<area>'))
@@ -247,7 +236,7 @@ def category(identity):
     if any(s in name for s in ('page_copy', 'user_copy', 'window_copy', 'copy_move', 'copy_staged', 'api_copy', 'api_bulk_', 'api_borrow', 'bulk_source', 'bulk_transfer', 'kos_pages_copy',
                                'pages_move', 'page_side', 'xmem_transfer', 'aux_copy', 'syscall_copy_')):
         return 'copy_setup'
-    if any(s in name for s in ('cold_', 'dat_map', 'mapping', 'domain_enter', 'domain_leave', 'upcall', 'ipc_invoke')):
+    if any(s in name for s in ('view_', 'service_gate', 'dat_map', 'mapping', 'upcall', 'ipc_invoke')):
         return 'mapping'
     if any(s in name for s in ('object', 'vfs_', 'name', 'xmem_lookup')):
         return 'object_handle'
@@ -470,36 +459,31 @@ def tool_flags(board):
 
 def memory_ledger(board, runner_replay):
     """Used and free bytes against the limits the build enforces."""
-    map_path = ROOT / ('build/konaos.map')
-    areas = {}
-    for line in map_path.read_text().splitlines():
-        match = re.match(r'(\S+)\s+([0-9A-F]{8})\s+([0-9A-F]{8}) =\s+(\d+)\. bytes \((REL|ABS)', line)
-        if match and match[5] == 'REL' and int(match[4]):
-            areas[match[1]] = (int(match[2], 16), int(match[4]))
-    def end(*names):
-        return max(areas[n][0] + areas[n][1] for n in names if n in areas)
-    def size(*names):
-        return sum(areas[n][1] for n in names if n in areas)
-    ledger = dict(areas={k: dict(base=v[0], size=v[1]) for k, v in sorted(areas.items())})
+    link = runner_replay.checked_link
+    plan = json.loads((ROOT / "build/placement.json").read_text())
+    areas = link["areas"]
+    totals = collections.Counter()
+    ends = {}
+    for start, size, zone, _ in areas.values():
+        totals[zone] += size
+        ends[zone] = max(ends.get(zone, 0), start + size)
     limits = []
-    fixed_end = end('_CODE', '_INITIALIZER', '_GSFINAL', '_DATA', '_INITIALIZED')
-    limits.append(dict(name='fixed region 2000h-5CFFh', used=fixed_end - 0x2000, limit=0x5D00 - 0x2000))
-    limits.append(dict(name='common packed run (_COMMON + _COMMON_DATA)', used=size('_COMMON', '_COMMON_DATA'), limit=3072))
-    limits.append(dict(name='cold set 0 (_WINDOW + _WINDOW_DATA)', used=size('_WINDOW', '_WINDOW_DATA'), limit=16384))
-    limits.append(dict(name='cold set 1 (_COLD1 + _COLD1_DATA)', used=size('_COLD1', '_COLD1_DATA'), limit=16384))
-    plan = json.loads((ROOT / 'build/sys/modules/drivers.plan.json').read_text())['nucleus']
-    for kind in ('boot', 'hot', 'mapped'):
-        limits.append(dict(name='driver %s domain' % kind, used=plan['driver_%s_bytes' % kind],
-                           limit=plan['driver_%s_capacity_bytes' % kind]))
-    for item in limits:
-        item['free'] = item['limit'] - item['used']
-    ledger['limits'] = limits
+    for zone, used in sorted(totals.items()):
+        lower, upper = plan["zones"][zone]["range"]
+        if zone == "nucleus":
+            used = ends[zone] - lower
+        if zone == "common":
+            used = link["reservations"]["common_packed"]
+            upper = lower + plan["constants"]["KOS_COMMON_CEILING"]
+        limits.append(dict(name=zone, used=used, limit=upper - lower, free=upper - lower - used))
     drivers = []
-    for path in sorted((ROOT / runner_replay.STORE).glob('*.report.json')):
-        report = json.loads(path.read_text())
-        drivers.append(dict(name=report['name'], image_bytes=report['image_size'],
-                            bss_bytes=report['bss_size'], total_bytes=report['total_size']))
-    ledger['driver_images'] = drivers
+    for name, objects in plan["driver_owners"].items():
+        image = sum(size for key, (start, size, zone, role) in areas.items()
+                    if key.split(":", 1)[0] in objects and role in {"code", "const"})
+        bss = sum(size for key, (start, size, zone, role) in areas.items()
+                  if key.split(":", 1)[0] in objects and role == "data")
+        drivers.append(dict(name=name, image_bytes=image, bss_bytes=bss, total_bytes=image + bss))
+    ledger = dict(areas=areas, limits=limits, driver_images=drivers)
     syms = runner_replay.syms
     ledger['stacks'] = [dict(name=name, base=lo, top=hi, size=hi - lo) for name, lo, hi in stack_regions(syms)]
     return ledger

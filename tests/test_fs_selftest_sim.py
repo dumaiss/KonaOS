@@ -22,7 +22,6 @@ the store manifest and the two programs.
 Run with: `python3 -m unittest tests.test_fs_selftest_sim`.
 """
 
-import json
 import os
 import sys
 import unittest
@@ -35,7 +34,6 @@ from z80sim import IocCommandPeer
 
 IMAGE_SUBDIR = "build-fs-selftest"
 IMAGE_NAME = "konaos-fs-selftest.bin"
-PLAN = os.path.join("build-fs-selftest", "sys", "modules", "drivers.plan.json")
 
 PASS = "fs-selftest: PASS\r\n"
 FAIL = "fs-selftest: FAIL"
@@ -119,14 +117,6 @@ class FsSelftestSimBase(Replay, unittest.TestCase):
         self.run_kernel(z, [PROMPT, FAIL, "PANIC"])
         return z, z.sio_tx.decode("ascii", "replace")
 
-    def driver_base(self):
-        """Base of the driver's data areas: where the host placed its io
-        segment (DRIVER_IO, inside 8000h-BFFFh)."""
-        with open(os.path.join(ROOT, PLAN)) as handle:
-            plan = json.load(handle)
-        entry = [row for row in plan["drivers"]
-                 if row["name"] == "iocfat.mod"][0]
-        return entry["io_base"]
 
 
 class TestFsSelftestWritableCard(FsSelftestSimBase):
@@ -171,8 +161,8 @@ class TestFsSelftestWritableCard(FsSelftestSimBase):
 
         # The driver's pools: four file slots and one directory slot, all
         # free once the child's leaked handles are gone.
-        base = self.driver_base()
-        bank = lambda address: z.phys[self.driver_physical(z, address)]
+        base = self.syms["_iocfat"]
+        bank = lambda address: z.phys[self.driver_physical(z, address, "driver_state")]
         for slot in range(4):
             self.assertEqual(bank(base + FILE_SLOT_SIZE * slot), 0,
                              "driver file slot %d is still in use" % slot)
@@ -181,9 +171,14 @@ class TestFsSelftestWritableCard(FsSelftestSimBase):
 
         # The kernel's handle table: only the two standard handles the
         # running parent owns may be live.
-        table = self.syms["_vfs_handles"]
-        live = [index for index in range(VFS_HANDLE_MAX)
-                if self.nucleus_bytes(z, table + VFS_DESC_STRIDE * index, 1)[0] != VFS_DESC_FREE]
+        table = self.syms["_vfs_handles"] & 0xFFFF
+        vfs = self.report(os.path.join(self.subdir, "placement.json"))["zones"]["vfs"]
+        live = []
+        for index in range(VFS_HANDLE_MAX):
+            slot, offset = divmod(table + VFS_DESC_STRIDE * index, 8192)
+            at = (vfs["pages"][vfs["slots"].index(slot)] << 13) + offset
+            if z.phys[at] != VFS_DESC_FREE:
+                live.append(index)
         self.assertEqual(len(live), 2,
                          "handle table holds %r live entries" % live)
 

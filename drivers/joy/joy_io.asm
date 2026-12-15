@@ -31,7 +31,7 @@
 KJOY_PAD_MAX      = 2
 KOS_JOY_EINVAL    = 0xFFFE		; -KOS_EINVAL
 
-	.area _CODE
+	.area _DRIVER_SMALL
 
 ; ----------------------------------------------------------------------
 ; Routine: _joy_driver_dispatch

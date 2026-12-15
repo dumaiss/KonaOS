@@ -34,7 +34,7 @@
 #include "kernel.h"
 #include "kos/errno.h"
 #include "process.h"
-#include "romfs.h"
+#include "kernel/romfs/placement.h"
 
 #include "kos/protocol.h"
 
@@ -455,7 +455,7 @@ int vfs_init(void)
 	/*
 	 * Phase 1 — Validate ROMFS before exposing system namespace.
 	 */
-	int result = romfs_init();
+	int result = kos_romfs_init();
 
 	if (result != 0) {
 		return result;
@@ -499,13 +499,12 @@ void vfs_ns_reset(void)
 
 /**
  * Install nonreentrant in-process ROMFS FILE endpoint while matching provider
- * cold set selected. Return 0 or ENOSPC for any installer refusal; no
+ * CODE group selected. Return 0 or ENOSPC for any installer refusal; no
  * duplicate/reinit rollback.
  */
 int vfs_ns_init(void)
 {
-	if (ipc_install_nucleus_endpoint(VFS_NS_FILE_ENDPOINT, 0u,
-					 vfs_ns_file_dispatch) < 0) {
+	if (ipc_install_file_endpoint(VFS_NS_FILE_ENDPOINT) < 0) {
 		return -KOS_ENOSPC;
 	}
 	return 0;

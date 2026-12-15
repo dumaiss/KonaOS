@@ -13,6 +13,90 @@
 
 #include "kos/types.h"
 #include "kos/xmem.h"
+#include "kernel/memory/view_layout.h"
+
+#define XMEM_MAX_OBJECTS 32u
+#define XMEM_MAX_PAGES KOS_XMEM_MAX_UNITS
+
+/* The boot initializer and the serialized manager use the same row. */
+struct xmem_object {
+	uint8_t used;
+	uint8_t pid;
+	uint8_t gen;
+	uint8_t count;
+	uint8_t flags;
+	uint8_t type;
+	uint16_t requested;
+	uint8_t pages[XMEM_MAX_PAGES];
+	uint8_t seg;
+	uint8_t zone;
+};
+
+/** Serialized object rows in manager DATA, including the system slot range. */
+extern struct xmem_object xmem_table[SR_OBJECT_MAX];
+
+/** Borrow the fixed prepared descriptors from serialized management CODE. */
+struct kos_view *kos_system_views(void);
+
+enum {
+	KOS_XMEM_SYSTEM_REPLACE = 1,
+	KOS_XMEM_SYSTEM_READ,
+	KOS_XMEM_SYSTEM_PREPARE,
+	KOS_XMEM_SYSTEM_RELEASE,
+	KOS_XMEM_SYSTEM_FREE,
+	KOS_XMEM_MANAGER_DISPATCH,
+	KOS_XMEM_MANAGER_PROCESS_RELEASE,
+	KOS_XMEM_MANAGER_SEGMENT_ALLOC,
+	KOS_XMEM_MANAGER_CODE_VIEW,
+	KOS_XMEM_MANAGER_PERSONALITY_MAP,
+	KOS_XMEM_MANAGER_HANDLER_CLOSE,
+};
+
+/* Stable-stack request. Dispatch uses view as the public syscall number and
+ * offset as the caller block. Process release uses view as the pid.
+ * All borrowed buffers and lists survive DAT5–6
+ * displacement. REPLACE copies the preserved prefix, then overlays inline
+ * metadata and an optional span of immutable ROM pages. */
+struct kos_xmem_system_request {
+	uint8_t op;
+	uint8_t view;
+	volatile uint16_t *owner;
+	uint16_t expected;
+	uint16_t size;
+	uint16_t preserve;
+	const uint8_t *source;
+	uint8_t source_count;
+	uint16_t source_offset;
+	uint16_t append_offset;
+	uint16_t append;
+	const uint8_t *header;
+	uint16_t header_length;
+	uint8_t *buffer;
+	uint16_t offset;
+	uint16_t length;
+};
+
+#if defined(__SDCC)
+_Static_assert(sizeof(struct kos_xmem_system_request) == SR_REQUEST_SIZE,
+	       "manager gate checks the entire packed request");
+#endif
+
+/**
+ * Invoke serialized system object management through the fixed gate.
+ * Requires system bank and an admitted foreground stack. The request
+ * resides in nucleus entries 1–2 or common. Borrowed system-replacement
+ * buffers, page lists and the optional owner word reside in entries 1–2.
+ * Restores CODE and DATA6 predecessors with SP and IFF unchanged. Returns
+ * zero or a negative KonaOS error. No IRQ caller.
+ */
+int kos_xmem_system_invoke(struct kos_xmem_system_request *request);
+
+/**
+ * Apply a system object operation while manager CODE and metadata are mapped.
+ * Only the fixed admission gate calls this entry. All pointers are borrowed
+ * for the operation. XMEM rows, prepared views and the allocator are serialized.
+ */
+int kos_xmem_system_manage(struct kos_xmem_system_request *request);
 
 /**
  * Route view prepare/release and XMEM/segment-info requests to validating
@@ -29,7 +113,7 @@ void kos_xmem_dispatch(uint8_t number, uint16_t block);
  * Loader-only segment allocation for supported pid/id/kind/zone/nonzero size.
  * Return zero, -EINVAL or -ENOSPC with nothing held on failure; on success
  * copy allocated page ids into writable pages (at least eight bytes,
- * common/stack across cold-set crossing). Store SEGMENT metadata; no
+ * common or stack storage across a CODE crossing). Store SEGMENT metadata; no
  * duplicate-id or full zone-fit validation here, because loader validates
  * rows. Segment pages live until process teardown.
  */

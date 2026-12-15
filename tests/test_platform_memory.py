@@ -81,22 +81,19 @@ class TestPlatformMemoryDeclarations(unittest.TestCase):
                           memory["KOS_ROMFS_CAPACITY"]),
                          (0x80000, 8, 8, 36, 0x48000))
 
-    def test_reservation_census_is_unique_and_leaves_120_gross_pages(self):
+    def test_declared_nucleus_and_code_backing_are_disjoint(self):
         memory, _ = constants(PAIRS[1])
-        system = memory["KOS_SYSTEM_PAGE0"]
-        nucleus_first = memory["KOS_NUCLEUS_FIRST_PAGE"]
-        cold_first = memory["KOS_COLD_FIRST_PAGE"]
-        cold_pages = memory["KOS_COLD_SETS"] * 2
-        common = memory["KOS_COMMON_PAGE"]
-        reserved = [system, nucleus_first, nucleus_first + 1]
-        reserved.extend(range(cold_first, cold_first + cold_pages))
-        reserved.append(common)
-
-        self.assertEqual(len(reserved), len(set(reserved)))
-        self.assertEqual(reserved, [0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0xFF])
-        eligible = set(range(0x80, 0x100)) - set(reserved)
-        self.assertEqual(len(eligible), 120)
-        self.assertEqual((min(eligible), max(eligible)), (0x87, 0xFE))
+        first = memory["KOS_NUCLEUS_FIRST_PAGE"]
+        count = memory["KOS_NUCLEUS_ENTRIES"]
+        self.assertEqual((memory["KOS_NUCLEUS_BASE"], memory["KOS_NUCLEUS_END"],
+                          memory["KOS_NUCLEUS_FIRST_ENTRY"], count), (0x2000, 0x6000, 1, 2))
+        reservations = [memory["KOS_SYSTEM_PAGE0"], *range(first, first + count),
+                        memory["KOS_COMMON_PAGE"], memory["KOS_XMEM_BOOT_PAGE"]]
+        for role in ("VFS", "SERVICES", "LOADER"):
+            base = memory[f"KOS_{role}_FIRST_PAGE"]
+            reservations.extend((base, base + 1))
+        self.assertTrue(all(0x80 <= page <= 0xFF for page in reservations))
+        self.assertEqual(len(reservations), len(set(reservations)))
 
     def test_a15_selection_and_alias_declarations(self):
         hardware, _ = constants(PAIRS[0])

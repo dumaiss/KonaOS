@@ -1,0 +1,32 @@
+{
+  "capacities": {
+    "SR_CODE_CAPACITY": 6,
+    "SR_DATA_CAPACITY": 2,
+    "SR_DATA6_CAPACITY": 3,
+    "SR_PINNED_MAX": 11,
+    "SR_MUTABLE_VIEWS": 2,
+    "SR_BOOT_OBJECTS": 13,
+    "SR_MUTABLE_OBJECTS": 2,
+    "SR_APPLICATION_OBJECTS": 32,
+    "SR_APPLICATION_VIEWS": 16,
+    "SR_APPLICATION_ACTIVATIONS": 16,
+    "SR_APPLICATION_ZONES": 4,
+    "SR_GEN_MASK": 7,
+    "SR_OWNER": 127,
+    "SR_ALLOCATOR_TAG": 128,
+    "SR_LIFECYCLE_TAG_FIRST": 32,
+    "SR_LIFECYCLE_TAG_LAST": 63,
+    "SR_REQUEST_SIZE": 29,
+    "SR_OBJECT_SIZE": 26
+  },
+  "views": {
+    "prefix": "KOS_VIEW",
+    "tag": "kos_view",
+    "fields": ["gen", "pid", "zone", "below", "object", "entry", "count", ["pages", 6]]
+  },
+  "activations": {
+    "prefix": "KOS_ACT",
+    "tag": "kos_act",
+    "fields": ["gen", "pid", "view", "below"]
+  }
+}

@@ -34,8 +34,11 @@
 #include "process.h"
 #include "kernel.h"
 #include "kernel/syscall/diag.h"
+#include "kernel/syscall/service.h"
 #include "kernel/syscall/xmem.h"
+#include "kernel/romfs/placement.h"
 #include "kernel/memory/pages.h"
+#include "kernel/vfs/nucleus_policy.h"
 #include "kernel/vfs/vfs.h"
 #include "kernel/ipc/ipc.h"
 #include "kernel/event/event.h"
@@ -102,10 +105,49 @@ uint8_t process_test_bound;            /* handles bound to the store           *
 int16_t process_test_exec_result;      /* the last process_prepare() result    */
 static uint32_t process_test_pos;
 static struct vfs_handle_entry process_test_file;
+uint8_t vfs_workspace[VFS_WORKSPACE_SIZE];
 
 void vfs_process_exit(uint8_t pid)
 {
 	process_test_cwd_live &= (uint8_t)~(uint8_t)(1u << pid);
+}
+
+/* Isolated process image links lifecycle and its manager without a driver
+ * composition. The booted images exercise the actual remapping gates. */
+uint8_t kos_system_scopes_active(void)
+{
+	return 0u;
+}
+
+struct kos_view *kos_system_views(void)
+{
+	return (struct kos_view *)0;
+}
+
+int kos_xmem_system_invoke(struct kos_xmem_system_request *request)
+{
+	if (request->op != KOS_XMEM_MANAGER_PROCESS_RELEASE &&
+	    request->op != KOS_XMEM_MANAGER_SEGMENT_ALLOC &&
+	    request->op != KOS_XMEM_MANAGER_CODE_VIEW &&
+	    request->op != KOS_XMEM_MANAGER_HANDLER_CLOSE) {
+		return -KOS_EINVAL;
+	}
+	return kos_xmem_system_manage(request);
+}
+
+int kos_vfs_invoke(uint8_t selector, uint16_t argument)
+{
+	if (selector == KOS_VFS_POLICY_PROCESS_EXIT) {
+		vfs_process_exit((uint8_t)argument);
+		return 0;
+	}
+	return -KOS_EINVAL;
+}
+
+int kos_service_invoke(uint8_t selector, uint16_t argument)
+{
+	(void)argument;
+	return selector == KOS_SERVICE_RT_RELEASE_PROCESS ? 0 : -KOS_EINVAL;
 }
 
 /* The EXE container loader's VFS and store calls (kernel/process/exec.c):
@@ -222,6 +264,12 @@ int romfs_read_pages(const romfs_file_t *file, uint32_t offset,
 	(void)dst;
 	(void)length;
 	return -KOS_EINVAL;
+}
+
+int kos_romfs_read(const romfs_file_t *file, uint32_t offset,
+		  const uint8_t *dst_map, uint16_t dst, uint16_t length)
+{
+	return romfs_read_pages(file, offset, dst_map, dst, length);
 }
 
 void kos_rt_release_process(uint8_t pid)

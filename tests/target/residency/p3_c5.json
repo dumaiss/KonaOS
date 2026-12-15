@@ -1,0 +1,20 @@
+{
+  "serial": ["build-console-serial-selftest", "konaos-console-serial-selftest.bin"],
+  "missing": ["build-console-serial-fail-selftest", "konaos-console-serial-fail-selftest.bin"],
+  "init": ["build-driver-init-fail-selftest", "konaos-driver-init-fail-selftest.bin"],
+  "production": ["build", "konaos.bin"],
+  "boot_missing": ["build-boot-missing-selftest", "konaos-boot-missing-selftest.bin"],
+  "boot_corrupt": ["build-boot-corrupt-selftest", "konaos-boot-corrupt-selftest.bin"],
+  "fs_boot_policy": ["build-fs-selftest", "konaos-fs-selftest.bin"],
+  "purposes": {
+    "serial": "ROM reset through real driver initialization, serial shell, recovery child and launcher return",
+    "missing": "Exact checked serial boot configuration with one omitted required recovery record",
+    "init": "Real required-initializer failure after ordinary metadata and endpoint admission",
+    "production": "Ordinary production link and packing control",
+    "boot_missing": "Monitor fallback after configured boot executable lookup fails",
+    "boot_corrupt": "Monitor fallback after configured executable header validation fails",
+    "fs_boot_policy": "Filesystem verdict program runs once before launcher monitor",
+    "corrupt_store": "Flip one ROMFS magic byte in the checked serial image and observe early panic",
+    "packer_refusals": "Production selection, undeclared omission, stale generation and incomplete placement refuse"
+  }
+}

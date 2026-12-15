@@ -125,7 +125,7 @@ Document driver APIs, services, IPC, hardware ownership, page mapping, interrupt
 
 **Kernel developers**
 
-Document nucleus organization, memory mapping, processes, syscall gates, common/fixed/cold residency, interrupts, build rules and validation.
+Document nucleus organization, memory mapping, processes, syscall gates, fixed and common residency, prepared CODE and DATA views, interrupts, build rules and validation.
 
 Provide practical guides for locating, modifying, testing and debugging subsystems.
 

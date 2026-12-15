@@ -37,7 +37,9 @@ The critical transition is not simply the point at which RAM has been filled. It
 
 ## Boot stages and their owners
 
-[The bootstrap](../boot/start.asm) owns reset vectors, copy mappings, SRAM stubs and C runtime entry. [The image packer](../tools/pack_image.py) places linked bytes and recovery data. [Kernel main](../kernel/main.c) initializes allocators/events/RT/IRQs, validates VFS/ROMFS, loads drivers and runs the launcher. [The system description](../systems/production.json) selects driver/store content and boot program.
+[The bootstrap](../boot/start.asm) owns reset vectors, copy mappings, SRAM stubs and C runtime entry. [Boot preparation](../kernel/boot_prepare.c) checks the system map, reserves SRAM and publishes the initial system views. [Kernel main](../kernel/main.c) establishes events, RT and IRQs, then runs driver and launcher policy. The selected system description chooses the drivers, recovery files and boot program. [Production system description](../systems/production.json)
+
+The placement check verifies the reset maps, copy table, prepared boot records and driver bindings against the linked objects. The image packer matches each recovery driver record and `drivers.man` to that exact link. [Kernel placement check](development.md#declare-and-check-kernel-placement)
 
 ## Low entry vectors
 
@@ -56,15 +58,17 @@ All page numbers in this table are physical 8 KiB page numbers in the 512 KiB RO
 | Physical ROM pages | Contents |
 |---|---|
 | `00h` | Stackless reset/bootstrap |
-| `01h–04h` | Fixed nucleus and cold set 0 |
-| `05h–06h` | Cold set 1 |
+| `01h–02h` | Fixed nucleus |
+| `03h–06h` | Movable service and diagnostic CODE and data |
 | `07h` | Common image |
 | `08h–2Bh` | Recovery capacity: 36 pages / 288 KiB |
-| `2Ch–3Fh` | Remaining ROM capacity |
+| `2Ch–2Fh` | Loader, object manager and pre-service boot CODE |
+| `30h–3Bh` | Driver CODE, canonical DATA, font and cache boot backing |
+| `3Ch–3Fh` | Remaining ROM capacity |
 
 The file is 512 KiB, with unused bytes filled with `FFh`. The recovery store has a **fixed reserved area** at physical pages `08h–2Bh`; its **used extent** varies with the files selected for the image. Adding a driver can change file offsets inside ROMFS and increase the last page used, but it does not move the store's start or enlarge its reserved area.
 
-[pack_image.py](../tools/pack_image.py) handles growth as follows:
+The [placement declaration](../config/residency.json) supplies ROM backing to the build. Reset uses its generated ROM/SRAM copy table, and the [image packer](../tools/pack_image.py) places bytes using the checked contributions. The packer handles growth as follows:
 
 | Change | Build behaviour |
 |---|---|
@@ -84,19 +88,24 @@ The coffee-series machines aim for the familiar home-computer experience: turn t
 
 This also solves a practical dependency: the nucleus needs the IOC and filesystem drivers before it can read files from the card. Keeping those drivers in ROM lets the machine start even when the card is missing or unreadable. The monitor and shell remain available to help investigate storage problems.
 
-Keeping files in ROM does not mean copying the whole store into SRAM at reset. The bootstrap copies the fixed nucleus, cold sets and common image because they need to run there. ROMFS files stay in ROM and are read through the memory windows as needed. Required drivers load during startup; the shell loads when the launcher starts it; other programs load when requested. This gives the machine a self-contained route to the prompt without spending SRAM on copies of every stored file.
+Keeping files in ROM does not mean copying the whole store into SRAM at reset. The bootstrap copies the declared nucleus, movable CODE and common images because they need to run there. ROMFS files stay in ROM and are read through the memory windows as needed. Required drivers load during startup; the shell loads when the launcher starts it; other programs load when requested. This gives the machine a self-contained route to the prompt without spending SRAM on copies of every stored file.
 
 The [ROMFS specification](romfs-format.md) describes the format and the [memory chapter](memory.md) explains how physical source pages become visible for copying.
 
 ## Reset to launcher
 
-The stackless pass-mode path stops the IOC RT source, establishes DAT mappings that keep ROM page zero executable, and copies fixed/cold/common bytes into SRAM through source/destination page pairs. It constructs system page-zero stubs before entering common SRAM. Common setup rewrites final mirrors, selects system context and establishes SP before calls/runtime work.
+The stackless pass-mode path stops the IOC RT source, establishes DAT mappings that keep ROM page zero executable, and copies declared image pages into SRAM through source/destination page pairs. It constructs system page-zero stubs before entering common SRAM. Common setup rewrites final mirrors, selects system context and establishes SP before calls/runtime work.
 
-Runtime initialization copies initialized fixed data and zeros the fixed/cold data areas it owns. The entire common page is not implicitly cleared: individual subsystems initialize their state. The final handoff checks system page zero, nucleus entries and shared common mapping.
+Runtime initialization copies initialized fixed data and zeros the fixed and movable data runs under their owned mappings. The entire common page is not implicitly cleared: individual subsystems initialize their state. The final handoff checks system page zero, nucleus entries and shared common mapping.
 
-Kernel initialization reserves nucleus pages, initializes events and the idle RT vector, and enables the IRQ executive before driver startup. VFS validates the recovery store; the loader resolves `drivers.man`, copies domains and invokes required boot/init entries.
+Before services run, boot preparation checks the final DAT mirrors and reserves the image pages. It initializes the prepared views and manager metadata and publishes readiness as the last store. Refusal returns to the common startup diagnostic with IRQs still masked. If it occurs after allocator reservation, startup stops with ownership initialized and service readiness clear. After this boundary, kernel initialization establishes events and the idle RT vector and enables the IRQ executive. VFS validates the recovery store; the loader resolves `drivers.man`, installs the linked driver metadata and invokes required boot and init entries.
 
 Production launches `/system/shell.exe`. The launcher attempts console reset before each launch. A program-load failure selects `/system/monitor.exe`; failure to load the fallback halts. After a successful fallback exit the configured program is retried. The configured after-exit policy controls normal relaunch/monitor selection.
+
+When the shell launches a child, the synchronous VFS preparation call ends
+before the process gate saves the parent's continuation. The saved frame
+carries the child launch state, while the temporary VFS request and path
+workspace end with preparation. A child exit restores the waiting parent.
 
 ### The runtime handoff
 
@@ -112,7 +121,14 @@ Reset copies the common image from ROM into SRAM; it does not preserve the previ
 
 The nucleus can now use ordinary calls, but that does not mean it is ready to run applications. Before giving pages to a process or driver it establishes the ownership of its own pages. It initializes interrupt, event and real-time machinery before admitting drivers that may rely on those facilities. At this point the system has a mechanism for managing memory and asynchronous hardware activity, but not yet the configured device services.
 
-The read-only ROMFS solves the remaining bootstrap dependency. Its directory must be admitted before a file is used as executable input. The driver manifest selects the configured images and their order. Loading a driver gives its segments persistent storage in the driver domain; initialization establishes its hardware and service state. These are distinct from the creation of an ordinary child process: a driver remains resident so that its state and endpoints are available after an initialization call returns.
+The read-only ROMFS solves the remaining bootstrap dependency. Its directory must be admitted before a file is used as executable input. The driver manifest selects the configured images and their order. Reset provides persistent backing for the selected driver objects. The ROMFS loader installs their linked bindings and initialization establishes hardware and service state. These are distinct from the creation of an ordinary child process: a driver remains resident so that its state and endpoints are available after an initialization call returns.
+
+The selected driver's linked objects determine which driver apertures have
+backing. The planner emits reset copy pairs and ownership records for those
+apertures. A serial-only configuration leaves unused display, cache and
+extension pages available to the allocator. Before registering a driver
+entry, the loader checks that the selected CODE view and every requested
+DATA view appear in the published system records.
 
 The driver sequence is determined by the host configuration. A provider that depends on another service needs that dependency to have been resolved and made available by the time it is initialized. Doing this work during system composition reduces the need for runtime service discovery on the Z80. The [driver image](module-format.md) and [device chapter](devices.md) explain the contracts that make that composition possible.
 
@@ -137,7 +153,7 @@ sequenceDiagram
     Kernel->>Kernel: Reserve pages
     Kernel->>Kernel: Initialize IRQ, event and RT machinery
     Kernel->>Kernel: Validate ROMFS
-    Kernel->>Drivers: Load manifest and allocate domain
+    Kernel->>Drivers: Load manifest and install prepared bindings
     Drivers->>Drivers: Initialize services
     Drivers-->>Kernel: Return
     loop Each boot-program launch cycle
@@ -161,7 +177,7 @@ This arrangement separates recovery and launch policy from the implementation of
 | Last usable context | Expected observation | What becomes safe next |
 |---|---|---|
 | Pass-mode ROM | The next opcode remains on bootstrap ROM when translation starts. The IOC RT source is stopped. | Copy through independently selected ROM and SRAM entries. |
-| Bootstrap copy map | Fixed, both cold sets and common have SRAM backing. System low stubs exist. | Transfer instruction fetch to common SRAM. |
+| Bootstrap copy map | The copied image pages have their declared SRAM backing. System low stubs exist. | Transfer instruction fetch to common SRAM. |
 | Common SRAM | Both mirror arrays describe the final mappings and SP is established. | CALL, PUSH and C runtime initialization. |
 | System context | Page ownership, idle RT route and IRQ infrastructure exist. | Validate recovery metadata and call driver boot/init. |
 | working context | Entry, permanent stack, startup block and shared common are visible together. | Start the selected EXE and use the gates. |
@@ -176,7 +192,7 @@ Mirror-first updates are mandatory once common SRAM is available. Early boot wri
 
 ## Panic, fallback and reboot
 
-Corrupt recovery metadata is diagnosed through the polled early console and panics before normal driver execution. A required driver load/init failure stops boot; there is no automatic serial fallback that treats it as success. The normal console can be absent or fail after driver initialization, with diagnostics falling back to early output.
+Corrupt recovery metadata produces an early serial diagnostic with the ROMFS status, DAT control mirror and available header bytes, then panics before driver loading. A missing required driver or a nonzero initializer status prints the driver's name and stops before launcher entry. A terminal boot refusal leaves earlier RAM reservations and installed services in place until reset. The polled early console remains available for these diagnostics.
 
 The reboot syscall requests IOC reset: missing IOC is `ENODEV`, RT ownership can refuse it, and a returning reset attempt is `EIO` regardless of provider result. It does not locally jump to ROM or prove every peripheral has stopped.
 
@@ -216,7 +232,7 @@ Copy units and recovery capacity are fixed by platform constants. Stack reservat
 | [Reset/runtime source](../boot/start.asm) | Stackless copy and handoff |
 | [Main](../kernel/main.c) | Initialization, failure policy and launcher |
 | [ROMFS reader](../kernel/romfs/romfs.c) | Store admission |
-| [Driver loader](../kernel/driver/driver_loader.c) | Persistent domains and boot/init |
+| [Driver loader](../kernel/driver/driver_loader.c) | Linked bindings and boot/init |
 | [System generator](../tools/systemgen.py) | Configured program and store manifest |
 | [Image packer](../tools/pack_image.py) | ROM placement and capacity refusal |
 | [Reboot implementation](../kernel/syscall.c) | IOC reset request |

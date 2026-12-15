@@ -148,7 +148,7 @@ int process_exec(const char *path, uint16_t *status);
  * child resources. parent_pid is a valid process id or PROCESS_KERNEL_PARENT.
  * args_length is 0..KOS_STARTUP_TAIL_MAX; args is ignored at zero, otherwise
  * a caller-prevalidated current-map buffer. Copy the tail verbatim and append
- * NUL in child startup block at 0080h. Loader scratch stays in cold storage
+ * NUL in child startup block at 0080h. Loader scratch lives in the loader DATA placement
  * rather than placing buffers larger than 32 bytes on the SYS_EXEC common
  * gate stack; preparation fully returns before launch. Return negative
  * provider/allocation error or granular EXE_EXEC_ERR_*; child is written only

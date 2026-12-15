@@ -1,12 +1,11 @@
 /*
- * Resident-driver bootstrap interface. The loader allocates nucleus-owned
- * physical domain pages and installs endpoints/publications/dependencies
- * before init. Runtime IPC temporarily maps domain entries 3-6; outer calls
- * select the fixed driver stack and nested driver calls reuse it. Boot
- * additionally maps domain page zero with IRQs masked on the common boot
- * stack. Fixed nucleus callbacks stay visible. Drivers import no kernel
- * symbols; the bootstrap table and resolved peer numbers are their only
- * nucleus interface. Table order is ABI-stable and has no version field.
+ * Resident-driver bootstrap interface. Reset establishes persistent backing
+ * for linked CODE and canonical DATA. The loader installs endpoint,
+ * publication and dependency records before init. Runtime IPC admits the
+ * required DATA views and selects the driver's CODE. The first invocation
+ * uses the fixed driver stack. Nested calls retain the live stack. Fixed
+ * callbacks stay visible. Drivers receive those callbacks and their resolved
+ * peer numbers through this ABI-stable table.
  * Pack/link validation selects matching producers. Descriptor capture belongs
  * to outer syscall/nucleus calls; nested peers consume ancestor descriptors.
  * Fixed global frames, descriptors, bulk span and borrow state require
@@ -53,7 +52,7 @@ struct driver_api {
 	 * EBUSY for IRQ/span or nonreentrant busy endpoint, ENOSPC nesting limit.
 	 * IRQ/span refuses before frame mutation; other early refusal may leave
 	 * frame.status unchanged, completed dispatch writes it. Nested driver peers
-	 * share domain and ancestor descriptor lifetimes.
+	 * retain required canonical DATA and ancestor descriptor lifetimes.
 	 */
 	int16_t (*call)(uint8_t dependency_ref, uint8_t op,
 			struct kos_ipc_frame *frame);
@@ -79,7 +78,7 @@ struct driver_api {
 			    uint16_t length);
 
 	/**
-	 * Move nonempty src/dst within the current domain using direct page-copy
+	 * Move nonempty src/dst within the current driver mapping using direct copy
 	 * semantics; IRQ returns EBUSY, in_driver_window refusal EINVAL. Return
 	 * length after copy. The hot-range predicate uses wrapped 16-bit ends and
 	 * does not fully validate ranges; caller supplies nonwrapping6000h..DFFFh
@@ -150,9 +149,10 @@ struct driver_api {
 	void (*event_post)(uint16_t sub);
 
 	/**
-	 * Map driver-domain page zero at system entry 0, saving prior page. Return 0
-	 * or EBUSY for IRQ, live borrow or already-open span. Caller code/stack stays
-	 * in hot/fixed/common storage; caller page-zero frame/buffers unavailable
+	 * Map the active driver's declared low extent at system entry 0 and save the
+	 * prior page. Return 0 or EBUSY for absent ownership, IRQ, live borrow or an
+	 * already-open span. Caller code and stack remain in prepared/fixed/common
+	 * storage. Caller page-zero frames and buffers are unavailable
 	 * until bulk_unmap. Restricted call/copy/bulk callbacks refuse while open;
 	 * foreground event_post ignored. Close before dispatch return; leaked span is
 	 * forced closed/counted.
@@ -171,7 +171,7 @@ struct driver_api {
 	 * offset. Return EBUSY in IRQ/span, EINVAL for unavailable
 	 * descriptor/direction/bulk/range, else length and increment copy counter.
 	 * Borrowed descriptor/map remain owned by outer capture; private copy stack
-	 * restores domain windows.
+	 * restores the interrupted DATA windows.
 	 */
 	int16_t (*bulk_copy_out)(uint8_t desc, uint16_t offset, uint16_t bulk,
 				 uint16_t length);

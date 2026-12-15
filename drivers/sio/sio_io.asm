@@ -23,7 +23,7 @@
 	.globl _sio0b_setup
 	.globl _sio0b_restore
 
-	.area _CODE
+	.area _DRIVER_SMALL
 
 ; ----------------------------------------------------------------------
 ; Routine: _sio0b_status

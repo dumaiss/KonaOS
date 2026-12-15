@@ -38,10 +38,9 @@ pointer members linked only by the pointer calls.
 
 The V9958 peer is the observable (`regs`, `vram`, `commands`,
 `vram_writes`, `protocol_errors`); the driver's exclusive flag is read
-from its driver-domain state, as tests/test_device_release.py does.
+from its checked canonical DATA, as tests/test_device_release.py does.
 """
 
-import json
 import os
 import re
 import sys
@@ -75,7 +74,6 @@ DEV_NAME = "GFXTEST.EXE"
 PVIEW_DEV = "PVIEW.EXE"
 GFXDEMO_DEV = "GFXDEMO.EXE"
 GFXMOUSE_DEV = "GFXMOUSE.EXE"
-MODULE_DIR = os.path.join(ROOT, "build", "sys", "modules")
 PROTOCOL_H = os.path.join(ROOT, "abi", "kos", "protocol.h")
 KVIDEO_H = os.path.join(ROOT, "abi", "kos", "kvideo.h")
 MAKEFILE = os.path.join(ROOT, "Makefile")
@@ -475,9 +473,7 @@ class GfxReplay(HwtestReplay):
         self.load_image()
         if not os.path.exists(GFXTEST_EXE):
             self.fail("%s missing; run make" % GFXTEST_EXE)
-        with open(os.path.join(MODULE_DIR, "v9958.report.json"),
-                  encoding="utf-8") as handle:
-            self.dispatch = json.load(handle)["endpoints"][0]["dispatch"]
+        self.dispatch = self.checked_link["drivers"]["v9958"]["endpoints"][0]["dispatch"]
 
     def start(self, files=None):
         if files is None:
@@ -488,6 +484,9 @@ class GfxReplay(HwtestReplay):
         z.hid = z.ioc_peer = IocCommandPeer(fs2_media=True,
                                             fs2_files=files)
         self.boot_to_shell(z, prompt=SHELL_PROMPT)
+        # The last prompt glyph is visible before the console releases
+        # the VDP. Compare display state after the shell enters input wait.
+        self.settle(z, lambda z: z.halted and z.iff1 and z.mapper.dat_bank == 1)
         return z
 
     # -- dispatch observation ------------------------------------------
@@ -524,8 +523,7 @@ class GfxReplay(HwtestReplay):
         the sdcccall(0) argument), recording the op of every hit, until
         `until(z)` is true."""
         for step in range(limit):
-            # The physical driver domain qualifies the shared address.
-            if z.pc == self.dispatch and self.driver_here(z, self.dispatch):
+            if z.pc == self.dispatch and self.driver_here(z, self.dispatch, "driver_ui"):
                 ops.append(z.rd(z.hl))
             self.feed(z)
             self.step(z)
@@ -674,22 +672,9 @@ class GfxReplay(HwtestReplay):
         self.assertEqual(self.exclusive(z), 0,
                          "the exclusive flag survived the run")
 
-    # driver-domain driver state (tests/test_device_release.py's reader).
     def exclusive(self, z):
-        address = None
-        with open(os.path.join(MODULE_DIR, "v9958.report.json"),
-                  encoding="utf-8") as handle:
-            report = json.load(handle)
-        with open(os.path.join(MODULE_DIR, "drivers.plan.json"),
-                  encoding="utf-8") as handle:
-            plan = json.load(handle)
-        entry = [item for item in plan["drivers"]
-                 if item["name"] == "v9958.mod"][0]
-        role = report["symbol_segments"]["_v9958_state"]
-        base = {"hot": entry["hot_base"], "io": entry["io_base"] or 0,
-                "boot": entry["boot_base"]}[role]
-        address = base + report["symbols"]["_v9958_state"]
-        return z.phys[self.driver_physical(z, address + 20)]
+        address = self.syms["_v9958_state"] + 20
+        return z.phys[self.driver_physical(z, address, "driver_state")]
 
 
 class TestDirectInfo(GfxReplay):

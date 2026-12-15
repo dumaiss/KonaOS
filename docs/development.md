@@ -103,6 +103,11 @@ failure, and stops on required-driver failure.
 | SDK demo | `hello-image` | `build-helloworld/konaos-helloworld.bin` |
 | Missing/corrupt boot file | `boot-missing-image`, `boot-corrupt-image` | Corresponding `build-boot-*-selftest/` images |
 
+The missing-console target builds a boot-refusal fixture. Its checked link
+and `drivers.man` still include the required serial console. Only its
+recovery record is omitted, so boot exercises the loader's missing-driver
+diagnostic. Ordinary packing requires all linked driver records.
+
 These image targets build; their `*-selftest` counterparts also run focused
 software checks where defined. `helloworld-image` includes the SDK check while
 `hello-image` is the build-only target. Use the current [Makefile](../Makefile)
@@ -112,7 +117,7 @@ for exact prerequisites. Do not infer a target from an older image name.
 
 Record the command, compiler version, selected system, input hashes and output
 SHA-256 before comparing results. Inspect the generated `sys/system.mk`,
-`sys/drivers.man`, `sys/modules/drivers.plan.json`, nucleus `$(SYSTEM_DIR)/$(SYSTEM_LINK_NAME).map` (production
+`sys/modules/drivers.man`, nucleus `$(SYSTEM_DIR)/konaos.checked.json` and `$(SYSTEM_DIR)/$(SYSTEM_LINK_NAME).map` (production
 `build/konaos.map`) and
 program `build/user/NAME/` map, manifest and placement report. Link, pack and map
 checks enforce different constraints; a successful link does not prove valid
@@ -121,7 +126,7 @@ operation completed.
 
 If the image fails before normal console output, capture the SIO channel-B early
 diagnostic lane at 115200 8N1. Check recovery validation, required image lookup,
-dependency resolution, boot and hot init in that order. A missing required driver
+dependency resolution, boot and driver init in that order. A missing required driver
 is fatal; do not assume a serial fallback. If the shell is running, invoke
 `/system/monitor.exe` for diagnosis. Its memory bank selector `0` denotes the
 caller's map, and port access is raw I/O after minimum-port admission; consult
@@ -225,7 +230,7 @@ including malformed input and rollback before parent suspension. The tables in
 driver, not an added kernel hardware branch.
 
 Before changing residency, locate each instruction, literal, stack and saved
-return address across system/working/domain mappings. Preserve mirror-before-OUT,
+return address across system, working and prepared driver mappings. Preserve mirror-before-OUT,
 common gate-stack visibility and caller page-zero identity. Distinguish ordinary
 calls from RST entries and NMI; NMI has its own minimal contract and cannot use
 ordinary call/mapping/stack-switch machinery. Trace IFF capture/restoration and
@@ -236,9 +241,9 @@ around a path that must preserve caller state.
 
 Use an isolated image directory as above. Compare the linked map and generated
 residency inputs in [config/residency.json](../config/residency.json), not
-just source size. Fixed/common/cold and driver-hot room are different budgets;
-recount the complete linked system, including alignment, veneers, stubs, BSS and
-stack reservations. A free-byte snapshot is not a promise of callable-stack room.
+just source size. Fixed, common and prepared CODE and DATA groups have
+separate budgets. Count alignment, veneers, stubs, BSS and reserved
+stacks within each linked extent.
 
 Reproduce the smallest observable failure first, then validate normal and refusal
 paths with the appropriate focused image. Capture mapping identity as well as PC
@@ -247,6 +252,110 @@ For a driver change follow [the driver validation procedure](driver-development.
 Measure full-path cost and persistent peripheral state as above. Keep software
 acceptance, reproducibility and physical smoke evidence separate. Do not promote
 a board result from unchanged bytes alone.
+
+### Declare and check kernel placement
+
+The `kernel` declaration in [config/residency.json](../config/residency.json)
+owns object placement. An object row gives its source, primary `place` and
+owned `sections`. A section row names the section, its placement class, byte
+role (`code`, `data` or `const`) and linker base. An absolute section uses
+`null` as its base and keeps its assembler origin. Each class gives a linked
+interval and its physical backing. CODE classes also name their permitted
+execution banks and can restrict entry to specific contexts. An ordered packed
+run derives each area base from the prior compiled extent and its alignment.
+Address expressions can name assembler
+platform constants with a literal offset.
+
+For C, the primary placement selects its code section. Use the `compile`
+field to select declared writable-data and constant sections. Assembly keeps
+its explicit sections and declares their homes in the object row. Add a `data` dependency when
+the caller must provide movable DATA. Define a gate contract for a crossing
+that changes reachability. The exact operand in the compiled object identifies
+the transfer. The linker supplies the final address. Entry roots must have
+their declared DATA visible in every entry context. IRQ, NMI and RST roots cover
+all declared contexts. Copied branch templates identify their execution contexts
+and the linked target root that covers them. A transfer through a gate checks
+the callee's DATA against the map established by that gate.
+
+#### Review identity-bearing placement records
+
+Offsets use the assembler's object coordinates. The `OBJECT:AREA:OFFSET`
+key combines the object stem, linked area name and field offset. Absolute
+areas carry their assembler origin in the offset.
+
+| Record | Site and required proof |
+|---|---|
+| `code_data` | Keyed by directive start. Use `literal` for non-executable data, `call` or `jump` for an encoded opcode, and `operand` for its immediately following relocated word. A transfer also names `target`. A copied template lists its execution `contexts`. An SDCC `jump-table` cell names the dispatcher instruction offset in `dispatch`; the checker binds its selector range, index calculation and linked same-contribution target. The `identity` covers the directive bytes and its relocations. |
+| `gates` | A row names `object`, `area`, the exact operand `site` and `target`, plus `entry`, `transfer` and `return` contexts, `stack`, `clobbers` and the `contract`. Add `data`, `provider` or the bank `select` instruction offset where applicable. The `identity` covers the emitting area. |
+| `writers` | Keyed by the OUT instruction start. Record `slots`, the `contract` and area `identity`. An immediate-port writer records its `port` and signed `operand` offset relative to OUT. Recognized loops may include `form`, with `boot` or `common` when the contract establishes those protected mappings. |
+| `data_sites` | Keyed by the relocated operand. Record the exact `target`, applicable `context`, `contract` and area `identity` for that DATA access. |
+
+A literal run starts immediately after an unconditional transfer. Roots
+and direct branches, including relative branches and gate targets, must
+land at linked instruction starts. An encoded CALL or JP counts as an
+instruction start. Relocations stored in literals must resolve inside an
+admitted literal or within the named non-executable contribution. A
+one-past-end address of that contribution remains a valid bound.
+
+The reset copy list is a generated literal. Its expected bytes come from
+the selected ROM and SRAM page pairs. The checker also binds the reset
+instructions before that list and verifies the final linked copy pairs.
+The IOC measurement image uses `make phase-image`. The build selects the
+instrumented IOC and FAT declarations for their switch cells, callbacks and
+port-writing instructions.
+
+Inspect a site from a linked native build. The explicit link target produces
+the map and HEX even while a new site awaits review. Run these commands in
+Bash from the source root.
+
+```bash
+dir=build/residency-native
+make KOS_JOBS=1 RESIDENCY_OBJDIR="$dir" "$dir/fixture.ihx"
+read -r -a names <<< "$(sed -n 's/^KERNEL_NATIVE_OBJECTS := //p' "$dir/placement.mk")"
+objects=()
+for name in "${names[@]}"; do objects+=("$dir/$name.rel"); done
+python3 tools/kernelplace.py inspect "$dir/placement.json" \
+  --map "$dir/fixture.map" --hex "$dir/fixture.ihx" \
+  --site view_ops:_CODE:0x1 --identity directive --objects "${objects[@]}"
+```
+
+Use `--identity native` for gate, writer and DATA-site records. Inspection
+prints the object offsets, original and relocated bytes, exact relocation
+targets and observed identity to standard output. Review the bytes and
+operands against the intended contract before recording an identity in the
+declaration. Mismatch diagnostics include the observed bytes and identity.
+
+Build and independently replay the mapped native profile from the source root.
+Use an existing output directory outside the checkout.
+
+```sh
+python3 tools/gen_view_layout.py --check
+python3 tests/system_residency.py --stage p3-c2 --action build --output "$KOS_NATIVE_OUT"
+python3 tests/system_residency.py --stage p3-c2 --action verify --output "$KOS_NATIVE_OUT"
+```
+
+The native profile can also be compiled, linked and checked directly with
+`make KOS_JOBS=1 residency-native-placement`. It writes the plan, map, Intel
+HEX and checked placement receipt under `build/residency-native/`. The receipt
+records the linked operands, executable-area data declarations, prepared
+manager provider, DAT writer sites and open indirect targets. Link and
+read-only checking re-derive the saved plan from the current declaration and
+inputs before admitting it. A rejected crossing names the caller, target,
+placement classes and required gate. See the [test catalogue](../tests/README.md)
+for the exercised boundaries.
+
+Run the nucleus boot stage listed in the test catalogue with separate build and verify actions to exercise boot
+preparation, fixed and copy stack boundaries, the native manager, and service
+success and refusal. The stage scans the actual compiled nucleus graph and
+replays reset through pre-service readiness. The `residency-nucleus-boot`
+Make target checks that the emitted startup packet matches the linked
+providers. The stage receipt pins sources, tools, link outputs and mapped
+results for read-only verification.
+
+The normal image target passes the placement receipt to the ROM packer. The
+receipt identifies the linked input bytes and the physical ROM pages used by
+each contribution. The nucleus stage applies the same graph, root, operand and writer checks to its production link. It requires exact pending driver sites and records the linked indirect inventory. The ordinary image checks require complete bindings before ROM packing.
+[Application EXE placement](exe-format.md) retains its own build interface.
 
 ## Related paths
 

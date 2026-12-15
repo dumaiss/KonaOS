@@ -319,7 +319,7 @@ static uint8_t v9958_vblank_sub;     /* the subscription id, 0 = none */
  * when nonzero. context ignored; status read clears frame flag and
  * command-port byte latch. Nucleus owns stack/mapping restore and RETI.
  */
-static void v9958_vblank_irq(void *context)
+void v9958_vblank_irq(void *context)
 {
 	(void)context;
 	v9958_io_vblank_ack();

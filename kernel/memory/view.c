@@ -40,7 +40,7 @@ static const uint8_t no_zones[KOS_ZONES_MAX];
  * substitute the immutable zero plan for NULL, then copy each plan byte while
  * clearing its matching top. Caller ensures pid is in range and old
  * view/activation ownership is already resolved; zones remains readable
- * outside this cold set window.
+ * through the loader's CODE selection.
  */
 void kos_zone_plan_set(uint8_t pid, const uint8_t *zones)
 {

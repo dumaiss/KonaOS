@@ -15,43 +15,6 @@
 #include "kernel/memory/pages.h"
 
 /**
- * Serialized ROMFS-owned staging bytes, overwritten by next
- * directory/diagnostic access; pointers must not escape across another reader
- * call.
- */
-uint8_t rom_access_staging[ROMFS_STAGING_SIZE];
-
-/**
- * Copy borrowed nonnull req from one configured recovery ROM page to
- * serialized rom_access_staging. Require 1..ROMFS_STAGING_SIZE bytes wholly
- * inside 8-KiB page and legal page id; return uint8 positive KOS_EINVAL on
- * refusal,0 success. Page-copy primitive owns temporary windows/restoration;
- * no runtime copy failure is exposed. Request/storage survive call and next
- * access overwrites staging.
- */
-uint8_t rom_access_copy(const struct rom_access_req *req)
-{
-	struct kos_page_copy_req copy;
-
-	if (req == (const struct rom_access_req *)0 || req->length == 0u ||
-	    req->length > ROMFS_STAGING_SIZE ||
-	    req->page < KOS_ROMFS_FIRST_PAGE ||
-	    req->page >= KOS_ROMFS_FIRST_PAGE + KOS_ROMFS_PAGE_COUNT ||
-	    req->offset >= KOS_ROMFS_WINDOW_SIZE ||
-	    req->length > (uint16_t)(KOS_ROMFS_WINDOW_SIZE - req->offset)) {
-		return (uint8_t)KOS_EINVAL;
-	}
-	copy.flags = KOS_PAGE_COPY_DST_DIRECT;
-	copy.src_page = req->page;
-	copy.dst_page = 0u;
-	copy.src = req->offset;
-	copy.dst = (uint16_t)rom_access_staging;
-	copy.length = req->length;
-	kos_page_copy(&copy);
-	return 0u;
-}
-
-/**
  * Reader-owned readiness published only after complete directory validation;
  * failed reinit leaves it clear.
  */
@@ -133,7 +96,7 @@ static int romfs_copy_pages(uint32_t logical, const uint8_t *dst_map,
 		if (chunk > (uint16_t)(KOS_ROMFS_WINDOW_SIZE - offset)) {
 			chunk = (uint16_t)(KOS_ROMFS_WINDOW_SIZE - offset);
 		}
-		kos_pages_copy(page, offset, dst_map, dst, chunk);
+		kos_driver_copy(page, offset, dst_map, dst, chunk);
 		dst += chunk;
 		logical += chunk;
 		length -= chunk;
@@ -329,15 +292,17 @@ int romfs_init(void)
  * error, or ENOENT. Serialized directory staging is overwritten; metadata
  * output is copied, not a borrowed staging pointer.
  */
+
 int romfs_lookup_ci(const char *name, romfs_file_t *out)
 {
 	uint16_t i;
+	uint16_t count = romfs_file_count;
 
 	if (romfs_ready == 0 || name == (const char *)0 ||
 	    out == (romfs_file_t *)0) {
 		return -KOS_EINVAL;
 	}
-	for (i = 0; i < romfs_file_count; ++i) {
+	for (i = 0; i < count; ++i) {
 		uint32_t at = ROMFS_HEADER_SIZE +
 			      ((uint32_t)i << 5) + ((uint32_t)i << 2);
 		int result = romfs_copy_logical(at, rom_access_staging,
@@ -374,9 +339,12 @@ int romfs_entry_at(uint16_t index, romfs_file_t *out, char *name,
 {
 	uint32_t at;
 	int result;
+	uint16_t count = romfs_file_count;
 
-	if (romfs_ready == 0 || out == (romfs_file_t *)0 ||
-	    index >= romfs_file_count) {
+	if (romfs_ready == 0 || out == (romfs_file_t *)0) {
+		return -KOS_ENOENT;
+	}
+	if (index >= count) {
 		return -KOS_ENOENT;
 	}
 	at = ROMFS_HEADER_SIZE + ((uint32_t)index << 5) +

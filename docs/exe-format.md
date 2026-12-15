@@ -117,7 +117,7 @@ The four zone bytes passed to the primary-page constructor must be readable; NUL
 
 Header flags and reserved fields are zero. Segment kind 2 denotes DATA and kind 3 denotes CODE. Each segment id ascends from 1; kinds/zone use/link base agree. Segment image+BSS is at most `FFFFh` and a bound row also fits its zone. There are at most eight rows and at most 128 rounded segment pages in the container. Runtime free-page/object/view availability can impose tighter limits.
 
-Permanent handlers and their call/data closure, veneer state and stack cannot be hidden by CODE activation. Cold loader metadata needed across another cold-set call is copied to stable stack/common state first.
+Permanent handlers and their call/data closure, veneer state and stack cannot be hidden by CODE activation. The loader copies metadata needed across a CODE selection to a stable stack or common state before the crossing.
 
 ## Rejection and rollback
 

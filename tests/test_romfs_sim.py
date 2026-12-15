@@ -6,7 +6,7 @@ import os
 import tempfile
 import unittest
 
-from tests.test_nucleus import NucleusCase, PAGE, common, nucleus, fixed_entries
+from tests.test_nucleus import NucleusCase, PAGE, common, nucleus
 from tests.replay import splice_store, ConsoleReplay
 from tests.subsys.gen_crosspage import pattern
 import romfspack
@@ -146,10 +146,9 @@ class TestRomAccessPrimitive(RomfsSimBase):
         entries = bytes(z.mapper.entries)
         self.assertEqual(self.call_rom_access(z, 8, 0x100, 16), 0)
         self.assertEqual(self.staging(z)[:16], self.rom[8 * PAGE + 0x100:8 * PAGE + 0x110])
-        for i in range(16):
-            if i not in (3, 4):
-                self.assertEqual(z.mapper.entries[i], entries[i])
-        self.assertEqual(fixed_entries(z), fixed_entries(None))
+        # The raw reader owns entry 5 and leaves its selected ROM page there.
+        expected = entries[:5] + bytes([8]) + entries[6:]
+        self.assertEqual(bytes(z.mapper.entries), expected)
 
     def test_page_selection_reads_the_requested_page(self):
         z = self.boot_romfs()

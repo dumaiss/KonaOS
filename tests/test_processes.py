@@ -16,7 +16,6 @@ The named build artifacts are required prerequisites.
 """
 
 import os
-import re
 import sys
 import unittest
 from tests.required import require
@@ -1250,23 +1249,6 @@ class LoaderCase(ViewCase):
         cls.image_bytes = bytes(cls.rom[0x0100:cls.syms["p_end"]])
         cls.fixtures = {f["name"]: f for f in
                         fixtures.build_fixtures(cls.image_bytes)}
-        cls.xmem_table = cls.data_base("kernel_syscall_xmem.rel")
-
-    @classmethod
-    def data_base(cls, module):
-        """A module's _DATA start: s__DATA plus the _DATA of every module
-        linked before it (the map's file list, each .rel's area size)."""
-        with open(MAP) as handle:
-            text = handle.read()
-        base = cls.syms["s__DATA"]
-        for name in re.findall(r"build-process-test/(\S+\.rel)", text):
-            if name == module:
-                return base
-            with open(os.path.join(BUILD, name)) as rel:
-                sizes = re.findall(r"^A _DATA size ([0-9A-F]+)", rel.read(),
-                                   re.M)
-            base += int(sizes[0], 16) if sizes else 0
-        raise AssertionError(module)
 
     def boot(self):
         z = super().boot()
@@ -1297,8 +1279,7 @@ class LoaderCase(ViewCase):
         """The live xmem entries: (pid, count, type, seg, zone, pages)."""
         out = []
         for i in range(XMEM_OBJECTS):
-            at = kphys(self.xmem_table + XMEM_ENTRY * i)
-            e = bytes(z.phys[at:at + XMEM_ENTRY])
+            e = self.kbytes(z, "_xmem_table", XMEM_ENTRY, XMEM_ENTRY * i)
             if e[0]:
                 out.append((i, e[1], e[2], e[3], e[5], e[24], e[25],
                             e[8:8 + e[3]]))

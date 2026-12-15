@@ -4,7 +4,7 @@
 /*
  * Process filesystem state. Owns the single global handle table and the
  * per-process CWD pool that expose the namespace to programs. Both are
- * `WINDOW_DATA` in nucleus cold set 0; the provider handles they hold never leave the kernel, and
+ * in the VFS DATA placement. Provider handles stay in the nucleus, and
  * the handle a process names is its own per-process number. The table is
  * global, not per-process: KonaOS is single-tasking, so a suspended parent's
  * handles stay allocated while its child runs. A full table is KOS_EMFILE;
@@ -12,7 +12,7 @@
  * reports KOS_EINVAL on any mismatch. CWD slots are a static pool of
  * KOS_EXEC_MAX_DEPTH canonical paths, allocated at process start and released
  * at exit. The kernel launcher has no slot and its CWD is the constant `/`.
- * These VFS bodies run with their assigned nucleus cold set; no function
+ * These bodies run with the checked VFS selection. No function
  * declares an automatic object larger than 32 bytes (the gate stack is shared
  * and small).
  */

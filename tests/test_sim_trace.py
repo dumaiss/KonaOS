@@ -3,9 +3,10 @@
 An opcode fuzz runs on the C core (tests/simcore): random single
 instructions, on every opcode page, from random register, SRAM-page mapping, memory
 and interrupt states (IFF1/IFF2, a pending interrupt, HALT, the EI delay).
-Every step's outcome, whole register state and port accesses, and the
-memory at each refresh, fold into one SHA-256 that
-tests/fixtures/sim_trace.json records.  The workload uses no OS image, so
+Each step's outcome, register state and port accesses, and the memory at
+each refresh, fold into two SHA-256 records in tests/fixtures/sim_trace.json.
+The opcode-fuzz digest includes T-states. The opcode-fuzz-state digest omits
+T-states so a clock change can be checked independently of CPU behavior.  The workload uses no OS image, so
 the mapping inputs and core behavior determine the digest.
 
 A deliberate core change regenerates the record:
@@ -31,13 +32,13 @@ from simcore import core  # noqa: E402
 FIXTURE = os.path.join(os.path.dirname(__file__), "fixtures", "sim_trace.json")
 UPDATE = os.environ.get("KOS_SIM_TRACE_UPDATE") == "1"
 FUZZ_COUNT = 200000
-STATE = core.REGISTERS + core.FLAGS + core.COUNTERS + ("cycles", "tstates")
+STATE = core.REGISTERS + core.FLAGS + core.COUNTERS + ("cycles",)
 
 
 def state_of(z):
-    return (tuple(getattr(z, name) for name in STATE) +
-            tuple(z.mapper.entries) +
-            (z.mapper.dat_bank, z.mapper.map_enable))
+    registers = tuple(getattr(z, name) for name in STATE)
+    mapping = tuple(z.mapper.entries) + (z.mapper.dat_bank, z.mapper.map_enable)
+    return registers, mapping
 
 
 def logged(z, log):
@@ -107,7 +108,7 @@ class OpcodeFuzzTrace(unittest.TestCase):
     """Random single instructions, folded into one digest."""
 
     PAGES = (None, 0xCB, 0xED, 0xDD, 0xFD, (0xDD, 0xCB), (0xFD, 0xCB))
-    def machine(self, rng, digest):
+    def machine(self, rng):
         z = flat_machine(rng.randbytes(0x80000), mapper_strict=False)
         log = []
         logged(z, log)
@@ -116,11 +117,14 @@ class OpcodeFuzzTrace(unittest.TestCase):
     def test_random_instructions_match_the_record(self):
         rng = random.Random(0x5A80)
         digest = hashlib.sha256()
-        z, log = self.machine(rng, digest)
+        state_digest = hashlib.sha256()
+        z, log = self.machine(rng)
         for trial in range(FUZZ_COUNT):
             if trial % 4096 == 0 and trial:
-                digest.update(memory_digest(z).encode())
-                z, log = self.machine(rng, digest)
+                memory = memory_digest(z).encode()
+                digest.update(memory)
+                state_digest.update(memory)
+                z, log = self.machine(rng)
             values = {name: rng.getrandbits(8) for name in
                       core.REGISTERS if name not in
                       ("pc", "sp", "ix", "iy")}
@@ -157,9 +161,15 @@ class OpcodeFuzzTrace(unittest.TestCase):
             for offset, byte in enumerate(code):
                 z.wr((values["pc"] + offset) & 0xFFFF, byte)
             del log[:]
-            digest.update(repr((outcome(z), state_of(z), log)).encode())
-        digest.update(memory_digest(z).encode())
+            step = outcome(z)
+            registers, mapping = state_of(z)
+            digest.update(repr((step, registers + (z.tstates,) + mapping, log)).encode())
+            state_digest.update(repr((step, registers + mapping, log)).encode())
+        memory = memory_digest(z).encode()
+        digest.update(memory)
+        state_digest.update(memory)
         check(self, "opcode-fuzz", digest.hexdigest(), FUZZ_COUNT)
+        check(self, "opcode-fuzz-state", state_digest.hexdigest(), FUZZ_COUNT)
 
 
 if __name__ == "__main__":

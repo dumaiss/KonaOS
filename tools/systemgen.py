@@ -13,14 +13,10 @@ build input derived from it, under the build directory:
                            then the store's files
     modules/drivers.man    the boot manifest the nucleus loader reads:
                            one 24-byte name record per driver image
-    drivers/<id>.json      one resolved copy of each selected driver
-                           manifest: the source manifest with `depends`
-                           turned back into the `{class, instance}` rows
-                           the packer consumes (`optional` where marked)
 
-The resolved copies are what `tools/modpack.py` packs.  It keeps every
-host-side decision it made before: the endpoint numbers, the tier plan,
-the in-container tables and the plan report.
+Kernel placement consumes the same system selection and dependency resolver.
+Its checked link binds executable entries and owns the metadata serialized
+by `tools/modpack.py compose`.
 
 A driver entry in `drivers` is either a bare id - `drivers/<id>/<id>.json`
 or the single `drivers/<dir>/<id>.json` - or a repo-relative path without
@@ -57,8 +53,8 @@ Usage:
     systemgen.py <system.json> <build-dir> [--omit-image DRIVER ...]
 
 `--omit-image` leaves one selected driver's image out of the store while
-its name stays in the boot manifest: the required-driver failure store
-.  Exit status: 0 success, 1 rejected input, 2 usage.
+its name stays in the boot manifest for a required-driver failure case.
+Exit status is 0 on success, 1 for rejected input and 2 for usage.
 """
 
 import argparse
@@ -210,12 +206,11 @@ def find_manifest(root, entry):
 
 
 def load_driver(path, driver_id):
-    """Read path and return an admitted source manifest for driver_id.
+    """Read a driver manifest and validate its service declarations.
 
-    Require kos-driver-1/name agreement, nonempty object-name list and segment
-    list, list-valued endpoints/publications/dependencies and string dependencies.
-    Nested segment/endpoint schemas are deferred to modpack. Copy depends list
-    in the newly parsed manifest; raise SystemError on refusal. Reads only."""
+    The placement file owns object sources and spatial requirements. Boot,
+    init and dispatch name linked entry symbols. No source manifest is changed.
+    """
     manifest = read_json(path, "driver manifest")
     if not isinstance(manifest, dict):
         raise SystemError("%s: a driver manifest is a JSON object" % path)
@@ -229,18 +224,23 @@ def load_driver(path, driver_id):
     if name != driver_id:
         raise SystemError("%s: name %r is not the driver id %r"
                           % (path, name, driver_id))
-    objects = manifest.get("objects")
-    if not isinstance(objects, list) or not objects or \
-            not all(isinstance(item, str) and item for item in objects):
-        raise SystemError("%s: objects must be a non-empty list of file "
-                          "names" % path)
-    segments = manifest.get("segments")
-    if not isinstance(segments, list) or not segments:
-        raise SystemError("%s: segments must be a non-empty list" % path)
+    extra = set(manifest) - {"schema", "name", "boot", "init", "endpoints", "publishes", "depends"}
+    if extra:
+        raise SystemError(f"{path}: unknown driver fields {sorted(extra)}")
+    for field in ("boot", "init"):
+        label = manifest.get(field)
+        if label is not None and (not isinstance(label, str) or not re.fullmatch(r"[A-Za-z_]\w*", label, re.ASCII)):
+            raise SystemError(f"{path}: {field} must be a linked entry name")
     for field in ("endpoints", "publishes", "depends"):
         value = manifest.get(field, [])
         if not isinstance(value, list):
             raise SystemError("%s: %s must be a list" % (path, field))
+    for index, endpoint in enumerate(manifest.get("endpoints", [])):
+        if not isinstance(endpoint, dict):
+            raise SystemError(f"{path}: endpoints[{index}] must be a record")
+        for field in ("release", "events"):
+            if field in endpoint and type(endpoint[field]) is not bool:
+                raise SystemError(f"{path}: endpoints[{index}].{field} must be a boolean")
     for index, entry in enumerate(manifest.get("depends", [])):
         if not isinstance(entry, str):
             raise SystemError("%s: depends[%d] must be a string like "
@@ -475,43 +475,13 @@ def build_store(system_name, drivers, store, omit, omit_store=()):
     return {"format": "romfs-v1", "files": files}
 
 
-def driver_manifest(build_dir, driver_id):
-    """Return build_dir/drivers/(driver_id+'.json') without creating/checking it."""
-    return os.path.join(build_dir, "drivers", driver_id + ".json")
-
-
-def write_resolved(build_dir, drivers):
-    """Write selected driver manifests below build_dir/drivers; return None.
-
-    drivers is borrowed ordered (id,manifest) pairs. Omit internal path and
-    resolved_depends keys; replace depends with resolved rows in shallow copies.
-    Create parents and truncate/write each JSON in order. OSError propagates;
-    previous/partial outputs remain, and original manifest dicts stay unchanged."""
-    for driver_id, manifest in drivers:
-        copy = {key: value for key, value in manifest.items()
-                if key not in ("path", "resolved_depends")}
-        copy["depends"] = manifest["resolved_depends"]
-        path = driver_manifest(build_dir, driver_id)
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8") as handle:
-            json.dump(copy, handle, indent=2)
-            handle.write("\n")
-
-
 def write_system_mk(build_dir, system, drivers, omit_store=()):
     """Write build_dir/system.mk from borrowed system/driver metadata.
 
-    Deduplicate module object paths by first occurrence; preserve driver and
-    store order, excluding omit_store (default empty). Values are emitted
+    Preserve driver and store order, excluding omit_store. Values are emitted
     verbatim without make/shell escaping. Return None; OSError propagates and
     can leave a partial file. Caller must create build_dir first."""
     modules = os.path.join(build_dir, "modules")
-    objects = []
-    for _driver_id, manifest in drivers:
-        for name in manifest["objects"]:
-            path = os.path.join(modules, name)
-            if path not in objects:
-                objects.append(path)
     lines = [
         "# Generated by tools/systemgen.py from systems/%s.json."
         % system["name"],
@@ -521,7 +491,6 @@ def write_system_mk(build_dir, system, drivers, omit_store=()):
         "KOS_BOOT_PROGRAM := %s" % system["boot"],
         "KOS_BOOT_AFTER_EXIT := %s" % system["after_exit"],
         "KOS_SYSTEM_CFLAGS := %s" % " ".join(system["cflags"]),
-        "KOS_DRIVER_OBJECTS := %s" % " ".join(objects),
         "KOS_STORE_FILES := %s" % " ".join(
             os.path.join(modules, name) for name in system["store"]
             if name not in omit_store),
@@ -578,7 +547,7 @@ def generate(system_path, build_dir, omit=(), omit_store=()):
 
     Read/validate driver manifests, reject duplicate IDs/unknown omissions,
     resolve dependencies and validate store/boot/after-exit before writing.
-    Then publish system.mk, store.json, drivers.man and resolved driver JSON
+    Then publish system.mk, store.json and drivers.man
     in that order and print a summary. SystemError/OSError/type errors propagate.
     Later write failure leaves earlier outputs and partial current output; no
     transaction/rollback. Does not compile/link/pack payloads. Architecture and
@@ -586,7 +555,7 @@ def generate(system_path, build_dir, omit=(), omit_store=()):
 
     Algorithm:
         Collect/validate selection and omission lists, resolve dependencies and
-        admit store/boot policy. Publish makefile,store,boot manifest,resolved
+        admit store/boot policy. Publish the Make inputs, store and boot manifest
         manifests in order; later failure retains prior output."""
     # Phase 1: Collect admitted system/driver selections and omission lists.
     system, system_name = load_system(system_path)
@@ -624,7 +593,6 @@ def generate(system_path, build_dir, omit=(), omit_store=()):
     write_system_mk(build_dir, system, drivers, set(omit_store))
     write_store(build_dir, store)
     write_boot_manifest(build_dir, drivers)
-    write_resolved(build_dir, drivers)
     print("systemgen: %s: %d drivers, %d store files, boot %s after-exit %s"
           % (system_name, len(drivers), len(store["files"]),
              system["boot"], system["after_exit"]))

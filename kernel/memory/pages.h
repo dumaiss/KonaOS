@@ -30,7 +30,7 @@
 
 /**
  * Allocator pid encoding whose pid+1 is KOS_PAGE_OWNER_NUCLEUS. Reserved for
- * nucleus/driver-domain allocations, not a process-table slot.
+ * nucleus and driver allocations, not a process-table slot.
  */
 #define KOS_PAGE_PID_NUCLEUS   (KOS_PAGE_OWNER_NUCLEUS - 1u)
 
@@ -41,6 +41,9 @@
  * Kernel lifetime, system context, serialized non-IRQ access.
  */
 extern uint8_t kos_page_owner[KOS_DAT_SRAM_PAGES];
+
+/** Allocator free count shared with its one-shot initializer. */
+extern uint8_t kos_page_free;
 
 /**
  * Initialize all SRAM ownership, then reserve valid distinct pages in borrowed
@@ -148,45 +151,11 @@ void kos_pages_zero(const uint8_t *dst_map, uint16_t dst, uint16_t length);
 void kos_driver_copy(const uint8_t *src_map, uint16_t src,
 		     const uint8_t *dst_map, uint16_t dst, uint16_t length);
 
-/* --- system entries (dat_map.asm, cold_call.asm; fixed) ----------------- */
+/* The same preservation boundary for zero fill. */
+void kos_driver_zero(const uint8_t *dst_map, uint16_t dst, uint16_t length);
 
-/**
- * Encode first system entry in low byte and count in high byte. Caller
- * guarantees count 1..8 and first+count<=8; no runtime validation.
- * Save/restore does not own the underlying pages.
- */
-#define KOS_DAT_SPAN(first, count) \
-	((uint16_t)((uint16_t)(first) | ((uint16_t)(count) << 8)))
-/**
- * Required save-buffer bytes: first, count, then count mirror page values.
- * Caller retains this storage until matching restoration.
- */
-#define KOS_DAT_SAVE_SIZE(count) (2u + (count))
-
-/**
- * Borrow want[count] and write KOS_DAT_SAVE_SIZE(count) bytes to save, then
- * install span only when mirrors differ; returns 1 when written, 0 if already
- * equal. Caller validates span/pages and keeps code, stack, lists and save
- * outside remapped entries. System context, serialized ownership; caller IFF
- * unchanged, NMI must not remap. Saves before any write and always uses
- * mirror-before-OUT.
- */
-uint8_t kos_dat_span_enter(const uint8_t *want, uint16_t span, uint8_t *save);
-/**
- * Same storage, mapping and ownership contract as kos_dat_span_enter; always
- * writes and returns 1 even when mirrors compare equal. Use when interrupted
- * between a mirror write and OUT, because equality then does not prove
- * hardware state. No range validation or IRQ-state change.
- */
-uint8_t kos_dat_span_force(const uint8_t *want, uint16_t span, uint8_t *save);
-
-/**
- * Restore every page recorded in borrowed save, including when mirrors already
- * match. Caller supplies valid saved span and keeps code/stack/save outside
- * it. System context; caller IFF unchanged, no validation or recoverable
- * errors. Each mirror precedes its OUT.
- */
-void kos_dat_span_restore(const uint8_t *save);
+/** Exchange one owned system page-zero span, returning its previous page. */
+uint8_t kos_system_page_zero_swap(uint8_t next);
 
 /**
  * One-way SYS_PERSONALITY takeover with borrowed eight-page list and entry.
@@ -202,13 +171,6 @@ void kos_personality_switch(const uint8_t *pages, uint16_t entry);
  * personality handoff. Not an object to dereference or callable code.
  */
 extern uint8_t kos_personality_switch_end[];
-
-/**
- * Empty cold veneer depth/stack only where no returning cold call is live,
- * normally syscall-dispatch entry and boot. System-context fixed state; no
- * mapping change or allocation, not reentrant/IRQ-callable.
- */
-void kos_cold_reset(void);
 
 /* --- DAT images (banking.asm; common) ------------------------------------ */
 

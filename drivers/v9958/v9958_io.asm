@@ -78,7 +78,7 @@ V9958_RUN_SIZE     = 64
 V9958_LAST_COLUMN  = 84
 V9958_CELL_LINES   = 8
 
-	.area _CODE
+	.area _DRIVER_UI
 
 ; ----------------------------------------------------------------------
 ; Routine: _v9958_io_bootstrap_delay
@@ -162,13 +162,13 @@ _v9958_io_reg_paced::
 ; register 2 around the poll (`v9958_poll_s2`), which the acknowledge
 ; honours.
 ; ---------------------------------------------------------------------------
-	.area _DRIVER_IO
+	.area _DRIVER_STATE
 _v9958_status0::
 	.ds	1
 v9958_poll_s2:
 	.ds	1
 
-	.area _CODE
+	.area _DRIVER_UI
 
 ; ----------------------------------------------------------------------
 ; Routine: v9958_irq_off
@@ -943,7 +943,7 @@ v9958_flush_expand:
 	ret
 
 ; The flush's working cells (driver I/O data: visible inside the span).
-	.area _DRIVER_IO
+	.area _DRIVER_STATE
 v9958_flush_x:
 	.ds	1
 v9958_flush_y:
@@ -951,7 +951,7 @@ v9958_flush_y:
 v9958_flush_lines:
 	.ds	1
 
-	.area _CODE
+	.area _DRIVER_UI
 
 ; ----------------------------------------------------------------------
 ; Routine: _v9958_term_write
@@ -1080,7 +1080,7 @@ v9958_tw_next:
 ;   int (*write)(void *state, const char *buf, u16) state HL, buf DE,
 ;                                                   len stack, result DE
 
-	.area _DRIVER_IO
+	.area _DRIVER_STATE
 _v9958_alt_saved_sp::
 	.ds	2
 _v9958_alt_ret::
@@ -1097,7 +1097,7 @@ _v9958_alt_stack::
 	.ds	256
 _v9958_alt_stack_top::
 
-	.area _CODE
+	.area _DRIVER_UI
 
 ; ----------------------------------------------------------------------
 ; Routine: _v9958_char_putc

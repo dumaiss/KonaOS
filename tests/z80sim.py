@@ -3058,36 +3058,8 @@ VDP_HZ = 21477272
 
 
 def opcode_cost(z):
-    """T-states of the instruction at PC (the four-T-state floor when the
-    table has no entry)."""
-    op = z.rd(z.pc)
-    if op == 0xED:
-        second = z.rd((z.pc + 1) & 0xFFFF)
-        if second in ED_BLOCK:
-            count = (z.b << 8) | z.c
-            if count == 0:
-                count = 0x10000
-            if second in (0xB2, 0xB3, 0xBA, 0xBB):  # inir/otir: B counts
-                count = z.b or 0x100
-            elif second in (0xB1, 0xB9):  # cpir/cpdr stop at the match
-                step = 1 if second == 0xB1 else 0xFFFF
-                hl = (z.h << 8) | z.l
-                for n in range(1, count + 1):
-                    if z.rd(hl) == z.a:
-                        count = n
-                        break
-                    hl = (hl + step) & 0xFFFF
-            return 21 * count - 5
-        return ED_T.get(second, 4)
-    if op == 0xCB:
-        second = z.rd((z.pc + 1) & 0xFFFF)
-        return 12 if (second & 7) == 6 else 8
-    if op in (0xDD, 0xFD):
-        second = z.rd((z.pc + 1) & 0xFFFF)
-        if second == 0xCB:
-            return 23
-        return DD_T.get(second, 4)
-    return ONE_BYTE_T.get(op, 4)
+    """Report an opcode's whole cost through the same decoder as CPU execution."""
+    return z.instruction_tstates()
 
 
 class Machine:

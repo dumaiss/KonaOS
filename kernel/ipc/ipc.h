@@ -2,11 +2,11 @@
  * KonaOS kernel-private IPC interface (kernel/ipc). The substrate itself is
  * fixed-core code: the endpoint table, the call machinery, the descriptor
  * table, the copy resolvers and the IRQ trampoline all execute, and are
- * touched, while the window shows the driver domain. This header declares only
- * what the cold side (the syscall bodies) and the fixed assembly primitives
+ * touched, while prepared driver CODE and DATA are exposed. This header declares only
+ * what the service syscall bodies and the fixed assembly primitives
  * expose. Descriptors retain the syscall gate's saved page-zero identity and
  * the caller's current page list, including its open views. Fixed nucleus
- * state remains visible while domain entries 3-6 are mapped.
+ * state remains visible while entries 3-6 are remapped.
  */
 
 #ifndef KONAOS_KERNEL_IPC_IPC_H
@@ -30,65 +30,48 @@ extern uint8_t kos_gate_saved_context;
 #define ipc_gate_context() (kos_gate_saved_context)
 
 /**
- * One host-built endpoint record, read from a resident driver container by the
- * loader and installed verbatim. The nucleus validates the entry against the
- * driver window and the number against its table.
+ * Driver endpoint consumed by serialized boot. Binding holds the pinned CODE
+ * ID and required canonical DATA apertures. Bulk names an owned extent.
  */
 struct ipc_endpoint_record {
 	uint8_t class;
 	uint8_t instance;
 	uint8_t version;
 	uint8_t flags;
-	uint8_t number;    /* host-assigned endpoint number */
-	uint16_t entry;    /* absolute driver-domain dispatch address */
-	uint16_t bulk_base;
+	uint8_t number;
+	uint16_t entry;
+	uint16_t binding;
+	uint8_t bulk;
 	uint16_t bulk_size;
 };
 
-/**
- * Install a borrowed nonnull host record during serialized boot. Copy metadata
- * and bind its bulk extent permanently; reject full/duplicate table with
- * ENOSPC, dispatch outside6000h..DFFFh with EINVAL. Number-zero rejection
- * belongs to the loader, not this function. No allocation or rollback of prior
- * records.
- */
+/** Install the checked record during boot or return negative errno. */
 int8_t ipc_install_endpoint(const struct ipc_endpoint_record *record);
 
-/**
- * Return installed flags for number, or zero when absent; zero also describes
- * an installed endpoint with no flags. Loader owns table lifetime.
- */
+/** Return the endpoint's flags, or zero if absent. */
 uint8_t ipc_endpoint_flags(uint8_t number);
 
-/**
- * Loader-owned fixed-core array of resolved endpoint numbers in manifest
- * order, unused tail zero. Overwritten for every image init; driver copies
- * dependencies it retains.
- */
+/** Boot-owned resolved dependency numbers. Drivers copy retained numbers. */
 extern uint8_t kos_driver_deps[KOS_IPC_DRIVER_MAX_DEPS];
 
-/**
- * Return borrowed fixed bootstrap bundle; API pointer persists, deps contents
- * are overwritten for each image init. Copy dependency bytes needed after init
- * into driver-owned state.
- */
-const struct driver_boot *driver_boot(void);
+/* The cache is copy-only. The font is eligible for a page-zero span. */
+#define IPC_BULK_NONE  0u
+#define IPC_BULK_CACHE 1u
+#define IPC_BULK_FONT  2u
+#define IPC_DATA_PRIMARY   0x0100u
+#define IPC_DATA_EXTENSION 0x0200u
+
+/** Validate a prepared driver target and its required DATA apertures. */
+uint8_t ipc_driver_binding_valid(uint16_t entry, uint16_t binding);
 
 /**
- * Loader-owned boot-lifetime logical-to-physical domain pages; entry 7 aliases
- * common memory. Allocated pages remain nucleus-owned; IPC maps hot entries
- * temporarily.
+ * Run optional boot and init entries with their prepared driver views and
+ * the caller's stable boot stack. The boot entry runs with IRQs masked.
+ * Init borrows the fixed API/dependency bundle and may use its owned extent.
+ * Restore views and IFF on return. FFFFh denotes an absent entry.
  */
-extern uint8_t kos_driver_domain[];
-
-/**
- * Run valid entry once on caller common boot stack with domain entries 3..6.
- * boot!=0 additionally captures/masks IRQs and maps domain page 0; restore
- * domain before page 0 and IFF. Return entry A status, without validating
- * address or interpreting failure. arg and code/save storage must survive
- * remaps; init receives bootstrap pointer.
- */
-uint8_t ipc_driver_run(uint16_t entry, uint16_t arg, uint8_t boot);
+int ipc_driver_initialize(const struct ipc_endpoint_record *driver,
+			  uint16_t boot_entry, uint16_t init_entry);
 
 /* --- in-process (nucleus) endpoints ------------------------------------
  *
@@ -104,17 +87,9 @@ uint8_t ipc_driver_run(uint16_t entry, uint16_t arg, uint8_t boot);
  */
 #define IPC_EP_NUCLEUS_BASE 0x80u
 
-/**
- * Install nonnull dispatch with reserved nonzero number and only REENTRANT
- * caller flag; any duplicate/capacity/shape failure returns EINVAL. Capture
- * installer cold entries 3..4, so installer and dispatch must share that cold
- * set. Publish stable endpoint and number map only after fields are
- * initialized; no unload.
- */
-int8_t ipc_install_nucleus_endpoint(uint8_t number, uint8_t flags,
-				    int16_t (*dispatch)(uint8_t handle,
-							uint8_t object,
-							struct kos_ipc_frame *frame));
+/** Install the builtin FILE endpoint during serialized namespace startup. */
+int8_t ipc_install_file_endpoint(uint8_t number);
+
 
 /**
  * Set serialized nucleus handle/object identity around one endpoint dispatch

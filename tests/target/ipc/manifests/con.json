@@ -1,40 +1,8 @@
 {
   "schema": "kos-driver-1",
   "name": "con",
-  "objects": [
-    "ipc_con.rel",
-    "ipc_con_slow.rel",
-    "ipc_con_boot.rel",
-    "sdcc_indirect_calls.rel"
-  ],
+  "boot": "ipc_con_boot",
   "init": "ipc_con_init",
-  "segments": [
-    {
-      "role": "hot",
-      "image_areas": [
-        "_CODE"
-      ],
-      "bss_areas": [
-        "_HOT"
-      ]
-    },
-    {
-      "role": "boot",
-      "image_areas": [
-        "_BOOT"
-      ],
-      "bss_areas": [
-        "_BOOT_DATA"
-      ],
-      "entry": "ipc_con_boot"
-    },
-    {
-      "role": "io",
-      "bss_areas": [
-        "_DRIVER_IO"
-      ]
-    }
-  ],
   "endpoints": [
     {
       "class": 17,

@@ -23,6 +23,13 @@
  * not preserve entry IFF.
  */
 void irq_init(void);
+
+/** Private fixed IRQ state shared with the one-shot registry initializer. */
+extern irq_handler_t irq_registry_handlers[IRQ_SOURCE_COUNT];
+extern void *irq_registry_contexts[IRQ_SOURCE_COUNT];
+extern uint16_t irq_registry_unexpected;
+extern uint16_t irq_registry_unclaimed;
+extern irq_source_t irq_registry_last_source;
 /**
  * Claim source with non-NULL handler in the linked fixed _CODE address range
  * and borrowed context. Returns IRQ_OK, IRQ_EINVAL for invalid source/address,
@@ -74,7 +81,7 @@ uint8_t irq_arch_lock(void);
  */
 void irq_arch_unlock(uint8_t enabled);
 /**
- * System/fixed startup primitive: DI, initialize vector page and FF guard,
+ * System/loader startup primitive: DI, initialize vector page and FF guard,
  * load I, select IM2, EI/RET. Leaves IRQs enabled regardless of entry state;
  * all transition state/stacks must already be reserved and valid.
  */

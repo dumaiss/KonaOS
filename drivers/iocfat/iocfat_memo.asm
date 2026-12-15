@@ -27,13 +27,13 @@ DIRENT_SIZE    = 4
 DIRENT_NAME    = 16
 STAT_SIZE      = 4		; struct kfs_stat
 
-	.area _DRIVER_IO
+	.area _DRIVER_EXTENSION
 _iocfat_memo_count::
 	.ds	1
 memo_table:
 	.ds	MEMO_ENTRIES * MEMO_BYTES
 
-	.area _CODE
+	.area _DRIVER_FILE
 
 ; ----------------------------------------------------------------------
 ; Routine: memo_entry

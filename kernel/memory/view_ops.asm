@@ -1,6 +1,6 @@
 ; State/layout: fixed zone/view/activation arrays match view.h and view.c
 ; assertions. Common kos_map_sp/stack are single-operation state; op_s1/cookie
-; are fixed scratch. RST28 is nonnested and never calls a cold body. The three
+; are fixed scratch. RST28 is nonnested and never calls a movable service. The three
 ; vector bytes are copied to every program page0, not executed at their source.
 
 ; -----------------------------------------------------------------------------
@@ -26,6 +26,7 @@
 	.include "hardware.inc"
 	.include "memory.inc"
 	.include "map_ops.inc"
+	.include "view_layout.inc"
 
 	.globl _kos_dat_running
 	.globl _kos_dat_images
@@ -34,12 +35,6 @@
 
 ; The view pool (kernel/memory/view.h struct kos_view, KOS_VIEW_*).
 KOS_VIEW_MAX     = 16
-KOS_VIEW_SIZE    = 13
-KOS_VIEW_PID     = 1
-KOS_VIEW_ZONE    = 2
-KOS_VIEW_BELOW   = 3
-KOS_VIEW_ENTRY   = 5
-KOS_VIEW_PAGES   = 7
 KOS_VIEW_GEN_MASK = 0x07
 KOS_VIEW_CODE    = 0x08
 KOS_VIEW_HANDLER = 0x40
@@ -47,8 +42,6 @@ KOS_VIEW_OPEN    = 0x80
 ; The activation pool (view.h struct kos_act): {generation, pid, view,
 ; below}; a cookie is KOS_ACT_COOKIE | slot << 3 | generation.
 KOS_ACT_MAX      = 16
-KOS_ACT_SIZE     = 4
-KOS_ACT_VIEW     = 2
 KOS_ACT_COOKIE   = 0x80
 ; A zone row (view.h struct kos_zone_state): plan[4], then top[4].
 KOS_ZONES_MAX    = 4
@@ -178,7 +171,7 @@ kos_map_sp:
 	.area _DATA
 
 ; The zone rows, one per pid (kernel/memory/view.h kos_zone_state):
-; fixed data, read with no cold set mapped.
+; fixed data, reachable across CODE selection.
 _kos_zone_state::
 	.ds	KOS_ZONE_ROW * 7	; PROCESS_TABLE_SIZE (tools/mapcheck.py)
 _kos_zone_state_end::

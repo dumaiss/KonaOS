@@ -2,7 +2,6 @@
 import itertools
 import struct
 import unittest
-import json
 from pathlib import Path
 import tests.test_iocfat as rings
 import test_production_shell as shell
@@ -10,16 +9,11 @@ import test_production_shell as shell
 class TestSharedFour(rings.TestHandleRings):
 
     def inspect_rings(self):
-        base = Path(shell.ROOT) / 'build/sys/modules'
-        report = json.loads((base / 'iocfat.report.json').read_text())
-        plan = json.loads((base / 'drivers.plan.json').read_text())
-        io = next((d['io_base'] for d in plan['drivers'] if d['name'] == 'iocfat.mod'))
-        domain_at = self.nucleus(self.syms['_kos_driver_domain'])
-        domain = self.z.phys[domain_at:domain_at + 8]
-
         def read(addr, n):
-            return bytes((self.z.phys[domain[a >> 13] << 13 | a & 8191] for a in range(addr, addr + n)))
-        first = io + report['symbols']['_iocfat_ring_first']
+            at = self.driver_physical(self.z, addr, "driver_state")
+            return bytes(self.z.phys[at:at + n])
+        first = self.syms['_iocfat_ring_first']
+        state_base = first & 0xE000
         owners = read(first + 24, 2)
         self.assertEqual(len([v for v in owners if v != 255]), len(set((v for v in owners if v != 255))))
         addresses = []
@@ -28,8 +22,8 @@ class TestSharedFour(rings.TestHandleRings):
             pos = int.from_bytes(rec[:4], 'little')
             addr = int.from_bytes(rec[4:6], 'little')
             addresses.append(addr)
-            self.assertGreaterEqual(addr, io)
-            self.assertLessEqual(addr + 1024, io + next((v['bss_size'] for v in report['segments'] if v['role'] == 'io')))
+            self.assertGreaterEqual(addr, state_base)
+            self.assertLessEqual(addr + 1024, state_base + 8192)
             if owner == 255:
                 self.assertEqual(rec[11], 0)
             self.assertIn(owner, (0, 1, 2, 3, 255))
@@ -59,9 +53,10 @@ class TestSharedFour(rings.TestHandleRings):
             for i in order:
                 self.step_read(hs[i], i * 4096)
             for i in reversed(order):
+                before = self.mapping()
                 status, carry = self.raw_call(hs[i], shell.KFILE_OP_READ, 8192, 256, shell.DESC_OUT)
                 self.assertEqual((status, carry), (256, 0))
-                self.assert_exact()
+                self.assert_exact(before)
                 self.assertEqual(self.bytes_at(8192, 256), self.want[i * 4096 + 256:i * 4096 + 512])
         for h in hs:
             self.close(h)
@@ -118,19 +113,20 @@ class TestSharedFour(rings.TestHandleRings):
         self.seek(hs[0], 1024)
 
         def refuse(z):
-            at = self.nucleus(self.syms['_kos_driver_domain'])
-            pages = z.phys[at:at + 8]
-            self.assertEqual(z.mapper.physical(z.pc), pages[z.pc >> 13] << 13 | z.pc & 8191)
+            entry = self.syms['_iocfat_dispatch']
+            self.assertEqual(z.mapper.physical(z.pc),
+                             self.driver_physical(z, entry, "driver_file"))
             self.assertEqual(z.rd(z.hl), shell.KFILE_OP_READ)
             z.wr(z.hl + 2, 255)
         self.actions = [refuse]
+        before = self.mapping()
         self.assertEqual(self.raw_call(hs[0], shell.KFILE_OP_READ, 8192, 256, shell.DESC_OUT), (-2, 0))
         self.assertFalse(self.actions)
-        self.assert_exact()
+        self.assert_exact(before)
         self.inspect_rings()
         self.assertEqual(self.raw_call(hs[0], shell.KFILE_OP_READ, 8192, 256, shell.DESC_OUT), (256, 0))
         self.assertEqual(self.bytes_at(8192, 256), self.want[1024:1280])
-        self.assert_exact()
+        self.assert_exact(before)
         for h in hs:
             self.close(h)
 
@@ -148,11 +144,12 @@ class TestSharedFour(rings.TestHandleRings):
                 self.step_read(hs[i], i * 4096 + 256)
             self.put(self.z, 7552, b'/fs\x00')
             self.put(self.z, 7424, struct.pack('<HHHHHH', 7552, 3, 0, 8192, 280, 0))
+            before = self.mapping()
             _, carry, _ = self.syscall(self.z, 9, 7424)
             self.assertEqual(carry, 0)
             count = self.z.rd(7434) | self.z.rd(7435) << 8
             self.assertGreater(count, 0)
-            self.assert_exact()
+            self.assert_exact(before)
             for i in order:
                 self.step_read(hs[i], i * 4096 + 512)
         for h in hs:
@@ -212,8 +209,10 @@ class TestSharedFour(rings.TestHandleRings):
             self.close(h)
 
     def bound_rows(self):
-        """Read the table in its physical cold-set domain, not caller memory."""
-        base = 0x100000 + self.syms['_vfs_handles']
+        """Read the provider's table from its checked physical backing."""
+        address = self.syms["_vfs_handles"] & 0xFFFF
+        page = self.checked_link["contexts"]["vfs"]["pages"][address >> 13]
+        base = (page << 13) | (address & 8191)
         return [bytes(self.z.phys[base + i * 21:base + (i + 1) * 21]) for i in range(24)]
 
     def bind_result(self, path):
@@ -235,9 +234,10 @@ class TestSharedFour(rings.TestHandleRings):
         self.assertEqual(sum(slot is not None for slot in self.z.hid.fs2_slots), 3)
         for index, handle in enumerate(card):
             self.step_read(handle, index * 4096)
+            before = self.mapping()
             self.assertEqual(self.raw_call(handle, shell.KFILE_OP_READ, 0x2000, 128, shell.DESC_OUT), (128, 0))
             self.assertEqual(self.bytes_at(0x2000, 128), self.want[index * 4096 + 256:index * 4096 + 384])
-            self.assert_exact()
+            self.assert_exact(before)
         self.close(rom[8])
         replacement = self.open_ro('/system/shell.exe')
         self.assertEqual(replacement, rom[8])
@@ -298,9 +298,10 @@ class TestSharedFour(rings.TestHandleRings):
             self.inspect_rings()
         if close_third:
             self.close(readers[1])
+        before = self.mapping()
         self.assertEqual(self.raw_call(writer, self.KFILE_OP_TRUNCATE,
                                       payload=b'\0' + (513).to_bytes(4, 'little')), (0, 0))
-        self.assert_exact()
+        self.assert_exact(before)
         self.assertEqual(len(self.z.hid.fs2_files[('T0.BIN',)]), 513)
         self.assertEqual(self.raw_call(writer, 3), (0, 0))  # KFILE_OP_META
         # Public kfs_stat.size is four bytes into the reply payload.
@@ -311,7 +312,7 @@ class TestSharedFour(rings.TestHandleRings):
             self.assertEqual(self.raw_call(handle, shell.KFILE_OP_READ, 0x2000, 128, shell.DESC_OUT), (128, 0))
             offset = index * 4096 + 173
             self.assertEqual(self.bytes_at(0x2000, 128), self.contents[index][offset:offset + 128])
-            self.assert_exact()
+            self.assert_exact(before)
         self.assertEqual(self.read(writer, 0, 0x2000, 1024)[0], 513)
         self.assertEqual(self.bytes_at(0x2000, 513), self.contents[0][:513])
         self.inspect_rings()
@@ -330,18 +331,11 @@ class TestSharedFour(rings.TestHandleRings):
         data = bytes((offset * 17 + 3) & 255 for offset in range(1025))
         self.z.hid.fs2_add('WRITE.BIN', data)
         writer = self.bind(self.z, '/fs/WRITE.BIN', shell.KFS_O_READ | 0x02)
-        base = Path(shell.ROOT) / 'build/sys/modules'
-        report = json.loads((base / 'iocfat.report.json').read_text())
-        plan = json.loads((base / 'drivers.plan.json').read_text())
-        io = next(driver['io_base'] for driver in plan['drivers'] if driver['name'] == 'iocfat.mod')
-        domain_at = self.nucleus(self.syms['_kos_driver_domain'])
-        domain = self.z.phys[domain_at:domain_at + 8]
-        # Simulate mounted write protection with an already-open writer.
         # Four FILE21 + DIR7 + generation4 + mounted1 place read_only at96.
-        logical = io + report['symbols']['_iocfat'] + 96
-        physical = (domain[logical >> 13] << 13) | (logical & 8191)
+        physical = self.driver_physical(self.z, self.syms['_iocfat'] + 96, "driver_state")
         self.assertEqual(self.z.phys[physical], 0)
         before = self.z.hid.fs2_counts[self.z.hid.CMD_FS2_TRUNCATE]
+        mapping = self.mapping()
         self.z.phys[physical] = 1
         try:
             self.assertEqual(self.raw_call(writer, self.KFILE_OP_TRUNCATE,
@@ -363,7 +357,7 @@ class TestSharedFour(rings.TestHandleRings):
         self.assertEqual(bytes(peer.fs2_files[('WRITE.BIN',)]), data)
         self.assertEqual(self.raw_call(writer, 3), (0, 0))
         self.assertEqual(int.from_bytes(self.bytes_at(self.BLOCK + 20, 4), 'little'), len(data))
-        self.assert_exact()
+        self.assert_exact(mapping)
         reader = self.open_ro('/fs/WRITE.BIN')
         self.assertEqual(self.raw_call(reader, self.KFILE_OP_TRUNCATE,
                                       payload=b'\0' + (257).to_bytes(4, 'little')), (-20, 0))

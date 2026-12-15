@@ -1,16 +1,4 @@
-/**
- * driver MOD load-plan format. Little-endian packed tables describe
- * host-linked logical role bases, absolute hot init/dispatch, resolved
- * endpoint dependencies/publications and payloads. loader allocates
- * persistent physical driver-domain pages; hot resident code/data, boot, I/O,
- * bulk and mapped roles use their source-defined domain geometry, not a fixed
- * bank6. Fixed/common bootstrap callbacks remain executable during remaps.
- * Loader validates protective extents and brings images up in manifest order;
- * partial failure may retain pages/endpoints/publications and is fatal boot
- * failure, not full rollback. Driver API callbacks are defined in
- * drivers/include/driver.h; tools/modpack.py owns host planning. Flat manifest
- * rows are ROMFS_NAME_SIZE NUL-padded names.
- */
+/* Boot driver bindings carried as MOD files in the recovery store. */
 
 #ifndef KONAOS_DRIVER_H
 #define KONAOS_DRIVER_H
@@ -21,41 +9,22 @@
 
 /* --- the flat container ------------------------------------------------ */
 
-#define MOD_MAGIC_0 0x4Bu /* 'K' */
-#define MOD_MAGIC_1 0x4Du /* 'M' */
-#define MOD_MAGIC_2 0x4Fu /* 'O' */
-#define MOD_MAGIC_3 0x44u /* 'D' */
+#define MOD_MAGIC_0 0x4Bu /* K */
+#define MOD_MAGIC_1 0x44u /* D */
+#define MOD_MAGIC_2 0x52u /* R */
+#define MOD_MAGIC_3 0x56u /* V */
 
 #define MOD_HEADER_SIZE      16u
-#define MOD_SEGMENT_SIZE     12u
 #define MOD_ENDPOINT_SIZE    8u
 #define MOD_DEPENDENCY_SIZE  4u
 #define MOD_PUBLICATION_SIZE 20u
-
-#define MOD_NO_ENTRY 0xFFFFu
-
-/* Format maxima (the loader's tables and the packer agree). */
-#define MOD_MAX_SEGMENTS     4u
+/* Host-checked SHA-256 of the linked image/map identity, after the tables. */
+#define MOD_GENERATION_SIZE  32u
+#define MOD_NO_ENTRY         0xFFFFu
 #define MOD_MAX_ENDPOINTS    8u
 #define MOD_MAX_DEPENDENCIES 8u
-/* Publications per image; the nucleus publication table holds the whole
- * set's rows, grouping rows included (VFS_NS_PUB_MAX), and the loader
- * refuses a set that overflows it. */
 #define MOD_MAX_PUBLICATIONS 12u
-
-/* Boot manifest bound: the loader's per-image loop.  It is the nucleus
- * endpoint table's size (12): a larger set could not give every image an
- * endpoint.  It sizes no buffer; the loader reads the manifest one
- * record at a time. */
 #define MOD_MAX_IMAGES       12u
-
-/* Segment roles.  At most one segment per role; `hot` is required. */
-#define MOD_SEGMENT_HOT  1u
-#define MOD_SEGMENT_BOOT 2u
-#define MOD_SEGMENT_IO   3u
-#define MOD_SEGMENT_BULK 4u
-
-#define MOD_SEGMENT_MAPPED 5u
 
 /* Endpoint flags: bit 0 is the re-entrancy declaration, the same bit the
  * endpoint table keeps (KOS_IPC_EP_REENTRANT, abi/kos/ipc.h); bit 1 asks
@@ -69,55 +38,25 @@
 #define MOD_EP_RELEASE   0x02u
 #define MOD_EP_EVENTS    0x04u
 
-/**
- * Sixteen-byte driver container header with magic/counts,absolute hot init
- * entry,table/payload offset,total size,reserved0. File owns immutable load
- * plan; loader validates ranges and publishes persistent driver state without
- * full failure rollback. SDCC layout is packed without inserted field
- * padding; multibyte fields are little-endian. Size/offset assertions pin layout where present. This record owns no allocation.
- */
+/** Checked recovery record for a driver with linked CODE and owned DATA. */
 struct mod_header {
-	uint8_t  magic[4];
-	uint8_t  segment_count;
-	uint8_t  endpoint_count;
-	uint8_t  dependency_count;
-	uint8_t  publication_count;
-	uint16_t init_entry;      /* absolute hot-segment init; FFFFh = none */
-	uint16_t payload_offset;
-	uint16_t total_size;
-	uint16_t reserved;        /* 0 */
+	uint8_t magic[4];
+	uint8_t endpoint_count;
+	uint8_t dependency_count;
+	uint8_t publication_count;
+	uint8_t bulk;
+	uint16_t boot_entry;
+	uint16_t init_entry;
+	uint16_t binding;
+	uint16_t bulk_size;
 };
 
-/**
- * Twelve-byte driver role row with logical linked base,image/BSS,optional boot
- * entry and payload-relative offset. Role placement resolves in allocated
- * driver-domain pages, not a monolithic bank6. File owns bytes; loader owns
- * pages for system lifetime. SDCC layout is packed without inserted
- * field padding; multibyte fields are little-endian. Size/offset assertions pin layout where present. This record owns no allocation.
- */
-struct mod_segment {
-	uint8_t  role;            /* MOD_SEGMENT_*                    */
-	uint8_t  reserved;        /* 0                                 */
-	uint16_t base;
-	uint16_t image_size;
-	uint16_t bss_size;
-	uint16_t entry;
-	uint16_t payload_offset;  /* relative to the container payload */
-};
-
-/**
- * Eight-byte endpoint export row:class/instance/version/flags,host-assigned
- * number,absolute hot dispatch. Driver domain owns persistent code; nucleus
- * copies dispatch metadata, number is not table index or process handle.
- * SDCC layout is packed without inserted field padding; multibyte
- * fields are little-endian. Size/offset assertions pin the layout where
- * present. This record owns no allocation.
- */
+/** Endpoint number and logical dispatch address in this driver's CODE view. */
 struct mod_endpoint {
-	uint8_t  class;
-	uint8_t  instance;
-	uint8_t  version;
-	uint8_t  flags;           /* MOD_EP_*                         */
+	uint8_t class;
+	uint8_t instance;
+	uint8_t version;
+	uint8_t flags;
 	uint16_t number;
 	uint16_t dispatch;
 };
@@ -153,18 +92,10 @@ struct mod_publication {
 #if defined(__SDCC)
 _Static_assert(sizeof(struct mod_header) == MOD_HEADER_SIZE,
 	       "mod header must be 16 bytes");
-_Static_assert(__builtin_offsetof(struct mod_header, segment_count) == 4,
-	       "mod header segment_count offset");
-_Static_assert(__builtin_offsetof(struct mod_header, init_entry) == 8,
-	       "mod header init_entry offset");
-_Static_assert(__builtin_offsetof(struct mod_header, payload_offset) == 10,
-	       "mod header payload_offset offset");
-_Static_assert(sizeof(struct mod_segment) == MOD_SEGMENT_SIZE,
-	       "mod segment must be 12 bytes");
-_Static_assert(__builtin_offsetof(struct mod_segment, base) == 2,
-	       "mod segment base offset");
-_Static_assert(__builtin_offsetof(struct mod_segment, entry) == 8,
-	       "mod segment entry offset");
+_Static_assert(__builtin_offsetof(struct mod_header, boot_entry) == 8,
+	       "mod header boot_entry offset");
+_Static_assert(__builtin_offsetof(struct mod_header, binding) == 12,
+	       "mod header binding offset");
 _Static_assert(sizeof(struct mod_endpoint) == MOD_ENDPOINT_SIZE,
 	       "mod endpoint must be 8 bytes");
 _Static_assert(__builtin_offsetof(struct mod_endpoint, number) == 4,
@@ -222,7 +153,7 @@ _Static_assert(sizeof(struct mod_publication) == MOD_PUBLICATION_SIZE,
 /**
  * Read flat manifest and load drivers in order once. Return0 or negative
  * MOD/KOS error; failure is fatal boot failure and may leave
- * pages/endpoints/publications from partial progress. Drivers persist for
+ * endpoints/publications from partial progress. Drivers persist for
  * system lifetime; no unload/transaction rollback. Singleton loader/workspaces
  * and fixed-cold transitions require boot serialization.
  */

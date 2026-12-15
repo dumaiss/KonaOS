@@ -9,7 +9,7 @@
 
 ; irq_init calls this with the system bank selected.  Entries 1-2 stay
 ; mapped throughout vector setup and the final interrupt enable.
-	.area _CODE
+	.area _IRQ_BOOT
 
 ; ----------------------------------------------------------------------
 ; Routine: _irq_arch_init
@@ -25,7 +25,7 @@
 ; Stack:
 ;   Current stack valid and visible through initialization; no switch.
 ; Mapping:
-;   Vector page/guard in common; entry fixed code remains executable.
+;   Vector page/guard in common; the loader CODE pair stays selected.
 ; Interrupts:
 ;   DI before vector writes, EI only after I/IM2 and all explicit words
 ;   initialized. NMI independent.

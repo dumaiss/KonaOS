@@ -39,9 +39,8 @@ BUILD := build/sys
 # drivers in load order, the program the launcher starts, the store's files
 # and the image's C flags.  tools/systemgen.py turns that description into
 # the generated inputs under $(BUILD) - system.mk, the ROMFS store manifest,
-# the boot manifest drivers.man and one resolved driver manifest per
-# selected driver - and validates the schemas, the drivers, the symbolic
-# dependencies and the boot setting.
+# the boot manifest drivers.man. The generator validates system and driver
+# schemas, selected providers, symbolic dependencies and the boot setting.
 #
 # `include` builds the generated file first and restarts make, so every rule
 # below sees KOS_DRIVERS, KOS_BOOT_PROGRAM and the object lists it carries.
@@ -77,6 +76,115 @@ KOS_PHASE_FLAGS ?=
 
 # The standalone SDK release version (`make sdk`).
 include config/sdk.mk
+
+VIEW_LAYOUT_INPUT := kernel/memory/view_layout.json tools/gen_view_layout.py
+VIEW_LAYOUT_FILES := kernel/memory/view_layout.h kernel/memory/view_layout.inc
+
+$(VIEW_LAYOUT_FILES) &: $(VIEW_LAYOUT_INPUT)
+	$(PYTHON) tools/gen_view_layout.py
+
+# Shared object compiler for the kernel placement profiles.
+SYSTEM_DIR ?= build
+RESIDENCY_OBJDIR ?= build/residency-native
+NUCLEUS_BOOT_OBJDIR ?= build/residency-nucleus-boot
+KERNEL_RESIDENCY := config/residency.json
+KERNEL_TOOLS := tools/kernelplace.py tools/exeplace.py tools/ihx.py tools/mapcheck.py tools/systemgen.py tools/modpack.py tools/pack_image.py
+KERNEL_PLATFORM := $(wildcard platform/zephyr80/*/*.inc platform/zephyr80/*/*.h)
+KERNEL_HEADERS := $(shell find abi boot kernel formats drivers/include -name '*.h')
+KERNEL_INCLUDES := $(shell find abi boot kernel platform/zephyr80 tests/target/include -name '*.inc')
+KERNEL_NATIVE_CFLAGS := -mz80 -c --nostdinc --Werror --opt-code-size \
+	--max-allocs-per-node 50000 -I . $(KOS_PLATFORM_CFLAGS)
+KERNEL_BOOT_CFLAGS := $(KERNEL_NATIVE_CFLAGS)
+KERNEL_PRODUCTION_CFLAGS = -mz80 -c --nostdinc --Werror $(KOS_SDCC_OPT) \
+	-I . $(KOS_PLATFORM_CFLAGS) -I $(SYSTEM_DIR) $(KOS_SYSTEM_CFLAGS) $(KOS_PHASE_FLAGS)
+KERNEL_DRIVER_CFLAGS = -mz80 -c --nostdinc --Werror $(KOS_SDCC_OPT) \
+	-I abi -I drivers/include -I platform/zephyr80/public -I $(BUILD) $(KOS_PHASE_FLAGS)
+KERNEL_TEST_DRIVER_CFLAGS = -I tests/target/include -I platform/zephyr80/private
+
+define KERNEL_PROFILE
+$(1)/placement.mk $(1)/placement.json &: $(KERNEL_RESIDENCY) $(KERNEL_TOOLS) $(KERNEL_PLATFORM) $(VIEW_LAYOUT_FILES) kernel/memory/view_core.inc $(4)
+	@mkdir -p $(1)
+	$(PYTHON) tools/kernelplace.py plan $(KERNEL_RESIDENCY) --profile $(2) $(5) --output $(1)/placement.json
+	$(PYTHON) tools/kernelplace.py make $(KERNEL_RESIDENCY) --profile $(2) $(5) --prefix $(3) --output $(1)/placement.mk
+endef
+KERNEL_SYSTEM := --system $(SYSTEM) $(if $(filter -DKOS_IOC_PHASES=1,$(KOS_PHASE_FLAGS)),--ioc-phase)
+$(eval $(call KERNEL_PROFILE,$(SYSTEM_DIR),production,KERNEL_PRODUCTION,$(SYSTEM_JSON) $(DRIVER_MANIFESTS),$(KERNEL_SYSTEM)))
+$(eval $(call KERNEL_PROFILE,$(RESIDENCY_OBJDIR),native,KERNEL_NATIVE))
+$(eval $(call KERNEL_PROFILE,$(NUCLEUS_BOOT_OBJDIR),nucleus_boot,KERNEL_BOOT))
+include $(SYSTEM_DIR)/placement.mk $(RESIDENCY_OBJDIR)/placement.mk $(NUCLEUS_BOOT_OBJDIR)/placement.mk
+
+define KERNEL_BOOTSTRAP
+$(1)/bootstrap.inc: $(1)/placement.json
+	$(PYTHON) tools/kernelplace.py bootstrap $(KERNEL_RESIDENCY) --profile $(2) $(3) --output $$@
+endef
+$(eval $(call KERNEL_BOOTSTRAP,$(SYSTEM_DIR),production,$(KERNEL_SYSTEM)))
+$(eval $(call KERNEL_BOOTSTRAP,$(NUCLEUS_BOOT_OBJDIR),nucleus_boot))
+$(SYSTEM_DIR)/boot-copies.inc: $(SYSTEM_DIR)/placement.json
+	$(PYTHON) tools/kernelplace.py boot-copies $(KERNEL_RESIDENCY) --profile production $(KERNEL_SYSTEM) --output $@
+$(SYSTEM_DIR)/boot-seed.inc: $(SYSTEM_DIR)/placement.json
+	$(PYTHON) tools/kernelplace.py boot-seed $(KERNEL_RESIDENCY) --profile production $(KERNEL_SYSTEM) --output $@
+$(SYSTEM_DIR)/bindings.inc: $(SYSTEM_DIR)/placement.json
+	$(PYTHON) tools/kernelplace.py bindings $(KERNEL_RESIDENCY) --profile production $(KERNEL_SYSTEM) --output $@
+$(SYSTEM_DIR)/driver_bindings.h: $(SYSTEM_DIR)/placement.json
+	$(PYTHON) tools/kernelplace.py bindings-c $(KERNEL_RESIDENCY) --profile production $(KERNEL_SYSTEM) --output $@
+
+kernel_rels = $(addprefix $(1)/,$(addsuffix .rel,$($(2)_OBJECTS)))
+
+define KERNEL_ASM_OBJECT
+$(1)/$(2).rel $(1)/$(2).lst &: $(3) $(KERNEL_INCLUDES) $(VIEW_LAYOUT_FILES) $(1)/placement.json Makefile platform/zephyr80/config.mk $(if $(filter boot_inputs,$(2)),$(1)/bootstrap.inc)
+	$(SDASZ80) -plosgff $(KOS_ASFLAGS) -I$(1) -o $(1)/$(2).rel $$<
+endef
+
+define KERNEL_C_OBJECT
+$(1)/$(2).rel $(1)/$(2).lst &: $(3) $(wildcard $(dir $(3))*.h) $(KERNEL_HEADERS) $(KERNEL_PLATFORM) $(1)/placement.json Makefile platform/zephyr80/config.mk $(6)
+	$(SDCC) $(4) $(5) $$< -o $(1)/$(2).rel
+endef
+
+define KERNEL_OBJECT
+$(if $(filter %.c,$($(3)_SRC_$(2))),\
+	$(eval $(call KERNEL_C_OBJECT,$(1),$(2),$($(3)_SRC_$(2)),$(if $(filter $(2),$($(3)_DRIVER_OBJECTS)),$(KERNEL_DRIVER_CFLAGS),$($(3)_CFLAGS)),$($(3)_FLAGS_$(2)),$(4))),\
+	$(eval $(call KERNEL_ASM_OBJECT,$(1),$(2),$($(3)_SRC_$(2)))))
+endef
+$(foreach name,$(KERNEL_NATIVE_OBJECTS),$(call KERNEL_OBJECT,$(RESIDENCY_OBJDIR),$(name),KERNEL_NATIVE,$(VIEW_LAYOUT_FILES)))
+$(foreach name,$(KERNEL_BOOT_OBJECTS),$(call KERNEL_OBJECT,$(NUCLEUS_BOOT_OBJDIR),$(name),KERNEL_BOOT,$(VIEW_LAYOUT_FILES)))
+$(foreach name,$(KERNEL_PRODUCTION_DRIVER_OBJECTS),$(if $(filter tests/target/%,$(KERNEL_PRODUCTION_SRC_$(name))),$(eval KERNEL_PRODUCTION_FLAGS_$(name) += $(KERNEL_TEST_DRIVER_CFLAGS))))
+$(foreach name,$(KERNEL_PRODUCTION_OBJECTS),$(call KERNEL_OBJECT,$(SYSTEM_DIR),$(name),KERNEL_PRODUCTION,$(if $(filter $(name),$(KERNEL_PRODUCTION_DRIVER_OBJECTS)),,$(SYSTEM_DIR)/boot_program.h)))
+$(SYSTEM_DIR)/start.rel $(SYSTEM_DIR)/start.lst: $(SYSTEM_DIR)/boot-copies.inc $(SYSTEM_DIR)/boot-seed.inc
+$(SYSTEM_DIR)/service_gate.rel $(SYSTEM_DIR)/service_gate.lst: $(SYSTEM_DIR)/bindings.inc
+$(SYSTEM_DIR)/ipc_asm.rel $(SYSTEM_DIR)/ipc_asm.lst: $(SYSTEM_DIR)/bindings.inc
+$(SYSTEM_DIR)/ipc.rel $(SYSTEM_DIR)/ipc.lst $(SYSTEM_DIR)/ipc_install.rel $(SYSTEM_DIR)/ipc_install.lst: $(SYSTEM_DIR)/driver_bindings.h
+$(SYSTEM_DIR)/drv_v9958_font.rel $(SYSTEM_DIR)/drv_v9958_font.lst: $(SYSTEM_DIR)/v9958_font_pages.inc
+$(SYSTEM_DIR)/drv_ioc_io.rel $(SYSTEM_DIR)/drv_ioc_io.lst: $(SYSTEM_DIR)/ioc_phase_build.inc
+
+$(SYSTEM_DIR)/v9958_font_pages.inc: drivers/v9958/assets/font_cp850_6x8.inc tools/fontpack.py
+	$(PYTHON) tools/fontpack.py paged $< $@
+
+$(SYSTEM_DIR)/ioc_phase_build.inc:
+	@mkdir -p $(dir $@)
+	@printf 'ioc_phase_build = %s\n' $(if $(KOS_PHASE_FLAGS),1,0) > $@
+
+.PHONY: residency-native-objects residency-native-placement residency-nucleus-boot \
+	residency-production-objects view-layout-check
+residency-native-objects: view-layout-check $(call kernel_rels,$(RESIDENCY_OBJDIR),KERNEL_NATIVE)
+residency-native-placement: $(RESIDENCY_OBJDIR)/fixture.checked.json
+residency-nucleus-boot: $(NUCLEUS_BOOT_OBJDIR)/fixture.checked.json
+residency-production-objects: view-layout-check $(call kernel_rels,$(SYSTEM_DIR),KERNEL_PRODUCTION)
+view-layout-check: $(VIEW_LAYOUT_FILES)
+	$(PYTHON) tools/gen_view_layout.py --check
+
+define KERNEL_LINK
+$(1)/$(2).ihx $(1)/$(2).map &: $(call kernel_rels,$(1),$(3)) $(1)/placement.json $(KERNEL_TOOLS)
+	$(PYTHON) tools/kernelplace.py link $(1)/placement.json --config $(KERNEL_RESIDENCY) --linker $(SDLDZ80) \
+		$(5) --output $(1)/$(2).ihx --objects $(call kernel_rels,$(1),$(3))
+
+$(1)/$(2).checked.json: $(1)/$(2).ihx $(1)/$(2).map $(1)/placement.json \
+		$(call kernel_rels,$(1),$(3)) $(patsubst %.rel,%.lst,$(call kernel_rels,$(1),$(3))) $(KERNEL_TOOLS)
+	$(PYTHON) tools/kernelplace.py check $(1)/placement.json --config $(KERNEL_RESIDENCY) --map $(1)/$(2).map --hex $(1)/$(2).ihx \
+		$(4) $(5) --output $$@ --objects $(call kernel_rels,$(1),$(3))
+endef
+$(eval $(call KERNEL_LINK,$(RESIDENCY_OBJDIR),fixture,KERNEL_NATIVE))
+$(eval $(call KERNEL_LINK,$(NUCLEUS_BOOT_OBJDIR),fixture,KERNEL_BOOT))
+$(eval $(call KERNEL_LINK,$(SYSTEM_DIR),konaos,KERNEL_PRODUCTION,$(if $(filter production,$(SYSTEM)),$(if $(KOS_PHASE_FLAGS),,--production-image)),$(KERNEL_SYSTEM)))
 
 # The image-name suffix of each system: the image targets keep their names
 # and build into their own directory, build-<image>/konaos<PK_SUFFIX>.bin.
@@ -117,19 +225,12 @@ all: image
 $(BUILD):
 	mkdir -p $@
 
-# --- MOD modules (host-built, packed, embedded per-image catalogs) ----------
-# Every image packs its own module directory ($(BUILD)/modules): the packed
-# bytes are deterministic, so the same bytes reappear in any placement
-# build, and an image that boots a *different* resident-driver set or
-# carries its own fixtures cannot disturb another image's store.  The
-# production modules live under build/sys/modules/.  Each image embeds the boot module plus (in self-test builds) the
-# fixtures through a generated assembly blob emitted by tools/modpack.py.
+# --- Recovery files and linked driver binding records ---------------------
+# Each BUILD has its own recovery inputs, selected by its system declaration.
+# The checked kernel link produces the actual driver entry/export bindings.
 
 MODULES   := $(BUILD)/modules
-# Every module sees the shared driver-facing roots and its own driver
-# directory context; no sibling driver's private path and no `.` (package
-# 46 T3).  A driver's local headers resolve through same-directory quote
-# includes.
+# Historical acceptance assets use these common driver-facing include paths.
 MOD_CFLAGS := -mz80 -c --nostdinc --Werror $(KOS_SDCC_OPT) \
               -I abi -I drivers/include -I platform/zephyr80/public \
               -I $(BUILD) -I drivers/sio
@@ -137,229 +238,12 @@ MOD_CFLAGS := -mz80 -c --nostdinc --Werror $(KOS_SDCC_OPT) \
 $(MODULES):
 	mkdir -p $@
 
-# --- driver-domain resident drivers ------------------------------
-# The SIO, IOC, HID, V9958 and console driver stacks are driver-domain drivers:
-# each is packed as a driver image (MOD module_type 2) into the recovery
-# store, listed by the boot manifest `drivers.man` (KOS_DRIVERS, in load
-# order) and installed in the DAT driver domain by the loader
-# (kernel/driver/driver_loader.c). The hot tier is _CODE with
-# its BSS in the _DRIVER_IO address range 8000h-BFFFh; the boot
-# tier is _BOOT/_BOOT_DATA, and the V9958 font is a bulk segment the
-# run-time display reset re-reads through the nucleus bulk copy.
-#
-# The driver cores (sio.c, ioc.c, hid.c, v9958.c) hold the device logic;
-# the *_proto.c halves own the protocol dispatch and
-# init, the *_boot.c halves the boot tier.  Every image is a separate
-# object set, so each packed byte is identical across placement builds.
-DRV_CFLAGS := -mz80 -c --nostdinc --Werror $(KOS_SDCC_OPT) \
-              -I abi -I drivers/include -I platform/zephyr80/public \
-              -I $(BUILD)
-# The phase instrument's C half: the same switch the kernel build gets
-# (KOS_PHASE_FLAGS is empty unless the phase-image sub-make sets it).
-DRV_CFLAGS += $(KOS_PHASE_FLAGS)
-DRV_HOT    := $(DRV_CFLAGS) --codeseg CODE --dataseg DRIVER_IO
-DRV_BOOT   := $(DRV_CFLAGS) --codeseg BOOT --dataseg BOOT_DATA
-
-$(MODULES)/sio.rel: drivers/sio/sio.c drivers/sio/sio.h \
-		drivers/include/driver.h kernel/include/platform.h | $(MODULES)
-	$(SDCC) $(DRV_HOT) $< -o $@
-
-$(MODULES)/sio_io.rel: drivers/sio/sio_io.asm \
-		platform/zephyr80/public/hardware.inc | $(MODULES)
-	$(SDASZ80) $(ASFLAGS) -o $@ $<
-
-$(MODULES)/sio_driver.rel: drivers/sio/sio_proto.c drivers/sio/sio.h \
-		drivers/include/driver.h $(DRV_PROTOCOL_H) \
-		platform/zephyr80/public/hardware.h | $(MODULES)
-	$(SDCC) $(DRV_HOT) $< -o $@
-
-$(MODULES)/sio_boot.rel: drivers/sio/sio_boot.c drivers/sio/sio.h \
-		drivers/include/driver.h $(DRV_PROTOCOL_H) | $(MODULES)
-	$(SDCC) $(DRV_BOOT) $< -o $@
-
-$(MODULES)/ioc.rel: drivers/ioc/ioc.c drivers/ioc/ioc_driver.h \
-		drivers/include/ioc_phases.h \
-		drivers/include/ioc_phases_clock.h \
-		drivers/ioc/ioc_proto.h drivers/include/ioc.h \
-		drivers/include/ioc_protocol.h \
- kernel/include/platform.h | $(MODULES)
-	$(SDCC) $(DRV_HOT) $< -o $@
-
-# The read-path instrument's assembly switch.  sdasz80 is given no way to
-# define a symbol, so the build materializes KOS_PHASE_FLAGS as an
-# assignment the bulk loop's source includes (`.if ioc_phase_build`): 0
-# for every shipped build, 1 only in the sub-make `phase-image` runs.  The
-# value is derived from the same variable the C half consumes, so the two
-# halves of the instrument cannot be switched on separately.
-$(BUILD)/ioc_phase_build.inc:
-	@mkdir -p $(dir $@)
-	@printf 'ioc_phase_build = %s\n' $(if $(KOS_PHASE_FLAGS),1,0) > $@
-
-$(MODULES)/ioc_io.rel: drivers/ioc/ioc_io.asm \
-		platform/zephyr80/public/hardware.inc \
-		$(BUILD)/ioc_phase_build.inc | $(MODULES)
-	$(SDASZ80) $(ASFLAGS) -I$(BUILD) -o $@ $<
-
-$(MODULES)/ioc_driver.rel: drivers/ioc/ioc_proto.c \
-		drivers/ioc/ioc_driver.h drivers/ioc/ioc_proto.h \
-		drivers/include/ioc.h drivers/include/ioc_protocol.h \
-		drivers/include/driver.h $(DRV_PROTOCOL_H) | $(MODULES)
-	$(SDCC) $(DRV_HOT) $< -o $@
-
-$(MODULES)/ioc_boot.rel: drivers/ioc/ioc_boot.c drivers/ioc/ioc_driver.h \
-		drivers/include/ioc_phases_clock.h \
-		drivers/include/driver.h $(DRV_PROTOCOL_H) | $(MODULES)
-	$(SDCC) $(DRV_BOOT) $< -o $@
-
-$(MODULES)/timer.rel: drivers/timer/timer.c \
-		drivers/include/driver.h \
-		platform/zephyr80/public/hardware.h | $(MODULES)
-	$(SDCC) $(DRV_HOT) $< -o $@
-
-$(MODULES)/timer_io.rel: drivers/timer/timer_io.asm \
-		platform/zephyr80/public/hardware.inc | $(MODULES)
-	$(SDASZ80) $(ASFLAGS) -o $@ $<
-
-$(MODULES)/timer_driver.rel: drivers/timer/timer_proto.c \
-		drivers/include/driver.h abi/kos/protocol.h | $(MODULES)
-	$(SDCC) $(DRV_HOT) $< -o $@
-
-$(MODULES)/timer_boot.rel: drivers/timer/timer_boot.c \
-		platform/zephyr80/public/hardware.h | $(MODULES)
-	$(SDCC) $(DRV_BOOT) $< -o $@
-
-# The sound card's hot image: protocol and lifecycle in C, every E0h-E4h
-# access (the reset and the write loop) in one assembly file.  Its 64-byte
-# DRIVER_IO batch is the copy_in target, so one write call carries up to
-# 32 pairs.
-$(MODULES)/sound_io.rel: drivers/sound/sound_io.asm \
-		platform/zephyr80/public/hardware.inc | $(MODULES)
-	$(SDASZ80) $(ASFLAGS) -o $@ $<
-
-$(MODULES)/sound_driver.rel: drivers/sound/sound_proto.c \
-		drivers/include/driver.h abi/kos/protocol.h abi/kos/ksound.h \
-		abi/kos/ipc.h abi/kos/errno.h \
-		platform/zephyr80/public/hardware.h | $(MODULES)
-	$(SDCC) $(DRV_HOT) $< -o $@
-
-# The controller latches' image: the dispatch and its two latch reads,
-# all in one assembly file and all hot.
-$(MODULES)/joy_io.rel: drivers/joy/joy_io.asm \
-		platform/zephyr80/public/hardware.inc | $(MODULES)
-	$(SDASZ80) $(ASFLAGS) -o $@ $<
-
-$(MODULES)/hid.rel: drivers/hid/hid.c drivers/hid/hid_driver.h \
-		drivers/include/ioc_protocol.h \
-		drivers/include/ioc.h \
-		drivers/include/driver.h $(DRV_PROTOCOL_H) \
-		kernel/include/platform.h | $(MODULES)
-	$(SDCC) $(DRV_HOT) $< -o $@
-
-$(MODULES)/v9958.rel: drivers/v9958/v9958.c drivers/v9958/v9958_driver.h \
-		drivers/include/driver.h $(DRV_PROTOCOL_H) \
-		abi/kos/console_render.h kernel/include/platform.h | $(MODULES)
-	$(SDCC) $(DRV_HOT) $< -o $@
-
-$(MODULES)/v9958_io.rel: drivers/v9958/v9958_io.asm \
-		platform/zephyr80/public/hardware.inc | $(MODULES)
-	$(SDASZ80) $(ASFLAGS) -o $@ $<
-
-$(MODULES)/v9958_driver.rel: drivers/v9958/v9958_proto.c \
-		drivers/v9958/v9958_driver.h \
-		drivers/include/driver.h $(DRV_PROTOCOL_H) \
-		abi/kos/console_render.h abi/kos/kvideo.h \
-		platform/zephyr80/public/hardware.h | $(MODULES)
-	$(SDCC) $(DRV_HOT) $< -o $@
-
-$(MODULES)/v9958_boot.rel: drivers/v9958/v9958_boot.c \
-		drivers/v9958/v9958_driver.h drivers/include/driver.h \
-		$(DRV_PROTOCOL_H) | $(MODULES)
-	$(SDCC) $(DRV_BOOT) $< -o $@
-
-# The V9958 mapped segment: the pinned CP850 6x8 font in the renderer's
-# scanline-major page layout (tools/fontpack.py paged, from the same
-# reviewable .inc asset as the ROMFS DATA copy) and the expansion pages.
-$(MODULES)/v9958_font_pages.inc: drivers/v9958/assets/font_cp850_6x8.inc \
-		tools/fontpack.py | $(MODULES)
-	$(PYTHON) tools/fontpack.py paged $< $@
-
-$(MODULES)/v9958_font.rel: drivers/v9958/v9958_font.asm \
-		$(MODULES)/v9958_font_pages.inc | $(MODULES)
-	$(SDASZ80) $(ASFLAGS) -I$(MODULES) -o $@ $<
-
-# The two build-selected CONSOLE drivers are one source compiled twice
-#: the production HID-input/VIDEO-output image and the
-# SERIAL image.  Each packed container names its own object.
-$(MODULES)/console-v9958-hid.rel: drivers/console/console_proto.c \
-		drivers/include/driver.h abi/kos/protocol.h \
-		abi/kos/errno.h abi/kos/console_render.h | $(MODULES)
-	$(SDCC) $(DRV_HOT) $< -o $@
-
-$(MODULES)/console-serial.rel: drivers/console/console_proto.c \
-		drivers/include/driver.h abi/kos/protocol.h \
-		abi/kos/errno.h abi/kos/console_render.h | $(MODULES)
-	$(SDCC) $(DRV_HOT) -DKOS_CONSOLE_SERIAL=1 $< -o $@
-
-# The filesystem driver's hot image, driver-domain driver code.  Its read-ahead
-# ring, the cache bookkeeping and the handle pools are `_DRIVER_IO`; the IOC
-# dependency is host-resolved at pack time (`depends`).
-$(MODULES)/iocfat.rel: drivers/iocfat/iocfat.c \
-		drivers/include/ioc_phases.h \
-		drivers/include/ioc_phases_clock.h \
-		drivers/include/driver.h drivers/include/ioc.h \
-		abi/kos/fs.h abi/kos/object.h abi/kos/protocol.h \
-		abi/kos/errno.h | $(MODULES)
-	$(SDCC) $(DRV_HOT) $< -o $@
-
-# The block cache's storage: BSS in the driver's boot/bulk segment, reached only through the nucleus's bulk_read/bulk_write.
-$(MODULES)/iocfat_cache.rel: drivers/iocfat/iocfat_cache.asm | $(MODULES)
-	$(SDASZ80) $(ASFLAGS) -o $@ $<
-
-# The listing memo: its table, filling and lookup.
-$(MODULES)/iocfat_memo.rel: drivers/iocfat/iocfat_memo.asm | $(MODULES)
-	$(SDASZ80) $(ASFLAGS) -o $@ $<
-
-# The block cache's file records: finding or making one per open.
-$(MODULES)/iocfat_cfile.rel: drivers/iocfat/iocfat_cfile.asm | $(MODULES)
-	$(SDASZ80) $(ASFLAGS) -o $@ $<
-
-# The truncate operation and the extending-write size note: hand-written
-# so their 32-bit compares stay inside the driver hot budget.
-$(MODULES)/iocfat_trunc.rel: drivers/iocfat/iocfat_trunc.asm | $(MODULES)
-	$(SDASZ80) $(ASFLAGS) -o $@ $<
-
-# The read path: the command exchange, the transfers, the read-ahead
-# rings and the file read (the phase instrument's switch included).
-$(MODULES)/iocfat_read.rel: drivers/iocfat/iocfat_read.asm \
-		$(BUILD)/ioc_phase_build.inc | $(MODULES)
-	$(SDASZ80) $(ASFLAGS) -I$(BUILD) -o $@ $<
-
-$(MODULES)/sdcc_indirect_calls.rel: drivers/runtime/sdcc_indirect_calls.asm \
-		| $(MODULES)
-	$(SDASZ80) $(ASFLAGS) -o $@ $<
-
-# The image's driver set: the load order the system file declares.  Every
-# driver's image is <id>.mod in this build's module directory, packed from
-# the resolved manifest tools/systemgen.py wrote for it.  The packer links
-# each image at its final driver-domain address against the whole set it is loaded
-# with (--set, in load order): the tier plan, the endpoint numbers and the
-# inter-driver dependencies are all host-computed, so every image of one
-# build must see the same set, and every pack reads the whole set's objects
-# ($(KOS_DRIVER_OBJECTS), from the system file).
+# Driver metadata comes from the checked kernel link. Recovery also carries
+# the human-selected load order, produced by the same system declaration.
 DRV_SET_MODS := $(addprefix $(MODULES)/,$(addsuffix .mod,$(KOS_DRIVERS)))
-DRV_PACK_SET := $(addprefix $(BUILD)/drivers/,$(addsuffix .json,$(KOS_DRIVERS)))
 
-# One image per selected driver; the report carries the symbol offsets the
-# replays read the boot markers and the placements through.
-define drv_pack_rule
-$(MODULES)/$(1).mod: $(BUILD)/drivers/$(1).json $(KOS_DRIVER_OBJECTS) \
-		$(DRV_PACK_SET) tools/modpack.py | $(MODULES)
-	$(PYTHON) tools/modpack.py pack $(BUILD)/drivers/$(1).json $$@ \
-		--objdir $(MODULES) --set $(DRV_PACK_SET) \
-		--report $(MODULES)/$(1).report.json
-
-endef
-$(foreach drv,$(KOS_DRIVERS),$(eval $(call drv_pack_rule,$(drv))))
+$(DRV_SET_MODS) &: $(SYSTEM_DIR)/konaos.checked.json tools/modpack.py | $(MODULES)
+	$(PYTHON) tools/modpack.py compose $(SYSTEM_DIR)/konaos.checked.json $(MODULES)
 
 # ROMFS font asset (DATA): the reviewable .inc source is the pinned
 # reference font; fontpack.py verifies the exact 2048 bytes and the
@@ -909,7 +793,7 @@ $(EXE_FIXTURES): $(MODULES)/exe-fixtures.stamp
 endif
 
 $(BUILD)/recovery.romfs: $(BUILD)/store.json $(DRV_SET_MODS) \
-		$(MODULES)/drivers.man $(MODULES)/drivers.plan.json \
+		$(MODULES)/drivers.man \
 		$(KOS_STORE_FILES) $(EXE_FIXTURES) tools/romfspack.py \
 		platform/zephyr80/private/memory.inc platform/zephyr80/public/hardware.inc | $(BUILD)
 	$(PYTHON) tools/romfspack.py --memory-inc platform/zephyr80/private/memory.inc pack \
@@ -917,18 +801,15 @@ $(BUILD)/recovery.romfs: $(BUILD)/store.json $(DRV_SET_MODS) \
 
 # --- acceptance-only driver objects (tests/) --------------------------------
 # The test-only drivers are ordinary driver images: their objects build like
-# a production driver's (hot code with its DRIVER_IO data, a boot segment
-# that records its single run, a bulk asset where the manifest names one) and
-# their packs use the same rule as every other selected driver.  They build
+# a production driver's. The placement declaration assigns their linked
+# CODE, DATA and boot initializers. They build
 # only when a system file selects them.  Their object names carry a prefix so
 # they can never collide with a production driver's objects in one module
 # directory.
 
-# The six synthetic IPC drivers: hot and boot objects,
-# and `con`'s hot-segment slow buffer (area _HOT), the deliberate driver-side
-# buffer outside 8000h-BFFFh the path-C copy case needs.  --dataseg DRIVER_IO
-# names the data area after the rule it has to satisfy: the loader places it
-# inside the driver domain's 8000h-BFFFh. These
+# The synthetic IPC drivers provide CODE, canonical DATA and an optional
+# boot initializer. The con fixture also puts a copy buffer in its CODE
+# placement to exercise the out-of-DATA-window transfer path. These
 # test drivers also get the platform-private IRQ constants
 # (platform/zephyr80/private/irq.h) that the `irqx` driver programs CTC0
 # with; the production driver roots stay public-only.
@@ -972,18 +853,6 @@ $(MODULES)/nsdev_boot.rel: tests/target/ns/nsdev_boot.c \
 		tests/target/include/ns_test.h drivers/include/driver.h | $(MODULES)
 	$(SDCC) $(DRV_BOOT) -Itests/target/include $< -o $@
 
-# The required-driver init-failure acceptance driver: the
-# test-only image whose init returns non-zero, so the loader's status branch
-# refuses it and the boot stops on the early console (5.3).
-$(MODULES)/init_fail.rel: tests/target/console/init_fail.c \
-		drivers/include/driver.h | $(MODULES)
-	$(SDCC) $(DRV_HOT) $< -o $@
-# The boot manifest `drivers.man` is generated by tools/systemgen.py: the
-# flat ROMFS names in load order, one 24-byte record each, and the packer's
-# `plan` command validates the packed set the manifest lists (unique
-# endpoints, resolvable dependencies, a tier allocation that fits) and
-# writes the two driver ledgers.
-
 # --- boot-program setting --------------------------------------
 # tools/systemgen.py validated KOS_BOOT_PROGRAM against the store it wrote -
 # an absolute path to one file directly under /system, at most
@@ -1001,11 +870,6 @@ $(BOOT_PROGRAM_H): $(SYSTEM_STAMP)
 	    '#define KOS_BOOT_AFTER_MONITOR $(if $(filter monitor,$(KOS_BOOT_AFTER_EXIT)),1,0)' \
 	    > $@
 
-
-# The plan report: the packed set's tier bases and the two driver-domain ledgers,
-# which tools/pack_image.py reads for its driver ledger lines.
-$(MODULES)/drivers.plan.json: $(DRV_SET_MODS) tools/modpack.py | $(MODULES)
-	$(PYTHON) tools/modpack.py plan $@ $(DRV_SET_MODS)
 
 # --- simulator core ----------------------------------------------------------
 # The simulator's Z80 core in C (tests/simcore), which every replay runs
@@ -1065,12 +929,7 @@ test-fixtures: all kres-host \
 
 check-fast: test-fixtures sdk boot_test transitions_test process_test acceptance-images apps
 	$(PYTHON) -m unittest discover -s tests -v
-	$(PYTHON) tools/mapcheck.py $(SYSTEM_DIR)/$(SYSTEM_LINK_NAME).map \
-		$(SYSTEM_RESIDENCY) platform/zephyr80/private/memory.inc \
-		--objdir $(SYSTEM_DIR) --drivers $(MODULES)/drivers.plan.json
-	$(PYTHON) tools/pack_image.py $(SYSTEM_DIR)/$(SYSTEM_LINK_NAME).ihx \
-		$(SYSTEM_DIR)/$(SYSTEM_LINK_NAME).map $(BUILD)/recovery.romfs $(SYSTEM_IMAGE) \
-		platform/zephyr80/private/memory.inc
+	$(MAKE) $(SYSTEM_IMAGE)
 	sha256sum $(SYSTEM_IMAGE)
 	@echo "make check: OK"
 
@@ -1078,8 +937,7 @@ clean:
 	rm -rf $(BUILD) build build-*
 
 # --- host-side MOD tooling tests -------------------------------------------
-# Builds the driver containers with the real toolchain, validates them,
-# then runs the host container suite (the packed driver images).
+# Validates the selected native driver binding records and XL4 inputs.
 
 mod-test: $(DRV_SET_MODS)
 	$(PYTHON) tools/modpack.py validate $(DRV_SET_MODS)
@@ -1148,6 +1006,7 @@ $(eval $(call ACCEPTANCE_IMAGE,ns,build-ns-selftest,ns,,-ns-selftest))
 $(eval $(call ACCEPTANCE_IMAGE,boot-missing,build-boot-missing-selftest,boot-missing,,-boot-missing-selftest))
 $(eval $(call ACCEPTANCE_IMAGE,boot-corrupt,build-boot-corrupt-selftest,boot-corrupt,,-boot-corrupt-selftest))
 $(eval $(call ACCEPTANCE_IMAGE,hello,build-helloworld,helloworld,,-helloworld))
+$(eval $(call ACCEPTANCE_IMAGE,residency-growth,build-residency-growth,residency-growth,,))
 $(eval $(call ACCEPTANCE_IMAGE,phase,build-phase,production,KOS_PHASE_FLAGS=-DKOS_IOC_PHASES=1,))
 
 acceptance-images: console-serial-image console-missing-image driver-init-fail-image \
@@ -1203,14 +1062,14 @@ $(BOOT_TEST_DIR)/boot_test.bin: tests/target/boot/boot_test.asm \
 TRANSITIONS_TEST_DIR := build-transitions-test
 TRANSITIONS_TEST_ASFLAGS := $(KOS_ASFLAGS)
 TRANSITIONS_TEST_INC := $(wildcard platform/zephyr80/*/*.inc) \
-	kernel/memory/map_ops.inc platform/zephyr80/public/hardware.inc
+	kernel/memory/map_ops.inc kernel/memory/view_layout.inc platform/zephyr80/public/hardware.inc
 TRANSITIONS_TEST_KERNEL := kernel/syscall/page_zero.asm kernel/syscall/entry.asm \
 	kernel/irq/entry.asm kernel/irq/vectors.asm kernel/irq/init.asm \
 	kernel/event/event_common.asm kernel/memory/mapping.asm \
 	kernel/memory/view_ops.asm kernel/irq/code_end.asm
 TRANSITIONS_TEST_RELS := $(TRANSITIONS_TEST_DIR)/transitions_test.rel \
 	$(foreach src,$(TRANSITIONS_TEST_KERNEL),$(TRANSITIONS_TEST_DIR)/$(subst /,_,$(basename $(src))).rel)
-TRANSITIONS_TEST_LINK := -b _CODE=0x2000 -b _DATA=0x4000 -b _PROC=0x6000 \
+TRANSITIONS_TEST_LINK := -b _CODE=0x2000 -b _IRQ_BOOT=0x3F00 -b _DATA=0x4000 -b _PROC=0x6000 \
 	-b _COMMON=0xE000
 
 transitions_test: $(TRANSITIONS_TEST_DIR)/transitions_test.bin \
@@ -1250,17 +1109,18 @@ PROCESS_TEST_ASM := tests/target/process_fixture/process_test.asm \
 	kernel/process/launch.asm \
 	kernel/memory/page_copy.asm kernel/runtime/sdcc_helpers.asm
 PROCESS_TEST_C := tests/target/process_fixture/process_test_kernel.c \
-	kernel/memory/pages.c kernel/memory/view.c \
+	kernel/memory/pages.c kernel/memory/pages_init.c kernel/memory/view.c \
 	kernel/process/process.c kernel/process/exec.c kernel/syscall/xmem.c \
-	kernel/event/event_syscall.c
+	kernel/event/event_syscall.c kernel/event/event_return.c
 PROCESS_TEST_H := $(wildcard abi/kos/*.h kernel/include/*.h kernel/event/*.h \
 	kernel/memory/*.h kernel/syscall/*.h formats/include/*.h \
 	platform/zephyr80/*/*.h)
 PROCESS_TEST_REL = $(PROCESS_TEST_DIR)/$(subst /,_,$(basename $(1))).rel
 PROCESS_TEST_RELS := $(foreach src,$(PROCESS_TEST_ASM) $(PROCESS_TEST_C) \
 	kernel/irq/code_end.asm,$(call PROCESS_TEST_REL,$(src)))
-PROCESS_TEST_LINK := -b _CODE=0x2000 -b _DATA=0x6000 -b _PROG=0x0100 \
-	-b _BOOT=0x1000 -b _COMMON=0xE000
+PROCESS_TEST_XMEM_SEG := --codeseg PROC_TEST_XMEM
+PROCESS_TEST_LINK := -b _CODE=0x2000 -b _IRQ_BOOT=0x7F00 -b _DATA=0x6000 -b _PROG=0x0100 \
+	-b _PROC_TEST_XMEM=0x8000 -b _BOOT=0x1000 -b _COMMON=0xE000
 
 process_test: $(PROCESS_TEST_DIR)/process_test.bin $(SIM_CORE_LIB)
 	@echo "process_test image: $(PROCESS_TEST_DIR)/process_test.bin"
@@ -1273,15 +1133,17 @@ endef
 $(foreach src,$(PROCESS_TEST_ASM) kernel/irq/code_end.asm,$(eval $(call PROCESS_TEST_ASM_RULE,$(src))))
 
 define PROCESS_TEST_C_RULE
-$(call PROCESS_TEST_REL,$(1)): $(1) $(PROCESS_TEST_H)
+$(call PROCESS_TEST_REL,$(1)): $(1) $(PROCESS_TEST_H) Makefile
 	@mkdir -p $(PROCESS_TEST_DIR)
-	$(SDCC) $(PROCESS_TEST_CFLAGS) -o $$@ $$<
+	$(SDCC) $(PROCESS_TEST_CFLAGS) $(if $(filter kernel/syscall/xmem.c,$(1)),$(PROCESS_TEST_XMEM_SEG)) -o $$@ $$<
 endef
 $(foreach src,$(PROCESS_TEST_C),$(eval $(call PROCESS_TEST_C_RULE,$(src))))
 
-$(PROCESS_TEST_DIR)/process_test.bin: $(PROCESS_TEST_RELS)
+$(PROCESS_TEST_DIR)/process_test.bin: $(PROCESS_TEST_RELS) Makefile \
+		tests/target/process_fixture/check_layout.py tools/ihx.py tools/mapcheck.py
 	$(SDLDZ80) -m -w -i $(PROCESS_TEST_DIR)/process_test.ihx $(PROCESS_TEST_LINK) \
 		$(PROCESS_TEST_RELS)
+	$(PYTHON) tests/target/process_fixture/check_layout.py $(PROCESS_TEST_DIR)/process_test
 	makebin -s 524288 $(PROCESS_TEST_DIR)/process_test.ihx $@
 
 # The transitions image's executable-zone pair (test-only, ,
@@ -1362,75 +1224,9 @@ $(EXEC_TEST_DIR)/xp_kernel.bin: $(EXEC_TEST_KRELS)
 $(EXEC_TEST_DIR)/xp_prog.ihx: $(EXEC_TEST_PRELS)
 	$(SDLDZ80) -m -w -u -i $@ $(EXEC_TEST_PLINK) $(EXEC_TEST_PRELS)
 
-# Zephyr-80 production image (): the whole nucleus built for
-# and laid out in the pages the system DAT maps (architecture 2.7.6,
-# config/residency.json): the fixed objects at 2000h-5CFFh (system
-# entries 1-2), each cold set at 6000h-9FFFh (entries 3-4; set n >= 1
-# linked at n * 10000h + 6000h), the copy windows A000h-DFFFh empty,
-# common at E000h.  The board's source list
-# below builds the nucleus and production recovery store, with
-# drivers/programs/SDK under $(BUILD). tools/pack_image.py lays out ROM.
-
-SYSTEM_DIR ?= build
+# The placement receipt is a prerequisite for the packed system image.
 SYSTEM_IMAGE := $(SYSTEM_DIR)/konaos$(PK_SUFFIX).bin
 SYSTEM_LINK_NAME := konaos
-SYSTEM_RESIDENCY := config/residency.json
-SYSTEM_CFLAGS := -mz80 -c --nostdinc --Werror $(KOS_SDCC_OPT) \
-	 -I . $(KOS_PLATFORM_CFLAGS) -I $(SYSTEM_DIR) \
-	$(KOS_SYSTEM_CFLAGS) $(KOS_PHASE_FLAGS)
-# stem:source; residency declarations use these object stems.
-SYSTEM_ASM_SRCS := start:boot/start.asm \
-	page_zero:kernel/syscall/page_zero.asm \
-	syscall_entry:kernel/syscall/entry.asm \
-	irq_entry:kernel/irq/entry.asm irq_vectors:kernel/irq/vectors.asm \
-	platform_irq:kernel/irq/init.asm \
-	event_common:kernel/event/event_common.asm \
-	mapping:kernel/memory/mapping.asm \
-	view_ops:kernel/memory/view_ops.asm \
-	page_copy:kernel/memory/page_copy.asm \
-	dat_map:kernel/memory/dat_map.asm \
-	cold_call:kernel/memory/cold_call.asm \
-	process_launch:kernel/process/launch.asm \
-	sdcc_helpers:kernel/runtime/sdcc_helpers.asm \
-	diag_io:kernel/syscall/diag_io.asm ipc_asm:kernel/ipc/ipc_asm.asm
-SYSTEM_C_SRCS := main:kernel/main.c syscall:kernel/syscall.c \
-	diag:kernel/syscall/diag.c event:kernel/event/event.c \
-	event_syscall:kernel/event/event_syscall.c xmem:kernel/syscall/xmem.c \
-	rt:kernel/syscall/rt.c irq:kernel/irq/irq.c irq_sources:kernel/irq/ctc.c \
-	romfs:kernel/romfs/romfs.c process:kernel/process/process.c \
-	process_exec:kernel/process/exec.c name:kernel/lib/name.c \
-	vfs_path:kernel/vfs/path.c vfs_handles:kernel/vfs/handles.c \
-	vfs_workspace:kernel/vfs/workspace.c ipc:kernel/ipc/ipc.c \
-	driver_loader:kernel/driver/driver_loader.c \
-	vfs_router:kernel/vfs/router.c vfs_dev:kernel/vfs/dev.c \
-	vfs_fs:kernel/vfs/fs.c vfs_system:kernel/vfs/system.c \
-	object:kernel/syscall/object.c pages:kernel/memory/pages.c \
-	view:kernel/memory/view.c \
-	personality:kernel/syscall/personality.c
-# Compiled into the common page.
-SYSTEM_COMMON_C_SRCS := early_console:kernel/early_console.c \
-	panic:kernel/panic.c
-SYSTEM_STEM = $(word 1,$(subst :, ,$(1)))
-SYSTEM_SRC = $(word 2,$(subst :, ,$(1)))
-SYSTEM_COLD := $(shell $(PYTHON) tools/mapcheck.py --cold-stems \
-	$(SYSTEM_RESIDENCY))
-SYSTEM_H := $(wildcard abi/kos/*.h kernel/include/*.h kernel/*/*.h \
-	kernel/memory/*.h formats/include/*.h drivers/include/*.h \
-	platform/zephyr80/*/*.h platform/zephyr80/public/hardware.h)
-SYSTEM_INC := $(TRANSITIONS_TEST_INC) platform/zephyr80/private/irq.inc
-# The compiled objects, and the link's: tools/mapcheck.py --link
-# copies them to $(SYSTEM_LINK_DIR) with each cold set's areas named and every
-# reference into a set from outside it renamed to its veneer, and writes
-# the veneers (config/residency.json).  The link order: the bootstrap
-# first, the veneers and irq_code_end last in _CODE.
-SYSTEM_OBJS := $(foreach s,$(SYSTEM_ASM_SRCS) $(SYSTEM_C_SRCS) $(SYSTEM_COMMON_C_SRCS),\
-	$(SYSTEM_DIR)/$(call SYSTEM_STEM,$(s)).rel) $(SYSTEM_DIR)/irq_code_end.rel
-SYSTEM_LINK_DIR := $(SYSTEM_DIR)/link
-SYSTEM_RELS := $(foreach s,$(SYSTEM_ASM_SRCS) $(SYSTEM_C_SRCS) $(SYSTEM_COMMON_C_SRCS),\
-	$(SYSTEM_LINK_DIR)/$(call SYSTEM_STEM,$(s)).rel) \
-	$(SYSTEM_LINK_DIR)/cold_veneers.rel $(SYSTEM_LINK_DIR)/irq_code_end.rel
-SYSTEM_LINK := -b _CODE=0x2000 -b _WINDOW=0x6000 -b _COLD1=0x16000 \
-	-b _COMMON=0xE000
 
 # The image and the builds of the programs tests/test_programs.py
 # and tests/test_personality.py run from the card (the SDK demo, the
@@ -1444,58 +1240,16 @@ SYSTEM_PROGRAMS := $(addprefix $(EXE_USER_ROOT)/,hello.exe exetest.exe \
 image: $(SYSTEM_IMAGE) $(SYSTEM_PROGRAMS) $(SIM_CORE_LIB)
 	@echo "image: $(SYSTEM_IMAGE)"
 
-define SYSTEM_ASM_RULE
-$(SYSTEM_DIR)/$(call SYSTEM_STEM,$(1)).rel: $(call SYSTEM_SRC,$(1)) $(SYSTEM_INC) kernel/runtime/fastcopy.inc
-	@mkdir -p $(SYSTEM_DIR)
-	$(SDASZ80) -plosgff $(TRANSITIONS_TEST_ASFLAGS) -o $$@ $$<
-endef
-$(foreach s,$(SYSTEM_ASM_SRCS) irq_code_end:kernel/irq/code_end.asm,\
-	$(eval $(call SYSTEM_ASM_RULE,$(s))))
-
-define SYSTEM_C_RULE
-$(SYSTEM_DIR)/$(call SYSTEM_STEM,$(1)).rel: $(call SYSTEM_SRC,$(1)) $(SYSTEM_H) \
-		$(SYSTEM_DIR)/boot_program.h $(SYSTEM_RESIDENCY)
-	@mkdir -p $(SYSTEM_DIR)
-	$(SDCC) $(SYSTEM_CFLAGS) $(2) \
-		$(if $(filter $(call SYSTEM_STEM,$(1)),$(SYSTEM_COLD)),--codeseg WINDOW --dataseg WINDOW_DATA) \
-		$$< -o $$@
-endef
-$(foreach s,$(SYSTEM_C_SRCS),$(eval $(call SYSTEM_C_RULE,$(s),)))
-$(foreach s,$(SYSTEM_COMMON_C_SRCS),$(eval $(call SYSTEM_C_RULE,$(s),--codeseg COMMON)))
-
 # The production system's boot setting (tools/systemgen.py).
 $(SYSTEM_DIR)/boot_program.h: $(BOOT_PROGRAM_H)
 	@mkdir -p $(SYSTEM_DIR)
 	cp $< $@
 
-$(SYSTEM_LINK_DIR)/cold_veneers.asm: $(SYSTEM_OBJS) $(SYSTEM_RESIDENCY) \
-		tools/mapcheck.py platform/zephyr80/private/memory.inc
-	rm -rf $(SYSTEM_LINK_DIR)
-	$(PYTHON) tools/mapcheck.py --link $(SYSTEM_RESIDENCY) \
-		platform/zephyr80/private/memory.inc $(SYSTEM_DIR) \
-		$(SYSTEM_LINK_DIR) $@.tmp
-	mv $@.tmp $@
-
-$(SYSTEM_LINK_DIR)/cold_veneers.rel: $(SYSTEM_LINK_DIR)/cold_veneers.asm
-	$(SDASZ80) -plosgff $(TRANSITIONS_TEST_ASFLAGS) -o $@ $<
-
-$(SYSTEM_DIR)/$(SYSTEM_LINK_NAME).ihx $(SYSTEM_DIR)/$(SYSTEM_LINK_NAME).map &: \
-		$(SYSTEM_LINK_DIR)/cold_veneers.rel
-	$(SDLDZ80) -n -m -w -i $(SYSTEM_DIR)/$(SYSTEM_LINK_NAME).ihx $(SYSTEM_LINK) \
-		$(SYSTEM_RELS)
-
-$(SYSTEM_IMAGE): $(SYSTEM_DIR)/$(SYSTEM_LINK_NAME).ihx $(SYSTEM_DIR)/$(SYSTEM_LINK_NAME).map \
-		$(BUILD)/recovery.romfs $(SYSTEM_RESIDENCY) \
-		$(MODULES)/drivers.plan.json \
-		tools/mapcheck.py tools/pack_image.py \
-		platform/zephyr80/private/memory.inc
-	$(PYTHON) tools/mapcheck.py $(SYSTEM_DIR)/$(SYSTEM_LINK_NAME).map \
-		$(SYSTEM_RESIDENCY) platform/zephyr80/private/memory.inc \
-		--objdir $(SYSTEM_DIR) \
-		--drivers $(MODULES)/drivers.plan.json
-	$(PYTHON) tools/pack_image.py $(SYSTEM_DIR)/$(SYSTEM_LINK_NAME).ihx \
-		$(SYSTEM_DIR)/$(SYSTEM_LINK_NAME).map $(BUILD)/recovery.romfs $@ \
-		platform/zephyr80/private/memory.inc
+$(SYSTEM_IMAGE): $(SYSTEM_DIR)/konaos.checked.json $(BUILD)/recovery.romfs \
+		tools/pack_image.py tools/romfspack.py platform/zephyr80/private/memory.inc
+	$(PYTHON) tools/pack_image.py $(SYSTEM_DIR)/konaos.ihx $(SYSTEM_DIR)/konaos.map \
+		$(BUILD)/recovery.romfs $@ platform/zephyr80/private/memory.inc $(SYSTEM_DIR)/konaos.checked.json \
+		$(if $(filter console-serial-missing,$(SYSTEM)),--test-omit-console-serial)
 
 # --- physical-hardware serial smoke checks ----------------------------------
 # Requires the board connected at 115200 8N1 on SIO0/B and the matching image

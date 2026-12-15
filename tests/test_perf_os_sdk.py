@@ -2,7 +2,7 @@
 """Focused tests of the performance runner's attribution and accounting.
 
 They pin what the runner's numbers rest on: the linked identity of code by
-physical address (static functions, cold veneers, driver pages), the exact
+physical address (static functions, prepared gates, driver pages), the exact
 bucket reconciliation, block-move accounting, observed cache states and the
 profiled/plain equality. They never assert a timing constant.
 
@@ -66,7 +66,7 @@ class TestListing(unittest.TestCase):
 
     @require(IMAGE_BUILT, "make ")
     def test_driver_static_function_has_its_own_range(self):
-        listing = Path(ROOT, "build/sys/modules/iocfat.lst")
+        listing = Path(ROOT, "build/drv_iocfat.lst")
         names = {name for _, _, name in perf.lst_functions(listing)}
         self.assertTrue({"_iocfat_open_send", "_iocfat_file_alloc"} <= names)
 
@@ -134,7 +134,7 @@ class TestAccounting(unittest.TestCase):
     def test_ledger_distinguishes_same_value_entry15_from_control(self):
         import ledger_copy_residency as ledger
         identity = FakeIdentity()
-        identity.cold_pages = set()
+        identity.policy_pages = set()
         z = self.machine(bytes([0x01, 0x0F, 0x0F, 0x3E, 0xFF,
                                 0xED, 0x79, 0xED, 0x79,
                                 0x01, 0x0F, 0x80, 0x3E, 2, 0xED, 0x79]))
@@ -160,7 +160,7 @@ class TestAccounting(unittest.TestCase):
     def test_buckets_by_linked_identity(self):
         category = perf.category
         self.assertEqual(category(("kernel", "pages", "_pages_move")), "copy_setup")
-        self.assertEqual(category(("kernel", "ipc", "_domain_enter")), "mapping")
+        self.assertEqual(category(("kernel", "view_static", "sr_code_enter")), "mapping")
         self.assertEqual(category(("kernel", "event_common", "_kos_event_syscall_exit")), "entry_return")
         self.assertEqual(category(("driver:iocfat", "iocfat", "_iocfat_open_send")), "driver")
         self.assertEqual(category(("sdk", "fread", "_fread_item")), "sdk")
@@ -255,26 +255,23 @@ class BoardCase:
         self.assertLess(seen["cache_hit"]["tstates"], seen["populating_miss"]["tstates"])
 
 
-@require(IMAGE_BUILT and os.path.isfile(os.path.join(ROOT, "build/sys/modules/drivers.plan.json")),
+@require(IMAGE_BUILT and os.path.isfile(os.path.join(ROOT, "build/konaos.checked.json")),
                      "make ")
 class TestProduction(BoardCase, unittest.TestCase):
     board = "zephyr80"
 
-    def test_physical_identity_names_cold_veneers_drivers_and_the_mover(self):
+    def test_physical_identity_names_prepared_providers_and_the_mover(self):
         identity = self.runner(True).identity
         syms = identity.syms
-        # The mover is fixed-resident; its physical address names it.
         pa = identity.kernel_mapper(syms["_kos_page_copy"])
         self.assertEqual(identity.lookup(pa)[2], "_kos_page_copy")
-        # A cold veneer lives in the fixed region and is named too.
-        veneer = identity.lookup(identity.kernel_mapper(syms["__cold_vfs_init"]))
-        self.assertEqual(veneer[1], "cold_veneers")
-        # A driver static function resolves through the domain pages.
+        gate = identity.lookup(identity.kernel_mapper(syms["_kos_vfs_invoke"]))
+        self.assertEqual(gate[1], "service_gate")
         names = {r[4] for r in identity.ranges if r[2] == "driver:iocfat"}
         self.assertIn("_iocfat_open_send", names)
-        # Cold sets 0 and 1 share logical addresses but not physical pages.
-        cold0 = {r[0] >> 13 for r in identity.ranges if r[3] == "vfs_handles"}
-        self.assertTrue(cold0)
+        vfs = {r[0] >> 13 for r in identity.ranges if r[1] > r[0] and r[3] == "vfs_handles"}
+        loader = {r[0] >> 13 for r in identity.ranges if r[3] == "driver_loader"}
+        self.assertTrue(vfs and loader and vfs.isdisjoint(loader))
 
     def test_every_global_in_an_object_agrees_on_its_base(self):
         self.assertGreater(self.runner(True).identity.checked_globals, 100)

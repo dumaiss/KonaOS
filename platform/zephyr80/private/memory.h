@@ -24,20 +24,18 @@
 
 /* The system DAT after the boot: entry 0 the system page-0 image (a
  * caller's page 0 for a syscall crossing), entries 1-2 fixed nucleus pages,
- * entries 3-4 selected cold code (or driver domain), entries 5-6 copy windows,
- * entry 7 the common page
- * (see memory.inc). */
+ * entries 3-4 prepared CODE, entries 5-6 DATA or copy windows,
+ * and entry 7 the common page (see memory.inc). */
 #define KOS_NUCLEUS_BASE            0x2000u
-#define KOS_NUCLEUS_END             0xA000u
+#define KOS_NUCLEUS_END             0x6000u
 #define KOS_NUCLEUS_FIRST_ENTRY     1u
-#define KOS_NUCLEUS_ENTRIES         4u
+#define KOS_NUCLEUS_ENTRIES         2u
 #define KOS_SYSTEM_PAGE0            0x80u
 #define KOS_NUCLEUS_FIRST_PAGE      0x81u
 #define KOS_COMMON_PAGE             0xFFu
 
-/* The ROM image: 512 KiB, 64 pages; ROM pages 00h-07h hold the linked
- * image's logical pages and cold set 1, the recovery store follows (see
- * memory.inc). */
+/* Startup and fixed backing occupy ROM pages 00h–07h. The recovery
+ * store follows, with additional linked backing beyond it. */
 #define KOS_ROM_IMAGE_SIZE          0x80000u
 #define KOS_ROM_IMAGE_PAGES         0x08u
 #define KOS_ROMFS_FIRST_PAGE        0x08u
@@ -46,22 +44,11 @@
 #define KOS_ROMFS_CAPACITY          0x48000u
 #define KOS_ROMFS_STAGING_SIZE      128u
 
-/* The cold sets: page pairs linked at 6000h-9FFFh and mapped at system
- * entries KOS_COLD_FIRST_ENTRY-+1; set n is ROM pages
- * KOS_COLD_FIRST_ROM_PAGE + 2n, + 2n + 1, copied at boot to SRAM
- * KOS_COLD_FIRST_PAGE + 2n, + 2n + 1 (see memory.inc). */
-#define KOS_COLD_SETS               2u
-#define KOS_COLD_FIRST_ENTRY        3u
-#define KOS_COLD_FIRST_ROM_PAGE     0x03u
-#define KOS_COLD_FIRST_PAGE         0x83u
-
-/* The driver domain: logical driver layout on up to KOS_DRIVER_DOMAIN_PAGES
- * allocated pages, its pages 3-6 mapped at system entries
- * KOS_DRIVER_DOMAIN_FIRST_ENTRY onwards for a driver's code (see
- * memory.inc). */
-#define KOS_DRIVER_DOMAIN_PAGES     7u
-#define KOS_DRIVER_DOMAIN_FIRST_ENTRY 3u
-#define KOS_DRIVER_DOMAIN_ENTRIES   4u
+/* SRAM page pairs for the boot-installed CODE groups in entries 3–4. */
+#define KOS_VFS_FIRST_PAGE          0x83u
+#define KOS_SERVICES_FIRST_PAGE     0x85u
+#define KOS_LOADER_FIRST_PAGE       0x87u
+#define KOS_XMEM_BOOT_PAGE          0x89u
 
 /* Fixed driver-call stack below ISR stack; IPC may use per-driver private stacks. */
 #define KOS_DRIVER_STACK_BASE       0x5D00u

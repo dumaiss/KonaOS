@@ -55,16 +55,15 @@ HOST_C = os.path.join(ROOT, "tests", "joy", "joy_host.c")
 HOST_TOOL = os.path.join(ROOT, "build", "host", "joy_decode")
 SYSTEMS = os.path.join(ROOT, "systems")
 VFS_H = os.path.join(ROOT, "kernel", "vfs", "vfs.h")
-IPC_C = os.path.join(ROOT, "kernel", "ipc", "ipc.c")
+IPC_PRIVATE_H = os.path.join(ROOT, "kernel", "ipc", "ipc_private.h")
 MODULES = os.path.join(ROOT, "build", "sys", "modules")
 JOY_MOD = os.path.join(MODULES, "joy.mod")
-JOY_REPORT = os.path.join(MODULES, "joy.report.json")
-PLAN = os.path.join(MODULES, "drivers.plan.json")
+PLAN = os.path.join(ROOT, "build", "konaos.checked.json")
 JOY_EXE = os.path.join(ROOT, "build", "sys", "user", "joy.exe")
 JOY_MAP = os.path.join(ROOT, "build", "sys", "user", "joy", "joy.map")
 
-FIRMWARE = os.path.normpath(os.path.join(ROOT, "..", "Zephyr-80", "Code",
-                                         "MCU", "IOController"))
+FIRMWARE = os.environ.get("KOS_TEST_IOC_FIRMWARE", os.path.normpath(os.path.join(
+    ROOT, "..", "Zephyr-80", "Code", "MCU", "IOController")))
 FIRMWARE_LATCH = os.path.join(FIRMWARE, "src", "controller_latch.c")
 FIRMWARE_HID = os.path.join(FIRMWARE, "src", "ioc_hid.c")
 
@@ -156,8 +155,9 @@ class TestJoyContract(unittest.TestCase):
         manifest = json.loads(read(JOY_JSON))
         self.assertEqual(manifest["name"], "joy")
         self.assertNotIn("init", manifest)
-        self.assertEqual([segment["role"] for segment in manifest["segments"]],
-                         ["hot"])
+        placement = json.loads(read(os.path.join(ROOT, "config", "residency.json")))["kernel"]
+        self.assertEqual(placement["driver_objects"]["joy"], ["drv_joy_io"])
+        self.assertEqual(placement["objects"]["drv_joy_io"]["place"], "driver_small")
         self.assertEqual(manifest["endpoints"],
                          [{"class": 12, "instance": 0, "version": 1,
                            "dispatch": "joy_driver_dispatch", "flags": 0}])
@@ -182,7 +182,7 @@ class TestJoyContract(unittest.TestCase):
             drivers = system["drivers"]
             # The serial production image and its missing-console
             # variant carry the production set too.
-            wanted = ("sound" in drivers or "console-v9958-hid" in drivers or
+            wanted = ("sound" in drivers or "v9958" in drivers or
                       name in ("console-serial.json",
                                "console-serial-missing.json"))
             self.assertEqual("joy" in drivers, wanted, name)
@@ -295,42 +295,37 @@ class TestJoyArtifacts(unittest.TestCase):
 
     def test_the_container(self):
         with open(JOY_MOD, "rb") as handle:
-            info = modpack.parse_container(handle.read(), "joy.mod")
-        self.assertEqual([(item["name"], item["type"], item["object"])
-                          for item in info["publications"]],
+            info = modpack.parse_bound(handle.read(), "joy.mod")
+        self.assertEqual([(name, kind, obj) for name, kind, _number, obj in
+                          info["publications"]],
                          [("/input/joy/0", 12, 0), ("/input/joy/1", 12, 1)])
-        self.assertEqual([(endpoint["class"], endpoint["instance"])
-                          for endpoint in info["endpoints"]], [(12, 0)])
-        report = json.loads(read(JOY_REPORT))
-        segments = {segment["role"]: segment
-                    for segment in report["segments"]}
-        self.assertEqual(sorted(segments), ["hot"])
-        hot = segments["hot"]["image_size"] + segments["hot"]["bss_size"]
-        print("joy: driver hot %d bytes" % hot)
+        self.assertEqual([(endpoint[0], endpoint[1]) for endpoint in info["endpoints"]],
+                         [(12, 0)])
+        plan = json.loads(read(PLAN))
+        self.assertEqual(info["binding"], plan["drivers"]["joy"]["binding"])
+        joy = [zone for name, (_start, _size, zone, _role) in plan["areas"].items()
+               if name.startswith("drv_joy_io:")]
+        self.assertEqual(set(joy), {"driver_small"})
 
     def test_the_production_set_fits_the_nucleus_tables(self):
         plan = json.loads(read(PLAN))
-        endpoints = sum(len(item["endpoints"]) for item in plan["drivers"])
+        endpoints = sum(len(item["endpoints"]) for item in plan["drivers"].values())
         rows = set()
-        for item in plan["drivers"]:
-            with open(os.path.join(MODULES, item["name"]), "rb") as handle:
-                info = modpack.parse_container(handle.read(), item["name"])
-            for publication in info["publications"]:
-                name = publication["name"]
-                if name == modpack.FS_ROOT:
+        for name in plan["driver_order"]:
+            artifact = f"{name}.mod"
+            with open(os.path.join(MODULES, artifact), "rb") as handle:
+                info = modpack.parse_bound(handle.read(), artifact)
+            for path, _kind, _number, _object in info["publications"]:
+                if path == modpack.FS_ROOT:
                     continue
-                rows.add(name)
-                while "/" in name[1:]:
-                    name = name.rsplit("/", 1)[0]
-                    rows.add(name)
-        # Nine drivers' ten endpoints, plus the nucleus FILE provider.
+                rows.add(path)
+                while "/" in path[1:]:
+                    path = path.rsplit("/", 1)[0]
+                    rows.add(path)
         self.assertEqual(endpoints, 10)
-        endpoint_max = int(re.search(r"#define IPC_ENDPOINT_MAX (\d+)u",
-                                     read(IPC_C)).group(1))
-        self.assertLessEqual(endpoints + 1, endpoint_max)
+        self.assertLessEqual(endpoints + 1, value(IPC_PRIVATE_H, "IPC_ENDPOINT_MAX"))
         self.assertEqual(len(rows), 14)
-        self.assertTrue({"/input/joy", "/input/joy/0",
-                         "/input/joy/1"} <= rows)
+        self.assertTrue({"/input/joy", "/input/joy/0", "/input/joy/1"} <= rows)
         self.assertLessEqual(len(rows), value(VFS_H, "VFS_NS_PUB_MAX"))
 
 

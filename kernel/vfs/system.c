@@ -12,7 +12,7 @@
  * routed by kernel/vfs/router.c. The FILE endpoint is an in-process *nucleus*
  * endpoint installed by `vfs_ns_init()`, and a call reaches
  * `vfs_ns_file_dispatch()` through the same handle-call path as a
- * driver-domain endpoint (frame staging, descriptor capture, nesting and
+ * driver endpoint (frame staging, descriptor capture, nesting and
  * re-entrancy all belong to the fixed-core IPC substrate). The dispatch serves
  * the FILE protocol's read, seek and metadata operations (abi/kos/protocol.h
  * KFILE_OP_*). Data moves from ROM to the caller's buffer through the ROMFS
@@ -30,7 +30,7 @@
 
 #include "kos/errno.h"
 #include "process.h"
-#include "romfs.h"
+#include "kernel/romfs/placement.h"
 
 /*
  * Largest transfer per ROM staging/copy chunk (the common staging block both
@@ -108,7 +108,7 @@ int vfs_ns_file_bind(uint8_t pid, const char *name, uint16_t flags,
 		return -KOS_EINVAL;
 	}
 	{
-		int found = romfs_lookup_ci(&name[1], &romfs);
+		int found = kos_romfs_lookup(&name[1], &romfs);
 
 		if (found != 0) {
 			/*
@@ -165,8 +165,8 @@ static int16_t ns_file_read(struct vfs_ns_file *file,
 		if (chunk > NS_FILE_CHUNK) {
 			chunk = NS_FILE_CHUNK;
 		}
-		copied = romfs_read(&file->romfs, file->offset,
-				    kos_user_copy_staging, chunk);
+		copied = kos_romfs_read(&file->romfs, file->offset, (const uint8_t *)0,
+					(uint16_t)kos_user_copy_staging, chunk);
 		if (copied < 0) {
 			return (int16_t)copied;
 		}
@@ -263,7 +263,7 @@ int vfs_ns_file_meta(const char *rel, struct kos_ipc_frame *frame)
 			return -KOS_EINVAL;
 		}
 		{
-			int found = romfs_lookup_ci(&rel[1], &romfs);
+			int found = kos_romfs_lookup(&rel[1], &romfs);
 
 			if (found != 0) {
 				return found == -KOS_EBUSY ? -KOS_EBUSY
@@ -331,13 +331,13 @@ int16_t vfs_ns_file_dispatch(uint8_t handle, uint8_t object,
 int vfs_enum_romfs(uint8_t bank, uint16_t *cookie, uint16_t out,
 			 uint16_t out_size, uint16_t *count)
 {
-	static char name[ROMFS_NAME_SIZE];
-	static romfs_file_t file;
+	char name[ROMFS_NAME_SIZE];
+	romfs_file_t file;
 	uint16_t slot = 0;
 
 	while (vfs_room(slot, out_size) != 0u) {
 		uint16_t length = 0;
-		int result = romfs_entry_at(*cookie, &file, name,
+		int result = kos_romfs_entry(*cookie, &file, name,
 					    ROMFS_NAME_SIZE);
 
 		if (result != 0) {

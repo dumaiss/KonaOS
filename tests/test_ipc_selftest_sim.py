@@ -3,9 +3,8 @@
 
 Boots build-ipc-selftest/konaos-ipc-selftest.bin -- the production boot
 path with the fixed-core IPC substrate linked in, the six synthetic
-resident drivers installed in their DAT domain by the cold loader, and the SDK client
-program booting as /system/ipc.exe -- once, and asserts the outcomes of
-that one run:
+fixture drivers installed in checked CODE and DATA views, and the SDK
+client launched by /system/ipccopy.exe. Assertions cover one mapped run.
 
 * the IPC conformance suite runs from the client and
   reports PASS (>= 49 checks), and the caller-buffer probe that boots the
@@ -18,9 +17,8 @@ that one run:
   high-water mark;
 * the probe's driver-side slow case put its 16-byte pattern on the
   console wire;
-* the loader's placement report matches the packer's plan, each driver
-  boot segment ran exactly once, and `con`'s slow buffer sits in the hot
-  tier;
+* initialized CODE matches the packed image, each boot entry runs once,
+  and the console source buffer uses its declared driver CODE view;
 * the one deliberately leaked bulk-map span was closed by the endpoint
   return path and counted as the only fault;
 * the run ends with the caller's working DAT mapping and complete
@@ -32,7 +30,6 @@ IRQ, stack and driver state against the linked image.
 """
 
 
-import json
 import os
 import re
 import sys
@@ -43,7 +40,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 
-from replay import RET, STEP_LIMIT, Replay  # noqa: E402
+from replay import STEP_LIMIT, Replay  # noqa: E402
 
 IMAGE_SUBDIR = "build-ipc-selftest"
 IMAGE_NAME = "konaos-ipc-selftest.bin"
@@ -54,20 +51,6 @@ FAIL = b"ipc: FAIL\r\n"
 # The caller-buffer probe's own verdict, printed after the client exits.
 APERTURE_PASS = b"ipccopy: PASS\r\n"
 APERTURE_FAIL = b"ipccopy: FAIL\r\n"
-LOADER_OK = b"driver loader: 8 images in bank 6\r\n"
-
-MODE_MASK = 0x18
-PAGE_MASK = 0xE0
-OS_MODE = 0x18
-APPLICATION_MODE = 0x10
-CTC0_PORT = 0x40
-CTC0_CONTROL = 0xA7
-CTC0_TIME_CONSTANT = 0x00
-CTC0_VECTOR = 0x00
-# The packed driver images, their per-image reports and the plan the
-# loader's own report is pinned to (the image's own $(MODULES)).
-MODULE_DIR = os.path.join(ROOT, IMAGE_SUBDIR, "sys", "modules")
-DRIVER_DIR = os.path.join(ROOT, IMAGE_SUBDIR, "sys", "modules")
 DRIVER_ORDER = ["ioc", "fat", "vfs", "echo", "con", "irqx"]
 IPC_BOOT_MAGIC = 0xA7
 
@@ -104,12 +87,6 @@ PROBE_PHASES = {
 # The probe's console pattern (tests/target/ipc/ipccopy.c).
 PROBE_PATTERN_BASE = 0x80
 PROBE_SLOW_BYTES = 16
-
-# Counter symbols the probe's cases are attributed by (kernel/ipc/ipc.c,
-# linked with the compiler's underscore): one per resolver outcome, so the
-# attribution survives as an outcome even though the replay does not
-# follow every instruction.
-COPY_COUNTERS = ("_ipc_copy_window", "_ipc_copy_aperture", "_ipc_copy_slow")
 
 COUNT_RE = re.compile(rb"ipc: (\d+)/(\d+) checks\r\n")
 # The client marks its phases with lower-case codes; the caller-buffer
@@ -167,8 +144,10 @@ class IpcSim(Replay, unittest.TestCase):
         """One boot serves every assertion: the image runs the whole
         surface in a single pass."""
         if IpcSim._shared_boot is not None:
-            self._booted, self.stacks = IpcSim._shared_boot
-            return self._booted
+            root, image, booted, marks = IpcSim._shared_boot
+            if root == self.root and image == self.image:
+                self._booted, self.stacks = booted, marks
+                return self._booted
         z = self.make_cpu()
         self.stacks = StackMarks(self.reserved_stacks())
         self.input_driver = self.drive
@@ -190,50 +169,24 @@ class IpcSim(Replay, unittest.TestCase):
                     "the caller's mapping never came back (PC=%04X)"
                     % z.pc)
         self._booted = z
-        IpcSim._shared_boot = (z, self.stacks)
+        IpcSim._shared_boot = (self.root, self.image, z, self.stacks)
         return z
 
     def transcript(self):
         return bytes(self.boot().sio_tx)
 
-    def report(self, name):
-        with open(os.path.join(MODULE_DIR, name + ".report.json"),
-                  encoding="utf-8") as handle:
-            return json.load(handle)
-
-    def plan(self):
-        if getattr(self, "_plan", None) is None:
-            path = os.path.join(DRIVER_DIR, "drivers.plan.json")
-            if not os.path.exists(path):
-                self.fail("the driver images have not been packed")
-            with open(path, encoding="utf-8") as handle:
-                self._plan = json.load(handle)
-        return self._plan
-
-    def symbol_address(self, name, symbol):
-        """The driver-domain address of a driver image symbol: the packer's
-        segment-relative offset in the segment the report names."""
-        entry = [item for item in self.plan()["drivers"]
-                 if item["name"] == "%s.mod" % name][0]
-        report = self.report(name)
-        role = report["symbol_segments"][symbol]
-        base = {"hot": entry["hot_base"], "boot": entry["boot_base"],
-                "io": entry["io_base"] or 0,
-                "bulk": entry["bulk_base"] or 0}[role]
-        return base + report["symbols"][symbol]
-
     def local_symbol(self, name):
         """Resolve a private data symbol from the actual compiled object."""
-        with open(os.path.join(ROOT, IMAGE_SUBDIR, "ipc.sym")) as handle:
+        with open(os.path.join(self.root, IMAGE_SUBDIR, "ipc.sym")) as handle:
             text = handle.read()
         def row(symbol):
             match = re.search(r"^\s*(\d+)\s+" + re.escape(symbol) + r"\s+([0-9A-F]+)\s+[GR]+$", text, re.M)
             self.assertIsNotNone(match, symbol)
             return int(match[1]), int(match[2], 16)
         area, offset = row(name)
-        anchor_area, anchor = row("_kos_driver_domain")
+        anchor_area, anchor = row("_ipc_call_depth")
         self.assertEqual(area, anchor_area)
-        return self.syms["_kos_driver_domain"] + offset - anchor
+        return self.syms["_ipc_call_depth"] + offset - anchor
 
 
 class TestIpcAcceptance(IpcSim):
@@ -254,7 +207,7 @@ class TestIpcAcceptance(IpcSim):
         self.assertGreaterEqual(total, 49,
                                 "the suite must carry >= 49 checks")
         self.assertEqual(passed, total)
-        print("ipc: %d/%d checks, six drivers in bank 6" % (passed, total))
+        print("ipc: %d/%d checks, six selected fixture drivers" % (passed, total))
 
     def test_every_phase_boundary_is_marked(self):
         """Each phase of both programs marks its boundary a, b, c on the
@@ -294,10 +247,8 @@ class TestIpcOutcomes(IpcSim):
                  if line.startswith("ipccopy: ")][-1:])
 
     def test_driver_origin_bytes_reach_the_console(self):
-        """The probe's driver-side slow case (``U``) writes its pattern
-        through the console, so the bytes are on the wire sixteen per
-        call: the only case whose slow path comes from the driver's own
-        buffer sitting outside 8000h-BFFFh."""
+        """The console receives the pattern copied through its CODE view."""
+
         marker = b"".join(bytes([PROBE_PATTERN_BASE + (index & 0x3F)])
                           for index in range(PROBE_SLOW_BYTES))
         self.assertGreaterEqual(self.transcript().count(marker), 2,
@@ -327,67 +278,51 @@ class TestIpcOutcomes(IpcSim):
 
 
 class TestIpcDriverImages(IpcSim):
-    """The resident driver images.
+    """Check the loaded bytes, one-shot entry state and source-buffer backing."""
 
-    The loader's own report is pinned against the packer's plan: the same
-    tier policy, the same bases, the two architecture-9 ledgers and
-    the boot tier's one-shot evidence, read back out of bank 6.  The
-    driver images cover their own copy internals; other images never
-    load six like this.
-    """
-
-    def test_loader_places_the_packed_hot_images(self):
-        import modpack
+    def test_loader_places_the_packed_code(self):
         z = self.boot()
-        for entry in self.plan()["drivers"]:
-            with open(os.path.join(MODULE_DIR, entry["name"]), "rb") as handle:
-                data = handle.read()
-            info = modpack.parse_container(data)
-            for segment in info["segments"]:
-                if segment["role"] != "hot":
-                    continue
-                base, size = segment["base"], segment["image_size"]
-                self.assertEqual(base, entry["hot_base"])
-                at = info["payload_offset"] + segment["payload_offset"]
-                actual = bytes(z.phys[self.driver_physical(z, base + i)] for i in range(size))
-                self.assertEqual(actual, data[at:at + size], entry["name"])
+        plan = self.report(os.path.join(self.subdir, "placement.json"))
+        for owner, (start, size, zone, role) in self.checked_link["areas"].items():
+            if not owner.startswith("drv_") or role not in ("code", "const") or zone == "driver_font":
+                continue
+            low = start & 0xFFFF
+            slot, offset = divmod(low, 8192)
+            index = self.checked_link["rom_load"][zone]["slots"].index(slot)
+            target = plan["zones"][zone]["pages"][index] * 8192 + offset
+            source = self.checked_link["rom_load"][zone]["pages"][index] * 8192 + offset
+            self.assertEqual(bytes(z.phys[target:target + size]),
+                             self.image[source:source + size], owner)
 
     def test_every_boot_segment_ran_exactly_once(self):
-        """Each boot segment recorded one run in its own driver-domain BSS."""
+        """Each checked boot entry records one run in canonical DATA."""
         z = self.boot()
-        bank = lambda address: z.phys[self.driver_physical(z, address)]
         for name in DRIVER_ORDER:
-            runs = self.symbol_address(name, "_ipc_%s_boot_runs" % name)
-            magic = self.symbol_address(name, "_ipc_%s_boot_magic" % name)
-            self.assertEqual(bank(runs), 1,
-                             "%s boot segment ran %d times"
-                             % (name, bank(runs)))
-            self.assertEqual(bank(magic), IPC_BOOT_MAGIC, name)
-        print("ipc: six boot segments, each a single execution")
+            runs = self.syms["_ipc_%s_boot_runs" % name]
+            magic = self.syms["_ipc_%s_boot_magic" % name]
+            at = self.driver_physical(z, runs, "driver_state")
+            self.assertEqual(int.from_bytes(z.phys[at:at + 2], "little"), 1, name)
+            self.assertEqual(z.phys[self.driver_physical(z, magic, "driver_state")],
+                             IPC_BOOT_MAGIC, name)
 
-    def test_con_source_buffer_is_in_its_planned_hot_segment(self):
-        """`con`'s slow buffer sits in the hot tier, not in 8000h-BFFFh."""
-        plan = self.plan()
-        entry = [item for item in plan["drivers"]
-                 if item["name"] == "con.mod"][0]
-        address = entry["hot_base"] + \
-            self.report("con")["symbols"]["_ipc_con_slow_buffer"]
-        hot = next(segment for segment in self.report("con")["segments"] if segment["role"] == "hot")
-        self.assertTrue(entry["hot_base"] <= address < entry["hot_base"] + hot["image_size"] + hot["bss_size"],
-                        "the slow buffer is at %04Xh" % address)
-        print("ipc: con slow buffer at %04Xh (hot tier)" % address)
+    def test_con_source_buffer_is_in_its_planned_code_view(self):
+        start, size, zone, role = self.checked_link["areas"][
+            "drv_ipc_con_slow:_IPC_FIXTURE_LOCAL"]
+        address = self.syms["_ipc_con_slow_buffer"]
+        self.assertEqual(zone, "driver_small")
+        self.assertEqual(role, "data")
+        self.assertLessEqual(start, address)
+        self.assertLess(address, start + size)
+        self.assertLess(address & 0xFFFF, 0xA000)
 
 
 class TestIpcPlacement(IpcSim):
     """Fixed-core placement: the substrate stays in the mapped core."""
 
     def test_fixed_core_symbols_stay_below_the_split(self):
-        for name in ("ipc_asm_begin", "ipc_asm_end", "_ipc_lookup",
-                     "_ipc_syscall_call", "_ipc_copy_run", "_ipc_invoke",
-                     "_ipc_invoke_here", "_gw_invoke"):
-            address = self.syms.get(name)
-            if address is None:
-                continue
+        for name in ("ipc_asm_begin", "ipc_asm_end", "_ipc_invoke",
+                     "_ipc_invoke_here", "_api_copy_in", "_api_copy_out"):
+            address = self.syms[name]
             self.assertGreaterEqual(address, 0x2000, name)
             self.assertLess(address, 0x6000, name)
         self.assertEqual(self.syms["kos_driver_stack"], 0x5D00)

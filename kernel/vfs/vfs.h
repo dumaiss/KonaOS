@@ -175,7 +175,7 @@ int vfs_path_normalize_at(const char *base, const char *path, char *out,
 
 /* --- the global handle table ------------------------------------------
  *
- * One global cold-set-0 WINDOW_DATA pool of VFS_HANDLE_MAX entries; every entry is owner
+ * One global VFS DATA pool of VFS_HANDLE_MAX entries. Each entry is owner
  * tagged, and the handle a process names is the per-process number `bind`
  * handed out (1 and 2 are the standard console handles).  A suspended
  * parent keeps its handles while a child runs (single-tasking), so the
@@ -336,7 +336,7 @@ int vfs_cwd_store(const char *norm);
  * releases the pool entries. Two objects are nucleus-served:
  * `vfs_ns_file_dispatch()` is the in-process FILE endpoint the ROMFS provider
  * binds (installed as a nucleus endpoint, reached through the same handle-call
- * path as a driver-domain endpoint), and the FS provider's own operations are
+ * path as a driver endpoint), and the FS provider's own operations are
  * C entry points the SYS_CALL/SYS_UNBIND/SYS_NS_ENUM bodies call at the
  * outermost call level (`vfs_ns_fs_call`, `vfs_ns_release`, `vfs_ns_enum`), so
  * a driver they forward to runs on the driver stack.
@@ -395,7 +395,7 @@ struct vfs_ns_publication {
 
 /**
  * Install nonreentrant in-process ROMFS FILE endpoint while matching provider
- * cold set selected. Return 0 or ENOSPC for any installer refusal; no
+ * CODE group selected. Return 0 or ENOSPC for any installer refusal; no
  * duplicate/reinit rollback.
  */
 int vfs_ns_init(void);

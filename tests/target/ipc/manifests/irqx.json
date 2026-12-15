@@ -1,43 +1,8 @@
 {
   "schema": "kos-driver-1",
   "name": "irqx",
-  "objects": [
-    "ipc_irqx.rel",
-    "ipc_irqx_boot.rel",
-    "ipc_irqx_map.rel",
-    "sdcc_indirect_calls.rel"
-  ],
+  "boot": "ipc_irqx_boot",
   "init": "ipc_irqx_init",
-  "segments": [
-    {
-      "role": "hot",
-      "image_areas": [
-        "_CODE"
-      ]
-    },
-    {
-      "role": "boot",
-      "image_areas": [
-        "_BOOT"
-      ],
-      "bss_areas": [
-        "_BOOT_DATA"
-      ],
-      "entry": "ipc_irqx_boot"
-    },
-    {
-      "role": "io",
-      "bss_areas": [
-        "_DRIVER_IO"
-      ]
-    },
-    {
-      "role": "mapped",
-      "image_areas": [
-        "_MAPPED"
-      ]
-    }
-  ],
   "endpoints": [
     {
       "class": 21,

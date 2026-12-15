@@ -19,13 +19,13 @@
 
 	.module v9958_font
 
-	.area _MAPPED
+	.area _DRIVER_FONT
 
 	.globl _v9958_font_pages
 _v9958_font_pages::
 	.include "v9958_font_pages.inc"
 
-	.area _MAPPED_BSS
+	.area _DRIVER_EXPAND
 
 	.globl _v9958_expand
 _v9958_expand::

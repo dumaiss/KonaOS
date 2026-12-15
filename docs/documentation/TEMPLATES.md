@@ -286,162 +286,20 @@ def _z80_length_table():
     return bytes(lengths)
 ```
 
-### pack
+### Image packing
 
-```python
-def pack(ihx_text, map_text, romfs, memory_inc):
-    """Construct the ROM image and its placement facts in memory.
+The [ROM packer](../../tools/pack_image.py) documents a phase-ordered operation
+that authenticates the link, validates reset and interrupt vectors, translates
+each emitted byte through its declared backing, and checks the recovery
+extent before publication. Its contract names the borrowed inputs and the
+immutable result. Its caller owns all filesystem writes.
 
-    Args:
-        ihx_text: Linked Intel HEX text, including cold sets at stride addresses.
-        map_text: Link map defining vectors and layout symbols.
-        romfs: Recovery-container bytes; must contain at least a ROMFS header.
-        memory_inc: Path to the layout declaration file read by layout.
-    Returns:
-        (bytes, dict): ROM image and linked/recovery byte and page facts.
-    Raises:
-        LayoutError: Layout, vectors, linked pages or recovery extents are refused.
-        OSError: The layout declaration file cannot be read.
-    Side effects:
-        Reads memory_inc; creates no output files.
-    Invariants:
-        The image uses FF fill. Linked bytes are placed in ascending address
-        order. No output file is written; pack_cli owns filesystem publication.
-    Algorithm:
-        Validate layout and vector contracts before placing linked bytes; map
-        cold addresses to physical ROM pages; verify copy/recovery boundaries;
-        copy recovery bytes only after their containing region is accepted.
-        Failures abandon local buffers, with no filesystem rollback involved.
-    """
-    # Phase 1: Validate layout and fixed vector identities before placement.
-    lay = layout(memory_inc)
-    if lay["KOS_ROMFS_WINDOW_SIZE"] != SYSTEM_PAGE:
-        raise LayoutError("the store window is one 8 KiB page")
-    sets = lay["KOS_COLD_SETS"]
-    mem = parse_ihx(ihx_text, top=sets * 0x10000)
-    symbols = parse_map_symbols(map_text)
-    verify_rst30_stub(mem, symbols)
-    verify_im2_guard(mem, symbols)
-    if mem.get(0) != 0xF3:
-        raise LayoutError("reset vector must begin with DI")
-    if symbols.get("_kos_rst30_end") != RST30_VECTOR + 3:
-        raise LayoutError("RST 30h vector must be exactly 3 bytes")
-    # Phase 2: Establish loaded pages and place linked bytes deterministically.
-    loaded = {0, lay["KOS_DAT_COPY_DST_ENTRY"] + 1}
-    loaded |= set(range(lay["KOS_NUCLEUS_FIRST_ENTRY"],
-                        lay["KOS_NUCLEUS_FIRST_ENTRY"] +
-                        lay["KOS_NUCLEUS_ENTRIES"]))
-    # Cold set n >= 1 links at n * 10000h + its logical address in the
-    # cold entries; its ROM pages follow set 0's.
-    cold = lay["KOS_COLD_FIRST_ENTRY"]
-    image = bytearray(b"\xFF" * lay["KOS_ROM_IMAGE_SIZE"])
-    rom_pages = set()
-    for addr in sorted(mem):
-        index, logical = addr >> 16, addr & 0xFFFF
-        page = logical // SYSTEM_PAGE
-        if index == 0:
-            if page not in loaded:
-                raise LayoutError("linked byte at %04Xh in logical page %d, "
-                                  "which the image does not load"
-                                  % (addr, page))
-            rom = addr
-        else:
-            if page not in (cold, cold + 1):
-                raise LayoutError("cold set %d byte at %05Xh outside the "
-                                  "cold entries" % (index, addr))
-            rom = (lay["KOS_COLD_FIRST_ROM_PAGE"] + 2 * index +
-                   page - cold) * SYSTEM_PAGE + (logical % SYSTEM_PAGE)
-        rom_pages.add(rom // SYSTEM_PAGE)
-        image[rom] = mem[addr]
-    if max(rom_pages) >= lay["KOS_ROM_IMAGE_PAGES"]:
-        raise LayoutError("the linked image reaches ROM page %02Xh, past "
-                          "its %d pages" % (max(rom_pages),
-                                            lay["KOS_ROM_IMAGE_PAGES"]))
-    # Phase 3: Check cold-page copy-window ownership before recovery storage.
-    for index in range(1, sets):
-        first = lay["KOS_COLD_FIRST_ROM_PAGE"] + 2 * index
-        if first < lay["KOS_DAT_COPY_SRC_ENTRY"] or \
-                first + 1 > lay["KOS_DAT_COPY_DST_ENTRY"]:
-            raise LayoutError("cold set %d's ROM pages %02Xh-%02Xh are "
-                              "not the copy windows' free pages"
-                              % (index, first, first + 1))
-    # Phase 4: Refuse invalid recovery extents before copying any payload.
-    if not romfs:
-        raise LayoutError("recovery.romfs is empty")
-    if len(romfs) < ROMFS_HEADER_SIZE:
-        raise LayoutError("recovery.romfs is %d bytes, shorter than a ROMFS header" % len(romfs))
-    capacity = lay["KOS_ROMFS_CAPACITY"]
-    if capacity != lay["KOS_ROMFS_PAGE_COUNT"] * SYSTEM_PAGE:
-        raise LayoutError("store capacity is not its pages")
-    first = lay["KOS_ROMFS_FIRST_PAGE"] * SYSTEM_PAGE
-    if lay["KOS_ROMFS_FIRST_PAGE"] < lay["KOS_ROM_IMAGE_PAGES"] or \
-            first + capacity > len(image):
-        raise LayoutError("store pages overlap the image or leave the ROM")
-    if len(romfs) > capacity:
-        raise LayoutError("recovery store is %d bytes, capacity %d"
-                          % (len(romfs), capacity))
-    # Phase 5: Publish an immutable image and facts only after every check.
-    image[first:first + len(romfs)] = romfs
-    return bytes(image), {
-        "image_bytes": len(mem),
-        "romfs_bytes": len(romfs),
-        "romfs_first_page": lay["KOS_ROMFS_FIRST_PAGE"],
-        "romfs_last_page": lay["KOS_ROMFS_FIRST_PAGE"] +
-        max(0, len(romfs) - 1) // SYSTEM_PAGE,
-        "romfs_capacity": capacity,
-    }
-```
+### Linked contributions
 
-### Residency
-
-```python
-class Residency:
-    """Hold parsed region, object and stack-remap policy for layout checks.
-
-    Attributes:
-        regions: Borrowed mapping of region names to address bounds.
-        fixed: Borrowed fixed-object membership collection.
-        sets: Borrowed sequence of cold-set member collections.
-        driver_api: Borrowed collection of driver-callable object names.
-        never: New set of system entries that calls must leave mapped.
-        remaps: New list of driver-call remap rows; row objects remain shared.
-    Ownership and lifetime:
-        The caller retains borrowed inputs. These mutable attributes persist for
-        this object's lifetime; the constructor does not validate their schema.
-    Invariants:
-        region_of checks fixed membership before the cold sets; cold flattens
-        sets without mutating them. Each method has a separate contract.
-    """
-
-    def __init__(self, regions, fixed, sets, driver_api, never=(),
-                 remaps=()):
-        """Retain policy inputs, copying only never/remaps containers."""
-        self.regions = regions
-        self.fixed = fixed
-        self.sets = sets
-        self.driver_api = driver_api
-        self.never = set(never)     # system entries never remapped
-        self.remaps = list(remaps)  # driver_call_remaps rows
-
-    @property
-    def cold(self):
-        """Return a fresh cold-object list in set/member iteration order."""
-        return [name for members in self.sets for name in members]
-
-    def region_of(self, stem):
-        """Return fixed, the first cold-set index, or None for an unplaced stem.
-
-        The lookup leaves policy collections unchanged. Fixed membership wins
-        if caller-supplied collections contain the same stem more than once.
-        """
-        if stem in self.fixed:
-            return "fixed"
-        for index, members in enumerate(self.sets):
-            if stem in members:
-                return index
-        return None
-```
-
+The [placement checker](../../tools/kernelplace.py) documents the
+`Contribution` record and its two address operations. The record distinguishes
+relocatable offsets from absolute assembler origins. The contract identifies
+the half-open contribution span and the zone that supplies its backing.
 
 ## Architecture outline
 

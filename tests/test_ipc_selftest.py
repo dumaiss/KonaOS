@@ -30,7 +30,6 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 
-import mapcheck  # noqa: E402
 
 MAKEFILE = os.path.join(ROOT, "Makefile")
 ABI = os.path.join(ROOT, "abi", "kos", "ipc.h")
@@ -110,37 +109,15 @@ class TestIpcBuildWiring(unittest.TestCase):
         self.assertIn("'-b _KOS_SDK_DATA = $$($(1)_LOWBASE)'", text)
         self.assertIn("'-b _CODE = $$($(1)_CODEBASE)'", text)
 
-    def test_container_data_area_is_named_for_the_rule(self):
+    def test_native_composition_uses_declared_objects(self):
+        placement = json.loads(read(RESIDENCY))["kernel"]
         text = read(MAKEFILE)
-        self.assertIn("--dataseg DRIVER_IO", text)
-
-    def test_loader_and_packer_enforce_the_driver_tiers(self):
-        text = read(os.path.join(ROOT, "kernel", "driver",
-                                "driver_loader.c"))
-        # The nucleus loader refuses a segment whose allocation leaves its
-        # tier (the hot tier 6000h-DFFFh, which contains the io role's
-        # 8000h-BFFFh driver I/O window, and the boot/bulk tier
-        # 0000h-5FFFh); the packer refuses the same set at build time.
-        self.assertIn("DRIVER_HOT_BASE", text)
-        self.assertIn("DRIVER_HOT_END", text)
-        self.assertIn("DRIVER_BOOT_END", text)
-        packer = read(os.path.join(ROOT, "tools", "modpack.py"))
-        self.assertIn('"io": (0x8000, 0xC000)', packer)
-        self.assertIn('"hot": (0x6000, 0xE000)', packer)
-        self.assertIn("does not fit its tier", packer)
-
-    def test_makefile_builds_the_substrate_and_the_loader(self):
-        text = read(MAKEFILE)
-        for token in ('ipc:kernel/ipc/ipc.c', 'ipc_asm:kernel/ipc/ipc_asm.asm',
-                      'driver_loader:kernel/driver/driver_loader.c',
-                      'kernel/vfs/router.c', 'kernel/syscall/object.c',
-                      '$(BUILD)/store.json', 'tools/systemgen.py', 'modpack.py plan',
-                      '$(MODULES)/ipc_%.rel:', '--codeseg BOOT --dataseg BOOT_DATA',
-                      '--dataseg HOT', '--dataseg DRIVER_IO'):
-            self.assertIn(token, text)
-        system = json.loads(read(SYSTEM_JSON))
-        self.assertEqual(system['drivers'][2:], ['tests/target/ipc/manifests/' + name
-            for name in ('ioc', 'fat', 'vfs', 'echo', 'con', 'irqx')])
+        self.assertIn("tools/kernelplace.py", text)
+        self.assertIn("tools/modpack.py compose", text)
+        for name, path in (("ipc", "kernel/ipc/ipc.c"), ("ipc_asm", "kernel/ipc/ipc_asm.asm"),
+                           ("driver_loader", "kernel/driver/driver_loader.c")):
+            self.assertEqual(placement["objects"][name]["source"], path)
+            self.assertIn(name, placement["profiles"]["production"]["objects"])
 
     def test_client_program_is_an_ordinary_sdk_program(self):
         text = read(MAKEFILE)
@@ -152,7 +129,7 @@ class TestIpcBuildWiring(unittest.TestCase):
         # no acceptance hook routes a syscall.
         text = read(os.path.join(ROOT, "kernel", "syscall.c"))
         self.assertIn("KOS_SYSCALL_BIND", text)
-        self.assertIn("kos_object_dispatch", text)
+        self.assertIn("kos_vfs_invoke(kos_syscall_number", text)
         self.assertNotIn("KOS_SYSCALL_IPC_LOOKUP", text)
         self.assertNotIn("kos_target_test_syscall", text)
         self.assertNotIn("KOS_TARGET_TEST_BUILD", text)
@@ -187,99 +164,40 @@ class TestIpcAbi(unittest.TestCase):
         dispatch = read(os.path.join(ROOT, 'kernel/syscall.c'))
         self.assertIn('addr < KOS_USER_BUFFER_BASE || addr >= KOS_USER_BUFFER_END', dispatch)
 
-    def test_the_driver_io_rule_is_documented(self):
-        text = read(os.path.join(ROOT, 'tools/modpack.py'))
-        self.assertIn('"io": (0x8000, 0xC000)', text)
-
-
-class TestIpcResidency(unittest.TestCase):
-    def test_classification_covers_the_substrate(self):
-        residency = mapcheck.load_residency(RESIDENCY)
-        for name in ('ipc', 'ipc_asm', 'pages', 'page_copy', 'dat_map'):
-            self.assertIn(name, residency.fixed)
-        self.assertIn('driver_loader', residency.sets[1])
-        self.assertNotIn('ipc_common', residency.fixed)
-
-    def test_production_linker_script_lists_the_substrate(self):
-        text = read(MAKEFILE)
-        for token in ('ipc:kernel/ipc/ipc.c', 'ipc_asm:kernel/ipc/ipc_asm.asm',
-                      'driver_loader:kernel/driver/driver_loader.c',
-                      'page_copy:kernel/memory/page_copy.asm',
-                      'object:kernel/syscall/object.c', 'vfs_router:kernel/vfs/router.c'):
-            self.assertIn(token, text)
-
-    def test_production_image_carries_the_substrate(self):
-        found = symbols(os.path.join(PROD_SUBDIR, 'konaos.map'))
-        for name in ('_ipc_install_endpoint', '_kos_driver_copy', '_ipc_nucleus_call', 'kos_driver_stack'):
-            self.assertGreaterEqual(found[name], 0x2000)
-            self.assertLess(found[name], 0x6000)
-        self.assertGreaterEqual(found['_driver_load_all'], 0x16000)
-        self.assertLess(found['_driver_load_all'], 0x1A000)
-        self.assertNotIn('_ipc_lookup', found)
-
-
 class TestIpcImageLayout(unittest.TestCase):
-    def setUp(self):
-        self.map_path = os.path.join(IMAGE_SUBDIR, "konaos.map")
-        if not os.path.exists(self.map_path):
-            self.fail("build-ipc-selftest missing; run make ipc-selftest")
-        self.syms = symbols(self.map_path)
+    def test_production_and_ipc_use_checked_provider_bindings(self):
+        for directory in (PROD_SUBDIR, IMAGE_SUBDIR):
+            with self.subTest(directory=directory):
+                syms = symbols(os.path.join(directory, "konaos.map"))
+                report = json.loads(read(os.path.join(directory, "konaos.checked.json")))
+                for name, expected in (("_ipc_invoke", "nucleus"),
+                                       ("_kos_driver_copy", "nucleus"),
+                                       ("_driver_load_all", "loader"),
+                                       ("_ipc_install_endpoint", "loader"),
+                                       ("_kos_object_dispatch", "vfs"),
+                                       ("kos_dat_enter", "common")):
+                    address = syms[name]
+                    self.assertTrue(any(zone == expected and role == "code" and start <= address < start + size
+                                        for start, size, zone, role in report["areas"].values()), name)
+                self.assertEqual(report["reservations"]["stacks"]["driver_stack"], [0x5D00, 0x5F00])
+                self.assertNotIn("_ipc_lookup", syms)
 
-    def test_substrate_is_fixed_and_the_bodies_are_cold(self):
-        for name in ('_ipc_install_endpoint', '_driver_boot', '_kos_driver_copy', '_ipc_invoke'):
-            self.assertGreaterEqual(self.syms[name], 0x2000)
-            self.assertLess(self.syms[name], SPLIT)
-        self.assertGreaterEqual(self.syms['_kos_object_dispatch'], 0x6000)
-        self.assertLess(self.syms['_kos_object_dispatch'], 0xA000)
-        self.assertGreaterEqual(self.syms['_driver_load_all'], 0x16000)
-        self.assertLess(self.syms['_driver_load_all'], 0x1A000)
-        self.assertGreaterEqual(self.syms['kos_dat_enter'], 0xE000)
-        self.assertLess(self.syms['kos_dat_enter'], 0xEC00)
-        self.assertEqual(self.syms['kos_driver_stack'], 0x5D00)
-        self.assertEqual(self.syms['kos_driver_stack_top'], 0x5F00)
-
-    def test_six_driver_containers_are_packed_and_manifested(self):
-        if not os.path.exists(os.path.join(MODULE_DIR, "echo.mod")):
-            self.fail("the IPC image's driver images are not packed; "
-                          "run make ipc-selftest")
-        # The drivers are not linked into the kernel: they are
-        # containers in the recovery store, named by the boot manifest the
-        # loader reads.  The image carries no blob symbol.
-        for name in ("echo", "con", "ioc", "fat", "vfs", "irqx"):
-            self.assertNotIn("_ipc_%s_mod" % name, self.syms, name)
-
-        # The image also boots the SIO and console drivers
-        # its SDK programs print through, ahead of the synthetic set.
-        order = ["sio.mod", "console-serial.mod",
-                 "ioc.mod", "fat.mod", "vfs.mod",
-                 "echo.mod", "con.mod", "irqx.mod"]
+    def test_eight_driver_bindings_are_packed_and_manifested(self):
+        report = json.loads(read(os.path.join(IMAGE_SUBDIR, "konaos.checked.json")))
+        order = ["sio", "console-serial", "ioc", "fat", "vfs", "echo", "con", "irqx"]
+        self.assertEqual(report["driver_order"], order)
         with open(os.path.join(DRIVER_DIR, "drivers.man"), "rb") as handle:
             data = handle.read()
         self.assertEqual(len(data), 24 * len(order))
         names = [data[i * 24:(i + 1) * 24].split(b"\0")[0].decode()
                  for i in range(len(order))]
-        self.assertEqual(names, order)
-
-        # Every named container is a driver image whose io segment fits
-        # the 8000h-BFFFh I/O window and whose hot segment fits its tier.
-        with open(os.path.join(DRIVER_DIR, "drivers.plan.json"),
-                  encoding="utf-8") as handle:
-            report = json.load(handle)
-        self.assertEqual(report["order"], order)
-        for entry in report["drivers"]:
-            self.assertGreaterEqual(entry["hot_base"], 0x6000, entry)
-            self.assertLess(entry["hot_base"], 0xE000, entry)
-            if entry["io_base"] is not None:
-                self.assertGreaterEqual(entry["io_base"], 0x8000, entry)
-                self.assertLess(entry["io_base"], 0xC000, entry)
-            if entry["boot_base"] is not None:
-                self.assertGreaterEqual(entry["boot_base"], 0, entry)
-                self.assertLess(entry["boot_base"], 0x6000, entry)
-        nucleus = report["nucleus"]
-        self.assertLessEqual(nucleus["driver_hot_bytes"],
-                             nucleus["driver_hot_capacity_bytes"])
-        self.assertLessEqual(nucleus["driver_boot_bytes"],
-                             nucleus["driver_boot_capacity_bytes"])
+        self.assertEqual(names, [name + ".mod" for name in order])
+        from tools import modpack
+        for name in order:
+            with open(os.path.join(DRIVER_DIR, name + ".mod"), "rb") as handle:
+                row = modpack.parse_bound(handle.read())
+            self.assertEqual(row["generation"], report["driver_generation"], name)
+            self.assertEqual(row["binding"], report["drivers"][name]["binding"], name)
 
 
 class TestIpcClientWindow(unittest.TestCase):
@@ -353,46 +271,26 @@ class TestIpcCopyPathLayout(unittest.TestCase):
         self.assertIn("ipc_copy_entry::", entry)
         self.assertIn("jp\t_ipc_copy_entry", entry)
 
-    def test_every_container_data_area_is_a_driver_io_area(self):
-        for name in ("echo", "con", "ioc", "fat", "vfs", "irqx"):
-            manifest = json.loads(read(os.path.join(DRIVER_MANIFESTS,
-                                                    name + ".json")))
-            roles = [segment["role"] for segment in manifest["segments"]]
-            self.assertIn("hot", roles, name)
-            self.assertIn("io", roles, name)
-            self.assertIn("boot", roles, name)
-            payload = [(segment.get("image_areas") or []) +
-                       (segment.get("bss_areas") or [])
-                       for segment in manifest["segments"]]
-            hot = manifest["segments"][roles.index("hot")]
-            self.assertEqual(hot["image_areas"], ["_CODE"], name)
-            self.assertEqual(
-                manifest["segments"][roles.index("io")]["bss_areas"],
-                ["_DRIVER_IO"], name)
-            for areas in payload:
-                self.assertTrue(areas, name)
-
-            # The packer reserves each io block inside 8000h-BFFFh and the
-            # loader places the hot segment in 6000h-DFFFh; the plan is the
-            # address table the replay pins the loader's own report to.
-            report_path = os.path.join(MODULE_DIR,
-                                       name + ".report.json")
-            self.assertTrue(os.path.exists(report_path), report_path)
-            with open(report_path, encoding="utf-8") as handle:
-                report = json.load(handle)
-            io = [segment for segment in report["segments"]
-                  if segment["role"] == "io"]
-            self.assertEqual(len(io), 1, name)
-            self.assertLessEqual(io[0]["image_size"] +
-                                 io[0]["bss_size"], 0x4000, name)
-
-
+    def test_fixture_data_uses_checked_backing(self):
+        plan = json.loads(read(os.path.join(IMAGE_SUBDIR, "placement.json")))
+        checked = json.loads(read(os.path.join(IMAGE_SUBDIR, "konaos.checked.json")))
+        for name in ("echo", "ioc", "fat", "con", "vfs", "irqx"):
+            for obj in plan["driver_owners"][name]:
+                for key, (start, size, zone, role) in checked["areas"].items():
+                    if key.startswith(obj + ":") and role == "data":
+                        lo, hi = plan["zones"][zone]["range"]
+                        self.assertGreaterEqual(start, lo, key)
+                        self.assertLessEqual(start + size, hi, key)
+                        self.assertIn(zone, ("driver_state", "driver_extension",
+                                             "driver_small", "driver_cache", "driver_font"), key)
 
     def test_descriptor_window_covers_the_common_page(self):
-        text = read(os.path.join(ROOT, 'kernel/ipc/ipc.c'))
-        self.assertIn('(uint32_t)addr + length > 0x10000u', text)
-        self.assertIn('addr < KOS_USER_BUFFER_BASE', text)
-        self.assertIn('kos_driver_copy', text)
+        capture = read(os.path.join(ROOT, "kernel/syscall/service.c"))
+        self.assertIn("(uint32_t)request->addr + request->length > 0x10000u", capture)
+        self.assertIn("request->addr < KOS_USER_BUFFER_BASE", capture)
+        ipc = read(os.path.join(ROOT, "kernel/ipc/ipc.c"))
+        self.assertIn("kos_driver_copy", ipc)
+        self.assertIn("KOS_SERVICE_IPC_CAPTURE", ipc)
 
     def test_irqx_driver_arms_the_correction_profile(self):
         driver = read(os.path.join(CLIENT_DIR, "irqx.c"))
@@ -407,12 +305,9 @@ class TestIpcCopyPathLayout(unittest.TestCase):
         # driver I/O window, exercising the general copy path.
         slow = read(os.path.join(CLIENT_DIR, "con_slow.c"))
         self.assertIn("ipc_con_slow_buffer", slow)
-        self.assertIn("--dataseg HOT", read(MAKEFILE))
-        manifest = json.loads(read(os.path.join(DRIVER_MANIFESTS,
-                                                "con.json")))
-        hot = [segment for segment in manifest["segments"]
-               if segment["role"] == "hot"][0]
-        self.assertIn("_HOT", hot["bss_areas"])
+        self.assertIn("_IPC_FIXTURE_LOCAL", read(RESIDENCY))
+        kernel = json.loads(read(RESIDENCY))["kernel"]
+        self.assertIn("_IPC_FIXTURE_LOCAL", kernel["objects"]["drv_ipc_con_slow"]["sections"])
 
 
 class TestIpcSdkSurface(unittest.TestCase):

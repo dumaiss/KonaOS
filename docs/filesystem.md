@@ -101,7 +101,7 @@ instead of a descriptor; CLOSE takes only the provider instance identity:
 
 Consider a program displaying an image from `/fs/ART/FRAME.KIM`. The SDK resolves the open through the VFS. IOC-FAT opens the corresponding external object and retains the provider state, while the nucleus records the handle binding. Subsequent reads refer to that binding rather than repeating path traversal.
 
-Suppose the viewer asks for a chunk to be placed in an active DATA zone. The SDK supplies the buffer and byte count to the CALL wrapper. The nucleus captures the current map and creates an OUT descriptor. IOC-FAT determines which file offsets and cached blocks correspond to the request. On a cache hit it can transfer bytes already retained in the driver domain. On a miss it asks the IOC to issue a controller command and receive the admitted data through the bulk lane. The IOC's FatFs implementation obtains the requested file data from the card.
+Suppose the viewer asks for a chunk to be placed in an active DATA zone. The SDK supplies the buffer and byte count to the CALL wrapper. The nucleus captures the current map and creates an OUT descriptor. IOC-FAT determines which file offsets and cached blocks correspond to the request. On a cache hit it can transfer bytes already retained in the canonical IOCFAT cache. On a miss it asks the IOC to issue a controller command and receive the admitted data through the bulk lane. The IOC's FatFs implementation obtains the requested file data from the card.
 
 ```mermaid
 sequenceDiagram

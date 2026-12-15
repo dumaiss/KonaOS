@@ -27,11 +27,7 @@ in `driver.h`. The guide does not redefine the wire layout.
 
 ## Author the manifest and select a system
 
-1. Create a `kos-driver-1` manifest with the actual relocatable `objects`, init
-   symbol and segment areas. A hot segment selects executable `_CODE`; an I/O
-   segment supplies `_DRIVER_IO` BSS. Add `_BOOT` plus its entry only for one-time
-   peripheral programming. Bulk and mapped segments require their particular
-   callback/access rules; do not reach them with a raw caller pointer.
+1. Create the manifest with the driver name, boot or init entries and the service declarations. Declare each production object, CODE group, constant area and DATA requirement in [residency.json](../config/residency.json). Give bulk and page-zero storage their own extents and use the corresponding callbacks.
 2. Declare endpoint class/instance/version, dispatch symbol and flags. Set
    `release` and `events` when the dispatch implements those capabilities;
    explicit flags zero does not negate those declarations. Add publications
@@ -50,22 +46,17 @@ in `driver.h`. The guide does not redefine the wire layout.
    [system generator](../tools/systemgen.py) for current selection behavior.
 5. Build in isolated `BUILD` and `SYSTEM_DIR` paths as shown in
    [image selection](development.md#image-selection). Inspect generated resolved
-   manifests, `drivers.man` and `modules/drivers.plan.json`. Host tools assign
-   placement and resolve dependencies/publications; hand-editing a plan is not
-   manifest authoring. Exact modpack/systemgen CLI details belong with the tools.
+   manifests, `sys/modules/drivers.man`, the linked map and `konaos.checked.json` in `SYSTEM_DIR`. The builder derives placement and resolves dependencies and publications from these inputs.
 
-The timer is a useful review exercise: identify its hot, I/O and boot areas,
+In the timer manifest and placement declarations, find its linked code and state objects,
 TIMER endpoint, `/dev/timer` object zero and empty dependency list. Then identify
 which additional endpoints the console requires. Successful generation should
 resolve every required peer and publication; a missing dependency must fail
 before treating the image as deployable.
 
-## Implement boot and hot initialization
+## Implement boot and initialization
 
-Boot runs once under the loader's boot mapping with IRQs masked and a common
-stack. Hot init follows after the loader has installed endpoint/publication and
-dependency state. Keep reset/programming work in the correct segment; runtime
-handlers cannot depend on discarded boot bytes. Put persistent state in
+Boot runs once in its prepared mapping with IRQs masked and a stable stack. Init follows endpoint and publication registration. Keep code and persistent state in their declared objects. Put persistent state in
 zero-initialized driver storage and initialize it deliberately. Hardware state
 can survive software restarts: explicitly initialize the device mode, latches
 and interrupt source needed by the driver.
@@ -97,12 +88,12 @@ Check every callback result and account for short progress before returning.
 Choose ordinary copies for modest transfers. For endpoint-owned bulk storage,
 use the bulk callbacks and supply nonwrapping driver-side extents; helper
 predicates do not prove all arithmetic safe. For a mapped page-zero span, keep
-code/stack in surviving hot/fixed/common storage, close the span before returning,
+code/stack in surviving CODE, fixed or common storage, close the span before returning,
 and avoid callbacks forbidden while it is open. The caller frame in page zero
 is unavailable during that span because system entry zero now exposes the
-driver's domain page zero. Copy any needed frame fields into surviving storage
+driver's mapped low extent. Copy any needed frame fields into surviving storage
 before opening the span, and use the frame again only after closing it. See
-[domain mappings](devices.md#domain-and-cache-storage) and the
+[driver state and cache](devices.md#driver-state-and-cache-storage) and the
 [bulk-map callback](../kernel/ipc/ipc.c). For borrow operations follow the separate
 borrow contract exactly; an arbitrary pointer is not a descriptor.
 
@@ -126,27 +117,21 @@ routine. RT ownership and common-resident restrictions are described by
 [memory](memory.md#reachability-during-interruptions) and
 [the RT ABI](../abi/kos/rt.h).
 
-Drivers execute in the temporary domain mapping and a driver stack; nested calls
-reuse that stack. Check every callback's mapping/stack assumptions before
-changing logical placement. Domain page zero, hot pages, mapped font bytes and
-bulk data have distinct visibility. Use published callbacks instead of issuing
-DAT writes. Preserve callback-table order and field layout; there is no table
+Drivers execute with prepared CODE and DATA. The outer invocation uses the fixed driver stack. A nested call retains the active backing for any live private stack. Check each callback against its declared mapping and stack assumptions. Use the published callbacks to borrow page zero or access physical bulk storage. Preserve callback-table order and field layout; there is no table
 version negotiation to make an incompatible insertion safe.
 
 ## Validate and debug
 
-1. Build the selected system in isolated outputs. Inspect MOD validation/report,
-   host placement, resolved peers/publications and the linked nucleus/map budget.
-   Check hot/I/O/bulk/boot/mapped area sizes and alignment against their actual
-   tier limits, not a remembered physical bank number.
+1. Build the selected system in isolated outputs. Inspect the checked link, resolved peers and publications. Check CODE, DATA, cache and font sizes and alignment against their declared apertures and owners.
 2. Exercise a normal caller, invalid operation/object, wrong descriptor direction,
    out-of-range extent, ownership conflict and release after failed setup. Keep
    tests focused on the changed provider. A dispatch return alone does not prove
    peripheral completion; read status or wait as required by the device.
 3. Exercise required-driver absence and init refusal using an appropriate image.
-   Early diagnostics distinguish missing image, invalid MOD, unresolved dependency
-   and init failure. Required-driver failure stops boot; there is no generic
-   success fallback. Capture the transcript and image hash.
+   The loader prints `no image` for missing recovery metadata, `endpoint`
+   for endpoint capacity failure, `publication` for publication failure and
+   `invalid` for other rejected records or entries. Required-driver failure
+   stops boot. Capture the transcript and image hash.
 4. For interrupts, verify source admission/conflict/release, resident context,
    mapping restoration and event delivery. In simulator stops record both PC and
    page identity. Trace device status and acknowledgments separately from CPU

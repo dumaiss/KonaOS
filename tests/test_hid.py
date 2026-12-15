@@ -108,13 +108,9 @@ class TestHidDriverArtifact(unittest.TestCase):
         manifest = _load_json(MANIFEST)
         self.assertEqual(manifest["name"], "hid")
         self.assertEqual(manifest["init"], "hid_driver_init")
-        self.assertEqual(manifest["objects"],
-                         ["hid.rel", "sdcc_indirect_calls.rel"])
-        self.assertEqual([segment["role"] for segment in manifest["segments"]],
-                         ["hot", "io"])
-        hot, io = manifest["segments"]
-        self.assertEqual(hot["image_areas"], ["_CODE"])
-        self.assertEqual(io["bss_areas"], ["_DRIVER_IO"])
+        placement = _load_json(os.path.join(ROOT, "config", "residency.json"))["kernel"]
+        self.assertEqual(placement["driver_objects"]["hid"], ["drv_hid"])
+        self.assertEqual(placement["objects"]["drv_hid"]["data"], ["driver_state"])
         self.assertEqual(manifest["endpoints"],
                          [{"class": 4, "instance": 0, "version": 1,
                            "dispatch": "hid_driver_dispatch", "flags": 0},
@@ -130,28 +126,19 @@ class TestHidDriverArtifact(unittest.TestCase):
         if not os.path.exists(MOD):
             self.fail("build/modules/hid.mod missing; build it first")
         data = _read(MOD, "rb")
-        info = modpack.parse_container(data, "hid.mod")
-        # The image carries its host-built publications
-        # (`/dev/input/keyboard`, `/dev/input/mouse`).
-        self.assertEqual([publication["name"]
-                          for publication in info["publications"]],
+        info = modpack.parse_bound(data, "hid.mod")
+        self.assertEqual([row[0] for row in info["publications"]],
                          ["/input/keyboard", "/input/mouse"])
-        self.assertGreater(info["image_size"], 0)
-        self.assertGreater(info["bss_size"], 0)
-        self.assertNotEqual(info["init_offset"], 0xFFFF)
-        # The code and the io segment: the ring and state are its only
-        # BSS, placed inside the driver I/O window 8000h-BFFFh.
-        self.assertEqual([segment["role"] for segment in info["segments"]],
-                         ["hot", "io"])
-        hot, io = info["segments"]
-        self.assertEqual(hot["bss_size"], 0)
-        self.assertLess(io["bss_size"], 0x4000)
-        # Host-linked: the dispatch entry lies inside the hot image (the
-        # flat plan carries no relocation records at all).
-        endpoint = info["endpoints"][0]
-        self.assertGreaterEqual(endpoint["dispatch"], hot["base"])
-        self.assertLess(endpoint["dispatch"],
-                        hot["base"] + hot["image_size"])
+        self.assertNotEqual(info["init"], 0xFFFF)
+        with open(os.path.join(ROOT, "build", "konaos.checked.json"), encoding="utf-8") as handle:
+            checked = json.load(handle)
+        expected = checked["drivers"]["hid"]
+        self.assertEqual(info["binding"], expected["binding"])
+        self.assertEqual([row[5] for row in info["endpoints"]],
+                         [row["dispatch"] for row in expected["endpoints"]])
+        owners = [zone for name, (_low, _size, zone, _role) in checked["areas"].items()
+                  if name.partition(":")[0] == "drv_hid"]
+        self.assertEqual(set(owners), {"driver_ui", "driver_state"})
 
     def test_system_file_and_boot_order(self):
         # The system file names the driver load order and the
@@ -176,26 +163,31 @@ class TestHidDriverArtifact(unittest.TestCase):
                                            "protocol.h"))
         self.assertIn("KOS_CLASS_HID", manifest_name)
         main = _read(MAIN_C)
-        self.assertIn("driver_load_all(KOS_DRIVER_MANIFEST_NAME)", main)
+        self.assertIn("driver_load_all(KOS_DRIVER_MANIFEST_NAME)",
+                      _read(os.path.join(ROOT, "kernel", "main_policy.c")))
         self.assertIn("console: unbound", main)
 
     def test_makefile_targets_and_module_rule(self):
         makefile = _read(MAKEFILE)
         self.assertIn("hid-test:", makefile)
-        # The driver set and the resolved manifests are the
-        # system file's, and one foreach emits the pack rule per driver.
-        self.assertIn("$(BUILD)/drivers/$(1).json", makefile)
-        self.assertIn("hid.rel", makefile)
+        self.assertIn("KERNEL_PRODUCTION_DRIVER_OBJECTS", makefile)
+        self.assertIn("$(SYSTEM_DIR)/konaos.checked.json", makefile)
+        plan = _load_json(os.path.join(ROOT, "build", "placement.json"))
+        self.assertEqual(plan["driver_owners"]["hid"], ["drv_hid"])
+        self.assertEqual(plan["objects"]["drv_hid"]["source"], "drivers/hid/hid.c")
 
-    def test_production_map_has_no_linked_hid_symbols(self):
+    def test_production_hid_symbols_are_owned_by_the_driver(self):
         if not os.path.exists(MAP):
             self.fail("build/konaos.map missing; build first")
         syms = _map_symbols(MAP)
-        linked = [name for name in syms
-                  if name.startswith("_hid_") or name.startswith("_fake")]
-        self.assertEqual(linked, [],
-                         "HID driver/fixture symbols must not be linked "
-                         "into the kernel image: %s" % linked)
+        checked = _load_json(os.path.join(ROOT, "build", "konaos.checked.json"))
+        extents = [(start, start + size) for name, (start, size, _zone, _role) in
+                   checked["areas"].items() if name.startswith("drv_hid:")]
+        actual = {name: address for name, address in syms.items() if name.startswith("_hid_")}
+        self.assertTrue(actual)
+        self.assertTrue(all(any(low <= address < high for low, high in extents)
+                            for address in actual.values()), actual)
+        self.assertFalse(any(name.startswith("_fake") for name in syms))
 
 
 def _map_symbols(map_path):
@@ -209,7 +201,7 @@ def _map_symbols(map_path):
 
 
 class TestMapcheckRules(unittest.TestCase):
-    def test_hid_symbols_are_module_only(self):
+    def test_hid_symbols_require_checked_driver_ownership(self):
         self.assertIn("_hid_", mapcheck.STATIC_HID_PREFIXES)
         with self.assertRaises(mapcheck.MapError):
             mapcheck.check_symbol_exclusions({"_hid_ops": 0x2000})

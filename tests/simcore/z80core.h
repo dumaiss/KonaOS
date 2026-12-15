@@ -151,6 +151,11 @@ struct core {
 };
 
 int core_step(struct core *c);
+/** Return the whole opcode cost at PC without executing or clocking it.
+ * Read errors set c->err as in core_rd. Interrupt acceptance, HALT idle
+ * cycles and real-time slicing of repeating blocks belong to the step path.
+ */
+int64_t core_opcode_cost(struct core *c);
 /* Z80._accept_interrupt: take the pending interrupt now. */
 int core_accept(struct core *c);
 void core_clock(struct core *c, int64_t tstates);

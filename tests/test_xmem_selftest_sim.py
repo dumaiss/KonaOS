@@ -105,8 +105,9 @@ class XmemSelftestReplay(Replay, unittest.TestCase):
         image's boot program runs once; the launcher would relaunch it)."""
         z = self.make_cpu()
         self.start_kernel(z)
-        self.run_until(z, [PASS, FAIL, REPORT, PANIC],
-                       limit=limit, halt_ok=True, panic=None)
+        finish = self.run_until(z, [PASS, FAIL, REPORT, PANIC],
+                                limit=limit, halt_ok=True, panic=None)
+        print(f"XMEM verdict step {finish:,} of {limit:,}, {z.tstates:,} T")
         return z, z.sio_tx.decode("ascii", "replace")
 
     def boot_to_report(self, limit=POOL_STEP_LIMIT):
@@ -123,58 +124,60 @@ class XmemSelftestReplay(Replay, unittest.TestCase):
 class TestXmemSelftest(XmemSelftestReplay):
     def test_full_pool_owner_census(self):
         """Observe ordinary target allocations without changing allocator state."""
-        # Source asserts the packed 26-byte row; these offsets follow the
-        # explicit uint8_t fields and requested:uint16_t before pages[16].
-        from pathlib import Path
-        source = Path(ROOT, "kernel/syscall/xmem.c").read_text()
-        self.assertIn('sizeof(struct xmem_object) == 26', source)
-        self.assertIn('#define XMEM_MAX_OBJECTS 32u', source)
-        self.assertIn('#define XMEM_MAX_PAGES   KOS_XMEM_MAX_UNITS', source)
-        fields = source[source.index('struct xmem_object {'):source.index('};', source.index('struct xmem_object {'))]
-        self.assertEqual(re.findall(r'uint(?:8|16)_t\s+(\w+)', fields),
-                         ['used','pid','gen','count','flags','type','requested','pages','seg','zone'])
+        placement = self.report(os.path.join(self.subdir, "placement.json"))
+        constants = placement["constants"]
+        row_size, row_count = constants["SR_OBJECT_SIZE"], constants["SR_APPLICATION_OBJECTS"]
+        self.assertEqual((row_size, row_count), (26, 32))
+        metadata = placement["zones"]["metadata"]
+        page_size = placement["page"]
+        # The first application rows are compiled into the serialized
+        # manager's DATA view. Read that linked physical owner while the
+        # application is active, regardless of the current DAT selection.
+        table = self.syms["_xmem_table"]
+        start, stop = metadata["range"]
+        self.assertLessEqual(start, table)
+        self.assertLessEqual(table + row_size * row_count, stop)
+        table_page, offset = divmod(table - start, page_size)
+        self.assertLessEqual(offset + row_size * row_count, page_size)
+        table_start = metadata["pages"][table_page] * page_size + offset
+
+        def application_rows(z):
+            return [bytes(z.phys[at:at + row_size])
+                    for at in range(table_start, table_start + row_size * row_count, row_size)]
+
         z = self.make_cpu()
         self.start_kernel(z)
-        # Static table has no exported linker symbol. Decode its relocated
-        # immediate in the public allocator using the current emitted listing.
-        listing = Path(ROOT, IMAGE_SUBDIR, "xmem.lst").read_text()
-        local = re.search(r"([0-9A-F]{8})\s+\d+ _kos_xmem_alloc::", listing)
-        reference = re.search(r"([0-9A-F]{8}) 11r00r00.*ld\s+de, #_xmem_table\s*$",
-                              listing[local.end():], re.M)
-        instruction = self.syms["_kos_xmem_alloc"] + int(reference[1],16)-int(local[1],16)
         snapshots = []
         for turn in range(2):
             self.run_until(z, ["xmem-pool: begin\r\n"], since=len(z.sio_tx), limit=POOL_STEP_LIMIT)
-            operand = self.nucleus_bytes(z, instruction, 3)
-            self.assertEqual(operand[0], 0x11)
-            table = 0x10000 | int.from_bytes(operand[1:], 'little')
             before = self.nucleus_bytes(z, self.syms["_kos_page_owner"], 128)
             free = {0x80+i for i, owner in enumerate(before) if owner == 0}
-            rows = self.nucleus_bytes(z, table, 26*32)
-            self.assertGreaterEqual(sum(rows[i*26] == 0 for i in range(32)),
+            rows = application_rows(z)
+            self.assertGreaterEqual(sum(row[0] == 0 for row in rows),
                                     (len(free)+15)//16+1)
             for marker in ("live", "fragmented"):
                 self.run_until(z, ["xmem-pool: %s\r\n" % marker], since=len(z.sio_tx), limit=POOL_STEP_LIMIT)
                 after = self.nucleus_bytes(z, self.syms["_kos_page_owner"], 128)
                 self.assertTrue(all(after[p-0x80] for p in free))
                 self.assertTrue(all(after[i] == owner for i, owner in enumerate(before) if owner))
-                rows = self.nucleus_bytes(z, table, 26*32)
+                rows = application_rows(z)
                 owned = []
                 scattered = False
-                for i in range(32):
-                    row = rows[i*26:(i+1)*26]
+                for row in rows:
                     if row[0]:
+                        # Packed manager row: used, PID, generation, count,
+                        # flags, type, requested:u16, then the backing pages.
                         selected = row[8:8+row[3]]
                         for page in selected:
                             self.assertTrue(0x80 <= page <= 0xFF)
                             self.assertEqual(after[page-0x80], row[1]+1)
                         scattered |= any(b != a+1 for a,b in zip(selected, selected[1:]))
-                        owned.extend(p for p in row[8:8+row[3]] if p in free)
+                        owned.extend(p for p in selected if p in free)
                 if marker == "fragmented":
                     self.assertTrue(scattered, "replacement did not cross a released extent")
                 self.assertEqual(set(owned), free)
                 self.assertEqual(len(owned), len(free))
-                self.assertGreater(sum(rows[i*26] == 0 for i in range(32)), 0)
+                self.assertGreater(sum(row[0] == 0 for row in rows), 0)
                 snapshots.append((turn, marker, len(free), min(free), max(free)))
             self.run_until(z, ["xmem-pool: end\r\n"], since=len(z.sio_tx), limit=POOL_STEP_LIMIT)
             self.assertEqual(self.nucleus_bytes(z, self.syms["_kos_page_owner"], 128), before)

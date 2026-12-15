@@ -4,7 +4,7 @@
  * interrupt handler (drivers/include/driver.h): it credits the posted event
  * to a subscription.  It runs in fixed-core code because the driver
  * interrupt that calls it runs with the driver's window mapped, where the
- * cold-set region - syscall bodies and process data - is not
+ * movable service CODE and DATA are not
  * visible; everything it touches is permanent common memory.
  *
  * The event counts as pending exactly while its subscriber is the process
@@ -17,35 +17,6 @@
 #include "kos/types.h"
 
 #include "kernel/event/event.h"
-
-/**
- * Initialize every subscription field and per-process flag/frame before
- * drivers post. This fixed-core initialization explicitly clears common data
- * omitted from CRT zeroing. It does not assign kos_event_maybe: an initial
- * scan can clear a spurious hint, and zero owners prevent delivery.
- */
-void kos_event_init(void)
-{
-	uint8_t i;
-
-	for (i = 0u; i < KOS_EVENT_MAX; ++i) {
-		struct kos_event_row *row = &kos_event_table[i];
-
-		row->owner = 0u;
-		row->bank = 0u;
-		row->pending = 0u;
-		row->missed = 0u;
-		row->trampoline = 0u;
-		row->handler = 0u;
-		row->handle = 0u;
-		row->reserved = 0u;
-	}
-	for (i = 0u; i < KOS_EVENT_IN_HANDLER_SIZE; ++i) {
-		kos_event_in_handler[i] = 0u;
-		kos_event_frame_context[i] = 0u;
-		kos_event_frame[i] = 0u;
-	}
-}
 
 /**
  * Fixed-core post path uses only common subscription state. Invalid ids and

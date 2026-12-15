@@ -118,7 +118,7 @@ E_NOTSUP       = 0xfff9		; -KOS_ENOTSUP
 E_IO           = 0xfff6		; -KOS_EIO
 E_STALE        = 0xffeb		; -KOS_ESTALE
 
-	.area _CODE
+	.area _DRIVER_FILE
 
 ; ----------------------------------------------------------------------
 ; Routine: _iocfat_exchange
@@ -1975,7 +1975,7 @@ rf_transfer_at:
 	ld	d,(hl)
 	ret
 
-	.area _DRIVER_IO
+	.area _DRIVER_STATE
 ; The current ring (its fields public for iocfat.c and iocfat_cfile.asm),
 ; then the other physical ring's, the same 12 bytes.
 _iocfat_ring_first::

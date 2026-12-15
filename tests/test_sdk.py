@@ -377,14 +377,120 @@ class TestHelloExe(unittest.TestCase):
                         checked_in.append(
                             os.path.join(dirpath, filename)
                             .replace(ROOT + os.sep, "").replace(os.sep, "/"))
-        # tests/target/ipc/manifests/*.json are the synthetic driver
-        # manifests (acceptance images only), not EXE manifests.
-        checked_in = [path for path in checked_in
-                      if not path.startswith(
-                          "tests/target/ipc/manifests/")]
-        self.assertEqual(checked_in, [])
+        from tests import (residency_p3_c1, residency_p3_c2, residency_p3_c3,
+                           residency_p3_c4, residency_p3_c5)
+        from tools import systemgen
+
+        root = Path(ROOT)
+        fixture_specs = {
+            module.SPEC.relative_to(root).as_posix(): index
+            for index, module in enumerate((residency_p3_c1, residency_p3_c2, residency_p3_c3,
+                                            residency_p3_c4, residency_p3_c5), 1)
+        }
+        # The native runners expose their named dispatch tables. C3 also
+        # records production paths, and C4's result names come from its replay.
+        case_names = (
+            residency_p3_c1.CASES, residency_p3_c2.CASES,
+            (*residency_p3_c3.CASES, "reset-to-pre-service", "diagnostic-and-rt",
+             "nucleus-service-routes", "ipc-ingress-capture", "romfs-exe-launch",
+             "production-link-refusals"),
+            ("boot-preparation", "fixed-handler-range", "recovery-binding-and-install",
+             "mixed-recovery-refusal", "wrong-runtime-dependency", "driver-dispatch",
+             "canonical-nested-ioc", "second-data-refusal", "private-copy-and-stack",
+             "private-nested-activation", "live-stack-overlap-refusal",
+             "abandoned-token-unwind", "irq-nmi-restoration",
+             "equivalent-code-timing", "equivalent-combined-timing", "linked-admission"),
+        )
+        driver_manifests = {}
+        for name in ("ipc", "residency-growth"):
+            selection, _ = systemgen.load_system(root / "systems" / (name + ".json"))
+            for entry in selection["drivers"]:
+                file = Path(systemgen.find_manifest(str(root), entry))
+                driver_manifests[file.relative_to(root).as_posix()] = Path(entry).name
+
+        unexpected = []
+        for path in checked_in:
+            if path in driver_manifests:
+                systemgen.load_driver(root / path, driver_manifests[path])
+            elif path in fixture_specs:
+                index = fixture_specs[path]
+                cases = case_names[index - 1] if index < 5 else ()
+                self._check_residency_fixture(path, json.loads(_read(path)), index, cases)
+            else:
+                unexpected.append(path)
+        self.assertEqual(unexpected, [])
         system = json.loads(_read("systems/helloworld.json"))
         self.assertIn("hello.exe", system["store"])
+
+    def _check_residency_fixture(self, path, spec, stage, cases):
+        from tests.system_residency import require_cases
+
+        self.assertIsInstance(spec, dict, path)
+        self.assertNotIn("format", spec, path)
+        if stage == 5:
+            roles = {"serial", "missing", "init", "production", "boot_missing",
+                     "boot_corrupt", "fs_boot_policy"}
+            self.assertEqual(spec.keys(), roles | {"purposes"}, path)
+            for role in sorted(roles):
+                pair = spec[role]
+                self.assertIsInstance(pair, list, path)
+                self.assertEqual(len(pair), 2, path)
+                directory, image = pair
+                for item in pair:
+                    self.assertIsInstance(item, str, path)
+                    self.assertTrue(item and Path(item).name == item, path)
+                self.assertTrue(directory == "build" or directory.startswith("build-"), path)
+                self.assertTrue(image.endswith(".bin"), path)
+            purposes = spec["purposes"]
+            self.assertIsInstance(purposes, dict, path)
+            self.assertEqual(purposes.keys(), roles | {"corrupt_store", "packer_refusals"}, path)
+            self.assertTrue(all(isinstance(text, str) and text.strip()
+                                for text in purposes.values()), path)
+            return
+
+        extra_fields = {
+            1: {"system", "working", "overlays", "areas"},
+            4: {"system", "code_ceiling", "combined_ceiling"},
+        }
+        self.assertEqual(spec.keys(), {"cases"} | extra_fields.get(stage, set()), path)
+        names = spec["cases"]
+        self.assertIsInstance(names, list, path)
+        self.assertTrue(all(isinstance(name, str) for name in names), path)
+        try:
+            require_cases(names, cases)
+        except ValueError as error:
+            self.fail(f"{path}: {error}")
+
+        if stage == 1:
+            def pages(values, count):
+                self.assertIsInstance(values, list, path)
+                self.assertEqual(len(values), count, path)
+                self.assertTrue(all(type(page) is int and 0 <= page <= 255
+                                    for page in values), path)
+
+            for name in ("system", "working"):
+                pages(spec[name], 8)
+            overlays = spec["overlays"]
+            self.assertIsInstance(overlays, dict, path)
+            self.assertEqual(overlays.keys(), {"_MANAGER", "_C1_PEER"}, path)
+            for values in overlays.values():
+                pages(values, 2)
+            areas = spec["areas"]
+            self.assertIsInstance(areas, dict, path)
+            self.assertEqual(areas.keys(), overlays.keys() | {
+                "_CODE", "_DATA", "_VIEW_FRAMES", "_C1_STACK", "_VIEW_BOOT",
+                "_METADATA", "_COMMON", "_COMMON_DATA",
+            }, path)
+            for bounds in areas.values():
+                self.assertIsInstance(bounds, list, path)
+                self.assertEqual(len(bounds), 2, path)
+                self.assertTrue(all(type(bound) is int for bound in bounds), path)
+                self.assertTrue(0 <= bounds[0] < bounds[1], path)
+        elif stage == 4:
+            self.assertEqual(spec["system"], "production", path)
+            for name in ("code_ceiling", "combined_ceiling"):
+                self.assertIs(type(spec[name]), int, path)
+                self.assertGreater(spec[name], 0, path)
 
 
 class TestSdkBoundary(unittest.TestCase):

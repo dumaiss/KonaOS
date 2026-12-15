@@ -38,13 +38,24 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "target", "transitions", "exec"))
 
+BUILD_OVERRIDE = os.environ.get("KOS_TRANSITIONS_TEST_DIR")
+if BUILD_OVERRIDE:
+    from simcore import core
+    core.LIBRARY = os.path.join(BUILD_OVERRIDE, "libz80core.so")
+
 import proof  # noqa: E402
 import xpsim  # noqa: E402
 import z80sim  # noqa: E402
 from xpsim import ENOSPC, OP_ENTER, OP_LEAVE, OP_REPLACE  # noqa: E402
 from z80sim import Ctc, StopSet, Z80  # noqa: E402
 
-BUILD = os.path.join(ROOT, "build-transitions-test")
+BUILD = BUILD_OVERRIDE or os.path.join(ROOT, "build-transitions-test")
+if BUILD_OVERRIDE:
+    xpsim.BUILD = os.path.join(BUILD, "exec")
+    xpsim.KERNEL_BIN = os.path.join(xpsim.BUILD, "xp_kernel.bin")
+    xpsim.KERNEL_MAP = os.path.join(xpsim.BUILD, "xp_kernel.map")
+    xpsim.PROG_IHX = os.path.join(xpsim.BUILD, "xp_prog.ihx")
+    xpsim.PROG_MAP = os.path.join(xpsim.BUILD, "xp_prog.map")
 IMAGE = os.path.join(BUILD, "transitions_test.bin")
 MAP = os.path.join(BUILD, "transitions_test.map")
 LIMIT = 4000000

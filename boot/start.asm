@@ -2,52 +2,26 @@
 ; KonaOS Zephyr-80 bootstrap, common boot entry and C runtime setup
 ; (architecture 2.7.5, 2.7.6; docs/boot.md section 10).
 ;
-; The linked image's logical page L is ROM page L (tools/pack_image.py):
-; ROM page 00h is the reset and boot view, 01h-04h the nucleus (the fixed
-; region and cold set 0), 05h-06h cold set 1, 07h the common page.  At reset the
-; mapper is in pass mode: logical 0000h-FFFFh
-; reads ROM 00000h-0FFFFh and nothing is writable, so the bootstrap is
-; stackless until the common page is in SRAM:
+; Reset enters pass mode with ROM executing and no writable stack. Program
+; the boot DAT, enable mapping while ROM page 00h remains visible and copy
+; the generated ROM/SRAM page pairs through windows 5 and 6. Build the
+; initial low vectors in SRAM and transfer into common.
 ;
-;   1. program all sixteen entries (the boot DAT below) from ROM page 00h;
-;   2. enable mapping on the system bank: entry 0 is ROM page 00h, so the
-;      next fetch is the same ROM byte;
-;   3. copy every nucleus page (the fixed region and the cold sets) and
-;      the common page from ROM to its SRAM page, one 8 KiB page at a
-;      time, through the source copy window
-;      (entry 5, the ROM page) and the destination window (entry 6, the
-;      SRAM page);
-;   4. build the RAM system page-0 image (SRAM KOS_SYSTEM_PAGE0) in the
-;      destination window: 0000h-00FFh zero, the 0030h syscall vector and
-;      the 0066h NMI entry, the stubs every page-0 image carries;
-;   5. jump into the common page, which loads the final system DAT
-;      (entry 0 the page-0 image, entries 1-4 the nucleus's SRAM pages)
-;      and the working bank's placeholder, mirror first, sets the stack,
-;      the DAT state and the C runtime (each cold set's data zeroed with
-;      the set mapped), and calls kernel_main.
+; Common setup establishes the lasting system and working DAT mirrors and
+; a writable stack before the first call. The ROM copy table comes from
+; the image placement declaration. The runtime clears each linked DATA
+; run under its declared map and restores the pre-service CODE and manager
+; metadata aperture before boot preparation.
 ;
-; Boot exception (architecture 2.7.6): the pass-mode OUTs come before any
-; RAM, so their mirror stores go nowhere; step 5 writes every entry again
-; mirror first.  The IOC releases the Z80 with the RT clock stopped, so no
-; NMI arrives before the stack exists.
-;
-; Handoff to kernel_main: system bank selected, mapping enabled, the
-; mirrors equal the hardware, the working bank holds the placeholder and
-; no image identity (the first exec loads its image), SP in common,
-; interrupts masked.  kernel_main checks the system DAT itself.
-;
-; Area order fixes the linker allocation of the unbased areas:
-;
-;     _CODE (2000h) -> _HOME -> _INITIALIZER -> _GSINIT -> _GSFINAL
-;                   -> _DATA -> _INITIALIZED          fixed: 2000h-5EFFh
-;     _WINDOW (6000h) -> _WINDOW_DATA                  cold set 0: 6000h-9FFFh
-;     _COLD1 (16000h) -> _COLD1_DATA                   cold set 1: 6000h-9FFFh
-;     _COMMON (E000h) -> _COMMON_DATA
+; Pass-mode mirror stores have no effect until SRAM is visible. Common
+; startup repeats each final write mirror first. IRQs stay masked and the
+; IOC keeps the RT source stopped until the boot stack exists.
 ; -----------------------------------------------------------------------------
 
 	.module start
 	.include "hardware.inc"
 	.include "memory.inc"
+	.include "irq.inc"
 	.include "map_ops.inc"
 
 	.area _CODE
@@ -59,18 +33,20 @@
 	.area _INITIALIZED
 	.area _WINDOW
 	.area _WINDOW_DATA
-	.area _COLD1
-	.area _COLD1_DATA
 	.area _COMMON
 	.area _COMMON_DATA
 
 	.globl _kernel_main
+	.globl _kernel_boot_prepare, _kos_boot_inputs
+	.globl kos_system_stack_bottom, kos_system_stack_top
+kos_system_stack_bottom = KOS_IRQ_STACK_TOP
+kos_system_stack_top = KOS_STACK_INIT_SP
 	.globl _early_console_init
 	.globl _panic
 	.globl s__DATA, l__DATA
 	.globl s__WINDOW_DATA, l__WINDOW_DATA
-	.globl s__COLD1_DATA, l__COLD1_DATA
-	.globl _kos_cold_reset
+	.globl s__SERVICES_DATA, l__SERVICES_DATA
+	.globl s__LOADER_DATA, l__LOADER_DATA
 	.globl s__INITIALIZER, l__INITIALIZER
 	.globl s__INITIALIZED
 
@@ -129,19 +105,28 @@
 ;   to the common RT vector; returning/RETN belongs to that target.
 ; ----------------------------------------------------------------------
 	; Phase 1: forward hardware-owned NMI state; common target owns RETN.
-	jp	KOS_RT_VECTOR
+	jp	kos_rt_vector_entry
 
 	.org	KOS_PAGE_ZERO_END
 
-; Macro: BOOT_ENTRY
-; Pass-mode boot expansion: n=DAT entry0..15, HL=ROM table cursor; load page,
-; advance HL, then KOS_DAT_SET. AF/BC/HL clobbered; no stack or alternate-
-; register use. Mirror stores are ineffective before RAM exists; only
-; stackless boot uses this exception.
-	.macro	BOOT_ENTRY n
+; Macro: BOOT_MAP
+; Read the 16 DAT page bytes from table and write each mirror before its OUT.
+; The table and CPU fetch backing survive through the loop. Before writable
+; RAM, the initial pass-mode stores have no effect. No stack or IFF changes.
+	.macro BOOT_MAP table,loop_label
+	ld	hl,#table
+	ld	de,#KOS_DAT_SYSTEM
+	ld	bc,#0
+loop_label:
 	ld	a,(hl)
+	ld	(de),a
+	out	(c),a
 	inc	hl
-	KOS_DAT_SET n
+	inc	e
+	inc	c
+	ld	a,c
+	cp	#16
+	jr	nz,loop_label
 	.endm
 
 ; ----------------------------------------------------------------------
@@ -173,28 +158,12 @@
 ; ----------------------------------------------------------------------
 boot_pass:
 	; Phase 1: load both contexts while the instruction stream stays in ROM.
-	ld	hl,#boot_dat
-	BOOT_ENTRY 0
-	BOOT_ENTRY 1
-	BOOT_ENTRY 2
-	BOOT_ENTRY 3
-	BOOT_ENTRY 4
-	BOOT_ENTRY 5
-	BOOT_ENTRY 6
-	BOOT_ENTRY 7
-	BOOT_ENTRY 8
-	BOOT_ENTRY 9
-	BOOT_ENTRY 10
-	BOOT_ENTRY 11
-	BOOT_ENTRY 12
-	BOOT_ENTRY 13
-	BOOT_ENTRY 14
-	BOOT_ENTRY 15
+	BOOT_MAP kos_boot_pass_dat,boot_pass_entries
 	ld	a,#KOS_DAT_CTL_SYSTEM
 	KOS_DAT_SELECT
 	; Mapped, system bank: entry 7 is the SRAM common page.
-	; Phase 2: copy nucleus/cold/common pages through the two windows.
-	ld	hl,#boot_copies
+	; Phase 2: copy the generated ROM/SRAM pairs through the two windows.
+	ld	hl,#kos_boot_copies
 boot_copy:
 	ld	a,(hl)
 	cp	#0xFF
@@ -233,46 +202,17 @@ boot_page0:
 ; The boot DAT.  System bank: ROM pages 00h-04h identity (00h runs this
 ; code across the MAP_ENABLE write), the first copy pair in the windows,
 ; the SRAM common page.  Working bank: the final placeholder.
-boot_dat:
+kos_boot_pass_dat::
 	.db	0x00, 0x01, 0x02, 0x03, 0x04
 	.db	0x01, KOS_NUCLEUS_FIRST_PAGE, KOS_COMMON_PAGE
 	.db	KOS_SYSTEM_PAGE0, KOS_NUCLEUS_FIRST_PAGE
 	.db	KOS_NUCLEUS_FIRST_PAGE + 1, KOS_NUCLEUS_FIRST_PAGE + 2
 	.db	KOS_NUCLEUS_FIRST_PAGE + 3, 0x00, 0x00, KOS_COMMON_PAGE
 
-; ROM page -> SRAM page, FFh-terminated: the nucleus pages (the fixed
-; region and cold set 0), cold set 1 and the common page (its code,
-; initialized data and the vector cells the image holds).
-boot_copies:
-	.db	KOS_NUCLEUS_FIRST_ENTRY + 0, KOS_NUCLEUS_FIRST_PAGE + 0
-	.db	KOS_NUCLEUS_FIRST_ENTRY + 1, KOS_NUCLEUS_FIRST_PAGE + 1
-	.db	KOS_NUCLEUS_FIRST_ENTRY + 2, KOS_NUCLEUS_FIRST_PAGE + 2
-	.db	KOS_NUCLEUS_FIRST_ENTRY + 3, KOS_NUCLEUS_FIRST_PAGE + 3
-	.db	KOS_COLD_FIRST_ROM_PAGE + 2, KOS_COLD_FIRST_PAGE + 2
-	.db	KOS_COLD_FIRST_ROM_PAGE + 3, KOS_COLD_FIRST_PAGE + 3
-	.db	KOS_DAT_ENTRIES - 1, KOS_COMMON_PAGE
-	.db	0xFF
-
-	.ifne	KOS_NUCLEUS_ENTRIES - 4
-	.error	1	; boot_dat and boot_copies list four nucleus pages
-	.endif
-	.ifne	KOS_COLD_SETS - 2
-	.error	1	; boot_copies, the page list and boot_crt0 list two sets
-	.endif
-	.ifne	KOS_COLD_FIRST_PAGE - KOS_NUCLEUS_FIRST_PAGE - 2
-	.error	1	; cold set 0 is nucleus entries 3-4
-	.endif
-
-; ---- the nucleus's SRAM pages (pages.h kos_pages_init) ---------------------
-
-	.area _CODE
-_kos_nucleus_pages::
-	.db	KOS_SYSTEM_PAGE0
-	.db	KOS_NUCLEUS_FIRST_PAGE + 0, KOS_NUCLEUS_FIRST_PAGE + 1
-	.db	KOS_NUCLEUS_FIRST_PAGE + 2, KOS_NUCLEUS_FIRST_PAGE + 3
-	.db	KOS_COLD_FIRST_PAGE + 2, KOS_COLD_FIRST_PAGE + 3
-	.db	KOS_COMMON_PAGE
-	.db	0x00
+; The generated copy list contains ROM/SRAM pairs followed by FFh. Page
+; zero is assembled from its low vectors separately by boot_page0.
+kos_boot_copies::
+	.include "boot-copies.inc"
 
 ; ---- common: the final DAT, the stack, the C runtime ------------------------
 
@@ -303,99 +243,100 @@ _kos_nucleus_pages::
 ; Stack:
 ;   Installs SP=KOS_STACK_INIT_SP only after common RAM/mapping exist.
 ; Mapping:
-;   Runs in common while replacing entries0..15; copy windows cleared, cold
-;   set0 selected, working placeholder has no image identity.
+;   Runs in common while replacing entries0..15; boot metadata and CODE installed, working placeholder has no image identity.
 ; Interrupts:
 ;   IRQ remains masked until later initialization; boot RT source stopped.
 ; Implementation walkthrough:
 ;   1. Rewrite final system entries mirror-first from common. 2.
 ;   Invalidate/publish empty working identity and install placeholder
-;   entries. 3. Select system, establish SP, initialize console/CRT/cold
-;   state, call kernel. Fatal return does not unwind startup.
+;   entries. 3. Select system, establish SP, initialize console and C data, then admit the
+;   native bootstrap before starting services. Fatal return does not unwind startup.
 ; ----------------------------------------------------------------------
 boot_common_entry:
-	; Entry 0 changes under no code: this runs in common.
-	; Phase 1: publish final system entries from copied common code.
-	FINAL_ENTRY 0, KOS_SYSTEM_PAGE0
-	FINAL_ENTRY 1, KOS_NUCLEUS_FIRST_PAGE+0
-	FINAL_ENTRY 2, KOS_NUCLEUS_FIRST_PAGE+1
-	FINAL_ENTRY 3, KOS_NUCLEUS_FIRST_PAGE+2
-	FINAL_ENTRY 4, KOS_NUCLEUS_FIRST_PAGE+3
-	FINAL_ENTRY KOS_DAT_COPY_SRC_ENTRY, 0x00
-	FINAL_ENTRY KOS_DAT_COPY_DST_ENTRY, 0x00
-	FINAL_ENTRY 7, KOS_COMMON_PAGE
-	; The working bank: the placeholder, holding no process image.
-	; Phase 2: invalidate identity before installing working placeholder.
-	xor	a
-	ld	(KOS_DAT_CACHED + 1),a
-	FINAL_ENTRY 8, KOS_SYSTEM_PAGE0
-	FINAL_ENTRY 9, KOS_NUCLEUS_FIRST_PAGE+0
-	FINAL_ENTRY 10, KOS_NUCLEUS_FIRST_PAGE+1
-	FINAL_ENTRY 11, KOS_NUCLEUS_FIRST_PAGE+2
-	FINAL_ENTRY 12, KOS_NUCLEUS_FIRST_PAGE+3
-	FINAL_ENTRY 13, 0x00
-	FINAL_ENTRY 14, 0x00
-	FINAL_ENTRY 15, KOS_COMMON_PAGE
+	; Phase 1: invalidate the working identity before publishing its DAT.
 	ld	hl,#0
 	ld	(KOS_DAT_CACHED),hl
+	; Phase 2: the generated seed preserves common while replacing both banks.
+	BOOT_MAP kos_boot_final_dat,boot_final_entries
 	ld	a,#KOS_DAT_CTL_SYSTEM
 	KOS_DAT_SELECT
 	; Phase 3: claim common stack only after mapping/mirrors are complete.
 	ld	sp,#KOS_STACK_INIT_SP
 	call	_early_console_init
 	call	boot_crt0
-	call	_kos_cold_reset
+	ld	hl,#_kos_boot_inputs
+	call	_kernel_boot_prepare
+	ld	a,d
+	or	e
+	jr	nz,boot_bindings_failed
 	call	_kernel_main
 	ld	hl,#boot_str_returned
+	jr	boot_report_failure
+boot_bindings_failed:
+	ld	hl,#boot_str_bindings
+boot_report_failure:
 	call	_panic
 boot_stop:
 	di
 	halt
 	jr	boot_stop
 
+	.area _COMMON_CONST
+kos_boot_final_dat::
+	.include "boot-seed.inc"
+
+	.area _BOOT_CONST
 boot_str_returned:
 	.asciz	"kernel_main returned"
+boot_str_bindings:
+	.asciz	"native boot bindings refused"
 
+	.area _COMMON
 ; ----------------------------------------------------------------------
 ; Routine: boot_crt0
 ; Purpose:
-;   Initialize fixed and both cold data runs, then execute linked
-;   initializers.
+;   Initialize fixed and movable C data runs, then execute linked initializers.
 ; Entry:
-;   Common stack/system context, cold set0 selected, IRQs masked.
+;   Common stack and system context, IRQs masked.
 ; Exit:
-;   Through boot_gsinit/GSFINAL returns to caller; set0 restored.
+;   Through boot_gsinit/GSFINAL returns to caller with boot CODE restored.
 ; Clobbers:
 ;   AF, BC, DE, HL; linked GSINIT fragments follow compiler initialization
 ;   convention.
 ; Stack:
 ;   Uses existing common stack; no SP replacement.
 ; Mapping:
-;   Common code can remap entries3/4 to zero cold set1; initializer
-;   source/destination remain in fixed region.
+;   Common code remaps entries 3–4 to clear each movable DATA run.
+;   Initializer source and destination remain in fixed memory.
 ; Interrupts:
 ;   Caller owns masked boot state; no DI/EI here.
 ; Implementation walkthrough:
-;   1. Zero fixed and set0 data. 2. Select set1, zero its data, restore
-;   set0. 3. Copy nonempty initialized run and tail-jump to linked
-;   GSINIT/GSFINAL. Zero lengths skip stores; no allocation or rollback.
+;   1. Zero fixed DATA and each movable run under its selected pages.
+;   2. Restore boot CODE. 3. Copy the initialized run and enter GSINIT. Zero lengths skip stores; no allocation or rollback.
 ; ----------------------------------------------------------------------
 boot_crt0:
-	; Phase 1: zero fixed and default cold-set data.
+	; Phase 1: zero core DATA and each admitted policy group's own storage.
 	ld	hl,#s__DATA
 	ld	bc,#l__DATA
 	call	boot_zero
+	FINAL_ENTRY 3, KOS_VFS_FIRST_PAGE
+	FINAL_ENTRY 4, KOS_VFS_FIRST_PAGE+1
 	ld	hl,#s__WINDOW_DATA
 	ld	bc,#l__WINDOW_DATA
 	call	boot_zero
-	; Phase 2: select set1 for its data, then restore set0.
-	FINAL_ENTRY KOS_COLD_FIRST_ENTRY, KOS_COLD_FIRST_PAGE+2
-	FINAL_ENTRY KOS_COLD_FIRST_ENTRY+1, KOS_COLD_FIRST_PAGE+3
-	ld	hl,#s__COLD1_DATA
-	ld	bc,#l__COLD1_DATA
+	FINAL_ENTRY 3, KOS_SERVICES_FIRST_PAGE
+	FINAL_ENTRY 4, KOS_SERVICES_FIRST_PAGE+1
+	ld	hl,#s__SERVICES_DATA
+	ld	bc,#l__SERVICES_DATA
 	call	boot_zero
-	FINAL_ENTRY KOS_COLD_FIRST_ENTRY, KOS_COLD_FIRST_PAGE
-	FINAL_ENTRY KOS_COLD_FIRST_ENTRY+1, KOS_COLD_FIRST_PAGE+1
+	FINAL_ENTRY 3, KOS_LOADER_FIRST_PAGE
+	FINAL_ENTRY 4, KOS_LOADER_FIRST_PAGE+1
+	ld	hl,#s__LOADER_DATA
+	ld	bc,#l__LOADER_DATA
+	call	boot_zero
+	; Phase 2: restore the normal boot CODE window before startup.
+	FINAL_ENTRY 3, KOS_LOADER_FIRST_PAGE
+	FINAL_ENTRY 4, KOS_LOADER_FIRST_PAGE+1
 	; Phase 3: copy initialized data, skipping empty run, then GSINIT.
 	ld	bc,#l__INITIALIZER
 	ld	a,b
@@ -471,3 +412,17 @@ boot_gsinit:
 
 	.area _GSFINAL
 	ret
+
+	.area _RT_VECTOR (ABS)
+	.org KOS_RT_VECTOR
+; Routine: kos_rt_vector_entry
+; Forward an accepted NMI from a low vector under the interrupted map and
+; stack. Runtime RT registration updates the linked JP operand. The idle
+; route uses no registers or DAT changes.
+kos_rt_vector_entry::
+	jp	kos_rt_idle_entry
+; Routine: kos_rt_idle_entry
+; Return to the interrupted PC and restore IFF from IFF2. The CPU owns the
+; saved PC on the interrupted stack. No local register or mapping changes.
+kos_rt_idle_entry::
+	retn

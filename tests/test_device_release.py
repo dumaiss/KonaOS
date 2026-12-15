@@ -19,8 +19,8 @@ boot program).  Two families:
 The V9958 peer is the observable: `regs`, `palette`, `vram`, `commands`,
 `vram_writes` and `protocol_errors` record what the driver did to the
 device.  The driver's own drop counter and exclusive flag live in its
-driver-domain state (`build/modules/v9958.report.json` names the symbol), so the
-drop accounting is read from memory, not from the transcript.
+canonical DATA. The checked placement and symbol map locate the live counters
+and flag in physical memory.
 """
 
 import json
@@ -38,7 +38,7 @@ sys.path.insert(0, os.path.join(ROOT, "tools"))
 import modpack  # noqa: E402
 from replay import SHELL_PROMPT  # noqa: E402
 from test_hwtest_sim import HwtestReplay  # noqa: E402
-from test_mod import load_driver, pack_driver, simple_image  # noqa: E402
+from tools import systemgen
 
 DEVTEST_EXE = os.path.join(ROOT, "build", "sys", "user", "devtest.exe")
 DEV_NAME = "DEVTEST.EXE"
@@ -116,17 +116,7 @@ def header_value(path, name):
 
 def container_endpoints(raw):
     """(class, instance, version, flags, number, dispatch) per endpoint."""
-    magic, segments, endpoints, dependencies, publications = struct.unpack(
-        "<4sBBBB", raw[:8])
-    assert magic == modpack.MAGIC, magic
-    offset = modpack.HEADER_SIZE + segments * modpack.SEGMENT_SIZE
-    out = []
-    for index in range(endpoints):
-        record = raw[offset + index * modpack.ENDPOINT_SIZE:
-                     offset + (index + 1) * modpack.ENDPOINT_SIZE]
-        fields = struct.unpack("<BBBBHH", record)
-        out.append(fields)
-    return out
+    return modpack.parse_bound(raw)["endpoints"]
 
 
 class DeviceReleaseHost(unittest.TestCase):
@@ -174,37 +164,22 @@ class DeviceReleaseHost(unittest.TestCase):
         self.assertEqual(flags,
                          [modpack.EP_RELEASE | modpack.EP_EVENTS],
                          endpoints)
-        with open(os.path.join(MODULE_DIR, "v9958.report.json"),
+        with open(os.path.join(ROOT, "build", "konaos.checked.json"),
                   encoding="utf-8") as handle:
             report = json.load(handle)
-        self.assertEqual(report["endpoints"][0]["flags"],
+        self.assertEqual(report["drivers"]["v9958"]["endpoints"][0]["flags"],
                          modpack.EP_RELEASE | modpack.EP_EVENTS)
 
-    def test_release_key_validation_and_packing(self):
-        objects, manifest = simple_image()
-        manifest["endpoints"] = [{
-            "class": 2, "instance": 0, "version": 1,
-            "dispatch": "_entry", "flags": 0, "release": True}]
-        with tempfile.TemporaryDirectory() as tmp:
-            raw = pack_driver(tmp, "t", objects, manifest)
-            self.assertEqual([fields[3] for fields in
-                              container_endpoints(raw)],
-                             [modpack.EP_RELEASE])
-        objects, manifest = simple_image()
-        manifest["endpoints"] = [{
-            "class": 2, "instance": 0, "version": 1,
-            "dispatch": "_entry", "release": "yes"}]
-        with tempfile.TemporaryDirectory() as tmp:
-            with self.assertRaises(modpack.ModError):
-                load_driver(tmp, "t", objects, manifest)
-        objects, manifest = simple_image()
-        manifest["endpoints"] = [{
-            "class": 2, "instance": 0, "version": 1,
-            "dispatch": "_entry"}]
-        with tempfile.TemporaryDirectory() as tmp:
-            raw = pack_driver(tmp, "t", objects, manifest)
-            self.assertEqual([fields[3] for fields in
-                              container_endpoints(raw)], [0])
+    def test_release_key_requires_a_boolean(self):
+        manifest = json.loads(read_text(V9958_JSON))
+        with tempfile.TemporaryDirectory() as temporary:
+            path = os.path.join(temporary, "v9958.json")
+            self.assertIs(manifest["endpoints"][0]["release"], True)
+            manifest["endpoints"][0]["release"] = "yes"
+            with open(path, "w", encoding="utf-8") as handle:
+                json.dump(manifest, handle)
+            with self.assertRaisesRegex(systemgen.SystemError, "release must be a boolean"):
+                systemgen.load_driver(path, "v9958")
 
 
 class DeviceReplay(HwtestReplay):
@@ -220,27 +195,19 @@ class DeviceReplay(HwtestReplay):
         files = dict(extra_files or {})
         with open(DEVTEST_EXE, "rb") as handle:
             files[DEV_NAME] = handle.read()
-        return super().start(card=card, extra_files=files)
+        z = super().start(card=card, extra_files=files)
+        self.wait_for_input(z)
+        return z
 
-    # -- driver-domain driver state ------------------------------------------
+    def wait_for_input(self, z):
+        self.assertIsNotNone(self.drive(z, EXEC_BUDGET,
+                             tick=lambda _: z.halted and z.iff1 and z.mapper.dat_bank == 1),
+                             "shell did not settle after display output")
+
     def v9958_state(self, z):
-        """The driver's state block in bank 6 (the report names the
-        symbol; the packer's plan names the tier base)."""
-        if getattr(self, "_state_address", None) is None:
-            with open(os.path.join(MODULE_DIR, "drivers.plan.json"),
-                      encoding="utf-8") as handle:
-                plan = json.load(handle)
-            entry = [item for item in plan["drivers"]
-                     if item["name"] == "v9958.mod"][0]
-            with open(os.path.join(MODULE_DIR, "v9958.report.json"),
-                      encoding="utf-8") as handle:
-                report = json.load(handle)
-            role = report["symbol_segments"]["_v9958_state"]
-            base = {"hot": entry["hot_base"], "boot": entry["boot_base"],
-                    "io": entry["io_base"] or 0,
-                    "bulk": entry["bulk_base"] or 0}[role]
-            self._state_address = base + report["symbols"]["_v9958_state"]
-        return bytes(z.phys[self.driver_physical(z, self._state_address + i)] for i in range(64))
+        """Read canonical V9958 DATA through the linked physical owner."""
+        address = self.driver_physical(z, self.syms["_v9958_state"], "driver_state")
+        return bytes(z.phys[address:address + 64])
 
     def dropped(self, z):
         """`dropped` sits after the exclusive flag: the struct packs one
@@ -299,6 +266,7 @@ class DeviceReplay(HwtestReplay):
     def assert_restored(self, z, before, state=None):
         """The display reset rewrote every owned register, palette entry,
         the visible page and the cursor tables."""
+        self.wait_for_input(z)
         peer = z.vdp
         for reg in OWNED_REGS:
             self.assertEqual(peer.regs[reg], before["regs"][reg],

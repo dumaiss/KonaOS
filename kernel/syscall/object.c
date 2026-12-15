@@ -1,7 +1,7 @@
 /*
  * KonaOS object and namespace syscall bodies.
  *
- * The cold half of the object lifecycle (architecture 4.9, 4.10 and
+ * The VFS side of the object lifecycle (architecture 4.9, 4.10 and
  * 6.2): SYS_BIND, SYS_CALL, SYS_UNBIND, SYS_NS_ENUM, SYS_CHDIR and
  * SYS_GETCWD.  Each body validates its complete argument block, copies the
  * caller path into the shared VFS workspace path view, normalizes it

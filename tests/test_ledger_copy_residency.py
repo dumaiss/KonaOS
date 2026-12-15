@@ -1,92 +1,39 @@
 #!/usr/bin/env python3
-"""Reference extraction of the copy/residency ledger on a small known object.
-
-An object with two functions and one state variable is assembled, linked
-the way a driver is (tools/modpack.py's layout and relocation resolver), and
-the references the ledger extracts are checked against the source.
-
-Run with: python3 -m unittest tests.test_ledger_copy_residency -v
-"""
-import json
-import os
-import shutil
-import subprocess
-import sys
-import tempfile
-import unittest
-import warnings
+"""Bind ledger relocation attribution to the production checked contributions."""
 from pathlib import Path
+import sys
+import unittest
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(HERE)
-sys.path.insert(0, HERE)
-sys.path.insert(0, os.path.join(ROOT, "tools"))
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+sys.path.insert(0, str(HERE))
 
-import modpack  # noqa: E402
-import ledger_copy_residency as ledger  # noqa: E402
-
-SOURCE = """\
-	.area _CODE
-_first::
-	ld	hl,#_state
-	call	_second
-	ret
-_second::
-	ld	a,(_state+2)
-	ret
-_third::
-	call	_missing
-	ret
-	.area _DRIVER_IO
-_state::
-	.ds	4
-"""
-
-MANIFEST = {
-    "schema": "kos-driver-1", "name": "tiny", "objects": ["tiny.rel"], "init": None,
-    "segments": [{"role": "hot", "image_areas": ["_CODE"]},
-                 {"role": "io", "bss_areas": ["_DRIVER_IO"]}],
-    "endpoints": [{"class": 12, "instance": 0, "version": 1, "dispatch": "_first", "flags": 0}],
-}
+import ledger_copy_residency as ledger
+import perf_os_sdk as perf
+from replay import Replay
 
 
-def setUpModule():
-    warnings.filterwarnings("ignore", category=ResourceWarning, module="modpack")
-
-
-@unittest.skipUnless(shutil.which("sdasz80"), "the assembler is not installed")
 class TestReferenceExtraction(unittest.TestCase):
-    def build(self, tmp, source):
-        asm = Path(tmp) / "tiny.asm"
-        asm.write_text(source)
-        subprocess.check_call(["sdasz80", "-g", "-l", "-o", str(Path(tmp) / "tiny.rel"), str(asm)])
-        (Path(tmp) / "tiny.json").write_text(json.dumps(MANIFEST))
-        manifest = modpack.load_manifest(str(Path(tmp) / "tiny.json"), tmp)
-        model = object.__new__(ledger.DriverModel)
-        model.manifest = manifest
-        model.layout = modpack.build_driver_layout(manifest)
-        model.symbols = modpack.build_symbol_table(manifest)
-        model.row = {"hot_base": 0x6000, "io_base": 0xB000}
-        return model
+    @classmethod
+    def setUpClass(cls):
+        replay = Replay.open("build", "konaos.bin")
+        cls.identity = ledger.extend_identity(perf.Identity("zephyr80", replay, None), replay)
 
-    def test_references_are_extracted_and_resolved(self):
-        """first -> state (address of), first -> second (call), second ->
-        state + 2 (load): three references, every target resolved at its
-        linked address (the sdas object names its own areas, so the target
-        is the area base plus the symbol's offset); a call to a symbol no object defines
-        is reported as unresolved and never invented."""
-        with tempfile.TemporaryDirectory() as tmp:
-            model = self.build(tmp, SOURCE.replace("_third::\n\tcall\t_missing\n\tret\n", ""))
-            refs, unresolved = model.references()
-            self.assertEqual(unresolved, [])
-            shape = sorted((r["site_role"], r["target_role"], r["target"]) for r in refs)
-            self.assertEqual(shape, [("hot", "hot", 0x6007), ("hot", "io", 0xB000), ("hot", "io", 0xB002)])
-        with tempfile.TemporaryDirectory() as tmp:
-            model = self.build(tmp, SOURCE)
-            refs, unresolved = model.references()
-            self.assertEqual(len(unresolved), 1)
-            self.assertIn("_missing", unresolved[0])
-            self.assertEqual(len(refs), 3)
+    def test_references_bind_bytes_in_checked_code_and_state(self):
+        model = self.identity.models["iocfat"]
+        references, unresolved = model.references()
+        self.assertEqual(unresolved, [])
+        state = next(ref for ref in references if ref["kind"] == "data"
+                     and ref["target_role"] == "driver_state")
+        self.assertEqual(state["site_role"], "driver_file")
+        self.assertEqual(self.identity.lookup(model.phys(state["site"]))[0], "driver:iocfat")
+        self.assertEqual(self.identity.data_owner(model.phys(state["target"])), "driver:iocfat")
+
+    def test_bulk_and_driver_state_have_distinct_physical_roles(self):
+        roles = ledger.Roles("zephyr80", self.identity, {})
+        self.assertEqual({roles.of(page) for page in self.identity.zones["driver_cache"]["pages"]}, {"cache"})
+        self.assertEqual({roles.of(page) for page in self.identity.zones["driver_state"]["pages"]}, {"driver"})
+        self.assertEqual({roles.of(page) for page in self.identity.zones["vfs"]["pages"]}, {"nucleus"})
 
 
 if __name__ == "__main__":

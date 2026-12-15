@@ -6,7 +6,7 @@ This is the assembly-facing register/crossing reference for programs. [Public AB
 
 The ABI is the point at which an independently built program asks the operating system to perform an operation. Its definition must remain meaningful even when the caller and nucleus were compiled with different internal layouts. It describes the selector, registers, byte layout of arguments, result convention and state that survives the crossing. In contrast, an ordinary SDCC function call depends on the compiler's convention for passing parameters, saving registers and returning values.
 
-An SDK function is the bridge between those two contracts. It can accept ordinary C arguments, construct a packed request, invoke the register ABI and translate the result back to the C interface. An assembly program can construct the same request without using the C wrapper. Neither program needs to know the nucleus's link address, internal C signature or current cold-set placement.
+An SDK function is the bridge between those two contracts. It can accept ordinary C arguments, construct a packed request, invoke the register ABI and translate the result back to the C interface. An assembly program can construct the same request without using the C wrapper. Neither program needs to know the nucleus's link address, internal C signature or prepared CODE placement.
 
 The Z80's RST instruction is useful for such a boundary because its entry address is fixed. KonaOS installs a low-page trampoline in each executable context rather than requiring the nucleus to occupy the application's ordinary address space. The ABI is thus independent of the physical pages that contain either computation.
 
@@ -16,7 +16,7 @@ KonaOS has one general syscall entry, **RST 30h**, and a smaller, specialized ma
 
 | Entry | Job | Arguments and execution |
 |---|---|---|
-| `RST 30h` | General services: files, devices, processes, allocation and preparation or release of view descriptors. | A selects the service; most calls use a packed argument block in low memory. The dispatcher can call cold nucleus code and drivers, running with the caller's saved interrupt state. |
+| `RST 30h` | General services: files, devices, processes, allocation and preparation or release of view descriptors. | A selects the service; most calls use a packed argument block in low memory. Dispatch can select prepared service and driver CODE with the caller's saved interrupt state. |
 | `RST 28h` | Change visibility using prepared DATA views or enter/leave a CODE segment. | H selects the operation; L carries a view id or activation cookie, with E also used by REPLACE. A short fixed-code path changes the selected zone with maskable interrupts disabled, then restores the caller's interrupt state. |
 
 The split keeps repeated mapping operations small. Preparing a view involves checking an object range, finding its backing pages and allocating a descriptor. That work belongs on the general syscall path. Opening the prepared view only needs to check its identity and current use, save the preceding view and install the zone's pages. It does not need an argument block, a provider call or another pass through the general dispatcher. CODE ENTER similarly uses a prepared descriptor, while taking an activation slot to remember where to return.
@@ -35,17 +35,17 @@ RST 30h transfers from a working process map through common code to the system c
 
 A system call changes the logical-to-physical map. If the dispatcher tried to follow an arbitrary C pointer after switching contexts, that pointer could refer to nucleus or driver memory instead of the application bytes. KonaOS reserves a stable crossing convention: the request record lies in the ordinary caller's low page, and the gate lends that page to the system context. The record's logical address remains useful during dispatch.
 
-A larger buffer named by the record need not occupy this low page. Its meaning is recovered from the map captured on entry. The distinction allows a small stable request record to describe data located in a higher primary page or an active DATA zone. Provider-facing descriptors express the resulting bounded physical access without passing a raw process pointer into the driver domain.
+A larger buffer named by the record need not occupy this low page. Its meaning is recovered from the map captured on entry. The distinction allows a small stable request record to describe data located in a higher primary page or an active DATA zone. Provider-facing descriptors express the resulting bounded physical access without passing a raw process pointer across the provider boundary.
 
 The low vectors and startup block are not ordinary syscall scratch. Use the admitted argument and buffer ranges listed below. These are architectural requirements for the crossing, not merely SDK implementation preferences.
 
 ## Gate and dispatcher
 
-The common gate saves/restores crossing state. The fixed dispatcher validates selectors and enters cold implementations through fixed veneers. Namespace/IPC routing produces typed provider results. SDK wrappers marshal into serialized low data and translate carried errors into their documented C return values.
+The common gate saves and restores crossing state. The fixed dispatcher validates selectors and enters prepared CODE through shared gates. Namespace/IPC routing produces typed provider results. SDK wrappers marshal into serialized low data and translate carried errors into their documented C return values.
 
 The gate has to preserve an interrupted computation while another execution environment uses the same CPU. Its tasks are more extensive than saving registers in a conventional subroutine: it must retain the return address, preserve the actual mapping, choose a stack that remains accessible, establish the nucleus's mapping and reconstruct the caller's context when the operation ends.
 
-Dispatch takes place in fixed nucleus code, so it can select cold code or a driver domain when needed. A syscall's selector determines the operation; a CALL request then identifies a typed object and protocol operation. Those are two separate dispatch levels. The syscall itself does not need a selector for every operation offered by every device.
+Dispatch takes place in fixed nucleus code, and selects prepared service or driver CODE when needed. A syscall's selector determines the operation; a CALL request then identifies a typed object and protocol operation. Those are two separate dispatch levels. The syscall itself does not need a selector for every operation offered by every device.
 
 ## Registers and results
 
@@ -92,7 +92,7 @@ Fields are listed in increasing address order. The widths are in bits. A field o
 | `04h` | `GETINFO` | Writable 6-byte record at the input HL address | `HL` = 6 bytes written | [Returned record](#returned-records), [process identity](memory.md#working-images-and-stack-reservations) |
 | `05h` | `EXEC` | `{path:u16, length:u16, args:u16, args_length:u16}` | Carry clear: `HL` = the child's 16-bit exit status, not signed provider status. Refusal: carry set, A = errno. | [Loading an EXE](exe-format.md#admission-and-loading), [parent and child](architecture.md#5-from-shell-to-child-and-back) |
 | `06h` | `BIND` | `{path:u16, length:u16, flags:u16, type:u8 out, reserved:u8}` | `HL` = handle; `type` written | [Paths and bindings](vfs.md#paths-and-bindings) |
-| `07h` | `CALL` | `{handle:u8, op:u8, flags:u8, frame_length:u8, buffer:u16, length:u16, direction:u8, reserved:u8, frame:32 bytes, status:i16}` | `HL` = the protocol status | [IPC and endpoints](devices.md#calling-into-the-domain), [file operations](filesystem.md#transfer-semantics) |
+| `07h` | `CALL` | `{handle:u8, op:u8, flags:u8, frame_length:u8, buffer:u16, length:u16, direction:u8, reserved:u8, frame:32 bytes, status:i16}` | `HL` = the protocol status | [IPC and endpoints](devices.md#calling-a-driver), [file operations](filesystem.md#transfer-semantics) |
 | `08h` | `UNBIND` | `{handle:u8}` | `HL` = 0 | [Releasing bindings](vfs.md#from-bind-to-exit) |
 | `09h` | `NS_ENUM` | `{path:u16, length:u16, cookie:u16 in/out, out:u16, out_size:u16, count:u16 out}` | `HL` = entries written | [Enumeration](vfs.md#resolving-a-relative-name) |
 | `0Ah` | `CHDIR` | `{path:u16, length:u16}` | `HL` = 0 | [Current directories](vfs.md#current-directories-and-synchronous-children) |

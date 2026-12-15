@@ -8,10 +8,11 @@
  * At most one process is RUNNING, with KOS_EXEC_MAX_DEPTH nested processes.
  */
 
-#include "kernel/syscall/rt.h"
+#include "kernel/syscall/service.h"
 #include "process.h"
 #include "kernel.h"
 #include "kernel/vfs/vfs.h"
+#include "kernel/vfs/nucleus_policy.h"
 #include "kernel/syscall/xmem.h"
 #include "kernel/memory/pages.h"
 #include "kernel/memory/view.h"
@@ -63,6 +64,32 @@ int process_slot_alloc(void)
 }
 
 /**
+ * Release process views and objects under the same manager activation.
+ * The release operation invalidates views before releasing backing.
+ */
+static void release_managed_state(uint8_t pid)
+{
+	struct kos_xmem_system_request request;
+
+	request.op = KOS_XMEM_MANAGER_PROCESS_RELEASE;
+	request.view = pid;
+	if (kos_xmem_system_invoke(&request) != 0) {
+		panic("process could not release mapped state");
+	}
+}
+
+/**
+ * Enforce the shared transition precondition before publishing a new
+ * running process or abandoning the exiting one.
+ */
+static void process_require_system_home(void)
+{
+	if (kos_system_scopes_active() != 0u) {
+		panic("process retained a system scope");
+	}
+}
+
+/**
  * Roll back a valid prepared slot; out-of-range pid is ignored. Close VFS
  * state, invalidate activations/views before object pages, release RT
  * ownership and remaining pages, then mark FREE with invalid page0. No parent
@@ -84,10 +111,13 @@ void process_slot_release(uint8_t pid)
 	/* Phase 2: Close VFS, invalidate views/activations, then free objects, RT and
 	 * remaining pages.
 	 */
-	vfs_process_exit(pid);
-	kos_view_release_process(pid);
-	kos_xmem_release_process(pid);
-	kos_rt_release_process(pid);
+	if (kos_vfs_invoke(KOS_VFS_POLICY_PROCESS_EXIT, pid) != 0) {
+		panic("process VFS release admission refused");
+	}
+	release_managed_state(pid);
+	if (kos_service_invoke(KOS_SERVICE_RT_RELEASE_PROCESS, pid) != 0) {
+		panic("process real-time release admission refused");
+	}
 	(void)kos_pages_release(pid);
 	/* Phase 3: Publish reusable slot only after owned resources are released. */
 	process_table[pid].state = PROCESS_FREE;
@@ -157,6 +187,9 @@ void process_launch(const struct process_child *child)
 	struct kos_process_launch_req req;
 	uint8_t index = (uint8_t)(process_active_count() - 1u);
 
+	/* Preparation has committed the child slot. A retained scope here is
+	 * a kernel invariant failure because no borrowed provider can suspend. */
+	process_require_system_home();
 	/*
 	 * The parent keeps its exact mapping, zones included (the gate keeps
 	 * its DAT block per depth); the child runs on its own image with no
@@ -223,6 +256,8 @@ void process_launch(const struct process_child *child)
 int process_exec(const char *path, uint16_t *status)
 {
 	struct process_child child;
+	struct kos_vfs_prepare_request request;
+	uint16_t length = 0u;
 	int result;
 
 	/* Phase 1: Validate borrowed path/status pointers then prepare kernel-parent
@@ -231,7 +266,25 @@ int process_exec(const char *path, uint16_t *status)
 	if (path == (const char *)0 || status == (uint16_t *)0) {
 		return EXE_EXEC_ERR_ARG;
 	}
-	result = process_prepare(path, PROCESS_KERNEL_PARENT, 0, 0, &child);
+	if (kos_system_scopes_active() != 0u) {
+		return EXE_EXEC_ERR_NOSPACE;
+	}
+	/* Copy the launcher spelling while its CODE/const backing is still visible. */
+	vfs_ws_enter(VFS_WS_VIEW_PATH);
+	do {
+		if (length >= VFS_PATH_SLOT_SIZE) {
+			vfs_ws_leave(VFS_WS_VIEW_PATH);
+			return EXE_EXEC_ERR_ARG;
+		}
+		VFS_WS_NORM_A[length] = path[length];
+	} while (path[length++] != '\0');
+	request.child = &child;
+	request.path = VFS_WS_NORM_A;
+	request.parent = PROCESS_KERNEL_PARENT;
+	request.args = 0u;
+	request.args_length = 0u;
+	result = kos_vfs_invoke(KOS_VFS_POLICY_PREPARE, (uint16_t)&request);
+	vfs_ws_leave(VFS_WS_VIEW_PATH);
 	/* Phase 2: Translate preparation refusal without launching or writing status. */
 	if (result != 0) {
 		if (result == -KOS_ENOENT) {
@@ -280,6 +333,7 @@ void process_exit(uint16_t status)
 	uint8_t pid = process_running_pid;
 	uint8_t parent;
 
+	process_require_system_home();
 	/* Phase 1: Publish status, validate current pid, then detach child from RUNNING
 	 * state.
 	 */
@@ -299,10 +353,13 @@ void process_exit(uint16_t status)
 	/* Phase 2: Close VFS before invalidating view references and freeing
 	 * objects/RT/pages.
 	 */
-	vfs_process_exit(pid);
-	kos_view_release_process(pid);
-	kos_xmem_release_process(pid);
-	kos_rt_release_process(pid);
+	if (kos_vfs_invoke(KOS_VFS_POLICY_PROCESS_EXIT, pid) != 0) {
+		panic("process VFS release admission refused");
+	}
+	release_managed_state(pid);
+	if (kos_service_invoke(KOS_SERVICE_RT_RELEASE_PROCESS, pid) != 0) {
+		panic("process real-time release admission refused");
+	}
 	/*
 	 * Its pages are free and the working page0's identity is dropped:
 	 * the child's image row is reused by the next child, so a cached

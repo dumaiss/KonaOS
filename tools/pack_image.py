@@ -1,16 +1,8 @@
 #!/usr/bin/env python3
-"""KonaOS ROM image packer and layout validator.
+"""Pack the placed kernel, driver backing and recovery store into physical ROM.
 
-Usage:
-    pack_image.py <image.ihx> <image.map>
-                  <recovery.romfs> <out.bin> <memory.inc>
-
-The 512 KiB image contains 64 physical 8 KiB ROM pages. Reset/vectors occupy
-page 00h, fixed nucleus code pages 01h-02h, cold sets pages 03h-06h and common
-code page 07h. Copy-window logical addresses A000h-DFFFh are never linked.
-ROMFS logical byte L occupies page 08h+L/2000h at offset L%2000h, through
-page 2Bh; unused image bytes are FFh. Region, reset, RST 30h target/stub and
-IM2/FF-vector guard checks run before writing the output.
+Each linked byte belongs to a checked contribution with explicit ROM backing.
+The image is 512 KiB. Unwritten bytes remain FFh.
 """
 
 import json
@@ -28,6 +20,7 @@ FILL = 0xFF
 
 # ROMFS recovery-store geometry (defaults; overridden from memory.inc).
 ROMFS_HEADER_SIZE = 16  # tools/romfspack.py owns full content validation
+DRIVER_GENERATION_SIZE = 32  # Private KDRV trailer in formats/include/mod.h
 
 COMMON_BASE = 0xE000
 COMMON_CODE_END = 0xFD00
@@ -38,16 +31,6 @@ COMMON_CEILING = 0x0C00
 IRQ_VECTOR_BASE = 0xFD00
 
 RST30_VECTOR = 0x0030
-
-# Budget ledger formats (tools/modpack.py prints the identical lines; a
-# host test pins the two against each other and against the linked map).
-# Architecture 9: nucleus fixed (required, overflow, stacks, room),
-# nucleus cold, driver-domain tiers and the
-# common line for the permanently mapped window.
-DRIVER_HOT_LEDGER_LINE = "driver hot: %d bytes of %d"
-DRIVER_BOOT_LEDGER_LINE = "driver boot/bulk: %d bytes of %d"
-DRIVER_MAPPED_LEDGER_LINE = "driver mapped: %d bytes of %d"
-
 
 def verify_rst30_stub(mem, symbols):
     """Check the 0030h vector symbol and its JP-to-syscall bytes.
@@ -113,6 +96,7 @@ def common_usage(symbols):
     data = symbols.get("l__COMMON_DATA")
     if base is None or code is None or data is None:
         return None
+    data += symbols.get("l__COMMON_CONST", 0)
     capacity = COMMON_CODE_END - COMMON_BASE
     if code + data > capacity:
         raise LayoutError(
@@ -127,11 +111,12 @@ def common_usage(symbols):
     return code, data, code + data, capacity
 
 
-def common_symbol_ledger(map_text):
+def common_symbol_ledger(map_text, *, object_directory=Path(".")):
     """Attribute common bytes to linked objects and symbol intervals.
 
     Args:
         map_text: Wide-map text including Files Linked and common area symbols.
+        object_directory: Base directory used by the link for relative object paths.
     Returns:
         list[dict]: Area, logical address, byte count, object path and sorted
             symbol aliases per interval, retaining object/area traversal order.
@@ -141,7 +126,7 @@ def common_symbol_ledger(map_text):
         KeyError: Required common base/size map symbols are missing.
         OSError: A referenced .rel file cannot be read.
     Side effects:
-        Reads .rel paths exactly as recorded, relative to the process directory.
+        Reads the recorded .rel paths relative to the specified linker directory.
     Algorithm:
         Seed per-area positions from the map, then read linked objects in order.
         Flush each .rel area at its successor/end, partitioning sorted offsets
@@ -154,6 +139,8 @@ def common_symbol_ledger(map_text):
                          map_text, re.MULTILINE)
     positions = {area: symbols["s_" + area]
                  for area in ("_COMMON", "_COMMON_DATA")}
+    if "s__COMMON_CONST" in symbols:
+        positions["_COMMON_CONST"] = symbols["s__COMMON_CONST"]
     rows = []
     # Phase 2: Read each object and flush its common-area intervals.
     for filename in objects:
@@ -187,7 +174,7 @@ def common_symbol_ledger(map_text):
             # Phase 3: Advance only after the whole area has been attributed.
             positions[area] += size
 
-        for line in Path(filename).read_text().splitlines():
+        for line in (object_directory / filename).read_text().splitlines():
             match = re.match(r"A (\S+) size ([0-9A-Fa-f]+) ", line)
             if match:
                 emit()
@@ -202,35 +189,6 @@ def common_symbol_ledger(map_text):
         if end != symbols["s_" + area] + symbols["l_" + area]:
             raise LayoutError("common ledger object sizes disagree with %s" % area)
     return rows
-
-
-def load_driver_plan(build_dir):
-    """Read a driver-set plan from build_dir/modules/drivers.plan.json.
-
-    Args:
-        build_dir: Build directory path, or None for synthetic maps.
-    Returns:
-        dict or None: Parsed plan; None for absent directory argument or file.
-    Raises:
-        LayoutError: nucleus omits a hot/boot usage or capacity field.
-        OSError: Reading an existing file fails.
-        ValueError: JSON is malformed.
-
-    The file is closed after parsing; no schema/type validation beyond required
-    nucleus fields and no output writes are performed."""
-    if build_dir is None:
-        return None
-    path = Path(build_dir) / "modules" / "drivers.plan.json"
-    if not path.exists():
-        return None
-    with open(path) as handle:
-        plan = json.load(handle)
-    nucleus = plan.get("nucleus", {})
-    for field in ("driver_hot_bytes", "driver_hot_capacity_bytes",
-                  "driver_boot_bytes", "driver_boot_capacity_bytes"):
-        if field not in nucleus:
-            raise LayoutError("%s is missing %s" % (path, field))
-    return plan
 
 
 def _z80_length_table():
@@ -261,23 +219,6 @@ _INDEX_DISPLACEMENT = frozenset(
     list(range(0x70, 0x78)))
 
 
-# --- Zephyr-80 (architecture 2.7.5, 2.7.6) ------------------------------
-#
-#   ROM page L, L = 00h-07h   the linked image's logical page L: 00h the
-#                             reset and boot view, 01h-04h the nucleus
-#                             pages (the fixed region and cold set 0),
-#                             07h the common page
-#   ROM pages 05h-06h         cold set 1, linked at 16000h-19FFFh (logical
-#                             6000h-9FFFh); the bootstrap copies 01h-07h
-#                             to SRAM
-#   ROM page KOS_ROMFS_FIRST_PAGE on   the recovery store, logical byte L
-#                             at page first + L / 2000h, offset L % 2000h
-#
-# The linked image's first 64 KiB may hold bytes only in the boot view's
-# page 0, the nucleus pages and the common page: never in logical pages
-# 5-6, the copy windows, whose ROM pages hold cold set 1.  Every other
-# byte is FFh.
-
 SYSTEM_PAGE = 0x2000
 
 
@@ -288,7 +229,7 @@ def layout(memory_inc):
         memory_inc: Readable path with decimal/0x numeric assignments; text after
             semicolon is ignored. Expressions are not evaluated.
     Raises:
-        LayoutError: One of the required image/store/nucleus/copy/cold names is absent.
+        LayoutError: One of the required image/store names is absent.
         OSError: Input cannot be read.
         ValueError: A recognized numeric prefix cannot be parsed with base 0.
 
@@ -303,52 +244,137 @@ def layout(memory_inc):
             values[match.group(1)] = int(match.group(2), 0)
     for name in ("KOS_ROM_IMAGE_SIZE", "KOS_ROM_IMAGE_PAGES",
                  "KOS_ROMFS_FIRST_PAGE", "KOS_ROMFS_PAGE_COUNT",
-                 "KOS_ROMFS_WINDOW_SIZE", "KOS_ROMFS_CAPACITY",
-                 "KOS_NUCLEUS_FIRST_ENTRY", "KOS_NUCLEUS_ENTRIES",
-                 "KOS_DAT_COPY_SRC_ENTRY", "KOS_DAT_COPY_DST_ENTRY",
-                 "KOS_COLD_SETS", "KOS_COLD_FIRST_ENTRY",
-                 "KOS_COLD_FIRST_ROM_PAGE"):
+                 "KOS_ROMFS_WINDOW_SIZE", "KOS_ROMFS_CAPACITY"):
         if name not in values:
             raise LayoutError("%s defines no %s" % (memory_inc, name))
     return values
 
 
-def pack(ihx_text, map_text, romfs, memory_inc):
-    """Build an FFh-filled physical ROM image and return (bytes,layout_facts).
+def placed_rom_bytes(mem, placement, geometry):
+    """Translate each emitted byte through its checked contribution to physical ROM.
 
-    Args:
-        ihx_text: Intel HEX text; high 16 address bits identify cold sets.
-        map_text: Wide-map text containing fixed vector symbols.
-        romfs: Borrowed nonempty recovery container bytes, at least 16 bytes; its
-            full content is validated by romfspack, not this routine.
-        memory_inc: Path providing numeric ROM/layout declarations.
-    Returns:
-        tuple: Immutable image bytes and a dict of linked/recovery byte counts,
-            recovery first/last physical pages and capacity bytes.
-    Raises:
-        LayoutError: Layout/vector/address/copy-window/recovery extent refusal.
-        OSError: memory_inc cannot be read.
-        ValueError: Layout integer parsing fails.
-        IndexError: Malformed short IHX or inconsistent ROM geometry reaches
-            indexed data/image access before a later layout check.
-    Side effects:
-        Reads memory_inc; writes no output file and mutates no supplied input.
-    Invariants:
-        Physical pages are 2000h bytes. Set 0 addresses retain their ROM offsets;
-        cold set n >= 1 uses (cold_first_rom_page+2*n+logical_page-cold_first_entry).
-        Unwritten bytes remain FFh. Recovery begins at first_page*2000h.
-    Algorithm:
-        Validate layout and fixed vectors before establishing loaded pages. Place
-        linked bytes in ascending address order, rejecting unowned logical pages.
-        Check cold-page copy-window bounds before accepting recovery extents.
-        Copy recovery bytes only after all size/overlap checks; return local
-        buffers as immutable data. Failure has no filesystem rollback to perform."""
-    # Phase 1: Validate geometry and fixed vectors before placing bytes.
+    Match contribution ownership before applying the zone's page assignment.
+    Reject uncovered bytes, aliases and collisions with the recovery store.
+    """
+    emitted = set()
+    result = {}
+    for name, (start, size, zone, _) in placement["areas"].items():
+        backing = placement["rom_load"].get(zone)
+        for address in range(start, start + size):
+            if address not in mem:
+                continue
+            logical = address & 0xFFFF
+            slot, offset = divmod(logical, SYSTEM_PAGE)
+            if backing is None or slot not in backing["slots"]:
+                raise LayoutError(f"{name}: emitted bytes lack ROM backing")
+            page = backing["pages"][backing["slots"].index(slot)]
+            target = page * SYSTEM_PAGE + offset
+            first = geometry["KOS_ROMFS_FIRST_PAGE"]
+            beyond = first + geometry["KOS_ROMFS_PAGE_COUNT"]
+            if (not 0 <= target < geometry["KOS_ROM_IMAGE_SIZE"] or first <= page < beyond or
+                    address in emitted or target in result):
+                raise LayoutError(f"{name}: overlapping or unavailable ROM address {target:#x}")
+            emitted.add(address)
+            result[target] = mem[address]
+    if emitted != mem.keys():
+        raise LayoutError("linked ROM bytes have no checked contribution")
+    for zone in placement.get("boot_zero_zones", ()):
+        backing = placement["rom_load"][zone]
+        for page in backing["pages"]:
+            start = page * SYSTEM_PAGE
+            for address in range(start, start + SYSTEM_PAGE):
+                result.setdefault(address, 0)
+    if "driver_font" in placement.get("boot_zero_zones", ()):
+        start = placement["rom_load"]["driver_font"]["pages"][0] * SYSTEM_PAGE
+        if mem.get(0x66) != 0xC3 or 0x67 not in mem or 0x68 not in mem:
+            raise LayoutError("driver font backing requires the linked NMI vector")
+        for address in range(0x66, 0x69):
+            result[start + address] = mem[address]
+    return result
+
+
+def driver_link_generation(artifacts):
+    """Identify the exact checked executable and map, independent of filenames."""
+    digests = []
+    for suffix in (".ihx", ".map"):
+        hashes = [value for name, value in artifacts.items() if name.endswith(suffix)]
+        if len(hashes) != 1 or not isinstance(hashes[0], str) or not re.fullmatch("[0-9a-f]{64}", hashes[0]):
+            raise LayoutError(f"checked placement needs one {suffix} artifact identity")
+        digests.append(bytes.fromhex(hashes[0]))
+    return hashlib.sha256(b"KDRV link generation\0" + b"".join(digests)).hexdigest()
+
+
+def check_driver_store(romfs, placement, memory_inc, *, test_omit_console_serial=False):
+    """Verify the exact driver generation, metadata hashes and manifest order.
+
+    The named fault image carries the normal manifest but omits only its
+    console record so that reset reaches the loader's missing-driver branch.
+    """
+    if __package__:
+        from tools import romfspack
+    else:
+        import romfspack
+    try:
+        _, entries = romfspack.parse_image(romfs, romfspack.load_geometry(memory_inc))
+    except romfspack.RomfsError as error:
+        raise LayoutError(f"invalid checked driver store: {error}") from error
+    generation = driver_link_generation(placement["artifacts"])
+    if placement.get("driver_generation") != generation:
+        raise LayoutError("driver generation does not identify the checked linked image")
+    expected_trailer = bytes.fromhex(generation)
+    records = [entry for entry in entries if entry["flags"] == romfspack.FLAG_MOD]
+    for entry in records:
+        if entry["payload"][-DRIVER_GENERATION_SIZE:] != expected_trailer:
+            raise LayoutError(f"{entry['name']}: recovery driver generation differs from the checked linked image")
+    expected_modules = placement["driver_blobs"]
+    if test_omit_console_serial:
+        systems = {name for name in placement["inputs"] if name.startswith("systems/")}
+        if systems != {"systems/console-serial-missing.json"} or "console-serial.mod" not in expected_modules:
+            raise LayoutError("console omission requires the checked console-serial-missing test system")
+        expected_modules = {name: value for name, value in expected_modules.items()
+                            if name != "console-serial.mod"}
+        if any(entry["name"].lower() == "console-serial.mod" for entry in entries):
+            raise LayoutError("missing-console fixture recovery must omit console-serial.mod")
+    modules = {entry["name"]: hashlib.sha256(entry["payload"]).hexdigest() for entry in records}
+    if modules != expected_modules:
+        raise LayoutError("recovery driver bindings do not match the checked linked image")
+    manifest = next((entry for entry in entries if entry["name"] == "drivers.man"), None)
+    expected = b"".join((name + ".mod").encode("ascii").ljust(romfspack.NAME_SIZE, b"\0")
+                        for name in placement["driver_order"])
+    if manifest is None or manifest["flags"] != romfspack.FLAG_DATA or manifest["payload"] != expected:
+        raise LayoutError("recovery driver manifest differs from the checked selection")
+
+
+def pack(ihx_text, map_text, romfs, memory_inc, *, placement=None,
+         test_omit_console_serial=False):
+    """Build a physical ROM from a checked link and a recovery store.
+
+    The placement receipt must identify both linked inputs. The vectors,
+    assigned ROM backing, and recovery extent are validated before the
+    image is returned. ROM holes retain FFh. The missing-console flag
+    admits only the checked omission fixture. Layout errors are raised
+    without writing files.
+
+    Implementation walkthrough:
+    1. Authenticate the placement and validate the selected store and vectors.
+    2. Apply checked physical backing for every emitted byte.
+    3. Validate and append the recovery store in its own ROM extent.
+    """
+    # Phase 1: Authenticate the link and check the reset/syscall/IRQ vectors.
     lay = layout(memory_inc)
     if lay["KOS_ROMFS_WINDOW_SIZE"] != SYSTEM_PAGE:
         raise LayoutError("the store window is one 8 KiB page")
-    sets = lay["KOS_COLD_SETS"]
-    mem = parse_ihx(ihx_text, top=sets * 0x10000)
+    if placement is None or placement.get("format") != "kos-kernel-check/1":
+        raise LayoutError("image packing requires a complete checked placement receipt")
+    for suffix, content in ((".ihx", ihx_text), (".map", map_text)):
+        hashes = [value for name, value in placement["artifacts"].items() if name.endswith(suffix)]
+        if hashes != [hashlib.sha256(content.encode()).hexdigest()]:
+            raise LayoutError(f"checked placement does not identify this {suffix} artifact")
+    if (test_omit_console_serial or placement.get("driver_order") or
+            placement.get("driver_blobs") or placement.get("driver_generation")):
+        check_driver_store(romfs, placement, memory_inc,
+                           test_omit_console_serial=test_omit_console_serial)
+    mem = parse_ihx(ihx_text, top=0x100000)
     symbols = parse_map_symbols(map_text)
     verify_rst30_stub(mem, symbols)
     verify_im2_guard(mem, symbols)
@@ -356,46 +382,13 @@ def pack(ihx_text, map_text, romfs, memory_inc):
         raise LayoutError("reset vector must begin with DI")
     if symbols.get("_kos_rst30_end") != RST30_VECTOR + 3:
         raise LayoutError("RST 30h vector must be exactly 3 bytes")
-    # Phase 2: Place sorted linked addresses in owned physical ROM pages.
-    loaded = {0, lay["KOS_DAT_COPY_DST_ENTRY"] + 1}
-    loaded |= set(range(lay["KOS_NUCLEUS_FIRST_ENTRY"],
-                        lay["KOS_NUCLEUS_FIRST_ENTRY"] +
-                        lay["KOS_NUCLEUS_ENTRIES"]))
-    # Cold set n >= 1 links at n * 10000h + its logical address in the
-    # cold entries; its ROM pages follow set 0's.
-    cold = lay["KOS_COLD_FIRST_ENTRY"]
+
+    # Phase 2: Place linked bytes in their assigned physical pages.
     image = bytearray(b"\xFF" * lay["KOS_ROM_IMAGE_SIZE"])
-    rom_pages = set()
-    for addr in sorted(mem):
-        index, logical = addr >> 16, addr & 0xFFFF
-        page = logical // SYSTEM_PAGE
-        if index == 0:
-            if page not in loaded:
-                raise LayoutError("linked byte at %04Xh in logical page %d, "
-                                  "which the image does not load"
-                                  % (addr, page))
-            rom = addr
-        else:
-            if page not in (cold, cold + 1):
-                raise LayoutError("cold set %d byte at %05Xh outside the "
-                                  "cold entries" % (index, addr))
-            rom = (lay["KOS_COLD_FIRST_ROM_PAGE"] + 2 * index +
-                   page - cold) * SYSTEM_PAGE + (logical % SYSTEM_PAGE)
-        rom_pages.add(rom // SYSTEM_PAGE)
-        image[rom] = mem[addr]
-    if max(rom_pages) >= lay["KOS_ROM_IMAGE_PAGES"]:
-        raise LayoutError("the linked image reaches ROM page %02Xh, past "
-                          "its %d pages" % (max(rom_pages),
-                                            lay["KOS_ROM_IMAGE_PAGES"]))
-    # Phase 3: Ensure cold-set ROM pages belong to the copy-window slots.
-    for index in range(1, sets):
-        first = lay["KOS_COLD_FIRST_ROM_PAGE"] + 2 * index
-        if first < lay["KOS_DAT_COPY_SRC_ENTRY"] or \
-                first + 1 > lay["KOS_DAT_COPY_DST_ENTRY"]:
-            raise LayoutError("cold set %d's ROM pages %02Xh-%02Xh are "
-                              "not the copy windows' free pages"
-                              % (index, first, first + 1))
-    # Phase 4: Validate the recovery extent before touching its destination.
+    for address, value in placed_rom_bytes(mem, placement, lay).items():
+        image[address] = value
+
+    # Phase 3: Bound and copy the recovery extent.
     if not romfs:
         raise LayoutError("recovery.romfs is empty")
     if len(romfs) < ROMFS_HEADER_SIZE:
@@ -410,7 +403,6 @@ def pack(ihx_text, map_text, romfs, memory_inc):
     if len(romfs) > capacity:
         raise LayoutError("recovery store is %d bytes, capacity %d"
                           % (len(romfs), capacity))
-    # Phase 5: Copy recovery bytes and return immutable image/facts.
     image[first:first + len(romfs)] = romfs
     return bytes(image), {
         "image_bytes": len(mem),
@@ -422,25 +414,28 @@ def pack(ihx_text, map_text, romfs, memory_inc):
     }
 
 
-# Contract: argv contains exactly five path strings: IHX, map, recovery, output,
-# memory include. Return 2 for arity, 1 for LayoutError, 0 after publication.
+# Contract: argv contains the IHX, map, recovery, output, memory include,
+# and checked placement paths, optionally followed by the missing-console flag. Return 2 for arity, 1 for LayoutError, 0 after publication.
 # Read/JSON/key errors propagate. Build image and ledger before writing output;
 # output BIN is written before sibling .common.json, so a later failure can leave
 # a new BIN with old/missing ledger. Writes are neither atomic nor rolled back.
-# The usage docstring is runtime output and stays byte-exact.
 def pack_cli(argv):
     """pack_image.py <ihx> <map> <recovery.romfs> <out.bin>
-    <memory.inc>"""
+    <memory.inc> <checked-placement.json> [--test-omit-console-serial]"""
     # Phase 1: Admit positional paths, then prepare full image and ledger before writes.
-    if len(argv) != 5:
+    test_omit_console_serial = len(argv) == 7 and argv[6] == "--test-omit-console-serial"
+    if len(argv) != 6 and not test_omit_console_serial:
         print(pack_cli.__doc__, file=sys.stderr)
         return 2
-    ihx_path, map_path, romfs_path, out_path, memory_inc = argv
+    ihx_path, map_path, romfs_path, out_path, memory_inc = argv[:5]
     try:
-        image, facts = pack(Path(ihx_path).read_text(),
-                                Path(map_path).read_text(),
-                                Path(romfs_path).read_bytes(), memory_inc)
-        ledger = common_symbol_ledger(Path(map_path).read_text())
+        placement = json.loads(Path(argv[5]).read_text())
+        map_file = Path(map_path)
+        map_text = map_file.read_text()
+        image, facts = pack(Path(ihx_path).read_text(), map_text, Path(romfs_path).read_bytes(),
+                            memory_inc, placement=placement,
+                            test_omit_console_serial=test_omit_console_serial)
+        ledger = common_symbol_ledger(map_text, object_directory=map_file.parent)
     except LayoutError as exc:
         print("pack_image.py: layout error: %s" % exc, file=sys.stderr)
         return 1
@@ -451,6 +446,8 @@ def pack_cli(argv):
     # Phase 3: Report accepted byte/hash/placement facts after both writes.
     print("pack_image.py: %d bytes, sha256 %s"
           % (len(image), hashlib.sha256(image).hexdigest()))
+    if test_omit_console_serial:
+        print("pack_image.py: intentional boot refusal fixture, console-serial.mod omitted")
     print("pack_image.py: romfs %d bytes in ROM pages %02Xh-%02Xh "
           "(capacity %d)" % (facts["romfs_bytes"], facts["romfs_first_page"],
                              facts["romfs_last_page"],
@@ -464,7 +461,7 @@ def pack_cli(argv):
 
 
 def main(argv):
-    """Pack the five input/output paths after the program name; return CLI status."""
+    """Pack the checked ROM image from command-line paths and return CLI status."""
     return pack_cli(argv[1:])
 
 

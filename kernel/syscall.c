@@ -13,6 +13,8 @@
 #include "kos/rt.h"
 #include "memory.h"
 #include "kernel/syscall/rt.h"
+#include "kernel/syscall/service.h"
+#include "kernel/memory/view.h"
 #include "kernel.h"
 #include "kos/syscall.h"
 #include "kos/ipc.h"
@@ -25,6 +27,7 @@
 #include "kernel/ipc/ipc.h"
 #include "kernel/memory/pages.h"
 #include "kernel/vfs/vfs.h"
+#include "kernel/vfs/nucleus_policy.h"
 
 #include "kernel/irq/irq_private.h"
 
@@ -158,6 +161,7 @@ uint8_t kos_syscall_buffer_ok(uint16_t addr, uint16_t len)
 	return len <= (uint16_t)(KOS_USER_BUFFER_END - addr);
 }
 
+
 /**
  * Decode two-byte exit status from valid caller block and terminate via
  * process_exit. Invalid block terminates with KOS_EFAULT rather than
@@ -231,7 +235,8 @@ static void syscall_reboot(void)
 	 * (KOS_EIO).
 	 */
 	struct kos_ipc_frame frame;
-	uint8_t ioc = vfs_ns_publication_endpoint("/ioc");
+	int publication = kos_vfs_invoke(KOS_VFS_POLICY_ENDPOINT, (uint16_t)"/ioc");
+	uint8_t ioc = publication > 0 ? (uint8_t)publication : 0u;
 
 	if (ioc == 0u) {
 		syscall_error(KOS_ENODEV);
@@ -247,44 +252,65 @@ static void syscall_reboot(void)
 }
 
 /**
- * Preflight argument block/current VFS phase/depth/gate-frame capacity and
- * tail before allocating. Hold path workspace only through
- * normalization/preparation, release it before parent suspension. Translate
- * container refusals to EINVAL, NOSPACE to ENOSPC and BOARD to EBOARD;
- * errors pass through. Successful child exit publishes status after restored
- * continuation, with no provider/workspace lifetime spanning launch.
+ * Prepare one child for a validated caller block. VFS owns the normalized
+ * path and workspace for the duration of the restoring policy call.
+ * The temporary request ends with this frame, before parent suspension.
  *
  * Implementation walkthrough:
- * 1. Refuse malformed arguments/phase/depth/oversize continuation before resource
- * allocation.
- * 2. Validate optional tail length and caller-map range before preparing startup
- * data.
- * 3. Hold path workspace through normalization and preparation, then release
- * before
- * suspension.
- * 4. Publish exact error translation after prepare rollback; no child is launched
- * on
- * refusal.
- * 5. Suspend only with provider/source/workspace lifetimes ended; publish child
- * status on resume.
+ * 1. Validate the optional tail before the loader can acquire pages.
+ * 2. Stage the VFS request and return its status. Only the prepared
+ *    child description survives this call.
+ */
+static int syscall_exec_prepare(uint16_t block, uint8_t pid,
+				struct process_child *child)
+{
+	struct kos_vfs_prepare_request request;
+	uint16_t args = read_le16((const uint8_t *)(block + 4));
+	uint16_t args_length = read_le16((const uint8_t *)(block + 6));
+
+	/* Phase 1: Validate the optional tail. A zero length ignores its pointer. */
+	if (args_length > KOS_STARTUP_TAIL_MAX ||
+	    (args_length != 0 && !kos_syscall_buffer_ok(args, args_length))) {
+		return -KOS_EINVAL;
+	}
+	if (kos_system_scopes_active() != 0u) {
+		return -KOS_EBUSY;
+	}
+	/* Phase 2: VFS binds and loads the file with its prepared CODE visible.
+	 * Provider IPC and the restoring VFS gate preserve the caller context.
+	 */
+	request.child = child;
+	request.path = (const char *)read_le16((const uint8_t *)block);
+	request.path_length = read_le16((const uint8_t *)(block + 2));
+	request.parent = pid;
+	request.args = args;
+	request.args_length = args_length;
+	return kos_vfs_invoke(KOS_VFS_POLICY_PREPARE_USER, (uint16_t)&request);
+}
+
+/**
+ * Preflight caller block, VFS readiness, depth and continuation size. Translate
+ * preparation refusals to the public errors and publish child status after
+ * resuming the parent.
+ *
+ * Implementation walkthrough:
+ * 1. Refuse invalid block, phase, depth or continuation before allocation.
+ * 2. Prepare through a temporary frame and report any refusal.
+ * 3. Launch after loader and VFS lifetimes end, then publish the child's
+ *    status when its exit resumes this frame.
  */
 static void syscall_exec(uint16_t block)
 {
 	struct process_child child;
 	uint8_t pid = process_current_pid();
-	uint16_t len;
-	uint16_t args;
-	uint16_t args_length;
 	int result;
 
-	/* Phase 1: Refuse malformed arguments/phase/depth/oversize continuation before
-	 * resource allocation.
-	 */
+	/* Phase 1: Preflight without acquiring a child slot or pages. */
 	if (!block_ok(block, 8)) {
 		syscall_error(KOS_EINVAL);
 		return;
 	}
-	if (pid >= PROCESS_TABLE_SIZE || vfs_phase() != VFS_PHASE_READY) {
+	if (pid >= PROCESS_TABLE_SIZE || kos_vfs_invoke(KOS_VFS_POLICY_PHASE, 0u) != VFS_PHASE_READY) {
 		syscall_error(KOS_EBUSY);
 		return;
 	}
@@ -297,51 +323,13 @@ static void syscall_exec(uint16_t block)
 		syscall_error(KOS_EBUSY);
 		return;
 	}
-	len = kos_process_continuation_size();
-	if (len > KOS_EXEC_FRAME_SAVE - KOS_EXEC_FRAME_SLACK) {
+	if (kos_process_continuation_size() >
+	    KOS_EXEC_FRAME_SAVE - KOS_EXEC_FRAME_SLACK) {
 		syscall_error(KOS_EBUSY);
 		return;
 	}
-	/*
-	 * The argument tail is validated before any allocation: a length
-	 * over the startup-block maximum, or a buffer outside the caller
-	 * window, is EINVAL with nothing allocated.  A zero length means no
-	 * arguments and the pointer is ignored.
-	 */
-	/* Phase 2: Validate optional tail length and caller-map range before preparing
-	 * startup data.
-	 */
-	args = read_le16((const uint8_t *)(block + 4));
-	args_length = read_le16((const uint8_t *)(block + 6));
-	if (args_length > KOS_STARTUP_TAIL_MAX ||
-	    (args_length != 0 &&
-	     !kos_syscall_buffer_ok(args, args_length))) {
-		syscall_error(KOS_EINVAL);
-		return;
-	}
-	/*
-	 * The caller's path is staged in the VFS workspace's path view by
-	 * the namespace family's own gate (`object_normalize_path`, exactly
-	 * what `bind` uses): the address travels to a driver-domain provider in
-	 * the bind frame, and a provider reads it while the window shows
-	 * its own page0, so it must name fixed core - never the cold half
-	 * for provider visibility. The loader reads the bound FILE through direct
-	 * page-list descriptors or ROMFS page copy, and never touches workspace.
-	 */
-	/* Phase 3: Hold path workspace through normalization and preparation, then
-	 * release before suspension.
-	 */
-	vfs_ws_enter(VFS_WS_VIEW_PATH);
-	result = object_normalize_path(read_le16((const uint8_t *)block),
-				       read_le16((const uint8_t *)(block + 2)));
-	if (result == 0) {
-		result = process_prepare(VFS_WS_NORM_A, pid, args,
-					 args_length, &child);
-	}
-	vfs_ws_leave(VFS_WS_VIEW_PATH);
-	/* Phase 4: Publish exact error translation after prepare rollback; no child is
-	 * launched on refusal.
-	 */
+	/* Phase 2: Prepare and report any refusal after the helper returns. */
+	result = syscall_exec_prepare(block, pid, &child);
 	if (result != 0) {
 		/*
 		 * Malformed containers (EXE_EXEC_ERR_* <= -0x20) are EINVAL
@@ -362,56 +350,60 @@ static void syscall_exec(uint16_t block)
 								(uint16_t)result))));
 		return;
 	}
-	/* Phase 5: Suspend only with provider/source/workspace lifetimes ended; publish
-	 * child status on resume.
-	 */
+	/* Phase 3: Suspend with the preparation frame gone. */
 	process_launch(&child);
 	syscall_success(process_last_status);
 }
 
 /**
+ * Forward a captured XMEM selector and its caller page-zero block through
+ * the native manager. The syscall result remains owned by the selected
+ * public body, except when admission fails before a body can execute.
+ */
+static void syscall_xmem(uint8_t number, uint16_t block)
+{
+	struct kos_xmem_system_request request;
+	int result;
+
+	request.op = KOS_XMEM_MANAGER_DISPATCH;
+	request.view = number;
+	request.offset = block;
+	result = kos_xmem_system_invoke(&request);
+	if (result != 0) {
+		syscall_error((uint8_t)-result);
+	}
+}
+
+/**
  * Serialized fixed-core dispatcher for gate-owned request/result globals.
- * Discard abandoned cold software frames at outermost entry and publish
- * ENOSYS default before family routing. Each cold target is entered through a
- * generated fixed veneer; target pointers and borrowed state must survive
- * remaps. Returning bodies publish results; valid exit/event
- * return/personality paths may abandon this call. No local SP or IFF
- * restoration.
+ * Publish ENOSYS before family routing. The manager balances its admitted
+ * CODE and DATA scopes before returning. Other returning bodies publish
+ * results; valid exit, event return and personality can abandon this call.
+ * SP and interrupt restoration belong to the assembly crossing.
  *
  * Implementation walkthrough:
- * 1. Discard abandoned cold frames only at fixed outermost dispatcher entry.
- * 2. Install default refusal before any family or individual dispatch.
- * 3. Select object and XMEM families through fixed veneers to their owning cold
- * sets.
- * 4. Dispatch remaining individual bodies; successful nonreturning transitions
- * abandon this frame.
+ * 1. Install default refusal before any family or individual dispatch.
+ * 2. Route the object family and invoke the admitted XMEM manager.
+ * 3. Dispatch remaining bodies, including the nonreturning transitions.
  */
 void kernel_syscall_dispatch(void)
 {
-	/*
-	 * The dispatcher is fixed code and the outermost nucleus frame of
-	 * the call: each body is reached through its cold set's veneer
-	 * (kernel/memory/cold_call.asm), and a body that left without
-	 * returning (an event return, an exit) left its frame behind.
-	 */
-	/* Phase 1: Discard abandoned cold frames only at fixed outermost dispatcher
-	 * entry.
-	 */
-	kos_cold_reset();
-	/* Default: an unassigned number returns KOS_ENOSYS. */
-	/* Phase 2: Install default refusal before any family or individual dispatch. */
+	/* Phase 1: The default for an unassigned selector is ENOSYS. */
 	syscall_error(KOS_ENOSYS);
 
 	/*
 	 * Object and namespace family (06h-0Bh): bind, call,
 	 * unbind, ns_enum, chdir, getcwd.
 	 */
-	/* Phase 3: Select object and XMEM families through fixed veneers to their owning
-	 * cold sets.
+	/* Phase 2: Route the object family and admit the XMEM manager.
 	 */
 	if (kos_syscall_number >= KOS_SYSCALL_BIND &&
 	    kos_syscall_number <= KOS_SYSCALL_GETCWD) {
-		kos_object_dispatch(kos_syscall_number, kos_syscall_args);
+		int result = kos_vfs_invoke(kos_syscall_number, kos_syscall_args);
+
+		if (result != 0) {
+			syscall_error((uint8_t)-result);
+		}
 		return;
 	}
 
@@ -422,17 +414,17 @@ void kernel_syscall_dispatch(void)
 	 */
 	if (kos_syscall_number >= KOS_SYSCALL_XMEM_ALLOC &&
 	    kos_syscall_number <= KOS_SYSCALL_SEG_INFO) {
-		kos_xmem_dispatch(kos_syscall_number, kos_syscall_args);
+		syscall_xmem(kos_syscall_number, kos_syscall_args);
 		return;
 	}
 	/* The view calls (2Eh-2Fh) are the family's too on. */
 	if (kos_syscall_number == KOS_SYSCALL_VIEW_PREPARE ||
 	    kos_syscall_number == KOS_SYSCALL_VIEW_RELEASE) {
-		kos_xmem_dispatch(kos_syscall_number, kos_syscall_args);
+		syscall_xmem(kos_syscall_number, kos_syscall_args);
 		return;
 	}
 
-	/* Phase 4: Dispatch remaining individual bodies; successful nonreturning
+	/* Phase 3: Dispatch remaining individual bodies; successful nonreturning
 	 * transitions abandon this frame.
 	 */
 	switch (kos_syscall_number) {
@@ -448,39 +440,26 @@ void kernel_syscall_dispatch(void)
 	case KOS_SYSCALL_REBOOT:
 		syscall_reboot();
 		break;
-	case KOS_SYSCALL_NOTIFY:
-		kos_event_notify(kos_syscall_args);
-		break;
 	case KOS_SYSCALL_EVENT_RETURN:
 		kos_event_return();
 		break;
-	case KOS_SYSCALL_DIAG_MEM_READ:
-		kos_diag_mem_read(kos_syscall_args);
-		break;
-	case KOS_SYSCALL_DIAG_MEM_WRITE:
-		kos_diag_mem_write(kos_syscall_args);
-		break;
-	case KOS_SYSCALL_DIAG_IO_IN:
-		kos_diag_io_in(kos_syscall_args);
-		break;
-	case KOS_SYSCALL_DIAG_IO_OUT:
-		kos_diag_io_out(kos_syscall_args);
-		break;
-	case KOS_SYSCALL_DIAG_SYSTEM_INFO:
-		kos_diag_system_info(kos_syscall_args);
-		break;
-	case KOS_SYSCALL_RT_REGISTER:
-		kos_rt_register(kos_syscall_args);
-		break;
-	case KOS_SYSCALL_RT_RELEASE:
-		kos_rt_release();
-		break;
-	case KOS_SYSCALL_RT_INFO:
-		kos_rt_info(kos_syscall_args);
-		break;
 	case KOS_SYSCALL_PERSONALITY:
-		kos_personality_enter(kos_syscall_args);
+	case KOS_SYSCALL_NOTIFY:
+	case KOS_SYSCALL_DIAG_MEM_READ:
+	case KOS_SYSCALL_DIAG_MEM_WRITE:
+	case KOS_SYSCALL_DIAG_IO_IN:
+	case KOS_SYSCALL_DIAG_IO_OUT:
+	case KOS_SYSCALL_DIAG_SYSTEM_INFO:
+	case KOS_SYSCALL_RT_REGISTER:
+	case KOS_SYSCALL_RT_RELEASE:
+	case KOS_SYSCALL_RT_INFO: {
+		int result = kos_service_invoke(kos_syscall_number, kos_syscall_args);
+
+		if (result != 0) {
+			syscall_error((uint8_t)-result);
+		}
 		break;
+	}
 	default:
 		break;
 	}

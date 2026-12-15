@@ -8,11 +8,11 @@ A device service is a persistent part of the system, but it does not have to occ
 
 This architecture is particularly useful on a machine whose peripherals have stateful interfaces. A video controller has a current mode and register state; a storage controller has outstanding command and file contexts; a keyboard has queued input. It would be wasteful for each application to discover, initialize and maintain all of those devices. Equally, making every pixel or byte of direct output a nucleus operation would consume CPU time and resident memory. KonaOS therefore combines a small routing and ownership mechanism with coarse-grained service operations and negotiated direct access where appropriate.
 
-The separation into a nucleus and resident driver domain is an execution boundary, not a security boundary. All code is trusted. A driver can rely on the nucleus to resolve a caller's buffers and restore its mapping, while the application can rely on the driver to implement the protocol without knowing the physical pages or ports used internally.
+The separation into a nucleus and prepared driver views is an execution boundary, not a security boundary. All code is trusted. A driver can rely on the nucleus to resolve a caller's buffers and restore its mapping, while the application can rely on the driver to implement the protocol without knowing the physical pages or ports used internally.
 
-## Calling into the domain
+## Calling a driver
 
-The nucleus routes typed process handles to endpoints/object ids. Driver code executes with physical domain pages mapped at system entries 3–6, with fixed/common callbacks still available. Descriptor copies resolve the captured current caller map. Exclusive device handles authorize direct SDK port paths; they do not assign a fixed physical bank.
+The nucleus routes typed process handles to endpoints/object ids. Driver CODE executes at system entries 3–4 with its declared DATA visible at entries 5–6. Fixed and common callbacks remain available. Descriptor copies resolve the captured current caller map. Exclusive device handles authorize direct SDK port paths; they do not assign a fixed physical bank.
 
 ### From a publication to a running endpoint
 
@@ -35,7 +35,7 @@ sequenceDiagram
     Process->>Kernel: CALL handle
     Kernel->>Kernel: Resolve endpoint and instance
     Kernel->>Kernel: Capture caller buffer and save mapping
-    Kernel->>Driver: Install domain and dispatch
+    Kernel->>Driver: Enter prepared bindings and dispatch
     Note over Driver: Call dependency as needed<br/>Copy or borrow caller buffer
     Driver-->>Kernel: Result
     Kernel->>Kernel: Restore caller context
@@ -45,7 +45,7 @@ sequenceDiagram
     Note over Driver: Restore device policy
 ```
 
-The outermost invocation uses the fixed driver stack. Entries 3–6 of the system map expose the hot driver domain, temporarily displacing cold nucleus code and ordinary copy windows. Nested driver calls can retain the appropriate driver environment. This shared domain permits a filesystem driver and its transport dependency to work together without treating their persistent state as application memory.
+The outermost invocation uses the fixed driver stack. System entries 3–4 hold the current CODE view. Entries 5–6 hold the required DATA views. Nested driver calls can retain canonical state across CODE changes.
 
 A nested invocation is still a distinct IPC operation with its own frame and lifetime. The kernel must be able to distinguish the returning inner call's temporary resources from those belonging to the outer invocation. A driver with a single scratch buffer cannot safely call back into its own endpoint simply because its instructions remain mapped; the endpoint's reentrancy declaration and depth limit establish which call patterns are supported.
 
@@ -75,7 +75,7 @@ Nonreentrant active endpoints refuse recursion unless declared reentrant. Nested
 
 ### Why the descriptor is not a pointer
 
-A caller may have an extended-memory view open when it requests a transfer. Consider a caller passing a 32-byte destination at `9FF0h`. Sixteen bytes lie at the end of one logical page, and sixteen at the beginning of the next. Neither page need be the corresponding primary page of the process, and the two physical pages need not be contiguous. After the driver domain is selected, the numeric address `9FF0h` may name driver data.
+A caller may have an extended-memory view open when it requests a transfer. Consider a caller passing a 32-byte destination at `9FF0h`. Sixteen bytes lie at the end of one logical page, and sixteen at the beginning of the next. Neither page need be the corresponding primary page of the process, and the two physical pages need not be contiguous. Once the driver CODE view is selected, the numeric address `9FF0h` belongs to that view. The captured descriptor still names the caller’s physical pages.
 
 The nucleus resolves this problem before the crossing. It captures the actual caller map and a bounded span in a descriptor. A driver receives a descriptor identity rather than an unrestricted pointer. When it wants to return bytes, the fixed callback checks that the descriptor is live, permits output, and covers the requested range. It resolves the first sixteen bytes against one physical entry and the rest against the next. The copy code performs the transfer without requiring the application map to be active and restores the driver windows before returning to it.
 
@@ -120,11 +120,11 @@ A command reply can admit one bulk phase only when the request class supports it
 |---|---|---|---|
 | `KIOC_OP_COMMAND` | 0 | `arg0` request type, `arg1` DATA length (0-24), `payload` DATA | 0; reply: `arg0` type, `arg1` DATA length, `payload[0..1]` reply-frame address, `payload[2]` STATUS |
 | `KIOC_OP_REPLY` | 1 | desc out, offset, length | bytes copied from the stored reply |
-| `KIOC_OP_BULK_READ` | 2 | `arg1` length (1-512); desc out, or `payload[0..1]` a hot-tier buffer of the caller's | the length |
-| `KIOC_OP_BULK_WRITE` | 3 | `arg1` length (1-512); desc in, or `payload[0..1]` a hot-tier buffer of the caller's | the length |
+| `KIOC_OP_BULK_READ` | 2 | `arg1` length (1-512); desc out, or `payload[0..1]` a buffer in the calling driver’s admitted mapping | the length |
+| `KIOC_OP_BULK_WRITE` | 3 | `arg1` length (1-512); desc in, or `payload[0..1]` a buffer in the calling driver’s admitted mapping | the length |
 | `KIOC_OP_STATUS` | 4 | — | the semantic status word (`KIOC_STATUS_*`) |
 | `KIOC_OP_READY` | 5 | — | 1 when the link is up and no recovery is pending |
-| `KIOC_OP_COMMAND_READ` | 6 | as `KIOC_OP_COMMAND` with DATA 0-20, `payload[20..21]` the capacity, `payload[22..23]` the buffer: a hot-tier buffer of the caller's, or inside the live lend (`borrowed`) | the bulk length, 0 when the reply admitted no bulk phase; the READY is refused (`-KOS_EINVAL`, the link recovers before the next command) unless it admits at most the capacity into that buffer and echoes the request's DATA 2-5 (the FS2 offset) at its DATA 4-7, all checked before the first payload byte is stored |
+| `KIOC_OP_COMMAND_READ` | 6 | as `KIOC_OP_COMMAND` with DATA 0-20, `payload[20..21]` the capacity, `payload[22..23]` the buffer: a buffer in the calling driver’s admitted mapping, or inside the live lend (`borrowed`) | the bulk length, 0 when the reply admitted no bulk phase; the READY is refused (`-KOS_EINVAL`, the link recovers before the next command) unless it admits at most the capacity into that buffer and echoes the request's DATA 2-5 (the FS2 offset) at its DATA 4-7, all checked before the first payload byte is stored |
 | `KIOC_OP_RT_CLOCK` | 7 | `arg1` rate in Hz, 0 stops | 0; `-KOS_EINVAL` without the `/dev/rtclock` hold or for a rate the controller refuses, `-KOS_ENOTSUP` for firmware without the RT clock |
 
 #### The IOC as a transport
@@ -243,36 +243,17 @@ SOUND has a different need: it must communicate register updates to a finite set
 
 IOC-FAT translates FILE cursor operations and FS namespace requests into controller commands. Cached block and path entries persist across individual calls. A bulk READY authorizes movement of bytes, while a matching write completion establishes the transport result. Provider-level position, short counts and errors are reported back through FILE. See the [filesystem protocol tables](filesystem.md#transfer-semantics).
 
-## Domain and cache storage
+## Driver state and cache storage
 
-The shared domain holds up to seven physical pages. Its tier ranges are fixed system-wide; each driver's extents within them are assigned by [`modpack.py`](../tools/modpack.py) from the selected [manifests](../drivers/manifests.md). The packer checks role bounds and overlap rather than giving every driver its own seven-page allocation.
+Each driver has a prepared CODE view and a declared set of canonical DATA dependencies. The primary object holds persistent driver state, including the display renderer's private stack and console state. The IOCFAT listing memo lives in the extension object and requires the second DATA view. Both objects can remain active while a nested call selects another CODE group. The transport can return a pointer into its canonical DATA object. Its bytes remain usable while that object is visible and the transport has not reused the reply buffer.
 
-| Role | Domain logical range | Allocation |
-|---|---|---|
-| Hot code/data | `6000h–DFFFh` (32 KiB) | Shared among resident drivers; I/O extents occupy part of this tier |
-| I/O buffers | `8000h–BFFFh` | Restricted subrange of the hot tier, not extra storage |
-| Boot and bulk | `0000h–5FFFh` (24 KiB) | Lower tier shared with mapped extents; boot and bulk are placed around those extents |
-| Mapped data | `0100h–1FFFh` (7936 bytes) | Restricted subrange of the lower tier, exposed through page zero for a mapped span |
-
-See [memory budgets](memory.md#linked-budgets) and [driver manifests](../drivers/manifests.md) for role declarations and allocation inputs. The [residency configuration](../config/residency.json) specifies nucleus regions, driver-reachable callbacks and stack/remap constraints; it does not assign per-driver extents.
-
-Call frames retain endpoint owner, caller identity and descriptor data. Outermost calls use the fixed driver stack; nested calls retain the appropriate driver context/stack. Driver-side copies can use a nucleus fixed copy stack while system windows change.
-
-IOCFAT reserves a fixed cache capacity of 32 × 512-byte blocks plus 8 × 128-byte path records. These are driver-defined slot counts, not measured occupancy: the `IOCFAT_CACHE_*` constants in [iocfat.c](../drivers/iocfat/iocfat.c) describe the layout reserved by [iocfat_cache.asm](../drivers/iocfat/iocfat_cache.asm). Changing that capacity requires changing the driver layout; filling or evicting cache entries does not resize it.
-
-V9958 mapped font/cache data is driver-owned; CONSOLE/TUI/graphics each maintain separate logical/physical state. Holding exclusive VIDEO/SOUND/SERIAL changes ownership, not the lifetime of arbitrary application buffers.
-
-### Persistent storage does not mean continuously visible storage
-
-The driver layout is built around several roles. Hot code and data remain accessible throughout ordinary domain execution. Boot-only work can use the lower boot mapping; other lower regions are mapped for specific data or bulk operations. A filesystem block cache is useful across thousands of calls even if its bytes are visible only when a callback maps the relevant region. The nucleus tracks the assigned domain pages throughout these operations rather than allocating a new domain for every request.
-
-The model avoids permanently reserving a copy of every driver's cache or font in the application's address space. The cost is the need for strict residency rules. Any driver path that maps its own lower extent or invokes the fixed copy machinery must preserve the executing instructions, active stack and referenced state. A pointer into an unmapped region is not made safe by the fact that its physical pages are still allocated.
+IOCFAT owns a cache extent of 32 × 512-byte blocks and 8 × 128-byte path records, reached through preserving block copies. The display owns a distinct low extent containing the font and expansion tables. The page-zero span maps this object only during the operation that owns it. The low image includes the common NMI jump. [Memory](memory.md) describes DAT apertures and the private copy stack.
 
 ## Initialization, dispatch and release
 
-Boot copies/zeros admitted module roles, installs endpoint/publication metadata and invokes boot/init. At runtime a process binds a typed object, sends a synchronous frame and optional buffer descriptor, then receives signed protocol status/output. The shim maps the domain and restores prior mappings/stack on return.
+Reset gives the driver objects their linked backing. The recovery loader installs [binding metadata](module-format.md) and invokes initialization. Foreground calls prepare all required DATA before they publish a call owner or enter CODE. The outer call uses the fixed driver stack. Nested calls keep the active stack and restore the predecessor mappings when they return. Calls on a driver-private DATA stack may reuse required DATA that is already mapped. Admission refuses any required DATA change while that stack is live.
 
-Exclusive bind checks conflicts and provider capability; release notifications let a driver restore its console/serial/sound policy. Process teardown performs the same local handle release path. IRQ trampolines preserve interrupted mapping and invoke installed domain handlers without using foreground copy windows. TIMER events accumulate counts for deferred process delivery.
+An IRQ forces its own prepared handler mapping on the ISR stack. It restores the interrupted map and mirror state without consuming foreground activation records. NMI keeps the interrupted mappings. Applications continue to bind typed endpoints and use synchronous protocol frames.
 
 ### Taking over a shared peripheral
 
@@ -294,13 +275,13 @@ Direct port users retain a live exclusive handle and obey the reported backend/p
 
 ## Device and transport failures
 
-IPC can fail after provider output; carried structural errors and negative signed results differ. Borrow-release and IRQ-release helpers do not universally revalidate owner identity. Domain boot/init failure can retain pages/metadata and is fatal for required drivers.
+IPC can fail after provider output; carried structural errors and negative signed results differ. Borrow-release and IRQ-release helpers do not universally revalidate owner identity. Driver boot or init failure can retain pages/metadata and is fatal for required drivers.
 
 Limits that callers must account for include 16-bit driver-span addition wrap, IOC pre-copy staging bounds that remain caller obligations, IOCFAT seek overflow, timer half-range assumptions and HID initialization that latches availability failure. [Audio](snd-sdk.md) and [graphics](gfx-sdk.md) describe further direct-path cleanup/partial-effect limits.
 
 ## Driver budgets
 
-Tier capacities are [memory constraints](memory.md#linked-budgets); descriptor, nesting, staging and provider caches are separate limits. Accepted timing evidence applies only to its named path/configuration. MAME and source review do not prove peripheral wiring, real IRQ/NMI timing or analog output.
+Prepared CODE groups, canonical state and dedicated font and cache pages have [linked capacity limits](memory.md#linked-budgets). Descriptors, nesting, staging and provider caches have their own limits. Accepted timing evidence applies only to its named path/configuration. MAME and source review do not prove peripheral wiring, real IRQ/NMI timing or analog output.
 
 ## Implementation locator
 

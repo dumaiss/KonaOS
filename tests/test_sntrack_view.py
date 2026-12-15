@@ -531,6 +531,8 @@ class TestSNTrackView(GfxReplay):
         data = self.song("night-market")
         song = parse_ztr(data)
         z = self.boot({"SONG.ZTR": data})
+        # Compare the console after its prompt output has finished.
+        self.settle(z, lambda z: z.halted and z.iff1 and z.mapper.dat_bank == 1)
         before = self.snapshot(z)
         ops = []
         since = len(z.glyphs)

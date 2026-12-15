@@ -21,28 +21,28 @@ extern uint8_t irq_kernel_code_end;
  * publishes context before handler under IRQ lock; dispatch runs nonnested
  * with IRQs masked.
  */
-static irq_handler_t handlers[IRQ_SOURCE_COUNT];
+irq_handler_t irq_registry_handlers[IRQ_SOURCE_COUNT];
 /**
  * Borrowed callback contexts paired with handlers. The registrant keeps each
  * context live until release and any synchronous handler has returned;
  * executive does not allocate or free it.
  */
-static void *contexts[IRQ_SOURCE_COUNT];
+void *irq_registry_contexts[IRQ_SOURCE_COUNT];
 /**
  * Wrapping 16-bit count of out-of-range source ids, owned by ISR dispatch;
  * init clears and diagnostics snapshot under IRQ lock.
  */
-static uint16_t unexpected;
+uint16_t irq_registry_unexpected;
 /**
  * Wrapping 16-bit count of valid sources with no handler; increments before
  * platform quiesce. Diagnostics snapshot under IRQ lock.
  */
-static uint16_t unclaimed;
+uint16_t irq_registry_unclaimed;
 /**
  * Most recent dispatcher source id, including invalid ids; initialized to
  * IRQ_SOURCE_COUNT sentinel.
  */
-static irq_source_t last_source;
+irq_source_t irq_registry_last_source;
 
 /**
  * Accept a non-NULL callback address in [KOS_NUCLEUS_BASE,
@@ -64,25 +64,6 @@ static uint8_t handler_is_valid(irq_handler_t handler)
 }
 
 /**
- * Clear callback/context registry and diagnostics before irq_arch_init
- * publishes IM2 and enables IRQs. Initialization requires system mapping and
- * exclusive startup ownership; it is not a preserve-IFF operation.
- */
-void irq_init(void)
-{
-	uint8_t source;
-
-	for (source = 0; source < IRQ_SOURCE_COUNT; ++source) {
-		handlers[source] = (irq_handler_t)0;
-		contexts[source] = (void *)0;
-	}
-	unexpected = 0;
-	unclaimed = 0;
-	last_source = IRQ_SOURCE_COUNT;
-	irq_arch_init();
-}
-
-/**
  * Validate source and fixed-code callback before locking. Publish context
  * before callback while IRQs are masked; occupied slots return IRQ_EBUSY
  * without mutation. Restore the sampled IFF token after either locked path.
@@ -96,11 +77,11 @@ int irq_claim(irq_source_t source, irq_handler_t handler, void *context)
 		return IRQ_EINVAL;
 	}
 	enabled = irq_arch_lock();
-	if (handlers[source] != (irq_handler_t)0) {
+	if (irq_registry_handlers[source] != (irq_handler_t)0) {
 		result = IRQ_EBUSY;
 	} else {
-		contexts[source] = context;
-		handlers[source] = handler;
+		irq_registry_contexts[source] = context;
+		irq_registry_handlers[source] = handler;
 	}
 	irq_arch_unlock(enabled);
 	return result;
@@ -120,11 +101,11 @@ int irq_release(irq_source_t source)
 		return IRQ_EINVAL;
 	}
 	enabled = irq_arch_lock();
-	if (handlers[source] == (irq_handler_t)0) {
+	if (irq_registry_handlers[source] == (irq_handler_t)0) {
 		result = IRQ_ENOENT;
 	} else {
-		handlers[source] = (irq_handler_t)0;
-		contexts[source] = (void *)0;
+		irq_registry_handlers[source] = (irq_handler_t)0;
+		irq_registry_contexts[source] = (void *)0;
 	}
 	irq_arch_unlock(enabled);
 	return result;
@@ -141,18 +122,18 @@ void irq_dispatch(void)
 	irq_source_t source = irq_active_source;
 	irq_handler_t handler;
 
-	last_source = source;
+	irq_registry_last_source = source;
 	if (source >= IRQ_SOURCE_COUNT) {
-		++unexpected;
+		++irq_registry_unexpected;
 		return;
 	}
-	handler = handlers[source];
+	handler = irq_registry_handlers[source];
 	if (handler == (irq_handler_t)0) {
-		++unclaimed;
+		++irq_registry_unclaimed;
 		platform_irq_quiesce(source);
 		return;
 	}
-	handler(contexts[source]);
+	handler(irq_registry_contexts[source]);
 }
 
 /**
@@ -166,12 +147,12 @@ void irq_diag_counters(uint8_t *out)
 	uint16_t snapshot;
 	uint8_t state = irq_arch_lock();
 
-	snapshot = unexpected;
+	snapshot = irq_registry_unexpected;
 	out[0] = (uint8_t)(snapshot & 0xFFu);
 	out[1] = (uint8_t)(snapshot >> 8);
-	snapshot = unclaimed;
+	snapshot = irq_registry_unclaimed;
 	out[2] = (uint8_t)(snapshot & 0xFFu);
 	out[3] = (uint8_t)(snapshot >> 8);
-	out[4] = (uint8_t)last_source;
+	out[4] = (uint8_t)irq_registry_last_source;
 	irq_arch_unlock(state);
 }

@@ -3,7 +3,13 @@
   "name": "boot-missing",
   "drivers": [
     "sio",
-    "console-serial"
+    "ioc",
+    "hid",
+    "v9958",
+    "console-serial",
+    "timer",
+    "joy",
+    "iocfat"
   ],
   "boot": "/system/shell.exe",
   "after_exit": "monitor",

@@ -26,7 +26,6 @@ Run with: `python3 -m unittest tests.test_ns_selftest`.
 import json
 import os
 import re
-import struct
 import sys
 import unittest
 
@@ -34,7 +33,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 
-import mapcheck  # noqa: E402
+import modpack  # noqa: E402
 import romfspack  # noqa: E402
 
 MAKEFILE = os.path.join(ROOT, "Makefile")
@@ -92,7 +91,6 @@ DRIVER_ORDER = ["sio", "console-serial", "nsdev"]
 STORE = ["sio.mod", "console-serial.mod", "nsdev.mod", "drivers.man",
          "monitor.exe", "ns.exe", "nschild.exe"]
 MAN_RECORD = 24
-SPLIT = 0x6000
 
 
 def read(path):
@@ -119,17 +117,13 @@ class TestNsBuildWiring(unittest.TestCase):
         self.assertIn('tests.test_ns_selftest_sim', text)
 
     def test_makefile_selects_the_image_configuration(self):
-        text = read(MAKEFILE)
-        for token in ('vfs_router:kernel/vfs/router.c', 'vfs_dev:kernel/vfs/dev.c',
-                      'vfs_fs:kernel/vfs/fs.c', 'vfs_system:kernel/vfs/system.c',
-                      'object:kernel/syscall/object.c'):
-            self.assertIn(token, text)
         system = json.loads(read(SYSTEM_JSON))
         self.assertEqual(system['drivers'], ['sio', 'console-serial', 'tests/ns/manifests/nsdev'])
         self.assertEqual(system['boot'], '/system/ns.exe')
         self.assertIn('-Itests/target/include', system['cflags'])
-        # The image links the namespace objects cold, in the placement
-        # production will use (config/residency.json cold set0).
+        plan = json.loads(read(os.path.join(IMAGE_SUBDIR, "placement.json")))
+        self.assertEqual(plan["system"], "ns")
+        self.assertEqual(plan["driver_order"], system["drivers"][:2] + ["nsdev"])
 
     def test_client_programs_exist_and_are_wired(self):
         for path in (CLIENT, CHILD, NSDEV, SYSTEM_JSON):
@@ -178,19 +172,16 @@ class TestNsAbi(unittest.TestCase):
 
 
 class TestNsContainers(unittest.TestCase):
-    def test_driver_header_declares_the_flat_plan(self):
+    def test_driver_header_declares_the_native_binding(self):
         text = read(DRIVER_HEADER)
-        # One flat plan per driver image: no ABI version field and no
-        # separate driver section.
         self.assertRegex(text, r"#define MOD_HEADER_SIZE\s+16u")
-        self.assertRegex(text, r"#define MOD_SEGMENT_SIZE\s+12u")
         self.assertRegex(text, r"#define MOD_ENDPOINT_SIZE\s+8u")
         self.assertRegex(text, r"#define MOD_DEPENDENCY_SIZE\s+4u")
         self.assertRegex(text,
                          r"#define MOD_PUBLICATION_SIZE\s+20u")
         self.assertRegex(text,
                          r"#define MOD_MAX_PUBLICATIONS\s+12u")
-        self.assertIn("payload_offset", text)
+        self.assertIn("bulk_size", text)
         self.assertNotIn("MOD_DRIVER_ABI_VERSION", text)
 
     def test_packer_emits_and_validates_the_table(self):
@@ -227,39 +218,16 @@ class TestNsContainers(unittest.TestCase):
         self.assertEqual(data["store"], STORE[4:])
 
     def test_packed_containers_carry_the_table(self):
-        """Decode the image's own containers: the flat header, the four
-        tables in canonical order and every publication row with its
-        host-resolved endpoint number."""
+        """Compare packed publication rows with endpoint order and linked generation."""
+        checked = json.loads(read(os.path.join(IMAGE_SUBDIR, "konaos.checked.json")))
         for name in DRIVER_ORDER:
-            path = os.path.join(MODULE_DIR, "%s.mod" % name)
-            if not os.path.exists(path):
-                self.fail("build-ns-selftest missing; run make "
-                              "ns-selftest")
+            path = os.path.join(MODULE_DIR, name + ".mod")
             with open(path, "rb") as handle:
                 raw = handle.read()
-            self.assertEqual(raw[0:4], b"KMOD", name)
-            segments, endpoints, dependencies, count = struct.unpack_from(
-                "<BBBB", raw, 4)
-            _init, offset, total = struct.unpack_from("<HHH", raw, 8)
-            self.assertEqual(struct.unpack_from("<H", raw, 14)[0], 0, name)
-            self.assertEqual(total, len(raw), name)
-            self.assertLessEqual(segments, 4, name)
-            self.assertLessEqual(endpoints, 8, name)
-            self.assertLessEqual(dependencies, 8, name)
-            self.assertEqual(len(PUBLICATIONS[name]), count, name)
-            self.assertEqual(offset, 16 + 12 * segments + 8 * endpoints +
-                             4 * dependencies + 20 * count, name)
-            rows = []
-            at = 16 + 12 * segments + 8 * endpoints + 4 * dependencies
-            for index in range(count):
-                row = at + index * 20
-                label = raw[row:row + 16].split(b"\x00")[0].decode("ascii")
-                kind, number, obj, flags = struct.unpack_from("<BBBB", raw,
-                                                              row + 16)
-                self.assertEqual(flags, 0, label)
-                self.assertLessEqual(number, 3, label)
-                rows.append((label, kind, number, obj))
-            self.assertEqual(rows, PUBLICATIONS[name], name)
+            self.assertEqual(raw[:4], b"KDRV", name)
+            parsed = modpack.parse_bound(raw, path)
+            self.assertEqual(parsed["generation"], checked["driver_generation"], name)
+            self.assertEqual(parsed["publications"], PUBLICATIONS[name], name)
 
     def test_boot_manifest_matches_the_containers(self):
         """`drivers.man` is the loader's own boot manifest: one 24-byte
@@ -281,55 +249,31 @@ class TestNsContainers(unittest.TestCase):
 
 
 class TestNsResidency(unittest.TestCase):
-    def test_the_three_objects_are_cold_production_code(self):
-        residency = mapcheck.load_residency(RESIDENCY)
-        for name in ('vfs_router', 'vfs_dev', 'vfs_fs', 'vfs_system', 'object'):
-            self.assertIn(name, residency.sets[0])
-            self.assertNotIn(name, residency.fixed)
-
-    def test_production_linker_script_lists_the_namespace(self):
-        text = read(MAKEFILE)
-        for name in ('vfs_router:kernel/vfs/router.c', 'vfs_dev:kernel/vfs/dev.c',
-                     'vfs_fs:kernel/vfs/fs.c', 'vfs_system:kernel/vfs/system.c',
-                     'object:kernel/syscall/object.c', 'vfs_path:kernel/vfs/path.c',
-                     'vfs_handles:kernel/vfs/handles.c', 'vfs_workspace:kernel/vfs/workspace.c'):
-            self.assertIn(name, text)
-
-    def test_production_image_carries_no_namespace_symbol(self):
-        map_path = os.path.join(PROD_SUBDIR, "konaos.map")
-        if not os.path.exists(map_path):
-            self.fail("build/konaos.map missing; run make all")
-        found = symbols(map_path)
-        # The namespace family is linked in the cold half.
-        for name in ("_vfs_ns_bind", "_vfs_ns_file_bind",
-                     "_kos_object_dispatch", "_vfs_ns_enum"):
-            self.assertIn(name, found, name)
-            self.assertGreaterEqual(found[name], SPLIT, name)
-            self.assertLess(found[name], 0xE000, name)
+    def test_namespace_uses_the_same_provider_in_both_images(self):
+        for directory in (PROD_SUBDIR, IMAGE_SUBDIR):
+            plan = json.loads(read(os.path.join(directory, "placement.json")))
+            link = json.loads(read(os.path.join(directory, "konaos.checked.json")))
+            for name in ("vfs_router", "vfs_dev", "vfs_fs", "vfs_system", "object"):
+                self.assertEqual(plan["objects"][name]["place"], "vfs")
+                self.assertTrue(any(owner.startswith(name + ":") and zone == "vfs" and role == "code"
+                                    for owner, (_, size, zone, role) in link["areas"].items()
+                                    if size), name)
 
 
 class TestExecStagesItsPathInFixedCore(unittest.TestCase):
-    """`SYS_EXEC`'s path is provider-facing memory.
+    """The provider sees a stable nucleus workspace across CODE changes."""
 
-    The exec bind hands the path to whichever provider owns the name, and
-    a driver-domain provider dereferences that address while its own window is
-    open, so the staging must be the VFS workspace's path view in the
-    fixed core, never a cold-half `_DATA` buffer (4.2's buffer rule).  `tests/test_hwtest_sim.py` holds the other
-    half: the production replay runs a card program through the monitor.
-    """
-
-    def test_exec_stages_the_path_in_the_workspace_path_view(self):
+    def test_exec_prepares_through_the_vfs_gate_before_launch(self):
+        policy = read(os.path.join(ROOT, "kernel", "vfs", "nucleus_policy.c"))
+        prepare = policy.split("static int prepare_user", 1)[1].split("\n}")[0]
+        self.assertLess(prepare.index("vfs_ws_enter(VFS_WS_VIEW_PATH)"),
+                        prepare.index("process_prepare("))
+        self.assertIn("VFS_WS_NORM_A", prepare)
+        self.assertLess(prepare.index("process_prepare("),
+                        prepare.index("vfs_ws_leave(VFS_WS_VIEW_PATH)"))
         source = read(os.path.join(ROOT, "kernel", "syscall.c"))
-        call = source[source.index("static void syscall_exec"):]
-        call = call[:call.index("\n}\n")]
-        self.assertIn("vfs_ws_enter(VFS_WS_VIEW_PATH)", call)
-        self.assertIn("VFS_WS_NORM_A", call)
-        self.assertLess(call.index("vfs_ws_enter(VFS_WS_VIEW_PATH)"),
-                        call.index("process_prepare("))
-        self.assertLess(call.index("process_prepare("),
-                        call.index("vfs_ws_leave(VFS_WS_VIEW_PATH)"))
-        # Nothing stages a second path buffer beside the workspace.
-        self.assertNotIn("kos_process_path_scratch", source)
+        call = source.split("static void syscall_exec(uint16_t block)", 1)[1].split("\n}")[0]
+        self.assertLess(call.index("syscall_exec_prepare("), call.index("process_launch("))
 
     def test_the_bind_holds_the_path_view_and_nothing_else_does(self):
         source = read(os.path.join(ROOT, "kernel", "process", "exec.c"))
@@ -347,22 +291,12 @@ class TestExecStagesItsPathInFixedCore(unittest.TestCase):
             self.assertNotIn("kos_process_path_scratch",
                              read(os.path.join(ROOT, rel)), rel)
 
-    def test_mapcheck_rejects_the_workspace_in_the_cold_half(self):
-        import subprocess
-        import tempfile
-        from pathlib import Path
-        text = read(os.path.join(PROD_SUBDIR, 'konaos.map'))
-        text, count = re.subn(r'^\s*[0-9A-Fa-f]{8}\s+_vfs_workspace\s+.*$',
-                             '     00006000  _vfs_workspace workspace', text, flags=re.M)
-        self.assertEqual(count, 1)
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'fixture.map'
-            path.write_text(text)
-            result = subprocess.run([sys.executable, os.path.join(ROOT, 'tools/mapcheck.py'),
-                str(path), RESIDENCY, os.path.join(ROOT, 'platform/zephyr80/private/memory.inc'),
-                '--objdir', PROD_SUBDIR], text=True, capture_output=True)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn('_vfs_workspace must lie in the fixed region', result.stderr)
+    def test_the_checked_workspace_has_fixed_backing(self):
+        found = symbols(os.path.join(PROD_SUBDIR, "konaos.map"))
+        checked = json.loads(read(os.path.join(PROD_SUBDIR, "konaos.checked.json")))
+        workspace = found["_vfs_workspace"]
+        self.assertTrue(any(start <= workspace < start + size and zone == "nucleus" and role == "data"
+                            for start, size, zone, role in checked["areas"].values()))
 
 
 class TestNsClient(unittest.TestCase):
@@ -437,13 +371,14 @@ class TestNsImageLayout(unittest.TestCase):
             self.fail("build-ns-selftest missing; run make ns-selftest")
         self.syms = symbols(self.map_path)
 
-    def test_namespace_objects_link_cold(self):
+    def test_namespace_objects_link_into_vfs_code(self):
+        link = json.loads(read(os.path.join(IMAGE_SUBDIR, "konaos.checked.json")))
         for name in ("_vfs_ns_bind", "_vfs_ns_unbind", "_vfs_ns_enum",
                      "_vfs_ns_file_bind", "_vfs_ns_file_dispatch",
                      "_kos_object_dispatch", "_vfs_ns_init"):
             address = self.syms[name]
-            self.assertGreaterEqual(address, SPLIT, name)
-            self.assertLess(address, 0xE000, name)
+            self.assertTrue(any(start <= address < start + size and zone == "vfs" and role == "code"
+                                for start, size, zone, role in link["areas"].values()), name)
         # The stage-3 lookup is gone from every image: the
         # family is the production front end and nothing calls it.
         self.assertNotIn("_ipc_lookup", self.syms)
@@ -453,7 +388,9 @@ class TestNsImageLayout(unittest.TestCase):
         only if the guarded family is the one the dispatcher calls."""
         source = read(os.path.join(ROOT, "kernel", "syscall.c"))
         self.assertNotIn("KOS_NS_HANDLES", source)
-        self.assertIn("kos_object_dispatch(kos_syscall_number", source)
+        self.assertIn("kos_vfs_invoke(kos_syscall_number", source)
+        policy = read(os.path.join(ROOT, "kernel", "vfs", "nucleus_policy.c"))
+        self.assertIn("kos_object_dispatch(selector, argument)", policy)
         self.assertIn("_kos_object_dispatch", self.syms)
         self.assertIn("_vfs_ns_bind", self.syms)
 

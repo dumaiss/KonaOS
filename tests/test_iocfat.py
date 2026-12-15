@@ -42,7 +42,7 @@ MODULE_DIR = os.path.join(ROOT, "drivers", "iocfat")
 MODULE_SRC = os.path.join(MODULE_DIR, "iocfat.c")
 MANIFEST = os.path.join(ROOT, "drivers", "iocfat", "iocfat.json")
 BUILT_MOD = os.path.join(ROOT, "build", "sys", "modules", "iocfat.mod")
-DRIVER_PLAN = os.path.join(ROOT, "build", "sys", "modules", "drivers.plan.json")
+DRIVER_PLAN = os.path.join(ROOT, "build", "konaos.checked.json")
 READ_ASM = os.path.join(ROOT, "drivers", "iocfat", "iocfat_read.asm")
 PRODUCTION = os.path.join(ROOT, "systems", "production.json")
 IMAGE_SYSTEM = os.path.join(ROOT, "systems", "fs.json")
@@ -127,12 +127,11 @@ class TestIocFatSourceLayout(IocFatStaticBase):
         self.assertIsNotNone(match)
         a, b, c, d = (int(group) for group in match.groups())
         self.assertEqual(a * b + c * d, expected)
-        if os.path.exists(BUILT_MOD):
-            with open(BUILT_MOD, "rb") as handle:
-                info = modpack.parse_container(handle.read(), "iocfat.mod")
-            bulk = [segment for segment in info["segments"]
-                    if segment["role"] == "bulk"][0]
-            self.assertEqual(bulk["image_size"] + bulk["bss_size"], expected)
+        report = json.loads(read(DRIVER_PLAN))
+        with open(BUILT_MOD, "rb") as handle:
+            info = modpack.parse_bound(handle.read(), "iocfat.mod")
+        self.assertEqual(info["generation"], report["driver_generation"])
+        self.assertEqual(info["bulk_size"], expected)
         # The path records hold any path the nucleus can hand over.
         self.assertGreaterEqual(value["IOCFAT_CACHE_PATH"], 128)
 
@@ -149,12 +148,10 @@ class TestIocFatManifest(IocFatStaticBase):
         manifest = json.loads(read(MANIFEST))
         self.assertEqual(manifest["name"], "iocfat")
         self.assertEqual(manifest["init"], "iocfat_init")
-        self.assertEqual([segment["role"] for segment in manifest["segments"]],
-                         ["hot", "io", "bulk"])
-        hot, io, bulk = manifest["segments"]
-        self.assertIn("_CODE", hot["image_areas"])
-        self.assertIn("_DRIVER_IO", io["bss_areas"])
-        self.assertEqual(bulk["bss_areas"], ["_FSCACHE"])
+        placement = json.loads(read(os.path.join(ROOT, "config/residency.json")))["kernel"]
+        self.assertEqual(placement["objects"]["drv_iocfat"]["place"], "driver_file")
+        self.assertIn("driver_extension", placement["objects"]["drv_iocfat"]["data"])
+        self.assertEqual(placement["objects"]["drv_iocfat_cache"]["place"], "driver_cache")
         self.assertEqual([(ep["class"], ep["instance"])
                           for ep in manifest["endpoints"]], [(7, 0)])
         # The filesystem-namespace publication: the nucleus FS provider
@@ -166,24 +163,18 @@ class TestIocFatManifest(IocFatStaticBase):
         # selected set (tests/test_systemgen.py).
         self.assertEqual(manifest["depends"], ["IOC"])
 
-    def test_packed_driver_keeps_the_hot_tier_room(self):
-        if not os.path.exists(BUILT_MOD):
-            self.fail("build/modules/iocfat.mod missing; run make")
+    def test_checked_driver_code_and_cache_fit_their_apertures(self):
+        report = json.loads(read(DRIVER_PLAN))
         with open(BUILT_MOD, "rb") as handle:
-            blob = handle.read()
-        info = modpack.parse_container(blob, "iocfat.mod")
-        self.assertGreater(info["image_size"], 0)
-        self.assertEqual([segment["role"] for segment in info["segments"]],
-                         ["hot", "io", "bulk"])
-        # The driver hot tier keeps a 360-byte reserve of general
-        # headroom, checked after every image is placed.
-        plan = json.loads(read(DRIVER_PLAN))
-        hot = plan["nucleus"]
-        free = int(hot["driver_hot_capacity_bytes"]) - \
-            int(hot["driver_hot_bytes"])
-        self.assertGreaterEqual(free, 360,
-                                "driver hot tier has only %d bytes free"
-                                % free)
+            info = modpack.parse_bound(handle.read(), "iocfat.mod")
+        code = report["providers"]["driver_file"]["code"]
+        self.assertEqual(info["binding"] & 255, code["id"])
+        self.assertGreater(info["bulk_size"], 0)
+        self.assertLessEqual(info["bulk_size"], len(report["rom_load"]["driver_cache"]["pages"]) * 8192)
+        starts = [start for start, size, zone, role in report["areas"].values()
+                  if size and zone == "driver_file" and role == "code"]
+        self.assertTrue(starts)
+        self.assertTrue(all(0x6000 <= (start & 0xFFFF) < 0xA000 for start in starts))
 
 
 class TestIocFatIntegration(IocFatStaticBase):
@@ -205,7 +196,7 @@ class TestIocFatIntegration(IocFatStaticBase):
         self.assertIn("monitor.exe", system["store"])
 
     def test_kernel_boots_it_from_the_driver_manifest(self):
-        text = read(MAIN_C)
+        text = read(os.path.join(ROOT, "kernel/main_policy.c"))
         # The driver is one of the drivers the boot manifest lists: there
         # is no per-driver boot gate.
         self.assertIn("driver_load_all(KOS_DRIVER_MANIFEST_NAME)", text)
@@ -219,18 +210,18 @@ class TestIocFatIntegration(IocFatStaticBase):
         # The driver is a driver image of the production and acceptance
         # boot sets, packed like the other drivers from the system file's
         # driver list.
-        self.assertIn("$(BUILD)/drivers/$(1).json", text)
-        self.assertIn("tools/modpack.py pack", text)
-        self.assertIn("SYSTEM=fs", text)
+        self.assertIn("$(SYSTEM_DIR)/konaos.checked.json", text)
+        self.assertIn("tools/modpack.py compose", text)
+        self.assertIn("call ACCEPTANCE_IMAGE,fs,build-fs-selftest,fs", text)
         self.assertIn("build-fs-selftest", text)
         self.assertIn("SYSTEM_SUFFIX.fs := -fs-selftest", text)
         self.assertIn("test_fs_selftest", text)
-        self.assertIn("drivers/iocfat/iocfat.c", text)
+        self.assertIn("drivers/iocfat/iocfat.c", read(os.path.join(ROOT, "config/residency.json")))
         # The acceptance image must not carry modules it does not boot.
         system = json.loads(read(IMAGE_SYSTEM))
         for name in ("sio", "ioc", "console-serial", "iocfat"):
             self.assertIn(name, system["drivers"])
-        self.assertNotIn("hid", system["drivers"])
+        self.assertEqual(system["drivers"][2:4], ["hid", "v9958"])
 
     def test_acceptance_image_system_file(self):
         system = json.loads(read(IMAGE_SYSTEM))
@@ -239,8 +230,8 @@ class TestIocFatIntegration(IocFatStaticBase):
         # filesystem image (its card, its child program) and the timer
         # driver is the event source (`events.exe` in the store).
         self.assertEqual(system["drivers"],
-                         ["sio", "ioc", "console-serial", "iocfat",
-                          "timer"])
+                         ["sio", "ioc", "hid", "v9958", "console-serial", "timer",
+                          "joy", "iocfat"])
         # The far-data outcome program, the hand-written bank container
         # and the DATA file they read are store files too.
         self.assertEqual(system["store"],

@@ -37,7 +37,7 @@ KOS_SOUND_DAC_NEUTRAL = 0x80
 KOS_SOUND_TARGET_MAX = KOS_SOUND_DAC_PORT - KOS_SOUND_PSG0_PORT
 KOS_SOUND_EINVAL     = 0xFFFE
 
-	.area _CODE
+	.area _DRIVER_SMALL
 
 ; ----------------------------------------------------------------------
 ; Routine: sound_io_call_hl
@@ -310,6 +310,6 @@ sound_io_chunk_sized:
 	bit	7,d
 	ret
 
-	.area _DRIVER_IO
+	.area _DRIVER_STATE
 _sound_batch::
 	.ds	64

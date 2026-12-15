@@ -60,7 +60,7 @@ HARDWARE_INC = os.path.join(ROOT, "platform", "zephyr80", "public",
 EVENT_H = os.path.join(ROOT, "kernel", "event", "event.h")
 EVENT_ASM = os.path.join(ROOT, "kernel", "event", "event_common.asm")
 EVENT_C = os.path.join(ROOT, "kernel", "event", "event.c")
-SYSCALL_C = os.path.join(ROOT, "kernel", "event", "event_syscall.c")
+RETURN_C = os.path.join(ROOT, "kernel", "event", "event_return.c")
 IRQ_ENTRY = os.path.join(ROOT, "kernel", "irq", "entry.asm")
 IRQ_INIT = os.path.join(ROOT, "kernel", "irq", "init.asm")
 SYS_ENTRY = os.path.join(ROOT, "kernel", "syscall", "entry.asm")
@@ -213,8 +213,8 @@ class TestEventContract(unittest.TestCase):
         self.assertIn("ld\tde,#2", body)
         # sdcccall(1): a 16-bit result is returned in DE.
         self.assertEqual(mnemonics(body), ["ld", "ld", "add", "ex", "ret"])
-        # The cold body stores it for the delivery being closed.
-        self.assertIn("frame = kos_event_return_frame();", read(SYSCALL_C))
+        # The fixed return body stores it for the delivery being closed.
+        self.assertIn("frame = kos_event_return_frame();", read(RETURN_C))
 
     def test_the_timer_source_and_the_image_are_wired(self):
         env = parse_c_header(HARDWARE_H)
@@ -369,7 +369,7 @@ class TestEventRules(unittest.TestCase):
         # Both counters saturate instead of wrapping.
         self.assertEqual(read(EVENT_C).count("!= 0xFFFFu"), 2)
         # A released handle and an exiting process both drop the rows.
-        teardown = read(SYSCALL_C)
+        teardown = read(RETURN_C)
         self.assertIn("kos_event_handle_release", teardown)
         self.assertIn("kos_event_process_exit", teardown)
         self.assertIn("kos_event_handle_release", read(HANDLES_C))
@@ -398,7 +398,7 @@ class TestEventRules(unittest.TestCase):
         re-entry) would hand the program the nucleus's mapping and leave
         in_handler set - every later delivery then blocks while the clock
         runs on (the board's stalled `beat`).  The body masks first."""
-        body = read(SYSCALL_C)
+        body = read(RETURN_C)
         body = body[body.index("void kos_event_return(void)"):]
         body = body[:body.index("\n}")]
         lock = body.index("irq_arch_lock()")
@@ -463,7 +463,7 @@ class TestEventRules(unittest.TestCase):
         reboot = read(SYSCALL_KERNEL_C)
         reboot = reboot[reboot.index("static void syscall_reboot(void)"):]
         reboot = reboot[:reboot.index("\n}")]
-        self.assertIn('vfs_ns_publication_endpoint("/ioc")', reboot)
+        self.assertIn('kos_vfs_invoke(KOS_VFS_POLICY_ENDPOINT, (uint16_t)"/ioc")', reboot)
         self.assertLess(reboot.index("if (ioc == 0u)"),
                         reboot.index("syscall_error(KOS_ENODEV)"))
         self.assertLess(reboot.index("syscall_error(KOS_ENODEV)"),
@@ -961,18 +961,10 @@ class TestEventDeadlineReplay(EventsReplayMixin, FsSelftestSimBase):
         per_delivery = self.cost_per_delivery(log, deliveries)
         totals = tuple(sum(row[key] for row in self.delivery_spans)
                        for key in ("handoff", "save", "restore"))
-        # The current deterministic image phase interrupts seven of the fifty
-        # unchanged2091-T save spans. The capacity-table initialization can
-        # shift IRQ phase without changing any mechanism base span.
-        # Each IRQ adds101T: eight SET expansions add88T and context
-        # PUSH BC/POP HL replaces LD H,B/LD L,C (+21-8=13T).
-        # Restore base6540 = old6503 + gate SET11 + cold pair SET22
-        # + LD H,B4. Measurement ends at unwind, before a cold return.
-        # Its three IRQs use the two shorter3849-T and one longer3907-T
-        # variants (3748/3806 plus101T). Functional
-        # deadline bounds above remain phase-free and unchanged.
-        self.assertEqual(totals, (50 * 1845, 50 * 2091 + 7 * 4304,
-                                  50 * 6540 + 2 * 3849 + 3907))
+        # Pin the three deterministic spans, including IRQ costs. Native
+        # IPC dispatch shifts when CTC interrupts land in save and restore.
+        # The paired trace measures the same non-IRQ costs in both images.
+        self.assertEqual(totals, (90500, 145833, 263420))
         self.assertEqual(per_delivery, sum(totals) / deliveries)
         share = per_delivery * 50.0 / TSTATES_PER_SECOND
         print("events: mechanism %.2f T/delivery, %.5f%% CPU at 50 Hz"

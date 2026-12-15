@@ -12,10 +12,9 @@ from its reported total), so they stay outside the span.  Because
 printf itself puts characters, a row's span is only armed once the
 previous row's line is in the console trace.
 
-The bucket ranges come from the driver placement plan, the driver
-reports and the link maps.  The hand-written v9958_io.asm has no build
-listing, so the script generates one with sdasz80 (the build's own
-flags) and aligns it on `_v9958_io_wait_command` against the report.
+The bucket ranges come from checked linked contributions, their build
+listings and the symbol map. Each mapped driver range is charged only
+while the checked CODE backing for that contribution is selected.
 The shared `_v9958_io_stream_indirect` is attributed through the last
 CALL site, so a command block streamed for a fill or a scroll is charged
 to the code that started it.  `_v9958_out_flush` writes the glyphs
@@ -52,7 +51,7 @@ sys.path.insert(0, os.path.join(ROOT, "tools"))
 import pack_image  # noqa: E402
 import romfspack  # noqa: E402
 from replay import splice_store  # noqa: E402
-from replay import ConsoleReplay, STEP_LIMIT, driver_physical  # noqa: E402
+from replay import ConsoleReplay, STEP_LIMIT  # noqa: E402
 from z80sim import Ctc, read_symbols  # noqa: E402
 
 BUILD = os.path.join(ROOT, "build", "sys")
@@ -164,51 +163,40 @@ def parse_lst_functions(lst_path):
     return functions
 
 
-def generate_io_listing():
-    """Regenerate v9958_io.asm's listing with the build's assembler and
-    flags; returns {label: offset} aligned on the report."""
-    tmp = tempfile.mkdtemp(prefix="console-profile-asm-")
-    result = subprocess.run(
-        ["sdasz80", "-Iabi", "-Iplatform/zephyr80/public",
-         "-Iplatform/zephyr80/private", "-Itests/target/include", "-l",
-         "-o", os.path.join(tmp, "v9958_io.rel"),
-         "drivers/v9958/v9958_io.asm"],
-        cwd=ROOT, capture_output=True, text=True)
-    listing = os.path.join(tmp, "v9958_io.lst")
-    if result.returncode != 0 or not os.path.isfile(listing):
-        shutil.rmtree(tmp, ignore_errors=True)
-        die("sdasz80 listing failed: %s" % result.stderr[-400:])
+def linked_labels(build, link, owner, area):
+    """Read assembly labels from the listing used for this linked contribution."""
+    base, _, _, _ = link["areas"][f"{owner}:{area}"]
     labels = {}
-    for line in Path(listing).read_text().splitlines():
-        found = re.match(r"\s*([0-9A-Fa-f]{8})\s+\d+\s+"
-                         r"(?:[0-9A-Fa-f]{2}r)?(\w+)::?", line)
+    for line in (build / (owner + ".lst")).read_text().splitlines():
+        found = re.match(r"\s*([0-9A-Fa-f]{8})\s+\d+\s+(\w+)::?", line)
         if found:
-            labels[found.group(2).lstrip("_")] = int(found.group(1), 16)
-    shutil.rmtree(tmp, ignore_errors=True)
-    report = json.loads(Path(os.path.join(
-        MODULES, "v9958.report.json")).read_text())
-    shift = report["symbols"]["_v9958_io_wait_command"] - labels[
-        "v9958_io_wait_command"]
-    return {name: offset + shift for name, offset in labels.items()}
+            labels[found.group(2).lstrip("_")] = base + int(found.group(1), 16)
+    return labels
 
 
 def build_ranges():
-    """The bucket ranges and the program markers, from the build."""
-    plan = json.loads(Path(os.path.join(MODULES,
-                                        "drivers.plan.json")).read_text())
-    by_name = {driver["name"]: driver for driver in plan["drivers"]}
-    for module in ("v9958.mod", "console-v9958-hid.mod", "timer.mod"):
-        if module not in by_name:
-            die("the driver plan has no %s" % module)
+    """The bucket ranges and the program markers from the checked link."""
+    build = Path(KERNEL_MAP).parent
+    link = json.loads((build / "konaos.checked.json").read_text())
+    plan = json.loads((build / "placement.json").read_text())
+    symbols = read_symbols(KERNEL_MAP)
 
-    report = json.loads(Path(os.path.join(MODULES,
-                                          "v9958.report.json")).read_text())
-    base = by_name["v9958.mod"]["hot_base"]
-    hot_size = report["segments"][0]["image_size"]
-    symbols = report["symbols"]
-    c = parse_lst_functions(os.path.join(MODULES, "v9958.lst"))
-    proto = parse_lst_functions(os.path.join(MODULES, "v9958_driver.lst"))
-    asm = generate_io_listing()
+    def code_extent(owner):
+        spans = [(start, start + size) for key, (start, size, zone, role) in link["areas"].items()
+                 if key.startswith(owner + ":") and role == "code"]
+        start, end = spans[0]
+        return start, end
+
+    def functions(owner):
+        start, _ = code_extent(owner)
+        return {name: start + offset for name, offset in
+                parse_lst_functions(str(build / (owner + ".lst"))).items()}
+
+    base, end = code_extent("drv_v9958")
+    hot_size = end - base
+    c = functions("drv_v9958")
+    proto = functions("drv_v9958_driver")
+    asm = linked_labels(build, link, "drv_v9958_io", "_DRIVER_UI")
 
     for name in ("v9958_cursor_write_sat", "v9958_init_g6",
                  "v9958_fill_cells", "v9958_copy_rows", "v9958_term_sync",
@@ -234,7 +222,7 @@ def build_ranges():
             die("v9958_driver.lst has no %s" % name)
 
     def at(offset):
-        return base + offset
+        return offset
 
     def region(lo, hi):
         return (at(lo), at(hi))
@@ -293,20 +281,10 @@ def build_ranges():
         "_staging_kernel": [],
     }
 
-    console = json.loads(Path(os.path.join(
-        MODULES, "console-v9958-hid.report.json")).read_text())
-    ranges["console driver"] = [
-        (by_name["console-v9958-hid.mod"]["hot_base"],
-         by_name["console-v9958-hid.mod"]["hot_base"] +
-         console["segments"][0]["image_size"]),
-    ]
-    timer = json.loads(Path(os.path.join(
-        MODULES, "timer.report.json")).read_text())
-    ranges["other: timer driver (interrupt)"] = [
-        (by_name["timer.mod"]["hot_base"],
-         by_name["timer.mod"]["hot_base"] +
-         timer["segments"][0]["image_size"]),
-    ]
+    ranges["console driver"] = [code_extent(owner) for owner in
+                                 plan["driver_owners"]["console-v9958-hid"]]
+    ranges["other: timer driver (interrupt)"] = [code_extent(owner) for owner in
+                                                plan["driver_owners"]["timer"]]
 
     # The nucleus copies the console batch into the driver's staging
     # block: the API trampoline and its copy loop.
@@ -330,18 +308,32 @@ def build_ranges():
     for name in ("_putchar", "_printf", "_console_write", "_timer_now"):
         if name not in program:
             die("the program map has no %s" % name)
-    return ranges, program
+    zones = plan["zones"]
+    def physical(address):
+        hits = {zone for start, size, zone, role in link["areas"].values()
+                if role == "code" and start <= address < start + size}
+        zone, = hits
+        slot, offset = divmod(address & 65535, 8192)
+        return zones[zone]["pages"][zones[zone]["slots"].index(slot)] * 8192 + offset
+
+    mapped = {name: [(physical(lo), physical(hi - 1) + 1) for lo, hi in spans if hi > lo]
+              for name, spans in ranges.items() if name != "_stream_indirect"}
+    logical = ranges["_stream_indirect"][0]
+    mapped["_stream_indirect"] = [logical & 65535, physical(logical)]
+    mapped["_driver_pages"] = {page for zone in ("driver_file", "driver_small", "driver_ui")
+                               for page in zones[zone]["pages"]}
+    return mapped, program
 
 
 def classify(ranges, replay, z, pc):
     """Charge the instruction using its physical DAT identity before execution."""
     if z.mapper.dat_bank == 1 and pc < 0xE000:
         return "SDK and libc (program)"
-    driver = (0x6000 <= pc < 0xE000 and
-              z.mapper.physical(pc) == driver_physical(z, replay.syms, pc))
+    physical = z.mapper.physical(pc)
+    driver = z.mapper.dat_bank == 0 and physical >> 13 in ranges["_driver_pages"]
     if not driver:
         for lo, hi in ranges["_staging_kernel"]:
-            if lo <= pc < hi:
+            if lo <= physical < hi:
                 return "V9958 dispatch and staging"
         return "syscall gate and kernel IPC"
     # The specific ranges first, the whole-module remainder last.
@@ -352,7 +344,7 @@ def classify(ranges, replay, z, pc):
                  "console driver", "other: timer driver (interrupt)",
                  "other: v9958 remainder"):
         for lo, hi in ranges.get(name, ()):
-            if lo <= pc < hi:
+            if lo <= physical < hi:
                 return name
     return "other: unclassified"
 
@@ -360,7 +352,7 @@ def classify(ranges, replay, z, pc):
 def run_profile(replay, z, ranges, program):
     """Step through the bench and charge each row span's T-states."""
     timer_now = program["_timer_now"]
-    stream_indirect = ranges["_stream_indirect"][0]
+    stream_indirect, stream_physical = ranges["_stream_indirect"]
     spans = []
     stream_caller = None
     glyph_start = len(z.glyphs)
@@ -388,7 +380,8 @@ def run_profile(replay, z, ranges, program):
         is_timer_call = (op == 0xCD and
                          z.rd16((pc + 1) & 0xFFFF) == timer_now)
         is_stream_call = (op == 0xCD and
-                          z.rd16((pc + 1) & 0xFFFF) == stream_indirect)
+                          z.rd16((pc + 1) & 0xFFFF) == stream_indirect and
+                          z.mapper.physical(stream_indirect) == stream_physical)
 
         if phase == "wait-line":
             if is_timer_call:
@@ -424,7 +417,7 @@ def run_profile(replay, z, ranges, program):
         spent = z.tstates - before
         if phase == "measure":
             bucket = step_bucket
-            if pc == stream_indirect and stream_caller is not None:
+            if pc == stream_indirect and z.mapper.physical(pc) == stream_physical and stream_caller is not None:
                 bucket = stream_caller
             span["buckets"][bucket] += spent
 

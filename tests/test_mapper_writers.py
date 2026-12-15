@@ -3,6 +3,8 @@
 These fixtures use the actual simulator CPU, not a peer instruction model.
 Assembler listings and CPU timing jointly pin the suffix-writer stride.
 """
+import gc
+import json
 import re
 from pathlib import Path
 import sys
@@ -13,6 +15,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/"tests"))
 from tests.cpu_fixture import flat_machine, flat_memory
+from tests.residency_f4a import dat_output
 
 
 class TestMapperWriters(unittest.TestCase):
@@ -72,6 +75,11 @@ class TestMapperWriters(unittest.TestCase):
         for n in range(16):
             self.assertEqual(len(self.code('raw_'+str(n))),8)
             for page in range(256):
+                # CPU callbacks form cycles around each 2 MiB board image.
+                # Bound retained images independently of the host GC schedule;
+                # every slot/page still gets a fresh CPU and all assertions.
+                if page % 16 == 0:
+                    gc.collect()
                 with self.subTest(slot=n,page=page):
                     z,end=self.machine('raw_'+str(n),n)
                     z.a=page
@@ -122,8 +130,10 @@ class TestProductionWriters(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         from tests.z80sim import Z80, StopSet, read_symbols
-        cls.rom=(ROOT/'build/konaos.bin').read_bytes()
-        cls.syms=read_symbols(str(ROOT/'build/konaos.map'))
+        build = ROOT / "build"
+        cls.rom = (build / "konaos.bin").read_bytes()
+        cls.syms = read_symbols(str(build / "konaos.map"))
+        cls.checked = json.loads((build / "konaos.checked.json").read_text())
         z=Z80(cls.rom,b'')
         reason,_=z.run(4000000,stops=StopSet([cls.syms['_kernel_main']]),check_first=True)
         if reason!='stop':raise AssertionError('production stackless boot did not reach kernel_main')
@@ -148,8 +158,9 @@ class TestProductionWriters(unittest.TestCase):
         writes=[];low=z.sp
         for _ in range(limit):
             if z.pc==stop:return writes,low
-            if z.rd(z.pc)==0xED and z.rd(z.pc+1)==0x79 and z.c<16 and not z.b&0x80:
-                writes.append((z.c,z.a))
+            output = dat_output(z)
+            if output is not None and output[0] < 16:
+                writes.append(output)
             z.step();low=min(low,z.sp)
         self.fail(name+' failed to return')
 
@@ -175,32 +186,24 @@ class TestProductionWriters(unittest.TestCase):
                 self.assertEqual(z.mapper.entries[7],0xFF)
 
     def test_production_boot_maps_mirrors_before_main(self):
-        self.assertEqual(self.entries[:8],[0x80,0x81,0x82,0x83,0x84,0,0,0xFF])
+        self.assertEqual(self.entries, self.checked["contexts"]["system"]["pages"])
         at=0x1FEF10
         self.assertEqual(list(self.ram[at-0x100000:at-0x100000+16]),self.entries)
         self.assertEqual(len(self.rom),524288)
 
-    def test_force_and_restore_every_system_span_same_values(self):
-        # All36 legal suffix/range combinations, including count8. Same values
-        # keep code/stack visible while proving forced writes are never elided.
-        for count in range(1,9):
-            for first in range(9-count):
-                for name in ('_kos_dat_span_force','_kos_dat_span_restore'):
-                    with self.subTest(first=first,count=count,routine=name):
-                        z=self.machine();pages=self.entries[first:first+count]
-                        wanted,save=0xF300,0xF320
-                        for i,p in enumerate(pages):z.wr(wanted+i,p)
-                        if name.endswith('restore'):
-                            for i,p in enumerate([first,count,*pages]):z.wr(save+i,p)
-                            z.hl=save
-                        else:
-                            z.hl=wanted;z.de=(count<<8)|first
-                            z.sp-=2;z.wr16(z.sp,save)
-                        writes,_=self.invoke(z,name)
-                        self.assertEqual(writes,list(zip(range(first,first+count),pages)))
-                        self.assertEqual(list(z.mapper.entries),self.entries)
-                        self.assertEqual(z.sp,0xF500)
-                        self.assertEqual(bytes(z.rd(0xEF10+i) for i in range(16)),bytes(self.entries))
+    def test_page_zero_exchange_is_the_only_borrowed_entry(self):
+        z = self.machine()
+        p = self.checked["contexts"]["driver_ui_font"]["pages"][0]
+        z.a = p
+        writes, _ = self.invoke(z, "_kos_system_page_zero_swap")
+        self.assertEqual(writes, [(0, p)])
+        self.assertEqual(list(z.mapper.entries), [p, *self.entries[1:]])
+        self.assertEqual(z.a, self.entries[0])
+        writes, _ = self.invoke(z, "_kos_system_page_zero_swap")
+        self.assertEqual(writes, [(0, self.entries[0])])
+        self.assertEqual(list(z.mapper.entries), self.entries)
+        self.assertEqual(bytes(z.rd(0xEF10+i) for i in range(16)), bytes(self.entries))
+        self.assertEqual(z.sp, 0xF500)
 
     def test_raw_copy_retains_source_and_uses_existing_stack(self):
         z=self.machine()
@@ -217,42 +220,36 @@ class TestProductionWriters(unittest.TestCase):
         self.assertEqual(z.sp,0xF500)
         self.assertEqual(low,0xF4FA)  # return + saved source + length; no new push.
 
-    def test_irq_domain_preserves_callback_context_and_restores_pages(self):
+    def test_irq_prepared_map_preserves_callback_context_and_restores_pages(self):
         z=self.machine()
-        domain=[0x80,0x81,0x82,0xA0,0xA1,0xA2,0xA3,0xFF]
-        at=self.syms['_kos_driver_domain']
-        for i,p in enumerate(domain):z.wr(at+i,p)
+        pages = self.checked["contexts"]["driver_small"]["pages"][3:7]
+        for i, p in enumerate(pages):
+            z.wr(self.syms["_irq_handler_pages"] + i, p)
+        z.wr(self.syms["_irq_active_source"], 0)
         z.wr16(self.syms['_irq_handler_entry'],0x6000)
         z.wr16(self.syms['_irq_handler_context'],0xBEEF)
-        # Real handler code, receiving context in HL in the remapped domain.
-        z.phys[0xA0*8192:0xA0*8192+4]=bytes([0x22,0x40,0xF3,0xC9])
+        # Small test handler observes the same linked mapping as the real peer.
+        start = pages[0] * 8192
+        z.phys[start:start+4] = bytes([0x22,0x40,0xF3,0xC9])
         z.hl=0
         writes,low=self.invoke(z,'_ipc_irq_trampoline')
         self.assertEqual(z.rd16(0xF340),0xBEEF)
-        self.assertEqual([p for _,p in writes[:4]],domain[3:7])
+        self.assertEqual([p for _,p in writes[:4]], pages)
         self.assertEqual([p for _,p in writes[4:]],self.entries[3:7])
         self.assertEqual(list(z.mapper.entries),self.entries)
         self.assertEqual(z.rd(self.syms['_ipc_irq_active']),0)
         self.assertEqual(z.sp,0xF500)
-        self.assertEqual(low,0xF4F6)  # return + saved pages + call + target word.
+        self.assertEqual(low, 0xF4F2)  # fixed handler, exact repair word and saved aperture pages
 
-    def test_cold_pair_preserves_second_page_and_caller_arguments(self):
+    def test_prepared_pair_restores_its_exact_actual_predecessor(self):
         z=self.machine()
-        # Cold veneer return points at target word and two page operands.
-        for i,p in enumerate([0,0x60,0xA0,0xA1]):z.wr(0xF300+i,p)
-        # Capture HL/A before returning a distinct result.
-        stub=bytes([0x22,0x40,0xF3,0x32,0x42,0xF3,0x21,0x34,0x12,0x3E,0x56,0xC9])
-        z.phys[0xA0*8192:0xA0*8192+len(stub)]=stub
-        z.wr16(0xF4FE,0xF4F0);z.wr16(0xF4FC,0xF300)
-        z.sp=0xF4FC;z.pc=self.syms['kos_cold_call'];z.a=0xD5;z.hl=0xBEEF
-        seen=[]
-        for _ in range(1000):
-            if z.pc==0xF4F0:break
-            if z.pc==0x6000:seen.append(tuple(z.mapper.entries[3:5]))
-            z.step()
-        else:self.fail('cold call did not return')
-        self.assertEqual(seen,[(0xA0,0xA1)])
-        self.assertEqual((z.rd16(0xF340),z.rd(0xF342)),(0xBEEF,0xD5))
-        self.assertEqual((z.hl,z.a),(0x1234,0x56))
-        self.assertEqual(list(z.mapper.entries),self.entries)
-        self.assertEqual(z.sp,0xF500)
+        z.hl = self.checked["drivers"]["sio"]["binding"]
+        wanted = self.checked["contexts"]["driver_small"]["pages"][3:6]
+        writes, _ = self.invoke(z, "_ipc_sr_enter")
+        self.assertEqual(writes, [(5, wanted[2]), (3, wanted[0]), (4, wanted[1])])
+        self.assertEqual((z.de & 255, z.de >> 8, z.hl),
+                         (1, self.entries[5], self.entries[3] | self.entries[4] << 8))
+        writes, _ = self.invoke(z, "_ipc_sr_leave")
+        self.assertEqual(writes, list(zip(range(3, 6), self.entries[3:6])))
+        self.assertEqual(list(z.mapper.entries), self.entries)
+        self.assertEqual(z.sp, 0xF500)

@@ -21,7 +21,6 @@
 	.globl _iocfat_ring_key
 	.globl _iocfat_api
 	.globl _iocfat_clock
-	.globl _kos_block_copy
 
 CF_LENGTH      = 0
 CF_HASH        = 1
@@ -34,7 +33,7 @@ CF_PATHS_AT_HI = 0x40		; IOCFAT_CACHE_PATHS_AT = 4000h
 API_BULK_READ  = 8		; struct driver_api
 API_BULK_WRITE = 10
 
-	.area _DRIVER_IO
+	.area _DRIVER_STATE
 cf_length:
 	.ds	1
 cf_hash:
@@ -46,7 +45,7 @@ cf_index:
 cf_pick:
 	.ds	1
 
-	.area _CODE
+	.area _DRIVER_FILE
 
 ; ----------------------------------------------------------------------
 ; Routine: _iocfat_cache_file
@@ -520,3 +519,84 @@ cf_stamp:
 	ld	CF_STAMP(ix),l
 	ld	CF_STAMP+1(ix),h
 	ret
+
+; ----------------------------------------------------------------------
+; Routine: _kos_block_copy
+;
+; Purpose:
+;   Forward-copy borrowed memory using unrolled LDI.
+; Entry:
+;   HL dst,DE src, stack count; caller validates visible extents and
+;   overlap semantics.
+; Exit:
+;   count 0 no bytes; stack count consumed, IX/IY retained, no error
+;   status.
+; Clobbers:
+;   AF/BC/DE/HL and callback caller-saved registers may change; no
+;   additional register preservation is promised beyond explicit saves.
+; Stack:
+;   Current mapped driver stack, normal CALL/RET; no SP switch.
+; Mapping:
+;   Driver code/state and all borrowed buffers remain mapped; no local DAT
+;   write.
+; Interrupts:
+;   No local DI/EI; caller supplies foreground serialization. Called
+;   callbacks/port primitives follow their stated entry-IFF policy.
+;
+;
+; Algorithm details:
+;   void kos_block_copy(void *dst, const void *src, uint16_t count);
+;
+;   The drivers' block copy: an unrolled LDI run, 16.6 T-states a byte (LDIR
+;   costs 21, and a C byte loop compiles to several hundred).  sdcccall(1): HL
+;   = dst, DE = src,
+;   count on the stack, which the callee removes.  A count of 0 copies
+;   nothing.  Clobbers AF, BC, DE, HL (IX and IY are untouched).
+;
+; ----------------------------------------------------------------------
+_kos_block_copy::
+	push	hl			; dst
+	ld	hl,#4
+	add	hl,sp			; HL -> count (above dst and the return)
+	ld	c,(hl)
+	inc	hl
+	ld	b,(hl)
+	pop	hl
+	ex	de,hl			; HL = src, DE = dst
+	; BC mod 16 byte by byte, then sixteen LDIs per JP PE (P/V is set
+	; while BC is not zero).
+	ld	a,b
+	or	c
+	jr	z,kos_block_copy_done
+	ld	a,c
+	and	#0x0F
+	jr	z,kos_block_copy_16
+kos_block_copy_1:
+	ldi
+	dec	a
+	jr	nz,kos_block_copy_1
+	ld	a,b
+	or	c
+	jr	z,kos_block_copy_done
+kos_block_copy_16:
+	ldi
+	ldi
+	ldi
+	ldi
+	ldi
+	ldi
+	ldi
+	ldi
+	ldi
+	ldi
+	ldi
+	ldi
+	ldi
+	ldi
+	ldi
+	ldi
+	jp	pe,kos_block_copy_16
+kos_block_copy_done:
+	pop	hl			; the return address
+	pop	bc			; drop count
+	jp	(hl)

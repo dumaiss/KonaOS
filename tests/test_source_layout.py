@@ -66,7 +66,6 @@ OWNER_FILES = (
     "kernel/memory/view_ops.asm",
     "kernel/memory/page_copy.asm",
     "kernel/memory/dat_map.asm",
-    "kernel/memory/cold_call.asm",
     "kernel/memory/pages.c",
     "kernel/memory/pages.h",
     "kernel/memory/view.c",
@@ -451,11 +450,11 @@ REQUIRED_DIRS = (
     "user/sdk/gfx", "user/sdk/gfx/src",
     "user/sdk/gfx/src/backends/v9958",
     "user/helloworld", "user/monitor", "user/shell",
-    "recovery",
+    "systems",
     "tests/subsys", "tests/console",
     "tests/fs", "tests/bench", "tests/io", "tests/sound", "tests/tui",
     "tests/gfx", "tests/snd", "tests/reader",
-    "tests/target/romfs", "tests/target/process", "tests/target/support",
+    "tests/target/residency", "tests/target/process",
     "tests/target/ns",
     "tests/target/include",
 )
@@ -1019,7 +1018,7 @@ class TestDriverFacingHeaderBoundary(unittest.TestCase):
         # drivers/include + formats/include): the flat plan, the call
         # frame, the boot bundle and the client-visible namespace
         # vocabulary.
-        for needle in ("struct mod_header", "struct mod_segment",
+        for needle in ("struct mod_header",
                        "struct mod_endpoint", "struct mod_dependency",
                        "struct mod_publication", "struct driver_api",
                        "struct driver_boot", "struct kos_ipc_frame",
@@ -1140,13 +1139,13 @@ class TestIncludeRootAllowLists(unittest.TestCase):
 
     def test_nucleus_include_roots_are_exact(self):
         makefile = _read(os.path.join(ROOT, "Makefile"))
-        roots = _include_roots(_make_variable(makefile, "SYSTEM_CFLAGS"),
+        roots = _include_roots(_make_variable(makefile, "KERNEL_PRODUCTION_CFLAGS"),
                                self._config_variables())
         self.assertEqual(roots, self.NUCLEUS_ROOTS)
 
     def test_driver_include_roots_are_exact(self):
         makefile = _read(os.path.join(ROOT, "Makefile"))
-        for name, extra in (("DRV_CFLAGS", []),
+        for name, extra in (("KERNEL_DRIVER_CFLAGS", []),
                             ("MOD_CFLAGS", ["drivers/sio"])):
             with self.subTest(variable=name):
                 roots = _include_roots(_make_variable(makefile, name), {})
@@ -1494,9 +1493,9 @@ class TestKernelNameComparison(unittest.TestCase):
                               % (rel, selector, flat))
 
     def test_helper_is_linked_into_every_image(self):
-        makefile = _read(os.path.join(ROOT, "Makefile"))
-        self.assertIn("name:kernel/lib/name.c", makefile)
-        self.assertIn("kernel/lib/name.c", makefile)
+        kernel = json.loads(_read(os.path.join(ROOT, "config", "residency.json")))["kernel"]
+        self.assertEqual(kernel["objects"]["name"]["source"], "kernel/lib/name.c")
+        self.assertIn("name", kernel["profiles"]["production"]["objects"])
 
 
 class TestUserSdkBoundary(unittest.TestCase):
@@ -1730,7 +1729,7 @@ class TestSystemComposition(unittest.TestCase):
         text = _read(os.path.join(ROOT, "Makefile"))
         self.assertIn("tools/systemgen.py $(SYSTEM_JSON)", text)
         self.assertIn("$(BUILD)/store.json", text)
-        self.assertIn("$(BUILD)/drivers/", text)
+        self.assertIn("$(BUILD)/recovery.romfs", text)
 
 
 if __name__ == "__main__":

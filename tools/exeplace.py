@@ -73,6 +73,7 @@ class Module(object):
         self.refs = []                # (symbol, kind, from_area)
         self.words = []               # (from_area, target_area) address words
         self.exact_refs = []          # refs classified from exact offsets
+        self.relocations = []         # all exact area/symbol operand fields
         self.code_words = []          # (area index, offset, at) LD rr,#label
         self.bcall_sites = set()      # (area index, at) CALL ___sdcc_bcall_ehl
         self.images = {}              # area index -> {offset: emitted byte}
@@ -180,7 +181,7 @@ class Module(object):
         # Phase 2: Emit exact bytes; a four-byte byte-relocation field emits one.
         while i < len(data):
             if i in relocs:
-                fields.append((at, relocs[i]))
+                fields.append((at, relocs[i], i))
             img[at] = data[i]
             if i in relocs and relocs[i][0] & R_BYTE:
                 i += 4
@@ -190,7 +191,10 @@ class Module(object):
                 at += 1
         name = self.areas[area][0] if area < len(self.areas) else "?"
         # Phase 3: Classify exact operand references and banked adapter sites.
-        for offset, (mode, index) in fields:
+        for offset, (mode, index), source_offset in fields:
+            raw=data[source_offset:source_offset+(4 if mode & R_BYTE else 2)]
+            self.relocations.append(dict(source_area=area,offset=offset,mode=mode,index=index,
+                addend=sum(byte << (8*i) for i,byte in enumerate(raw)),raw_bytes=len(raw)))
             op = img.get(offset - 1)
             branch = "call" if op in CALL_OPS else (
                 "jump" if op in JUMP_OPS else None)
@@ -1361,6 +1365,64 @@ def rewrite(module, areas, renames, ordinal=None):
         out.append(line)
     # Phase 3: Return text for caller-owned publication; no file has been touched.
     return "\n".join(out) + "\n"
+
+
+
+def bind_area_relocations(module, bindings):
+    """Bind copied private mutable areas to canonical linker anchor symbols.
+
+    bindings maps old area names to canonical anchor names. Append references
+    after existing symbol rows, preserving ALL old symbol indexes. Convert only
+    ordinary absolute16-bit area operands to symbol operands; preserve addend
+    bytes and all other relocations. Unsupported mutable byte/PCR/extended modes
+    refuse rather than inheriting a zero-size copied area's linker tail.
+    No target storage/code is allocated; caller emits zero-size owner anchors.
+    """
+    wanted={}
+    for field in module.relocations:
+        mode,index=field['mode'],field['index']
+        if mode & R_SYM:continue
+        if index>=len(module.areas):raise PlaceError('area relocation index out of range')
+        area=module.areas[index][0]
+        if area not in bindings:continue
+        if mode!=0 or field['raw_bytes']!=2:
+            raise PlaceError('unsupported mutable relocation mode: %02X' % mode)
+        wanted[index]=bindings[area]
+    names={n:i for i,(n,d,a,v) in enumerate(module.symbols)}
+    additions=[]
+    for anchor in sorted(set(wanted.values())):
+        if anchor not in names:
+            names[anchor]=len(module.symbols)+len(additions)
+            additions.append('S '+anchor+' Ref00000000')
+        elif module.symbols[names[anchor]][1]:
+            raise PlaceError('canonical anchor already defined in copied module')
+    lines=[];inserted=False;text_started=False;changed=0
+    for line in module.text.splitlines():
+        if line.startswith(('T ','R ')) and not inserted:
+            lines.extend(additions);inserted=True;text_started=True
+        if text_started and line.startswith(('S ','A ')):
+            raise PlaceError('interleaved XL4 tables unsupported for mutable binding')
+        if line.startswith('H '):
+            match=re.fullmatch(r'H (\S+) areas (\S+) global symbols',line)
+            if not match:raise PlaceError('unsupported XL4 symbol header')
+            line='H %s areas %X global symbols' % (match[1],int(match[2],16)+len(additions))
+        elif line.startswith('R '):
+            values=[int(x,16) for x in line[2:].split()]
+            if len(values)%4:raise PlaceError('unsupported extended relocation record')
+            for at in range(4,len(values),4):
+                mode=values[at];index=values[at+2]|values[at+3]<<8
+                if mode&0xF0==0xF0:raise PlaceError('unsupported escaped relocation mode')
+                if not mode&R_SYM and index in wanted:
+                    if mode!=0:raise PlaceError('unsupported mutable relocation mode')
+                    index=names[wanted[index]]
+                    values[at]=R_SYM;values[at+2]=index&255;values[at+3]=index>>8
+                    changed+=1
+            line='R '+' '.join('%02X'%v for v in values)
+        lines.append(line)
+    if not inserted:lines.extend(additions)
+    expected=sum(1 for f in module.relocations if not f['mode']&R_SYM and f['index'] in wanted)
+    if changed!=expected:raise PlaceError('mutable relocation coverage mismatch')
+    return '\n'.join(lines)+'\n',changed
 
 
 def declaration(plan, pins, permanent_sources):

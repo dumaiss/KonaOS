@@ -1,4 +1,4 @@
-; KonaOS diagnostic port helpers in owning cold set.
+; KonaOS diagnostic port helpers in the service CODE group.
 ; diag.c validates ports before these unchecked sdcccall(1) leaves.
 
 	.module diag_io
@@ -6,7 +6,7 @@
 	.globl _kos_diag_hw_in
 	.globl _kos_diag_hw_out
 
-	.area _WINDOW
+	.area _SERVICES
 ; ----------------------------------------------------------------------
 ; Routine: _kos_diag_hw_in
 ; Purpose:
@@ -22,7 +22,7 @@
 ; Stack:
 ;   CALL return word only; no temporary pushes or switch.
 ; Mapping:
-;   Owning cold set selected; no DAT change. Request remains readable.
+;   Service view selected; no DAT change. Request remains readable.
 ; Interrupts:
 ;   No DI/EI; serialized diagnostic caller owns device access.
 ; Errors:
@@ -44,22 +44,25 @@ _kos_diag_hw_in::
 ; Exit:
 ;   No result or device acknowledgment, HL advances to value byte.
 ; Preserves:
-;   DE/IX/IY, alternate sets, flags, SP and IFF.
+;   DE/IX/IY, alternate sets, SP and IFF.
 ; Clobbers:
-;   A/BC/HL; B=0 for eight-bit port decoding.
+;   AF/BC/HL; B=0 for eight-bit port decoding.
 ; Stack:
 ;   CALL return word only; no temporary pushes or switch.
 ; Mapping:
-;   Owning cold set selected; request visible, no DAT change.
+;   Service view selected; request visible, no DAT change.
 ; Interrupts:
 ;   No DI/EI; caller serializes port/device ownership.
 ; Errors:
-;   None checked; caller rejects mapper aliases 00h..0Fh.
+;   Mapper aliases 00h..0Fh return before OUT, even if called directly.
 ; Callers:
 ;   kos_diag_io_out.
 ; ----------------------------------------------------------------------
 _kos_diag_hw_out::
-	ld	c,(hl)			; port
+	ld	a,(hl)
+	cp	#0x10			; first non-DAT low port
+	ret	c
+	ld	c,a
 	inc	hl
 	ld	a,(hl)			; value
 	ld	b,#0x00			; 8-bit port -> 00pp

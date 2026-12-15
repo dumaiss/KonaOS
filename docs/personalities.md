@@ -25,7 +25,7 @@ The difference matters to application designers. An ordinary EXE can be used as 
 
 ## Preparing the target image
 
-The caller owns the eight page records and target image. The cold syscall body validates and resolves physical pages while the OS is intact. The fixed mapper switch remains executable while selecting the takeover map and entering the supplied address. RT/IOC/sound/CTC paths provide limited shutdown attempts.
+The caller owns the eight page records and target image. The prepared service CODE group validates and resolves physical pages before the takeover. The fixed mapper switch remains executable while selecting the takeover map and entering the supplied address. RT/IOC/sound/CTC paths provide limited shutdown attempts.
 
 ## Admission record
 
@@ -41,7 +41,7 @@ Before DI, the kernel validates block/count/list/reserved fields and resolves ev
 
 ## Interrupt and hardware obligations
 
-No caller pointer needed after remapping may name hidden storage. The shutdown helper copies endpoint names to an eight-byte stack buffer before a namespace cold-set lookup. NMI is not masked by DI; route/clock ordering must respect the source contracts. A valid entry address alone does not prove the destination's interrupt vectors or stack are usable.
+No caller pointer needed after remapping may name hidden storage. The shutdown helper copies endpoint names to an eight-byte stack buffer before a lookup through the prepared namespace CODE view. NMI is not masked by DI; route/clock ordering must respect the source contracts. A valid entry address alone does not prove the destination's interrupt vectors or stack are usable.
 
 ## Admission and failed shutdown
 

@@ -10,13 +10,13 @@
  * (common memory: the delivery runs under the application's own latch).
  *
  * This header owns the table shape the assembly and the C halves share, the
- * fixed-core post path and the cold-half syscall and teardown bodies.  The
+ * fixed post path, service syscall bodies and fixed teardown bodies.  The
  * table is 4 subscriptions, one per (process, handle) pair, plus one
  * `in_handler` flag per process slot.
  *
  * Ledger (docs/memory.md): the table and the delivery state are permanent
- * common memory, reachable from driver-interrupt context, which runs with
- * the driver domain mapped at entries 3-6 and cold data hidden.
+ * common memory, reachable while an interrupt selects the handler's
+ * checked CODE and DATA entries.
  */
 
 #ifndef KONAOS_KERNEL_EVENT_EVENT_H
@@ -181,7 +181,7 @@ void kos_event_init(void);
  */
 void kos_event_post(uint16_t sub, uint8_t bank);
 
-/* --- cold-half bodies (kernel/event/event_syscall.c) --------------------- */
+/* --- event service and fixed return bodies   --------------------- */
 
 /**
  * SYS_NOTIFY: block is a checked page-zero kos_notify_args address for the

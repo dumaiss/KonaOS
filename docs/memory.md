@@ -45,9 +45,9 @@ flowchart TB
     subgraph Space["Physical address space: 2 MiB, high to low"]
         Common["1FE000h–1FFFFFh: SRAM page FFh, common"]
         Owned["10E000h–1FDFFFh: SRAM pages 87h–FEh
-Assigned by physical page owner"]
+Owner-managed pool, including boot and manager reservations"]
         Nucleus["100000h–10DFFFh: SRAM pages 80h–86h
-System page zero, fixed and cold nucleus"]
+System page zero, fixed nucleus and two policy groups"]
         PMA["80000h–FFFFFh: absent PMA pages 40h–7Fh"]
         ROM["00000h–7FFFFh: ROM pages 00h–3Fh
 Bootstrap, nucleus and recovery store"]
@@ -57,7 +57,7 @@ Bootstrap, nucleus and recovery store"]
     class Common,Owned,Nucleus,PMA,ROM address;
 ```
 
-For example, logical address `6123h` selects region 3 with offset `0123h`. When system entry 3 contains `83h`, the physical address is `106123h`. If the entry instead contains `85h`, exactly the same logical address reaches `10A123h`. Nothing changes in the instruction that accesses the address. This is what makes it possible for two separately linked cold sets to occupy the same logical range.
+For example, logical address `6123h` selects region 3 with offset `0123h`. When system entry 3 contains `83h`, the physical address is `106123h`. If the entry instead contains `85h`, exactly the same logical address reaches `10A123h`. Nothing changes in the instruction that accesses the address. This is what makes it possible for separately linked CODE groups to occupy the same logical range.
 
 The converse is equally important: two consecutive logical regions can select completely unrelated physical pages. Arithmetic on a logical pointer remains meaningful within a visible range, but one cannot use that arithmetic to infer physical contiguity. A transfer that crosses the end of an 8 KiB page must consult the next page of the appropriate mapping or object.
 
@@ -75,35 +75,51 @@ Page zero solves a different problem. The Z80 enters RST and NMI handlers at fix
 |---|---|---|
 | 0 | `0000h–1FFFh` | System page zero `80h`, lent to caller/driver page zero for crossings |
 | 1–2 | `2000h–5FFFh` | Fixed nucleus pages `81h–82h`; never remapped |
-| 3–4 | `6000h–9FFFh` | Selected cold pair (`83h–84h` or `85h–86h`) or driver-domain pages |
-| 5 | `A000h–BFFFh` | Source copy window or driver-domain page |
-| 6 | `C000h–DFFFh` | Destination copy window or driver-domain page |
+| 3–4 | `6000h–9FFFh` | Prepared nucleus or driver CODE pair |
+| 5 | `A000h–BFFFh` | Primary driver DATA or source copy window |
+| 6 | `C000h–DFFFh` | Metadata, secondary driver DATA or destination copy window |
 | 7 | `E000h–FFFFh` | Common page `FFh`; never remapped |
 
-The page allocator reserves system page zero (`80h`), fixed nucleus (`81h–82h`), both cold sets (`83h–86h`) and common (`FFh`). The 120 pages `87h–FEh` are gross eligible SRAM; later roles such as drivers, processes and objects share that pool. Drivers retain nucleus-owned domain pages; process objects and primary pages are released at process exit.
+Bootstrap reserves system page zero (`80h`), fixed nucleus (`81h–82h`), the VFS, service and loader groups (`83h–88h`), manager DATA (`89h`) and CODE (`B2h–B3h`), and common (`FFh`). The same checked reserve list covers prepared driver CODE, canonical DATA and associated font and cache backing. These pages stay owned by the nucleus while the allocator serves process pages and dynamic objects from the free pool. Process exit releases its objects and primary pages.
+
+### Checked nucleus placement
+
+The kernel placement class `nucleus` is backed by system DAT entries 1–2.
+The placement check requires that backing in every declared system state.
+Working entries 9–10 still select application backing.
+A root in the working bank enters common memory and selects system before
+fetching nucleus code. Common page `FFh` stays present in entries 7 and 15.
+
+The checked native link covers the declared boot, system, working, manager,
+peer, copy and IRQ states. It binds the bootstrap table to the linked manager
+CODE and DATA6 storage. Copy and IRQ may replace their declared apertures.
+Application loading and views can change the application's working slots
+under the application's admitted map. System remaps preserve those slots.
+For declaration syntax and the replay commands, see
+[development](development.md#declare-and-check-kernel-placement).
 
 ### The system context is a working environment, not a permanent flat kernel
 
-The system entries are best understood as windows with distinct responsibilities. Entries 1 and 2 supply the stable nucleus while the remaining usable entries are reused. In particular, the space needed to execute a driver overlaps the space needed by cold nucleus code and copy operations. The layout is intentional: these activities need not all have their entire code and data visible at once.
+The system entries are best understood as windows with distinct responsibilities. Entries 1 and 2 supply the stable nucleus while the remaining usable entries are reused. In particular, the space needed to execute a driver overlaps the space needed by movable nucleus CODE and copy operations. The layout is intentional: these activities need not all have their entire code and data visible at once.
 
-| Logical range | System: cold code | System: driver call | Working: process |
+| Logical range | System: prepared CODE | System: driver call | Working: process |
 |---|---|---|---|
 | `E000h–FFFFh` | Common page `FFh` | Common page `FFh` | Common page `FFh` |
 | `C000h–DFFFh` | Destination window | Driver hot page | Primary / zone |
 | `A000h–BFFFh` | Source window | Driver hot page | Primary / zone |
-| `8000h–9FFFh` | Cold pair, upper | Driver hot page | Primary / zone |
-| `6000h–7FFFh` | Cold pair, lower | Driver hot page | Primary / zone |
+| `8000h–9FFFh` | Prepared CODE, upper | Driver hot page | Primary / zone |
+| `6000h–7FFFh` | Prepared CODE, lower | Driver hot page | Primary / zone |
 | `4000h–5FFFh` | Fixed nucleus and stacks | Fixed nucleus and stacks | Primary / zone |
 | `2000h–3FFFh` | Fixed nucleus | Fixed nucleus | Primary / zone |
 | `0000h–1FFFh` | System or lent page zero | System or lent page zero | Process page zero |
 
 The fixed nucleus is fixed **within the system context**. It is not automatically visible in a process context. The common page is the only high region guaranteed to retain its physical identity across both contexts. The distinction matters when designing a gate: common code can initiate a context switch, after which fixed system code can manipulate the other system entries safely.
 
-A driver call changes the meaning of the cold and copy-window addresses. The driver domain remains allocated between calls, but its bytes become visible to the CPU through the hot window during dispatch. A driver callback cannot simply call any nucleus routine that happens to have a link address in the cold window: that address now contains driver bytes. The fixed/common restriction on driver-reachable code follows directly from this overlap. The [IPC and service model](architecture.md#8-synchronous-ipc-and-the-service-model) describes the corresponding execution boundary.
+Driver dispatch enters its prepared CODE view at entries 3–4 and acquires the required canonical DATA at entries 5–6. The state objects retain their backing between calls. Nested dispatch can replace CODE while keeping the same visible DATA. Driver callbacks that act during the transition require fixed or common reachability. The [IPC and service model](architecture.md#8-synchronous-ipc-and-the-service-model) describes the corresponding execution boundary.
 
 ### Ownership and reachability are independent
 
-The page allocator accounts for physical SRAM, not the currently selected logical map. A suspended parent's pages do not become free when a child is running. A driver's pages do not cease to exist when the system selects cold code. Likewise, temporarily displaying a process object in a copy window does not transfer its ownership to the nucleus.
+The page allocator accounts for physical SRAM, not the currently selected logical map. A suspended parent's pages do not become free when a child is running. The driver keeps its physical pages when the system selects a different CODE group. Likewise, temporarily displaying a process object in a copy window does not transfer its ownership to the nucleus.
 
 The reserved nucleus pages cannot be allocated to a process. A process holds seven primary pages and may own additional lists of pages through XMEM objects. Process exit is an ownership operation, not merely a mapping operation: the kernel must retire the records that refer to those pages before returning them to the allocator. Otherwise a valid-looking mapping descriptor could expose pages already reassigned to another object.
 
@@ -165,6 +181,40 @@ sequenceDiagram
 
 The permanent stack is crucial here. Return addresses and arguments must remain accessible while either segment is visible. Code required to complete the crossing must also remain permanent, including the veneers themselves. A saved function pointer into a CODE zone is not a substitute for an activation. See the [EXE format](exe-format.md) and [SDK](sdk.md) for the link and call contracts.
 
+### Native system views
+
+The native system runtime keeps prepared view records and activation frames
+in fixed memory. The manager owns a separate management DATA page and runs
+through a fixed gate that maps its prepared CODE and DATA6 bindings. An
+ordinary native OPEN, CLOSE, ENTER or LEAVE uses the prepared records
+directly and can run when the manager's pages are absent.
+
+The system XMEM rows are identified by their slot range after the 32
+application rows. Their row PID is zero. The native view identity is
+`7Fh`, and the page allocator records system ownership with tag `80h`.
+Lifecycle allocator tags occupy `20h–3Fh`. The
+[generated native layout](../kernel/memory/view_layout.json) defines six
+CODE frames, two DATA5 frames, three DATA6 frames, eleven pinned and two
+mutable views, and thirteen boot object slots with two mutable slots. The
+shipped composition uses ten pinned views and two standalone bulk object
+rows. The extra pinned slot admits a further CODE provider in a composition
+that keeps all shipped services.
+
+The manager validates the request extent in nucleus entries 1–2 and the
+return word against its linked foreground stack before mapping. Its
+replacement path stages new backing, copies the preserved prefix and any
+header or ROM append, and prepares a descriptor. It verifies the expected
+owner and tests that the old object can be retired before publishing.
+An open or obscured referring view can prevent retirement. On refusal
+the old owner and backing remain live. The fixed gate restores CODE
+before DATA6 and returns through the caller's stable stack. Copy wrappers
+restore entries 5–6 before resuming a displaced private stack.
+
+The [native boot initializer](../kernel/memory/view_boot.asm) runs from the boot CODE object with its metadata page visible. It initializes
+the pools, takes the exact selected allocator reservation, and captures home
+backing before publishing readiness. The loader then admits device
+publications against the selected CODE, DATA and bulk backing.
+
 ## Working images and stack reservations
 
 Each process has an eight-byte home image: seven owned primary pages and common. Up to four disjoint zones cover runs of logical pages 1–6. The entry, permanent stack and permanently needed code/data stay outside zones. Each declared zone has home backing even before a view opens.
@@ -176,7 +226,7 @@ The addresses below locate the reserved state and stacks. [DAT write ordering](#
 | Fixed code/data | `2000h–5CFFh` |
 | Driver stack | `5D00h–5EFFh`, 512 bytes |
 | ISR stack | `5F00h–5FFFh`, 256 bytes |
-| Cold link window | `6000h–9FFFh`, 16 KiB per set |
+| Prepared CODE window | `6000h–9FFFh`, 16 KiB per group |
 | Common packed code/data | `E000h–EBFFh`, 3072 bytes |
 | RT vector / idle target | `EF08h` / `EF0Bh` (idle `RETN`) |
 | DAT system/working mirrors | `EF10h` / `EF18h`, eight bytes each |
@@ -196,7 +246,7 @@ The working-image cache is an optimization for cases in which the hardware alrea
 
 ## Changing visibility
 
-The bootstrap copies ROM-backed nucleus pages and constructs stubs before selecting final SRAM maps and establishing SP. Cold set 0 links at `6000h`; set 1 at `16000h` and executes at the same low addresses. Fixed veneers preserve return/prior pair in eight software frames, panic on overflow, and restore the caller's pair. Dispatch resets abandoned frames after nonreturning paths.
+The bootstrap copies declared ROM-backed pages and constructs low stubs before selecting the final SRAM maps and establishing SP. Normal runtime gates select a prepared CODE group, admit the stack and required DATA, and restore the captured predecessor before returning. Same-group calls can use near transfers when the caller supplies the callee's DATA mapping.
 
 ### DAT write ordering
 
@@ -210,7 +260,17 @@ Early stackless ROM boot is the exception to mirror storage: SRAM is not yet ava
 
 DATA zone tops and CODE activation tops form predecessor stacks. A refused REPLACE restores its provisional top.
 
-Event scope forbids CODE activation and closing pre-handler DATA views. Event return closes contiguous handler DATA views while preserving interrupted views.
+Event scope forbids CODE activation and closing pre-handler DATA views.
+Event return closes contiguous handler DATA views while preserving interrupted
+views and CODE activations. When all zone tops are empty, the caller already
+uses home pages. Event return skips the serialized view cleanup and retains
+its existing prepared descriptors and ownership.
+
+Process launch, process exit and event return require foreground system
+activations, DATA openings and captured system continuations to have settled.
+The process launcher checks before loading and again before publishing the
+child. During the working-bank switch the shared gate stack remains writable
+for NMI until the child stack is installed.
 
 ### Free and teardown ordering
 
@@ -226,27 +286,24 @@ The private nine-byte raw request carries separate source-direct, source-zero an
 
 Raw in-page chunk primitives require nonzero lengths and their documented bounds. Zero-fill with length zero underflows; the page-list wrappers explicitly accept zero.
 
-### Cold-set calls: making a limited window reusable
+### Native manager calls
 
-The fixed nucleus cannot contain every loader, filesystem and management operation alongside the permanent transition machinery. Cold sets give less frequently needed code a larger combined physical budget without extending the fixed logical region. Both sets execute at `6000h–9FFFh` but have different backing pages.
+The XMEM dispatcher and process teardown use the same fixed manager gate.
+The caller holds the system bank and a stable request, with its stack in the
+admitted foreground or common syscall reservation. The gate opens the manager's
+metadata view at entry 6, enters its CODE view at entries 3–4 and invokes one
+serialized operation. It restores the predecessor CODE before the predecessor
+DATA and returns on the same stack. The nucleus pages at entries 1–2 remain
+visible throughout the crossing.
 
-```mermaid
-sequenceDiagram
-    participant Set0 as Cold set 0
-    participant Fixed as Fixed veneer (pages 81h, 82h)
-    participant Set1 as Cold set 1
-    Note over Set0,Set1: Before call: entries 3–4 map pages 83h, 84h
-    Set0->>Fixed: Call cold set 1
-    Fixed->>Fixed: Save pair and return PC
-    Fixed->>Fixed: Map pages 85h, 86h at entries 3–4
-    Fixed->>Set1: Execute callee
-    Set1->>Fixed: Return
-    Fixed->>Fixed: Restore pages 83h, 84h at entries 3–4
-    Fixed->>Set0: Resume caller
-    Note over Set0,Set1: Entries 1–2 retain pages 81h, 82h throughout
-```
+Diagnostic and RT service share a CODE-only binding. The service preserves
+the caller page-zero window and publishes normal syscall results. Boot and
+process teardown also use this gate for RT setup and owner cleanup.
 
-The veneer resides outside the window. It retains the caller's mapping and return information in a bounded frame, switches the pair and calls the target. On the way back it restores the pair before returning to the old address. The limit is **eight outstanding cold-call frames** (`COLD_DEPTH` in [cold_call.asm](../kernel/memory/cold_call.asm)). Each nested veneer call uses one frame; attempting a ninth call panics. Cold data has the same visibility restriction as cold code: an address into the old set may silently designate unrelated bytes in the new one. A cross-set call must therefore use stable data rather than export an ordinary pointer into a displaced set. A call from a driver has a stronger restriction because it occupies the cold window itself.
+[Kernel placement](development.md#declare-and-check-kernel-placement) describes how the build
+binds these views to the linked manager and metadata contributions. Other
+movable service routes and the driver binding are separately checked before
+the production image can be packed.
 
 ### Copy windows: accessing two physical pages without moving the CPU
 
@@ -266,7 +323,7 @@ C000h–DFFFh"]
 
 For a transfer of N bytes at offsets s and d inside their respective pages, the next chunk is the minimum of N, `2000h - s` and `2000h - d`. After that chunk the exhausted side advances independently to its next physical page. A physical page list, rather than an incremented physical page number, supplies the new entry. This rule accommodates noncontiguous allocations and different offsets on the two sides.
 
-A driver-domain copy is a particularly instructive case. The driver's hot pages occupy the very entries required by the copy. It must leave that window through fixed code, retain the values needed to restore the driver's map, use a stack that will not disappear, do the transfer and restore the driver entries before returning. This is why raw system copy primitives and driver-facing copy operations have different restoration contracts.
+A driver-facing copy uses the fixed copy stack before entries 5–6 are replaced. It restores both entries before it restores the caller SP and returns. Raw copy primitives borrow the same windows and rely on their caller to supply the preserving boundary.
 
 ### Example: streaming a range that starts mid-page
 
@@ -276,7 +333,7 @@ Byte-counted runtime allocation admits up to 56 KiB. Page-unit allocation admits
 
 ## Reachability during interruptions
 
-Every remap must preserve execution, referenced data and SP. The CPU has already pushed the RST return PC; syscall gate code saves caller SP without further pushes, selects its common stack before system context, and restores caller mapping before foreground SP. View entry saves IFF on the permanent stack; its fixed mapping body performs no stack operations. Cold pointers cannot survive calls that select another cold set.
+Every remap must preserve execution, referenced data and SP. The CPU has already pushed the RST return PC; syscall gate code saves caller SP without further pushes, selects its common stack before system context, and restores caller mapping before foreground SP. View entry saves IFF on the permanent stack; its fixed mapping body performs no stack operations. A pointer into a movable group stays valid only while that group remains mapped. The ROMFS gate captures writable page backing for destinations in displaced windows before selecting reader CODE. Directory metadata and names use stable stack buffers and return to the caller's original mapping before publication. Foreground IPC validates and captures a buffer in service CODE, then closes that view before endpoint dispatch. The descriptor lives in fixed memory for the synchronous call.
 
 The IRQ executive saves foreground and alternate register state, runs nonnested dispatch on the fixed ISR stack, restores mapping/SP, and ends the ordinary enabled path with adjacent EI/RETI. NMI at `0066h` forwards to common `EF08h`; its CPU-pushed PC uses the interrupted stack. The fixed NMI forwarding path does not remap; registered owner handlers must not remap and must meet their register/RETN contract. Address-only admission does not enforce those instructions.
 
@@ -323,7 +380,7 @@ Deferred events are not IRQ handlers. They execute as part of application return
 
 ## Refusals and unsafe inputs
 
-Exhaustion is reported at the owning allocator/view/activation boundary; it does not imply all earlier output was undone. Invalid EVENT_RETURN returns `EINVAL`. Cold calls allow eight outstanding veneer frames; attempting a ninth call is fatal and panics (see [cold-set calls](#cold-set-calls-making-a-limited-window-reusable)).
+Exhaustion is reported at the owning allocator/view/activation boundary; it does not imply all earlier output was undone. Invalid EVENT_RETURN returns `EINVAL`. The prepared service gate refuses an inadmissible stack or exhausted CODE activation depth before it changes the mapper.
 
 Valid process ids are required by the allocator: its `pid+1` byte owner encoding maps unsupported pid 255 to FREE, so allocation/release bookkeeping is unsafe for that value. Ordinary process ids and the reserved nucleus owner avoid it. Separately, pid 0 is allocatable but event rows use raw owner 0 as FREE; a pid-0 subscription can be free-looking and undeliverable.
 
@@ -333,13 +390,13 @@ RT route release resets vector/owner but does not itself stop the IOC clock. Tea
 
 ### Configured limits
 
-The packed common region spans `E000h–EBFFh`, giving it a 3072-byte ceiling in the [memory layout](../platform/zephyr80/private/memory.h). The driver hot tier spans 32 KiB, the boot/bulk tier 24 KiB, and the mapped page-zero data tier 7936 bytes. These are region extents, not per-driver allocations; the per-driver split comes from the driver plan, as described in [Domain and cache storage](devices.md#domain-and-cache-storage).
+The packed common region spans `E000h–EBFFh`, giving it a 3072-byte ceiling in the [memory layout](../platform/zephyr80/private/memory.h). Each driver CODE group has a 16 KiB logical window. Primary and extension DATA each occupy an 8 KiB aperture only when selected. Persistent cache and low extents have independent storage. [Driver state and cache](devices.md#driver-state-and-cache-storage) describes ownership.
 
-The residency checker verifies stack/remap compatibility, fixed/cold regions, external data references and the packed-common ceiling. Page sizes and stack reservations do not establish universal call-chain timing.
+The residency checker verifies stack and remap compatibility, fixed nucleus visibility, declared window placements, external DATA references and the packed-common ceiling. Page sizes and stack reservations do not establish universal call-chain timing.
 
 ### Per-image usage
 
-Use the build's [layout checker](../tools/mapcheck.py) output and the generated `drivers.plan.json` from [modpack](../tools/modpack.py) for the selected image's usage and capacity figures. These change with code and driver selection. Packed-common space and driver-hot space are separate budgets; spare capacity in one does not increase the other.
+Use the [placement checker](../tools/kernelplace.py) receipt and the linked map for occupied bytes, padding, common reserve and driver group sizes. Driver selection affects these figures.
 
 The build reports usage and remaining capacity for the selected image; these measurements are not architectural limits.
 
@@ -351,9 +408,9 @@ The build reports usage and remaining capacity for the selected image; these mea
 | [DAT operations](../kernel/memory/map_ops.inc), [DAT implementation](../kernel/memory/dat_map.asm) | Mirror/cache programming |
 | [Copy primitives](../kernel/memory/page_copy.asm) | Windows, fixed scratch and driver copy stack |
 | [View metadata](../kernel/memory/view.c), [view transition](../kernel/memory/view_ops.asm), [XMEM](../kernel/syscall/xmem.c) | Objects, descriptors, activations and cleanup |
-| [Cold calls](../kernel/memory/cold_call.asm) | Fixed veneers/software frames |
+| [Native manager gate](../kernel/memory/view_manager.asm) | Prepared management CODE and DATA6 crossing |
 | [Syscall gate](../kernel/syscall/entry.asm), [IRQ entry](../kernel/irq/entry.asm), [event return](../kernel/event/event_common.asm) | SP/IFF/context ordering |
-| [Layout checker](../tools/mapcheck.py), [image packer](../tools/pack_image.py) | Linked geometry validation |
+| [Placement checker](../tools/kernelplace.py), [image packer](../tools/pack_image.py) | Linked geometry validation |
 
 ## Further reading
 

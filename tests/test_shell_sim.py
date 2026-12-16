@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Native shell session replay: the production image and a card.
+"""shell session replay: the production image and a card.
 
 The shell is an application, and it is the production image's boot
 program: the replays type their sessions at its prompt through the
@@ -59,7 +59,7 @@ from replay import STEP_LIMIT  # noqa: E402
 from test_hwtest_sim import (CHUNK, KEEP_CONTENT, KEEP_NAME,  # noqa: E402
                              STEP_BUDGET, HwtestReplay)
 
-STORE_ROMFS = os.path.join(ROOT, "build", "recovery.romfs")
+STORE_ROMFS = os.path.join(ROOT, "build", "sys", "recovery.romfs")
 
 # The launcher's line when the boot program exits with a status.
 SHELL_EXIT = "boot: /system/shell.exe exit %d\n"
@@ -70,7 +70,7 @@ SHELL_EXIT = "boot: /system/shell.exe exit %d\n"
 # emulated controller's PING answer (4Bh, IOC_FW_LEVEL_PINNED).
 SHELL_BANNER_RE = (
     r"KonaOS v1\.0 \(build date: \d{4}-\d{2}-\d{2}\)\n"
-    r"ABI version 1\n"
+    r"ABI version 2\n"
     r"IOC version 76\n"
     r"Copyright \(C\) Sebastien Dumais 2026\n")
 
@@ -207,7 +207,6 @@ class ShellSession(HwtestReplay):
         steps = 0
         while steps < budget:
             for _ in range(CHUNK):
-                self.skip_delay(z)
                 self.feed(z)
                 z.step()
             steps += CHUNK
@@ -283,7 +282,7 @@ class ShellSession(HwtestReplay):
         on the next tick."""
         from z80sim import read_symbols
         console_read = read_symbols(os.path.join(
-            ROOT, "build", "user", "shell", "shell.map"))["_console_read"]
+            ROOT, "build", "sys", "user", "shell", "shell.map"))["_console_read"]
         z = self.start(card=True)
         self.send(z, "echo ready", "ready\n/> ")
 
@@ -296,11 +295,10 @@ class ShellSession(HwtestReplay):
             z.hid.hid_queue.extend(typed)
             while z.tstates - start < seconds * 10_000_000:
                 pc = z.pc
-                self.skip_delay(z)
                 self.feed(z)
                 z.step()
                 steps += 1
-                if pc == console_read and (z.latch & 0x18) == 0x10:
+                if pc == console_read and z.mapper.map_enable and z.mapper.dat_bank == 1:
                     polls += 1
                 if steps % 0x1FF == 0:
                     self.pump(z)
@@ -333,7 +331,6 @@ class ShellSession(HwtestReplay):
             seen = len(peer.requests)
             steps = 0
             while z.tstates - start < seconds * 10_000_000:
-                self.skip_delay(z)
                 self.feed(z)
                 z.step()
                 steps += 1
@@ -405,7 +402,7 @@ class ShellSession(HwtestReplay):
         happen, and the session's end proves the card unchanged.
         """
         if not os.path.exists(STORE_ROMFS):
-            raise unittest.SkipTest("recovery.romfs has not been built")
+            raise AssertionError("recovery.romfs has not been built")
         z = self.start(card=True, extra_files={SUB_NAME: SUB_CONTENT})
         peer = z.ioc_peer
 

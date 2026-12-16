@@ -1,4 +1,4 @@
-/* KonaOS native shell: the read-run loop.
+/* KonaOS shell: the read-run loop.
  *
  * The shell is an ordinary application, not part of the OS: it uses only
  * the public SDK, prints the displayed CWD as its prompt, reads one line

@@ -1,14 +1,13 @@
-/* KonaOS native monitor: the X (execute) command.
+/* KonaOS monitor: the X (execute) command.
  *
  * X <path> [tail] runs an ordinary EXE from the recovery store through
  * the SDK's synchronous SYS_EXEC wrapper, prints the child's exit status
  * and returns to the prompt.  This is the launcher's own execution path:
  * no new privilege, no kernel or driver state, and the monitor's
- * standard console handles pass to the child unchanged.
+ * child receives its own standard console handles.
  *
  * A card executable works because SYS_EXEC stages the caller's path in
- * the VFS workspace's path view in the fixed core: a path in the cold
- * half would be hidden behind the bank-6 window the `/fs` provider runs
+ * the VFS workspace's path view in the fixed core: a path in a cold set would be hidden behind the driver domain the `/fs` provider runs
  * in (the buffer rule, architecture 4.2).
  *
  * The tail travels to the child byte-exact (the child splits it; see
@@ -16,7 +15,7 @@
  * the outcome programs the exerciser starts.
  *
  * Argument problems report the monitor's ERR: ARG, a failed exec reports
- * the native code (e.g. ERR: 05 for an absent object), and a normal exit
+ * the code (e.g. ERR: 05 for an absent object), and a normal exit
  * prints the child's u16 status.
  */
 

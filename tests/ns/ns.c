@@ -43,7 +43,7 @@
 #include "kos/protocol.h"
 
 /* The namespace image's pool: kernel/vfs/vfs.h VFS_HANDLE_MAX. */
-#define NS_FD_MAX 12u
+#define NS_FD_MAX 24u
 
 /* Four entries per page: 112 bytes of caller buffer. */
 #define NS_ENUM_PAGE 4u

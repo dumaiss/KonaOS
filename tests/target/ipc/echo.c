@@ -27,19 +27,12 @@ extern const uint8_t echo_mapped[IPC_SPAN_BYTES];
 extern uint8_t echo_mapped_bss[IPC_SPAN_BYTES];
 static uint8_t echo_stage[16];
 static uint16_t echo_stage_address;
-/* Set at init: an address taken in a local splits into bytes, which the
- * packer cannot relocate. */
-static const uint8_t *echo_pattern;
-static uint8_t *echo_scratch;
-
-static __sfr __at 0x00 echo_latch;
 
 /* The bulk-map span probe (IPC_OP_ECHO_SPAN, ipc_test.h). */
 static int16_t echo_span(struct kos_ipc_frame *frame)
 {
 	struct kos_ipc_frame inner = *frame;
 	uint8_t desc = frame->desc;
-	uint8_t caller_q = (uint8_t)(echo_latch & 0x07u);
 	uint8_t mask = 0u;
 	uint8_t ok = 1u;
 	uint8_t i;
@@ -49,10 +42,7 @@ static int16_t echo_span(struct kos_ipc_frame *frame)
 	if (api->bulk_map() != 0) {
 		return -KOS_EIO;
 	}
-	if ((echo_latch & 0x07u) == 6u) {
-		mask |= IPC_SPAN_LATCH;
-	}
-	pattern = echo_pattern;
+	pattern = echo_mapped;
 	for (i = 0u; i < IPC_SPAN_BYTES; ++i) {
 		if (*pattern++ != (uint8_t)(0xC0u + i)) {
 			ok = 0u;
@@ -61,12 +51,12 @@ static int16_t echo_span(struct kos_ipc_frame *frame)
 	if (ok) {
 		mask |= IPC_SPAN_MAPPED;
 	}
-	scratch = echo_scratch;
+	scratch = echo_mapped_bss;
 	for (i = 0u; i < IPC_SPAN_BYTES; ++i) {
 		*scratch++ = (uint8_t)(i ^ 0x5Au);
 	}
 	ok = 1u;
-	scratch = echo_scratch;
+	scratch = echo_mapped_bss;
 	for (i = 0u; i < IPC_SPAN_BYTES; ++i) {
 		if (*scratch++ != (uint8_t)(i ^ 0x5Au)) {
 			ok = 0u;
@@ -85,21 +75,19 @@ static int16_t echo_span(struct kos_ipc_frame *frame)
 	    -KOS_EBUSY) {
 		mask |= IPC_SPAN_COPY;
 	}
-	if (api->bulk_read(0u, echo_stage_address, 1u) == -KOS_EBUSY) {
+	if (api->bulk_read(0u, echo_stage_address, 1u) == -KOS_EBUSY &&
+	    api->bulk_copy_out(desc, 0u, 0u, 1u) == -KOS_EBUSY) {
 		mask |= IPC_SPAN_BULK;
 	}
 	api->bulk_unmap();
-	if ((echo_latch & 0x07u) != caller_q) {
-		mask &= (uint8_t)~IPC_SPAN_LATCH;
-	}
 	if (api->copy_in(desc, 0u, echo_stage_address, 16u) == 16) {
 		mask |= IPC_SPAN_AFTER;
 	}
 	return (int16_t)mask;
 }
 
-/* The endpoint dispatch entry the manifest names: a module-global
- * symbol so the packer can resolve its hot-image offset. */
+/* The manifest names this symbol for the checked link to bind its native
+ * CODE entry. */
 int16_t echo_dispatch(struct kos_ipc_frame *frame)
 {
 	switch (frame->op) {
@@ -131,8 +119,6 @@ uint8_t ipc_echo_init(const struct driver_boot *boot)
 {
 	api = boot->api;
 	echo_stage_address = (uint16_t)echo_stage;
-	echo_pattern = echo_mapped;
-	echo_scratch = echo_mapped_bss;
 	/* Manifest dependency 0: this image's own endpoint, resolved on the
 	 * host (the ECHO_SELF refusal probe calls it). */
 	self_handle = boot->deps[0];

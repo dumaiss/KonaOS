@@ -1,4 +1,4 @@
-/* KonaOS native shell: the built-ins.
+/* KonaOS shell: the built-ins.
  *
  * `cd pwd echo path help exit` run in the shell's own process.  A
  * built-in returns 0 or a positive KOS_E* code and prints

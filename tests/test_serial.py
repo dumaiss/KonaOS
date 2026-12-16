@@ -28,6 +28,7 @@ import json
 import os
 import sys
 import unittest
+from tests.required import require
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
@@ -35,10 +36,9 @@ sys.path.insert(0, os.path.join(ROOT, "tests"))
 from maptools import evaluate, parse_c_header  # noqa: E402
 from test_hwtest_sim import HwtestReplay  # noqa: E402
 
-SERIAL_EXE = os.path.join(ROOT, "build", "user", "serial.exe")
+SERIAL_EXE = os.path.join(ROOT, "build", "sys", "user", "serial.exe")
 MANIFEST = os.path.join(ROOT, "drivers", "sio", "sio.json")
 PROTOCOL = os.path.join(ROOT, "abi", "kos", "protocol.h")
-MODULES = os.path.join(ROOT, "build", "modules")
 
 DATA, CTRL = 0x22, 0x23
 ENQ = 0x05
@@ -80,41 +80,39 @@ class TestSerialContract(unittest.TestCase):
         self.assertEqual(value("KSIO_CAP_DIRECT_IO"), 0x01)
 
 
-@unittest.skipUnless(os.path.exists(SERIAL_EXE), "run make")
+@require(os.path.exists(SERIAL_EXE), "run make")
 class TestSerialHoldReplay(HwtestReplay):
     """The production image, the serial line and the card program."""
 
     def driver(self):
-        """The sio image's hot range, its dispatch and its state."""
-        with open(os.path.join(MODULES, "drivers.plan.json"),
-                  encoding="utf-8") as handle:
-            plan = json.load(handle)
-        entry = [item for item in plan["drivers"]
-                 if item["name"] == "sio.mod"][0]
-        with open(os.path.join(MODULES, "sio.report.json"),
-                  encoding="utf-8") as handle:
-            report = json.load(handle)
-        hot = [segment for segment in report["segments"]
-               if segment["role"] == "hot"][0]
-        state = entry["io_base"] + report["symbols"]["_sio0b_state"]
-        return (range(entry["hot_base"], entry["hot_base"] + hot["image_size"]),
-                report["endpoints"][0]["dispatch"], state)
+        """Resolve SIO's executable contributions and canonical DATA."""
+        link = self.checked_link
+        plan = self.report(os.path.join(self.subdir, "placement.json"))
+        owners = plan["driver_owners"]["sio"]
+        driver = link["drivers"]["sio"]
+        zone, = [name for name, row in link["providers"].items()
+                 if row.get("code", {}).get("id") == driver["binding"] & 0xFF]
+        code = [range(start & 0xFFFF, (start & 0xFFFF) + size)
+                for name, (start, size, area, role) in link["areas"].items()
+                if name.partition(":")[0] in owners and area == zone and role == "code"]
+        return code, zone, driver["endpoints"][0]["dispatch"], self.syms["_sio0b_state"]
 
     def test_the_hold_its_answers_and_its_end(self):
         with open(SERIAL_EXE, "rb") as handle:
             executable = handle.read()
         z = self.start(card=True, extra_files={"SERIAL.EXE": executable})
-        hot, dispatch, state = self.driver()
+        code, zone, dispatch, state = self.driver()
+        physical_state = self.driver_physical(z, state)
 
         # Every SIO0/B access, with who made it and whether the port was
         # held at the time.
         log = []
-        flags = {"held": False, "bank": None}
+        flags = {"held": False}
         events = []
         io_in, io_out = z.io_in, z.io_out
 
         def mine(pc):
-            return pc in hot and z.bank_of(pc) == flags["bank"]
+            return any(pc in part for part in code) and self.driver_here(z, pc, zone)
 
         def logged_in(port):
             value = io_in(port)
@@ -132,7 +130,8 @@ class TestSerialHoldReplay(HwtestReplay):
         z.io_in, z.io_out = logged_in, logged_out
 
         def hook(_step):
-            flags["bank"] = z.bank_of(z.pc)
+            if not mine(z.pc):
+                return None
             frame = z.hl
             op = z.rd(frame)
             arg1 = z.rd16((frame + 4) & 0xFFFF)
@@ -141,9 +140,8 @@ class TestSerialHoldReplay(HwtestReplay):
                 flags["held"] = True
             elif op == RELEASE and arg1 != 0:
                 # The hold's end: what is waiting and what was dropped.
-                memory = z.banks[6]
                 events.append(("release", bytes(z.sio_rx),
-                               memory[state] | (memory[state + 1] << 8),
+                               int.from_bytes(z.phys[physical_state:physical_state + 2], "little"),
                                len(log)))
                 flags["held"] = False
             return None

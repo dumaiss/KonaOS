@@ -4,10 +4,10 @@
  * Proves that a resident driver can own a hardware IRQ without owning the
  * vectoring: the driver claims CTC0 through the nucleus API (at init and
  * through the CLAIM op, which also lets the client exercise RELEASE) and
- * hands it a handler that lives in bank 6.  The nucleus keeps the IM2
- * page, the transition code, the ISR stack and the final RETI; the driver
- * handler runs in the driver domain on the nucleus ISR stack with the
- * restricted API (no IPC).
+ * hands it the linked entry of a handler in native driver CODE. The nucleus
+ * keeps the IM2 page, the transition code, the ISR stack and the final RETI.
+ * The trampoline selects the driver's binding and invokes the handler on
+ * the nucleus ISR stack with the restricted API (no IPC).
  *
  * SPIN arms the timer, enables interrupts for the duration of the spin
  * (the syscall gate runs with interrupts masked, and the gate restores the
@@ -19,7 +19,7 @@
  * COPY (architecture 4.9) is the same idea one step
  * further in: it repeats a descriptor copy into this driver's own I/O
  * buffer with the timer armed on a short time constant, so the delivery
- * arrives while the copy primitive holds its mode-10 aperture window open
+ * arrives while the copy primitive holds its copy windows mapped
  * (path B).  The IRQ gate must restore that exact latch - mode, Q and
  * P = 1 - and the copy must finish with the bytes intact.
  */
@@ -69,9 +69,10 @@ static void irqx_timer_start_short(void)
 	ipc_ctc0 = IPC_IRQX_TC_APERTURE;
 }
 
-/* Runs from the IRQ executive, in the driver domain, on the nucleus ISR
- * stack.  Restricted API only: no IPC, no descriptor copies. */
-static void irqx_handler(void *context)
+/* Runs through the IRQ trampoline with the selected driver binding on the
+ * nucleus ISR stack. The restricted API leaves IPC and descriptor copies
+ * unavailable. */
+void irqx_handler(void *context)
 {
 	(void)context;
 	irq_runs = (uint16_t)(irq_runs + 1u);
@@ -148,8 +149,6 @@ static int16_t irqx_copies(struct kos_ipc_frame *frame)
 }
 
 extern const uint8_t irqx_mapped[IPC_SPAN_BYTES];
-static __sfr __at 0x00 irqx_latch;
-static const uint8_t *irqx_pattern; /* set at init (echo.c's note) */
 
 /* IPC_OP_IRQX_SPAN (ipc_test.h): deliveries inside a bulk-map span return
  * to it (architecture 4.5), so the pattern still reads back afterwards. */
@@ -176,10 +175,7 @@ static int16_t irqx_span(struct kos_ipc_frame *frame)
 		di
 	__endasm;
 	irqx_timer_stop();
-	if ((irqx_latch & 0x07u) != 6u) {
-		ok = 0u;
-	}
-	pattern = irqx_pattern;
+	pattern = irqx_mapped;
 	for (i = 0u; i < IPC_SPAN_BYTES; ++i) {
 		if (*pattern++ != (uint8_t)(0xC0u + i)) {
 			ok = 0u;
@@ -192,34 +188,37 @@ static int16_t irqx_span(struct kos_ipc_frame *frame)
 	return ok ? (int16_t)IPC_SPAN_IRQ_OK : -KOS_EIO;
 }
 
-/* The endpoint dispatch entry the manifest names: a module-global
- * symbol so the packer can resolve its hot-image offset. */
+/* The manifest names this symbol for the checked link to bind its native
+ * CODE entry. */
 int16_t irqx_dispatch(struct kos_ipc_frame *frame)
 {
-	switch (frame->op) {
-	case IPC_OP_IRQX_COPY:
+	uint8_t op = frame->op;
+
+	if (op == IPC_OP_IRQX_COPY) {
 		return irqx_copies(frame);
-	case IPC_OP_IRQX_SPIN:
-		return irqx_spin(frame);
-	case IPC_OP_IRQX_SPAN:
-		return irqx_span(frame);
-	case IPC_OP_IRQX_CLAIM:
-		return api->irq_claim(IPC_IRQ_CTC0, (uint16_t)irqx_handler, 0u);
-	case IPC_OP_IRQX_RELEASE:
-		return api->irq_release(IPC_IRQ_CTC0);
-	default:
-		return -KOS_EINVAL;
 	}
+	if (op == IPC_OP_IRQX_SPIN) {
+		return irqx_spin(frame);
+	}
+	if (op == IPC_OP_IRQX_SPAN) {
+		return irqx_span(frame);
+	}
+	if (op == IPC_OP_IRQX_CLAIM) {
+		return api->irq_claim(IPC_IRQ_CTC0, (uint16_t)irqx_handler, 0u);
+	}
+	if (op == IPC_OP_IRQX_RELEASE) {
+		return api->irq_release(IPC_IRQ_CTC0);
+	}
+	return -KOS_EINVAL;
 }
 
 uint8_t ipc_irqx_init(const struct driver_boot *boot)
 {
 	api = boot->api;
 	irqx_buffer_address = (uint16_t)irqx_buffer;
-	irqx_pattern = irqx_mapped;
 	/* The endpoint is installed by the resident loader from the image
 	 * metadata; the IRQ claim is the driver's own bring-up step, run
-	 * here in the mode-11 window where the fixed core (and so the
+	 * with fixed nucleus code (and so the
 	 * bootstrap interface) is visible. */
 	(void)boot->api->irq_claim(IPC_IRQ_CTC0, (uint16_t)irqx_handler, 0u);
 	return 0u;

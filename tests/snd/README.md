@@ -91,7 +91,7 @@ The sound series' replay harness, shared by packages 98-103:
   on another PSG).
 - **timing** - `SndReplay.profiled` steps one instruction at a time and
   attributes each step's T-states by PC: only the program's code window
-  (0100h-1FFFh, the mode-11 latch-bank region) counts, so the kernel's
+  (0100h-1FFFh, the caller argument window) counts, so the kernel's
   interrupt path (the E000h vector page and the bank-7 code at
   2000h-5FFFh) is excluded - the same attribution `tests/gfxprof.py`
   uses.  It returns the per-interval totals and the markers' T-states.

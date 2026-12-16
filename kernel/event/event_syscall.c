@@ -1,20 +1,4 @@
-/* KonaOS device events: the syscall and teardown bodies (kernel/event).
- *
- * Cold-half code like the rest of the syscall dispatcher: SYS_NOTIFY and
- * SYS_EVENT_RETURN are entered with the window on bank 7 (the gate
- * normalizes the page field), so the process table, the namespace resolver
- * and the endpoint flags are reachable, and so is the common event table.
- *
- * SYS_NOTIFY binds one subscription per (process, handle) pair: the row is
- * the id the driver is told (KOS_OP_SUBSCRIBE with the id, 0 for an
- * unsubscribe), and the nucleus keeps the handler and the libkos trampoline
- * that carry the delivery.  SYS_EVENT_RETURN closes a delivery: the
- * trampoline re-enters the nucleus with the frame two bytes above the
- * caller's RST return address, and the body either hands out the next
- * pending event through that same frame or unwinds it to the interrupted
- * code (kernel/event/event_common.asm).
- */
-
+/* Movable event subscription policy. The shared event table stays common. */
 #include "kos/errno.h"
 #include "kos/ipc.h"
 #include "kos/object.h"
@@ -29,19 +13,27 @@
 #include "kernel/irq/irq_private.h"
 #include "kernel/syscall/diag.h"
 #include "kernel/vfs/vfs.h"
+#include "kernel/vfs/nucleus_policy.h"
+#include "kernel/memory/view.h"
 
 #include "mod.h"
 #include "platform.h"
-
+/**
+ * Convert a negative subsystem status to the positive syscall errno byte.
+ * Callers supply a negative result; this helper neither releases resources nor
+ * normalizes a positive status.
+ */
 static void event_fail(int result)
 {
 	kos_syscall_error((uint8_t)(uint16_t)(0u - (uint16_t)result));
 }
 
-/* One KOS_OP_SUBSCRIBE to the endpoint: `sub` is the subscription id, 0 to
- * tell the driver the subscription went away.  The result is the driver's
- * own status; a driver that has no event support never sees the call (its
- * endpoint does not declare MOD_EP_EVENTS). */
+/**
+ * Build a synchronous descriptor-free KOS_OP_SUBSCRIBE IPC frame for endpoint,
+ * sub. The stack frame is borrowed only during ipc_nucleus_call; return its
+ * status unchanged. sub=0 requests unsubscribe; callers decide whether to
+ * ignore failure.
+ */
 static int event_subscribe(uint8_t endpoint, uint8_t sub)
 {
 	struct kos_ipc_frame frame;
@@ -54,10 +46,20 @@ static int event_subscribe(uint8_t endpoint, uint8_t sub)
 	return ipc_nucleus_call(endpoint, &frame);
 }
 
+/**
+ * Implement SYS_NOTIFY on a caller-supplied page-zero argument address. See event.h
+ * for errors and lifetime. Implementation walkthrough: validate
+ * block/namespace, locate the existing pair, handle unsubscribe or validate a
+ * subscriber, reserve a free row under IRQ lock, call the driver, then publish
+ * handler/trampoline. Reservation failure changes no row; driver refusal frees
+ * only the new row owner. Unsubscribe ignores driver status after local
+ * removal; handler replacement does not reissue SUBSCRIBE.
+ */
 void kos_event_notify(uint16_t block)
 {
 	struct kos_notify_args *args = (struct kos_notify_args *)block;
 	struct kos_event_row *row = (struct kos_event_row *)0;
+	struct kos_vfs_resolve_request resolve;
 	uint8_t endpoint = 0u;
 	uint8_t object = 0u;
 	uint8_t pid = process_current_pid();
@@ -65,16 +67,22 @@ void kos_event_notify(uint16_t block)
 	uint8_t i;
 	int result;
 
+	/* Phase 1: validate caller block and resolve the owned namespace handle. */
 	if (!kos_syscall_block_ok(block, (uint16_t)sizeof(*args)) ||
 	    args->reserved != 0u) {
 		kos_syscall_error(KOS_EINVAL);
 		return;
 	}
-	result = vfs_ns_resolve(pid, args->handle, &endpoint, &object);
+	resolve.pid = pid;
+	resolve.handle = args->handle;
+	resolve.endpoint = &endpoint;
+	resolve.object = &object;
+	result = kos_vfs_invoke(KOS_VFS_POLICY_RESOLVE, (uint16_t)&resolve);
 	if (result < 0) {
 		event_fail(result);
 		return;
 	}
+	/* Phase 2: locate existing pair before deciding removal/replacement/allocation. */
 	for (i = 0u; i < KOS_EVENT_MAX; ++i) {
 		if (kos_event_table[i].owner == pid &&
 		    kos_event_table[i].handle == args->handle) {
@@ -83,6 +91,7 @@ void kos_event_notify(uint16_t block)
 			break;
 		}
 	}
+	/* Phase 3 removal: invalidate local row under IRQ lock; ignore driver status. */
 	if (args->handler == 0u) {
 		uint8_t token = irq_arch_lock();
 
@@ -101,6 +110,7 @@ void kos_event_notify(uint16_t block)
 		kos_syscall_success(0u);
 		return;
 	}
+	/* Phase 3 subscription: validate capability and both code addresses before reservation. */
 	if ((ipc_endpoint_flags(endpoint) & MOD_EP_EVENTS) == 0u) {
 		kos_syscall_error(KOS_ENOTSUP);
 		return;
@@ -114,8 +124,9 @@ void kos_event_notify(uint16_t block)
 		kos_syscall_error(KOS_EINVAL);
 		return;
 	}
+	/* Phase 4: reserve free slot under lock, then call driver; refusal frees owner only. */
 	if (row == (struct kos_event_row *)0) {
-		uint8_t bank = process_current_bank();
+		uint8_t bank = process_current_page0();
 		uint8_t token = irq_arch_lock();
 
 		for (i = 0u; i < KOS_EVENT_MAX; ++i) {
@@ -145,71 +156,8 @@ void kos_event_notify(uint16_t block)
 			return;
 		}
 	}
+	/* Phase 5: publish delivery code after driver acceptance; replacement skips IPC. */
 	row->handler = args->handler;
 	row->trampoline = args->trampoline;
 	kos_syscall_success(0u);
-}
-
-void kos_event_return(void)
-{
-	uint8_t pid = process_current_pid();
-	uint16_t frame;
-
-	if (pid >= KOS_EVENT_IN_HANDLER_SIZE ||
-	    kos_event_in_handler[pid] == 0u) {
-		kos_syscall_error(KOS_EINVAL);
-		return;
-	}
-	/* Masked from here on: the syscall body runs with the caller's
-	 * interrupt state, and every interrupt exit check rewrites
-	 * kos_event_latch, so an interrupt between loading the frame's latch
-	 * and the unwind would hand the program the nucleus's mapping.  The
-	 * enter and the unwind both leave with EI, so nothing restores this. */
-	(void)irq_arch_lock();
-	kos_event_in_handler[pid] = 0u;
-	frame = kos_event_return_frame();
-	kos_event_frame[pid] = frame;
-	kos_event_latch = kos_event_frame_latch[pid];
-	while (kos_event_pick() != 0u) {
-		kos_event_enter();
-	}
-	kos_event_unwind(frame);
-}
-
-void kos_event_handle_release(uint8_t pid, uint8_t handle)
-{
-	uint8_t token = irq_arch_lock();
-	uint8_t i;
-
-	for (i = 0u; i < KOS_EVENT_MAX; ++i) {
-		if (kos_event_table[i].owner == pid &&
-		    kos_event_table[i].handle == handle) {
-			kos_event_table[i].owner = 0u;
-			kos_event_table[i].pending = 0u;
-			kos_event_table[i].missed = 0u;
-			kos_event_table[i].handler = 0u;
-			kos_event_table[i].trampoline = 0u;
-		}
-	}
-	irq_arch_unlock(token);
-}
-
-void kos_event_process_exit(uint8_t pid)
-{
-	uint8_t token = irq_arch_lock();
-	uint8_t i;
-
-	for (i = 0u; i < KOS_EVENT_MAX; ++i) {
-		if (kos_event_table[i].owner == pid) {
-			kos_event_table[i].owner = 0u;
-			kos_event_table[i].pending = 0u;
-			kos_event_table[i].missed = 0u;
-			kos_event_table[i].handler = 0u;
-			kos_event_table[i].trampoline = 0u;
-		}
-	}
-	if (pid < KOS_EVENT_IN_HANDLER_SIZE) {
-		kos_event_in_handler[pid] = 0u;
-	}
-	irq_arch_unlock(token);
 }

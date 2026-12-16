@@ -1,34 +1,9 @@
 #!/usr/bin/env python3
-"""Console-serial variant acceptance: replay the two
-build-selection images in the Z80 simulator.
+"""Boot the serial-selected image and required-driver refusal images.
 
-The console implementation is selected per build (architecture 5.3).  These two images cover the `console-serial`
-half of the selection; the production `console-v9958-hid` half is replayed
-by tests/test_console_acceptance.py.
-
-* `build-console-serial-selftest` is the production image set with
-  `console-serial` in the CONSOLE slot: the loader places the same six
-  driver images, and every dynamic console byte - `console: driver OK`,
-  the shell's prompt, a typed `pwd`, the store's monitor run as the
-  shell's child with its answer to a typed `r`, and the launcher's exit
-  line - arrives on the serial lane, while the V9958 trace carries no
-  console text at all (the console never routes there).
-* `build-console-serial-fail-selftest` boots the same set and
-  `drivers.man` from a store that omits `console-serial.mod`: the
-  required driver cannot be loaded, so the loader names it on the early
-  console and the nucleus stops the boot there - an explicit boot failure
-  (5.3), never a fallback - and the launcher is never reached.
-* `build-driver-init-fail-selftest` boots the one
-  test-only driver image whose init returns non-zero: the loader's
-  init-status branch refuses the image, names it on the early console and
-  the nucleus stops the boot the same way.  This is the initialization
-  half of the required-driver failure row; the missing-image store above
-  is the load half.
-
-The serial configuration is a build selection, and its outcome is the
-shell's prompt on the serial lane.
-
-Skipped when the images have not been built.
+The serial shell and its monitor child exchange all console text on SIO.
+Required-driver absence or initializer refusal halts before launcher entry.
+Corrupt recovery metadata halts before any driver endpoint is registered.
 """
 
 import json
@@ -50,16 +25,13 @@ from test_console_acceptance import (  # noqa: E402
 # its status and starts again (the production policy).
 SHELL_EXIT = b"boot: /system/shell.exe exit 0\r\n"
 
-# The production set with the serial console, in manifest (load) order,
-# with the class of each image's first endpoint (hid also serves the
-# mouse, class 11).
-DRIVER_SET = (("sio.mod", 1), ("ioc.mod", 5), ("hid.mod", 4),
-               ("v9958.mod", 2), ("console-serial.mod", 6),
-               ("timer.mod", 10), ("joy.mod", 12), ("iocfat.mod", 7))
+# Driver names in the serial production manifest order.
+DRIVER_SET = ("sio", "ioc", "hid", "v9958", "console-serial", "timer",
+              "joy", "iocfat")
 
 CONSOLE_DRIVER_OK = b"console: driver OK\r\n"
 SERIAL_SYSINFO = \
-    b"system: abi 01 app 10 os 18 common E000 kernel-bank 07 romfs 02\r\n"
+    b"system: abi 02 common E000\r\n"
 # The executive's dispatch counters, one line below the platform rows:
 # nothing unexpected or unclaimed, and the last source dispatched is the
 # timer driver's tick (IRQ_CTC2, 2), the one interrupt the image runs
@@ -81,33 +53,45 @@ LOADER_INVALID = b"driver loader: init_fail.mod: invalid\r\n"
 class SerialBase(ConsoleReplayBase):
     """Boot one `console-serial` image with the emulated peers.
 
-    Both images are smoke images: the kernel holds its banner until the
+    All three images are smoke images: the kernel holds its banner until the
     host sync sequence arrives (tools/serial_smoke.py sends it on every
     open), so the replay preloads the same two bytes."""
 
     HOST_SYNC = b"\xaa\x55"
 
-    def setUp(self):
-        if type(self) is SerialBase:
-            self.skipTest("abstract serial harness")
-        super().setUp()
+    def assert_driver_set(self, z, selected, installed):
+        """Read back the installed host slots for this checked link."""
+        self.assertEqual(self.checked_link["driver_order"], list(selected))
+        slots = self.syms["_ipc_host_slot"]
+        for name in selected:
+            for endpoint in self.checked_link["drivers"][name]["endpoints"]:
+                with self.subTest(driver=name, endpoint=endpoint["number"]):
+                    slot, = self.nucleus_bytes(z, slots + endpoint["number"], 1)
+                    self.assertEqual(bool(slot), name in installed)
 
-    def driver_plan(self):
-        """The nucleus ledger the packer's set report carries for this
-        image (tools/modpack.py plan drivers.plan.json)."""
-        path = os.path.join(ROOT, self.IMAGE_SUBDIR, "modules",
-                            "drivers.plan.json")
-        with open(path, "r") as handle:
-            return json.load(handle)["nucleus"]
+    def run_to_halt(self, z):
+        launcher = self.syms["_kernel_boot_launcher"] & 0xFFFF
+        home = self.checked_link["contexts"]["system"]["pages"]
+        backing = (home[launcher >> 13] << 13) | (launcher & 0x1FFF)
+
+        def reject_launcher(_):
+            self.assertFalse(z.mapper.map_enable and z.mapper.dat_bank == 0 and
+                             z.mapper.physical(launcher) == backing,
+                             "launcher executed after a terminal startup refusal")
+
+        self.assertIsNotNone(self.drive(z, STEP_LIMIT, {launcher}, reject_launcher,
+                                         tick=lambda _: z.halted))
+        self.assertTrue(z.halted)
+        self.assertFalse(z.iff1)
 
     def manifest_names(self):
         """The store manifest tools/systemgen.py wrote for this image."""
-        path = os.path.join(ROOT, self.IMAGE_SUBDIR, "store.json")
+        path = os.path.join(ROOT, self.IMAGE_SUBDIR, "sys", "store.json")
         with open(path) as handle:
             return [entry["name"] for entry in json.load(handle)["files"]]
 
     def store_entries(self):
-        path = os.path.join(ROOT, self.IMAGE_SUBDIR, "recovery.romfs")
+        path = os.path.join(ROOT, self.IMAGE_SUBDIR, "sys", "recovery.romfs")
         with open(path, "rb") as handle:
             _header, entries = romfspack.parse_image(handle.read())
         return {entry["name"]: entry for entry in entries}
@@ -116,7 +100,6 @@ class SerialBase(ConsoleReplayBase):
                               prompt=SHELL_PROMPT):
         """Step until `prompt` appears on the serial lane."""
         for step in range(limit):
-            self.skip_delay(z)
             z.step()
             if step % 0x1FFF == 0:
                 self.pump(z)
@@ -134,7 +117,6 @@ class SerialBase(ConsoleReplayBase):
         start = len(z.sio_tx)
         z.sio_rx.extend(text)
         for step in range(limit):
-            self.skip_delay(z)
             z.step()
             if step % 0x1FFF == 0:
                 self.pump(z)
@@ -143,17 +125,6 @@ class SerialBase(ConsoleReplayBase):
         raise AssertionError("%r did not follow %r (tail=%r)"
                              % (expect, text,
                                 bytes(z.sio_tx[start:])[-160:]))
-
-    def wait_serial_count(self, z, expect, count, limit=STEP_LIMIT):
-        for step in range(limit):
-            self.skip_delay(z)
-            z.step()
-            if step % 0x1FFF == 0:
-                if bytes(z.sio_tx).count(expect) >= count:
-                    return
-        raise AssertionError("%r did not appear %d times (tail=%r)"
-                             % (expect, count, bytes(z.sio_tx)[-160:]))
-
 
 class TestSerialVariant(SerialBase):
     """`build-console-serial-selftest`: the other CONSOLE driver."""
@@ -167,19 +138,7 @@ class TestSerialVariant(SerialBase):
         sio = bytes(z.sio_tx)
         trace = self.read_trace(z)
 
-        # The loader placed the production image set with the serial
-        # console, in manifest order, and the ledger matches the packer's
-        # plan.  The evidence rows are linked for the variant image.
-        for name in ("sio.mod", "ioc.mod", "hid.mod", "v9958.mod",
-                     "console-serial.mod", "timer.mod", "joy.mod",
-                     "iocfat.mod"):
-            self.assertIn(("driver %s: hot " % name).encode("ascii"), sio)
-        self.assertIn(b"driver loader: 8 images in bank 6\r\n", sio)
-        plan = self.driver_plan()
-        self.assertIn(b"driver hot: %d bytes of 32768\r\n"
-                      % plan["driver_hot_bytes"], sio)
-        self.assertIn(b"driver boot/bulk: %d bytes of 24576\r\n"
-                      % plan["driver_boot_bytes"], sio)
+        self.assert_driver_set(z, DRIVER_SET, DRIVER_SET)
         self.assertNotIn(b": unavailable 0x", sio)
 
         # The whole dynamic console is this lane: the boot line and the
@@ -214,8 +173,10 @@ class TestSerialVariant(SerialBase):
 
         # `exit` ends the run: the launcher reports the status and starts
         # the shell again (the production policy).
+        start = len(z.sio_tx)
         self.type_serial(z, b"exit\r", SHELL_EXIT)
-        self.wait_serial_count(z, SHELL_PROMPT.encode("ascii"), 2)
+        after_exit = bytes(z.sio_tx).index(SHELL_EXIT, start) + len(SHELL_EXIT)
+        self.run_until(z, [SHELL_PROMPT], since=after_exit, limit=STEP_LIMIT)
 
     def test_store_carries_the_serial_console(self):
         entries = self.store_entries()
@@ -223,6 +184,25 @@ class TestSerialVariant(SerialBase):
         self.assertIn("console-serial.mod", entries)
         self.assertIn("shell.exe", entries)
         self.assertIn("monitor.exe", entries)
+
+    def test_corrupt_recovery_header_stops_before_driver_loading(self):
+        # Change only the first magic byte of the normally packed serial ROM.
+        image = bytearray(self.image)
+        geometry = self.geometry()
+        first = geometry["first_page"] * geometry["page_size"]
+        self.assertEqual(image[first:first + 4], b"KRFS")
+        image[first] = ord("!")
+        self.image = bytes(image)
+        z = self.start()
+        self.run_to_halt(z)
+        sio = bytes(z.sio_tx)
+        self.assertIn(b"header 21 52 46 53", sio)
+        self.assertIn(b"PANIC: romfs: corrupt recovery image\r\n", sio)
+        self.assert_driver_set(z, DRIVER_SET, ())
+        self.assertNotIn(b"driver loader:", sio)
+        self.assertNotIn(CONSOLE_DRIVER_OK, sio)
+        self.assertNotIn(b"boot: ", sio)
+        self.assertNotIn(PROMPT.encode("ascii"), sio)
 
 
 class TestRequiredConsoleFailure(SerialBase):
@@ -232,16 +212,6 @@ class TestRequiredConsoleFailure(SerialBase):
     IMAGE_SUBDIR = "build-console-serial-fail-selftest"
     IMAGE_NAME = "konaos-console-serial-fail-selftest.bin"
 
-    def run_to_halt(self, z, limit=STEP_LIMIT):
-        for step in range(limit):
-            self.skip_delay(z)
-            z.step()
-            if z.halted:
-                return
-            if step % 0x1FFF == 0:
-                self.pump(z)
-        raise AssertionError("the kernel never halted (PC=%04X)" % z.pc)
-
     def test_boot_fails_explicitly_on_the_missing_console(self):
         z = self.start()
         self.run_to_halt(z)
@@ -249,10 +219,7 @@ class TestRequiredConsoleFailure(SerialBase):
 
         # Every image before the console loaded; the console image the
         # manifest names is not in the store.
-        for name in ("sio.mod", "ioc.mod", "hid.mod", "v9958.mod"):
-            self.assertIn(("driver %s: hot " % name).encode("ascii"), sio)
-        self.assertNotIn(b"driver console-serial.mod:", sio)
-        self.assertNotIn(b"driver iocfat.mod:", sio)
+        self.assert_driver_set(z, DRIVER_SET, DRIVER_SET[:4])
         self.assertIn(LOADER_NO_IMAGE, sio)
         self.assertIn(MANIFEST_UNAVAILABLE, sio)
         self.assertIn(CONSOLE_DRIVER_FAILED, sio)
@@ -274,12 +241,12 @@ class TestRequiredConsoleFailure(SerialBase):
 
         # The boot manifest still lists the console: the store is what is
         # incomplete, which is the failure this image exercises.
-        with open(os.path.join(ROOT, self.IMAGE_SUBDIR, "modules",
+        with open(os.path.join(ROOT, self.IMAGE_SUBDIR, "sys", "modules",
                                "drivers.man"), "rb") as handle:
             data = handle.read()
         listed = [data[i:i + 24].split(b"\0")[0].decode()
                   for i in range(0, len(data), 24)]
-        self.assertEqual(listed, [name for name, _cls in DRIVER_SET])
+        self.assertEqual(listed, [name + ".mod" for name in DRIVER_SET])
 
 
 class TestRequiredConsoleInitFailure(SerialBase):
@@ -290,18 +257,23 @@ class TestRequiredConsoleInitFailure(SerialBase):
     IMAGE_SUBDIR = "build-driver-init-fail-selftest"
     IMAGE_NAME = "konaos-driver-init-fail-selftest.bin"
 
-    def run_to_halt(self, z, limit=STEP_LIMIT):
-        for step in range(limit):
-            self.skip_delay(z)
-            z.step()
-            if z.halted:
-                return
-            if step % 0x1FFF == 0:
-                self.pump(z)
-        raise AssertionError("the kernel never halted (PC=%04X)" % z.pc)
-
     def test_boot_fails_on_the_refusing_driver(self):
         z = self.start()
+        init = self.syms["_init_fail_init"]
+        self.assertEqual(self.checked_link["drivers"]["init_fail"]["init"],
+                         init & 0xFFFF)
+        self.assertIsNotNone(self.drive(
+            z, STEP_LIMIT, {init & 0xFFFF},
+            lambda _: True if self.driver_here(z, init) else None))
+        return_pc = z.rd16(z.sp)
+
+        def returned(_):
+            if z.mapper.dat_bank == 0 and z.mapper.physical(return_pc) == self.nucleus_address(return_pc):
+                return True
+            return None
+
+        self.assertIsNotNone(self.drive(z, STEP_LIMIT, {return_pc}, returned))
+        self.assertEqual(z.a, 1)
         self.run_to_halt(z)
         sio = bytes(z.sio_tx)
 
@@ -310,11 +282,13 @@ class TestRequiredConsoleInitFailure(SerialBase):
         # stops the boot before the launcher (5.3).
         self.assertIn(LOADER_INVALID, sio)
         self.assertIn(CONSOLE_DRIVER_FAILED, sio)
+        selected = DRIVER_SET + ("init_fail",)
+        self.assert_driver_set(z, selected, selected)
 
-        # No console driver and no launcher: nothing follows the failure.
+        # Installed endpoints remain, but no console-ready or launcher output
+        # follows the terminal initialization failure.
         self.assertNotIn(CONSOLE_DRIVER_OK, sio)
         self.assertNotIn(b"console: unbound", sio)
-        self.assertNotIn(b"driver loader: 1 images", sio)
         self.assertNotIn(BANNER.encode("ascii"), sio)
         self.assertNotIn(b"boot: ", sio)
 
@@ -328,21 +302,16 @@ class TestRequiredConsoleInitFailure(SerialBase):
         self.assertEqual(sorted(entries), sorted(self.manifest_names()))
         self.assertIn("init_fail.mod", entries)
 
-        # The boot manifest lists exactly the refusing image, and the
-        # packed container refuses through its init symbol.
-        with open(os.path.join(ROOT, self.IMAGE_SUBDIR, "modules",
+        # The refusing driver is the last required image in the manifest.
+        with open(os.path.join(ROOT, self.IMAGE_SUBDIR, "sys", "modules",
                                "drivers.man"), "rb") as handle:
             data = handle.read()
         listed = [data[i:i + 24].split(b"\0")[0].decode()
                   for i in range(0, len(data), 24)]
-        self.assertEqual(listed, ["init_fail.mod"])
-        # The packed container carries no endpoint and no publication:
-        # the failure is the init status alone.
-        report_path = os.path.join(ROOT, self.IMAGE_SUBDIR, "modules",
-                                   "init_fail.report.json")
-        with open(report_path) as handle:
-            report = json.load(handle)
-        self.assertEqual(report["endpoints"], [])
+        self.assertEqual(listed, [name + ".mod" for name in DRIVER_SET] + ["init_fail.mod"])
+        row = self.checked_link["drivers"]["init_fail"]
+        self.assertEqual(len(row["endpoints"]), 1)
+        self.assertEqual(row["publications"], [])
 
 
 if __name__ == "__main__":

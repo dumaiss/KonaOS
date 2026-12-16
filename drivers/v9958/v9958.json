@@ -1,49 +1,8 @@
 {
   "schema": "kos-driver-1",
   "name": "v9958",
-  "objects": [
-    "v9958.rel",
-    "v9958_io.rel",
-    "v9958_driver.rel",
-    "v9958_font.rel",
-    "v9958_boot.rel",
-    "sdcc_indirect_calls.rel"
-  ],
+  "boot": "v9958_boot_entry",
   "init": "v9958_driver_init",
-  "segments": [
-    {
-      "role": "hot",
-      "image_areas": [
-        "_CODE"
-      ]
-    },
-    {
-      "role": "io",
-      "bss_areas": [
-        "_DRIVER_IO"
-      ]
-    },
-    {
-      "role": "boot",
-      "image_areas": [
-        "_BOOT"
-      ],
-      "bss_areas": [
-        "_BOOT_DATA"
-      ],
-      "entry": "v9958_boot_entry"
-    },
-    {
-      "role": "mapped",
-      "align": 256,
-      "image_areas": [
-        "_MAPPED"
-      ],
-      "bss_areas": [
-        "_MAPPED_BSS"
-      ]
-    }
-  ],
   "endpoints": [
     {
       "class": 2,

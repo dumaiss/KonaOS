@@ -2,7 +2,7 @@
  * artifact).
  *
  * WRITE(offset, length) copies a slice of the caller descriptor into the
- * driver's own bank-6 buffer through the nucleus copy primitive and
+ * driver's own driver-domain buffer through the nucleus copy primitive and
  * forwards every byte through the nucleus-owned early console; the client
  * checks the bytes on the wire, which proves the descriptor offset
  * convention end to end.  POLL/GETC expose the input side.  PROBE

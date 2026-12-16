@@ -1,261 +1,1474 @@
 {
-  "format": "kos-residency/1",
-  "split": "0x6000",
-  "note": "Nucleus residency (architecture 4.2): two tiers. One entry per kernel object linked into the production image (the objects of linker/zephyr80.lk); tools/mapcheck.py fails the build when an object is missing or when a fixed-required object is compiled into the cold areas. Tiers: fixed-required = code that executes, or data that is touched, while the window shows another bank - it must link inside 2000h-5FFFh; cold = everything else that belongs to bank 7 (the syscall side, boot, the VFS core, process management and the driver loader). Every object is placed, and the cold data base follows the linked cold code.",
-  "tiers": {
-    "fixed-required": "Must be visible in the 2000h-5FFFh fixed core: the gates and transition code, the copy primitives, the IRQ executive, the ROMFS bootstrap reader, the processes' raw entry, common-resident boot/panic code and the stacks. mapcheck rejects a fixed-required object whose bytes link at or above 6000h.",
-    "cold": "Belongs to bank 7's cold half (6000h-DFFFh), reached only while the window shows bank 7 (P = 0): the syscall dispatcher and bodies, boot and idle, process management, the VFS core, the resident-driver loader and the diagnostics."
-  },
-  "objects": [
-    {
-      "object": "banking",
-      "tier": "fixed-required",
-      "reason": "common-resident latch and mode gates: the only mapping-changing code, always visible"
+  "format": "kos-residency/2",
+  "note": "Object declarations drive normal compilation, placement and linked transition verification.",
+  "kernel": {
+    "zones": {
+      "nucleus": {
+        "banks": ["system"],
+        "range": ["KOS_NUCLEUS_BASE", "KOS_DRIVER_STACK_BASE"],
+        "pages": ["KOS_NUCLEUS_FIRST_PAGE", "KOS_NUCLEUS_FIRST_PAGE+1"]
+      },
+      "driver_stack": {"range": ["KOS_DRIVER_STACK_BASE", "KOS_DRIVER_STACK_TOP"], "pages": ["KOS_NUCLEUS_FIRST_PAGE+1"]},
+      "isr_stack": {
+        "range": ["KOS_IRQ_ISR_STACK_BASE", "KOS_IRQ_ISR_STACK_TOP"],
+        "pages": ["KOS_NUCLEUS_FIRST_PAGE+1"]
+      },
+      "common": {"banks": ["system", "working"], "range": ["KOS_COMMON_BASE", 65536], "pages": ["KOS_COMMON_PAGE"]},
+      "page0": {"banks": ["system", "working"], "range": [0, 8192], "pages": ["KOS_SYSTEM_PAGE0"]},
+      "boot": {"banks": ["system"], "contexts": ["system"],
+               "range": [24576, 32768], "pages": ["KOS_VFS_FIRST_PAGE"]},
+      "manager": {"banks": ["system"], "range": [90112, 106496], "pages": [178, 179]},
+      "metadata": {"range": [49152, 57344], "pages": [134]},
+      "peer": {"banks": ["system"], "range": [155648, 172032], "pages": [160, 161]},
+      "fixed_stack": {"range": [22526, 23808], "pages": ["KOS_NUCLEUS_FIRST_PAGE+1"]},
+      "vfs": {"banks": ["system"], "range": [24576, 40960], "pages": ["KOS_VFS_FIRST_PAGE", "KOS_VFS_FIRST_PAGE+1"]},
+      "services": {"banks": ["system"], "range": [221184, 237568], "pages": ["KOS_SERVICES_FIRST_PAGE", "KOS_SERVICES_FIRST_PAGE+1"]},
+      "loader": {"banks": ["system"], "range": [286720, 303104], "pages": ["KOS_LOADER_FIRST_PAGE", "KOS_LOADER_FIRST_PAGE+1"]}
     },
-    {
-      "object": "bank7_end",
-      "tier": "cold",
-      "reason": "zero-byte ABS label exporting __kernel_code_end, the exclusive end of the linked cold code; the object emits no linked bytes and carries the derived build/geometry/bank7_end.inc, so it stays out of cold_half (the residency-driven codegen flags cannot propagate down its dependency on the generated include)"
+    "sections": [
+      ["_CODE", "nucleus", "code", "KOS_NUCLEUS_BASE"],
+      ["_DATA", "nucleus", "data", 16384],
+      ["_RCONST", "nucleus", "const", 21504],
+      ["_INITIALIZED", "nucleus", "data", 21632],
+      ["_INITIALIZER", "nucleus", "const", 21664],
+      ["_HOME", "nucleus", "code", 21700],
+      ["_GSINIT", "nucleus", "code", 21716],
+      ["_GSFINAL", "nucleus", "code", 21748],
+      ["_VIEW_FRAMES", "nucleus", "data", 21760],
+      ["_COMMON", "common", "code", "KOS_COMMON_BASE"],
+      ["_COMMON_DATA", "common", "data", 59392],
+      ["_COMMON_CONST", "common", "const", 60160],
+      ["_C1_STACK", "fixed_stack", "data", 22526],
+      ["_IRQ_BOOT", "loader", "code", 294912],
+      ["_VIEW_BOOT", "boot", "code", 24576],
+      ["_BOOT_CONST", "boot", "const", 30720],
+      ["_METADATA", "metadata", "data", 49152],
+      ["_MANAGER", "manager", "code", 90112],
+      ["_MANAGER_CONST", "manager", "const", 98304],
+      ["_C1_PEER", "peer", "code", 155648],
+      ["_C1_LOW", "page0", "code", null],
+      ["_C2_BOOT", "page0", "code", null],
+      ["_C2_CONSTANTS", "page0", "const", null],
+      ["_PAGE_ZERO", "page0", "code", null],
+      ["_SYSTEM_BOOT", "page0", "code", null],
+      ["_RT_VECTOR", "common", "code", null],
+      ["_DAT_STATE", "common", "data", null],
+      ["_IRQ_COMMON_STATE", "common", "data", null],
+      ["_IRQ_ISR_STACK", "isr_stack", "data", null],
+      ["_IRQ_VECTOR", "common", "data", null],
+      ["_WINDOW", "vfs", "code", 24576],
+      ["_WINDOW_DATA", "vfs", "data", 32768],
+      ["_WINDOW_CONST", "vfs", "const", 36864],
+      ["_SERVICES", "services", "code", 221184],
+      ["_SERVICES_DATA", "services", "data", 229376],
+      ["_SERVICES_CONST", "services", "const", 233472],
+      ["_LOADER", "loader", "code", 286720],
+      ["_LOADER_DATA", "loader", "data", 294912],
+      ["_LOADER_CONST", "loader", "const", 299008],
+      ["_IPC_DRIVER_STACK", "driver_stack", "data", null]
+    ],
+    "driver_objects": {
+      "sio": ["drv_sio", "drv_sio_io", "drv_sio_driver", "drv_sio_boot"],
+      "ioc": ["drv_ioc", "drv_ioc_io", "drv_ioc_driver", "drv_ioc_boot"],
+      "hid": ["drv_hid"],
+      "v9958": ["drv_v9958", "drv_v9958_io", "drv_v9958_driver", "drv_v9958_font", "drv_v9958_boot"],
+      "console-v9958-hid": ["drv_console_v9958_hid"],
+      "console-serial": ["drv_console_serial"],
+      "timer": ["drv_timer", "drv_timer_io", "drv_timer_driver", "drv_timer_boot"],
+      "sound": ["drv_sound_io", "drv_sound_driver"],
+      "joy": ["drv_joy_io"],
+      "iocfat": ["drv_iocfat", "drv_iocfat_cache", "drv_iocfat_memo", "drv_iocfat_cfile", "drv_iocfat_trunc", "drv_iocfat_read"],
+      "init_fail": ["drv_init_fail"],
+      "nsdev": ["drv_nsdev", "drv_nsdev_boot"],
+      "c7-probe": ["drv_c7_probe"],
+      "tests/target/ipc/manifests/ioc": ["drv_ipc_ioc", "drv_ipc_ioc_boot"],
+      "fat": ["drv_ipc_fat", "drv_ipc_fat_boot", "drv_ipc_fat_bulk"],
+      "vfs": ["drv_ipc_vfs", "drv_ipc_vfs_boot"],
+      "echo": ["drv_ipc_echo", "drv_ipc_echo_boot", "drv_ipc_echo_map"],
+      "con": ["drv_ipc_con", "drv_ipc_con_boot", "drv_ipc_con_slow"],
+      "irqx": ["drv_ipc_irqx", "drv_ipc_irqx_boot", "drv_ipc_irqx_map"]
     },
-    {
-      "object": "vfs_router",
-      "tier": "cold",
-      "reason": "the VFS root router (bind/unbind/resolve, ns_enum and the namespace operations): reached only through the syscall dispatcher or the driver loader, both with P = 0"
+    "ioc_phase": {
+      "objects": ["drv_ioc", "drv_ioc_boot", "drv_ioc_driver", "drv_ioc_io", "drv_iocfat", "drv_iocfat_read"],
+      "code_data": {
+        "drv_ioc_driver:_DRIVER_FILE:0x380": {"kind": "jump-table", "identity": "1f65cd1a72355ae1c8133c06ef882640dbc0b6f6f7a46e6e4af6636a39ae8ca0", "dispatch": 895, "selector": "low"},
+        "drv_ioc_driver:_DRIVER_FILE:0x382": {"kind": "jump-table", "identity": "6641a02ce2dd3d9b19a86af0f41aff9c8ca499befe6425dfded57318568cd05b", "dispatch": 895, "selector": "low"},
+        "drv_ioc_driver:_DRIVER_FILE:0x384": {"kind": "jump-table", "identity": "861b94bdb88ef59764779b24952ab1eaab1d734d944590b197b672aa80a21c4a", "dispatch": 895, "selector": "low"},
+        "drv_ioc_driver:_DRIVER_FILE:0x386": {"kind": "jump-table", "identity": "bdb468fefe7ce7ce45ed9a55b89f297f4cb8c2506383a4e98fca21efab248afd", "dispatch": 895, "selector": "low"},
+        "drv_ioc_driver:_DRIVER_FILE:0x388": {"kind": "jump-table", "identity": "cdb04e91da88ed5ee2fee98e9111f610ff2eb3904c79ceed750e975d19ed8aac", "dispatch": 895, "selector": "low"},
+        "drv_ioc_driver:_DRIVER_FILE:0x38a": {"kind": "jump-table", "identity": "215fd31ba440b72178e8a45d4b7f85baa11e659d9a4ad162077773442951530d", "dispatch": 895, "selector": "low"},
+        "drv_ioc_driver:_DRIVER_FILE:0x38c": {"kind": "jump-table", "identity": "fdf5fc27dde484a4be20d37a394457073e9b50f89382472c054b14b210008e19", "dispatch": 895, "selector": "low"},
+        "drv_iocfat:_DRIVER_FILE:0x1acd": {"kind": "jump-table", "identity": "8335c9858ca9c6de24b1c974a61d097f77e85b8c405e0992bd51731c9169c906", "dispatch": 6860, "selector": "low"},
+        "drv_iocfat:_DRIVER_FILE:0x1acf": {"kind": "jump-table", "identity": "b8a1b01a31733e9ba3843c494944579167c2da91097ca7151bb250c0e3dd8b11", "dispatch": 6860, "selector": "low"},
+        "drv_iocfat:_DRIVER_FILE:0x1ad1": {"kind": "jump-table", "identity": "e1d7b538bda9e2b7c88bd3eca7e7e0545d73e35d37c9a48826cbe527c462f7c2", "dispatch": 6860, "selector": "low"},
+        "drv_iocfat:_DRIVER_FILE:0x1ad3": {"kind": "jump-table", "identity": "8378d8e2b621dba8d36d988657698b185770e01b4456ab32d830c51b305e857a", "dispatch": 6860, "selector": "low"},
+        "drv_iocfat:_DRIVER_FILE:0x1ad5": {"kind": "jump-table", "identity": "b534e5b5791fe29c6d950d95098fd41c95a008d58e6f513ba2953961cb439065", "dispatch": 6860, "selector": "low"},
+        "drv_iocfat:_DRIVER_FILE:0x1ad7": {"kind": "jump-table", "identity": "c651fc6d2f1a9a19935c4d1e3f9dbc6ca973eb34d75fdadda792f6ce287a3689", "dispatch": 6860, "selector": "low"},
+        "drv_iocfat:_DRIVER_FILE:0x1ad9": {"kind": "jump-table", "identity": "609b896fc6371f32bb71aa3714757da8533012cbe496b7448939577759f01c4d", "dispatch": 6860, "selector": "low"},
+        "drv_iocfat:_DRIVER_FILE:0x1adb": {"kind": "jump-table", "identity": "d7b7b624659dc5555929c98ad3a6bed8861301ee65468dc51ddc9ddf223628d1", "dispatch": 6860, "selector": "low"},
+        "drv_iocfat:_DRIVER_FILE:0x1add": {"kind": "jump-table", "identity": "98a3a54f51032b1b0fb330f76ff01cf8feb1dde4204ac19f584547aa49d0cbcc", "dispatch": 6860, "selector": "low"},
+        "drv_iocfat:_DRIVER_FILE:0x1adf": {"kind": "jump-table", "identity": "82f6b479e6c58069dfe7171f60845e7f8133162fedd221b1245a07be9bc8f2fb", "dispatch": 6860, "selector": "low"},
+        "drv_iocfat:_DRIVER_FILE:0x1ae1": {"kind": "jump-table", "identity": "ced322e7a47be7bc2a6d24ca13803a6173f7b6cf1807fff80f164f67dfe4b1f9", "dispatch": 6860, "selector": "low"},
+        "drv_iocfat:_DRIVER_FILE:0x1ae3": {"kind": "jump-table", "identity": "2fcb671269b4f57e0a11787e6cd7daa2c338ba736a209b374b97fd7be7a6926c", "dispatch": 6860, "selector": "low"},
+        "drv_iocfat:_DRIVER_FILE:0x1ae5": {"kind": "jump-table", "identity": "73387e973518f1ec1585c02e2ce89be0b18afaa15c79eca64809f5344d2e9c52", "dispatch": 6860, "selector": "low"},
+        "drv_iocfat:_DRIVER_FILE:0x1ae7": {"kind": "jump-table", "identity": "a3bd6ff5628d51a7817e5d82bd3d9de4a094972b6057c3e08e1b702a2ea73bb5", "dispatch": 6860, "selector": "low"},
+        "drv_iocfat:_DRIVER_FILE:0x1ae9": {"kind": "jump-table", "identity": "76756333a6d61caf3bf48695c6905268a211eadee10948de9e5c6ddb9f51e95d", "dispatch": 6860, "selector": "low"},
+        "drv_iocfat:_DRIVER_FILE:0x1aeb": {"kind": "jump-table", "identity": "eac6b3c9da5c86ddfb2bd79421994fb302d7b2fb31dc92a35495f0c761af73c0", "dispatch": 6860, "selector": "low"}
+      },
+      "writers": {
+        "drv_ioc_io:_DRIVER_FILE:0x6e": {"identity": "af85b55164dde596dec0ef3db9d7e9a56cfe5db14be08c1e24b290b3308ab309", "form": "peripheral-c", "operand": -9, "peripheral": 50, "slots": [], "contract": "Paced output loop preserves C from its named SIO data port setup."},
+        "drv_ioc_io:_DRIVER_FILE:0x601": {"identity": "af85b55164dde596dec0ef3db9d7e9a56cfe5db14be08c1e24b290b3308ab309", "form": "peripheral-c", "operand": -43, "peripheral": 48, "slots": [], "contract": "Paced output loop preserves C from its named SIO data port setup."}
+      },
+      "driver_callbacks": {
+        "drv_ioc_driver:_DRIVER_FILE": {"identity": "053be780516d907cad7a372de84cd2dfc4b3b3b2cea063f9977d70e4f054c7e8", "calls": {"0x1b3": ["___sdcc_call_hl", "_api_copy_out"], "0x27a": ["___sdcc_call_hl", "_api_copy_out"], "0x31e": ["___sdcc_call_hl", "_api_copy_in"]}},
+        "drv_iocfat:_DRIVER_FILE": {"identity": "ac1465eef4db4bf2f70f1f4cf31e6d10f8cadbb0fd7a4ca07f472af57e395aed", "calls": {"0x133f": ["___sdcc_call_hl", "_api_copy_in"], "0x19f9": ["___sdcc_call_hl", "_api_copy_out"]}}
+      }
     },
-    {
-      "object": "vfs_dev",
-      "tier": "cold",
-      "reason": "the /dev DEVICE provider table: called from the router with P = 0"
+    "driver_composition": {
+      "zones": {
+        "driver_file": {"banks": ["system"], "range": [352256, 368640], "pages": [186, 187]},
+        "driver_ui": {"banks": ["system"], "range": [417792, 434176], "pages": [188, 189]},
+        "driver_small": {"banks": ["system"], "range": [483328, 499712], "pages": [190, 191]},
+        "driver_state": {"range": [565248, 573440], "pages": [182]},
+        "driver_extension": {"range": [638976, 647168], "pages": [183]},
+        "driver_font": {"range": [655360, 663552], "pages": [195]},
+        "driver_cache": {"range": [720896, 745472], "pages": [192, 193, 194]}
+      },
+      "sections": [
+        ["_DRIVER_FILE", "driver_file", "code", 352256],
+        ["_DRIVER_FILE_CONST", "driver_file", "const", 352256],
+        ["_DRIVER_UI", "driver_ui", "code", 417792],
+        ["_DRIVER_UI_CONST", "driver_ui", "const", 417792],
+        ["_DRIVER_SMALL", "driver_small", "code", 483328],
+        ["_DRIVER_SMALL_CONST", "driver_small", "const", 483328],
+        ["_IPC_FIXTURE_LOCAL", "driver_small", "data", 483328],
+        ["_DRIVER_STATE", "driver_state", "data", 565248],
+        ["_DRIVER_EXTENSION", "driver_extension", "data", 638976],
+        ["_DRIVER_FONT", "driver_font", "const", 655616],
+        ["_DRIVER_EXPAND", "driver_font", "data", 655616],
+        ["_DRIVER_CACHE", "driver_cache", "data", 720896],
+        ["_IPC_FIXTURE_CACHE", "driver_cache", "const", 720896]
+      ],
+      "contexts": {
+        "driver_file": {"bank": "system", "map": {"3": 186, "4": 187, "5": 182, "6": 137}},
+        "driver_ui": {"bank": "system", "map": {"3": 188, "4": 189, "5": 182, "6": 137}},
+        "driver_small": {"bank": "system", "map": {"3": 190, "4": 191, "5": 182, "6": 137}},
+        "driver_ui_nested_file": {"bank": "system", "map": {"3": 188, "4": 189, "5": 182, "6": 183}},
+        "driver_small_nested_file": {"bank": "system", "map": {"3": 190, "4": 191, "5": 182, "6": 183}},
+        "driver_file_extended": {"bank": "system", "map": {"3": 186, "4": 187, "5": 182, "6": 183}},
+        "driver_ui_font": {"bank": "system", "map": {"3": 188, "4": 189, "5": 182, "6": 137, "0": 195}}
+      },
+      "packed": {
+        "_DRIVER_FILE": [["_DRIVER_FILE_CONST", 1]],
+        "_DRIVER_UI": [["_DRIVER_UI_CONST", 1]],
+        "_DRIVER_SMALL": [["_DRIVER_SMALL_CONST", 1], ["_IPC_FIXTURE_LOCAL", 1]],
+        "_DRIVER_FONT": [["_DRIVER_EXPAND", 256]]
+      },
+      "rom_load": {
+        "driver_file": [48, 49],
+        "driver_ui": [50, 51],
+        "driver_small": [52, 53],
+        "driver_state": [54],
+        "driver_extension": [55],
+        "driver_font": [56],
+        "driver_cache": [57, 58, 59]
+      },
+      "providers": {
+        "driver_file": {"code": "driver_file", "code_place": "driver_file", "code_view": 7, "driver_zone": "driver_file"},
+        "driver_ui": {"code": "driver_ui", "code_place": "driver_ui", "code_view": 8, "driver_zone": "driver_ui"},
+        "driver_small": {"code": "driver_small", "code_place": "driver_small", "code_view": 9, "driver_zone": "driver_small"},
+        "driver_state": {"data": "driver_state", "data_place": "driver_state", "data_view": 5, "driver_zone": "driver_state"},
+        "driver_extension": {"data": "driver_extension", "data_place": "driver_extension", "data_view": 6, "driver_zone": "driver_extension"}
+      },
+      "objects": [[11, "driver_font"], [12, "driver_cache"]],
+      "roots": [
+        {"symbol": "_timer_irq_handler", "owner": "drv_timer", "context": "driver_small", "kind": "driver-irq"},
+        {"symbol": "_timer_event_irq_handler", "owner": "drv_timer", "context": "driver_small", "kind": "driver-irq"},
+        {"symbol": "_v9958_vblank_irq", "owner": "drv_v9958_driver", "context": "driver_ui", "kind": "driver-irq"},
+        {"symbol": "_irqx_handler", "owner": "drv_ipc_irqx", "context": "driver_ui", "kind": "driver-irq"}
+      ]
     },
-    {
-      "object": "vfs_fs",
-      "tier": "cold",
-      "reason": "the /fs forwarding provider: called from the router with P = 0"
+    "objects": {
+      "drv_sio": {"source": "drivers/sio/sio.c", "place": "driver_small", "sections": ["_DRIVER_SMALL", "_DRIVER_STATE", "_DRIVER_SMALL_CONST"], "data": ["driver_state"], "compile": {"data": "_DRIVER_STATE", "const": "_DRIVER_SMALL_CONST"}},
+      "drv_init_fail": {"source": "tests/target/console/init_fail.c", "place": "driver_small", "sections": ["_DRIVER_SMALL"]},
+      "drv_c7_probe": {"source": "tests/target/residency/p3_c7_driver.c", "place": "driver_small",
+                       "sections": ["_DRIVER_SMALL", "_DRIVER_STATE"], "data": ["driver_state"],
+                       "compile": {"data": "_DRIVER_STATE"}},
+      "drv_nsdev": {"source": "tests/target/ns/nsdev.c", "place": "driver_small", "sections": ["_DRIVER_SMALL", "_DRIVER_STATE"], "data": ["driver_state"], "compile": {"data": "_DRIVER_STATE"}},
+      "drv_nsdev_boot": {"source": "tests/target/ns/nsdev_boot.c", "place": "driver_small", "sections": ["_DRIVER_SMALL", "_DRIVER_STATE"], "data": ["driver_state"], "compile": {"data": "_DRIVER_STATE"}},
+      "drv_ipc_ioc": {"source": "tests/target/ipc/ioc.c", "place": "driver_file", "sections": ["_DRIVER_FILE", "_DRIVER_STATE", "_DRIVER_FILE_CONST"], "data": ["driver_state"], "compile": {"data": "_DRIVER_STATE", "const": "_DRIVER_FILE_CONST"}},
+      "drv_ipc_ioc_boot": {"source": "tests/target/ipc/ioc_boot.c", "place": "driver_file", "sections": ["_DRIVER_FILE", "_DRIVER_STATE", "_DRIVER_FILE_CONST"], "data": ["driver_state"], "compile": {"data": "_DRIVER_STATE", "const": "_DRIVER_FILE_CONST"}},
+      "drv_ipc_fat": {"source": "tests/target/ipc/fat.c", "place": "driver_small", "sections": ["_DRIVER_SMALL", "_DRIVER_STATE", "_DRIVER_SMALL_CONST"], "data": ["driver_state"], "compile": {"data": "_DRIVER_STATE", "const": "_DRIVER_SMALL_CONST"}},
+      "drv_ipc_fat_boot": {"source": "tests/target/ipc/fat_boot.c", "place": "driver_small", "sections": ["_DRIVER_SMALL", "_DRIVER_STATE", "_DRIVER_SMALL_CONST"], "data": ["driver_state"], "compile": {"data": "_DRIVER_STATE", "const": "_DRIVER_SMALL_CONST"}},
+      "drv_ipc_vfs": {"source": "tests/target/ipc/vfs.c", "place": "driver_ui", "sections": ["_DRIVER_UI", "_DRIVER_STATE", "_DRIVER_UI_CONST"], "data": ["driver_state"], "compile": {"data": "_DRIVER_STATE", "const": "_DRIVER_UI_CONST"}},
+      "drv_ipc_vfs_boot": {"source": "tests/target/ipc/vfs_boot.c", "place": "driver_ui", "sections": ["_DRIVER_UI", "_DRIVER_STATE", "_DRIVER_UI_CONST"], "data": ["driver_state"], "compile": {"data": "_DRIVER_STATE", "const": "_DRIVER_UI_CONST"}},
+      "drv_ipc_echo": {"source": "tests/target/ipc/echo.c", "place": "driver_ui", "sections": ["_DRIVER_UI", "_DRIVER_STATE", "_DRIVER_UI_CONST"], "data": ["driver_state"], "compile": {"data": "_DRIVER_STATE", "const": "_DRIVER_UI_CONST"}},
+      "drv_ipc_echo_boot": {"source": "tests/target/ipc/echo_boot.c", "place": "driver_ui", "sections": ["_DRIVER_UI", "_DRIVER_STATE", "_DRIVER_UI_CONST"], "data": ["driver_state"], "compile": {"data": "_DRIVER_STATE", "const": "_DRIVER_UI_CONST"}},
+      "drv_ipc_con": {"source": "tests/target/ipc/con.c", "place": "driver_small", "sections": ["_DRIVER_SMALL", "_DRIVER_STATE", "_DRIVER_SMALL_CONST"], "data": ["driver_state"], "compile": {"data": "_DRIVER_STATE", "const": "_DRIVER_SMALL_CONST"}},
+      "drv_ipc_con_boot": {"source": "tests/target/ipc/con_boot.c", "place": "driver_small", "sections": ["_DRIVER_SMALL", "_DRIVER_STATE", "_DRIVER_SMALL_CONST"], "data": ["driver_state"], "compile": {"data": "_DRIVER_STATE", "const": "_DRIVER_SMALL_CONST"}},
+      "drv_ipc_irqx": {"source": "tests/target/ipc/irqx.c", "place": "driver_ui", "sections": ["_DRIVER_UI", "_DRIVER_STATE", "_DRIVER_UI_CONST"], "data": ["driver_state"], "compile": {"data": "_DRIVER_STATE", "const": "_DRIVER_UI_CONST"}},
+      "drv_ipc_irqx_boot": {"source": "tests/target/ipc/irqx_boot.c", "place": "driver_ui", "sections": ["_DRIVER_UI", "_DRIVER_STATE", "_DRIVER_UI_CONST"], "data": ["driver_state"], "compile": {"data": "_DRIVER_STATE", "const": "_DRIVER_UI_CONST"}},
+      "drv_ipc_fat_bulk": {"source": "tests/target/ipc/fat_bulk.c", "place": "driver_small", "sections": ["_DRIVER_SMALL", "_IPC_FIXTURE_CACHE"], "data": [], "compile": {"const": "_IPC_FIXTURE_CACHE"}},
+      "drv_ipc_echo_map": {"source": "tests/target/ipc/echo_map.c", "place": "driver_ui", "sections": ["_DRIVER_UI", "_DRIVER_FONT", "_DRIVER_EXPAND"], "data": [], "compile": {"const": "_DRIVER_FONT", "data": "_DRIVER_EXPAND"}},
+      "drv_ipc_irqx_map": {"source": "tests/target/ipc/irqx_map.c", "place": "driver_ui", "sections": ["_DRIVER_UI", "_DRIVER_FONT"], "data": [], "compile": {"const": "_DRIVER_FONT"}},
+      "drv_ipc_con_slow": {"source": "tests/target/ipc/con_slow.c", "place": "driver_small", "sections": ["_DRIVER_SMALL", "_IPC_FIXTURE_LOCAL"], "data": [], "compile": {"data": "_IPC_FIXTURE_LOCAL"}},
+      "drv_sio_io": {"source": "drivers/sio/sio_io.asm", "place": "driver_small", "sections": ["_DRIVER_SMALL"], "data": ["driver_state"]},
+      "drv_sio_driver": {"source": "drivers/sio/sio_proto.c", "place": "driver_small", "sections": ["_DRIVER_SMALL", "_DRIVER_STATE", "_DRIVER_SMALL_CONST"], "data": ["driver_state"], "compile": {"data": "_DRIVER_STATE", "const": "_DRIVER_SMALL_CONST"}},
+      "drv_sio_boot": {"source": "drivers/sio/sio_boot.c", "place": "driver_small", "sections": ["_DRIVER_SMALL", "_DRIVER_STATE", "_DRIVER_SMALL_CONST"], "data": ["driver_state"], "compile": {"data": "_DRIVER_STATE", "const": "_DRIVER_SMALL_CONST"}},
+      "drv_ioc": {"source": "drivers/ioc/ioc.c", "place": "driver_file", "sections": ["_DRIVER_FILE", "_DRIVER_STATE", "_DRIVER_FILE_CONST"], "data": ["driver_state"], "compile": {"data": "_DRIVER_STATE", "const": "_DRIVER_FILE_CONST"}},
+      "drv_ioc_io": {"source": "drivers/ioc/ioc_io.asm", "place": "driver_file", "sections": ["_DRIVER_FILE", "_DRIVER_STATE"], "data": ["driver_state"]},
+      "drv_ioc_driver": {"source": "drivers/ioc/ioc_proto.c", "place": "driver_file", "sections": ["_DRIVER_FILE", "_DRIVER_STATE", "_DRIVER_FILE_CONST"], "data": ["driver_state"], "compile": {"data": "_DRIVER_STATE", "const": "_DRIVER_FILE_CONST"}},
+      "drv_ioc_boot": {"source": "drivers/ioc/ioc_boot.c", "place": "driver_file", "sections": ["_DRIVER_FILE", "_DRIVER_STATE", "_DRIVER_FILE_CONST"], "data": ["driver_state"], "compile": {"data": "_DRIVER_STATE", "const": "_DRIVER_FILE_CONST"}},
+      "drv_hid": {"source": "drivers/hid/hid.c", "place": "driver_ui", "sections": ["_DRIVER_UI", "_DRIVER_STATE", "_DRIVER_UI_CONST"], "data": ["driver_state"], "compile": {"data": "_DRIVER_STATE", "const": "_DRIVER_UI_CONST"}},
+      "drv_v9958": {"source": "drivers/v9958/v9958.c", "place": "driver_ui", "sections": ["_DRIVER_UI", "_DRIVER_STATE", "_DRIVER_UI_CONST"], "data": ["driver_state"], "compile": {"data": "_DRIVER_STATE", "const": "_DRIVER_UI_CONST"}},
+      "drv_v9958_io": {"source": "drivers/v9958/v9958_io.asm", "place": "driver_ui", "sections": ["_DRIVER_UI", "_DRIVER_STATE"], "data": ["driver_state"]},
+      "drv_v9958_driver": {"source": "drivers/v9958/v9958_proto.c", "place": "driver_ui", "sections": ["_DRIVER_UI", "_DRIVER_STATE", "_DRIVER_UI_CONST"], "data": ["driver_state"], "compile": {"data": "_DRIVER_STATE", "const": "_DRIVER_UI_CONST"}},
+      "drv_v9958_font": {"source": "drivers/v9958/v9958_font.asm", "place": "driver_font", "sections": ["_DRIVER_FONT", "_DRIVER_EXPAND"], "data": []},
+      "drv_v9958_boot": {"source": "drivers/v9958/v9958_boot.c", "place": "driver_ui", "sections": ["_DRIVER_UI", "_DRIVER_STATE", "_DRIVER_UI_CONST"], "data": ["driver_state"], "compile": {"data": "_DRIVER_STATE", "const": "_DRIVER_UI_CONST"}},
+      "drv_console_v9958_hid": {"source": "drivers/console/console_proto.c", "place": "driver_ui", "sections": ["_DRIVER_UI", "_DRIVER_STATE", "_DRIVER_UI_CONST"], "data": ["driver_state"], "compile": {"data": "_DRIVER_STATE", "const": "_DRIVER_UI_CONST"}},
+      "drv_console_serial": {"source": "drivers/console/console_proto.c", "place": "driver_ui", "sections": ["_DRIVER_UI", "_DRIVER_STATE", "_DRIVER_UI_CONST"], "data": ["driver_state"], "defines": ["KOS_CONSOLE_SERIAL=1"], "compile": {"data": "_DRIVER_STATE", "const": "_DRIVER_UI_CONST"}},
+      "drv_timer": {"source": "drivers/timer/timer.c", "place": "driver_small", "sections": ["_DRIVER_SMALL", "_DRIVER_STATE", "_DRIVER_SMALL_CONST"], "data": ["driver_state"], "compile": {"data": "_DRIVER_STATE", "const": "_DRIVER_SMALL_CONST"}},
+      "drv_timer_io": {"source": "drivers/timer/timer_io.asm", "place": "driver_small", "sections": ["_DRIVER_SMALL"], "data": ["driver_state"]},
+      "drv_timer_driver": {"source": "drivers/timer/timer_proto.c", "place": "driver_small", "sections": ["_DRIVER_SMALL", "_DRIVER_STATE", "_DRIVER_SMALL_CONST"], "data": ["driver_state"], "compile": {"data": "_DRIVER_STATE", "const": "_DRIVER_SMALL_CONST"}},
+      "drv_timer_boot": {"source": "drivers/timer/timer_boot.c", "place": "driver_small", "sections": ["_DRIVER_SMALL", "_DRIVER_STATE", "_DRIVER_SMALL_CONST"], "data": ["driver_state"], "compile": {"data": "_DRIVER_STATE", "const": "_DRIVER_SMALL_CONST"}},
+      "drv_sound_io": {"source": "drivers/sound/sound_io.asm", "place": "driver_small", "sections": ["_DRIVER_SMALL", "_DRIVER_STATE"], "data": ["driver_state"]},
+      "drv_sound_driver": {"source": "drivers/sound/sound_proto.c", "place": "driver_small", "sections": ["_DRIVER_SMALL", "_DRIVER_STATE", "_DRIVER_SMALL_CONST"], "data": ["driver_state"], "compile": {"data": "_DRIVER_STATE", "const": "_DRIVER_SMALL_CONST"}},
+      "drv_joy_io": {"source": "drivers/joy/joy_io.asm", "place": "driver_small", "sections": ["_DRIVER_SMALL"], "data": []},
+      "drv_iocfat": {"source": "drivers/iocfat/iocfat.c", "place": "driver_file", "sections": ["_DRIVER_FILE", "_DRIVER_STATE", "_DRIVER_FILE_CONST"], "data": ["driver_state", "driver_extension"], "compile": {"data": "_DRIVER_STATE", "const": "_DRIVER_FILE_CONST"}},
+      "drv_iocfat_cache": {"source": "drivers/iocfat/iocfat_cache.asm", "place": "driver_cache", "sections": ["_DRIVER_CACHE"], "data": []},
+      "drv_iocfat_memo": {"source": "drivers/iocfat/iocfat_memo.asm", "place": "driver_file", "sections": ["_DRIVER_FILE", "_DRIVER_EXTENSION"], "data": ["driver_state", "driver_extension"]},
+      "drv_iocfat_cfile": {"source": "drivers/iocfat/iocfat_cfile.asm", "place": "driver_file", "sections": ["_DRIVER_FILE", "_DRIVER_STATE"], "data": ["driver_state", "driver_extension"]},
+      "drv_iocfat_trunc": {"source": "drivers/iocfat/iocfat_trunc.asm", "place": "driver_file", "sections": ["_DRIVER_FILE"], "data": ["driver_state", "driver_extension"]},
+      "drv_iocfat_read": {"source": "drivers/iocfat/iocfat_read.asm", "place": "driver_file", "sections": ["_DRIVER_FILE", "_DRIVER_STATE"], "data": ["driver_state", "driver_extension"]},
+      "start": {
+        "source": "boot/start.asm",
+        "place": "page0",
+        "sections": [
+          "_CODE", "_HOME", "_INITIALIZER", "_GSINIT", "_GSFINAL", "_DATA",
+          "_INITIALIZED", "_WINDOW", "_WINDOW_DATA", "_COMMON", "_COMMON_DATA", "_COMMON_CONST", "_BOOT_CONST", "_SYSTEM_BOOT", "_RT_VECTOR"
+        ]
+      },
+      "page_zero": {"source": "kernel/syscall/page_zero.asm", "place": "page0", "sections": ["_PAGE_ZERO"]},
+      "irq_entry": {
+        "source": "kernel/irq/entry.asm",
+        "place": "common",
+        "sections": ["_COMMON", "_IRQ_COMMON_STATE", "_IRQ_ISR_STACK"]
+      },
+      "irq_vectors": {"source": "kernel/irq/vectors.asm", "place": "common", "sections": ["_IRQ_VECTOR"]},
+      "platform_irq": {"source": "kernel/irq/init.asm", "place": "loader", "sections": ["_IRQ_BOOT"]},
+      "pages_init": {"source": "kernel/memory/pages_init.c", "place": "boot", "sections": ["_VIEW_BOOT"]},
+      "event_init": {"source": "kernel/event/event_init.c", "place": "loader", "sections": ["_LOADER"]},
+      "registry_init": {"source": "kernel/irq/registry_init.c", "place": "loader", "sections": ["_LOADER"]},
+      "event_common": {
+        "source": "kernel/event/event_common.asm",
+        "place": "common",
+        "sections": ["_COMMON", "_COMMON_DATA"]
+      },
+      "mapping": {
+        "source": "kernel/memory/mapping.asm",
+        "place": "common",
+        "sections": ["_COMMON", "_COMMON_DATA", "_DATA", "_DAT_STATE"]
+      },
+      "view_ops": {
+        "source": "kernel/memory/view_ops.asm",
+        "place": "nucleus",
+        "sections": ["_CODE", "_COMMON", "_COMMON_DATA", "_DATA"]
+      },
+      "page_copy": {"source": "kernel/memory/page_copy.asm", "place": "nucleus", "sections": ["_CODE", "_DATA"]},
+      "dat_map": {"source": "kernel/memory/dat_map.asm", "place": "nucleus", "sections": ["_CODE"]},
+      "process_launch": {"source": "kernel/process/launch.asm", "place": "common", "sections": ["_COMMON", "_COMMON_DATA"]},
+      "sdcc_helpers": {"source": "kernel/runtime/sdcc_helpers.asm", "place": "nucleus", "sections": ["_CODE"]},
+      "diag_io": {
+        "source": "kernel/syscall/diag_io.asm", "place": "services", "sections": ["_SERVICES"]},
+      "service_gate": {"source": "kernel/syscall/service_gate.asm", "place": "nucleus", "sections": ["_CODE"]},
+      "service": {"source": "kernel/syscall/service.c", "place": "services", "sections": ["_SERVICES"]},
+      "ipc_asm": {
+        "source": "kernel/ipc/ipc_asm.asm",
+        "place": "nucleus",
+        "sections": ["_CODE", "_RCONST", "_DATA", "_IPC_DRIVER_STACK"]
+      },
+      "main": {
+        "source": "kernel/main.c", "place": "loader",
+        "compile": {"const": "_LOADER_CONST"},
+        "sections": ["_LOADER", "_LOADER_CONST"]
+      },
+      "syscall": {
+        "source": "kernel/syscall.c",
+        "place": "nucleus",
+        "compile": {"data": "_DATA", "const": "_RCONST"},
+        "sections": [
+          "_CODE", "_DATA", "_RCONST", "_INITIALIZED", "_INITIALIZER", "_HOME",
+          "_GSINIT", "_GSFINAL"
+        ]
+      },
+      "diag": {
+        "source": "kernel/syscall/diag.c",
+        "place": "services",
+        "compile": {"data": "_SERVICES_DATA", "const": "_SERVICES_CONST"},
+        "sections": ["_SERVICES", "_SERVICES_DATA", "_SERVICES_CONST"]
+      },
+      "event": {
+        "source": "kernel/event/event.c",
+        "place": "nucleus",
+        "compile": {"data": "_DATA", "const": "_RCONST"},
+        "sections": [
+          "_CODE", "_DATA", "_RCONST", "_INITIALIZED", "_INITIALIZER", "_HOME",
+          "_GSINIT", "_GSFINAL"
+        ]
+      },
+      "event_syscall": {
+        "source": "kernel/event/event_syscall.c",
+        "place": "services",
+        "compile": {"data": "_SERVICES_DATA", "const": "_SERVICES_CONST"},
+        "sections": ["_SERVICES", "_SERVICES_DATA", "_SERVICES_CONST"]
+      },
+      "event_return": {"source": "kernel/event/event_return.c", "place": "nucleus", "sections": ["_CODE"]},
+      "xmem": {
+        "source": "kernel/syscall/xmem.c",
+        "place": "manager",
+        "compile": {"data": "_METADATA", "const": "_MANAGER_CONST"},
+        "data": ["metadata"],
+        "sections": ["_METADATA", "_MANAGER", "_MANAGER_CONST"]
+      },
+      "rt": {
+        "source": "kernel/syscall/rt.c",
+        "place": "services",
+        "compile": {"data": "_SERVICES_DATA", "const": "_SERVICES_CONST"},
+        "sections": ["_SERVICES", "_SERVICES_DATA", "_SERVICES_CONST"]
+      },
+      "irq": {
+        "source": "kernel/irq/irq.c",
+        "place": "nucleus",
+        "compile": {"data": "_DATA", "const": "_RCONST"},
+        "sections": [
+          "_CODE", "_DATA", "_RCONST", "_INITIALIZED", "_INITIALIZER", "_HOME",
+          "_GSINIT", "_GSFINAL"
+        ]
+      },
+      "irq_sources": {
+        "source": "kernel/irq/ctc.c",
+        "place": "nucleus",
+        "compile": {"data": "_DATA", "const": "_RCONST"},
+        "sections": [
+          "_CODE", "_DATA", "_RCONST", "_INITIALIZED", "_INITIALIZER", "_HOME",
+          "_GSINIT", "_GSFINAL"
+        ]
+      },
+      "romfs": {
+        "source": "kernel/romfs/romfs.c",
+        "place": "loader",
+        "compile": {"data": "_LOADER_DATA", "const": "_LOADER_CONST"},
+        "sections": ["_LOADER", "_LOADER_DATA", "_LOADER_CONST"]
+      },
+      "romfs_placement": {"source": "kernel/romfs/placement.c", "place": "loader", "sections": ["_LOADER"]},
+      "rom_access": {
+        "source": "kernel/romfs/access.c",
+        "place": "nucleus",
+        "compile": {"data": "_DATA", "const": "_RCONST"},
+        "sections": [
+          "_CODE", "_DATA", "_RCONST", "_INITIALIZED", "_INITIALIZER", "_HOME",
+          "_GSINIT", "_GSFINAL"
+        ]
+      },
+      "main_policy": {
+        "source": "kernel/main_policy.c",
+        "place": "loader",
+        "compile": {"data": "_LOADER_DATA", "const": "_LOADER_CONST"},
+        "sections": ["_LOADER", "_LOADER_DATA", "_LOADER_CONST"]
+      },
+      "ipc_install": {
+        "source": "kernel/ipc/install.c",
+        "place": "loader",
+        "compile": {"data": "_LOADER_DATA", "const": "_LOADER_CONST"},
+        "sections": ["_LOADER", "_LOADER_DATA", "_LOADER_CONST"]
+      },
+      "process": {
+        "source": "kernel/process/process.c",
+        "place": "nucleus",
+        "compile": {"data": "_DATA", "const": "_RCONST"},
+        "sections": [
+          "_CODE", "_DATA", "_RCONST", "_INITIALIZED", "_INITIALIZER", "_HOME",
+          "_GSINIT", "_GSFINAL"
+        ]
+      },
+      "process_exec": {
+        "source": "kernel/process/exec.c",
+        "place": "vfs",
+        "compile": {"data": "_WINDOW_DATA", "const": "_RCONST"},
+        "sections": ["_WINDOW", "_WINDOW_DATA", "_RCONST"]
+      },
+      "name": {
+        "source": "kernel/lib/name.c",
+        "place": "nucleus",
+        "compile": {"data": "_DATA", "const": "_RCONST"},
+        "sections": [
+          "_CODE", "_DATA", "_RCONST", "_INITIALIZED", "_INITIALIZER", "_HOME",
+          "_GSINIT", "_GSFINAL"
+        ]
+      },
+      "vfs_path": {
+        "source": "kernel/vfs/path.c",
+        "place": "vfs",
+        "compile": {"data": "_WINDOW_DATA", "const": "_WINDOW_CONST"},
+        "sections": ["_WINDOW", "_WINDOW_DATA", "_WINDOW_CONST"]
+      },
+      "vfs_handles": {
+        "source": "kernel/vfs/handles.c",
+        "place": "vfs",
+        "compile": {"data": "_WINDOW_DATA", "const": "_WINDOW_CONST"},
+        "sections": ["_WINDOW", "_WINDOW_DATA", "_WINDOW_CONST"]
+      },
+      "vfs_workspace": {
+        "source": "kernel/vfs/workspace.c",
+        "place": "nucleus",
+        "compile": {"data": "_DATA", "const": "_RCONST"},
+        "sections": [
+          "_CODE", "_DATA", "_RCONST", "_INITIALIZED", "_INITIALIZER", "_HOME",
+          "_GSINIT", "_GSFINAL"
+        ]
+      },
+      "ipc": {
+        "source": "kernel/ipc/ipc.c",
+        "place": "nucleus",
+        "compile": {"data": "_DATA", "const": "_RCONST"},
+        "sections": [
+          "_CODE", "_DATA", "_RCONST", "_INITIALIZED", "_INITIALIZER", "_HOME",
+          "_GSINIT", "_GSFINAL"
+        ]
+      },
+      "driver_loader": {
+        "source": "kernel/driver/driver_loader.c",
+        "place": "loader",
+        "compile": {"data": "_LOADER_DATA", "const": "_LOADER_CONST"},
+        "sections": ["_LOADER", "_LOADER_DATA", "_LOADER_CONST"]
+      },
+      "vfs_nucleus_policy": {"source": "kernel/vfs/nucleus_policy.c", "place": "vfs", "sections": ["_WINDOW"]},
+      "vfs_router": {
+        "source": "kernel/vfs/router.c",
+        "place": "vfs",
+        "compile": {"data": "_WINDOW_DATA", "const": "_RCONST"},
+        "sections": ["_WINDOW", "_WINDOW_DATA", "_RCONST"]
+      },
+      "vfs_dev": {
+        "source": "kernel/vfs/dev.c",
+        "place": "vfs",
+        "compile": {"data": "_WINDOW_DATA", "const": "_WINDOW_CONST"},
+        "sections": ["_WINDOW", "_WINDOW_DATA", "_WINDOW_CONST"]
+      },
+      "vfs_fs": {
+        "source": "kernel/vfs/fs.c",
+        "place": "vfs",
+        "compile": {"data": "_WINDOW_DATA", "const": "_WINDOW_CONST"},
+        "sections": ["_WINDOW", "_WINDOW_DATA", "_WINDOW_CONST"]
+      },
+      "vfs_system": {
+        "source": "kernel/vfs/system.c",
+        "place": "vfs",
+        "compile": {"data": "_WINDOW_DATA", "const": "_WINDOW_CONST"},
+        "sections": ["_WINDOW", "_WINDOW_DATA", "_WINDOW_CONST"]
+      },
+      "object": {
+        "source": "kernel/syscall/object.c",
+        "place": "vfs",
+        "compile": {"data": "_WINDOW_DATA", "const": "_WINDOW_CONST"},
+        "sections": ["_WINDOW", "_WINDOW_DATA", "_WINDOW_CONST"]
+      },
+      "pages": {
+        "source": "kernel/memory/pages.c",
+        "place": "nucleus",
+        "compile": {"data": "_DATA", "const": "_RCONST"},
+        "sections": ["_CODE", "_DATA", "_RCONST"]
+      },
+      "view": {
+        "source": "kernel/memory/view.c",
+        "place": "nucleus",
+        "compile": {"data": "_DATA", "const": "_RCONST"},
+        "sections": ["_CODE", "_DATA", "_RCONST"]
+      },
+      "personality": {
+        "source": "kernel/syscall/personality.c",
+        "place": "services",
+        "compile": {"data": "_SERVICES_DATA", "const": "_SERVICES_CONST"},
+        "sections": ["_SERVICES", "_SERVICES_DATA", "_SERVICES_CONST"]
+      },
+      "early_console": {
+        "source": "kernel/early_console.c",
+        "place": "common",
+        "compile": {"data": "_COMMON_DATA", "const": "_COMMON_CONST"},
+        "sections": ["_COMMON", "_COMMON_DATA", "_COMMON_CONST"]
+      },
+      "panic": {
+        "source": "kernel/panic.c",
+        "place": "common",
+        "compile": {"data": "_COMMON_DATA", "const": "_COMMON_CONST"},
+        "sections": ["_COMMON", "_COMMON_DATA", "_COMMON_CONST"]
+      },
+      "irq_code_end": {"source": "kernel/irq/code_end.asm", "place": "nucleus", "sections": ["_CODE"]},
+      "view_static": {
+        "source": "kernel/memory/view_static.asm",
+        "place": "nucleus",
+        "sections": ["_CODE", "_VIEW_FRAMES", "_DATA"]
+      },
+      "view_dynamic": {
+        "source": "kernel/memory/view_dynamic.asm", "place": "nucleus", "sections": ["_CODE", "_DATA"]},
+      "view_manager": {
+        "source": "kernel/memory/view_manager.asm", "place": "nucleus", "sections": ["_CODE", "_DATA"]},
+      "view_boot": {
+        "source": "kernel/memory/view_boot.asm",
+        "place": "boot",
+        "data": ["metadata"],
+        "sections": ["_VIEW_BOOT"]
+      },
+      "entry": {"source": "kernel/syscall/entry.asm", "place": "nucleus", "sections": ["_CODE", "_COMMON"]},
+      "boot_prepare": {"source": "kernel/boot_prepare.c", "place": "boot",
+        "compile": {"const": "_BOOT_CONST"}, "data": ["metadata"],
+        "sections": ["_VIEW_BOOT", "_BOOT_CONST"]},
+      "boot_inputs": {"source": "kernel/memory/boot_inputs.asm", "place": "boot",
+        "sections": ["_BOOT_CONST"]},
+      "p3_c3": {"source": "tests/target/residency/p3_c3.asm", "place": "boot",
+        "sections": ["_VIEW_BOOT"]},
+      "p3_c1": {
+        "source": "tests/target/residency/p3_c1.asm",
+        "place": "nucleus",
+        "sections": ["_CODE", "_C1_LOW", "_COMMON", "_C1_PEER", "_C1_STACK", "_DATA"]
+      },
+      "p3_c2": {
+        "source": "tests/target/residency/p3_c2.asm",
+        "place": "page0",
+        "sections": ["_C2_BOOT", "_C2_CONSTANTS", "_COMMON", "_CODE"]
+      }
     },
-    {
-      "object": "vfs_system",
-      "tier": "cold",
-      "reason": "the /system ROMFS FILE provider and its metadata reader, called from the router with P = 0"
-    },
-    {
-      "object": "object",
-      "tier": "cold",
-      "reason": "bind/call/unbind/ns_enum/chdir/getcwd bodies, reached from the syscall dispatcher with P = 0"
-    },
-    {
-      "object": "diag",
-      "tier": "cold",
-      "reason": "diagnostic syscall bodies, reached only through the syscall dispatcher, which the gate runs with P = 0"
-    },
-    {
-      "object": "xmem",
-      "tier": "cold",
-      "reason": "extended-memory syscall bodies, the object table and the aperture token: reached only through the syscall dispatcher, which the gate runs with P = 0"
-    },
-    {
-      "object": "rt",
-      "tier": "cold",
-      "reason": "real-time interrupt syscall bodies, boot-time NMI vectors and release hooks: reached only through the syscall dispatcher, boot and process exit, all with P = 0; the tick itself never enters it (the vector jumps straight to the handler)"
-    },
-    {
-      "object": "diag_io",
-      "tier": "cold",
-      "reason": "diagnostic port primitives reached only from the diagnostic syscall bodies (P = 0)"
-    },
-    {
-      "object": "early_console",
-      "tier": "fixed-required",
-      "reason": "common-resident early console and panic path: must survive any mapping"
-    },
-    {
-      "object": "irq",
-      "tier": "fixed-required",
-      "reason": "IRQ registry and dispatch: the executive runs while the window shows the owner's bank (driver-owned IRQs), so its code and data stay visible"
-    },
-    {
-      "object": "irq_code_end",
-      "tier": "fixed-required",
-      "reason": "linked end of the fixed _CODE area and the SDCC IY trampoline used by the IRQ path"
-    },
-    {
-      "object": "irq_entry",
-      "tier": "fixed-required",
-      "reason": "common-resident IRQ stubs and gate; it carries the relocated ISR stack (5F00h-6000h) in its own ABS area"
-    },
-    {
-      "object": "irq_sources",
-      "tier": "fixed-required",
-      "reason": "CTC quiesce source driver, called by the dispatcher while the owner's window is open"
-    },
-    {
-      "object": "irq_vectors",
-      "tier": "fixed-required",
-      "reason": "IM2 vector page in common memory: fetched with whatever mapping is active"
-    },
-    {
-      "object": "main",
-      "tier": "cold",
-      "reason": "kernel boot and idle path: every driver-facing call returns with the caller's latch restored, so it only ever runs with P = 0"
-    },
-    {
-      "object": "name",
-      "tier": "fixed-required",
-      "reason": "string helpers called by the fixed ROMFS bootstrap reader while the window may show another bank"
-    },
-    {
-      "object": "page_zero",
-      "tier": "fixed-required",
-      "reason": "page-zero RST 30h material: must be present in every mode"
-    },
-    {
-      "object": "panic",
-      "tier": "fixed-required",
-      "reason": "common-resident panic path: must survive any mapping"
-    },
-    {
-      "object": "platform_irq",
-      "tier": "fixed-required",
-      "reason": "IRQ platform bring-up (IM2 vector page, interrupt mode): common-resident"
-    },
-    {
-      "object": "process",
-      "tier": "cold",
-      "reason": "process lifecycle; the exit notification is a nucleus -> VFS upcall through a fixed shim, so the body is cold"
-    },
-    {
-      "object": "process_exec",
-      "tier": "cold",
-      "reason": "exec/exit and the continuation stack; the executable-stream read is a nucleus -> VFS upcall through a fixed shim"
-    },
-    {
-      "object": "process_launch",
-      "tier": "fixed-required",
-      "reason": "common-resident raw application entry jump: no window-visible state"
-    },
-    {
-      "object": "reset",
-      "tier": "fixed-required",
-      "reason": "ROM-resident page-zero reset copier: runs before any mapping exists"
-    },
-    {
-      "object": "rom_access",
-      "tier": "fixed-required",
-      "reason": "common-resident ROM-read stub mirrored into every ROM page (mode 00)"
-    },
-    {
-      "object": "romfs",
-      "tier": "fixed-required",
-      "reason": "the one ROMFS reader, kept in the nucleus as the bootstrap-reader primitive a bank-6 provider calls through the fixed core"
-    },
-    {
-      "object": "sdcc_helpers",
-      "tier": "fixed-required",
-      "reason": "SDCC runtime helpers called from fixed code and from IRQ handlers"
-    },
-    {
-      "object": "start",
-      "tier": "fixed-required",
-      "reason": "common-resident boot entry and C runtime init: runs before the window exists"
-    },
-    {
-      "object": "event_common",
-      "tier": "fixed-required",
-      "reason": "the device-event delivery core (kernel/event/event_common.asm): the two return-path checks and the frame primitives run under the application's own latch (mode 10 over its bank), where bank 7 - fixed core and cold half alike - is mapped only by accident. Code in _COMMON, table and delivery state in _COMMON_DATA, both pinned by tools/mapcheck.py"
-    },
-    {
-      "object": "event",
-      "tier": "fixed-required",
-      "reason": "the device-event post path (kernel/event/event.c): a driver's interrupt handler calls it through the bootstrap interface while the driver's window is mapped, where the bank-7 cold half is not visible. Its state is common memory (kernel/event/event_common.asm)"
-    },
-    {
-      "object": "syscall",
-      "tier": "cold",
-      "reason": "syscall dispatcher and its bodies: the syscall gate clears the page field before dispatching, so this object only ever runs with P = 0"
-    },
-    {
-      "object": "syscall_entry",
-      "tier": "fixed-required",
-      "reason": "the syscall transition gate is common-resident by contract (always visible); it saves the caller's whole latch, dispatches with P = 0 and restores exactly"
-    },
-    {
-      "object": "user_copy",
-      "tier": "fixed-required",
-      "reason": "common-resident application-bank copy gate (mode-10 crossings from common memory)"
-    },
-    {
-      "object": "window_copy",
-      "tier": "fixed-required",
-      "reason": "mode-11 window copy for auxiliary slots 3-6: runs with the window showing bank 7 - bank, where only the fixed core and common memory answer; fixed keeps the cost off the scarce common region"
-    },
-    {
-      "object": "upcall",
-      "tier": "fixed-required",
-      "reason": "the upcall shim: cold code that calls a resident driver saves the latch, selects the window page, calls and restores; its code, its continuation and its request state must stay visible while the window shows another bank"
-    },
-    {
-      "object": "vfs_path",
-      "tier": "cold",
-      "reason": "VFS core: path normalization, cold code beside the syscall dispatcher and the driver loader"
-    },
-    {
-      "object": "vfs_handles",
-      "tier": "cold",
-      "reason": "VFS core: the handle table and the per-process CWD pool, production cold code beside the syscall dispatcher and the driver loader"
-    },
-    {
-      "object": "vfs_workspace",
-      "tier": "fixed-required",
-      "reason": "the path view a resident driver reads: the frame handed to a bank-6 dispatch names the path by address, so the workspace is touched while the window shows bank 6 (the buffer rule)"
-    },
-    {
-      "object": "ipc",
-      "tier": "fixed-required",
-      "reason": "the IPC substrate (architecture 4.9): the endpoint table, call dispatch, the frame array, the descriptor table and the copy resolvers execute, and are touched, while the window shows bank 6, so they must link inside 2000h-5FFFh"
-    },
-    {
-      "object": "ipc_asm",
-      "tier": "fixed-required",
-      "reason": "fixed-core IPC primitives (kernel/ipc/ipc_asm.asm): the latch save/select/restore, the window LDIR and the driver-stack switch, plus the absolute declaration of the 512-byte driver stack at KOS_DRIVER_STACK_BASE"
-    },
-    {
-      "object": "ipc_common",
-      "tier": "fixed-required",
-      "reason": "the common-resident aperture copy (kernel/ipc/ipc_common.asm): the path-B primitive runs with mode 10 and page 1 in force, where bank 7 is not mapped, so its code, its request block, its saved latch/SP and its interrupt-push stack must all be common; it shares the common ceiling with the mode-11 window copy"
-    },
-    {
-      "object": "driver_loader",
-      "tier": "cold",
-      "reason": "the resident-driver loader (kernel/driver/driver_loader.c, architecture 3.2 and 5.3): reads the boot manifest through the fixed ROMFS reader, places every driver image through the common application-bank copy gate, and runs the boot segments and hot inits. It runs with P = 0 only (the syscall gate normalizes before any syscall, and the boot path is mode 11), so the body is cold code"
-    },
-    {
-      "object": "driver_boot",
-      "tier": "fixed-required",
-      "reason": "the driver boot gate (kernel/driver/driver_boot.asm): switches mode 10 over bank 6 (Q = 6) and calls a boot segment. Its code and continuation execute with bank 7 unmapped, so the gate is common-resident; its request and transition state is fixed-core data because the upcall shim reads the loader's request block with bank 7 mapped"
-    },
-    {
-      "object": "event_syscall",
-      "tier": "cold",
-      "reason": "the device-event syscall and teardown bodies (NOTIFY, EVENT_RETURN, the handle-release and process-exit hooks). Every caller runs with bank 7 mapped (a syscall entry, the handle release path or the process-exit hook), and none is on the driver-context path that pins the two event objects above it"
+    "profiles": {
+      "production": {
+        "objects": [
+          "start", "page_zero", "irq_entry", "irq_vectors", "platform_irq", "event_common",
+          "mapping", "view_ops", "page_copy", "dat_map", "process_launch",
+          "sdcc_helpers", "diag_io", "service_gate", "service", "ipc_asm", "main", "syscall", "diag", "pages_init", "event_init", "registry_init",
+          "event", "event_syscall", "event_return", "xmem", "rt", "irq", "irq_sources",
+          "romfs", "romfs_placement", "rom_access", "main_policy", "ipc_install", "process", "process_exec",
+          "name", "vfs_path", "vfs_handles", "vfs_workspace", "ipc", "driver_loader",
+          "vfs_nucleus_policy", "vfs_router", "vfs_dev", "vfs_fs", "vfs_system", "object", "pages",
+          "view", "personality", "early_console", "panic", "boot_prepare", "boot_inputs", "view_static",
+          "view_dynamic", "view_manager", "view_boot", "entry", "irq_code_end"
+        ],
+        "seed": {
+          "system": [
+            "KOS_SYSTEM_PAGE0", "KOS_NUCLEUS_FIRST_PAGE", "KOS_NUCLEUS_FIRST_PAGE+1", "KOS_LOADER_FIRST_PAGE", "KOS_LOADER_FIRST_PAGE+1", 0,
+            "KOS_XMEM_BOOT_PAGE", "KOS_COMMON_PAGE"
+          ],
+          "working": ["KOS_SYSTEM_PAGE0", 0, 0, 0, 0, 0, 0, "KOS_COMMON_PAGE"]
+        },
+        "contexts": {
+          "system": {"bank": "system"},
+          "bootstrap": {"bank": "system"},
+          "vfs": {"bank": "system", "map": {"3": "KOS_VFS_FIRST_PAGE", "4": "KOS_VFS_FIRST_PAGE+1"}},
+          "services": {"bank": "system", "map": {"3": "KOS_SERVICES_FIRST_PAGE", "4": "KOS_SERVICES_FIRST_PAGE+1"}},
+          "loader": {"bank": "system", "map": {"3": "KOS_LOADER_FIRST_PAGE", "4": "KOS_LOADER_FIRST_PAGE+1"}},
+          "working": {"bank": "working"},
+          "working_child": {"bank": "working", "map": {"8": 138}, "child_page_zero": true},
+          "manager": {"bank": "system", "map": {"3": 178, "4": 179}},
+          "peer": {"bank": "system", "map": {"3": 160, "4": 161}},
+          "irq": {"bank": "system", "map": {"3": 182, "4": 183, "5": 184, "6": 185}},
+          "copy": {"bank": "system", "map": {"5": 164, "6": 166}}
+        },
+        "zones": {
+          "boot": {"range": [292864, 294912], "pages": ["KOS_LOADER_FIRST_PAGE"],
+                   "banks": ["system"], "contexts": ["bootstrap"]},
+          "metadata": {"range": [49152, 57344], "pages": ["KOS_XMEM_BOOT_PAGE"]}
+        },
+        "section_bases": {"_VIEW_BOOT": 292864, "_BOOT_CONST": 293888},
+        "rom_load": {"page0": [0], "nucleus": [1, 2], "common": [7],
+                     "vfs": [3, 4], "services": [5, 6],
+                     "loader": [44, 45], "manager": [46, 47], "boot": [44]},
+        "packed": {
+          "_CODE": [["_HOME", 1], ["_GSINIT", 1], ["_GSFINAL", 1], ["_DATA", 1],
+                    ["_RCONST", 1], ["_INITIALIZED", 1], ["_INITIALIZER", 1], ["_VIEW_FRAMES", 256]],
+          "_COMMON": [["_COMMON_DATA", 1], ["_COMMON_CONST", 1]],
+          "_WINDOW": [["_WINDOW_DATA", 1], ["_WINDOW_CONST", 1]],
+          "_SERVICES": [["_SERVICES_DATA", 1], ["_SERVICES_CONST", 1]],
+          "_LOADER": [["_LOADER_DATA", 1], ["_LOADER_CONST", 1], ["_IRQ_BOOT", 1], ["_VIEW_BOOT", 1], ["_BOOT_CONST", 1]]
+        },
+        "providers": {
+          "manager": {"code": "_kos_xmem_system_manage", "code_place": "manager", "code_view": 1,
+                      "data": "_xmem_table", "data_place": "metadata", "data_view": 4},
+          "service": {"code": "_kos_service_dispatch", "code_place": "services", "code_view": 2},
+          "vfs": {"code": "_kos_vfs_dispatch", "code_place": "vfs", "code_view": 0},
+          "romfs": {"code": "_kos_romfs_dispatch", "code_place": "loader", "code_view": 3}
+        },
+        "bootstrap": {"symbol": "_kos_boot_inputs", "manager": "manager",
+                      "reserve": ["page0", "nucleus", "boot", "vfs", "services",
+                                  "loader", "manager", "metadata", "common"]},
+        "roots": [
+          {"symbol": "_kernel_boot_prepare", "context": "bootstrap"},
+          {"symbol": "_kernel_main", "context": "system"},
+          {"symbol": "kos_view_entry", "contexts": "all", "kind": "rst"},
+          {"symbol": "kos_syscall_entry", "contexts": "all", "kind": "rst"},
+          {"symbol": "kos_rt_vector_entry", "contexts": "all", "kind": "nmi"},
+          {"symbol": "kos_rt_idle_entry", "contexts": "all", "kind": "nmi"},
+          {"symbol": "irq_ctc0_stub", "contexts": "all", "kind": "irq"},
+          {"symbol": "irq_ctc1_stub", "contexts": "all", "kind": "irq"},
+          {"symbol": "irq_ctc2_stub", "contexts": "all", "kind": "irq"},
+          {"symbol": "irq_ctc3_stub", "contexts": "all", "kind": "irq"},
+          {"symbol": "irq_sio0_stub", "contexts": "all", "kind": "irq"},
+          {"symbol": "irq_sio1_stub", "contexts": "all", "kind": "irq"},
+          {"symbol": "irq_ff_unexpected", "contexts": "all", "kind": "irq"}
+        ],
+        "boot_seed": "kos_boot_final_dat",
+        "gates": [
+          {"object": "view_ops", "area": "_COMMON", "site": 32, "target": "_CODE", "entry": "working", "transfer": "system", "return": "working", "identity": "c6b596b915a33eba6f5da19242633d9f75e1b15c9b354656c8929082e3b027a7", "contract": "Public RST gate pivots to a common stack and selects system before the tail jump. Common return reselects working.", "stack": "common", "clobbers": "AF BC DE HL", "data": [], "select": 29},
+          {"object": "entry", "area": "_COMMON", "site": 128, "target": "_CODE", "entry": "working", "transfer": "system", "return": "working", "identity": "41100f2bb17128b61d91a1c8bd0eed2a91d1f4b20b08db3d7291e28536928b20", "contract": "Syscall crossing captures the app stack, enters common, selects system and restores via the common exit.", "stack": "common", "clobbers": "syscall ABI registers", "data": [], "select": 116},
+          {"object": "irq_entry", "area": "_COMMON", "site": 96, "target": "_irq_dispatch", "entry": "working", "transfer": "system", "return": "working", "identity": "ec54b98cc7e91820d47ea71893155b8c8c02c8d9d39c59b3a18f8772c22a7cf5", "contract": "IRQ entry stores the selected bank, selects system and installs the fixed ISR stack before dispatch.", "stack": "isr_stack", "clobbers": "saved IRQ frame", "data": [], "select": 86},
+          {"object": "process_launch", "area": "_COMMON", "site": 299, "target": "_process_abort",
+           "entry": "working", "transfer": "system", "return": "working", "select": 296,
+           "identity": "5d03b7b478abbc4880597bab4e0e11bf1d513f4da8f1d5398f7557845a7d5a5e",
+           "contract": "The return trap moves to the common syscall stack, selects system and abandons the continuation in process teardown.",
+           "stack": "common syscall gate", "clobbers": "nonreturning trap", "data": []},
+          {"object": "start", "area": "_COMMON", "site": 206, "target": "_GSINIT",
+           "entry": "bootstrap", "transfer": "bootstrap", "return": "bootstrap",
+           "identity": "238b2a9927802c1f9d359419dcbb88d476bcf4170478660ddb0fc18c04a5df25",
+           "contract": "Reset enters packed GSINIT after restoring boot CODE, initializing DATA and selecting the system bank. Empty GSINIT falls through to the linked GSFINAL return.",
+           "stack": "common boot", "clobbers": "C initializer convention", "data": []},
+          {"object": "start", "area": "_COMMON", "site": 50, "target": "_kernel_boot_prepare",
+           "entry": "bootstrap", "transfer": "bootstrap", "return": "bootstrap",
+           "identity": "238b2a9927802c1f9d359419dcbb88d476bcf4170478660ddb0fc18c04a5df25",
+           "contract": "Common reset establishes SP and both DAT banks, then calls the one-shot boot entry with boot CODE and metadata mapped.",
+           "stack": "common boot", "clobbers": "SDCC caller-scratch", "data": ["metadata"]},
+          {"object": "start", "area": "_COMMON", "site": 57, "target": "_kernel_main",
+           "entry": "bootstrap", "transfer": "system", "return": "bootstrap",
+           "identity": "238b2a9927802c1f9d359419dcbb88d476bcf4170478660ddb0fc18c04a5df25",
+           "contract": "Proceed to the loader CODE group only after boot preparation succeeds. The loader home pages remain installed.",
+           "stack": "common boot", "clobbers": "SDCC caller-scratch", "data": []},
+          {"object": "view_manager", "area": "_CODE", "site": 139, "target": "_kos_xmem_system_manage",
+           "entry": "system", "transfer": "manager", "return": "system",
+           "identity": "e9325f4f427645a11cfa40cd650c261caaa22008840eef3682a5b79a50c85be0",
+           "contract": "Admit the stable request, stack, DATA6 and manager CODE. Restore the captured CODE before DATA6.",
+           "stack": "common boot or syscall gate", "clobbers": "AF BC DE HL alternate sets",
+           "data": ["metadata"], "provider": "manager"},
+          {"object": "service_gate", "area": "_CODE", "site": 133, "target": "_kos_service_dispatch",
+           "entry": "system", "transfer": "services", "return": "system",
+           "identity": "2308addd9288d46d768c61912d80a4280d51f431f2fe83fdfa07670ade2f9ffe",
+           "contract": "Admit the common boot or syscall stack and one CODE activation without replacing caller page zero. Restore the captured predecessor on return.",
+           "stack": "common syscall gate", "clobbers": "AF BC DE HL alternate sets",
+           "data": [], "provider": "service"},
+          {"object": "service_gate", "area": "_CODE", "site": 138, "target": "_kos_vfs_dispatch",
+           "entry": "system", "transfer": "vfs", "return": "system",
+           "identity": "2308addd9288d46d768c61912d80a4280d51f431f2fe83fdfa07670ade2f9ffe",
+           "contract": "Admit stable CODE policy and caller data, then restore the exact saved predecessor before returning the dispatch result.",
+           "stack": "common boot or syscall gate", "clobbers": "AF BC DE HL alternate sets",
+           "data": [], "provider": "vfs"},
+          {"object": "service_gate", "area": "_CODE", "site": 143, "target": "_kos_romfs_dispatch",
+           "entry": "vfs", "transfer": "loader", "return": "vfs",
+           "identity": "2308addd9288d46d768c61912d80a4280d51f431f2fe83fdfa07670ade2f9ffe",
+           "contract": "Enter linked ROMFS CODE with stable captured request, file metadata and destination backing, then restore caller CODE before publishing directory outputs.",
+           "stack": "common boot or syscall gate", "clobbers": "AF BC DE HL alternate sets",
+           "data": [], "provider": "romfs"}
+        ],
+        "data_sites": {
+          "mapping:_COMMON:0xaf": {"target": "_DATA", "context": "system", "identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23", "contract": "System selected by gate entry before reading the running-image or shadow pointer."},
+          "mapping:_COMMON:0x114": {"target": "_DATA", "context": "system", "identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23", "contract": "System selected by gate entry before reading the running-image or shadow pointer."},
+          "irq_entry:_COMMON:0x5d": {"target": "_IRQ_ISR_STACK1", "context": "system", "identity": "ec54b98cc7e91820d47ea71893155b8c8c02c8d9d39c59b3a18f8772c22a7cf5", "contract": "IRQ establishes system context before loading the fixed ISR stack."},
+          "start:_COMMON:0x2f": {"target": "_kos_boot_inputs", "context": "bootstrap", "identity": "238b2a9927802c1f9d359419dcbb88d476bcf4170478660ddb0fc18c04a5df25", "contract": "Read boot constants after establishing the shared loader home map."},
+          "start:_COMMON:0x3c": {"target": "_BOOT_CONST", "context": "bootstrap", "identity": "238b2a9927802c1f9d359419dcbb88d476bcf4170478660ddb0fc18c04a5df25", "contract": "Read boot constants after establishing the shared loader home map."},
+          "start:_COMMON:0x41": {"target": "_BOOT_CONST", "context": "bootstrap", "identity": "238b2a9927802c1f9d359419dcbb88d476bcf4170478660ddb0fc18c04a5df25", "contract": "Read boot constants after establishing the shared loader home map."},
+          "drv_ipc_echo:_DRIVER_UI:0x62": {"target": "_echo_mapped", "context": "driver_ui_font", "identity": "73345ac6a8537b3b82c7f476e8def876ee3ee00e78b53851cd61c8d252ab402b", "contract": "The fixture admits its selected low-page span before borrowing these bytes."},
+          "drv_ipc_echo:_DRIVER_UI:0x66": {"target": "_echo_mapped", "context": "driver_ui_font", "identity": "73345ac6a8537b3b82c7f476e8def876ee3ee00e78b53851cd61c8d252ab402b", "contract": "The fixture admits its selected low-page span before borrowing these bytes."},
+          "drv_ipc_echo:_DRIVER_UI:0xa2": {"target": "_echo_mapped_bss", "context": "driver_ui_font", "identity": "73345ac6a8537b3b82c7f476e8def876ee3ee00e78b53851cd61c8d252ab402b", "contract": "The fixture admits its selected low-page span before borrowing these bytes."},
+          "drv_ipc_echo:_DRIVER_UI:0xa6": {"target": "_echo_mapped_bss", "context": "driver_ui_font", "identity": "73345ac6a8537b3b82c7f476e8def876ee3ee00e78b53851cd61c8d252ab402b", "contract": "The fixture admits its selected low-page span before borrowing these bytes."},
+          "drv_ipc_echo:_DRIVER_UI:0xc8": {"target": "_echo_mapped_bss", "context": "driver_ui_font", "identity": "73345ac6a8537b3b82c7f476e8def876ee3ee00e78b53851cd61c8d252ab402b", "contract": "The fixture admits its selected low-page span before borrowing these bytes."},
+          "drv_ipc_echo:_DRIVER_UI:0xcc": {"target": "_echo_mapped_bss", "context": "driver_ui_font", "identity": "73345ac6a8537b3b82c7f476e8def876ee3ee00e78b53851cd61c8d252ab402b", "contract": "The fixture admits its selected low-page span before borrowing these bytes."},
+          "drv_ipc_irqx:_DRIVER_UI:0x19b": {"target": "_irqx_mapped", "context": "driver_ui_font", "identity": "88a5b6af74b3d80f3cf897984ba5976462e6bf933b1042944e045ba4f62ac703", "contract": "The fixture admits its selected low-page span before borrowing these bytes."},
+          "drv_v9958:_DRIVER_UI:0x24": {"target": "_v9958_expand", "context": "driver_ui_font", "identity": "87544a703caab655893637e83a91937bafa71e4d9bfa0c139ef0d4e9cdbec2b0", "contract": "The visible VDP caller owns the font-object page-zero span before reading or writing the expansion/font bytes."},
+          "drv_v9958_io:_DRIVER_UI:0x12b": {"target": "_v9958_expand", "context": "driver_ui_font", "identity": "0147630e4e62b52d89bb02591b9a7af7172391f1ca3f6b4db48dbfd46fddb743", "contract": "The visible VDP caller owns the font-object page-zero span before reading or writing the expansion/font bytes."},
+          "drv_v9958_io:_DRIVER_UI:0x161": {"target": "_v9958_font_pages", "context": "driver_ui_font", "identity": "0147630e4e62b52d89bb02591b9a7af7172391f1ca3f6b4db48dbfd46fddb743", "contract": "The visible VDP caller owns the font-object page-zero span before reading or writing the expansion/font bytes."}
+        },
+        "code_data": {
+          "drv_ipc_echo:_DRIVER_UI:0x25a": {"kind": "jump-table", "identity": "c1bdc8a8e07132373aa19d98c76bdeff9f4fea255e52502b230ebbe0fc35b0d7", "dispatch": 601, "selector": "low"},
+          "drv_ipc_echo:_DRIVER_UI:0x25c": {"kind": "jump-table", "identity": "326d5ba4bc5a49e74b1464e104cbb291348a49d51373c2504abd25614ac865c9", "dispatch": 601, "selector": "low"},
+          "drv_ipc_echo:_DRIVER_UI:0x25e": {"kind": "jump-table", "identity": "7640c6840210e9ed1f5993152439588f68ebfa2afd04e320905d5bb364215f02", "dispatch": 601, "selector": "low"},
+          "drv_ipc_echo:_DRIVER_UI:0x260": {"kind": "jump-table", "identity": "e0047400a3a0e08eb43a7af6c1fdb0e192081f87cf83f9cf83890255e532c11c", "dispatch": 601, "selector": "low"},
+          "drv_ipc_echo:_DRIVER_UI:0x262": {"kind": "jump-table", "identity": "af9ec35953d735751b88cc519ffe52ed8a423ac4a079d8bbe26abe99fee9fd6d", "dispatch": 601, "selector": "low"},
+          "drv_ipc_echo:_DRIVER_UI:0x264": {"kind": "jump-table", "identity": "c10c736d47149f814fc0132c9a5749eecaa8078bcc3945309f3e8896196f7997", "dispatch": 601, "selector": "low"},
+          "process_launch:_COMMON:0x200": {"kind": "jump", "identity": "98294b9c73396316449b94cf6801729fb824107f77ed14a0cbd2fd4045088bc4", "target": "kos_syscall_entry", "contexts": "all", "child_vector": 48},
+          "process_launch:_COMMON:0x201": {"kind": "operand", "identity": "4e652f9a65838ad27230e0b6a5b4f2ad76fd69675992292613d073473e5a9735"},
+          "process_launch:_COMMON:0x203": {"kind": "jump", "identity": "98294b9c73396316449b94cf6801729fb824107f77ed14a0cbd2fd4045088bc4", "target": "kos_rt_vector_entry", "contexts": "all", "child_vector": 102},
+          "process_launch:_COMMON:0x204": {"kind": "operand", "identity": "e52240dc4bb8cb8968757f3b01970c4dc6c5dfdfdd62b528f06618d6aadd597d"},
+          "start:_SYSTEM_BOOT2:0x179": {"kind": "literal", "identity": "2982cd185435657cc358b5cdc3e7872b841342ee8fa18a0760cdcd0236f71766", "purpose": "Reset DAT seed or exact ROM/SRAM copy pairs"},
+          "start:_SYSTEM_BOOT2:0x17e": {"kind": "literal", "identity": "36c0b5de3e17182bb9e231f5c352cc5edc584412006676624172d28b35ca0e4d", "purpose": "Reset DAT seed or exact ROM/SRAM copy pairs"},
+          "start:_SYSTEM_BOOT2:0x181": {"kind": "literal", "identity": "7c9c1245123df9c05d93af33200ff363c72108574cb58f94b295066b9662e5d0", "purpose": "Reset DAT seed or exact ROM/SRAM copy pairs"},
+          "start:_SYSTEM_BOOT2:0x183": {"kind": "literal", "identity": "71c896ddd5f6336eb810819577735e65cc60433dbc331e76f870764284134a22", "purpose": "Reset DAT seed or exact ROM/SRAM copy pairs"},
+          "start:_SYSTEM_BOOT2:0x185": {"kind": "literal", "identity": "cbadb29662be54010a5f42d338c0288f5f558c6d3ff37c0698c887d89036dc69", "purpose": "Reset DAT seed or exact ROM/SRAM copy pairs"},
+          "start:_SYSTEM_BOOT2:0x189": {"kind": "literal", "generator": "boot-copies", "purpose": "Selected reset ROM/SRAM copy pairs"},
+          "view_static:_CODE:0x2ff": {"kind": "literal", "identity": "4f6721ab6902bcc9b169be3ff6a4c02663a796f3038ef0c2549d52385b6d57c0", "purpose": "Empty capture boundary record"},
+          "view_dynamic:_CODE:0x33c": {"kind": "literal", "identity": "4f6721ab6902bcc9b169be3ff6a4c02663a796f3038ef0c2549d52385b6d57c0", "purpose": "Zero continuation record used after settlement"},
+          "view_ops:_CODE:0x0": {"child_vector": 40, "kind": "jump", "identity": "98294b9c73396316449b94cf6801729fb824107f77ed14a0cbd2fd4045088bc4", "target": "kos_view_entry", "contexts": "all", "purpose": "RST 28h template copied into page zero"},
+          "view_ops:_CODE:0x1": {"kind": "operand", "identity": "86bac8128aad854fc8b4869f65175385eace7cc613c3456b75cfff74632088e3", "purpose": "Linked word operand of the RST 28h template"},
+          "mapping:_COMMON:0x125": {"kind": "literal", "identity": "02d81e0edeca98a2672e3a64b3436d4fd026f5397874f3c62872c4b98d5efab7", "purpose": "NUL-terminated mapping assertion message"},
+          "vfs_nucleus_policy:_WINDOW:0x86": {"kind": "jump-table", "identity": "e727e396426329d9be220e6fee8acd13d6ad38e84babb79c08948a02e0bd3435", "dispatch": 133},
+          "vfs_nucleus_policy:_WINDOW:0x88": {"kind": "jump-table", "identity": "9901e362f4ed41140ae19d1f21625117ed397b7ecfb859731773fb5ed804055f", "dispatch": 133},
+          "vfs_nucleus_policy:_WINDOW:0x8a": {"kind": "jump-table", "identity": "d37e797fed3458ee7ffa1428d2fcc16905260a8941f2763be674f2c5f71bd89c", "dispatch": 133},
+          "vfs_nucleus_policy:_WINDOW:0x8c": {"kind": "jump-table", "identity": "86f24d6b631fcb734f7256b967d7c79da8928419f0546e73ca114575c9a187e4", "dispatch": 133},
+          "vfs_nucleus_policy:_WINDOW:0x8e": {"kind": "jump-table", "identity": "e5790c23ddb6de8e44012d8330b02e8ebf96333b785f7693d6a9e40dcd3a46b0", "dispatch": 133},
+          "vfs_nucleus_policy:_WINDOW:0x90": {"kind": "jump-table", "identity": "7fccc92a78837deba5e35b75d4e92885ea03b3b8a01823fdf06fb6312129be9e", "dispatch": 133},
+          "vfs_nucleus_policy:_WINDOW:0x92": {"kind": "jump-table", "identity": "a81022457560767140faff9a928190b4d2c8bfd3da67dbf4fca5c07193b0efb6", "dispatch": 133},
+          "vfs_nucleus_policy:_WINDOW:0x94": {"kind": "jump-table", "identity": "96d335077c9d0f1733fabcf6259a7911e5724cfeb7057d5f0c54f137ce42396f", "dispatch": 133},
+          "vfs_nucleus_policy:_WINDOW:0x96": {"kind": "jump-table", "identity": "68d1dbe9b401b43711785a6a122be6e83c83dca206679d0e5aa69e950da440d1", "dispatch": 133},
+          "drv_sio_io:_DRIVER_SMALL:0x17": {"kind": "literal", "identity": "e1eb4b35f90fedcaca0df078fb1840af28131a2392ea1c876d4a1b015175d746", "purpose": "Device register initialization bytes after return"},
+          "drv_sio_io:_DRIVER_SMALL:0x19": {"kind": "literal", "identity": "d2b62799794ebd68591b953ec3ae7739ec6298383c79e1bf22a6e02de360e330", "purpose": "Device register initialization bytes after return"},
+          "drv_sio_io:_DRIVER_SMALL:0x1b": {"kind": "literal", "identity": "4e28dbeac731a4f2883a435d3f16f632ef4ddd1b3f256c82c6b2cdfe3150d5e2", "purpose": "Device register initialization bytes after return"},
+          "drv_sio_io:_DRIVER_SMALL:0x1d": {"kind": "literal", "identity": "6b2ff77ec0a12957e83f0f9f49e70a77222dedb2fa322c37b07d9752fd21713f", "purpose": "Device register initialization bytes after return"},
+          "drv_ioc_driver:_DRIVER_FILE:0x34b": {"kind": "jump-table", "identity": "a8d10b46b7488ff90971efc86223a8f7028377e7f39b25124e00e7bc77e8ea28", "dispatch": 842, "selector": "low"},
+          "drv_ioc_driver:_DRIVER_FILE:0x34d": {"kind": "jump-table", "identity": "8a0854984027fd4d0f2c296d7f1bde682a984b26630c5e9d46510376bbf97aaa", "dispatch": 842, "selector": "low"},
+          "drv_ioc_driver:_DRIVER_FILE:0x34f": {"kind": "jump-table", "identity": "ac8b32ff0c98626671ef062eadbb0ff9c520ac3f652dd06d8f74f8e7e28c7f77", "dispatch": 842, "selector": "low"},
+          "drv_ioc_driver:_DRIVER_FILE:0x351": {"kind": "jump-table", "identity": "18133fabc7fbf8e5a21dce24ab40fa486bac44388d201a5a67b90fa7c2ad0c79", "dispatch": 842, "selector": "low"},
+          "drv_ioc_driver:_DRIVER_FILE:0x353": {"kind": "jump-table", "identity": "2a5ecbdd5352b785c93c6b5fbf1099774ed968863d71848f3f1512f5f47479af", "dispatch": 842, "selector": "low"},
+          "drv_ioc_driver:_DRIVER_FILE:0x355": {"kind": "jump-table", "identity": "1a8a18f225e8b21b0219c8c79ae37c15df7eef34579d0878ac476921646d4186", "dispatch": 842, "selector": "low"},
+          "drv_ioc_driver:_DRIVER_FILE:0x357": {"kind": "jump-table", "identity": "ec79e15ddcfe8a87b1386c87d742211a6d875e000ead7f347b8abf8977eed652", "dispatch": 842, "selector": "low"},
+          "drv_v9958:_DRIVER_UI:0xd9b": {"kind": "jump-table", "identity": "e407c4e7cdf6ffcf0135e9741c1ff83a9677b4cc237288663b1f741032931ee9", "dispatch": 3482, "selector": "low"},
+          "drv_v9958:_DRIVER_UI:0xd9d": {"kind": "jump-table", "identity": "d3e88988ad046bb72994034d4098ca0da4ad8e34c9f106cfe730b61cfdceeb18", "dispatch": 3482, "selector": "low"},
+          "drv_v9958:_DRIVER_UI:0xd9f": {"kind": "jump-table", "identity": "d3e88988ad046bb72994034d4098ca0da4ad8e34c9f106cfe730b61cfdceeb18", "dispatch": 3482, "selector": "low"},
+          "drv_v9958:_DRIVER_UI:0xda1": {"kind": "jump-table", "identity": "d3e88988ad046bb72994034d4098ca0da4ad8e34c9f106cfe730b61cfdceeb18", "dispatch": 3482, "selector": "low"},
+          "drv_v9958:_DRIVER_UI:0xda3": {"kind": "jump-table", "identity": "d3e88988ad046bb72994034d4098ca0da4ad8e34c9f106cfe730b61cfdceeb18", "dispatch": 3482, "selector": "low"},
+          "drv_v9958:_DRIVER_UI:0xda5": {"kind": "jump-table", "identity": "d3e88988ad046bb72994034d4098ca0da4ad8e34c9f106cfe730b61cfdceeb18", "dispatch": 3482, "selector": "low"},
+          "drv_v9958:_DRIVER_UI:0xda7": {"kind": "jump-table", "identity": "187ef9ee211edd4b3d151e76bb1a7bcc27b73d84a8f2842f327124314606b344", "dispatch": 3482, "selector": "low"},
+          "drv_v9958:_DRIVER_UI:0xda9": {"kind": "jump-table", "identity": "ac0991fd387d38d92e9ecab1ab96e4fc2ab16f599853fd9b1b9ce7ec8108474f", "dispatch": 3482, "selector": "low"},
+          "drv_console_serial:_DRIVER_UI:0xc4": {"kind": "jump-table", "identity": "e9ef911e038660de2796d1e3cefb001f5048a6972cc91199b769058cae8d1729", "dispatch": 195, "selector": "low"},
+          "drv_console_serial:_DRIVER_UI:0xc6": {"kind": "jump-table", "identity": "2255ba34773a0d9afcffdf1ee7af5c95145607e191b2a561136f0d5177c53c81", "dispatch": 195, "selector": "low"},
+          "drv_console_serial:_DRIVER_UI:0xc8": {"kind": "jump-table", "identity": "0cee9a4b9234293a2ce46902794c2fb7a65ebedfd0b2d0ad7d967102ac6c23ed", "dispatch": 195, "selector": "low"},
+          "drv_console_serial:_DRIVER_UI:0xca": {"kind": "jump-table", "identity": "432214fe074861926b8f95301f259dcf2dadceb7c8914df41e3e02e003484583", "dispatch": 195, "selector": "low"},
+          "drv_console_serial:_DRIVER_UI:0xcc": {"kind": "jump-table", "identity": "65e2e6710fefe63cb5ae91cd6ab973d2882a8b6a0ec34cbc7860c988d11a42ae", "dispatch": 195, "selector": "low"},
+          "drv_console_serial:_DRIVER_UI:0xce": {"kind": "jump-table", "identity": "9ecb2f4be34f6f9e6a4aa139f11e1c3ed012795920ff2dae1610e39a4de44f65", "dispatch": 195, "selector": "low"},
+          "drv_console_serial:_DRIVER_UI:0xd0": {"kind": "jump-table", "identity": "f70088bf756aa8c460de64576a87f292e1d507a40a25ad92dba205e613df23bd", "dispatch": 195, "selector": "low"},
+          "drv_console_serial:_DRIVER_UI:0xd2": {"kind": "jump-table", "identity": "dc710445bfcd07e8411b93150ddd3eed3b87884a33ee585bd7f531d06ebe95ca", "dispatch": 195, "selector": "low"},
+          "drv_console_v9958_hid:_DRIVER_UI:0x1e5": {"kind": "jump-table", "identity": "82b3aadce08ad795c82b2e2b6995f0371915fbd9b73845a55e5be63345c06636", "dispatch": 484, "selector": "low"},
+          "drv_console_v9958_hid:_DRIVER_UI:0x1e7": {"kind": "jump-table", "identity": "1e9fc85a825643b201cae81868e09efc8fe0caad1cee59492e22e2ac4408b5e9", "dispatch": 484, "selector": "low"},
+          "drv_console_v9958_hid:_DRIVER_UI:0x1e9": {"kind": "jump-table", "identity": "f9425e0dd1e9ac10ee8b4263e7e00d1f461c6ec430ed811ecf00184aa23a1543", "dispatch": 484, "selector": "low"},
+          "drv_console_v9958_hid:_DRIVER_UI:0x1eb": {"kind": "jump-table", "identity": "27b4848e02189b350ba5a008c37fb8aa8f4839c20c48dcc3f75bb0449c7a1fad", "dispatch": 484, "selector": "low"},
+          "drv_console_v9958_hid:_DRIVER_UI:0x1ed": {"kind": "jump-table", "identity": "ad2b0d9a2d1bb610d7e451c53ec8bc786950acc7134d660ace4322ff98523ed1", "dispatch": 484, "selector": "low"},
+          "drv_console_v9958_hid:_DRIVER_UI:0x1ef": {"kind": "jump-table", "identity": "9ac05be33fb709ce197efb86ca78624d02b05d9f57123faeb4b1de36485b0221", "dispatch": 484, "selector": "low"},
+          "drv_console_v9958_hid:_DRIVER_UI:0x1f1": {"kind": "jump-table", "identity": "465499065d9a4384e7ecc711c8c319d9f1631b6b8c3fd038813caf66ae842cd1", "dispatch": 484, "selector": "low"},
+          "drv_console_v9958_hid:_DRIVER_UI:0x1f3": {"kind": "jump-table", "identity": "c1bdc8a8e07132373aa19d98c76bdeff9f4fea255e52502b230ebbe0fc35b0d7", "dispatch": 484, "selector": "low"},
+          "drv_sound_io:_DRIVER_SMALL:0x15": {"kind": "literal", "identity": "70cb04e54ddb192258f9eef3e80cc3d82acc66410bfd4bbbf9d9c088daf5671b", "purpose": "Device register initialization bytes after return"},
+          "drv_sound_io:_DRIVER_SMALL:0x17": {"kind": "literal", "identity": "4278e2555b7f9526c31fc0637cb0eea27f7136ce2f555af9b29646eca801b096", "purpose": "Device register initialization bytes after return"},
+          "drv_iocfat:_DRIVER_FILE:0x18ad": {"kind": "jump-table", "identity": "119b8e5c4436805cd54493fd55ebe33825cb51e6a19245c40f685a8c8ca999a6", "dispatch": 6316, "selector": "low"},
+          "drv_iocfat:_DRIVER_FILE:0x18af": {"kind": "jump-table", "identity": "c8da6c4c6abcd4fe193ea5c0984b716ee0c5e93f79dd4cb9478ec59bf990c020", "dispatch": 6316, "selector": "low"},
+          "drv_iocfat:_DRIVER_FILE:0x18b1": {"kind": "jump-table", "identity": "8a2ccdc42bd41803836e1b5d67cea6bd4de3e5d40a0fd90ef932d1065971e0e9", "dispatch": 6316, "selector": "low"},
+          "drv_iocfat:_DRIVER_FILE:0x18b3": {"kind": "jump-table", "identity": "1faee4932cd7b46d6cd29e49b6ed98180c48d443c20ab05f3f7c0b37f55e96fc", "dispatch": 6316, "selector": "low"},
+          "drv_iocfat:_DRIVER_FILE:0x18b5": {"kind": "jump-table", "identity": "aad64b055e213de696815477b3161dda81b912fd25fa74698f446b55c79359a2", "dispatch": 6316, "selector": "low"},
+          "drv_iocfat:_DRIVER_FILE:0x18b7": {"kind": "jump-table", "identity": "e6cc09140e518c0ac41bbffa5ee08fe18cb06fc30e2aa026489b0bb471df0db3", "dispatch": 6316, "selector": "low"},
+          "drv_iocfat:_DRIVER_FILE:0x18b9": {"kind": "jump-table", "identity": "a4c835be66cb734401e0092fcd8659c7530d1f0e4c250135bc7de2f40be6d4da", "dispatch": 6316, "selector": "low"},
+          "drv_iocfat:_DRIVER_FILE:0x18bb": {"kind": "jump-table", "identity": "e6cc09140e518c0ac41bbffa5ee08fe18cb06fc30e2aa026489b0bb471df0db3", "dispatch": 6316, "selector": "low"},
+          "drv_iocfat:_DRIVER_FILE:0x18bd": {"kind": "jump-table", "identity": "1177f2ee93b24ef0bcab6d9cf0b46521f56a31ff81d3a401467dbda7fdf1593c", "dispatch": 6316, "selector": "low"},
+          "drv_iocfat:_DRIVER_FILE:0x18bf": {"kind": "jump-table", "identity": "9735d686669f4ca5646fe13323959cce4831bf7bafbd62ac665e1748c107ee01", "dispatch": 6316, "selector": "low"},
+          "drv_iocfat:_DRIVER_FILE:0x18c1": {"kind": "jump-table", "identity": "296606870e411b40db3084b8af194fa56a35a3d64aca0391844e988df64efc25", "dispatch": 6316, "selector": "low"},
+          "drv_iocfat:_DRIVER_FILE:0x18c3": {"kind": "jump-table", "identity": "e06ca50037db31143fc403b93cfef75aaafe0fd99a50e7e939dcf7d35c909054", "dispatch": 6316, "selector": "low"},
+          "drv_iocfat:_DRIVER_FILE:0x18c5": {"kind": "jump-table", "identity": "e0313cd84b93f8c5f2fe9fd1016e419c25c0739c9ea4dc0e1b88682e67eb4249", "dispatch": 6316, "selector": "low"},
+          "drv_iocfat:_DRIVER_FILE:0x18c7": {"kind": "jump-table", "identity": "c3b46c9c5ebd56296e54a1c5a4003b75c788dd705f6dc3360a0e719a4807bf57", "dispatch": 6316, "selector": "low"},
+          "drv_iocfat:_DRIVER_FILE:0x18c9": {"kind": "jump-table", "identity": "3718a063df039eda6df9da78a148b4e4e1017ef4d6d421fec7200cf87c812bb9", "dispatch": 6316, "selector": "low"},
+          "drv_iocfat:_DRIVER_FILE:0x18cb": {"kind": "jump-table", "identity": "bf2d1aeced6e9ddf9ed15daab9c48af69ace8029ec082e2305f94048699046ac", "dispatch": 6316, "selector": "low"}
+        },
+        "writers": {
+          "dat_map:_CODE:0x10": {"identity": "6f23aac669073e3cf971445cb2c6a662dc99c70d9db1e8c0b116a0a3ecbea4db", "slots": [5], "port": 5, "operand": -2, "contract": "Normalize a personality copy aperture from the retained owner map."},
+          "dat_map:_CODE:0x1a": {"identity": "6f23aac669073e3cf971445cb2c6a662dc99c70d9db1e8c0b116a0a3ecbea4db", "slots": [6], "port": 6, "operand": -2, "contract": "Normalize a personality copy aperture from the retained owner map."},
+          "dat_map:_CODE:0x33": {"identity": "6f23aac669073e3cf971445cb2c6a662dc99c70d9db1e8c0b116a0a3ecbea4db", "slots": [], "form": "personality-launch", "contract": "One-way working bank selection through the validated entry-2 stub after retiring the system continuation."},
+          "dat_map:_CODE:0x3c": {"identity": "6f23aac669073e3cf971445cb2c6a662dc99c70d9db1e8c0b116a0a3ecbea4db", "port": 0, "operand": -2, "slots": [0], "contract": "Borrow the singleton page-zero font backing and restore its exact predecessor."},
+          "process_launch:_COMMON:0x128": {"identity": "5d03b7b478abbc4880597bab4e0e11bf1d513f4da8f1d5398f7557845a7d5a5e", "slots": [], "port": 32783, "operand": -2, "contract": "Select system context before the linked fixed process-abort transfer."},
+          "diag_io:_SERVICES:0xf": {"identity": "c7c1c03b6144b78ce9f2124a7811bc910a783588c034b58a6c0d39557dbf94b0", "slots": [], "form": "diagnostic-port", "contract": "Reject all low DAT port aliases at the linked hardware OUT boundary."},
+          "irq_sources:_CODE:0x5": {"identity": "1e384f01332a321830f2d3716186d9ba42db4f483bf0db62c4960a1a5907b46e", "slots": [], "form": "port-immediate", "port": 64, "contract": "Emit to the fixed peripheral port outside the DAT decode."},
+          "irq_sources:_CODE:0xe": {"identity": "1e384f01332a321830f2d3716186d9ba42db4f483bf0db62c4960a1a5907b46e", "slots": [], "form": "port-immediate", "port": 65, "contract": "Emit to the fixed peripheral port outside the DAT decode."},
+          "irq_sources:_CODE:0x16": {"identity": "1e384f01332a321830f2d3716186d9ba42db4f483bf0db62c4960a1a5907b46e", "slots": [], "form": "port-immediate", "port": 67, "contract": "Emit to the fixed peripheral port outside the DAT decode."},
+          "irq_sources:_CODE:0x1b": {"identity": "1e384f01332a321830f2d3716186d9ba42db4f483bf0db62c4960a1a5907b46e", "slots": [], "form": "port-immediate", "port": 64, "contract": "Emit to the fixed peripheral port outside the DAT decode."},
+          "irq_sources:_CODE:0x1f": {"identity": "1e384f01332a321830f2d3716186d9ba42db4f483bf0db62c4960a1a5907b46e", "slots": [], "form": "port-immediate", "port": 66, "contract": "Emit to the fixed peripheral port outside the DAT decode."},
+          "irq_sources:_CODE:0x23": {"identity": "1e384f01332a321830f2d3716186d9ba42db4f483bf0db62c4960a1a5907b46e", "slots": [], "form": "port-immediate", "port": 65, "contract": "Emit to the fixed peripheral port outside the DAT decode."},
+          "irq_sources:_CODE:0x27": {"identity": "1e384f01332a321830f2d3716186d9ba42db4f483bf0db62c4960a1a5907b46e", "slots": [], "form": "port-immediate", "port": 67, "contract": "Emit to the fixed peripheral port outside the DAT decode."},
+          "early_console:_COMMON:0x2": {"identity": "36c5eca3b2d4eb7802fabb940edf51ea53bafedd055b408afd7c940d07aab266", "slots": [], "form": "port-immediate", "port": 35, "contract": "Emit to the fixed peripheral port outside the DAT decode."},
+          "early_console:_COMMON:0x6": {"identity": "36c5eca3b2d4eb7802fabb940edf51ea53bafedd055b408afd7c940d07aab266", "slots": [], "form": "port-immediate", "port": 35, "contract": "Emit to the fixed peripheral port outside the DAT decode."},
+          "early_console:_COMMON:0xa": {"identity": "36c5eca3b2d4eb7802fabb940edf51ea53bafedd055b408afd7c940d07aab266", "slots": [], "form": "port-immediate", "port": 35, "contract": "Emit to the fixed peripheral port outside the DAT decode."},
+          "early_console:_COMMON:0xe": {"identity": "36c5eca3b2d4eb7802fabb940edf51ea53bafedd055b408afd7c940d07aab266", "slots": [], "form": "port-immediate", "port": 35, "contract": "Emit to the fixed peripheral port outside the DAT decode."},
+          "early_console:_COMMON:0x12": {"identity": "36c5eca3b2d4eb7802fabb940edf51ea53bafedd055b408afd7c940d07aab266", "slots": [], "form": "port-immediate", "port": 35, "contract": "Emit to the fixed peripheral port outside the DAT decode."},
+          "early_console:_COMMON:0x16": {"identity": "36c5eca3b2d4eb7802fabb940edf51ea53bafedd055b408afd7c940d07aab266", "slots": [], "form": "port-immediate", "port": 35, "contract": "Emit to the fixed peripheral port outside the DAT decode."},
+          "early_console:_COMMON:0x1a": {"identity": "36c5eca3b2d4eb7802fabb940edf51ea53bafedd055b408afd7c940d07aab266", "slots": [], "form": "port-immediate", "port": 35, "contract": "Emit to the fixed peripheral port outside the DAT decode."},
+          "early_console:_COMMON:0x1e": {"identity": "36c5eca3b2d4eb7802fabb940edf51ea53bafedd055b408afd7c940d07aab266", "slots": [], "form": "port-immediate", "port": 35, "contract": "Emit to the fixed peripheral port outside the DAT decode."},
+          "early_console:_COMMON:0x21": {"identity": "36c5eca3b2d4eb7802fabb940edf51ea53bafedd055b408afd7c940d07aab266", "slots": [], "form": "port-immediate", "port": 35, "contract": "Emit to the fixed peripheral port outside the DAT decode."},
+          "early_console:_COMMON:0x36": {"identity": "36c5eca3b2d4eb7802fabb940edf51ea53bafedd055b408afd7c940d07aab266", "slots": [], "form": "port-immediate", "port": 34, "contract": "Emit to the fixed peripheral port outside the DAT decode."},
+          "view_static:_CODE:0x6c": {"identity": "2d2d991990077c97d68d6b285ac21e18eeffdf056e45606c280c3e9eda8addea", "port": 3, "operand": -7, "slots": [3], "contract": "Mirror published before writing the declared aperture."},
+          "view_static:_CODE:0x74": {"form": "second-code", "identity": "2d2d991990077c97d68d6b285ac21e18eeffdf056e45606c280c3e9eda8addea", "slots": [4], "contract": "Second CODE writer increments the linked first-slot BC=3 once."},
+          "view_static:_CODE:0xd1": {"identity": "2d2d991990077c97d68d6b285ac21e18eeffdf056e45606c280c3e9eda8addea", "port": 5, "operand": -3, "slots": [5], "contract": "Mirror published before writing the declared aperture."},
+          "view_static:_CODE:0x12e": {"identity": "2d2d991990077c97d68d6b285ac21e18eeffdf056e45606c280c3e9eda8addea", "port": 6, "operand": -3, "slots": [6], "contract": "Mirror published before writing the declared aperture."},
+          "page_copy:_CODE:0x2e": {"identity": "5d7227f60cc8c77b580cac19f55649f374544f5c9043cff4e2111451fb95c52f", "port": 6, "operand": -5, "slots": [6], "contract": "Mirror published before writing the declared aperture."},
+          "page_copy:_CODE:0x50": {"identity": "5d7227f60cc8c77b580cac19f55649f374544f5c9043cff4e2111451fb95c52f", "port": 5, "operand": -5, "slots": [5], "contract": "Mirror published before writing the declared aperture."},
+          "page_copy:_CODE:0x188": {"identity": "5d7227f60cc8c77b580cac19f55649f374544f5c9043cff4e2111451fb95c52f", "port": 5, "operand": -5, "slots": [5], "contract": "Mirror published before writing the declared aperture."},
+          "page_copy:_CODE:0x199": {"identity": "5d7227f60cc8c77b580cac19f55649f374544f5c9043cff4e2111451fb95c52f", "port": 6, "operand": -5, "slots": [6], "contract": "Mirror published before writing the declared aperture."},
+          "view_ops:_COMMON:0x1d": {"identity": "c6b596b915a33eba6f5da19242633d9f75e1b15c9b354656c8929082e3b027a7", "port": 32783, "operand": -2, "slots": [], "contract": "Bank select writes KOS_DAT_CONTROL mirror before OUT; both banks share the common page."},
+          "view_ops:_COMMON:0x27": {"identity": "c6b596b915a33eba6f5da19242633d9f75e1b15c9b354656c8929082e3b027a7", "port": 32783, "operand": -12, "slots": [], "contract": "Bank select writes KOS_DAT_CONTROL mirror before OUT; both banks share the common page."},
+          "view_ops:_CODE:0x81": {"identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd", "slots": [9, 10, 11, 12, 13, 14], "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."},
+          "view_ops:_CODE:0x89": {"identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd", "slots": [9, 10, 11, 12, 13, 14], "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."},
+          "view_ops:_CODE:0x91": {"identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd", "slots": [9, 10, 11, 12, 13, 14], "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."},
+          "view_ops:_CODE:0x99": {"identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd", "slots": [9, 10, 11, 12, 13, 14], "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."},
+          "view_ops:_CODE:0xa1": {"identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd", "slots": [9, 10, 11, 12, 13, 14], "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."},
+          "view_ops:_CODE:0xa9": {"identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd", "slots": [9, 10, 11, 12, 13, 14], "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."},
+          "view_ops:_CODE:0x177": {"identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd", "slots": [9, 10, 11, 12, 13, 14], "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."},
+          "view_ops:_CODE:0x17f": {"identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd", "slots": [9, 10, 11, 12, 13, 14], "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."},
+          "view_ops:_CODE:0x187": {"identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd", "slots": [9, 10, 11, 12, 13, 14], "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."},
+          "view_ops:_CODE:0x18f": {"identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd", "slots": [9, 10, 11, 12, 13, 14], "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."},
+          "view_ops:_CODE:0x197": {"identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd", "slots": [9, 10, 11, 12, 13, 14], "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."},
+          "view_ops:_CODE:0x19f": {"identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd", "slots": [9, 10, 11, 12, 13, 14], "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."},
+          "view_ops:_CODE:0x2ee": {"identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd", "slots": [9, 10, 11, 12, 13, 14], "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."},
+          "view_ops:_CODE:0x2f6": {"identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd", "slots": [9, 10, 11, 12, 13, 14], "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."},
+          "view_ops:_CODE:0x2fe": {"identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd", "slots": [9, 10, 11, 12, 13, 14], "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."},
+          "view_ops:_CODE:0x306": {"identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd", "slots": [9, 10, 11, 12, 13, 14], "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."},
+          "view_ops:_CODE:0x30e": {"identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd", "slots": [9, 10, 11, 12, 13, 14], "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."},
+          "view_ops:_CODE:0x316": {"identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd", "slots": [9, 10, 11, 12, 13, 14], "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."},
+          "mapping:_COMMON:0xc": {"identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23", "port": 32783, "operand": -2, "slots": [], "contract": "Bank select writes KOS_DAT_CONTROL mirror before OUT; both banks share the common page."},
+          "mapping:_COMMON:0x1f": {"identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23", "port": 32783, "operand": -2, "slots": [], "contract": "Bank select writes KOS_DAT_CONTROL mirror before OUT; both banks share the common page."},
+          "mapping:_COMMON:0x3f": {"identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23", "port": 32783, "operand": -2, "slots": [], "contract": "Bank select writes KOS_DAT_CONTROL mirror before OUT; both banks share the common page."},
+          "mapping:_COMMON:0x4a": {"identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23", "port": 0, "operand": -2, "slots": [0], "contract": "Mirror published before writing the declared aperture."},
+          "mapping:_COMMON:0x5f": {"identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23", "port": 8, "operand": -2, "slots": [8], "contract": "working-load installs the admitted running image while system remains selected."},
+          "mapping:_COMMON:0x69": {"identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23", "port": 9, "operand": -2, "slots": [9], "contract": "working-load installs the admitted running image while system remains selected."},
+          "mapping:_COMMON:0x73": {"identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23", "port": 10, "operand": -2, "slots": [10], "contract": "working-load installs the admitted running image while system remains selected."},
+          "mapping:_COMMON:0x7d": {"identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23", "port": 11, "operand": -2, "slots": [11], "contract": "working-load installs the admitted running image while system remains selected."},
+          "mapping:_COMMON:0x87": {"identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23", "port": 12, "operand": -2, "slots": [12], "contract": "working-load installs the admitted running image while system remains selected."},
+          "mapping:_COMMON:0x91": {"identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23", "port": 13, "operand": -2, "slots": [13], "contract": "working-load installs the admitted running image while system remains selected."},
+          "mapping:_COMMON:0x9b": {"identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23", "port": 14, "operand": -2, "slots": [14], "contract": "working-load installs the admitted running image while system remains selected."},
+          "mapping:_COMMON:0xa5": {"identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23", "port": 15, "operand": -2, "slots": [15], "contract": "working-load installs the admitted running image while system remains selected.", "common": "validated working home has platform common backing"},
+          "mapping:_COMMON:0xca": {"identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23", "port": 32783, "operand": -2, "slots": [], "contract": "Bank select writes KOS_DAT_CONTROL mirror before OUT; both banks share the common page."},
+          "mapping:_COMMON:0xea": {"identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23", "port": 0, "operand": -2, "slots": [0], "contract": "Mirror published before writing the declared aperture."},
+          "mapping:_COMMON:0x107": {"identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23", "port": 0, "operand": -2, "slots": [0], "contract": "Mirror published before writing the declared aperture."},
+          "entry:_COMMON:0x6a": {"identity": "41100f2bb17128b61d91a1c8bd0eed2a91d1f4b20b08db3d7291e28536928b20", "port": 0, "operand": -2, "slots": [0], "contract": "Mirror published before writing the declared aperture."},
+          "entry:_COMMON:0x74": {"identity": "41100f2bb17128b61d91a1c8bd0eed2a91d1f4b20b08db3d7291e28536928b20", "port": 32783, "operand": -2, "slots": [], "contract": "Bank select writes KOS_DAT_CONTROL mirror before OUT; both banks share the common page."},
+          "irq_entry:_COMMON:0x56": {"identity": "ec54b98cc7e91820d47ea71893155b8c8c02c8d9d39c59b3a18f8772c22a7cf5", "port": 32783, "operand": -2, "slots": [], "contract": "Bank select writes KOS_DAT_CONTROL mirror before OUT; both banks share the common page."},
+          "start:_COMMON:0x11": {"identity": "238b2a9927802c1f9d359419dcbb88d476bcf4170478660ddb0fc18c04a5df25", "form": "boot-mirrored", "boot": true, "seed": "kos_boot_final_dat", "slots": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], "contract": "Stackless reset publishes both DAT banks from its linked seed table with a mirror-first slot write."},
+          "start:_COMMON:0x23": {"identity": "238b2a9927802c1f9d359419dcbb88d476bcf4170478660ddb0fc18c04a5df25", "port": 32783, "operand": -2, "slots": [], "contract": "Boot selects a bank or remaps copy/CODE windows from stable reset ROM or common CODE."},
+          "start:_COMMON:0x5b": {"identity": "238b2a9927802c1f9d359419dcbb88d476bcf4170478660ddb0fc18c04a5df25", "port": 3, "operand": -2, "slots": [3], "contract": "Boot selects a bank or remaps copy/CODE windows from stable reset ROM or common CODE."},
+          "start:_COMMON:0x65": {"identity": "238b2a9927802c1f9d359419dcbb88d476bcf4170478660ddb0fc18c04a5df25", "port": 4, "operand": -2, "slots": [4], "contract": "Boot selects a bank or remaps copy/CODE windows from stable reset ROM or common CODE."},
+          "start:_COMMON:0x78": {"identity": "238b2a9927802c1f9d359419dcbb88d476bcf4170478660ddb0fc18c04a5df25", "port": 3, "operand": -2, "slots": [3], "contract": "Boot selects a bank or remaps copy/CODE windows from stable reset ROM or common CODE."},
+          "start:_COMMON:0x82": {"identity": "238b2a9927802c1f9d359419dcbb88d476bcf4170478660ddb0fc18c04a5df25", "port": 4, "operand": -2, "slots": [4], "contract": "Boot selects a bank or remaps copy/CODE windows from stable reset ROM or common CODE."},
+          "start:_COMMON:0x95": {"identity": "238b2a9927802c1f9d359419dcbb88d476bcf4170478660ddb0fc18c04a5df25", "port": 3, "operand": -2, "slots": [3], "contract": "Boot selects a bank or remaps copy/CODE windows from stable reset ROM or common CODE."},
+          "start:_COMMON:0x9f": {"identity": "238b2a9927802c1f9d359419dcbb88d476bcf4170478660ddb0fc18c04a5df25", "port": 4, "operand": -2, "slots": [4], "contract": "Boot selects a bank or remaps copy/CODE windows from stable reset ROM or common CODE."},
+          "start:_COMMON:0xb2": {"identity": "238b2a9927802c1f9d359419dcbb88d476bcf4170478660ddb0fc18c04a5df25", "port": 3, "operand": -2, "slots": [3], "contract": "Boot selects a bank or remaps copy/CODE windows from stable reset ROM or common CODE."},
+          "start:_COMMON:0xbc": {"identity": "238b2a9927802c1f9d359419dcbb88d476bcf4170478660ddb0fc18c04a5df25", "port": 4, "operand": -2, "slots": [4], "contract": "Boot selects a bank or remaps copy/CODE windows from stable reset ROM or common CODE."},
+          "start:_SYSTEM_BOOT2:0x10b": {"identity": "4c6bb9b852a1243ff9db768ccea303ae08a9fd8d6c72b63f7844ae18325f5d9e", "generated_tail": true, "form": "boot-mirrored", "boot": true, "seed": "kos_boot_pass_dat", "slots": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], "contract": "Stackless reset publishes both DAT banks from its linked seed table with a mirror-first slot write."},
+          "start:_SYSTEM_BOOT2:0x11d": {"identity": "4c6bb9b852a1243ff9db768ccea303ae08a9fd8d6c72b63f7844ae18325f5d9e", "generated_tail": true, "port": 32783, "operand": -2, "slots": [], "contract": "Boot selects a bank or remaps copy/CODE windows from stable reset ROM or common CODE."},
+          "start:_SYSTEM_BOOT2:0x12d": {"identity": "4c6bb9b852a1243ff9db768ccea303ae08a9fd8d6c72b63f7844ae18325f5d9e", "generated_tail": true, "port": 5, "operand": -2, "slots": [5], "contract": "Boot selects a bank or remaps copy/CODE windows from stable reset ROM or common CODE."},
+          "start:_SYSTEM_BOOT2:0x137": {"identity": "4c6bb9b852a1243ff9db768ccea303ae08a9fd8d6c72b63f7844ae18325f5d9e", "generated_tail": true, "port": 6, "operand": -2, "slots": [6], "contract": "Boot selects a bank or remaps copy/CODE windows from stable reset ROM or common CODE."},
+          "start:_SYSTEM_BOOT2:0x151": {"identity": "4c6bb9b852a1243ff9db768ccea303ae08a9fd8d6c72b63f7844ae18325f5d9e", "generated_tail": true, "port": 6, "operand": -2, "slots": [6], "contract": "Boot selects a bank or remaps copy/CODE windows from stable reset ROM or common CODE."},
+          "ipc_asm:_CODE:0x15a": {"identity": "4615d1fa4f1fbf8ffcd152df3aeb4435aab6da9f363660f4adc2c728c52c41cf", "port": 3, "operand": -2, "slots": [3], "contract": "IRQ forces the claimed prepared backing and restores interrupted hardware under the stable ISR stack."},
+          "ipc_asm:_CODE:0x163": {"identity": "4615d1fa4f1fbf8ffcd152df3aeb4435aab6da9f363660f4adc2c728c52c41cf", "port": 4, "operand": -2, "slots": [4], "contract": "IRQ forces the claimed prepared backing and restores interrupted hardware under the stable ISR stack."},
+          "ipc_asm:_CODE:0x16d": {"identity": "4615d1fa4f1fbf8ffcd152df3aeb4435aab6da9f363660f4adc2c728c52c41cf", "port": 5, "operand": -2, "slots": [5], "contract": "IRQ forces the claimed prepared backing and restores interrupted hardware under the stable ISR stack."},
+          "ipc_asm:_CODE:0x176": {"identity": "4615d1fa4f1fbf8ffcd152df3aeb4435aab6da9f363660f4adc2c728c52c41cf", "port": 6, "operand": -2, "slots": [6], "contract": "IRQ forces the claimed prepared backing and restores interrupted hardware under the stable ISR stack."},
+          "ipc_asm:_CODE:0x184": {"identity": "4615d1fa4f1fbf8ffcd152df3aeb4435aab6da9f363660f4adc2c728c52c41cf", "port": 3, "operand": -2, "slots": [3], "contract": "IRQ forces the claimed prepared backing and restores interrupted hardware under the stable ISR stack."},
+          "ipc_asm:_CODE:0x18d": {"identity": "4615d1fa4f1fbf8ffcd152df3aeb4435aab6da9f363660f4adc2c728c52c41cf", "port": 4, "operand": -2, "slots": [4], "contract": "IRQ forces the claimed prepared backing and restores interrupted hardware under the stable ISR stack."},
+          "ipc_asm:_CODE:0x197": {"identity": "4615d1fa4f1fbf8ffcd152df3aeb4435aab6da9f363660f4adc2c728c52c41cf", "port": 5, "operand": -2, "slots": [5], "contract": "IRQ forces the claimed prepared backing and restores interrupted hardware under the stable ISR stack."},
+          "ipc_asm:_CODE:0x1a0": {"identity": "4615d1fa4f1fbf8ffcd152df3aeb4435aab6da9f363660f4adc2c728c52c41cf", "port": 6, "operand": -2, "slots": [6], "contract": "IRQ forces the claimed prepared backing and restores interrupted hardware under the stable ISR stack."},
+          "drv_sio_io:_DRIVER_SMALL:0x14": {"identity": "a2209b33b62058c521806407e60ddff61af9d3c8adfc0e18ea7e9e0548f655b7", "port": 2083, "operand": -2, "slots": [], "contract": "Send the bounded statically sized setup table to a peripheral control port."},
+          "drv_ioc_io:_DRIVER_FILE:0x6e": {"identity": "545195d4878afaf334fe544a2849ed20307b41cccacbab7d2eb9bfa85ee97c55", "form": "peripheral-c", "operand": -9, "peripheral": 50, "slots": [], "contract": "Paced output loop preserves C from its named SIO data port setup."},
+          "drv_ioc_io:_DRIVER_FILE:0x5cb": {"identity": "545195d4878afaf334fe544a2849ed20307b41cccacbab7d2eb9bfa85ee97c55", "form": "peripheral-c", "operand": -43, "peripheral": 48, "slots": [], "contract": "Paced output loop preserves C from its named SIO data port setup."},
+          "drv_sound_io:_DRIVER_SMALL:0x8": {"identity": "a5afa05fabb7f79815da54f942e7f98b0b1fcb5d70c55740f83e15dfaadc5eea", "form": "sound-reset-loop", "slots": [], "contract": "Send four static initialization bytes to each PSG channel and stop before the DAC port."},
+          "drv_sound_io:_DRIVER_SMALL:0x75": {"identity": "a5afa05fabb7f79815da54f942e7f98b0b1fcb5d70c55740f83e15dfaadc5eea", "form": "indexed-sound-port", "peripheral": 224, "slots": [], "contract": "Descriptor pairs were bounded to PSG/DAC selector 0–4 before port byte construction."}
+        },
+        "driver_callbacks": {
+          "irq:_CODE": {"identity": "1ac3b7c65be80b8c81283986693d08c9b90bd0fc07b2735b76c660af847f4449",
+            "calls": {"0x133": ["___sdcc_call_iy", "irq-registry"]}},
+          "ipc:_CODE": {"identity": "b01dfbf31f4cd43cb8c90d257d8b0771360ee9cd63ec0522803a7a17c2da7379",
+            "calls": {"0xc6f": ["___sdcc_call_hl", "driver-boot"], "0xc8e": ["___sdcc_call_iy", "driver-init"]}},
+          "drv_sio_driver:_DRIVER_SMALL": {"identity": "6f57be484b429fd84a4e1d181eb04da6503db18a87188b5c3c6c2520d2919483",
+            "calls": {"0xa5": ["___sdcc_call_hl", "_api_copy_in"], "0x1de": ["___sdcc_call_hl", "_api_copy_out"]}},
+          "drv_ioc_driver:_DRIVER_FILE": {"identity": "0e51aa3dd498acedc663d985604852fcd165f0e4d7c1e308e9a496472c449521",
+            "calls": {"0x17e": ["___sdcc_call_hl", "_api_copy_out"], "0x245": ["___sdcc_call_hl", "_api_copy_out"], "0x2e9": ["___sdcc_call_hl", "_api_copy_in"]}},
+          "drv_hid:_DRIVER_UI": {"identity": "ebc04454af7037ed3d215637a4849d0a29172809fcfe3874bbd9ac9df7241f1a",
+            "calls": {"0x77": ["___sdcc_call_iy", "_api_call"], "0x1d2": ["___sdcc_call_iy", "_api_move"], "0x254": ["___sdcc_call_iy", "_api_move"], "0x2ef": ["___sdcc_call_iy", "_api_call"], "0x592": ["___sdcc_call_hl", "_api_copy_out"], "0x68e": ["___sdcc_call_iy", "_api_call"], "0x793": ["___sdcc_call_iy", "_api_call"]}},
+          "drv_ipc_ioc:_DRIVER_FILE": {"identity": "fb01819ee86a3dc9e8e326b6dce5685f4f08616528f6b24add5433a13fc5c32b",
+            "calls": {"0xf3": ["___sdcc_call_hl", "_api_copy_out"]}},
+          "drv_ipc_fat:_DRIVER_SMALL": {"identity": "228217c18d2b645e38d455efe9d01900e9f15df3bb9055f7436b5c264bf1fda7",
+            "calls": {"0x3f": ["___sdcc_call_iy", "_api_call"], "0x82": ["___sdcc_call_iy", "_api_move"], "0x11e": ["___sdcc_call_hl", "_api_bulk_map"], "0x13f": ["___sdcc_call_iy", "_api_bulk_copy_out"]}},
+          "drv_ipc_vfs:_DRIVER_UI": {"identity": "8d5a9f1634fe3a4f9d06f95aff2012810d4c558060a79d19345cce6f76b8f600",
+            "calls": {"0x57": ["___sdcc_call_iy", "_api_call"], "0x9f": ["___sdcc_call_iy", "_api_move"], "0xdc": ["___sdcc_call_hl", "_api_copy_out"], "0x130": ["___sdcc_call_iy", "_api_call"], "0x168": ["___sdcc_call_iy", "_api_move"], "0x1e0": ["___sdcc_call_iy", "_api_call"]}},
+          "drv_ipc_echo:_DRIVER_UI": {"identity": "73345ac6a8537b3b82c7f476e8def876ee3ee00e78b53851cd61c8d252ab402b",
+            "calls": {"0x4b": ["___sdcc_call_hl", "_api_bulk_map"], "0x123": ["___sdcc_call_hl", "_api_bulk_map"], "0x156": ["___sdcc_call_iy", "_api_call"], "0x183": ["___sdcc_call_hl", "_api_copy_in"], "0x1ae": ["___sdcc_call_iy", "_api_bulk_read"], "0x1d1": ["___sdcc_call_hl", "_api_bulk_copy_out"], "0x1f2": ["___sdcc_call_hl", "_ipc_bulk_unmap"], "0x20d": ["___sdcc_call_hl", "_api_copy_in"], "0x2ae": ["___sdcc_call_iy", "_api_call"], "0x2d7": ["___sdcc_call_hl", "_api_bulk_map"]}},
+          "drv_ipc_con:_DRIVER_SMALL": {"identity": "710def8faf8368351a6faf24df86c852852f0394c7863fab450e3af7661a896f",
+            "calls": {"0x9f": ["___sdcc_call_hl", "_api_copy_in"], "0xc5": ["___sdcc_call_hl", "_api_console_putc"], "0xe5": ["___sdcc_call_hl", "_api_copy_in"], "0x10b": ["___sdcc_call_hl", "_api_console_putc"], "0x149": ["___sdcc_call_hl", "_api_console_poll"], "0x158": ["___sdcc_call_hl", "_api_console_getc"], "0x184": ["___sdcc_call_hl", "_api_copy_in"]}},
+          "drv_ipc_irqx:_DRIVER_UI": {"identity": "88a5b6af74b3d80f3cf897984ba5976462e6bf933b1042944e045ba4f62ac703",
+            "calls": {"0xc1": ["___sdcc_call_hl", "_api_copy_in"], "0x16f": ["___sdcc_call_hl", "_api_bulk_map"], "0x1bd": ["___sdcc_call_hl", "_ipc_bulk_unmap"], "0x203": ["___sdcc_call_hl", "_api_irq_claim"], "0x219": ["___sdcc_call_hl", "_api_irq_release"], "0x24b": ["___sdcc_call_hl", "_api_irq_claim"]}},
+          "drv_v9958:_DRIVER_UI": {"identity": "87544a703caab655893637e83a91937bafa71e4d9bfa0c139ef0d4e9cdbec2b0",
+            "calls": {"0x36": ["___sdcc_call_hl", "_api_bulk_map"], "0x8c": ["___sdcc_call_hl", "_ipc_bulk_unmap"]},
+            "tails": {"0x10": ["_api_bulk_map"], "0x1d": ["_ipc_bulk_unmap"]}},
+          "drv_v9958_driver:_DRIVER_UI": {"identity": "8c8e1599b604746ad126ea6b6429e44c33b9f640cb02b6c28ba1544f649583a2",
+            "calls": {"0x38": ["___sdcc_call_hl", "_api_copy_in"], "0x53f": ["___sdcc_call_hl", "_api_copy_in"], "0x64a": ["___sdcc_call_hl", "_api_copy_in"], "0x770": ["___sdcc_call_hl", "_api_irq_claim"], "0x7b6": ["___sdcc_call_hl", "_api_irq_release"]},
+            "tails": {"0x460": ["_api_event_post"]}},
+          "drv_console_serial:_DRIVER_UI": {"identity": "3ac0d139d7860acd588d3ac745b9ddee6c6eddab331cd6dd2598ac28a09199e7", "calls": {"0x3d": ["___sdcc_call_iy", "_api_call"], "0x8f": ["___sdcc_call_iy", "_api_call"]}},
+          "drv_console_v9958_hid:_DRIVER_UI": {"identity": "32e485d08ceec2c6c5e79bd8bd45745b48972485c2f50e04de37b139938b72f6",
+            "calls": {"0x3d": ["___sdcc_call_iy", "_api_call"], "0x8f": ["___sdcc_call_iy", "_api_call"], "0x18f": ["___sdcc_call_hl", "_api_copy_out"], "0x1be": ["___sdcc_call_iy", "_api_call"]}},
+          "drv_timer:_DRIVER_SMALL": {"identity": "ab05f8905591135c50b7040bc7b2ae0cb4df322ccf828961f784935fe65e67c1",
+            "calls": {"0x79": ["___sdcc_call_iy", "_api_event_post"]}},
+          "drv_timer_driver:_DRIVER_SMALL": {"identity": "ae87f313925f14282740b88ea23d319998c483fc986ae835b01103801688c79e",
+            "calls": {"0x15f": ["___sdcc_call_iy", "_api_irq_claim"], "0x180": ["___sdcc_call_hl", "_api_irq_claim"]}},
+          "drv_iocfat:_DRIVER_FILE": {"identity": "5917df0c08964a762395ad34ef30a8ff801bb324abd831bf4488f1cb23ddb8e6",
+            "calls": {"0x1242": ["___sdcc_call_hl", "_api_copy_in"], "0x17d9": ["___sdcc_call_hl", "_api_copy_out"]}},
+          "drv_sound_io:_DRIVER_SMALL": {"identity": "a5afa05fabb7f79815da54f942e7f98b0b1fcb5d70c55740f83e15dfaadc5eea",
+            "tails": {"0x0": ["_api_copy_in"]}},
+          "drv_iocfat_cfile:_DRIVER_FILE": {"identity": "a0185e78ed5c7efe89a1f5aa633af4144597f0647c1709852e7d3ac018c64169",
+            "tails": {"0x18d": ["_api_bulk_read", "_api_bulk_write"]}}
+        }
+      },
+      "native": {
+        "objects": [
+          "p3_c1", "view_static", "view_dynamic", "view_manager", "view_boot", "page_copy",
+          "view_ops", "mapping", "page_zero", "entry", "sdcc_helpers", "irq_entry",
+          "pages", "pages_init", "view", "xmem", "irq_code_end", "p3_c2"
+        ],
+        "seed": {
+          "system": [
+            "KOS_SYSTEM_PAGE0", "KOS_NUCLEUS_FIRST_PAGE", "KOS_NUCLEUS_FIRST_PAGE+1", "KOS_VFS_FIRST_PAGE", "KOS_VFS_FIRST_PAGE+1", 133,
+            134, "KOS_COMMON_PAGE"
+          ],
+          "working": [144, 145, 146, 147, 148, 149, 150, "KOS_COMMON_PAGE"]
+        },
+        "contexts": {
+          "system": {"bank": "system"},
+          "working": {"bank": "working"},
+          "manager": {"bank": "system", "map": {"3": 178, "4": 179}},
+          "peer": {"bank": "system", "map": {"3": 160, "4": 161}},
+          "irq": {"bank": "system", "map": {"3": 182, "4": 183, "5": 184, "6": 185}},
+          "copy": {"bank": "system", "map": {"5": 164, "6": 166}}
+        },
+        "roots": [
+          {"symbol": "c2_establish", "context": "system"},
+          {"symbol": "c2_work_gate", "context": "working"},
+          {"symbol": "kos_view_entry", "contexts": "all", "kind": "rst"},
+          {"symbol": "kos_syscall_entry", "contexts": "all", "kind": "rst"},
+          {"symbol": "c1_reset", "context": "system"},
+          {"symbol": "c1_nmi", "contexts": "all", "kind": "nmi"},
+          {"symbol": "irq_ctc0_stub", "contexts": "all", "kind": "irq"},
+          {"symbol": "irq_ctc1_stub", "contexts": "all", "kind": "irq"},
+          {"symbol": "irq_ctc2_stub", "contexts": "all", "kind": "irq"},
+          {"symbol": "irq_ctc3_stub", "contexts": "all", "kind": "irq"},
+          {"symbol": "irq_sio0_stub", "contexts": "all", "kind": "irq"},
+          {"symbol": "irq_sio1_stub", "contexts": "all", "kind": "irq"},
+          {"symbol": "irq_ff_unexpected", "contexts": "all", "kind": "irq"}
+        ],
+        "providers": {
+          "manager": {
+            "code": "_kos_xmem_system_manage",
+            "code_place": "manager",
+            "code_view": 1,
+            "data": "_xmem_table",
+            "data_place": "metadata",
+            "data_view": 4
+          }
+        },
+        "indirect": {
+          "_kos_view_handler": "runtime vector must be closed with all process providers",
+          "irq/event dispatch": "fixture IRQ peer exercised; production IRQ/event providers pending",
+          "system device entries": "driver tables and continuation targets pending"
+        },
+        "boot_seed": "c2_seed",
+        "code_data": {
+          "p3_c1:_CODE:0x60": {
+            "kind": "literal",
+            "identity": "29f234fcd44fcaab1cd4f4f69d020b50d94c6f196cac1d7c71d4d74e03d1269f",
+            "purpose": "IRQ fixture forced DATA page sequence"
+          },
+          "view_static:_CODE:0x2ff": {
+            "kind": "literal",
+            "identity": "4f6721ab6902bcc9b169be3ff6a4c02663a796f3038ef0c2549d52385b6d57c0",
+            "purpose": "Empty capture boundary record"
+          },
+          "view_dynamic:_CODE:0x33c": {
+            "kind": "literal",
+            "identity": "4f6721ab6902bcc9b169be3ff6a4c02663a796f3038ef0c2549d52385b6d57c0",
+            "purpose": "Zero continuation record used after settlement"
+          },
+          "view_ops:_CODE:0x0": {
+            "kind": "jump",
+            "identity": "98294b9c73396316449b94cf6801729fb824107f77ed14a0cbd2fd4045088bc4",
+            "target": "kos_view_entry",
+            "contexts": "all",
+            "purpose": "RST 28h template copied into page zero"
+          },
+          "view_ops:_CODE:0x1": {
+            "kind": "operand",
+            "identity": "86bac8128aad854fc8b4869f65175385eace7cc613c3456b75cfff74632088e3",
+            "purpose": "Linked word operand of the RST 28h template"
+          },
+          "mapping:_COMMON:0x125": {
+            "kind": "literal",
+            "identity": "02d81e0edeca98a2672e3a64b3436d4fd026f5397874f3c62872c4b98d5efab7",
+            "purpose": "NUL-terminated mapping assertion message"
+          }
+        },
+        "gates": [
+          {"object": "p3_c1", "area": "_CODE", "site": 4, "target": "_kos_pages_init",
+           "entry": "system", "transfer": "system", "return": "system", "identity": "d38b87363af7b99d3571c4b806761e6fbaf24bd622355b05d163108ae85a5ddb",
+           "contract": "The reset fixture installs the boot home map before one-shot page initialization.",
+           "stack": "fixture foreground", "clobbers": "SDCC caller-scratch", "data": []},
+          {
+            "object": "p3_c1",
+            "area": "_CODE",
+            "site": 13,
+            "target": "sr_system_bootstrap",
+            "entry": "system",
+            "transfer": "system",
+            "return": "system",
+            "identity": "d38b87363af7b99d3571c4b806761e6fbaf24bd622355b05d163108ae85a5ddb",
+            "contract": "Reset supplies the pinned providers while boot CODE and DATA6 are admitted.",
+            "stack": "fixed",
+            "clobbers": "AF BC DE HL",
+            "data": ["metadata"]
+          },
+          {
+            "object": "p3_c1",
+            "area": "_CODE",
+            "site": 43,
+            "target": "_C1_PEER",
+            "entry": "system",
+            "transfer": "peer",
+            "return": "system",
+            "identity": "d38b87363af7b99d3571c4b806761e6fbaf24bd622355b05d163108ae85a5ddb",
+            "contract": "Fixture wrapper saves the predecessor pair, enters the pinned peer, and leaves before RET.",
+            "stack": "fixed",
+            "clobbers": "AF BC DE HL",
+            "data": []
+          },
+          {
+            "object": "view_manager",
+            "area": "_CODE",
+            "site": 139,
+            "target": "_kos_xmem_system_manage",
+            "entry": "system",
+            "transfer": "manager",
+            "return": "system",
+            "identity": "e9325f4f427645a11cfa40cd650c261caaa22008840eef3682a5b79a50c85be0",
+            "contract": "Manager admission validates the stable request and either foreground or syscall stack, opens DATA6 and CODE, restores CODE before DATA6.",
+            "stack": "foreground or common syscall gate",
+            "clobbers": "AF BC DE HL alternate sets",
+            "data": ["metadata"],
+            "provider": "manager"
+          },
+          {
+            "object": "view_ops",
+            "area": "_COMMON",
+            "site": 32,
+            "target": "_CODE",
+            "entry": "working",
+            "transfer": "system",
+            "return": "working",
+            "identity": "c6b596b915a33eba6f5da19242633d9f75e1b15c9b354656c8929082e3b027a7",
+            "contract": "Public RST gate pivots to a common stack and selects system before the tail jump. Common return reselects working.",
+            "stack": "common",
+            "clobbers": "AF BC DE HL",
+            "data": [],
+            "select": 29
+          },
+          {
+            "object": "entry",
+            "area": "_COMMON",
+            "site": 128,
+            "target": "_CODE",
+            "entry": "working",
+            "transfer": "system",
+            "return": "working",
+            "identity": "41100f2bb17128b61d91a1c8bd0eed2a91d1f4b20b08db3d7291e28536928b20",
+            "contract": "Syscall crossing captures the app stack, enters common, selects system and restores via the common exit.",
+            "stack": "common",
+            "clobbers": "syscall ABI registers",
+            "data": [],
+            "select": 116
+          },
+          {
+            "object": "irq_entry",
+            "area": "_COMMON",
+            "site": 96,
+            "target": "_irq_dispatch",
+            "entry": "working",
+            "transfer": "system",
+            "return": "working",
+            "identity": "ec54b98cc7e91820d47ea71893155b8c8c02c8d9d39c59b3a18f8772c22a7cf5",
+            "contract": "IRQ entry stores the selected bank, selects system and installs the fixed ISR stack before dispatch.",
+            "stack": "isr_stack",
+            "clobbers": "saved IRQ frame",
+            "data": [],
+            "select": 86
+          },
+          {
+            "object": "p3_c2",
+            "area": "_COMMON",
+            "site": 11,
+            "target": "_CODE",
+            "entry": "working",
+            "transfer": "system",
+            "return": "working",
+            "identity": "ec68a1e62e7a263b7b7f62817976a5f423b58c5cb8392cf299d1a0a5a0ddcfb3",
+            "contract": "Fixture selects system in common, calls the nucleus, and reselects the original working map.",
+            "stack": "common",
+            "clobbers": "AF BC HL",
+            "data": [],
+            "select": 8
+          }
+        ],
+        "data_sites": {
+          "mapping:_COMMON:0xaf": {
+            "target": "_DATA",
+            "context": "system",
+            "identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23",
+            "contract": "System selected by gate entry before reading the running-image or shadow pointer."
+          },
+          "mapping:_COMMON:0x114": {
+            "target": "_DATA",
+            "context": "system",
+            "identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23",
+            "contract": "System selected by gate entry before reading the running-image or shadow pointer."
+          },
+          "irq_entry:_COMMON:0x5d": {
+            "target": "_IRQ_ISR_STACK1",
+            "context": "system",
+            "identity": "ec54b98cc7e91820d47ea71893155b8c8c02c8d9d39c59b3a18f8772c22a7cf5",
+            "contract": "IRQ establishes system context before loading the fixed ISR stack."
+          }
+        },
+        "writers": {
+          "p3_c1:_CODE:0x49": {
+            "form": "irq-force",
+            "identity": "d38b87363af7b99d3571c4b806761e6fbaf24bd622355b05d163108ae85a5ddb",
+            "slots": [3, 4, 5, 6],
+            "contract": "IRQ peer loads C=3 and emits four ascending writes, restoring actual predecessor pages."
+          },
+          "p3_c1:_CODE:0x58": {
+            "form": "irq-restore",
+            "identity": "d38b87363af7b99d3571c4b806761e6fbaf24bd622355b05d163108ae85a5ddb",
+            "slots": [3, 4, 5, 6],
+            "contract": "IRQ peer loads C=3 and emits four ascending writes, restoring actual predecessor pages."
+          },
+          "p3_c1:_COMMON:0x13": {
+            "identity": "9f6eb1475fb0f6a5e643cfcb659700de94852faa1679b560f6c7c2c7b7d0a87d",
+            "port": 32783,
+            "operand": -2,
+            "slots": [],
+            "contract": "Bank select writes KOS_DAT_CONTROL mirror before OUT; both banks share the common page."
+          },
+          "view_static:_CODE:0x6c": {
+            "identity": "2d2d991990077c97d68d6b285ac21e18eeffdf056e45606c280c3e9eda8addea",
+            "port": 3,
+            "operand": -7,
+            "slots": [3],
+            "contract": "Mirror published before writing the declared aperture."
+          },
+          "view_static:_CODE:0x74": {
+            "form": "second-code",
+            "identity": "2d2d991990077c97d68d6b285ac21e18eeffdf056e45606c280c3e9eda8addea",
+            "slots": [4],
+            "contract": "Second CODE writer increments the linked first-slot BC=3 once."
+          },
+          "view_static:_CODE:0xd1": {
+            "identity": "2d2d991990077c97d68d6b285ac21e18eeffdf056e45606c280c3e9eda8addea",
+            "port": 5,
+            "operand": -3,
+            "slots": [5],
+            "contract": "Mirror published before writing the declared aperture."
+          },
+          "view_static:_CODE:0x12e": {
+            "identity": "2d2d991990077c97d68d6b285ac21e18eeffdf056e45606c280c3e9eda8addea",
+            "port": 6,
+            "operand": -3,
+            "slots": [6],
+            "contract": "Mirror published before writing the declared aperture."
+          },
+          "page_copy:_CODE:0x2e": {
+            "identity": "5d7227f60cc8c77b580cac19f55649f374544f5c9043cff4e2111451fb95c52f",
+            "port": 6,
+            "operand": -5,
+            "slots": [6],
+            "contract": "Mirror published before writing the declared aperture."
+          },
+          "page_copy:_CODE:0x50": {
+            "identity": "5d7227f60cc8c77b580cac19f55649f374544f5c9043cff4e2111451fb95c52f",
+            "port": 5,
+            "operand": -5,
+            "slots": [5],
+            "contract": "Mirror published before writing the declared aperture."
+          },
+          "page_copy:_CODE:0x188": {
+            "identity": "5d7227f60cc8c77b580cac19f55649f374544f5c9043cff4e2111451fb95c52f",
+            "port": 5,
+            "operand": -5,
+            "slots": [5],
+            "contract": "Mirror published before writing the declared aperture."
+          },
+          "page_copy:_CODE:0x199": {
+            "identity": "5d7227f60cc8c77b580cac19f55649f374544f5c9043cff4e2111451fb95c52f",
+            "port": 6,
+            "operand": -5,
+            "slots": [6],
+            "contract": "Mirror published before writing the declared aperture."
+          },
+          "view_ops:_COMMON:0x1d": {
+            "identity": "c6b596b915a33eba6f5da19242633d9f75e1b15c9b354656c8929082e3b027a7",
+            "port": 32783,
+            "operand": -2,
+            "slots": [],
+            "contract": "Bank select writes KOS_DAT_CONTROL mirror before OUT; both banks share the common page."
+          },
+          "view_ops:_COMMON:0x27": {
+            "identity": "c6b596b915a33eba6f5da19242633d9f75e1b15c9b354656c8929082e3b027a7",
+            "port": 32783,
+            "operand": -12,
+            "slots": [],
+            "contract": "Bank select writes KOS_DAT_CONTROL mirror before OUT; both banks share the common page."
+          },
+          "view_ops:_CODE:0x81": {
+            "identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd",
+            "slots": [9, 10, 11, 12, 13, 14],
+            "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."
+          },
+          "view_ops:_CODE:0x89": {
+            "identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd",
+            "slots": [9, 10, 11, 12, 13, 14],
+            "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."
+          },
+          "view_ops:_CODE:0x91": {
+            "identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd",
+            "slots": [9, 10, 11, 12, 13, 14],
+            "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."
+          },
+          "view_ops:_CODE:0x99": {
+            "identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd",
+            "slots": [9, 10, 11, 12, 13, 14],
+            "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."
+          },
+          "view_ops:_CODE:0xa1": {
+            "identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd",
+            "slots": [9, 10, 11, 12, 13, 14],
+            "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."
+          },
+          "view_ops:_CODE:0xa9": {
+            "identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd",
+            "slots": [9, 10, 11, 12, 13, 14],
+            "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."
+          },
+          "view_ops:_CODE:0x177": {
+            "identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd",
+            "slots": [9, 10, 11, 12, 13, 14],
+            "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."
+          },
+          "view_ops:_CODE:0x17f": {
+            "identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd",
+            "slots": [9, 10, 11, 12, 13, 14],
+            "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."
+          },
+          "view_ops:_CODE:0x187": {
+            "identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd",
+            "slots": [9, 10, 11, 12, 13, 14],
+            "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."
+          },
+          "view_ops:_CODE:0x18f": {
+            "identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd",
+            "slots": [9, 10, 11, 12, 13, 14],
+            "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."
+          },
+          "view_ops:_CODE:0x197": {
+            "identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd",
+            "slots": [9, 10, 11, 12, 13, 14],
+            "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."
+          },
+          "view_ops:_CODE:0x19f": {
+            "identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd",
+            "slots": [9, 10, 11, 12, 13, 14],
+            "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."
+          },
+          "view_ops:_CODE:0x2ee": {
+            "identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd",
+            "slots": [9, 10, 11, 12, 13, 14],
+            "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."
+          },
+          "view_ops:_CODE:0x2f6": {
+            "identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd",
+            "slots": [9, 10, 11, 12, 13, 14],
+            "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."
+          },
+          "view_ops:_CODE:0x2fe": {
+            "identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd",
+            "slots": [9, 10, 11, 12, 13, 14],
+            "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."
+          },
+          "view_ops:_CODE:0x306": {
+            "identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd",
+            "slots": [9, 10, 11, 12, 13, 14],
+            "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."
+          },
+          "view_ops:_CODE:0x30e": {
+            "identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd",
+            "slots": [9, 10, 11, 12, 13, 14],
+            "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."
+          },
+          "view_ops:_CODE:0x316": {
+            "identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd",
+            "slots": [9, 10, 11, 12, 13, 14],
+            "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."
+          },
+          "mapping:_COMMON:0xc": {
+            "identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23",
+            "port": 32783,
+            "operand": -2,
+            "slots": [],
+            "contract": "Bank select writes KOS_DAT_CONTROL mirror before OUT; both banks share the common page."
+          },
+          "mapping:_COMMON:0x1f": {
+            "identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23",
+            "port": 32783,
+            "operand": -2,
+            "slots": [],
+            "contract": "Bank select writes KOS_DAT_CONTROL mirror before OUT; both banks share the common page."
+          },
+          "mapping:_COMMON:0x3f": {
+            "identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23",
+            "port": 32783,
+            "operand": -2,
+            "slots": [],
+            "contract": "Bank select writes KOS_DAT_CONTROL mirror before OUT; both banks share the common page."
+          },
+          "mapping:_COMMON:0x4a": {
+            "identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23",
+            "port": 0,
+            "operand": -2,
+            "slots": [0],
+            "contract": "Mirror published before writing the declared aperture."
+          },
+          "mapping:_COMMON:0x5f": {
+            "identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23",
+            "port": 8,
+            "operand": -2,
+            "slots": [8],
+            "contract": "working-load installs the admitted running image while system remains selected."
+          },
+          "mapping:_COMMON:0x69": {
+            "identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23",
+            "port": 9,
+            "operand": -2,
+            "slots": [9],
+            "contract": "working-load installs the admitted running image while system remains selected."
+          },
+          "mapping:_COMMON:0x73": {
+            "identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23",
+            "port": 10,
+            "operand": -2,
+            "slots": [10],
+            "contract": "working-load installs the admitted running image while system remains selected."
+          },
+          "mapping:_COMMON:0x7d": {
+            "identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23",
+            "port": 11,
+            "operand": -2,
+            "slots": [11],
+            "contract": "working-load installs the admitted running image while system remains selected."
+          },
+          "mapping:_COMMON:0x87": {
+            "identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23",
+            "port": 12,
+            "operand": -2,
+            "slots": [12],
+            "contract": "working-load installs the admitted running image while system remains selected."
+          },
+          "mapping:_COMMON:0x91": {
+            "identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23",
+            "port": 13,
+            "operand": -2,
+            "slots": [13],
+            "contract": "working-load installs the admitted running image while system remains selected."
+          },
+          "mapping:_COMMON:0x9b": {
+            "identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23",
+            "port": 14,
+            "operand": -2,
+            "slots": [14],
+            "contract": "working-load installs the admitted running image while system remains selected."
+          },
+          "mapping:_COMMON:0xa5": {
+            "identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23",
+            "port": 15,
+            "operand": -2,
+            "slots": [15],
+            "contract": "working-load installs the admitted running image while system remains selected.",
+            "common": "validated working home has platform common backing"
+          },
+          "mapping:_COMMON:0xca": {
+            "identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23",
+            "port": 32783,
+            "operand": -2,
+            "slots": [],
+            "contract": "Bank select writes KOS_DAT_CONTROL mirror before OUT; both banks share the common page."
+          },
+          "mapping:_COMMON:0xea": {
+            "identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23",
+            "port": 0,
+            "operand": -2,
+            "slots": [0],
+            "contract": "Mirror published before writing the declared aperture."
+          },
+          "mapping:_COMMON:0x107": {
+            "identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23",
+            "port": 0,
+            "operand": -2,
+            "slots": [0],
+            "contract": "Mirror published before writing the declared aperture."
+          },
+          "entry:_COMMON:0x6a": {
+            "identity": "41100f2bb17128b61d91a1c8bd0eed2a91d1f4b20b08db3d7291e28536928b20",
+            "port": 0,
+            "operand": -2,
+            "slots": [0],
+            "contract": "Mirror published before writing the declared aperture."
+          },
+          "entry:_COMMON:0x74": {
+            "identity": "41100f2bb17128b61d91a1c8bd0eed2a91d1f4b20b08db3d7291e28536928b20",
+            "port": 32783,
+            "operand": -2,
+            "slots": [],
+            "contract": "Bank select writes KOS_DAT_CONTROL mirror before OUT; both banks share the common page."
+          },
+          "irq_entry:_COMMON:0x56": {
+            "identity": "ec54b98cc7e91820d47ea71893155b8c8c02c8d9d39c59b3a18f8772c22a7cf5",
+            "port": 32783,
+            "operand": -2,
+            "slots": [],
+            "contract": "Bank select writes KOS_DAT_CONTROL mirror before OUT; both banks share the common page."
+          },
+          "p3_c2:_C2_BOOT0:0x107": {
+            "form": "boot",
+            "identity": "f62125c54e45a3a104d7c2280a8366acc61fa6f12fe5727ab6b5cb215e73d4f8",
+            "slots": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+            "boot": true,
+            "contract": "Pass-mode reset loops from slot 0 to 15 once over the checked seed table."
+          },
+          "p3_c2:_C2_BOOT0:0x118": {
+            "identity": "f62125c54e45a3a104d7c2280a8366acc61fa6f12fe5727ab6b5cb215e73d4f8",
+            "port": 32783,
+            "operand": -2,
+            "slots": [],
+            "contract": "Bank select writes KOS_DAT_CONTROL mirror before OUT; both banks share the common page."
+          },
+          "p3_c2:_COMMON:0x8": {
+            "identity": "ec68a1e62e7a263b7b7f62817976a5f423b58c5cb8392cf299d1a0a5a0ddcfb3",
+            "port": 32783,
+            "operand": -2,
+            "slots": [],
+            "contract": "Bank select writes KOS_DAT_CONTROL mirror before OUT; both banks share the common page."
+          },
+          "p3_c2:_COMMON:0x15": {
+            "identity": "ec68a1e62e7a263b7b7f62817976a5f423b58c5cb8392cf299d1a0a5a0ddcfb3",
+            "port": 32783,
+            "operand": -2,
+            "slots": [],
+            "contract": "Bank select writes KOS_DAT_CONTROL mirror before OUT; both banks share the common page."
+          }
+        }
+      },
+      "nucleus_boot": {
+        "inherit": "native",
+        "extra_objects": ["boot_prepare", "boot_inputs", "p3_c3"],
+        "extra_roots": [{"symbol": "c3_boot_prepare", "context": "system"}],
+        "bootstrap": {"symbol": "_kos_boot_inputs", "manager": "manager",
+                      "reserve": ["page0", "nucleus", "boot", "vfs",
+                                  "manager", "metadata", "common"]}
+
+      }
     }
-  ],
-  "cold_half": [
-    "vfs_path",
-    "vfs_handles",
-    "vfs_router",
-    "vfs_dev",
-    "vfs_fs",
-    "vfs_system",
-    "object",
-    "diag",
-    "xmem",
-    "rt",
-    "diag_io",
-    "main",
-    "process",
-    "process_exec",
-    "syscall",
-    "event_syscall",
-    "driver_loader"
-  ],
-  "cold_half_note": "The production build compiles these objects into the cold areas (_WINDOW / _WINDOW_DATA at 6000h-DFFFh): the syscall dispatcher and its bodies (including the extended-memory family), the boot path, the process lifecycle, the VFS core and the resident-driver loader (the cold data base follows the linked cold code). tools/mapcheck.py fails the build when the linked cold code or data overruns the derived bases, and the fixed ledger reports the remaining fixed-core bytes."
+  }
 }

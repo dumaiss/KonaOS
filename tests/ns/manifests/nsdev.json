@@ -1,36 +1,8 @@
 {
   "schema": "kos-driver-1",
   "name": "nsdev",
-  "objects": [
-    "nsdev.rel",
-    "nsdev_boot.rel",
-    "sdcc_indirect_calls.rel"
-  ],
+  "boot": "nsdev_boot",
   "init": "nsdev_init",
-  "segments": [
-    {
-      "role": "hot",
-      "image_areas": [
-        "_CODE"
-      ]
-    },
-    {
-      "role": "io",
-      "bss_areas": [
-        "_DRIVER_IO"
-      ]
-    },
-    {
-      "role": "boot",
-      "image_areas": [
-        "_BOOT"
-      ],
-      "entry": "nsdev_boot",
-      "bss_areas": [
-        "_BOOT_DATA"
-      ]
-    }
-  ],
   "endpoints": [
     {
       "class": 30,

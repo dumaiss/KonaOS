@@ -1,6 +1,6 @@
 # VGMPlayer for KonaOS
 
-This is the native KonaOS C port of `Code/HOST/VGMPlayer`. It plays the same
+This is the KonaOS C port of `Code/HOST/VGMPlayer`. It plays the same
 compiled ZVGC v1/v2 streams on Afternoon Blend PSG0 and is built solely with
 the standalone KonaOS 0.2.0 application SDK supplied by ZephyrOS.
 
@@ -48,7 +48,7 @@ Press any key to stop. Every exit path stops and releases the timer event,
 stops the stream, closes the file and releases `/dev/sound`; the driver's
 release resets and silences all four PSG chips.
 
-## Native runtime design
+## runtime design
 
 - The player owns no decoder. The file is wrapped in a borrowed
   `kos_reader_t` (`kos_reader_from_stdio`, absolute `fseek`/`fread` reads

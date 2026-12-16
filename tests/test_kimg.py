@@ -563,7 +563,7 @@ class KimgQualityTests(unittest.TestCase):
                 with open(output, 'rb') as stream:
                     self.assertEqual(stream.read(), data)
 
-    def test_resampling_every_mode_and_native_size_bypass(self):
+    def test_resampling_every_mode_and_size_bypass(self):
         with tempfile.TemporaryDirectory() as directory:
             source, output = os.path.join(directory,'source.png'), os.path.join(directory,'out.img')
             self.pattern().save(source)

@@ -1,0 +1,16 @@
+{
+  "schema": "kos-driver-1",
+  "name": "c7-probe",
+  "init": "c7_driver_init",
+  "endpoints": [
+    {
+      "class": 31,
+      "instance": 0,
+      "version": 1,
+      "dispatch": "c7_driver_call",
+      "flags": 0
+    }
+  ],
+  "publishes": [],
+  "depends": []
+}

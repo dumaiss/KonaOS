@@ -1,36 +1,8 @@
 {
   "schema": "kos-driver-1",
   "name": "vfs",
-  "objects": [
-    "ipc_vfs.rel",
-    "ipc_vfs_boot.rel",
-    "sdcc_indirect_calls.rel"
-  ],
+  "boot": "ipc_vfs_boot",
   "init": "ipc_vfs_init",
-  "segments": [
-    {
-      "role": "hot",
-      "image_areas": [
-        "_CODE"
-      ]
-    },
-    {
-      "role": "boot",
-      "image_areas": [
-        "_BOOT"
-      ],
-      "bss_areas": [
-        "_BOOT_DATA"
-      ],
-      "entry": "ipc_vfs_boot"
-    },
-    {
-      "role": "io",
-      "bss_areas": [
-        "_DRIVER_IO"
-      ]
-    }
-  ],
   "endpoints": [
     {
       "class": 18,

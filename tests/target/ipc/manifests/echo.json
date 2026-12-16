@@ -1,46 +1,8 @@
 {
   "schema": "kos-driver-1",
   "name": "echo",
-  "objects": [
-    "ipc_echo.rel",
-    "ipc_echo_boot.rel",
-    "ipc_echo_map.rel",
-    "sdcc_indirect_calls.rel"
-  ],
+  "boot": "ipc_echo_boot",
   "init": "ipc_echo_init",
-  "segments": [
-    {
-      "role": "hot",
-      "image_areas": [
-        "_CODE"
-      ]
-    },
-    {
-      "role": "boot",
-      "image_areas": [
-        "_BOOT"
-      ],
-      "bss_areas": [
-        "_BOOT_DATA"
-      ],
-      "entry": "ipc_echo_boot"
-    },
-    {
-      "role": "io",
-      "bss_areas": [
-        "_DRIVER_IO"
-      ]
-    },
-    {
-      "role": "mapped",
-      "image_areas": [
-        "_MAPPED"
-      ],
-      "bss_areas": [
-        "_MAPPED_BSS"
-      ]
-    }
-  ],
   "endpoints": [
     {
       "class": 16,

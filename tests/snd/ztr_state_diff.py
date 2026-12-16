@@ -22,7 +22,7 @@ sys.path.insert(0, os.path.join(ROOT, "tests"))
 import snd_harness as H  # noqa: E402
 
 ZTR_TRACE = os.path.join(ROOT, "build", "host", "snd", "ztr_trace")
-PROGRAM = os.path.join(ROOT, "build", "user", "sndtest.exe")
+PROGRAM = os.path.join(ROOT, "build", "sys", "user", "ztrtest.exe")
 
 FIELDS = ("n", "v", "p", "f", "m0", "m1", "m2", "m3", "m4")
 
@@ -64,13 +64,12 @@ def engine_state(fixture_name, ticks):
     with open(os.path.join(ROOT, "tests", "snd", "fixtures",
                            fixture_name), "rb") as handle:
         song = handle.read()
-    command = (b"/fs/sndtest.exe ztrdump /fs/run.ztr %d\r" % ticks)
-    z, since = replay.start({"SNDTEST.EXE": program, "RUN.ZTR": song},
+    command = (b"/fs/ztrtest.exe ztrdump /fs/run.ztr %d\r" % ticks)
+    z, since = replay.start({"ZTRTEST.EXE": program, "RUN.ZTR": song},
                             command)
     since_glyph = len(z.glyphs)
     steps = 0
     while steps < 60000000:
-        replay.skip_delay(z)
         replay.feed(z)
         z.step()
         if steps % 0x1FF == 0:

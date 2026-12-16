@@ -14,7 +14,6 @@
 """
 
 import binascii
-import json
 import os
 import re
 import shutil
@@ -23,12 +22,14 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from tests.required import require
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 
-from snd_harness import SndReplay, STEP_BUDGET, split_ticks  # noqa: E402
+from replay import exe_board, require_built_for  # noqa: E402
+from snd_harness import SndReplay, STEP_BUDGET, split_ticks, tick_code_ranges  # noqa: E402
 from z80sim import SoundPeer, read_symbols  # noqa: E402
 
 SND = os.path.join(ROOT, "tests", "snd")
@@ -39,12 +40,13 @@ ABI = os.path.join(ROOT, "abi")
 HOST_INC = os.path.join(SND, "host", "include")
 HOST = os.path.join(ROOT, "build", "host", "snd")
 COMPILER = os.path.join(HOST, "snd_compiler")
-SNTEST = os.path.join(ROOT, "build", "user", "sndtest.exe")
-ZTRKRES = os.path.join(ROOT, "build", "user", "ztrkres.exe")
+SNTEST = os.path.join(ROOT, "build", "sys", "user", "sndtest.exe")
+ZTRTEST = os.path.join(ROOT, "build", "sys", "user", "ztrtest.exe")
+ZTRTEST_MAP = os.path.join(ROOT, "build", "sys", "user", "ztrtest", "ztrtest.map")
+ZTRKRES = os.path.join(ROOT, "build", "sys", "user", "ztrkres.exe")
 HOST_ZTR = os.path.join(HOST, "host_ztr")
-KRES_TOOL = os.path.join(ROOT, "build", "host", "kres")
-SNTEST_MAP = os.path.join(ROOT, "build", "user", "sndtest", "sndtest.map")
-SOUND_REPORT = os.path.join(ROOT, "build", "modules", "sound.report.json")
+KRES_TOOL = os.path.join(ROOT, "build", "sys", "host", "kres")
+SNTEST_MAP = os.path.join(ROOT, "build", "sys", "user", "sndtest", "sndtest.map")
 SNTEST_SYMS = read_symbols(SNTEST_MAP) if os.path.exists(SNTEST_MAP) else {}
 
 ZTRCHECK_DIR = os.path.join(ROOT, "UserSoftware", "ZTRCheck")
@@ -54,25 +56,19 @@ ZTRCHECK_GOLDEN = os.path.join(ROOT, "tests", "snd", "golden",
                                "ztrcheck.md")
 
 
+SND_TICK_RANGES = tick_code_ranges(SNTEST_MAP,include_dispatch=False) if os.path.exists(SNTEST_MAP) else []
+SND_ZVG_RANGES = tick_code_ranges(SNTEST_MAP,zvg=True,include_dispatch=False) if os.path.exists(SNTEST_MAP) else []
+
 def app_mapped(z):
-    """True while the application's mapping is in (latch mode 10): an
-    interrupt runs OS code at the same addresses, and the budgets keep
-    interrupts out."""
-    return (z.latch & 0x18) == 0x10
+    """True while the working DAT bank selects the application's pages;
+    timing budgets exclude system-bank interrupt services."""
+    return bool(z.mapper.map_enable and z.mapper.dat_bank == 1)
 
 
 def in_tick_code(pc, zvg=False):
     """Program ranges owned by the assembly manual/output tick path."""
-    ranges = [
-        (SNTEST_SYMS["_snd_load_ports"],
-         SNTEST_SYMS["_snd_define_instrument"]),
-        (SNTEST_SYMS["_snd_engine"],
-         SNTEST_SYMS["_snd_voice_install"]),
-    ]
-    if zvg:
-        ranges.append((SNTEST_SYMS["_snd_zvg_tick"],
-                       SNTEST_SYMS["_kos_idle_halt"]))
-    return any(start <= pc < end for start, end in ranges)
+    ranges = SND_ZVG_RANGES if zvg else SND_TICK_RANGES
+    return any(start <= pc < end for start,end in ranges)
 
 CLOCK = 3579545
 
@@ -176,7 +172,7 @@ def compile_release(from_level, release_ticks):
 class SndModel(object):
     """The descriptor walk and write-through shadow, in voice order."""
 
-    def __init__(self, pause_wait=False):
+    def __init__(self, pause_wait=False, exact_wait=False):
         self.desired_p = [[0, 0, 0] for _ in range(4)]
         self.desired_a = [[15, 15, 15, 15] for _ in range(4)]
         self.desired_n = [0xE0] * 4
@@ -192,6 +188,7 @@ class SndModel(object):
         self.programs = [None] * 16
         self.pending_atten = [0] * 16
         self.pause_wait = pause_wait
+        self.exact_wait = exact_wait
 
     def install(self, voice):
         self.cursor[voice] = 0
@@ -276,6 +273,10 @@ class SndModel(object):
                                 break
                             remaining -= n
                             if remaining == 0:
+                                # snd_voice.asm _wait_next_tick stores1, so the next
+                                # walk has zero remaining at the next logical boundary.
+                                if self.exact_wait:
+                                    self.wait[voice] = 1
                                 break
             if self.shadow_valid[chip]:
                 port = 0xE0 + chip
@@ -360,7 +361,7 @@ class SndCase(SndReplay):
         return z, since
 
 
-@unittest.skipUnless(os.path.exists(SNTEST), "run make")
+@require(os.path.exists(SNTEST), "run make")
 class TestSndCompilerHost(unittest.TestCase):
     """The C compiler side (snd_manual.c + snd_tables.c), built with
     the host compiler against the stub engine."""
@@ -372,6 +373,7 @@ class TestSndCompilerHost(unittest.TestCase):
             ["cc", "-std=c99", "-Wall", "-Wextra", "-Werror",
              "-I" + HOST_INC, "-I" + ABI, "-I" + SDK_INC, "-I" + SND_SRC,
              os.path.join(SND_SRC, "snd_manual.c"),
+             os.path.join(SND_SRC, "snd_envelope.c"),
              os.path.join(SND_SRC, "snd_tables.c"),
              os.path.join(SND, "host", "host_snd.c"), "-o", COMPILER],
             check=True, cwd=ROOT)
@@ -433,7 +435,7 @@ class TestSndCompilerHost(unittest.TestCase):
         self.assertIn("noise byte e7", out)
 
 
-@unittest.skipUnless(os.path.exists(SNTEST), "run make")
+@require(os.path.exists(SNTEST), "run make")
 class TestSndTones(SndCase):
     def test_each_latch_byte_and_divisor_equals_the_table(self):
         notes = [SND_C4 + step for step in (0, 4, 7, 12, 16, 19,
@@ -448,7 +450,7 @@ class TestSndTones(SndCase):
         self.assertEqual(ticks, expected)
 
 
-@unittest.skipUnless(os.path.exists(SNTEST), "run make")
+@require(os.path.exists(SNTEST), "run make")
 class TestSndAdsr(SndCase):
     def test_the_envelope_tick_by_tick(self):
         model = SndModel()
@@ -479,7 +481,7 @@ class TestSndAdsr(SndCase):
         self.assertEqual(levels, [80, 40, 0], "the release ramp")
 
 
-@unittest.skipUnless(os.path.exists(SNTEST), "run make")
+@require(os.path.exists(SNTEST), "run make")
 class TestSndNoise(SndCase):
     def test_modes_rates_the_forced_write_and_the_coupling(self):
         model = SndModel()
@@ -501,7 +503,7 @@ class TestSndNoise(SndCase):
             self.assertEqual(tick, want, "tick %d" % index)
 
 
-@unittest.skipUnless(os.path.exists(SNTEST), "run make")
+@require(os.path.exists(SNTEST), "run make")
 class TestSndModes(SndCase):
     NOTES = [SND_C4, SND_C4 + 1, SND_C4 + 2]
 
@@ -532,8 +534,7 @@ class TestSndModes(SndCase):
             self.assertEqual(tick, want, "pair %d" % pair)
 
     def test_batch_makes_one_sound_write_per_tick(self):
-        with open(SOUND_REPORT, encoding="utf-8") as handle:
-            dispatch = json.load(handle)["endpoints"][0]["dispatch"]
+        dispatch = self.checked_link["drivers"]["sound"]["endpoints"][0]["dispatch"]
         with open(SNTEST, "rb") as handle:
             program = handle.read()
         z, since = self.start({"SNDTEST.EXE": program},
@@ -552,12 +553,10 @@ class TestSndModes(SndCase):
         since_glyph = len(z.glyphs)
         steps = 0
         while steps < 12000000:
-            pc_before = z.pc
-            self.skip_delay(z)
             self.feed(z)
-            z.step()
-            if pc_before == dispatch:
+            if z.pc == dispatch and self.driver_here(z, dispatch, "driver_small"):
                 state["hits"] += 1
+            z.step()
             if steps % 0x1FF == 0:
                 self.pump(z)
                 if "PASS" in "".join(z.glyphs[since_glyph:]):
@@ -579,7 +578,7 @@ class TestSndModes(SndCase):
                              "idle BATCH pair %d" % (pair // 2))
 
 
-@unittest.skipUnless(os.path.exists(SNTEST), "run make")
+@require(os.path.exists(SNTEST), "run make")
 class TestSndCatchup(SndCase):
     def test_the_cap_and_the_overrun_count(self):
         z, since = self.run_mode("catchup")
@@ -587,7 +586,7 @@ class TestSndCatchup(SndCase):
         self.assertIn("sndtest: catchup overruns 34", transcript)
 
 
-@unittest.skipUnless(os.path.exists(SNTEST), "run make")
+@require(os.path.exists(SNTEST), "run make")
 class TestSndClose(SndCase):
     def test_everything_is_silenced_and_released(self):
         with open(SNTEST, "rb") as handle:
@@ -635,7 +634,7 @@ class TestSndClose(SndCase):
         return count
 
 
-@unittest.skipUnless(os.path.exists(SNTEST), "run make")
+@require(os.path.exists(SNTEST), "run make")
 class TestSndVoiceEngine(SndCase):
     def test_coalesced_tick_matches_five_logical_ticks_and_writes_last(self):
         inst = dict(peak=255, attack=8, decay=0, sustain=255, release=0)
@@ -682,7 +681,7 @@ class TestSndVoiceEngine(SndCase):
         self.assertEqual(ticks[0], [(0xE0, 0xE0)])
 
 
-@unittest.skipUnless(os.path.exists(SNTEST), "run make")
+@require(os.path.exists(SNTEST), "run make")
 class TestSndTiming(SndCase):
     def test_the_budgets(self):
         with open(SNTEST, "rb") as handle:
@@ -709,10 +708,10 @@ class TestSndTiming(SndCase):
         while steps < 24000000:
             before = z.tstates
             pc_before = z.pc if app_mapped(z) else -1
-            self.skip_delay(z)
             self.feed(z)
             z.step()
-            if in_tick_code(pc_before):
+            if in_tick_code(pc_before) or (
+                    len(intervals) == 51 and pc_before >= 0x100):
                 state["current"] += z.tstates - before
             if steps % 0x1FF == 0:
                 self.pump(z)
@@ -752,7 +751,7 @@ ZVG_FIXTURES = os.path.join(ROOT, "tests", "snd", "fixtures")
 ZVG_MALFORMED = os.path.join(ZVG_FIXTURES, "malformed")
 
 
-@unittest.skipUnless(os.path.exists(SNTEST) and os.path.exists(ZTRKRES),
+@require(os.path.exists(ZTRTEST) and os.path.exists(ZTRKRES),
                      "run make")
 class TestSndZtrLoad(SndCase):
     """The deferred producer acceptance: oracle rows and all reads."""
@@ -771,7 +770,7 @@ class TestSndZtrLoad(SndCase):
         if not os.path.exists(KRES_TOOL):
             subprocess.run(["make", "kres-host"], check=True, cwd=ROOT)
         if not os.path.exists(ZTRCHECK_HOST):
-            subprocess.run(["make", "-C", ZTRCHECK_DIR, "all"],
+            subprocess.run(["make", "-C", ZTRCHECK_DIR, "all", ""],
                            check=True, cwd=ROOT)
         import test_snd_oracle
         test_snd_oracle.build_tools()
@@ -914,7 +913,8 @@ class TestSndZtrLoad(SndCase):
             self.assertFalse(result.stdout.startswith("ztr: refused "),
                              result.stdout.splitlines()[:1])
 
-    @unittest.skipUnless(os.path.exists(ZTRCHECK_EXE), "run make")
+    @require_built_for(ZTRCHECK_EXE, "zephyr80",
+                           "make -C UserSoftware/ZTRCheck ")
     def test_ztrcheck_exe_reports_a_defect_on_target(self):
         with open(os.path.join(ZVG_MALFORMED, "patterns-mask.ztr"),
                   "rb") as handle:
@@ -926,7 +926,8 @@ class TestSndZtrLoad(SndCase):
         self.assertIn("FAIL stream at 18B8: an event stream is malformed",
                       out)
 
-    @unittest.skipUnless(os.path.exists(ZTRCHECK_EXE), "run make")
+    @require_built_for(ZTRCHECK_EXE, "zephyr80",
+                           "make -C UserSoftware/ZTRCheck ")
     def test_ztrcheck_exe_summarizes_a_stamped_song_on_target(self):
         with open(os.path.join(ZVG_FIXTURES, "night-market.ztr"),
                   "rb") as handle:
@@ -953,8 +954,8 @@ class TestSndZtrLoad(SndCase):
                 data = handle.read()
             want = self.checksums(self.host_output(song).stdout)
             card = self.target_output(
-                SNTEST, {"RUN.ZTR": data},
-                "/fs/sndtest.exe ztrload /fs/run.ztr\r",
+                ZTRTEST, {"RUN.ZTR": data},
+                "/fs/ztrtest.exe ztrload /fs/run.ztr\r",
                 "ztrload PASS")
             self.assertEqual(self.checksums(card), want, song + " card")
             with tempfile.TemporaryDirectory() as directory:
@@ -975,7 +976,7 @@ class TestSndZtrLoad(SndCase):
             self.assertEqual(self.checksums(kres), want, song + " KRES")
 
 
-@unittest.skipUnless(os.path.exists(SNTEST), "run make")
+@require(os.path.exists(ZTRTEST), "run make")
 class TestSndZtr(SndCase):
     """The streamed tracker engine against the preserved C oracle."""
 
@@ -987,14 +988,14 @@ class TestSndZtr(SndCase):
         test_snd_oracle.build_tools()
 
     def run_ztr_mode(self, mode, song="night-market", done="ztr PASS"):
-        with open(SNTEST, "rb") as handle:
+        with open(ZTRTEST, "rb") as handle:
             program = handle.read()
         with open(os.path.join(ZVG_FIXTURES, song + ".ztr"), "rb") \
                 as handle:
             fixture = handle.read()
         z, since = self.start(
-            {"SNDTEST.EXE": program, "RUN.ZTR": fixture},
-            ("/fs/sndtest.exe %s /fs/run.ztr\r" % mode).encode())
+            {"ZTRTEST.EXE": program, "RUN.ZTR": fixture},
+            ("/fs/ztrtest.exe %s /fs/run.ztr\r" % mode).encode())
         self.run_to_pattern(z, done, since=since, budget=400_000_000)
         self.run_to_pattern(z, "\n", since=len(z.glyphs))
         return z, since
@@ -1039,10 +1040,11 @@ class TestSndZtr(SndCase):
         self.assertEqual(list(pairs[4]), [], "first paused tick")
         self.assertEqual(list(pairs[5]), [], "second paused tick")
 
-        z, since = self.run_ztr_mode("ztrnotes", done="ztrnotes other")
+        z, since = self.run_ztr_mode("ztrnotes", done="ztrphrase forward -4 reverse -4")
         transcript = self.trace(z, since)
         self.assertIn("sndtest: ztrnotes busy -4", transcript)
         self.assertIn("sndtest: ztrnotes other 0", transcript)
+        self.assertIn("sndtest: ztrphrase forward -4 reverse -4", transcript)
 
     def test_stalled_reader_mutes_and_resumes_the_due_row(self):
         z, since = self.run_ztr_mode("ztrstall", done="ztrstall served")
@@ -1072,11 +1074,11 @@ class TestSndZtr(SndCase):
             orders=[[0] + [0xFF] * 15],
             patterns={(0, 0): [fur2ztr.Event(row=1, effect=(6, 1))]})
         fixture = fur2ztr.encode_ztr(song)
-        with open(SNTEST, "rb") as handle:
+        with open(ZTRTEST, "rb") as handle:
             program = handle.read()
         z, since = self.start(
-            {"SNDTEST.EXE": program, "STOP.ZTR": fixture},
-            b"/fs/sndtest.exe ztr /fs/stop.ztr\r")
+            {"ZTRTEST.EXE": program, "STOP.ZTR": fixture},
+            b"/fs/ztrtest.exe ztr /fs/stop.ztr\r")
         self.run_to_pattern(z, "ztr PASS", since=since)
         transcript = self.trace(z, since)
         self.assertIn("sndtest: ztr PASS state 5 ticks 3 underruns 0 "
@@ -1123,8 +1125,9 @@ def song_tick_count(song):
     return int(match.group(1))
 
 
-@unittest.skipUnless(os.path.exists(SNTEST) and os.path.exists(SNTRACK),
-                     "run make")
+@require(os.path.exists(ZTRTEST), "run make")
+@require_built_for(SNTRACK, "zephyr80", "make -C UserSoftware/SNTracker "
+                       "")
 class TestSndZtrClient(SndCase):
     """Requirement 4: real playback, paced by the timer."""
 
@@ -1157,14 +1160,14 @@ class TestSndZtrClient(SndCase):
         return z, since
 
     def test_sndtest_ztr_timed_keeps_the_tempo(self):
-        with open(SNTEST, "rb") as handle:
+        with open(ZTRTEST, "rb") as handle:
             program = handle.read()
         with open(os.path.join(ZVG_FIXTURES, "night-market.ztr"), "rb") \
                 as handle:
             fixture = handle.read()
         z, since = self.start(
-            {"SNDTEST.EXE": program, "RUN.ZTR": fixture},
-            b"/fs/sndtest.exe ztr /fs/run.ztr timed\r")
+            {"ZTRTEST.EXE": program, "RUN.ZTR": fixture},
+            b"/fs/ztrtest.exe ztr /fs/run.ztr timed\r")
         self.run_to_pattern(z, "ztr PASS", since=since,
                             budget=600_000_000)
         transcript = self.trace(z, since)
@@ -1213,7 +1216,7 @@ class TestSndZtrClient(SndCase):
             self.assertEqual(body, wanted, song)
 
 
-@unittest.skipUnless(os.path.exists(SNTEST), "run make")
+@require(os.path.exists(SNTEST), "run make")
 class TestSndZvg(SndCase):
     """The pre-rendered stream player, replayed against the oracle's
     goldens on the production image.  sndtest's zvg mode frames each
@@ -1397,7 +1400,6 @@ class TestSndZvg(SndCase):
         while steps < 24000000 and len(intervals) < 16:
             before = z.tstates
             pc_before = z.pc if app_mapped(z) else -1
-            self.skip_delay(z)
             self.feed(z)
             z.step()
             if in_tick_code(pc_before):
@@ -1416,10 +1418,11 @@ class TestSndZvg(SndCase):
         z, since = self.start(
             {"SNDTEST.EXE": program, "SHORT.ZVG": fixture},
             b"/fs/sndtest.exe zvgnotes /fs/short.zvg 2\r")
-        self.run_to_pattern(z, "zvgnotes other", since=since)
+        self.run_to_pattern(z, "zvgphrase forward -4 reverse -4", since=since)
         transcript = self.trace(z, since)
         self.assertIn("sndtest: zvgnotes busy -4", transcript)
         self.assertIn("sndtest: zvgnotes other 0", transcript)
+        self.assertIn("sndtest: zvgphrase forward -4 reverse -4", transcript)
 
     def test_the_tick_makes_no_reader_call_and_the_budgets(self):
         with open(SNTEST, "rb") as handle:
@@ -1460,7 +1463,6 @@ class TestSndZvg(SndCase):
         while steps < 24000000:
             before = z.tstates
             pc_before = z.pc if app_mapped(z) else -1
-            self.skip_delay(z)
             self.feed(z)
             z.step()
             note_reads()
@@ -1577,7 +1579,7 @@ class ZvgTimedCase(SndReplay):
         return ticks
 
 
-@unittest.skipUnless(os.path.exists(SNTEST) and os.path.exists(NIGHT),
+@require(os.path.exists(SNTEST) and os.path.exists(NIGHT),
                      "run make")
 class TestSndZvgTimed(ZvgTimedCase):
     def test_night_market_on_the_timer(self):
@@ -1596,8 +1598,9 @@ class TestSndZvgTimed(ZvgTimedCase):
         self.assertIn(" underruns 0 ", transcript)
 
 
-@unittest.skipUnless(os.path.exists(VGMPLAY) and os.path.exists(NIGHT),
-                     "make -C UserSoftware/VGMPlayer")
+@require(os.path.exists(NIGHT), "%s missing" % NIGHT)
+@require_built_for(VGMPLAY, "zephyr80", "make -C UserSoftware/VGMPlayer "
+                       "")
 class TestVgmplayTimed(ZvgTimedCase):
     def test_night_market_in_vgmplay(self):
         with open(VGMPLAY, "rb") as handle:

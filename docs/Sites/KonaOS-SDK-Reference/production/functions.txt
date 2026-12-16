@@ -1,0 +1,317 @@
+exit | Finish the process with the low 16 bits of status. Check important output before calling, since exit attempts pending flushes and discards their errors.
+console_write | Send a counted sequence of bytes to standard output, buffering short writes when space permits. Check the result of a direct write and explicitly flush a prompt before waiting for input.
+console_read | Attempt a nonblocking read into the supplied buffer. A positive result counts bytes and an empty read lets the caller do other foreground work.
+console_poll | Ask standard input whether data is available without consuming it. Preserve a negative result so that a transport failure is distinguishable from an idle keyboard.
+putchar | Append the low byte of an integer to console output. It returns that byte even if sending buffered output failed.
+console_flush | Submit the queued console bytes and clear the queue. A failed or short send can discard a batch, so a second flush cannot establish what the terminal received.
+console_render | Submit one bounded stream of semantic rendering records through the output binding. Keep the records readable through the reply and handle ENOTSUP on terminals without this protocol.
+console_info | Query the output binding for console capabilities and geometry. Read the supplied structure after the call succeeds.
+getinfo | Copy the six-byte process information record into caller storage. Success returns six, and the bank field identifies the process’s physical page zero.
+console_puts | Write a NUL-terminated string up to its terminator. Supply line endings explicitly when a complete line is required.
+getchar | Wait for one console byte, yielding between empty reads. Success returns an unsigned byte in an int, leaving negative results available for input errors.
+console_readline | Edit a line in caller storage and terminate it on a successful carriage return or line feed. Reserve room for NUL and treat the buffer as incomplete after an input error.
+key_pending | Advance the console key decoder and test whether a complete key is staged. A positive result leaves the key available for the next consumer.
+key_poll | Return the next decoded key without waiting for a complete sequence. KEY_NONE can also mean that the input path failed.
+key_get | Wait until the decoder returns a key and resume fast input polling. Use a different input path when the application needs to report a broken transport.
+key_reset | Discard local decoder state, including a staged key or incomplete escape sequence. Bytes still queued in the device remain available.
+mouse_open | Bind the mouse service and check its protocol type. Retain the returned handle until the last report has been read, then unbind it.
+mouse_read | Read one report containing relative motion and button transitions. A read consumes accumulated changes, so distribute that sample to all interested controls.
+mouse_init | Initialize a caller-owned position tracker in the supplied dimensions with the pointer at the centre. It borrows the mouse handle and requires positive width and height.
+mouse_track | Apply the next report to a tracker, clamping position and accumulating wheel motion and press edges. A positive result indicates change, while a failed read preserves prior state.
+pointer_open | Obtain a VIDEO binding for the provider-managed pointer. The caller owns this binding independently of its mouse input handle.
+pointer_move | Position the provider-managed pointer at a pixel coordinate in its supported range. Keep x within 0–509 and y within 0–207 before passing them to the wrapper.
+pointer_hide | Ask VIDEO to hide the provider-managed pointer. The handle stays live and exclusive display ownership can refuse the request.
+joy_open | Bind a controller instance and query its advertised port information. Use the returned handle with the JOY routines and close it when finished.
+joy_close | Clear the controller’s cached port and release its binding. Pass the original live handle because the local cache uses its low bits as an index.
+joy_read | Sample the cached controller port directly and return its raw byte. JOY_IDLE alone cannot establish that a controller is physically present.
+joy_read_call | Request a controller sample through the provider and place the raw byte in caller storage on success. Use this form when the input value and the operation status must remain distinct.
+joy_dirs | Convert the active-low sample into active-high direction and fire flags. Interpret keypad input separately because its encodings share bits with directions.
+joy_key | Decode the keypad nibble into an ASCII digit, star or pound sign. An unmapped nibble yields −1.
+call | Make a synchronous request on a typed binding using a value frame and optional buffer descriptor. Keep the mapped buffer valid through the reply and interpret the returned status according to that protocol.
+bind | Resolve a path and acquire a process-owned handle with the requested flags. Save the reported type when deciding which operations the handle accepts.
+unbind | Release a binding owned by the calling process. Stop all clients borrowing that identity before making the call.
+chdir | Set the process’s current directory by resolving the supplied path. Subsequent relative paths are interpreted against the new directory after success.
+getcwd | Copy the canonical working directory into a caller-owned buffer. The result counts path bytes excluding the terminator, which still needs storage.
+list | Read a batch of namespace entries and update a continuation cookie. Start with cookie zero and consume only the reported entries before reusing the array.
+open | Resolve a path with the specified access flags and require a FILE object. Success transfers a handle to the caller for use with raw file operations.
+close | Release a raw FILE handle. Call sync first when the application requires a separate synchronization result.
+read | Transfer up to the requested number of bytes from a file into writable caller storage. Use the returned count to advance after a short read and recognize zero as end of input.
+write | Transfer bytes from a readable caller buffer to a file. Advance by the positive count actually accepted and handle a short write before submitting the remainder.
+seek | Reposition a file relative to the selected origin and return its resulting byte position. Check the signed long result before using it as an offset.
+sync | Ask the FILE provider to synchronize its pending work. Buffered stream output must first reach that provider through fflush.
+truncate | Request a new file length in bytes. Check the provider’s status before relying on the new extent.
+stat | Resolve a name and copy its packed filesystem metadata to the supplied structure. Consume the fields only after a successful reply.
+mkdir | Create a directory in the filesystem that owns the path. Its provider reports name conflicts and write restrictions.
+rmdir | Remove a directory by name. The directory must be eligible for removal, including the provider’s empty-directory requirement.
+unlink | Remove a file’s directory entry through the owning filesystem. Check the returned status before updating a list of available files.
+rename | Request a name change through the source provider. Keep both paths valid for the call and handle refusal when they belong to different providers.
+fopen | Open a buffered stream in read, write or append mode using a slot from the process pool. NULL signals failure, and append positions the stream at the end only when opened.
+fclose | Push pending output, close the underlying handle and return the first applicable error. Its stream slot is released even on failure, so the pointer cannot be reused for a retry.
+fread | Read elements into the destination and return the number of whole elements completed. Bytes of a partial final element may already have been copied and consumed.
+fwrite | Accept elements from the source and return the number of complete elements accepted. Check flush and close afterwards when successful delivery matters.
+fgetc | Fetch one unsigned byte from a buffered input stream, refilling when necessary. On EOF inspect the stream’s indicators to distinguish exhaustion from error.
+getc | Read one byte through the same buffered path as fgetc. Keep its result in an int so that EOF remains distinct from byte FFh.
+fputc | Write the low byte of the argument to a buffered stream. Check for EOF and check final flushing separately.
+putc | Write one character using the stream’s fputc path. A successful character result can precede a later output failure.
+fgets | Read a bounded line into caller storage, retaining a newline when encountered. A returned partial line can coincide with EOF or an error, so inspect stream state when completeness matters.
+fputs | Submit a NUL-terminated string to a buffered stream without its terminator. Return zero indicates full acceptance by the stream.
+fflush | Push pending output for one stream, or visit all live streams and the console when passed NULL. After a failed push, verify file position and contents before retrying a batch that may have partly reached storage.
+feof | Test the stream’s end-of-file indicator. Consult it after a read returns short, since it records what the stream has observed.
+ferror | Test a live stream’s sticky error flag. A successful later operation alone does not clear an earlier error.
+fseek | Flush pending writes and position a buffered stream relative to the selected origin. A failed underlying seek can already have discarded the read buffer.
+ftell | Return the stream’s logical byte position, accounting for buffered input and output. It obtains this value locally without seeking the provider.
+rewind | Attempt to seek to the beginning and clear the stream error flag. Use fseek when successful repositioning must be confirmed.
+strlen | Count bytes up to the first NUL and return the length as a target unsigned int. The terminator must be reachable in the current mapping.
+strcmp | Compare two terminated strings as sequences of unsigned bytes. The sign records their lexical order.
+strncmp | Compare up to n bytes of two strings, stopping early at NUL. A zero limit touches neither input.
+strchr | Find the first occurrence of a byte in a terminated string, including the terminator itself. The returned pointer borrows the string, or is NULL if there is no match.
+strrchr | Find the last occurrence of a byte in a terminated string. Searching for zero returns the address of the terminator.
+memcpy | Copy a byte count between disjoint storage ranges and return the destination. Check both mathematical extents for address wrap before calling.
+memmove | Copy bytes between ranges that may overlap and return the destination. The implementation chooses the direction needed to preserve the original source bytes.
+memset | Fill a writable range with the low byte of the supplied value. A zero length leaves memory untouched.
+memcmp | Compare exactly n unsigned bytes, including embedded zeroes. The first unequal pair determines the sign of the result.
+strlcpy | Copy a terminated string into a bounded destination and return the source length. A result at least as large as the capacity signals that the destination could not hold the full string and terminator.
+strlcat | Append a string to a terminated destination within the stated size. The implementation scans the existing destination to NUL even when its initial length reaches the capacity.
+utoa | Format an unsigned target int into caller storage using the requested base, field width and pad byte. Allow for padding and the terminator, and keep width within the 17-character temporary limit.
+ultoa | Format an unsigned long using uppercase digits and the requested padding. Supply space for the larger of the digit count and field width plus NUL, and limit width to 33.
+itoa | Convert a signed int to a terminated string with the chosen base and minimum width. Include the sign in the storage budget and use a zero pad for zero filling.
+ltoa | Convert a signed long, including its minimum negative value, to a terminated string. Ensure the destination accommodates both the requested field and its terminator.
+printf | Format supported integer, character and string conversions into buffered console output. Its signed result reports the character count and does not certify successful transmission.
+snprintf | Format into a bounded destination and report the count the complete output would occupy. Supply a real buffer for a size probe because a NULL destination selects the console sink in this implementation.
+startup | Return the startup-block pointer saved by the C runtime. Copy any needed low-page bytes before service crossings can reuse that storage.
+splitargs | Split a writable command tail in place and store up to max pointers into it. The result counts all parsed words and can exceed the number of stored pointers.
+idle | Allow a halt-based wait when the timer probe permits it. Wakeup depends on the interrupt environment, so the call supplies no fixed elapsed interval.
+idle_input | Apply the SDK’s adaptive idle pacing between input polls. Its duration depends on recent input and actual wakeups.
+idle_input_ready | Restore the fast polling budget after input becomes available. This affects subsequent idle calls without consuming a key.
+run | Launch a child synchronously with a path and raw argument tail. Keep application exit codes small and nonnegative when using the signed C result to distinguish them from launch refusals.
+reboot | Ask the controller to reset the system. An accepted reset does not return, while missing hardware or a conflicting RT hold can produce an error.
+xalloc | Allocate an extended-memory object using the requested size and unit flags. Record the returned handle and initialize its contents before reading them.
+xfree | Release an eligible runtime object and invalidate its closed prepared views. Close active views first and leave loader-owned segments to process teardown.
+xread | Copy bytes at an object offset into caller-addressable storage. Check the returned count and keep the destination range valid for the transfer.
+xwrite | Copy caller bytes into an extended-memory object at a specified offset. Bound both the object extent and the source range before submitting the call.
+xinfo | Query an object’s requested size, rounded allocation and flags. Interpret sizes in pages when the object was allocated in UNITS mode.
+personality | Request takeover using a list of backing pages and an entry address. An admitted handoff replaces the running environment and does not return.
+xview | Prepare a DATA descriptor for an object range in a named zone. The returned address and clipped span become usable as a pointer when the view is opened.
+vopen | Make a prepared DATA view visible in its zone. Limit accesses to its returned span while the view is active.
+vclose | Close the top DATA view and restore its predecessor. Its prepared identity remains available until released.
+vreplace | Exchange the active top DATA view for a prepared view in the same zone. On refusal the previous mapping remains visible.
+vfree | Release a closed prepared view descriptor. A successful call clears its ID, while other fields can still contain old values.
+seginfo | Obtain the descriptor for a segment in the current executable. Check the kind and zone before treating the result as data or callable code.
+blob | Return the handle of the nth unbound DATA blob, counting from one. Treat its lifetime as belonging to the process image.
+xload | Load a nonempty file of up to 32 KiB into a newly allocated extended object. Check the result before publishing the object to another consumer.
+notify | Associate a permanent callback with a live event source. Pass a null handler to remove the registration before reclaiming its state.
+timer_event | Arm periodic delivery on a timer handle using a period measured in TIMER counts. Set the period to zero to disarm the source.
+timer_open | Bind and validate the timer service, returning an owned handle. Release it after every stream or event source borrowing it has finished.
+timer_now | Read a 32-bit timer snapshot into caller storage. Subtract successive readings at unsigned width to measure an interval across a wrap.
+timer_us | Convert a timer-count interval to microseconds using the target’s integer arithmetic. Keep the interval small enough that intermediate values fit.
+timer_wait_us | Poll the timer until the converted delay elapses or the bounded stall check fails. Count rounding and other work affect the observed delay.
+kos_reader_from_handle | Construct an absolute-offset reader over a borrowed raw FILE handle and source record. Capturing its size seeks to the end and later reads move the shared cursor.
+kos_reader_from_stdio | Adapt a live buffered stream to absolute-offset reads with a captured size. Retain the stream until every consumer of the adapter is finished.
+kos_reader_from_kres | Build a reader over a resource descriptor. Keep the resource and its container alive while the reader seeks and reads.
+kos_reader_from_kres_direct | Adapt a KRES resource for direct reads into resident or common destination storage. The adapter borrows the resource and shares its positioning effects.
+kos_reader_from_memory | Construct a reader over an addressable byte region and its source descriptor. Both must remain readable while the consumer uses the captured extent.
+kos_reader_read_full | Read an entire range at an absolute offset, looping over positive short reads. Premature end becomes EIO and a failed operation can leave a destination prefix modified.
+fmeasure | Attach a borrowed timer to a stream and reset its refill measurements. Pass zero as the timer to disable measurement.
+fstats | Retrieve refill count and minimum, maximum and integer mean durations. A stream without recorded refills returns ENOENT.
+stream_plan | Estimate prefetch, startup time and utilization from demand, chunk size and measured refill times. Its feasibility flag is a scheduling heuristic and must be checked against the application’s longest pause.
+serial_hold | Acquire the exclusive serial endpoint and cache its negotiated direct-I/O ports. Begin direct transfers only after success.
+serial_release | Clear the cached ports and release the serial handle. A release failure still disables subsequent local direct calls.
+serial_rts | Change RTS on the held serial interface while preserving the other configured control bits. Serialize accesses to the chip’s register selector.
+serial_getc_wait | Poll for a byte on the held port with a bounded wait, or poll once for a zero timeout. A result of −1 covers a timeout or an absent local hold.
+serial_putc | Wait for transmit readiness and send one byte through the held port. Check the result for a timeout or missing hold.
+serial_write | Send successive bytes until the requested extent is exhausted or the transmitter refuses progress. The result counts bytes actually sent.
+rt_open | Register a common-memory NMI handler, acquire the real-time clock and configure its rate. The handler and its data must be ready before the first pulse.
+rt_gap | Set the gap used by subsequent clock commands in microseconds. Zero selects the controller default and changing the stored value alone leaves the current clock untouched.
+rt_rate | Set the rate of an open clock. Zero stops its pulses while retaining the route and clock hold.
+rt_close | Attempt to stop the clock, unbind it and release the route. Local state is cleared even when cleanup fails, and the return value does not confirm a hardware stop.
+rt_info | Query the common RT region and its current ownership state. Reading this record grants no reservation.
+diag_mem_read | Read a diagnostic byte through the caller’s current map. The admitted range ends at DFFFh.
+diag_mem_write | Write one diagnostic byte to the mapped address in the request. The write range starts at 0100h to protect low entry stubs.
+diag_io_in | Read a diagnostic port and return its byte or a negative refusal. An admitted port number alone cannot confirm that hardware is present.
+diag_io_out | Write the requested value to an admitted diagnostic port. The machine performs the I/O without negotiating ownership through a device session.
+diag_system_info | Obtain the versioned system and interrupt snapshot. Interpret the last-source field alongside the unexpected and unclaimed interrupt counters.
+tui_init | Query console geometry and construct a logical cell surface limited by the linked grid capacity. Use the surface only after initialization and its final setup flush succeed.
+tui_shutdown | Retire the text surface and attempt to restore the terminal and mouse state. This void operation gives no acknowledgement that every final output operation succeeded.
+tui_flush | Send pending cell and cursor changes through the available console transport. An error can follow visible output, so retain the desired surface for a retry or redraw.
+tui_begin | Start a batch of related surface changes. Keep unmatched calls within eight levels because the nesting counter saturates.
+tui_end | Finish one batch and flush when the outermost batch ends. A failed flush has already consumed that end.
+tui_get_size | Copy the initialized surface dimensions into the supplied record. Use this clamped geometry when laying out windows and controls.
+tui_gotoxy | Set the logical cursor to a valid column and row relative to the active window. Sending the new position to the terminal is a separate rendering operation.
+tui_wherex | Return the current window-relative cursor column. It can equal the window width after text reaches the right edge.
+tui_wherey | Return the current window-relative cursor row. Query it while the intended window is active.
+tui_cursor_show | Mark the cursor for display. Flush the surface when the change needs to reach the terminal.
+tui_cursor_hide | Mark the cursor as hidden in the surface state. Terminal synchronization follows on flush.
+tui_putc | Interpret one byte at the logical cursor, including supported control characters. A consumed byte can be counted even when clipping prevents a visible glyph.
+tui_puts | Interpret a terminated string at the cursor and advance through its bytes. Supply any desired newline explicitly and flush when the result must be visible.
+tui_write | Interpret a counted sequence of bytes at the logical cursor, including embedded controls. Keep the count at or below 32,767 for a representable positive return.
+tui_putc_xy | Interpret one byte at a window-relative position. The surface’s ordinary cursor retains its position.
+tui_puts_xy | Draw a terminated string using a temporary cursor starting at x and y. Control characters act on that local cursor.
+tui_put_text | Place a counted run of literal glyph bytes with a supplied attribute. Use it for fields where a tab or carriage-return byte should occupy a cell.
+tui_printf | Format text into the active window and update the logical cursor. Its count can include characters clipped at the edge.
+tui_printf_xy | Format at a temporary window-relative cursor and preserve the ordinary cursor. Use the compact formatter’s supported conversions and bounded field widths.
+tui_clear | Blank the active window using the current attribute and home its cursor. Other windows and the stack of saved rectangles retain their geometry.
+tui_clreol | Blank the current row from the cursor to the right edge of the window. A cursor just beyond the last column makes this a successful empty operation.
+tui_clrline | Blank the entire current window row with the current attribute. The logical cursor stays in place.
+tui_insert_line | Shift the remaining rows of the window down and blank the cursor row. The changed cells are scheduled for output.
+tui_delete_line | Shift subsequent window rows up over the cursor row and blank the last row. The cursor and style survive the edit.
+tui_scroll_rows | Scroll a full-width region of absolute screen rows by one row in the selected direction. Check top plus height at full width before passing the byte-sized geometry.
+tui_window | Install a nonempty rectangle in absolute screen coordinates and home the cursor. Its contents persist when the active clipping rectangle changes.
+tui_reset_window | Restore the full-screen drawing window and home its cursor. Use this when subsequent layout should address the whole surface.
+tui_get_window | Copy the active window’s absolute rectangle to caller storage. Its origin translates window-relative positions into screen coordinates.
+tui_push_window | Save the current rectangle and install a new absolute rectangle on the four-entry stack. Cursor position and style require separate bookkeeping.
+tui_pop_window | Reinstate the preceding window rectangle and home the cursor. It restores geometry only, so an overlay must restore or redraw the cells it covered.
+tui_set_style | Select a semantic text style and install its resolved cell attribute. Use this for controls whose presentation follows the library’s style mapping.
+tui_get_style | Return the stored semantic style selection. A later raw attribute change can make the current attribute differ from that style’s normal mapping.
+tui_set_attr | Set the raw cell attribute used by subsequent text operations. Normal and reverse are the supported surface representations.
+tui_get_attr | Return the current raw drawing attribute. Save this value when temporarily overriding the appearance of a field.
+tui_fill | Fill the clipped portion of a rectangle with one glyph and style. The rectangle is relative to the active window.
+tui_hline | Draw a horizontal run beginning at a window-relative position. Specify the width in cells and a frame style, and set the current attribute before drawing.
+tui_vline | Draw a vertical run beginning at a window-relative position. Its height is measured in cells and drawing is clipped to the active window.
+tui_frame | Draw the outline of a rectangle using the requested frame and text styles. Reserve its interior separately for labels or controls.
+tui_frame_title | Draw a frame and place the supplied title along its border. Give the title a valid terminator and allow for clipping at the frame edge.
+tui_key_pending | Ask the keyboard decoder whether it has a complete key. The probe can report input errors and excludes mouse events.
+tui_getkey | Wait for a decoded key or enabled mouse event. Use a polling loop when other foreground work must continue while the user is idle.
+tui_pollkey | Poll for an input event without blocking for the next key. Test the returned code before using it as a character or a mouse notification.
+tui_mouse_enable | Acquire mouse and pointer services for a compatible text console and install mouse input handling. A repeat call can change flags while keeping the acquired handles.
+tui_mouse_disable | Remove the mouse hook and attempt to hide the pointer and release its handles. The application can continue with keyboard input.
+tui_mouse_get | Copy the latest retained mouse event and resolve its position against the active window. Outside that window the two local coordinates are −1.
+tui_mouse_hit | Test a retained mouse event against a window-relative rectangle. Outside or invalid coordinates produce a miss.
+tui_saved_size | Compute the storage requirement for a saved cell rectangle. Reserve that many bytes before asking the library to save the region.
+tui_save | Copy the covered glyph and attribute pairs into caller-owned storage. Retain their matching geometry and window for restoration.
+tui_restore | Restore cell values from a previously saved region. Supply the matching buffer and rectangle, then flush to update the physical display.
+tui_statusbar | Draw a status line on the bottom row of the active window. Pass a terminated label whose contents remain readable for the draw.
+tui_menubar | Draw the top-row menu from caller-owned items and a selected ID. Menu item identity is distinct from its position in the array.
+tui_message_box | Run a modal message box and return the selected button ID. The dialog borrows shared save storage and attempts to restore the underlying cells on exit.
+tui_confirm | Run the library’s confirmation dialog and return its answer ID. Resolve the returned ID before changing document state.
+tui_button | Draw a labelled button with the requested focus appearance. The caller’s input loop decides when to activate it.
+tui_label | Draw label text at the supplied local position. Use the active window to clip it with its surrounding control.
+tui_input | Render an editable text field from the caller’s buffer. Use the interactive input helper when the field itself should accept keyboard edits.
+tui_checkbox | Draw a checkbox and its label from the supplied state. Change the application value in response to input and redraw the control.
+tui_listbox | Draw a list and adjust the supplied selection and top row to keep the selection visible. The application implements arrow and page navigation.
+tui_menu_run | Run a menu interaction and return the chosen item ID. TUI_ID_NONE also covers cancellation or a failed interaction.
+tui_input_run | Edit the supplied buffer in place and return one on Enter or zero on Escape. Edit a temporary copy if cancellation must restore the original contents.
+gfx_open | Acquire exclusive VIDEO access and initialize the supported direct port interface. Select a mode after every successful open.
+gfx_close | Wait for submitted work and release the VIDEO session. Flush any queued records before closing because close discards the queue.
+gfx_get_info | Copy retained mode metadata into caller storage. Select the mode in the current session before relying on those values.
+gfx_set_mode | Configure a supported bitmap mode and reset drawing state. Output stays disabled so the caller can construct the first frame before enabling it.
+gfx_display_enable | Enable or blank visible output for the active mode. Use it after drawing the first presentable frame.
+gfx_clear | Clear the visible lines of page zero using a colour admitted by the current mode. Check the operation’s mode restrictions before issuing a YJK clear.
+gfx_begin | Enter a graphics command batch. The nesting count saturates, so retain a matching end for each supported level.
+gfx_end | End a batch and submit its commands when the outermost level closes. Use gfx_wait when subsequent work depends on engine completion.
+gfx_flush | Submit pending drawing records to the command engine. Submission and completion are separate milestones.
+gfx_wait | Wait for previously submitted graphics work to finish. Flush queued records first when the wait must cover them.
+gfx_show_page | Select display page zero or one at retrace after flushing queued records. Draw into the correct bitmap rows before selecting that page.
+gfx_wait_vblank | Flush queued records and wait for the next retrace. The polling wait has no timeout.
+gfx_timing_mark | Write palette selector register R16 with 15 while the graphics handle is live. This observable timing marker changes the palette pointer and leaves the command queue untouched.
+gfx_fill_rect | Fill a rectangle with the chosen colour and logical operation. Observe mode alignment rules and the shared chroma groups of YJK artwork.
+gfx_rect | Draw a rectangular outline using the requested operation. Check the current mode’s geometry and colour restrictions before submission.
+gfx_line | Draw the line between two pixel coordinates. The active batch determines when the resulting command is submitted.
+gfx_point | Apply a drawing colour and operation to one pixel. The YAE path preserves shared chroma bits for neighbouring image pixels.
+gfx_ellipse | Outline an ellipse using its centre and radii. The complete bounding box must fit the permitted drawing area.
+gfx_fill_ellipse | Fill an ellipse with the specified colour and operation. Zero radii use the corresponding point or line path.
+gfx_copy_rect | Copy a rectangle between bitmap coordinates, including between pages. The implementation selects the copy direction for overlap, while the caller supplies mode-aligned geometry.
+gfx_font_set_glyph | Replace one glyph in a supported font. The next transparent use can refresh a stale atlas entry.
+gfx_font_reset_glyph | Restore a single glyph to its built-in representation. Successful restoration marks the corresponding cached glyph stale.
+gfx_font_reset | Restore a complete built-in font. The operation marks the entire glyph set stale for atlas use.
+gfx_text_atlas | Assign an off-screen VRAM band for reusable glyph material. Keep that band free of sprite tables, pictures and competing atlases.
+gfx_text | Render a terminated sequence of byte glyphs using the supplied style. Transparent rendering requires a matching atlas and can report skipped glyphs.
+gfx_text_n | Render a counted sequence of byte glyphs without searching for NUL. The right edge clips whole glyphs, and control bytes are drawn as glyph codes.
+gfx_text_width | Compute the pixel width of a terminated byte string for a selected fixed-width font. The result is 16-bit, so bound the input length before sizing an allocation.
+gfx_set_palette | Update a contiguous range of RGB entries in a palette-capable mode. For a nonempty update keep the entire range inside the sixteen-entry palette.
+gfx_pointer_show | Show or move the graphics sprite pointer at visible screen coordinates. Reissue its position after an active upload if the sprite table update was deferred.
+gfx_pointer_hide | Hide the graphics pointer in a drawing-ready session. Its installed table band stays reserved.
+gfx_pointer_shape | Install a 32-byte pointer pattern and a palette colour, or supply NULL for the default arrow. The library copies the pattern into its own storage.
+gfx_upload_begin | Begin a single streaming CPU upload into a mode-aligned rectangle in VRAM. Ensure the rectangle’s packed byte count fits the 16-bit remaining counter.
+gfx_upload_write | Transfer counted bytes to the active upload and advance its position. Bound the chunk by the remaining extent and the range of a positive int result.
+gfx_upload_end | Close the active transfer and report whether its rectangle was completely filled. An incomplete transfer leaves its already written prefix in VRAM.
+gfx_upload_xmem | Transfer an extended-object range into the current upload through a reusable DATA view. Keep the source object live and give the helper exclusive use of its descriptor.
+gfx_upload_xmem_free | Attempt to release the upload source’s closed prepared descriptor. The application retains ownership of the underlying object.
+gfx_upload_lz | Decode a trusted compressed block into caller storage and feed it to the active upload. Validate the input format, backward matches and output capacity before using this fast path.
+sound_open | Bind the SOUND provider and check the type, requesting exclusivity when required. Retain the resulting handle for provider operations and release it with sound_close.
+sound_close | Release the SOUND binding and return the unbind result. Releasing exclusive ownership can trigger a provider reset, whose physical completion has no separate acknowledgement.
+sound_info | Query a live provider for its packed sound capabilities and port data. Inspect the output structure after a successful reply.
+sound_write | Submit an ordered array of target/value pairs in bounded descriptor chunks. On a later failure the result can count earlier chunks even when part of the failed chunk also reached hardware.
+sound_reset | Send the provider’s reset request to the bound card. Use the returned provider status when deciding whether the reset was accepted.
+sound_out | Write a byte directly to a sound port. The caller must hold the exclusive device and use a port reported by that device.
+snd_open | Acquire exclusive SOUND access and initialize the supported PSG session and shadow state. Check success before assigning voices or attempting playback.
+snd_close | Retire the sound session and attempt to flush silence and release the card. Stop attached stream engines explicitly while their reader and timer lifetimes are still under application control.
+snd_get_info | Query the provider and return card details with the session rates and output mode. This operation incurs provider IPC even after a successful open.
+snd_set_output | Select direct port writes or provider batches for PSG output. Changing modes does not explicitly drain already queued writes.
+snd_set_rate | Set the manual and effective tick rates to a value from 1 to 180 Hz. Changing it during song playback also changes the effective rate used by the library.
+snd_tick_rate | Read the stored effective tick rate. A zero value is possible before a rate has been established.
+snd_timer_period | Calculate a timer period in counts from the current effective rate. Supply writable storage and check for refusal when the rate is zero.
+snd_tick | Advance the active music engines by the elapsed tick count, with bounded catch-up. Keep ZVG and ZTR mutually exclusive under this entry because the shared path can corrupt the tracker’s elapsed count.
+snd_service | Give the streamed engines a foreground opportunity to refill from their readers. Inspect each engine’s status for latched errors even when service returns zero.
+snd_tick_ztr | Advance only the resident ZTR engine and flush its pending output. It caps catch-up at sixteen ticks and leaves all file reads to the foreground.
+snd_ztr_service | Attempt to publish a successor tracker order or recover a due order after an underrun. Read the latched error from player status because this service returns zero even after a failed refill.
+snd_set_note_table | Select a borrowed 96-entry divisor table or use NULL to restore the built-in table. Install a custom table before opening the session and keep its entries resident for playback.
+snd_define_instrument | Copy a validated instrument definition into one of eight slots. Later changes to the application’s source record do not alter that definition.
+snd_note_on | Start a tone on the chosen logical voice using the defined instrument’s gate duration. A note-start failure during compilation can clear a previously sounding voice.
+snd_note_for | Start a tone with an explicit gate duration in ticks. The supplied duration overrides the instrument’s normal gate for this note.
+snd_note_off | Begin the release portion of the current tone using its current level. A failed release compilation can leave the voice idle.
+snd_voice_silence | Clear a voice and its release state without scheduling an instrument release. The engine consumes the requested silence through its output path.
+snd_set_noise | Set the mode and rate of a logical noise channel. A rate coupled to tone channel two can be refused if the paired voice is in use.
+snd_zvg_open | Open a register stream on one chip and reserve all four of its voices. The library copies the reader descriptor but continues to borrow its source.
+snd_zvg_prepare | Refill the command ring in preparation or after an underrun. A successful return can still leave space unused or the next command incomplete.
+snd_zvg_play | Start decoding a prepared register stream and flush prior shadow output. Prefill first because starting playback does not fetch a complete first command.
+snd_zvg_stop | Drop the stream reservation and return to the manual rate. Whole-card shadow invalidation and flushing can affect desired output on other voices.
+snd_zvg_close | Stop the register stream and release its engine state. Close or free the backing reader separately according to its ownership.
+snd_zvg_get_status | Copy the register decoder’s state, counters and latched error into caller storage. Treat the fields as an observation when tick delivery can intervene.
+snd_ztr_open | Validate a borrowed song source, load its resident tables and claim its voices. Raw pattern bytes are fetched later, so admission alone cannot certify every order.
+snd_ztr_prepare | Fetch and publish order zero when the song is in PREPARING. A successful initial preparation makes it READY, where calling prepare again is a state error.
+snd_ztr_play | Start a READY tracker song and initialize channel output before advancing rows. Supply timer delivery and foreground service after playback begins.
+snd_ztr_pause | Mute selected voices and preserve the tracker’s musical position. The paused song continues to own its voice reservation and tables.
+snd_ztr_resume | Restore output for a paused song and return it to PLAYING. Resume elapsed tick delivery according to the application’s timing policy.
+snd_ztr_stop | Retire tracker playback, relinquish song voices and restore the manual rate. The application still owns the backing source.
+snd_ztr_close | Close tracker playback through its stop path. Release the borrowed reader’s underlying storage after the song is finished.
+snd_ztr_get_status | Read the tracker’s position, state, refill error and timing counters. Check the error alongside underruns when a song stops advancing at an order boundary.
+snd_ztr_tables | Borrow read-only references to the resident song tables and their counts. Consume them while that song remains open and valid.
+snd_pcm_open | Parse a KPCM source and select common or caller-supplied compressed staging. Keep an external buffer of at least 1,024 bytes and the backing reader alive until close.
+snd_pcm_get_info | Return PCM metadata and reread the name from the source. A failed name read can leave scalar fields and part of the name already copied.
+snd_pcm_prepare | Install the common handler and prefill decoded sample pages. This can modify common memory before play acquires the real-time clock.
+snd_pcm_set_gap | Choose a nonzero lane gap in microseconds for the next playback start. It changes the stored setting without reprogramming a running clock.
+snd_pcm_play | Prepare as needed and start real-time sample delivery using the selected flags. Check acquisition of the route and clock before reporting that playback started.
+snd_pcm_service | Read and decode foreground data and publish completed pages to the sample consumer. Call regularly enough to cover the longest storage or drawing pause.
+snd_pcm_pause | Stop the sample clock while retaining the route and clock hold. The DAC is brought toward its pause level after the clock stops.
+snd_pcm_resume | Restart delivery for a paused sample stream. Clock restart can fail after the DAC has begun its transition.
+snd_pcm_stop | Stop sample delivery and attempt to release the real-time path. Retain the source until the PCM session is closed.
+snd_pcm_close | Retire the PCM stream and release resources owned by that session. Account separately for caller-owned reader and staging storage.
+snd_pcm_get_status | Obtain the current playback state and sample-delivery counters. Compare underruns with played samples when investigating clicks or repeated material.
+kres_install | Install a borrowed read adapter and its context for container I/O. Keep both live across all operations that use them.
+kres_install_mut | Install I/O and catalog-store hooks for writable containers and builds. Serialize installation with users of the previous adapter because the hooks are shared.
+kres_open | Open a backing container, check its header and prepare the catalog needed for the requested access. Use full verification when entry ordering, physical lengths and overlaps must also be checked.
+kres_create_container | Create an empty mutable container with one record for each catalog area. Choose the destination carefully because creation can truncate an existing file.
+kres_close | Attempt to flush a mutable container, close its backing and release catalog storage. Retire all borrowed resources beforehand because close invalidates the local open state even on failure.
+kres_flush | Synchronize payloads, publish the inactive catalog and synchronize the selecting header. An error can occur after in-place payload edits have already reached storage.
+kres_get | Look up a named entry and initialize a resource descriptor borrowing the open container. The access flags do not revoke the parent container’s writability.
+kres_create | Reserve space for a new named resource and insert it into the mutable catalog. Use the optional returned descriptor only after insertion succeeds.
+kres_rclose | Retire one open logical resource descriptor. The backing container remains open and pending catalog edits still require a flush.
+kres_read | Read bytes up to logical EOF through shared staging and advance the resource cursor as progress occurs. A later error can follow a copied prefix and an advanced position.
+kres_read_direct | Read directly into suitable resident or common caller storage and continue across positive short reads. On a later error, destination bytes can have changed while the logical cursor retains its old position.
+kres_write | Write at the logical cursor, growing the resource if necessary. Allocation and physical writes can partially succeed before an error becomes visible.
+kres_seek | Set a resource’s logical byte position, including positions beyond used EOF. A subsequent byte write requires the cursor at or before the used end.
+kres_resize | Change the used byte length, relocating the extent if necessary. Shrinking retains reserved capacity and clamps the cursor to the shorter extent.
+kres_reserve | Increase a writable resource’s allocation to a requested number of records. Relocation preserves its cursor and can have partial effects on failure.
+kres_read_records | Read from a resource-relative record number without moving the byte cursor. A final partial record can contribute fewer than 512 bytes.
+kres_write_records | Write complete records starting at a resource-relative record number. This can grow the allocation and used length while preserving the byte cursor.
+kres_stat | Copy the catalog metadata for a named resource. An unsuccessful lookup can report ENOENT even for an underlying lookup-storage error.
+kres_delete | Remove a name from the mutable working catalog. Its old payload extent is abandoned until compaction.
+kres_rename | Change a resource key and reposition its catalog entry when sort order changes. A failed catalog update can leave partial changes in the working store.
+kres_iter_begin | Initialize an iterator borrowing an open container at its first entry. Keep the catalog stable because enumeration has no snapshot.
+kres_iter_next | Return one and copy an entry when the iterator advances successfully. Zero signals end and a negative result signals failure.
+kres_catalog_bytes | Measure the storage required for the packed lookup cache of a sealed catalog. Use the reported byte count to provision a separate cache span.
+kres_cache_catalog | Build the sealed catalog lookup cache in caller-supplied storage. Keep its hooks, context and span alive while the container uses it.
+kres_load_begin | Set up a staged load of a nonempty resource range into contiguous caller storage. The caller must provide room for the complete destination extent.
+kres_load_step | Fill a bounded step, closing its temporary window before committing progress. On error a destination prefix can already be modified while the next step still begins at the old offset.
+kres_load_cancel | Clear a staged operation and attempt to release its prepared window. Close a separately shown view first because cancellation does not confirm successful release.
+kres_extract | Copy a named resource into a newly created or truncated destination file. Check the result before using the file because a short or failed copy can leave a prefix there.
+kres_compact | Rebuild a container into a temporary file and swap it into place through a recovery name. Verify the replacement and retain a recovery copy where interrupted or incomplete copying matters.
+kres_verify | Check header integrity, directory ordering and allocation geometry, including overlap of live extents. Verify the format inside each asset separately.
+kres_build_begin | Begin a sealed output file with an invalid header and an empty working catalog. A failed setup can leave the new file present.
+kres_build_add | Finish the preceding resource and start a named entry in the sealed builder. Choose unique keys and check the result before feeding payload bytes.
+kres_build_write | Append bytes to the current builder entry in record-sized pieces. A short final record is padded and must be the last write to that entry.
+kres_build_end | Finish the final entry, synchronize the catalog and publish the sealed header last. Check completion before distributing the file.
+kres_build_abort | Attempt to release the builder and close its output. It retains the partial file, which the caller can inspect or remove.
+kres_xload_begin | Set up a staged load into an extended object through a named DATA zone. Bound the object range and retain both object and source container through completion.
+kres_xload_show | Perform a load step and open its prepared view so the caller can inspect the delivered bytes. Use KEEP for the final step and close the shown view before another step or cancellation.
+kres_xget | Load an entire named resource through temporary DATA views into caller-selected extended storage. The request is limited by max and by the 32,767-byte positive return range.

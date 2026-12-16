@@ -1,0 +1,29 @@
+kos/console.h	Console bytes	A console may be serial or local. Query geometry and capabilities before positioning output. Flush a prompt explicitly before waiting for a reply.
+kos/key.h	Decoded keys	Preserve the full key code through dispatch. Printable bytes, extended navigation values and KEY_NONE represent different outcomes of one decoder.
+kos/mouse.h	Relative pointing input	A sample consumes relative movement. Take one sample, update position in the chosen coordinate space, then distribute button edges to interested controls.
+kos/joy.h	Controller ports	The checked read separates a refused operation from a raw input byte. Decode directions and keypad from the same observation of the intended port.
+kos/ipc.h	Namespace and typed calls	Bind once and retain the type. A CALL result is a signed protocol outcome after a successful crossing. Retire an owned handle with unbind.
+kos/fs.h	Files and directories	Use raw FILE operations when transfer counts, offsets or directory lifetime matter. A source under /system is read-only. An open card file occupies a provider context.
+klibc/stdio.h	Buffered streams	A stream owns buffering and a logical position. Check exact element counts, EOF and error indicators according to the operation. Check flush and final close on output.
+klibc/string.h	Bytes and strings	Give memory routines a proven byte extent. String functions require an accessible terminator. Use memmove when the source and destination overlap.
+klibc/fmt.h	Integer formatting	Integer conversion and field padding both consume destination bytes. Allow room for sign, padding and terminator. Check a representation against the target’s integer width.
+klibc/stdarg.h	Variable arguments	Use the supplied variable-argument macros with the target calling convention. Variadic integer arguments are subject to C’s default promotions.
+kos/process.h	Process entry and execution	The first supplied word is argv[0]. A synchronous child owns its own working image and completes before the parent resumes. Save launch refusals separately from child results.
+kos/xmem.h	Objects and active views	An object owns storage. Prepare a view to describe a span, open it for access, close to restore the preceding map and release the descriptor when finished.
+kos/seg.h	Executable segments	Query the segment ID assigned by the linked program. DATA access relies on an active view. A CODE activation has a separate return cookie and residency rules.
+kos/event.h	Deferred notifications	Registration belongs to a live handle. Establish permanent handler code and data before arming, then disarm and remove the notification before retiring either.
+kos/timer.h	Time in counts	Use unsigned subtraction on 32-bit snapshots. One count represents 25.6 microseconds. A polling wait occupies the foreground for its duration.
+kos/reader.h	Absolute-offset readers	A reader borrows its context and captures a logical size. Link kres for the two resource adapters. It supplies absolute-offset reads even when its adapter must reposition a shared file cursor.
+kos/stream.h	Measuring refills	Measure refills using a live timer. Plan with rates, periods and worst observed refill duration in the specified units. Retest with the real foreground workload.
+kos/serial.h	Exclusive serial I/O	Hold the device before using the negotiated direct ports. Timeout units assume the documented clock, and elapsed wall time includes interruptions.
+kos/rt.h	Real-time route and clock	The handler route, clock hold and clock rate have separate lifetimes. A status query reports the current owner and region without acquiring either.
+kos/diag.h	Diagnostics	Memory diagnostics name an address in the caller’s working map. The system information record adds interrupt counters and a last-source observation.
+tui.h	Text surfaces	The process owns the logical cell surface. Query its dimensions after init. A transaction groups changes for rendering, and its final flush can have partial effects.
+tui_widgets.h	Controls and dialogs	Controls borrow application-owned labels, lists and edit buffers. An input box can change its buffer even on cancellation. Shared modal saves limit nesting.
+kos/gfx.h	Display sessions	Acquire VIDEO before choosing a mode. Distinguish bitmap coordinates from the displayed page, queued commands from completion and upload byte counts from pixel widths.
+kos/kimg.h	Packed images	KIMG defines the 16-byte image header, version 1, followed by optional RGB palette triples and packed pixels. Decode the mode, dimensions and 32-bit payload size before opening an upload. The declared byte count and dimensions must agree with the chosen pixel representation.
+kos/sound.h	SOUND protocol	This header describes the SOUND provider’s frames, register writes and direct capabilities. Use the session API below when the program needs musical scheduling.
+kos/snd.h	Music and samples	Choose the engine by the data consumed at its deadline. Service reader-backed streams in the foreground. Inspect latched status alongside service return values.
+kos/kres.h	Named resources	A resource descriptor, its container and the installed I/O context have nested lifetimes. Verify structure and inner formats separately. Check commit results before announcing a save.
+kos/kres_konaos.h	Target resource adapters	Install the read adapter for sealed assets. Mutable operations need the writable adapter and a catalog store. Release retained views before freeing their backing object.
+kos.h	Standard application includes	The umbrella header supplies common base facilities. Optional interface headers and the corresponding link libraries still need to be selected by the application.

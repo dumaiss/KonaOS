@@ -1,4 +1,4 @@
-/* KonaOS native shell: the startup banner.
+/* KonaOS shell: the startup banner.
  *
  * One part of the shell like the others, drawn once before the read-run
  * loop: the text lines the canvas mock-up places on the GRAPHIC 6
@@ -148,7 +148,7 @@ static void shell_logo_blit(void)
 	(void)unbind((unsigned char)handle);
 }
 
-/* The native ABI level the running kernel reports (its system-info
+/* The ABI level the running kernel reports (its system-info
  * record), or -1 when it does not answer. */
 static int shell_abi_level(void)
 {

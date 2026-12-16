@@ -1,3 +1,7 @@
+; IRQ executive owns these fixed common reservations for kernel lifetime.
+; Geometry matches irq.h; sizes do not prove arbitrary ISR/NMI stack bounds.
+; Only explicitly installed vectors are valid entry points.
+
 ; -----------------------------------------------------------------------------
 ; Zephyr-80 IRQ/vector mapping constants (assembly visible).
 ;

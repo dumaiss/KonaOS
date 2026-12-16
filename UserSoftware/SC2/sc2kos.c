@@ -475,7 +475,7 @@ static void show_help(void)
 		"/R  Replicate range  /S  Save .ksc            /U  Unprotect cell",
 		"/Z  Clear worksheet",
 		"",
-		"Native worksheet files use the KSC1 format. Original CP/M .CAL files",
+		"worksheet files use the KSC1 format. Original CP/M .CAL files",
 		"are not accepted. Ctrl-Z or Escape cancels cell entry.",
 		"",
 		"Press any key to return."

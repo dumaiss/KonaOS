@@ -1,7 +1,7 @@
 /* KonaOS namespace acceptance: the `nsdev` synthetic publisher (test
  * artifact).
  *
- * One resident bank-6 driver whose publications give the DEVICE provider
+ * One resident driver-domain driver whose publications give the DEVICE provider
  * a second and third protocol type and a second grouping container
  * (tests/target/include/ns_test.h).  The image boots the real SIO and
  * console drivers beside it, so the table it installs is the production

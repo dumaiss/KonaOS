@@ -1,39 +1,68 @@
-; -----------------------------------------------------------------------------
-; KonaOS diagnostic port helpers (cold-half code).
-;
-; The diagnostic I/O drivers in kernel/syscall/diag.c validate the port
-; (10h-FFh; 00h-0Fh alias the memory latch and are rejected before this
-; code runs) and then call these two leaf helpers.  They touch no bank,
-; mode, stack, or interrupt state: the exact active latch is trivially
-; unchanged.  The diagnostic syscall bodies that reach them run with
-; P = 0 (the syscall gate clears the page field), so the helpers live in
-; the cold half with the rest of the syscall side (config/residency.json).
-;
-;   struct kos_diag_hw_port { uint8_t port; uint8_t value; };
-;   uint8_t kos_diag_hw_in(const struct kos_diag_hw_port *port);
-;   void    kos_diag_hw_out(const struct kos_diag_hw_port *port);
-;
-; SDCC sdcccall(1): the single 16-bit pointer argument arrives in HL;
-; the 8-bit read result is returned in A.
-; -----------------------------------------------------------------------------
+; KonaOS diagnostic port helpers in the service CODE group.
+; diag.c validates ports before these unchecked sdcccall(1) leaves.
 
 	.module diag_io
 
 	.globl _kos_diag_hw_in
 	.globl _kos_diag_hw_out
 
-	.area _WINDOW
-
-; uint8_t kos_diag_hw_in(const struct kos_diag_hw_port *port);
+	.area _SERVICES
+; ----------------------------------------------------------------------
+; Routine: _kos_diag_hw_in
+; Purpose:
+;   Sample caller-validated raw device port.
+; Entry:
+;   HL=stable two-byte request; port at +0, value unused. sdcccall(1).
+; Exit:
+;   A=input byte; flags follow Z80 IN (carry retained).
+; Preserves:
+;   HL/DE/IX/IY, alternate sets, SP and IFF.
+; Clobbers:
+;   AF/BC (B=0 ensures eight-bit port decoding).
+; Stack:
+;   CALL return word only; no temporary pushes or switch.
+; Mapping:
+;   Service view selected; no DAT change. Request remains readable.
+; Interrupts:
+;   No DI/EI; serialized diagnostic caller owns device access.
+; Errors:
+;   None checked here. Caller rejects 00h..0Fh mapper aliases.
+; Callers:
+;   kos_diag_io_in; raw read can have device side effects.
+; ----------------------------------------------------------------------
 _kos_diag_hw_in::
 	ld	c,(hl)			; port
 	ld	b,#0x00			; 8-bit port -> 00pp
 	in	a,(c)
 	ret
-
-; void kos_diag_hw_out(const struct kos_diag_hw_port *port);
+; ----------------------------------------------------------------------
+; Routine: _kos_diag_hw_out
+; Purpose:
+;   Write caller-validated device port.
+; Entry:
+;   HL=stable request, port at +0 and value at +1; sdcccall(1).
+; Exit:
+;   No result or device acknowledgment, HL advances to value byte.
+; Preserves:
+;   DE/IX/IY, alternate sets, SP and IFF.
+; Clobbers:
+;   AF/BC/HL; B=0 for eight-bit port decoding.
+; Stack:
+;   CALL return word only; no temporary pushes or switch.
+; Mapping:
+;   Service view selected; request visible, no DAT change.
+; Interrupts:
+;   No DI/EI; caller serializes port/device ownership.
+; Errors:
+;   Mapper aliases 00h..0Fh return before OUT, even if called directly.
+; Callers:
+;   kos_diag_io_out.
+; ----------------------------------------------------------------------
 _kos_diag_hw_out::
-	ld	c,(hl)			; port
+	ld	a,(hl)
+	cp	#0x10			; first non-DAT low port
+	ret	c
+	ld	c,a
 	inc	hl
 	ld	a,(hl)			; value
 	ld	b,#0x00			; 8-bit port -> 00pp

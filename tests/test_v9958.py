@@ -52,7 +52,7 @@ from maptools import (  # noqa: E402
 DRIVER_H = os.path.join(ROOT, "drivers", "v9958", "v9958_driver.h")
 DRIVER_C = os.path.join(ROOT, "drivers", "v9958", "v9958.c")
 DRIVER_ASM = os.path.join(ROOT, "drivers", "v9958", "v9958_io.asm")
-# The video core is a bank-6 driver image with three tiers -
+# The video core is a driver-domain driver image with three tiers -
 # hot (the core, the renderer and the port layer, including the display
 # reset), boot (the one-shot bring-up entry) and bulk (the font).
 PROTO_C = os.path.join(ROOT, "drivers", "v9958", "v9958_proto.c")
@@ -64,8 +64,8 @@ MANIFEST = os.path.join(ROOT, "drivers", "v9958", "v9958.json")
 PRODUCTION_SYSTEM = os.path.join(ROOT, "systems", "production.json")
 MAIN_C = os.path.join(ROOT, "kernel", "main.c")
 MAKEFILE = os.path.join(ROOT, "Makefile")
-MOD = os.path.join(ROOT, "build", "modules", "v9958.mod")
-FONT_BIN = os.path.join(ROOT, "build", "modules", "v9958-6x8.font")
+MOD = os.path.join(ROOT, "build", "sys", "modules", "v9958.mod")
+FONT_BIN = os.path.join(ROOT, "build", "sys", "modules", "v9958-6x8.font")
 MAP = os.path.join(ROOT, "build", "konaos.map")
 
 PINNED_FONT_SHA256 = (
@@ -217,7 +217,7 @@ class TestFontAsset(unittest.TestCase):
 
     def test_built_font_artifact_matches(self):
         if not os.path.exists(FONT_BIN):
-            self.skipTest("build/modules/v9958-6x8.font missing")
+            self.fail("build/modules/v9958-6x8.font missing")
         data = _read(FONT_BIN, "rb")
         self.assertEqual(len(data), 2048)
         import hashlib
@@ -230,23 +230,12 @@ class TestDriverArtifact(unittest.TestCase):
         manifest = _load_json(MANIFEST)
         self.assertEqual(manifest["name"], "v9958")
         self.assertEqual(manifest["init"], "v9958_driver_init")
-        self.assertEqual([segment["role"] for segment in manifest["segments"]],
-                         ["hot", "io", "boot", "mapped"])
-        hot, io, boot, mapped = manifest["segments"]
-        self.assertEqual(hot["image_areas"], ["_CODE"])
-        self.assertEqual(io["bss_areas"], ["_DRIVER_IO"])
-        self.assertEqual(boot["image_areas"], ["_BOOT"])
-        self.assertEqual(boot["bss_areas"], ["_BOOT_DATA"])
-        self.assertEqual(boot["entry"], "v9958_boot_entry")
-        # The mapped segment: the font pages (image) and the expansion
-        # pages (BSS), page-aligned (architecture 5.6).
-        self.assertEqual(mapped["image_areas"], ["_MAPPED"])
-        self.assertEqual(mapped["bss_areas"], ["_MAPPED_BSS"])
-        self.assertEqual(mapped["align"], 256)
-        self.assertEqual(manifest["objects"],
-                         ["v9958.rel", "v9958_io.rel", "v9958_driver.rel",
-                          "v9958_font.rel", "v9958_boot.rel",
-                          "sdcc_indirect_calls.rel"])
+        self.assertEqual(manifest["boot"], "v9958_boot_entry")
+        placement = _load_json(os.path.join(ROOT, "config", "residency.json"))["kernel"]
+        owners = placement["driver_objects"]["v9958"]
+        self.assertEqual(set(owners), {"drv_v9958", "drv_v9958_io", "drv_v9958_driver",
+                                       "drv_v9958_font", "drv_v9958_boot"})
+        self.assertEqual(placement["objects"]["drv_v9958_font"]["place"], "driver_font")
         self.assertEqual(manifest["endpoints"],
                          [{"class": 2, "instance": 0, "version": 1,
                            "dispatch": "v9958_driver_dispatch", "flags": 0,
@@ -254,43 +243,23 @@ class TestDriverArtifact(unittest.TestCase):
 
     def test_packed_container_and_the_mapped_font(self):
         if not os.path.exists(MOD):
-            self.skipTest("build/modules/v9958.mod missing; build first")
+            self.fail("build/modules/v9958.mod missing; build first")
         data = _read(MOD, "rb")
-        info = modpack.parse_container(data, "v9958.mod")
-        # The image carries its host-built publications (`/dev/video`).
-        self.assertEqual([publication["name"]
-                          for publication in info["publications"]],
-                         ["/video"])
-        self.assertGreater(info["image_size"], 0)
-        self.assertGreater(info["bss_size"], 0)
-        self.assertNotEqual(info["init_offset"], 0xFFFF)
-        hot, io, boot, mapped = info["segments"]
-        # The hot tier holds the core, the port layer and the renderer
-        # (the display reset shares the bring-up chain, 3.2); the copy
-        # buffers are the io segment, inside the driver I/O window.
-        self.assertLess(hot["image_size"], 0x4000)
-        self.assertLess(io["bss_size"], 0x4000)
-        # The mapped segment's image is the pinned font, scanline-major
-        # (tools/fontpack.py paged), and its BSS the six expansion pages;
-        # the base is page-aligned inside the mapped range.
-        self.assertEqual(mapped["image_size"], 2048)
-        self.assertEqual(mapped["bss_size"], 6 * 256)
-        self.assertEqual(mapped["base"] & 0xFF, 0)
-        self.assertGreaterEqual(mapped["base"], 0x0100)
-        self.assertLessEqual(mapped["base"] + 2048 + 6 * 256, 0x2000)
+        row = modpack.parse_bound(data, "v9958.mod")
+        self.assertEqual([name for name, *_ in row["publications"]], ["/video"])
+        self.assertNotEqual(row["init"], modpack.NO_ENTRY)
+        self.assertNotEqual(row["boot"], modpack.NO_ENTRY)
+        base = os.path.join(ROOT, "build")
+        link = _load_json(os.path.join(base, "konaos.checked.json"))
+        self.assertEqual(row["generation"], link["driver_generation"])
+        start, size, zone, _ = link["areas"]["drv_v9958_font:_DRIVER_FONT"]
+        _, expansion, same_zone, _ = link["areas"]["drv_v9958_font:_DRIVER_EXPAND"]
+        self.assertEqual((zone, same_zone, size, expansion), ("driver_font", "driver_font", 2048, 1536))
+        self.assertEqual(row["bulk_size"], size + expansion)
+        address = link["rom_load"]["driver_font"]["pages"][0] * 8192 + (start & 8191)
         asset = fontpack.parse_font(FONT_INC)
-        at = mapped["payload_offset"]
-        self.assertEqual(info["payload"][at:at + 2048],
-                         fontpack.paged(asset),
-                         "the mapped segment must carry the paged font")
-        # The boot tier is a bounded bring-up entry, not a second copy of
-        # the driver: every path reachable after boot is hot.
-        self.assertLess(boot["image_size"] + boot["bss_size"], 0x200)
-        # Host-linked: the boot entry lies inside the boot image (the
-        # flat plan carries no relocation records at all).
-        self.assertNotEqual(boot["entry"], 0xFFFF)
-        self.assertGreaterEqual(boot["entry"], boot["base"])
-        self.assertLess(boot["entry"], boot["base"] + boot["image_size"])
+        image = _read(os.path.join(base, "konaos.bin"), "rb")
+        self.assertEqual(image[address:address + size], fontpack.paged(asset))
 
     def test_system_file_and_boot_order(self):
         # The system file names the driver load order and the
@@ -314,16 +283,16 @@ class TestDriverArtifact(unittest.TestCase):
         # store carries no separate copy of it.
         self.assertNotIn("v9958-6x8.font", system["store"])
         self.assertNotIn("v9958-6x8.font", system["drivers"])
-        main = _read(MAIN_C)
+        main = _read(os.path.join(ROOT, "kernel/main_policy.c"))
         self.assertIn("driver_load_all(KOS_DRIVER_MANIFEST_NAME)", main)
 
     def test_makefile_targets_and_gates(self):
         makefile = _read(MAKEFILE)
         self.assertIn("v9958-test:", makefile)
         # One generated pack rule per selected driver.
-        self.assertIn("$(BUILD)/drivers/$(1).json", makefile)
-        self.assertIn("v9958_driver.rel", makefile)
-        self.assertIn("v9958_font.rel", makefile)
+        self.assertIn("tools/modpack.py compose", makefile)
+        self.assertIn("drv_v9958_driver", _read(os.path.join(ROOT, "config/residency.json")))
+        self.assertIn("drv_v9958_font.rel", makefile)
         self.assertIn("$(MODULES)/v9958-6x8.font", makefile)
 
 
@@ -632,23 +601,31 @@ class TestMapcheckRules(unittest.TestCase):
     def test_v9958_symbols_are_module_only(self):
         self.assertIn("_v9958_", mapcheck.STATIC_V9958_PREFIXES)
         with self.assertRaises(mapcheck.MapError):
-            mapcheck.check_symbols({}, {"_v9958_send": 0x2000})
+            mapcheck.check_symbol_exclusions({"_v9958_send": 0x2000})
         with self.assertRaises(mapcheck.MapError):
-            mapcheck.check_symbols({}, {"_v9958_module_init": 0x3000})
+            mapcheck.check_symbol_exclusions({"_v9958_module_init": 0x3000})
 
-    def test_production_map_has_no_linked_v9958_symbols(self):
-        if not os.path.exists(MAP):
-            self.skipTest("build/konaos.map missing; build first")
-        syms = {}
+    def test_linked_v9958_symbols_belong_to_declared_driver_backing(self):
+        base = os.path.dirname(MAP)
+        plan = _load_json(os.path.join(base, "placement.json"))
+        checked = _load_json(os.path.join(base, "konaos.checked.json"))
         with open(MAP) as handle:
-            for line in handle:
-                match = re.match(r"\s*([0-9A-Fa-f]{8})\s+(\S+)", line)
-                if match:
-                    syms[match.group(2)] = int(match.group(1), 16)
-        linked = [name for name in syms if name.startswith("_v9958_")]
-        self.assertEqual(linked, [],
-                         "V9958 driver symbols must not be linked into "
-                         "the kernel image: %s" % linked)
+            _, symbols = mapcheck.parse_map(handle.read())
+        linked = {name: value for name, value in symbols.items()
+                  if name.startswith("_v9958_")}
+        self.assertTrue(linked)
+        owners = set(plan["driver_owners"]["v9958"])
+        for name, address in linked.items():
+            with self.subTest(symbol=name):
+                homes = [(part.partition(":")[0], zone)
+                         for part, (start, size, zone, _) in checked["areas"].items()
+                         if start <= address < start + size]
+                self.assertEqual(len(homes), 1)
+                owner, zone = homes[0]
+                self.assertIn(owner, owners)
+                self.assertIn(zone, ("driver_ui", "driver_state", "driver_font"))
+        self.assertEqual(checked["drivers"]["v9958"]["endpoints"][0]["dispatch"],
+                         linked["_v9958_driver_dispatch"] & 0xFFFF)
 
 
 if __name__ == "__main__":

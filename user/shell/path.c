@@ -1,4 +1,4 @@
-/* KonaOS native shell: path presentation and translation.
+/* KonaOS shell: path presentation and translation.
  *
  * Shell syntax is the user's view, and the VFS never aliases: /fs is
  * shown as /, any other absolute path gains /fs in front (so /GAMES is

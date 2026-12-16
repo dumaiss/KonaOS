@@ -8,7 +8,7 @@ without executing target code:
     bulk-lane ports, register/status values, packet constants, polling
     budgets, scan/FIFO bounds, the deployed CRC-bypass mode, and the HID
     doorbell, value-identical between hardware.h and hardware.inc;
-  - drivers/include/ioc.h: native frame layout, operation order,
+  - drivers/include/ioc.h: frame layout, operation order,
     capability limits, semantic status and the transport error set;
   - the internal transport-class error codes added to errno.h;
   - the packed ioc.mod container, manifest, ROMFS entry and boot order
@@ -31,6 +31,7 @@ import os
 import re
 import sys
 import unittest
+from tests.required import require
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -53,16 +54,14 @@ IOC_PROTOCOL_H = os.path.join(ROOT, "drivers", "include", "ioc_protocol.h")
 DRIVER_H = os.path.join(ROOT, "drivers", "ioc", "ioc_driver.h")
 DRIVER_C = os.path.join(ROOT, "drivers", "ioc", "ioc.c")
 DRIVER_ASM = os.path.join(ROOT, "drivers", "ioc", "ioc_io.asm")
-# The driver is a bank-6 driver image.  The driver half owns
-# the protocol dispatch and the init entry, the boot half the lane
-# programming, and the image description lives in the driver directory.
+# The driver's protocol dispatch, init entry and lane setup use checked CODE.
 PROTO_C = os.path.join(ROOT, "drivers", "ioc", "ioc_proto.c")
 BOOT_C = os.path.join(ROOT, "drivers", "ioc", "ioc_boot.c")
 MANIFEST = os.path.join(ROOT, "drivers", "ioc", "ioc.json")
 PRODUCTION_SYSTEM = os.path.join(ROOT, "systems", "production.json")
 MAIN_C = os.path.join(ROOT, "kernel", "main.c")
 MAKEFILE = os.path.join(ROOT, "Makefile")
-MOD = os.path.join(ROOT, "build", "modules", "ioc.mod")
+MOD = os.path.join(ROOT, "build", "sys", "modules", "ioc.mod")
 MAP = os.path.join(ROOT, "build", "konaos.map")
 
 
@@ -226,12 +225,16 @@ class TestIocPlatformConstants(unittest.TestCase):
         self.assertNotEqual(first, second)
         self.assertEqual(serial_smoke.IOC_HOST_SYNC,
                          bytes((first, second)))
-        main = _read(MAIN_C)
-        self.assertIn("#if KOS_SMOKE_HOST_SYNC", main)
-        self.assertIn("KOS_SMOKE_HOST_SYNC_FIRST", main)
-        self.assertIn("KOS_SMOKE_HOST_SYNC_SECOND", main)
-        self.assertLess(main.index("kernel_host_sync_wait();"),
-                        main.index('early_console_puts("KonaOS 0.0'))
+        prepare = _read(os.path.join(ROOT, "kernel", "boot_prepare.c"))
+        self.assertIn("#if KOS_SMOKE_HOST_SYNC", prepare)
+        self.assertIn("KOS_SMOKE_HOST_SYNC_FIRST", prepare)
+        self.assertIn("KOS_SMOKE_HOST_SYNC_SECOND", prepare)
+        self.assertIn("kernel_host_sync_wait();", prepare)
+        link = _load_json(os.path.join(ROOT, "build-console-serial-selftest", "konaos.checked.json"))
+        self.assertTrue(any(root["symbol"] == "_kernel_boot_prepare" and root["context"] == "bootstrap"
+                            for root in link["roots"]))
+        self.assertTrue(any(root["symbol"] == "_kernel_main" and root["zone"] == "loader"
+                            for root in link["roots"]))
         # The images the smoke targets drive carry the flag in their
         # system file's cflags.
         for name in ("console-serial", "console-serial-missing",
@@ -362,16 +365,11 @@ class TestIocDriverArtifact(unittest.TestCase):
         manifest = _load_json(MANIFEST)
         self.assertEqual(manifest["name"], "ioc")
         self.assertEqual(manifest["init"], "ioc_driver_init")
-        roles = [segment["role"] for segment in manifest["segments"]]
-        self.assertEqual(roles, ["hot", "io", "boot"])
-        hot, io, boot = manifest["segments"]
-        self.assertEqual(hot["image_areas"], ["_CODE"])
-        self.assertEqual(io["bss_areas"], ["_DRIVER_IO"])
-        self.assertEqual(boot["image_areas"], ["_BOOT"])
-        self.assertEqual(boot["entry"], "ioc_boot_entry")
-        self.assertEqual(manifest["objects"],
-                         ["ioc.rel", "ioc_io.rel", "ioc_driver.rel",
-                          "ioc_boot.rel", "sdcc_indirect_calls.rel"])
+        self.assertEqual(manifest["boot"], "ioc_boot_entry")
+        placement = _load_json(os.path.join(ROOT, "config", "residency.json"))["kernel"]
+        self.assertEqual(set(placement["driver_objects"]["ioc"]),
+                         {"drv_ioc", "drv_ioc_io", "drv_ioc_driver", "drv_ioc_boot"})
+        self.assertEqual(placement["objects"]["drv_ioc"]["data"], ["driver_state"])
         self.assertEqual(manifest["endpoints"],
                          [{"class": 5, "instance": 0, "version": 1,
                            "dispatch": "ioc_driver_dispatch", "flags": 0,
@@ -387,8 +385,8 @@ class TestIocDriverArtifact(unittest.TestCase):
         self.assertLess(system["drivers"].index("ioc"),
                         system["drivers"].index("hid"))
         order = _read(os.path.join(ROOT, "tools", "modpack.py"))
-        self.assertIn("def cmd_plan", order)
-        main = _read(MAIN_C)
+        self.assertIn("def compose_bound", order)
+        main = _read(os.path.join(ROOT, "kernel", "main_policy.c"))
         self.assertIn("driver_load_all(KOS_DRIVER_MANIFEST_NAME)", main)
         # HID resolves its IOC dependency from the publication the driver
         # declares.
@@ -399,12 +397,8 @@ class TestIocDriverArtifact(unittest.TestCase):
     def test_makefile_targets_and_module_rule(self):
         makefile = _read(MAKEFILE)
         self.assertIn("ioc-test:", makefile)
-        # The driver set and the resolved manifests are the
-        # system file's, and one foreach emits the pack rule per driver.
-        self.assertIn("$(BUILD)/drivers/$(1).json", makefile)
-        self.assertIn("$(MODULES)/$(1).mod: $(BUILD)/drivers/$(1).json",
-                      makefile)
-        self.assertIn("ioc_driver.rel", makefile)
+        self.assertIn("tools/modpack.py compose", makefile)
+        self.assertIn("$(SYSTEM_DIR)/konaos.checked.json", makefile)
         # The declared driver set is the manifest's business: an image
         # boots the drivers its driver set lists.
         system = _load_json(PRODUCTION_SYSTEM)
@@ -412,42 +406,26 @@ class TestIocDriverArtifact(unittest.TestCase):
         self.assertNotIn("KOS_DRIVERS ?=", makefile)
         self.assertNotIn("BOOT_MODS", makefile)
 
-    def test_production_map_has_no_linked_ioc_symbols(self):
-        if not os.path.exists(MAP):
-            self.skipTest("build/konaos.map missing; build first")
-        syms = modpack_symbols(MAP)
-        # The one `_ioc_`-prefixed family the nucleus owns is the class
-        # shim that publishes the driver to a bank-7 module; the driver
-        # itself is a bank-6 image.
-        linked = [name for name in syms
-                  if name.startswith("_ioc_") and
-                  not name.startswith("_ioc" + "_shim_")]
-        self.assertEqual(linked, [],
-                         "IOC driver symbols must not be linked into "
-                         "the kernel image: %s" % linked)
-
-
-def modpack_symbols(map_path):
-    import re as _re
-    syms = {}
-    with open(map_path) as handle:
-        for line in handle:
-            match = _re.match(r"\s*([0-9A-Fa-f]{8})\s+(\S+)", line)
-            if match:
-                syms[match.group(2)] = int(match.group(1), 16)
-    return syms
+    def test_production_ioc_code_is_in_its_checked_provider(self):
+        link = _load_json(os.path.join(ROOT, "build", "konaos.checked.json"))
+        code = [entry for name, entry in link["areas"].items()
+                if name.startswith(("drv_ioc:", "drv_ioc_")) and entry[3] == "code"]
+        self.assertEqual({zone for _, _, zone, _ in code}, {"driver_file"})
+        dispatch = link["drivers"]["ioc"]["endpoints"][0]["dispatch"]
+        self.assertTrue(any((base & 0xFFFF) <= dispatch < (base & 0xFFFF) + size
+                            for base, size, _, _ in code))
 
 
 class TestMapcheckRules(unittest.TestCase):
     def test_ioc_symbols_are_module_only(self):
         self.assertIn("_ioc_", mapcheck.STATIC_IOC_PREFIXES)
         with self.assertRaises(mapcheck.MapError):
-            mapcheck.check_symbols({}, {"_ioc_ops": 0x2000})
+            mapcheck.check_symbol_exclusions({"_ioc_ops": 0x2000})
 
     def test_production_rejects_acceptance_symbols(self):
         self.assertIn("_m8", mapcheck.PRODUCTION_FORBIDDEN)
         with self.assertRaises(mapcheck.MapError):
-            mapcheck.check_symbols({}, {"_ace_ioc_selftest_result": 0x2000},
+            mapcheck.check_symbol_exclusions({"_ace_ioc_selftest_result": 0x2000},
                                    production=True)
 
 
@@ -471,7 +449,7 @@ class TestIocSourceDiscipline(unittest.TestCase):
     def test_one_channel_reset_per_lane_in_init_only(self):
         # Command lane: exactly one reset, in the boot tier's ioc_hw_init
         # (the boot segment is where the one-shot lane programming runs,
-        # through the mode-10 gate).
+        # through the syscall gate).
         self.assertEqual(self.boot.count("KOS_IOC_WR0_RESET_CHANNEL"), 1)
         hw_init = self.boot.split("void ioc_hw_init")[1].split(
             "void ioc_boot_entry")[0]
@@ -481,7 +459,7 @@ class TestIocSourceDiscipline(unittest.TestCase):
         self.assertIn("KOS_IOC_WR0_RESET_CHANNEL", self.bulk_init)
 
     def test_command_tx_ordering_is_preload_then_grant(self):
-        first_put = self.cmd_tx.index("call\tioc_put_byte")
+        first_put = self.cmd_tx.index("out\t(KOS_SIO1B_DATA),a")
         eom = self.cmd_tx.index("KOS_IOC_WR0_RESET_EOM")
         rts_on = self.cmd_tx.index("KOS_IOC_WR5_TX_RTS_ON")
         trailers = self.cmd_tx.index("KOS_IOC_SEND_TRAILER_BYTES")
@@ -567,9 +545,9 @@ class TestIocSourceDiscipline(unittest.TestCase):
         # The endpoint is declared by the image metadata; the host packer
         # assigns its number and the resident loader installs the record
         # (architecture 5.3), so no driver code registers anything.
-        self.assertIn("ipc_install_endpoint",
-                      open(os.path.join(ROOT, "kernel", "driver",
-                                        "driver_loader.c")).read())
+        with open(os.path.join(ROOT, "kernel", "driver",
+                               "driver_loader.c")) as handle:
+            self.assertIn("ipc_install_endpoint", handle.read())
         self.assertNotIn("register_ep", self.proto)
         self.assertIn("KOS_CLASS_IOC", self.proto)
         self.assertIn("KOS_PROTOCOL_VERSION", self.proto)
@@ -620,6 +598,90 @@ class TestIocSourceDiscipline(unittest.TestCase):
         # the client-visible vocabulary: commands and payload offsets).
         self.assertIn("READY/DONE bulk admission state",
                       _read(IOC_PROTOCOL_H))
+
+
+def read_fault_proof(fault, transient, enabled):
+    """Production read + existing peer fault injection. Clearing a fault on
+    LINK_SYNC models one failed transfer, not card/firmware recovery timing.
+    The recovery itself runs drivers/ioc/ioc.c:ioc_link_bringup unchanged.
+    """
+    from perf_os_sdk import Runner, PATTERN, get
+    from simcore.core import Profile
+    r = Runner('zephyr80', profile=False)
+    z = r.boot()
+    r.fresh_cache()
+    r.open_large()
+    r.seek(r.large, 0)
+    peer = z.hid
+    peer.read_fault = fault
+    since = len(peer.requests)
+    handle_request = peer._handle_request
+
+    def request(kind, seq, data):
+        if transient and kind == peer.CMD_LINK_SYNC:
+            peer.read_fault = None
+        return handle_request(kind, seq, data)
+
+    peer._handle_request = request
+    releases, last_byte = [], [z.tstates]
+    read, release, grant = peer.bulk_data_read, peer._a_rts_release, peer._a_rts_assert
+
+    def data(tstates=None):
+        out = read(tstates)
+        last_byte[0] = z.tstates
+        return out
+
+    def assert_rts():
+        last_byte[0] = z.tstates
+        grant()
+
+    def release_rts():
+        releases.append(z.tstates - last_byte[0])
+        release()
+
+    peer.bulk_data_read, peer._a_rts_release, peer._a_rts_assert = data, release_rts, assert_rts
+    prof = Profile(z, 1).attach()
+    prof.state.enabled = 1
+    result = r.call(r.large, 0, 512, 0xA000, 1, enabled=enabled)
+    prof.state.enabled = 0
+    requests = [x[0] for x in peer.requests[since:]]
+    return dict(status=result['status'], carry=result['carry'],
+                reads=requests.count(peer.CMD_FS2_READ),
+                syncs=requests.count(peer.CMD_LINK_SYNC),
+                waits=releases, worst_mask=int(prof.state.mask_worst),
+                iff=(bool(z.iff1), bool(z.iff2)),
+                data_ok=get(z, 0xA000, 512) == PATTERN[:512])
+
+
+@require(os.path.isfile(os.path.join(ROOT, 'build', 'konaos.bin')),
+                     'make builds the image')
+class TestIocReadRecovery(unittest.TestCase):
+    FAULTS = ('stall', 'no_dcd', 'header_type', 'header_seq', 'header_len', 'header_status')
+
+    def test_one_transient_fault_recovers_and_retries_once(self):
+        for fault in self.FAULTS:
+            for enabled in (False, True):
+                with self.subTest(fault=fault, enabled=enabled):
+                    out = read_fault_proof(fault, True, enabled)
+                    self.assertEqual((out['status'], out['carry'], out['syncs'], out['reads']),
+                                     (512, 0, 1, 2), out)
+                    self.assertTrue(out['data_ok'], out)
+                    self.assertEqual(out['iff'], (enabled, enabled), out)
+                    if enabled:
+                        self.assertLess(out['worst_mask'], 100_000, out)
+                    if fault in ('stall', 'no_dcd'):
+                        self.assertLess(out['waits'][0], 21_000, out)
+
+    def test_a_persistent_fault_returns_an_error_after_one_retry(self):
+        for fault in self.FAULTS:
+            for enabled in (False, True):
+                with self.subTest(fault=fault, enabled=enabled):
+                    out = read_fault_proof(fault, False, enabled)
+                    self.assertEqual((out['status'], out['carry'], out['syncs'], out['reads']),
+                                     (-10, 0, 1, 2), out)
+                    self.assertEqual(out['iff'], (enabled, enabled), out)
+                    if enabled:
+                        self.assertLess(out['worst_mask'], 100_000, out)
 
 
 if __name__ == "__main__":

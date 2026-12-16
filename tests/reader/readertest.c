@@ -264,7 +264,7 @@ int main(int argc, char **argv)
 	printf("readertest: sources alive\r\n");
 
 	/* 4: the KRES resource through the container's one handle,
-	 * with the card's two file slots free again. */
+	 * with the earlier two card file instances released. */
 	(void)fclose(file);
 	(void)close(handle);
 	kres_install(&kres_io_konaos_read, &kresread_ctx);

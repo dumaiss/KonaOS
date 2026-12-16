@@ -4,9 +4,12 @@
   "drivers": [
     "sio",
     "ioc",
+    "hid",
+    "v9958",
     "console-serial",
-    "iocfat",
-    "timer"
+    "timer",
+    "joy",
+    "iocfat"
   ],
   "boot": "/system/fs_selftest.exe",
   "after_exit": "monitor",
@@ -16,7 +19,6 @@
     "fs_child.exe",
     "events.exe",
     "far_data.exe",
-    "banks.exe",
     "known.bin",
     "iobench.exe",
     "iomix.exe",

@@ -1,36 +1,8 @@
 {
   "schema": "kos-driver-1",
   "name": "fat",
-  "objects": [
-    "ipc_fat.rel",
-    "ipc_fat_boot.rel",
-    "sdcc_indirect_calls.rel"
-  ],
+  "boot": "ipc_fat_boot",
   "init": "ipc_fat_init",
-  "segments": [
-    {
-      "role": "hot",
-      "image_areas": [
-        "_CODE"
-      ]
-    },
-    {
-      "role": "boot",
-      "image_areas": [
-        "_BOOT"
-      ],
-      "bss_areas": [
-        "_BOOT_DATA"
-      ],
-      "entry": "ipc_fat_boot"
-    },
-    {
-      "role": "io",
-      "bss_areas": [
-        "_DRIVER_IO"
-      ]
-    }
-  ],
   "endpoints": [
     {
       "class": 19,

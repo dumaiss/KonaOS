@@ -8,7 +8,7 @@ outcome program the image boots (`/system/fs_selftest.exe`):
 - with a writable card, every outcome line reports OK, the verdict carries
   the pinned check count, the nested-exec child reports its own stdout and
   the image hands the console to the monitor; the child also runs once
-  copied onto the card itself, so an exec whose path only the bank-6
+  copied onto the card itself, so an exec whose path only the driver-domain
   filesystem provider can read stays covered;
 - with no card, the program takes its card-absent branch, `/system` stays
   usable and the verdict carries the reduced count;
@@ -22,7 +22,6 @@ the store manifest and the two programs.
 Run with: `python3 -m unittest tests.test_fs_selftest_sim`.
 """
 
-import json
 import os
 import sys
 import unittest
@@ -35,7 +34,6 @@ from z80sim import IocCommandPeer
 
 IMAGE_SUBDIR = "build-fs-selftest"
 IMAGE_NAME = "konaos-fs-selftest.bin"
-PLAN = os.path.join("build-fs-selftest", "modules", "drivers.plan.json")
 
 PASS = "fs-selftest: PASS\r\n"
 FAIL = "fs-selftest: FAIL"
@@ -50,16 +48,16 @@ EXEC_STATUS = "fs-selftest: exec-status OK\r\n"
 CARD_CHECKS = 37
 ABSENT_CHECKS = 8
 
-# kernel/vfs/vfs.h: 12 handles, `owner` is 0xFF when the slot is free,
+# kernel/vfs/vfs.h: 24 handles, `owner` is 0xFF when the slot is free,
 # and the kernel pins sizeof(struct vfs_handle_entry) at 21 bytes.
 # The driver's instance (drivers/iocfat/iocfat.c, `struct iocfat_instance`)
-# opens its DRIVER_IO data: two `struct iocfat_file` slots (used, flags,
+# opens its DRIVER_IO data: four `struct iocfat_file` slots (used, flags,
 # token, generation, offset, size, the cache key and the read-ahead cue:
 # 21 bytes each), then the directory slot; `used` is each slot's first
 # byte.
 FILE_SLOT_SIZE = 21
 
-VFS_HANDLE_MAX = 12
+VFS_HANDLE_MAX = 24
 VFS_DESC_FREE = 0xFF
 VFS_DESC_STRIDE = 21
 
@@ -119,14 +117,6 @@ class FsSelftestSimBase(Replay, unittest.TestCase):
         self.run_kernel(z, [PROMPT, FAIL, "PANIC"])
         return z, z.sio_tx.decode("ascii", "replace")
 
-    def driver_base(self):
-        """Base of the driver's data areas: where the host placed its io
-        segment (DRIVER_IO, inside 8000h-BFFFh)."""
-        with open(os.path.join(ROOT, PLAN)) as handle:
-            plan = json.load(handle)
-        entry = [row for row in plan["drivers"]
-                 if row["name"] == "iocfat.mod"][0]
-        return entry["io_base"]
 
 
 class TestFsSelftestWritableCard(FsSelftestSimBase):
@@ -156,7 +146,7 @@ class TestFsSelftestWritableCard(FsSelftestSimBase):
         self.assertNotIn("fs-child: FAIL", sio)
 
         # The image then handed the console to the monitor.
-        self.assertIn("KonaOS native monitor\r\n", sio)
+        self.assertIn("KonaOS monitor\r\n", sio)
         self.assertIn(PROMPT, sio)
 
     def test_the_child_leaks_nothing_behind_it(self):
@@ -169,21 +159,26 @@ class TestFsSelftestWritableCard(FsSelftestSimBase):
         self.assertIn(EXEC_STATUS, sio)
         self.assertNotIn(FAIL, sio)
 
-        # The driver's pools: two file slots and one directory slot, all
+        # The driver's pools: four file slots and one directory slot, all
         # free once the child's leaked handles are gone.
-        base = self.driver_base()
-        bank = z.banks[6]
-        for slot in range(2):
-            self.assertEqual(bank[base + FILE_SLOT_SIZE * slot], 0,
+        base = self.syms["_iocfat"]
+        bank = lambda address: z.phys[self.driver_physical(z, address, "driver_state")]
+        for slot in range(4):
+            self.assertEqual(bank(base + FILE_SLOT_SIZE * slot), 0,
                              "driver file slot %d is still in use" % slot)
-        self.assertEqual(bank[base + 2 * FILE_SLOT_SIZE], 0,
+        self.assertEqual(bank(base + 4 * FILE_SLOT_SIZE), 0,
                          "the driver's directory slot is still in use")
 
         # The kernel's handle table: only the two standard handles the
         # running parent owns may be live.
-        table = self.syms["_vfs_handles"]
-        live = [index for index in range(VFS_HANDLE_MAX)
-                if z.bank7[table + VFS_DESC_STRIDE * index] != VFS_DESC_FREE]
+        table = self.syms["_vfs_handles"] & 0xFFFF
+        vfs = self.report(os.path.join(self.subdir, "placement.json"))["zones"]["vfs"]
+        live = []
+        for index in range(VFS_HANDLE_MAX):
+            slot, offset = divmod(table + VFS_DESC_STRIDE * index, 8192)
+            at = (vfs["pages"][vfs["slots"].index(slot)] << 13) + offset
+            if z.phys[at] != VFS_DESC_FREE:
+                live.append(index)
         self.assertEqual(len(live), 2,
                          "handle table holds %r live entries" % live)
 

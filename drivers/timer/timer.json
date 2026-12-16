@@ -1,35 +1,8 @@
 {
   "schema": "kos-driver-1",
   "name": "timer",
-  "objects": [
-    "timer.rel",
-    "timer_io.rel",
-    "timer_driver.rel",
-    "timer_boot.rel",
-    "sdcc_indirect_calls.rel"
-  ],
+  "boot": "timer_boot_entry",
   "init": "timer_driver_init",
-  "segments": [
-    {
-      "role": "hot",
-      "image_areas": [
-        "_CODE"
-      ]
-    },
-    {
-      "role": "io",
-      "bss_areas": [
-        "_DRIVER_IO"
-      ]
-    },
-    {
-      "role": "boot",
-      "image_areas": [
-        "_BOOT"
-      ],
-      "entry": "timer_boot_entry"
-    }
-  ],
   "endpoints": [
     {
       "class": 10,

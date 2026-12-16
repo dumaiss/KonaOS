@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Standalone SDK package tests.
 
-`make sdk` assembles build/kos-sdk-<version>/ (and a tarball of it) from
+`make sdk` assembles build/sys/kos-sdk-<version>/ (and a tarball of it) from
 the SDK sources, the public ABI headers and the built library.  These
 tests unpack the tarball outside the repository and pin the package:
 
@@ -18,8 +18,7 @@ tests unpack the tarball outside the repository and pin the package:
   reports `invalid argument`, the refusal SYS_EXEC maps for a malformed
   container) while the unchanged copy runs.
 
-Skipped when the packed programs or the production image have not been
-built.
+The SDK archive, packed programs and production image are required.
 """
 
 import ast
@@ -45,14 +44,14 @@ import exepack  # noqa: E402
 import pack_image  # noqa: E402
 import romfspack  # noqa: E402
 import sdkpack  # noqa: E402
-from replay import ConsoleReplay  # noqa: E402
+from replay import ProductionConsoleReplay, splice_store  # noqa: E402
 from z80sim import read_symbols  # noqa: E402
 
-BUILD = os.path.join(ROOT, "build")
+BUILD = os.path.join(ROOT, "build", "sys")
 CONFIG = os.path.join(ROOT, "config", "sdk.mk")
 ABI_HEADER = os.path.join(ROOT, "formats", "include", "exe.h")
-IMAGE = os.path.join(BUILD, "konaos.bin")
-IMAGE_MAP = os.path.join(BUILD, "konaos.map")
+IMAGE = os.path.join(ROOT, "build", "konaos.bin")
+IMAGE_MAP = os.path.join(ROOT, "build", "konaos.map")
 STORE_JSON = os.path.join(BUILD, "store.json")
 MODULES = os.path.join(BUILD, "modules")
 
@@ -73,6 +72,13 @@ BAD_ABI_NAME = "abi-probe.exe"
 # under include/abi/ where "kos/…" resolves to them (the SDK's first
 # include root, exactly like the OS tree's -I abi -I user/sdk/include).
 SDK_FILES = {
+    "tools/snd/csmc.py", "tools/snd/csm_language.py", "tools/snd/fur2ztr.py",
+    "docs/snd-sdk.md", "docs/csm-language.md", "docs/CSM-Language.md", "docs/ZTR-Format.md",
+    "examples/snd-example.h", "examples/snd-notes.c", "examples/snd-ztr-file.c",
+    "examples/snd-ztr-kres.c", "examples/snd-zvg.c", "examples/snd-notes.README.md",
+    "examples/snd-ztr-file.README.md", "examples/snd-ztr-kres.README.md",
+    "examples/snd-zvg.README.md", "examples/snd-assets/RunawayCircuit.csm",
+    "examples/snd-assets/night-market.txt", "examples/snd-assets/run-shortwaits.zvg",
     "VERSION",
     "include/kos.h",
     "include/tui.h",
@@ -130,6 +136,7 @@ SDK_FILES = {
     "tools/exeplace.py",
     "tools/ihx.py",
     "tools/kimg.py",
+    "tools/kimglz.py",
     "tools/pcmconv.py",
     "tools/exerun.py",
     "tools/kres",
@@ -150,7 +157,7 @@ SDK_FILES = {
     "examples/tui_mouse.c",
     "examples/gfx_mouse.c",
     "docs/sdk.md",
-    "docs/tui.md",
+
     "docs/exe-format.md",
 }
 
@@ -230,31 +237,9 @@ def _run_make(cwd):
     return result.stdout
 
 
-def _splice_store(image, stream):
-    """Place a ROMFS stream into a packed image (pack_image's placement).
-
-    Logical byte L goes to offset L % window of recovery page first + L /
-    window; the C000h-FFFFh half of every recovery page (the ROM-access
-    stub mirror) and the boot pages stay untouched.
-    """
-    data = bytearray(image)
-    window = pack_image.ROMFS_WINDOW_SIZE
-    for page in range(pack_image.ROMFS_FIRST_PAGE,
-                      pack_image.ROMFS_FIRST_PAGE + pack_image.ROMFS_PAGE_COUNT):
-        base = page * pack_image.PAGE_SIZE
-        data[base:base + window] = bytes([pack_image.FILL]) * window
-    logical = 0
-    while logical < len(stream):
-        page = pack_image.ROMFS_FIRST_PAGE + logical // window
-        offset = logical % window
-        chunk = min(window - offset, len(stream) - logical)
-        base = page * pack_image.PAGE_SIZE + offset
-        data[base:base + chunk] = stream[logical:logical + chunk]
-        logical += chunk
-    return bytes(data)
 
 
-class _PatchedReplay(ConsoleReplay):
+class _PatchedReplay(ProductionConsoleReplay):
     """The production image with a test store in its recovery pages."""
 
     def __init__(self, image):
@@ -309,7 +294,7 @@ class TestSdkPackage(unittest.TestCase):
         cls.version = _sdk_version()
         cls.tarball = os.path.join(BUILD, "kos-sdk-%s.tar.gz" % cls.version)
         result = subprocess.run(
-            ["make", "--no-print-directory", "sdk"], cwd=ROOT,
+            ["make", "--no-print-directory", "KOS_JOBS=1", "", "sdk"], cwd=ROOT,
             env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
                  "HOME": os.environ.get("HOME", "/tmp")},
             text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -361,7 +346,8 @@ class TestSdkPackage(unittest.TestCase):
                                                       "tui_demo", "tui_keys",
                                                       "tui_dialog",
                                                       "tui_mouse",
-                                                      "gfx_mouse"]),
+                                                      "gfx_mouse", "snd-notes", "snd-ztr-file",
+                                                      "snd-ztr-kres", "snd-zvg"]),
                                         ("tui", ["tui_sdkprobe",
                                                  "widget_sdkprobe"])):
                 workdir = os.path.join(source, directory)
@@ -376,8 +362,9 @@ class TestSdkPackage(unittest.TestCase):
                         raise AssertionError("%s was not packed" % exe)
                     fields, _geo = exepack.validate_image(
                         Path(exe).read_bytes())
-                    if fields["format_version"] != 2:
-                        raise AssertionError("%s is not a EXE v2" % exe)
+                    if fields["format_version"] != exepack.FORMAT_VERSION:
+                        raise AssertionError("%s is not the current EXE "
+                                             "format" % exe)
                     outputs[name] = exe
         except Exception as exc:
             cls.build_error = exc
@@ -388,7 +375,7 @@ class TestSdkPackage(unittest.TestCase):
     def _require_image(self):
         for path in (IMAGE, IMAGE_MAP):
             if not os.path.isfile(path):
-                self.skipTest("%s is missing; run make" % path)
+                self.fail("%s is missing; run make" % path)
 
     def _pack_test_store(self, extra):
         """The production store plus the out-of-tree programs, packed to
@@ -407,8 +394,8 @@ class TestSdkPackage(unittest.TestCase):
         return stream
 
     def _boot(self, stream):
-        replay = _PatchedReplay(_splice_store(Path(IMAGE).read_bytes(),
-                                              stream))
+        replay = _PatchedReplay(splice_store(Path(IMAGE).read_bytes(),
+                                             stream))
         z = replay.make_cpu()
         replay.boot_to_shell(z)
         return replay, z
@@ -533,6 +520,10 @@ class TestSdkPackage(unittest.TestCase):
 
     def test_version_matches_the_config_and_the_abi_header(self):
         abi = sdkpack.abi_version(_read(ABI_HEADER))
+        self.assertEqual(abi, exepack.ABI_VERSION)
+        fields, _geometry = exepack.validate_image(
+            (Path(BUILD) / "user/exetest.exe").read_bytes())
+        self.assertEqual(abi, fields["abi_version"])
         self.assertEqual(_read(os.path.join(self.tree, "VERSION")),
                          "%s abi %d\n" % (self.version, abi))
 
@@ -556,7 +547,8 @@ class TestSdkPackage(unittest.TestCase):
         program with the SDK alone; no compile or link names the OS tree."""
         self.assertEqual(sorted(self._build()),
                          ["fardata", "fardemo", "files", "gfx_mouse",
-                          "hello", "tui_demo", "tui_dialog", "tui_keys",
+                          "hello", "snd-notes", "snd-ztr-file", "snd-ztr-kres", "snd-zvg",
+                          "tui_demo", "tui_dialog", "tui_keys",
                           "tui_mouse", "tui_sdkprobe", "widget_sdkprobe"])
 
     def test_the_run_target_alone_needs_the_emulator(self):
@@ -649,8 +641,8 @@ class TestSdkPackage(unittest.TestCase):
         hello = self._build()["hello"]
         data = bytearray(Path(hello).read_bytes())
         self.assertEqual(data[0:4], b"KEX2")
-        self.assertNotEqual(data[5], 0x02)
-        data[5] = 0x02
+        self.assertNotEqual(data[5], 0xFF)
+        data[5] = 0xFF
         path = os.path.join(self.tmp, BAD_ABI_NAME)
         Path(path).write_bytes(bytes(data))
         stream = self._pack_test_store([("hello.exe", hello),
@@ -660,6 +652,59 @@ class TestSdkPackage(unittest.TestCase):
         replay.send_line(z, "/system/%s" % BAD_ABI_NAME, ABI_REFUSAL)
         refused = "".join(z.glyphs[start:])
         self.assertNotIn(GREETING, refused, "the refused EXE still ran")
+
+    def test_sound_tools_assets_examples_and_link_matrix(self):
+        """Convert with only shipped tools and run SDK-built sound examples."""
+        from tests.snd_harness import SndReplay
+        built=self._build()
+        examples=Path(self.build_copy)/'examples'
+        result=subprocess.run(['make','snd-assets'],cwd=examples,stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT,text=True)
+        self.assertEqual(result.returncode,0,result.stdout)
+        self.assertNotIn(ROOT,result.stdout)
+        assets=examples/'build/snd'
+        for song in ['RunawayCircuit.ztr','night-market.ztr']:
+            dumped=subprocess.run([sys.executable,str(Path(self.build_copy)/'tools/snd/fur2ztr.py'),
+                                   '--dump',str(assets/song)],stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+            self.assertEqual(dumped.returncode,0,dumped.stdout[-2000:])
+        kres=Path(self.build_copy)/'tools/kres'
+        container=assets/'music.kpr'
+        for args in [['create',str(container)],['import',str(container),str(assets/'night-market.ztr'),'song'],
+                     ['verify',str(container)]]:
+            subprocess.run([str(kres),*args],check=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+        cases=[('snd-notes',b'',{}),
+               ('snd-ztr-file',b' /fs/song.ztr',{'SONG.ZTR':(assets/'RunawayCircuit.ztr').read_bytes()}),
+               ('snd-ztr-file',b' /fs/song.ztr',{'SONG.ZTR':(assets/'night-market.ztr').read_bytes()}),
+               ('snd-ztr-kres',b' /fs/music.kpr song',{'MUSIC.KPR':container.read_bytes()}),
+               ('snd-zvg',b' /fs/song.zvg 2',{'SONG.ZVG':(examples/'snd-assets/run-shortwaits.zvg').read_bytes()})]
+        for name,args,files in cases:
+            replay=SndReplay();replay.setUp()
+            files=dict(files,**{'SOUND.EXE':Path(built[name]).read_bytes()})
+            z,since=replay.start(files,b'/fs/sound.exe'+args+b'\r')
+            header=exepack.parse_header(files['SOUND.EXE'])
+            replay.profiled(z,lambda z:name+': PASS' in replay.trace(z,since),
+                            budget=100_000_000,program_entry=0x100+header['entry_offset'])
+            used=0xE000-replay.profile_app_stack_min
+            self.assertLessEqual(used+8,512,name)  # IRQ PC/AF + coincident PCM NMI PC/AF reserve
+            print('SDK stack:',name,'app',used,'with asynchronous reserve',used+8)
+            self.assertTrue(any(0xe0<=port<=0xe3 for port,_value,_time in replay.collect(z,since)))
+        evidence=Path(ROOT)/'build/host/snd-sdk-evidence'
+        evidence.mkdir(parents=True,exist_ok=True)
+        for name in ['snd-notes','snd-ztr-file','snd-ztr-kres','snd-zvg']:
+            exe=Path(built[name]);report=json.loads((exe.parent/name/(name+'.report.json')).read_text())
+            self.assertLessEqual(report['image']['size']+report['bss']['size'],56064,name)
+            self.assertEqual(report['stack']['size'],512,name)
+            for suffix in ['map','report.json']:
+                shutil.copyfile(exe.parent/name/(name+'.'+suffix),evidence/(name+'.'+suffix))
+            shutil.copyfile(exe,evidence/(name+'.exe'))
+        for name in ['sndmanual','ztrmem']:
+            report=json.loads((Path(ROOT)/'build/sys/user'/name/(name+'.report.json')).read_text())
+            self.assertLessEqual(report['image']['size']+report['bss']['size'],56192,name)
+        manual=(Path(ROOT)/'build/sys/user/sndmanual/sndmanual.map').read_text()
+        for member in ['snd_phrase_parse','snd_phrase_compile','snd_phrase_play']:
+            self.assertNotIn('[ '+member+'.rel ]',manual)
+        for member in ['snd_phrase_parse','snd_phrase_compile']:
+            self.assertIn('[ '+member+'.rel ]',(evidence/'snd-notes.map').read_text())
 
 
 if __name__ == "__main__":

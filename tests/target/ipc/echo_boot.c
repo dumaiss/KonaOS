@@ -1,13 +1,5 @@
-/* KonaOS IPC acceptance: the `echo` driver's boot segment (test
- * artifact).
- *
- * Boot-tier code runs once through the mode-10 gate with Q = 6
- * (architecture 5.2, kernel/driver/driver_boot.asm), where bank 7 is
- * fully unmapped: it may touch its own bank, the common region and I/O
- * ports, and it must not call the bootstrap interface.  This one records
- * its single run in its own boot-segment BSS, which the simulator replay
- * reads back to prove the loader executed it exactly once.
- */
+/* Driver boot-tier fixture. Runs once during driver initialization and
+ * records execution in its private BSS for the replay to inspect. */
 
 #include "ipc_test.h"
 

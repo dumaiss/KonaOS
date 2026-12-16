@@ -3,7 +3,7 @@
  * Shared by the `nsdev` synthetic publisher (tests/target/ns/nsdev.c), its
  * driver manifest (tests/ns/manifests/nsdev.json), the client program
  * (tests/ns/ns.c) and the simulator replay.  It is the namespace
- * conformance protocol, never the native ABI: the object lifecycle, the
+ * conformance protocol, never the ABI: the object lifecycle, the
  * argument blocks and the FILE protocol come from abi/kos/object.h,
  * abi/kos/ipc.h and abi/kos/protocol.h, and every constant here belongs to
  * the acceptance set.
@@ -47,7 +47,7 @@
 /* The synthetic publisher's fixed reply: 'N' 'S'. */
 #define NS_MAGIC 0x4E53u
 
-/* The publication objects the manifest declares (host metadata; a bank-6
+/* The publication objects the manifest declares (host metadata; a driver-domain
  * endpoint serves one object per publication). */
 #define NS_OBJECT_KEYBOARD 1u
 #define NS_OBJECT_VIDEO    2u

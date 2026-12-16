@@ -1,4 +1,4 @@
-/* KonaOS native shell: the program's own interfaces.
+/* KonaOS shell: the program's own interfaces.
  *
  * The shell is an ordinary SDK application: it includes only "kos.h" and
  * its own headers, and every namespace call it makes is a public SDK
@@ -51,7 +51,7 @@ int shell_fscmd_target(const char *src, const char *dst, int directory,
  * and returns the positive status. */
 int shell_run_command(int argc, char **argv);
 
-/* lookup.c: the native error table (a message per KOS_E* code).  The
+/* lookup.c: the error table (a message per KOS_E* code).  The
  * returned text lives in one static buffer, so print one message per
  * call. */
 const char *shell_strerror(int code);

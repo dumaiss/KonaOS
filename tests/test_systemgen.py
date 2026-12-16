@@ -22,6 +22,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 
 import systemgen  # noqa: E402
+import kernelplace  # noqa: E402
 
 SYSTEMS = os.path.join(ROOT, "systems")
 
@@ -40,10 +41,7 @@ def driver_manifest(driver_id, **overrides):
     manifest = {
         "schema": "kos-driver-1",
         "name": driver_id,
-        "objects": ["%s.rel" % driver_id],
         "init": "%s_init" % driver_id,
-        "segments": [{"role": "hot", "image_areas": ["_CODE"]},
-                     {"role": "io", "bss_areas": ["_DRIVER_IO"]}],
         "endpoints": [{"class": 16, "instance": 0, "version": 1,
                        "dispatch": "%s_dispatch" % driver_id, "flags": 0}],
         "publishes": [],
@@ -89,6 +87,17 @@ class TreeCase(unittest.TestCase):
     def generated(self, name):
         with open(os.path.join(self.build, name), encoding="utf-8") as handle:
             return json.load(handle)
+
+    def dependencies(self, path, name):
+        system, system_name = systemgen.load_system(path)
+        selected = []
+        for item in system["drivers"]:
+            driver = os.path.basename(item)
+            source = systemgen.find_manifest(self.tmp, item)
+            manifest = systemgen.load_driver(source, driver)
+            manifest["path"] = source
+            selected.append((driver, manifest))
+        return dict(systemgen.resolve_set(system_name, selected))[name]["resolved_depends"]
 
     def boot_manifest(self):
         with open(os.path.join(self.build, "modules", "drivers.man"),
@@ -164,15 +173,13 @@ class TestDriverSelection(TreeCase):
         self.driver("shared", where=os.path.join("drivers", "console"))
         path = self.system(drivers=["shared"])
         self.assertEqual(self.run_generator(path), 0)
-        self.assertTrue(os.path.isfile(
-            os.path.join(self.build, "drivers", "shared.json")))
+        self.assertIn(b"shared.mod", self.boot_manifest())
 
     def test_resolves_a_test_only_driver_by_path(self):
         self.driver("probe", where=os.path.join("tests", "ns", "manifests"))
         path = self.system(drivers=["tests/ns/manifests/probe"])
         self.assertEqual(self.run_generator(path), 0)
-        self.assertTrue(os.path.isfile(
-            os.path.join(self.build, "drivers", "probe.json")))
+        self.assertIn(b"probe.mod", self.boot_manifest())
 
 
 class TestDependencies(TreeCase):
@@ -183,8 +190,7 @@ class TestDependencies(TreeCase):
         self.driver("hid", depends=["IOC"])
         path = self.system(drivers=["ioc", "hid"])
         self.assertEqual(self.run_generator(path), 0)
-        resolved = self.generated(os.path.join("drivers", "hid.json"))
-        self.assertEqual(resolved["depends"],
+        self.assertEqual(self.dependencies(path, "hid"),
                          [{"class": 5, "instance": 0}])
 
     def test_resolves_an_instance(self):
@@ -194,8 +200,7 @@ class TestDependencies(TreeCase):
         self.driver("app", depends=["VIDEO:1"])
         path = self.system(drivers=["video", "app"])
         self.assertEqual(self.run_generator(path), 0)
-        resolved = self.generated(os.path.join("drivers", "app.json"))
-        self.assertEqual(resolved["depends"],
+        self.assertEqual(self.dependencies(path, "app"),
                          [{"class": 2, "instance": 1}])
 
     def test_resolves_a_raw_test_class(self):
@@ -205,8 +210,7 @@ class TestDependencies(TreeCase):
         self.driver("user", endpoints=[], depends=["#16"])
         path = self.system(drivers=["echo", "user"])
         self.assertEqual(self.run_generator(path), 0)
-        resolved = self.generated(os.path.join("drivers", "user.json"))
-        self.assertEqual(resolved["depends"],
+        self.assertEqual(self.dependencies(path, "user"),
                          [{"class": 16, "instance": 0}])
 
     def test_a_missing_dependency_names_the_system_driver_and_entry(self):
@@ -234,8 +238,7 @@ class TestDependencies(TreeCase):
         self.driver("app", depends=["VIDEO?"])
         path = self.system(drivers=["app"])
         self.assertEqual(self.run_generator(path), 0)
-        resolved = self.generated(os.path.join("drivers", "app.json"))
-        self.assertEqual(resolved["depends"],
+        self.assertEqual(self.dependencies(path, "app"),
                          [{"class": 2, "instance": 0, "optional": 1}])
 
     def test_rejects_a_name_that_is_not_a_type_or_a_class(self):
@@ -330,7 +333,7 @@ class TestGeneratedFiles(TreeCase):
 
     def test_boot_manifest_holds_one_record_per_selected_driver(self):
         self.driver("one")
-        self.driver("console-two", where=os.path.join("drivers", "console"))
+        self.driver("console-two", init="console_two_init", where=os.path.join("drivers", "console"))
         path = self.system(drivers=["one", "console-two"])
         self.assertEqual(self.run_generator(path), 0)
         self.assertEqual(self.boot_manifest(),
@@ -344,16 +347,16 @@ class TestGeneratedFiles(TreeCase):
         with self.assertRaisesRegex(systemgen.SystemError, "appears twice"):
             self.run_generator(path)
 
-    def test_system_mk_carries_the_system_and_the_object_list(self):
-        self.driver("one", objects=["one.rel", "one_io.rel"])
+    def test_system_mk_carries_selection_without_a_separate_driver_object_list(self):
+        self.driver("one")
         path = self.system(drivers=["one"], cflags=["-DONE=1"])
         self.assertEqual(self.run_generator(path), 0)
         text = self.system_mk()
         self.assertIn("KOS_DRIVERS := one", text)
         self.assertIn("KOS_BOOT_PROGRAM := /system/monitor.exe", text)
         self.assertIn("KOS_SYSTEM_CFLAGS := -DONE=1", text)
-        self.assertIn("modules/one.rel", text)
-        self.assertIn("modules/one_io.rel", text)
+        self.assertNotIn("KOS_DRIVER_OBJECTS", text)
+        self.assertNotIn("modules/one.rel", text)
 
     def test_omit_image_leaves_the_name_in_the_boot_manifest(self):
         self.driver("one")
@@ -411,11 +414,9 @@ class TestTheRealSystems(unittest.TestCase):
 
     def test_production_resolves_the_console_dependencies(self):
         self.assertEqual(self.generate("production"), 0)
-        with open(os.path.join(self.tmp, "drivers",
-                               "console-v9958-hid.json"),
-                  encoding="utf-8") as handle:
-            console = json.load(handle)
-        self.assertEqual(console["depends"],
+        selected = kernelplace.load_plan(kernelplace.CONFIG, "production", system="production")
+        console = selected["driver_manifests"]["console-v9958-hid"]
+        self.assertEqual(console["resolved_depends"],
                          [{"class": 4, "instance": 0},
                           {"class": 2, "instance": 0},
                           {"class": 1, "instance": 0}])

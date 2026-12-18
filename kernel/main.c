@@ -22,6 +22,7 @@
 
 #include "kernel/ipc/ipc.h"
 #include "kernel/vfs/vfs.h"
+#include "kernel/romfs/endpoint.h"
 #include "kernel/irq/irq_private.h"
 #include "kernel/memory/pages.h"
 
@@ -57,6 +58,14 @@ void kernel_main(void)
 	 * to ROM or perform CTC shutdown in this C body.
 	 */
 	kos_event_init();
+	/*
+	 * The channel-call tables start empty (no endpoint, every channel
+	 * free) before any driver installs its endpoint row; the ROMFS FILE
+	 * endpoint is published first, so /system binds work before any
+	 * resident driver exists.
+	 */
+	ipc_core_init();
+	romfs_endpoint_install();
 	/*
 	 * The real-time interrupt's vectors before anything can raise an
 	 * NMI that is ours to serve (4.12).

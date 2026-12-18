@@ -2,7 +2,7 @@
 
 ## The namespace
 
-An application should not have to know whether the bytes it wants reside in the recovery ROM or on the SD card, nor which physical device implements its console. KonaOS provides a single naming and binding mechanism for these otherwise unrelated resources. The namespace gives the application a way to find a provider; the protocol and handle give it a way to continue working with the object after that initial lookup.
+An application should not have to know whether the bytes it wants reside in the recovery ROM or on the SD card, nor which physical device implements its console. KonaOS provides a single naming and binding mechanism for these otherwise unrelated resources. The namespace gives the application a way to find a provider; the protocol and the channel handle give it a way to continue working with the object after that initial lookup.
 
 This is deliberately not a promise that every name denotes a conventional file. A keyboard, a console and a file can all be bound by name, but the operations accepted by those objects differ. The type returned by BIND is part of the contract. An application must not send file commands to a device merely because it obtained the device through the same namespace.
 
@@ -32,13 +32,15 @@ The routing decision consumes the provider prefix. A path below `/fs` is interpr
 
 ## Provider responsibilities
 
-The router selects a provider from the path's root. Device publications associate names with typed endpoints, while grouping nodes make those names discoverable. The system provider implements read-only ROMFS file cursors inside the nucleus. The external filesystem provider owns its own open files and directories; the nucleus forwards operations to it and records the returned object ids in handle rows.
+The router selects a provider from the path's root. Device publications associate names with typed endpoints, while grouping nodes make those names discoverable. `/system` files are served by the ROMFS FILE endpoint, an ordinary provider in the loader CODE group whose open records live in that group's DATA. The external filesystem provider owns its own open files and directories. In every case the router opens the object with a nucleus call (`KFS_OP_OPEN`) and records the returned object id in a channel row.
 
-The handle table connects each process-local number to a protocol, endpoint and object. The nucleus also keeps each process's CWD, so relative names can be resolved before entering a provider. The sections below follow these bindings from creation to release and explain why routing uses fixed scratch memory across mapped-code calls.
+The channel table connects each handle to an owner, an endpoint and an object. After bind, the nucleus is not on the data path: a client's call goes from `RST 20h` straight to the endpoint. The nucleus also keeps each process's CWD, so relative names can be resolved before entering a provider. The sections below follow these bindings from creation to release and explain why routing uses fixed scratch memory across mapped-code calls.
 
 ## Paths and bindings
 
-`bind` returns an opaque process-owned handle plus actual protocol type. A handle is not a physical page, provider object id or endpoint index. CALL validates handle/structural arguments, then forwards protocol status under the [register ABI](abi.md). UNBIND performs local release; ignored provider cleanup does not make release atomic.
+`bind` returns an opaque process-owned channel handle plus the actual protocol type. A handle is not a physical page, provider object id or endpoint index. The caller then calls the channel directly with `RST 20h`; the operation and its results are the protocol's register form, described with each operation in [protocol.h](../abi/kos/protocol.h). UNBIND releases the channel; ignored provider cleanup does not make release atomic.
+
+A channel call takes `A` = handle, `B` = operation, `DE`/`HL` = arguments and, for an operation with a buffer, `IX` = the buffer and `IY` = its buffer word (length in bits 0–12, at most 4096; direction in bits 14–15: 1 IN, 2 OUT, 3 INOUT). It returns the provider's `HL`, `DE` and `BC`, or carry set with `A` = errno. The core accepts the call only when the handle's row is in range, its tag equals the handle and its owner is the running process; anything else is `EINVAL` before any provider code runs. The endpoint then runs with its own CODE pair and DATA mapped, sees the caller's process id in `A` and its own object id in `C`, and reaches the buffer only through the request token in `IX`. The core's contract and its tables are in [the channel-call core](../kernel/ipc/ipc_call.asm).
 
 Paths contain 1–127 non-NUL bytes. Canonicalization handles separators, relative CWD and dot components under [path implementation](../kernel/vfs/path.c). The [enumeration contract](#enumerating-a-namespace) describes the caller-owned cookie and output array. [Protocol definitions](../abi/kos/protocol.h) own provider operations.
 
@@ -52,25 +54,42 @@ flowchart TB
     Name --> Route["Root route"]
     Route --> Open["Provider OPEN"]
     Open --> Instance["Provider instance identity"]
-    Instance --> Handle["Handle row<br/>Owner, number, protocol, endpoint, object and flags"]
-    Handle --> Read["CALL READ uses this row"]
+    Instance --> Handle["Channel row<br/>Tag, owner, endpoint and exclusive flag, object"]
+    Handle --> Read["RST 20h READ checks this row"]
 ```
 
-Path lookup and provider OPEN happen once per bind. Each later CALL READ uses the existing handle row without repeating that prefix.
+Path lookup and provider OPEN happen once per bind. Each later READ checks the existing channel row and enters the endpoint without repeating that prefix.
 
-These identities must not be collapsed into one integer. An endpoint identifies executable dispatch code, an object identifies its provider-side instance, and a handle identifies a process's binding. The same endpoint can implement many objects. The same numerical handle can be in use simultaneously in a parent and a child, but resolves to different rows. Unbinding releases the local relationship and, where necessary, requests provider cleanup.
+These identities must not be collapsed into one integer. An endpoint identifies executable dispatch code, an object identifies its provider-side instance, and a handle identifies a process's binding. The same endpoint can implement many objects. Several channels can name the same (endpoint, object), for example a child's standard output and its parent's. Unbinding releases the local relationship and, when it removes the last channel naming that object, requests provider cleanup.
 
-A namespace operation such as STAT or RENAME, by contrast, operates on a name. It does not necessarily require the caller to maintain an open FILE object for that name. This distinction is why there are both FILE and FS protocols rather than one collection of operations all taking a file cursor.
+A namespace operation such as STAT or RENAME, by contrast, operates on a name. It does not require the caller to hold an open FILE object for that name. This distinction is why there are both FILE and FS protocols rather than one collection of operations all taking a file cursor.
+
+### Namespace operations
+
+`NS_OP` (syscall 13h) runs one name operation: `KFS_OP_MKDIR`, `RMDIR`, `UNLINK`, `RENAME` or `STAT`. Its ten-byte argument block, `struct kos_ns_op_args` in the [object ABI](../abi/kos/object.h), lives in the low window like NS_ENUM's and names the path by address and length; RENAME adds the new name and STAT adds the address of a 16-byte `struct kfs_stat`. Both names are normalized against the CWD before routing.
+
+| Name | MKDIR, RMDIR, UNLINK, RENAME | STAT |
+|---|---|---|
+| below `/system` | `EROFS` | answered from the ROMFS entry |
+| below `/fs` | forwarded to the filesystem endpoint | forwarded |
+| below `/dev` | `ENOTSUP` | `ENOTSUP` |
+| `/` | `ENOENT` | a directory record |
+
+A RENAME from `/fs` to a name outside `/fs` is `EXDEV` before any provider runs. STAT writes its record only on success; the other operations return provider status. Without a filesystem endpoint, `/fs` names are `ENODEV`. The routing is `vfs_ns_op` in the [router](../kernel/vfs/router.c).
 
 ## Process handles and CWD
 
-A single table of **24 handle rows serves the whole system**, as defined by `VFS_HANDLE_MAX` in [vfs.h](../kernel/vfs/vfs.h). Handle numbers are process-local: standard stdout/stdin are 1/2, ordinary binds begin at 3. Rows retain owner, protocol and provider identity; identical numbers in different processes identify different rows. There is no separate per-process quota: one process can occupy all 24 rows, but standard handles and suspended parents' handles all draw from that same pool. With both standard handles and no other owners, 22 rows remain for ordinary bindings. BIND reports `EMFILE` when the pool is exhausted.
+A single table of **24 channel rows serves the whole system** (`IPC_CH_ROWS` in [the channel-call layout](../kernel/ipc/ipc_layout.h)). Each row holds a tag, an owner, an endpoint with the exclusive flag, and an object. A handle is the row's tag: a generation from 1 to 7 in bits 5–7 above the row number, so no handle is below 20h and 0 never names a channel. Bind takes the first free row at or after an allocation cursor, moves the cursor past it and gives the tag the next generation, so a released and rebound row returns a different handle and the stale one is refused. A free row has owner FFh and keeps its tag.
 
-CWD has one canonical-path slot for each execution-depth owner, with four slots under `KOS_EXEC_MAX_DEPTH` in [process.h](../abi/kos/process.h). A child receives a copied CWD and fresh console bindings, not inherited FILE cursors or arbitrary parent handles. During EXEC, the loader calls `vfs_process_start`, which creates new stdout/stdin rows pointing to the current `/console` publication's endpoint and object—the same console service, not a newly created console. It does not copy the parent's rows or call provider acquisition for these standard bindings. If the publication is missing or the handle pool fills, startup can continue with absent or partial standard bindings. See [handle startup](../kernel/vfs/handles.c) and [From shell to child and back](architecture.md#5-from-shell-to-child-and-back).
+There is no per-process quota: one process can occupy all 24 rows, but standard channels and suspended parents' channels draw from the same pool. With one process holding its two standard channels, 22 rows remain for ordinary binds. BIND reports `EMFILE` when the pool is exhausted.
+
+The standard channels are created at launch and reported in the startup block (`KOS_STARTUP_STDOUT` and `KOS_STARTUP_STDIN` in [process.h](../abi/kos/process.h)); a zero byte means the channel is absent. The kernel's first process gets rows naming the `/console` publication's endpoint and object. A child gets new rows of its own naming its parent's standard objects: the same console service, not a newly created console and not the parent's handles, which the child cannot call. Standard rows do not acquire the device. If the publication is missing or the pool fills, startup continues with absent standard channels.
+
+CWD has one canonical-path slot for each execution-depth owner, with four slots under `KOS_EXEC_MAX_DEPTH` in [process.h](../abi/kos/process.h). A child receives a copied CWD and its standard channels, not inherited FILE cursors or arbitrary parent handles. See [channel startup](../kernel/vfs/handles.c) and [From shell to child and back](architecture.md#5-from-shell-to-child-and-back).
 
 ### Resolving a relative name
 
-A shell with CWD `/fs/SONGS` can open `../ART/FRAME.KIM`. Normalization produces `/fs/ART/FRAME.KIM`. The first component chooses the filesystem provider, which receives the suffix and returns its own identity for the open file. The router records that identity in a process handle row. Subsequent reads use the row without traversing the path again. Removing a handle releases that binding. A second open can have a different cursor even when it resolves to the same path.
+A shell with CWD `/fs/SONGS` can open `../ART/FRAME.KIM`. Normalization produces `/fs/ART/FRAME.KIM`. The first component chooses the filesystem provider, which receives the suffix and returns its own identity for the open file. The router records that identity in a channel row. Subsequent reads use the row without traversing the path again. Unbinding the handle releases that binding. A second open can have a different cursor even when it resolves to the same path.
 
 ### Enumerating a namespace
 
@@ -93,15 +112,36 @@ When the shell starts a child, the child begins with a copy of the shell's locat
 
 ## From bind to exit
 
-Boot validates ROMFS, clears filesystem/namespace state and installs the in-process recovery FILE endpoint before publications/drivers complete setup. Bind normalizes/resolves the path, acquires any provider object and allocates the process handle. Unbind invokes provider release where required, removes the handle's event state and clears its local row.
+Boot validates ROMFS, clears namespace state and installs the ROMFS FILE endpoint's row before publications and drivers complete setup. Bind proceeds in order:
 
-Process exit releases handles first, then residual subscriptions and CWD. Parent handles/CWD survive synchronous child execution. `/system` cursor state is nucleus-owned per bound handle; `/fs` FILE/DIR ids refer to the external provider's table. Device exclusive flags belong to handle rows and govern conflicts/release notification.
+1. Normalize the path, route it and open the object with a nucleus call to its endpoint.
+2. Apply the exclusivity rule (below): an exclusive bind of an object another channel holds exclusively is `EBUSY`.
+3. Allocate the channel row. With no row free the bind is `EMFILE` before any provider call beyond the open.
+4. For an exclusive device bind, send `KOS_OP_ACQUIRE` to the endpoint; if it refuses, the row is withdrawn.
+
+A failure after step 1 releases the opened object, so nothing is left held, and a refused bind sends no ACQUIRE or RELEASE.
+
+**Exclusivity rule.** At most one channel holds an object exclusively. An exclusive bind is refused only by another exclusive holder. Ordinary binds coexist with the holder in both directions: an ordinary bind succeeds while the object is held exclusively, and an exclusive bind succeeds while ordinary channels name the object. The device, not the namespace, gates the operations only the holder may perform.
+
+Unbind and process exit release rows the same way:
+
+1. The row's owner becomes FFh, with the tag kept.
+2. The event registrations keyed by that owner and handle are dropped. If there were any, the endpoint receives `KOS_OP_SUBSCRIBE` with `DE` = 0 (unsubscribe) for the object, whether or not other channels still name it, so an event source stops posting to a registration that no longer exists.
+3. If the endpoint declares release, it receives `KOS_OP_RELEASE` (`C` = object): with `DE` = 1 when the row was the exclusive holder, so the device can restore what the holder changed, even if ordinary channels remain; otherwise with `DE` = 0 only when no other live row names the same (endpoint, object).
+
+Exit then drops any remaining subscriptions and the CWD slot. A parent's channels and CWD survive a synchronous child's execution.
+
+`/system` open records belong to the ROMFS endpoint; `/fs` FILE and DIR ids refer to the filesystem provider's table. The exclusive flag lives in the channel row, so the exclusivity rule and the exclusive release follow the row.
+
+`NOTIFY` subscribes to events on a channel. It checks the channel row the same way the core does and sends `KOS_OP_SUBSCRIBE` to the row's endpoint as a nucleus call, without resolving a path again. An endpoint with no installed row is `ENODEV`; one that does not declare events is `ENOTSUP`.
+
+Exec opens its program the same way bind does, but holds the (endpoint, object) itself rather than in a channel row. It reads the program's segments with nucleus `READ` calls that name the child's pages directly, and releases the object whether the load succeeds or fails.
 
 ### Why the router needs fixed workspace
 
-Path normalization and provider mediation require temporary memory. A provider call can displace the caller's CODE window. A path string or saved route record in that window would become inaccessible for the duration of the call. Stable workspace in the fixed nucleus allows a normalized path to cross such a boundary.
+Path normalization and provider mediation require temporary memory. A provider call can displace the caller's CODE window. A path string or saved route record in that window would become inaccessible for the duration of the call. Stable workspace in the fixed nucleus allows a normalized path to cross such a boundary; a provider reached by a nucleus call reads a name from fixed or common memory, never from the caller's CODE window.
 
-The [workspace](../kernel/vfs/workspace.c) is one 512-byte buffer: four 128-byte path slots alias the same bytes used for data staging. Callers must finish using temporary pointers before another operation reuses those bytes. A persistent binding records provider identity in the handle table instead.
+The [workspace](../kernel/vfs/workspace.c) is one 512-byte buffer: four 128-byte path slots alias the same bytes used for data staging. Callers must finish using temporary pointers before another operation reuses those bytes. A persistent binding records provider identity in the channel table instead.
 
 Serialization is a control-flow requirement, **not a blocking workspace lock**. Ordinary calls run synchronously, and a suspended parent does not run VFS calls alongside its child. Separate CWD slots preserve process state; they do not provide separate scratch buffers. A provider callback must not re-enter the router while an outer operation still depends on that workspace: the nested call can overwrite live data rather than wait. Driver dependency calls have their own [dispatch restrictions](devices.md#restrictions-during-dispatch), which do not grant router reentrancy.
 
@@ -111,11 +151,11 @@ The optional `KOS_VFS_WS_GUARD` diagnostic panics on overlapping PATH and DATA v
 
 Routing errors and provider errors arise at different points. A missing root or incompatible object can be rejected before entering a driver. An external file operation can fail after the path resolved and the provider began processing it. The namespace cannot turn all such operations into atomic transactions; it owns the local binding and dispatch state, not the ability to reverse storage or hardware effects.
 
-Another filesystem provider would implement the FILE and FS operations appropriate to its media, including its own file instances and name operations. The root routing and handle mechanism need not know the new media's allocation scheme or transport. Applications using those protocols do not need to acquire a new vocabulary simply because the underlying storage implementation changes.
+Another filesystem provider would implement the FILE and FS operations appropriate to its media, including its own file instances and name operations. The root routing and channel mechanism need not know the new media's allocation scheme or transport. Applications using those protocols do not need to acquire a new vocabulary simply because the underlying storage implementation changes.
 
 ## Temporary and cached identities
 
-Do not retain normalized-workspace pointers across workspace release or another operation. Driver calls must preserve stable metadata across prepared CODE and DATA changes. Provider object ids, descriptors and temporary spans have their own shorter lifetimes. Fixed handle memo hits recheck owner/number/endpoint; a cached pointer does not establish permanent identity.
+Do not retain normalized-workspace pointers across workspace release or another operation. Provider calls must preserve stable metadata across prepared CODE and DATA changes. Provider object ids, request tokens and temporary spans have their own shorter lifetimes. A handle is checked against its row on every call; holding a handle does not establish permanent identity, and a row released and bound again issues a new tag.
 
 ## Routing and enumeration failures
 
@@ -131,20 +171,22 @@ Path and arithmetic limits are concrete:
 
 ## Finite tables and workspace
 
-Handle rows, CWD slots, publications, descriptors and workspace are finite independent resources. The handle pool has 24 global rows and CWD has four owner slots. The publication registry has 16 global rows (`VFS_NS_PUB_MAX`), shared by device publications and grouping nodes; publishing objects does not allocate a separate registry per process. These limits are defined in [vfs.h](../kernel/vfs/vfs.h).
+Channel rows, endpoint rows, CWD slots, publications and workspace are finite independent resources. The channel pool has 24 global rows, the endpoint table 16 rows and CWD four owner slots. The publication registry has 16 global rows (`VFS_NS_PUB_MAX`), shared by device publications and grouping nodes; publishing objects does not allocate a separate registry per process. These limits are defined in [vfs.h](../kernel/vfs/vfs.h).
 
-IPC descriptors cap a single captured buffer at 4096 bytes; application stream libraries split larger operations. Callers can use successive synchronous operations once the previous operation has finished with shared scratch memory. Nested router calls must follow the [workspace lifetime rules](#why-the-router-needs-fixed-workspace); there is no queue or lock that makes them safe automatically.
+A channel call's buffer is at most 4096 bytes; application stream libraries split larger operations. Callers can use successive synchronous operations once the previous operation has finished with shared scratch memory. Nested router calls must follow the [workspace lifetime rules](#why-the-router-needs-fixed-workspace); there is no queue or lock that makes them safe automatically.
 
 ## Implementation locator
 
 | Source | Responsibility |
 |---|---|
-| [Router](../kernel/vfs/router.c) | Root routing, enumeration, provider calls |
+| [Router](../kernel/vfs/router.c) | Root routing, open, bind, enumeration, namespace operations |
 | [Path normalization](../kernel/vfs/path.c), [workspace](../kernel/vfs/workspace.c) | Canonical paths and serialized stable storage |
-| [Handle/CWD lifecycle](../kernel/vfs/handles.c) | Process owner rows, startup and release |
+| [Channel/CWD lifecycle](../kernel/vfs/handles.c) | Channel rows, standard channels, release and exit |
+| [Channel-call core](../kernel/ipc/ipc_call.asm) | `RST 20h` admission, endpoint and channel tables, nucleus calls |
 | [Device provider](../kernel/vfs/dev.c) | Publications, grouping and exclusive ownership |
-| [Filesystem mediation](../kernel/vfs/fs.c) | Provider FILE/DIR/metadata operations |
-| [System provider](../kernel/vfs/system.c) | Read-only recovery cursor service |
+| [Filesystem mediation](../kernel/vfs/fs.c) | Opens and name operations on the filesystem endpoint |
+| [System provider](../kernel/vfs/system.c) | `/system` names, enumeration and STAT |
+| [ROMFS FILE endpoint](../kernel/romfs/endpoint.c) | Open records, READ, SEEK and META for `/system` files |
 | [Object syscall](../kernel/syscall/object.c) | Low-window validation and result channels |
 
 ## Further reading

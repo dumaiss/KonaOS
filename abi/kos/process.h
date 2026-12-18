@@ -2,7 +2,9 @@
  * process/startup ABI. Loader writes version1 raw tail
  * block0080h..00FFh in process page zero and launches with HL=0080h on
  * permanent stack. Raw bytes are transported verbatim; SDK copies tail before
- * crossings can reuse page zero, then parses it. GETINFO six-byte record uses
+ * crossings can reuse page zero, then parses it. The block's last two bytes
+ * carry the process's standard output and input channel handles (0 when the
+ * launch bound none). GETINFO six-byte record uses
  * process slot pid and physical page-zero identity. Synchronous exec nesting and
  * record layouts below are stable ABI values.
  */
@@ -14,10 +16,11 @@
 
 #define KOS_STARTUP_BASE     0x0080u /* startup block address            */
 #define KOS_STARTUP_VERSION  1u      /* block version byte               */
-#define KOS_STARTUP_TAIL_MAX 125u    /* largest accepted args_length     */
+#define KOS_STARTUP_TAIL_MAX 123u    /* largest accepted args_length     */
 
 /**
- * 128-byte startup view at0080h: version1,length<=125,raw tail plus NUL.
+ * 128-byte startup view at0080h: version1,length<=123,raw tail plus NUL,
+ * then the standard output and input channel handles at 00FEh and 00FFh.
  * Loader owns page-zero construction; program borrows until crossing can reuse
  * page zero. crt0 copies tail into permanent data before parsing. SDCC
  * layout is packed without inserted field padding; multibyte fields are
@@ -28,7 +31,13 @@ struct kos_startup {
 	uint8_t version;                              /* = 1            */
 	uint8_t length;                               /* 0..TAIL_MAX    */
 	char    tail[KOS_STARTUP_TAIL_MAX + 1u];      /* NUL-terminated */
+	uint8_t stdout_handle;                        /* channel, or 0  */
+	uint8_t stdin_handle;                         /* channel, or 0  */
 };
+
+/* Page-zero addresses of the two standard channel handles. */
+#define KOS_STARTUP_STDOUT 0x00FEu
+#define KOS_STARTUP_STDIN  0x00FFu
 
 /* SYS_GETINFO writes a six-byte v1 record at the argument block and
  * returns 6 in HL.  Record flag bit 0 is set when the parent is the
@@ -59,10 +68,12 @@ struct kos_info_record {
 #define KOS_EXEC_MAX_DEPTH 4u
 
 #if defined(__SDCC)
-_Static_assert(KOS_STARTUP_BASE + 2u + KOS_STARTUP_TAIL_MAX + 1u == 0x0100u,
+_Static_assert(KOS_STARTUP_BASE + 2u + KOS_STARTUP_TAIL_MAX + 1u + 2u == 0x0100u,
 	       "the startup block must exactly fill 0080h-00FFh");
-_Static_assert(sizeof(struct kos_startup) == 2u + KOS_STARTUP_TAIL_MAX + 1u,
+_Static_assert(sizeof(struct kos_startup) == 2u + KOS_STARTUP_TAIL_MAX + 1u + 2u,
 	       "the startup block view must match the page-zero layout");
+_Static_assert(KOS_STARTUP_BASE + __builtin_offsetof(struct kos_startup, stdout_handle) ==
+	       KOS_STARTUP_STDOUT, "the standard output handle address");
 _Static_assert(sizeof(struct kos_info_record) == KOS_GETINFO_SIZE,
 	       "getinfo record must be 6 packed bytes");
 _Static_assert(__builtin_offsetof(struct kos_info_record, page0) == 3,

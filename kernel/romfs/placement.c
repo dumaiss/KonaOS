@@ -16,14 +16,6 @@ int kos_romfs_dispatch(uint8_t selector, uint16_t argument)
 	case KOS_ROMFS_ENTRY:
 		return romfs_entry_at(request->address, request->entry,
 				      request->name_out, request->length);
-	case KOS_ROMFS_READ:
-		if (request->map == (const uint8_t *)0 && request->length != 0u &&
-		    request->address < KOS_COMMON_BASE &&
-		    (uint32_t)request->address + request->length > KOS_NUCLEUS_END) {
-			return -KOS_EINVAL;
-		}
-		return romfs_read_pages(request->entry, request->offset,
-					request->map, request->address, request->length);
 	default:
 		return -KOS_EINVAL;
 	}

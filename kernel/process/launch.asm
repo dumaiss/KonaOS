@@ -22,6 +22,8 @@
 	.globl kos_proc_gate_iff
 	.globl kos_process_return_trap
 	.globl _kos_process_page_zero_vector, _kos_process_nmi_vector
+	.globl _kos_process_rst20_vector
+	.globl kos_call_entry
 	.globl kos_rt_vector_entry
 	.globl kos_proc_cont
 	.globl kos_proc_ix
@@ -568,6 +570,14 @@ _kos_process_page_zero_vector::
 _kos_process_nmi_vector::
 	.db	0xC3
 	.dw	kos_rt_vector_entry
+
+	.area _CODE
+
+; The RST 20h channel-call template copied into each child's 0020h, kept
+; in the nucleus so common does not grow. Only the copy executes.
+_kos_process_rst20_vector::
+	.db	0xC3
+	.dw	kos_call_entry
 
 	.area _COMMON_DATA
 

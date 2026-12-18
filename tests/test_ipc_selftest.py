@@ -284,14 +284,6 @@ class TestIpcCopyPathLayout(unittest.TestCase):
                         self.assertIn(zone, ("driver_state", "driver_extension",
                                              "driver_small", "driver_cache", "driver_font"), key)
 
-    def test_descriptor_window_covers_the_common_page(self):
-        capture = read(os.path.join(ROOT, "kernel/syscall/service.c"))
-        self.assertIn("(uint32_t)request->addr + request->length > 0x10000u", capture)
-        self.assertIn("request->addr < KOS_USER_BUFFER_BASE", capture)
-        ipc = read(os.path.join(ROOT, "kernel/ipc/ipc.c"))
-        self.assertIn("kos_driver_copy", ipc)
-        self.assertIn("KOS_SERVICE_IPC_CAPTURE", ipc)
-
     def test_irqx_driver_arms_the_correction_profile(self):
         driver = read(os.path.join(CLIENT_DIR, "irqx.c"))
         header = read(os.path.join(CLIENT_DIR, "..", "include",

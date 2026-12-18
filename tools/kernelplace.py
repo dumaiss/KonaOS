@@ -1650,6 +1650,16 @@ def driver_code_operands(plan, symbols, image, starts, pointers):
                 starts.get(site - 1) == starts.get(patched - 1),
                 "VDP CODE write does not name its own expansion-page immediate")
 
+    if "_romfs_endpoint_entry" in symbols:
+        # The ROMFS endpoint row's register entry: stored only into endpoint
+        # row 15's entry word, and linked in the ROMFS provider's CODE group.
+        entry = symbols["_romfs_endpoint_entry"]
+        site = one("_romfs_endpoint_entry", owner="romfs_endpoint:")
+        operand(site, entry)
+        require(read(site - 1, 6) == b"\x21" + word("_romfs_endpoint_entry") + b"\x22" +
+                word("_ipc_ep", 15 * 8 + 4) and
+                starts[entry].zone == plan["providers"]["romfs"]["code_place"],
+                "ROMFS endpoint entry is not published in its endpoint row from its CODE group")
     trap = one("kos_process_return_trap", owner="process_launch:")
     operand(trap, symbols["kos_process_return_trap"], 0)
     expected = (bytes.fromhex("ed 7b") + word("kos_proc_stack_top") + b"\x21" +
@@ -1658,8 +1668,15 @@ def driver_code_operands(plan, symbols, image, starts, pointers):
     require(read(trap - 5, len(expected)) == expected and
             starts[symbols["kos_process_return_trap"]].zone == "common",
             "process launch does not push the common return trap on its child stack")
-    for name, vector in (("_kos_process_page_zero_vector", 0x30), ("_kos_view_vector", 0x28),
-                         ("_kos_process_nmi_vector", 0x66)):
+    vectors = [("_kos_process_page_zero_vector", 0x30), ("_kos_view_vector", 0x28),
+               ("_kos_process_nmi_vector", 0x66)]
+    if "_kos_process_rst20_vector" in symbols:
+        # The RST 20h channel-call template: a linked JP kos_call_entry.
+        rst20 = symbols["_kos_process_rst20_vector"]
+        require(read(rst20, 3) == b"\xc3" + word("kos_call_entry"),
+                "_kos_process_rst20_vector: template is not JP kos_call_entry")
+        vectors.append(("_kos_process_rst20_vector", 0x20))
+    for name, vector in vectors:
         site = one(name, owner="process_exec:")
         operand(site, symbols[name])
         expected = bytes([0x21, 3, 0, 0xE5, 0x2E, vector, 0xE5, 0xC5, 0x11]) + word(name)
@@ -1764,6 +1781,16 @@ def check_reservations(plan, extents, symbols):
     common = sum(extent.size for extent in extents.values()
                  if extent.zone == "common" and not extent.absolute)
     require(common <= limits["KOS_COMMON_CEILING"], "common areas exceed packed ceiling")
+    if "ipc_ep" in symbols:
+        # The channel tables are addressed with 8-bit offsets; the assembler
+        # proves each stays inside one page from a 256-byte aligned base
+        # (kernel/ipc/ipc_call.asm), which the link must supply.
+        require(symbols["ipc_ep"] % 256 == 0, "_IPC_TABLES does not start on a 256-byte boundary")
+    if "sr_code_frames" in symbols:
+        # SR_FRAME (kernel/memory/view_core.inc) adds 8-bit offsets to the
+        # frame base: the frame tables must not cross a 256-byte page.
+        require(symbols["sr_code_frames"] // 256 == (symbols["sr_frames_end"] - 1) // 256,
+                "_VIEW_FRAMES crosses a 256-byte page")
     stacks = {}
     for role, low, high in (
             ("driver_stack", "KOS_DRIVER_STACK_BASE", "KOS_DRIVER_STACK_TOP"),

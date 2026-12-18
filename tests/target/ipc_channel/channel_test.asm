@@ -81,7 +81,6 @@ _irq_dispatch::
 _kernel_syscall_dispatch::
 _endpoint_for::
 _ipc_invoke_endpoint::
-_ipc_call_file::
 sr_dynamic_data_retire::
 sr_cont_view::
 _panic::

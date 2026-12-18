@@ -245,19 +245,21 @@ void process_launch(const struct process_child *child)
  * stable system storage. On success write the child exit status after
  * resumption and return EXE_EXEC_OK. Translate prepare errors to
  * EXE_EXEC_ERR_ROMFS/TYPE/NOSPACE/READ, preserving granular validation codes;
- * failed preparation does not write status.
+ * failed preparation does not write status. The caller's system windows
+ * 3-4 (its CODE pair) are the same on return as on entry.
  *
  * Implementation walkthrough:
  * 1. Validate borrowed path/status pointers then prepare kernel-parent child.
  * 2. Translate preparation refusal without launching or writing status.
- * 3. Run child synchronously and publish exit status after continuation
- * restoration.
+ * 3. Save the caller's CODE pair, run the child synchronously, map the pair
+ * back and publish exit status after continuation restoration.
  */
 int process_exec(const char *path, uint16_t *status)
 {
 	struct process_child child;
 	struct kos_vfs_prepare_request request;
 	uint16_t length = 0u;
+	uint16_t code;
 	int result;
 
 	/* Phase 1: Validate borrowed path/status pointers then prepare kernel-parent
@@ -303,9 +305,13 @@ int process_exec(const char *path, uint16_t *status)
 		return EXE_EXEC_ERR_READ; /* provider read error */
 	}
 	/* Phase 3: Run child synchronously and publish exit status after continuation
-	 * restoration.
+	 * restoration. The child, or a provider it called, may leave another
+	 * CODE pair in system windows 3-4; the caller's pair is saved from the
+	 * mirror and mapped back before returning to it.
 	 */
+	code = *(const volatile uint16_t *)(KOS_DAT_SYSTEM + 3u);
 	process_launch(&child);
+	kos_map_code(code);
 	*status = process_last_status;
 	return EXE_EXEC_OK;
 }

@@ -26,6 +26,15 @@ BUILD = os.path.join(ROOT, "build")
 IMAGE = os.path.join(BUILD, "konaos.bin")
 MAP = os.path.join(BUILD, "konaos.map")
 LIMIT = 4000000
+# The ROMFS FILE endpoint's row (kernel/ipc/ipc_layout.h) and its request
+# codes (abi/kos/protocol.h, abi/kos/fs.h).
+IPC_EP_ROMFS = 15
+IPC_DIR_IN, IPC_DIR_OUT = 1, 2
+KFILE_OP_READ, KFILE_OP_SEEK = 0, 2
+KFS_OP_OPEN = 13
+KOS_OP_RELEASE = 0xFF
+KFS_O_READ = 0x01
+KFS_SEEK_SET = 0
 BOOT_LIMIT = 40000000
 
 PAGE = 0x2000
@@ -324,23 +333,43 @@ class TestRomfs(NucleusCase):
         size = int.from_bytes(raw[4:8], "little")
         return record, offset, size
 
+    def file_call(self, z, op, object_=0, de=0, hl=0, buffer=0, word=0):
+        """One nucleus call to the ROMFS FILE endpoint (kos_ipc_call with a
+        struct kos_ipc_msg in the free gate stack); returns (HL result,
+        reply DE)."""
+        msg = self.syms["kos_gate_stack"] + 0x110
+        at = common(msg)
+        z.phys[at:at + 14] = bytes([op, object_]) + b"".join(
+            (value & 0xFFFF).to_bytes(2, "little") for value in (de, hl, buffer, word, 0, 0))
+        result = self.call(z, "_kos_ipc_call", a=IPC_EP_ROMFS, de=msg)
+        return result, int.from_bytes(z.phys[at + 10:at + 12], "little")
+
     def test_reads_cross_rom_pages_and_match_the_image(self):
+        """A READ on the ROMFS FILE endpoint that crosses an 8 KiB ROM page
+        of the store returns the image's bytes."""
         z = self.to_driver_load(self.machine())
-        record, offset, size = self.lookup(z, "SHELL.EXE")
+        _record, offset, size = self.lookup(z, "SHELL.EXE")
         store = ROMFS_FIRST_PAGE * PAGE
-        # A read that crosses the next 8 KiB page boundary of the store.
         boundary = (offset // PAGE + 1) * PAGE
         at = boundary - offset - 0x80
         self.assertLess(at + 0x100, size)
-        buf = self.syms["kos_gate_stack"]
-        got = self.call(z, "_kos_romfs_read", hl=record,
-                        stack=(at & 0xFFFF, at >> 16, 0, buf, 0x100))
-        self.assertEqual(got, 0x100)
+        scratch = self.syms["kos_gate_stack"]
+        buf, seek, name = scratch, scratch + 0x120, scratch + 0x140
+        z.phys[common(name):common(name) + 10] = b"shell.exe\0"
+        handle, kind = self.file_call(z, KFS_OP_OPEN, de=KFS_O_READ, hl=name)
+        self.assertLess(handle, 0x8000, "OPEN refused")
+        z.phys[common(seek):common(seek) + 5] = bytes([KFS_SEEK_SET]) + at.to_bytes(4, "little")
+        result, position = self.file_call(z, KFILE_OP_SEEK, handle, buffer=seek,
+                                          word=(IPC_DIR_IN << 14) | 5)
+        self.assertEqual((result, position), (0, at & 0xFFFF))
+        result, _ = self.file_call(z, KFILE_OP_READ, handle, buffer=buf,
+                                   word=(IPC_DIR_OUT << 14) | 0x100)
+        self.assertEqual(result, 0x100)
         logical = offset + at
         self.assertEqual(bytes(z.phys[common(buf):common(buf) + 0x100]),
                          self.rom[store + logical:store + logical + 0x100])
-        # The copy windows hold whatever the last copy mapped; the rest of
-        # the mapping is untouched.
+        self.assertEqual(self.file_call(z, KOS_OP_RELEASE, handle)[0], 0)
+        # A nucleus call restores every window it mapped.
         self.assertEqual(fixed_entries(z), self.permanent)
         self.assertEqual(mirror(z), hardware(z))
 
@@ -387,8 +416,6 @@ class TestRomfs(NucleusCase):
             self.assertEqual(self.call(z, "_romfs_resource_read", hl=name, de=offset, stack=(buf, count)), count)
             actual = bytes(z.phys[common(buf):common(buf) + count])
             self.assertEqual(actual, payload[offset:offset + count])
-            self.assertEqual(self.call(z, "_kos_romfs_read", hl=record, stack=(offset, 0, 0, buf + 16, count)), count)
-            self.assertEqual(actual, bytes(z.phys[common(buf + 16):common(buf + 16) + count]))
         self.assertEqual(self.call(z, "_romfs_resource_read", hl=name, de=size, stack=(buf, 1)), 0xFFFE)
         self.assertEqual(self.call(z, "_romfs_resource_read", hl=name, stack=(0, 1)), 0xFFFE)
         for value, error in (("probe.exe", 0xFFFE), ("sio.mod", 0xFFFE), ("absent.bin", 0xFFFB)):

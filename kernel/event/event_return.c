@@ -79,13 +79,14 @@ void kos_event_return(void)
 
 /**
  * Under saved-IFF IRQ lock, invalidate matching (pid, handle) rows and clear
- * counters and code pointers. It leaves bank/handle/reserved and the global
- * hint untouched because owner=0 makes them inert. VFS, not this body,
- * notifies the driver of release.
+ * counters and code pointers; return how many rows matched. It leaves
+ * bank/handle/reserved and the global hint untouched because owner=0 makes
+ * them inert. VFS, not this body, tells the endpoint (unsubscribe).
  */
-void kos_event_handle_release(uint8_t pid, uint8_t handle)
+uint8_t kos_event_handle_release(uint8_t pid, uint8_t handle)
 {
 	uint8_t token = irq_arch_lock();
+	uint8_t dropped = 0u;
 	uint8_t i;
 
 	for (i = 0u; i < KOS_EVENT_MAX; ++i) {
@@ -96,9 +97,11 @@ void kos_event_handle_release(uint8_t pid, uint8_t handle)
 			kos_event_table[i].missed = 0u;
 			kos_event_table[i].handler = 0u;
 			kos_event_table[i].trampoline = 0u;
+			++dropped;
 		}
 	}
 	irq_arch_unlock(token);
+	return dropped;
 }
 
 /**

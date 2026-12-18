@@ -10,12 +10,11 @@
 
 #include "kernel/event/event.h"
 #include "kernel/ipc/ipc.h"
-#include "kernel/vfs/nucleus_policy.h"
 #include "kernel/ipc/ipc_private.h"
+#include "kernel/ipc/ipc_core.h"
 
 #include "kernel/irq/irq_private.h"
 #include "kernel/syscall/diag.h"
-#include "kernel/syscall/service.h"
 
 extern int16_t ipc_invoke(uint16_t entry, struct kos_ipc_frame *frame);
 extern int16_t ipc_invoke_here(uint16_t entry, struct kos_ipc_frame *frame);
@@ -49,16 +48,10 @@ static uint8_t ipc_bulk_saved;
 uint16_t ipc_bulk_faults;
 int16_t ipc_bulk_map(void);
 void ipc_bulk_unmap(void);
-/**
- * The staging buffer (kernel/syscall.c).
- */
-extern uint8_t kos_user_copy_staging[];
-
 
 /*
  * Frames and descriptors are bounded tables in fixed data. The endpoint table
- * holds the selected driver endpoints and the built-in FILE provider.
- * The composed production set installs ten driver endpoints and one FILE row.
+ * holds the selected driver endpoints for the driver callback path.
  */
 
 /**
@@ -79,21 +72,14 @@ struct ipc_endpoint endpoints[IPC_ENDPOINT_MAX];
  */
 uint8_t endpoint_count;
 /*
- * Each endpoint's table slot by number (index + 1; 0 = none): host numbers
- * 1..IPC_ENDPOINT_MAX, in-process numbers from IPC_EP_NUCLEUS_BASE. The two
- * kinds are installed in any order, so the slot is not the number; without the
- * map every lookup would scan.
+ * Each endpoint's table slot by number (index + 1; 0 = none) for host numbers
+ * 1..IPC_ENDPOINT_MAX. Images install in load order, so the slot is not the
+ * number; without the map every lookup would scan.
  */
 /**
  * Boot-owned host endpoint-number to row+1 map;0 denotes no direct-map answer.
  */
 uint8_t ipc_host_slot[IPC_ENDPOINT_MAX + 1u];
-/**
- * Boot-owned reserved nucleus-number to row+1 map;0 denotes no direct-map
- * answer.
- */
-uint8_t ipc_nucleus_slot[IPC_NUCLEUS_SLOTS];
-
 /**
  * Loader-owned fixed-core array of resolved endpoint numbers in manifest
  * order, unused tail zero. Overwritten for every image init; driver copies
@@ -124,13 +110,6 @@ uint8_t ipc_desc_live;
  * lookup.
  */
 static const uint8_t desc_bit[IPC_DESC_MAX] = { 1u, 2u, 4u, 8u };
-
-/**
- * Single fixed-core boundary frame for outermost nucleus calls. Its contents
- * are overwritten on every staged call; no nested shared-frame lifetime is
- * supported.
- */
-static struct kos_ipc_frame call_frame;
 
 /**
  * Serialized fixed-core dispatch depth; ipc_call_owner indices below depth
@@ -174,9 +153,7 @@ uint8_t ipc_irq_active;
 
 /**
  * The one live borrow (api_borrow): the caller bytes lent as plain memory, its
- * direction and the call level that took it; borrow_len 0 is none. call_args
- * is the syscall's argument block, which lies in the caller's page 0 too, for
- * the overlap refusal.
+ * direction and the call level that took it; borrow_len 0 is none.
  */
 static uint16_t borrow_at;
 /**
@@ -193,12 +170,6 @@ static uint8_t borrow_dir;
  * meaningful only with live borrow.
  */
 static uint8_t borrow_depth;
-/**
- * Serialized syscall argument-block address used for borrow overlap
- * exclusion;0 outside syscall object dispatch.
- */
-static uint16_t call_args;
-
 /* --- copy path helpers -------------------------------------------------- */
 
 /**
@@ -272,22 +243,6 @@ static int16_t copy_move(const struct ipc_desc *desc, uint16_t driver_addr,
 
 /* --- descriptor capture and lookup -------------------------------------- */
 
-#define desc_release_all() (ipc_desc_live = 0u)
-
-/**
- * Pass a stable foreground-stack request to the descriptor owner. Finish
- * that CODE activation before dispatch may loan the same mapper entries.
- */
-static int desc_capture(uint16_t addr, uint16_t length, uint8_t dir)
-{
-	struct ipc_capture_request request;
-
-	request.addr = addr;
-	request.length = length;
-	request.dir = dir;
-	return kos_service_invoke(KOS_SERVICE_IPC_CAPTURE, (uint16_t)&request);
-}
-
 /**
  * Return borrowed live descriptor only when id is in range and capture depth
  * is strictly below current ipc_call_depth; otherwise NULL. Its pointer expires
@@ -307,16 +262,16 @@ static struct ipc_desc *desc_lookup(uint8_t id)
 /* --- endpoint registration, lookup and dispatch -------------------------- */
 
 /**
- * Resolve nonzero endpoint number through host/nucleus slot maps with
- * stored-number confirmation, then scan unsupported or missed ranges. Return
- * stable table row or NULL. Slots need not follow endpoint number order; no
- * table mutation.
+ * Resolve nonzero endpoint number through the host slot map with
+ * stored-number confirmation, then scan a missed number. Return stable
+ * table row or NULL. Slots need not follow endpoint number order; no table
+ * mutation.
  */
 struct ipc_endpoint *endpoint_for(uint8_t handle)
 {
 	/*
-	 * The slot maps answer, confirmed by the stored number; a number outside both
-	 * ranges falls back to a scan. Every call resolves an endpoint.
+	 * The slot map answers, confirmed by the stored number; a number outside
+	 * its range falls back to a scan.
 	 */
 	struct ipc_endpoint *ep;
 	uint8_t slot = 0u;
@@ -327,9 +282,6 @@ struct ipc_endpoint *endpoint_for(uint8_t handle)
 	}
 	if (handle <= (uint8_t)IPC_ENDPOINT_MAX) {
 		slot = ipc_host_slot[handle];
-	} else if ((uint8_t)(handle - IPC_EP_NUCLEUS_BASE) <
-		   (uint8_t)IPC_NUCLEUS_SLOTS) {
-		slot = ipc_nucleus_slot[(uint8_t)(handle - IPC_EP_NUCLEUS_BASE)];
 	}
 	if (slot != 0u) {
 		ep = &endpoints[(uint8_t)(slot - 1u)];
@@ -348,26 +300,16 @@ struct ipc_endpoint *endpoint_for(uint8_t handle)
 }
 
 /**
- * Return installed flags for number, or zero when absent; zero also describes
- * an installed endpoint with no flags. Loader owns table lifetime.
+ * Return the MOD_EP_* flags of the channel-call endpoint row number, or
+ * zero when the row is empty or the number is out of range; zero also
+ * describes an installed endpoint with no flags. Loader owns table
+ * lifetime.
  */
 uint8_t ipc_endpoint_flags(uint8_t number)
 {
-	const struct ipc_endpoint *ep = endpoint_for(number);
-
-	return (ep != (const struct ipc_endpoint *)0) ? ep->flags : 0u;
+	return (number < IPC_EP_ROWS && ipc_ep[number].code3 != 0u)
+		       ? ipc_ep[number].flags : 0u;
 }
-
-/**
- * The bound instance the dispatch that is running was entered for (see the
- * in-process endpoint block below).
- */
-static uint8_t nucleus_call_handle;
-/**
- * Serialized provider object identity published immediately around object
- * dispatch; reset to 0, not an ancestor identity stack.
- */
-static uint8_t nucleus_call_object;
 
 /* The native dispatch entry in ipc_asm.asm owns these C layout assumptions. */
 _Static_assert(__builtin_offsetof(struct ipc_endpoint, flags) == 4u &&
@@ -377,8 +319,8 @@ _Static_assert(__builtin_offsetof(struct ipc_endpoint, flags) == 4u &&
 _Static_assert(__builtin_offsetof(struct kos_ipc_frame, status) == 30u &&
                sizeof(ipc_call_owner[0]) == 2u,
                "native IPC frame and owner layout");
-_Static_assert(KOS_IPC_EP_REENTRANT == 0x01u && IPC_EP_NUCLEUS == 0x80u &&
-               KOS_IPC_MAX_NESTING == 4u, "native IPC flags and depth");
+_Static_assert(KOS_IPC_EP_REENTRANT == 0x01u && KOS_IPC_MAX_NESTING == 4u,
+               "native IPC flags and depth");
 _Static_assert(KOS_EINVAL == 0x02 && KOS_EBUSY == 0x04 && KOS_ENOSPC == 0x06,
                "native IPC refusal codes");
 
@@ -420,237 +362,6 @@ int16_t ipc_invoke_endpoint(const struct ipc_endpoint *ep,
 	ipc_span_close();
 	return result;
 }
-
-/**
- * Reserve the builtin FILE row during boot. Its dispatch identity belongs
- * to the VFS CODE binding, so publication needs no captured DAT pair.
- */
-int8_t ipc_install_file_endpoint(uint8_t number)
-{
-	struct ipc_endpoint *ep;
-	uint8_t slot = (uint8_t)(number - IPC_EP_NUCLEUS_BASE);
-
-	if (endpoint_count >= IPC_ENDPOINT_MAX || slot >= IPC_NUCLEUS_SLOTS ||
-	    endpoint_for(number) != (struct ipc_endpoint *)0) {
-		return -KOS_EINVAL;
-	}
-	ep = &endpoints[endpoint_count];
-	ep->flags = IPC_EP_NUCLEUS;
-	ep->number = number;
-	ipc_nucleus_slot[slot] = ++endpoint_count;
-	return 0;
-}
-
-/** Publish a serialized, prepared VFS call owner before its nested dispatches. */
-void ipc_file_enter(struct ipc_endpoint *endpoint)
-{
-	endpoint->busy = 1u;
-	ipc_call_owner[ipc_call_depth] = endpoint;
-	++ipc_call_depth;
-}
-
-/** Retire a VFS call owner and publish its signed result in the borrowed frame. */
-int16_t ipc_file_leave(struct ipc_endpoint *endpoint, struct kos_ipc_frame *frame,
-		       int16_t result)
-{
-	--ipc_call_depth;
-	endpoint->busy = 0u;
-	frame->status = result;
-	return result;
-}
-
-/**
- * The native dispatch routes an admitted FILE endpoint here before taking
- * any driver activation or publishing driver state. The VFS route owns
- * publication, completion and the result stored in the frame.
- */
-int16_t ipc_call_file(struct ipc_endpoint *endpoint, struct kos_ipc_frame *frame)
-{
-	struct ipc_file_call request;
-
-	request.endpoint = endpoint;
-	request.frame = frame;
-	request.handle = nucleus_call_handle;
-	request.object = nucleus_call_object;
-	return kos_vfs_invoke(KOS_VFS_POLICY_FILE, (uint16_t)&request);
-}
-
-/* --- in-process (nucleus) endpoints ------------------------------------- */
-
-/*
- * ipc_call_object() writes the nucleus identity statics immediately before the
- * dispatch and the admitted FILE request copies them; every other
- * entry (a driver calling a dependency, nucleus code calling a class) leaves
- * them zero, because neither has a handle table entry.
- */
-
-/**
- * Set serialized nucleus handle/object identity around one endpoint dispatch
- * and reset both to zero afterward. Return signed status; completed invocation
- * writes frame->status, early refusal need not. Does not save an ancestor
- * identity, capture a descriptor or stage frame; caller owns visible nonnull
- * frame and outermost identity lifetime.
- */
-int16_t ipc_call_object(uint8_t endpoint, uint8_t object, uint8_t handle,
-			struct kos_ipc_frame *frame)
-{
-	int16_t result;
-
-	nucleus_call_handle = handle;
-	nucleus_call_object = object;
-	result = ipc_call_endpoint(endpoint, frame);
-	nucleus_call_handle = 0u;
-	nucleus_call_object = 0u;
-	return result;
-}
-
-/**
- * Copy length<=KOS_SYSCALL_STAGE_SIZE bytes from nucleus-owned
- * kos_user_copy_staging to live OUT descriptor at offset. Caller prevalidates
- * staging capacity and fills bytes first; api_copy validates
- * descriptor/destination range only. Return length or EBUSY/EINVAL. Shared
- * staging is serialized, not common-resident.
- */
-int16_t ipc_nucleus_copy_out(uint8_t desc, uint16_t offset, uint16_t length)
-{
-	return api_copy(desc, offset, (uint16_t)kos_user_copy_staging, length,
-			KOS_IPC_DESC_OUT);
-}
-
-/* --- nucleus-side calls -------------------------------------------------- */
-
-/**
- * Serialized outermost nucleus call: copy nonnull frame through global fixed
- * call_frame and copy reply back. Return EINVAL for NULL, otherwise endpoint
- * status and always set returned frame->status, including dispatch refusal.
- * Incoming desc is retained, not forced to NONE; descriptor-less callers
- * initialize it. No caller descriptor is captured; shared frame is not
- * nested-safe.
- */
-int16_t ipc_nucleus_call(uint8_t handle, struct kos_ipc_frame *frame)
-{
-	int16_t result;
-
-	if (frame == (struct kos_ipc_frame *)0) {
-		return -KOS_EINVAL;
-	}
-	call_frame = *frame;
-	result = ipc_call_endpoint(handle, &call_frame);
-	*frame = call_frame;
-	frame->status = result;
-	return result;
-}
-
-/**
- * Serialized outermost descriptor call. Clear global descriptor set, capture
- * addr/length/dir through the gate map, stage nonnull frame in fixed call_frame,
- * dispatch and copy result/status back, then clear descriptors. NULL/capture
- * refusal returns EINVAL before reply mutation. No live ancestor
- * descriptors/shared-frame calls may span this helper.
- *
- * Implementation walkthrough:
- * 1. Start serialized outer capture with no ancestor descriptors.
- * 2. Stage visible frame and publish captured id only after successful
- * capture.
- * 3. Clear all borrowed descriptor lifetimes after reply copy.
- */
-static int16_t ipc_nucleus_call_desc(uint8_t handle, struct kos_ipc_frame *frame,
-				     uint16_t addr, uint16_t length, uint8_t dir)
-{
-	int id;
-	int16_t result;
-
-	if (frame == (struct kos_ipc_frame *)0) {
-		return -KOS_EINVAL;
-	}
-	/*
-	 * Phase 1 — Start serialized outer capture with no ancestor descriptors.
-	 */
-	id = desc_capture(addr, length, dir);
-	if (id < 0) {
-		return id;
-	}
-	/*
-	 * Phase 2 — Stage visible frame and publish captured id only after successful
-	 * capture.
-	 */
-	call_frame = *frame;
-	call_frame.desc = (uint8_t)id;
-	result = ipc_call_endpoint(handle, &call_frame);
-	*frame = call_frame;
-	frame->status = result;
-	/*
-	 * Phase 3 — Clear all borrowed descriptor lifetimes after reply copy.
-	 */
-	desc_release_all();
-	return result;
-}
-
-/**
- * Serialized outermost FILE/provider call through borrowed stable page list
- * map (NULL means direct nucleus memory). Reject NULL frame or
- * length>KOS_IPC_DESC_MAX. Nonzero length installs OUT descriptor 0; zero
- * length retains incoming frame desc, so descriptor-less callers set NONE.
- * Stage globally, dispatch object/handle, copy reply/status back and clear
- * descriptors. No concurrent/nested shared-frame lifetime is permitted; caller
- * validates map/address extent.
- *
- * Implementation walkthrough:
- * 1. Replace global descriptor set in serialized outer context.
- * 2. Capture borrowed map only for nonempty output, retaining incoming desc at
- * zero length.
- * 3. Dispatch visible frame then copy reply before descriptor release.
- */
-int16_t ipc_nucleus_call_pages(uint8_t endpoint, uint8_t object,
-			       uint8_t handle, struct kos_ipc_frame *frame,
-			       const uint8_t *map, uint16_t addr,
-			       uint16_t length)
-{
-	int16_t result;
-
-	if (frame == (struct kos_ipc_frame *)0 || length > KOS_IPC_DESC_MAX) {
-		return -KOS_EINVAL;
-	}
-	/*
-	 * Phase 1 — Replace global descriptor set in serialized outer context.
-	 */
-	desc_release_all();
-	call_frame = *frame;
-	/*
-	 * Phase 2 — Capture borrowed map only for nonempty output, retaining incoming
-	 * desc at zero length.
-	 */
-	if (length != 0u) {
-		ipc_descs[0].dir = KOS_IPC_DESC_OUT;
-		ipc_descs[0].depth = ipc_call_depth;
-		ipc_descs[0].latch = 0u;
-		ipc_descs[0].addr = addr;
-		ipc_descs[0].length = length;
-		ipc_descs[0].map = map;
-		ipc_desc_live = desc_bit[0];
-		call_frame.desc = 0u;
-	}
-	/*
-	 * Phase 3 — Dispatch visible frame then copy reply before descriptor release.
-	 */
-	result = ipc_call_object(endpoint, object, handle, &call_frame);
-	*frame = call_frame;
-	frame->status = result;
-	desc_release_all();
-	return result;
-}
-
-/**
- * Use gate-saved caller page-zero identity to capture nonempty addr/length/dir
- * for the serialized outermost staged call. Return descriptor/endpoint status
- * and copy reply per ipc_nucleus_call_desc; no independent ownership transfer.
- */
-int16_t ipc_nucleus_call_gate(uint8_t handle, struct kos_ipc_frame *frame,
-			      uint16_t addr, uint16_t length, uint8_t dir)
-{
-	return ipc_nucleus_call_desc(handle, frame, addr, length, dir);
-}
-
 
 /* --- the driver bootstrap interface ------------------------------------ */
 
@@ -1041,9 +752,8 @@ int16_t api_bulk_map(void)
 
 /**
  * Lend nonzero descriptor subrange only from captured caller page 0 still
- * aliased at system entry 0. Reject IRQ/span/existing borrow, wrong
- * direction/identity/range and overlap of five-byte receiver prefix or data
- * with call argument block. Clamp to descriptor/page boundary, publish single
+ * aliased at system entry 0. Reject IRQ/span/existing borrow and wrong
+ * direction/identity/range. Clamp to descriptor/page boundary, publish single
  * borrow and write nonnull len only on success; return address or NULL. Borrow
  * lasts until release or taking dispatch returns; does not allocate/remap.
  *
@@ -1051,9 +761,7 @@ int16_t api_bulk_map(void)
  * 1. Exclude incompatible lifetimes and validate descriptor
  * identity/direction.
  * 2. Clamp the lent run to descriptor and caller page zero.
- * 3. Protect argument block including the receiver prefix before publishing
- * borrow.
- * 4. Commit one borrow only after every refusal check; release belongs to
+ * 3. Commit one borrow only after every refusal check; release belongs to
  * dispatch.
  */
 uint8_t *api_borrow(uint8_t id, uint16_t offset, uint16_t length,
@@ -1089,17 +797,7 @@ uint8_t *api_borrow(uint8_t id, uint16_t offset, uint16_t length,
 		length = (uint16_t)(KOS_DAT_PAGE_SIZE - at);
 	}
 	/*
-	 * Phase 3 — Protect argument block including the receiver prefix before
-	 * publishing borrow.
-	 */
-	if (call_args != 0u &&
-	    (uint16_t)(at - 5u) <
-		    (uint16_t)(call_args + sizeof(struct kos_ipc_call_args)) &&
-	    call_args < (uint16_t)(at + length)) {
-		return (uint8_t *)0;
-	}
-	/*
-	 * Phase 4 — Commit one borrow only after every refusal check; release belongs
+	 * Phase 3 — Commit one borrow only after every refusal check; release belongs
 	 * to dispatch.
 	 */
 	borrow_at = at;
@@ -1199,68 +897,4 @@ int ipc_driver_initialize(const struct ipc_endpoint_record *driver,
 	ipc_initializing = 0;
 	ipc_sr_leave(scope);
 	return status == 0u ? 0 : -KOS_EIO;
-}
-
-/**
- * Dispatch prevalidated page-zero args to resolved endpoint/object. Clear
- * descriptors, optionally capture one caller buffer, stamp frame desc and
- * expose argument address for borrow overlap checks. Descriptor refusal writes
- * args->status=EINVAL only. Completed invocation writes frame.status; endpoint
- * early refusal may not. Always write args->status after attempted dispatch,
- * reset object/borrow-argument identity and clear descriptors. Return signed
- * primary status published carry-clear by syscall; both status fields are
- * distinct.
- *
- * Implementation walkthrough:
- * 1. Discard old captures before validating optional caller buffer.
- * 2. Publish descriptor and object/argument identity before synchronous
- * dispatch.
- * 3. Clear exposed identity, write separate status and end descriptor
- * lifetime.
- */
-int16_t ipc_syscall_call_object(struct kos_ipc_call_args *args,
-				uint8_t endpoint, uint8_t object)
-{
-	uint8_t id = KOS_IPC_DESC_NONE;
-	int16_t result;
-
-	/*
-	 * Phase 1 — Discard old captures before validating optional caller buffer.
-	 */
-	if (args->length != 0u) {
-		int got = desc_capture(args->buffer, args->length, args->direction);
-
-		if (got < 0) {
-			args->status = got;
-			return got;
-		}
-		id = (uint8_t)got;
-	} else {
-		desc_release_all();
-	}
-	/*
-	 * The block is in the caller window (the syscall body checked it), which the
-	 * driver mapping shows too, so the frame is passed in place: the reply lands
-	 * where the caller reads it, with no frame copy in either direction. The
-	 * bound instance rides along as in ipc_call_object.
-	 */
-	/*
-	 * Phase 2 — Publish descriptor and object/argument identity before
-	 * synchronous dispatch.
-	 */
-	args->frame.desc = id;
-	nucleus_call_handle = args->handle;
-	nucleus_call_object = object;
-	call_args = (uint16_t)args;
-	result = ipc_call_endpoint(endpoint, &args->frame);
-	/*
-	 * Phase 3 — Clear exposed identity, write separate status and end descriptor
-	 * lifetime.
-	 */
-	call_args = 0u;
-	nucleus_call_handle = 0u;
-	nucleus_call_object = 0u;
-	args->status = result;
-	desc_release_all();
-	return result;
 }

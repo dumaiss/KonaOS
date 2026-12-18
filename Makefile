@@ -153,6 +153,8 @@ $(SYSTEM_DIR)/start.rel $(SYSTEM_DIR)/start.lst: $(SYSTEM_DIR)/boot-copies.inc $
 $(SYSTEM_DIR)/service_gate.rel $(SYSTEM_DIR)/service_gate.lst: $(SYSTEM_DIR)/bindings.inc
 $(SYSTEM_DIR)/ipc_asm.rel $(SYSTEM_DIR)/ipc_asm.lst: $(SYSTEM_DIR)/bindings.inc
 $(SYSTEM_DIR)/ipc.rel $(SYSTEM_DIR)/ipc.lst $(SYSTEM_DIR)/ipc_install.rel $(SYSTEM_DIR)/ipc_install.lst: $(SYSTEM_DIR)/driver_bindings.h
+$(SYSTEM_DIR)/romfs_endpoint.rel $(SYSTEM_DIR)/romfs_endpoint.lst: $(SYSTEM_DIR)/driver_bindings.h
+$(SYSTEM_DIR)/ipc_call.rel $(SYSTEM_DIR)/ipc_call.lst: $(SYSTEM_DIR)/kos_abi.inc
 $(SYSTEM_DIR)/drv_v9958_font.rel $(SYSTEM_DIR)/drv_v9958_font.lst: $(SYSTEM_DIR)/v9958_font_pages.inc
 $(SYSTEM_DIR)/drv_ioc_io.rel $(SYSTEM_DIR)/drv_ioc_io.lst: $(SYSTEM_DIR)/ioc_phase_build.inc
 
@@ -711,13 +713,15 @@ $(EXE_USER_ROOT)/ipc/ipc.rel $(EXE_USER_ROOT)/ipccopy/ipccopy.rel: tests/target/
 
 # Namespace acceptance programs: the client the image
 # boots (KOS_BOOT_PROGRAM=/system/ns.exe) and the child it SYS_EXECs.  Both
-# are ordinary SDK programs.
+# are SDK programs whose channel calls and output go through
+# tests/ns/nscall.asm; the client leaves 0100h-010Fh free for its NS_OP
+# argument block.
 $(eval $(call exe_program,ns,tests/ns,\
-	ns.c,STACK=256,STAGE=1,\
-	INCLUDES=tests/target/include))
+	nscall.asm nsout.c ns.c,STACK=256,STAGE=1,\
+	LOWBASE=0x0110,CODEBASE=0x016D,INCLUDES=tests/target/include))
 
 $(eval $(call exe_program,nschild,tests/ns,\
-	nschild.c,STACK=192,STAGE=1,\
+	nscall.asm nsout.c nschild.c,STACK=192,STAGE=1,\
 	INCLUDES=tests/target/include))
 
 # Deterministic malformed EXE containers (see
@@ -846,9 +850,8 @@ $(MODULES)/ipc_con_slow.rel: tests/target/ipc/con_slow.c \
 # The namespace acceptance synthetic publisher: one real
 # driver image whose /dev publications travel in the container the loader
 # reads.
-$(MODULES)/nsdev.rel: tests/target/ns/nsdev.c \
-		tests/target/include/ns_test.h drivers/include/driver.h | $(MODULES)
-	$(SDCC) $(DRV_HOT) -Itests/target/include $< -o $@
+$(MODULES)/nsdev.rel: tests/target/ns/nsdev.asm | $(MODULES)
+	$(SDASZ80) -plosgff $(KOS_ASFLAGS) -o $@ $<
 
 $(MODULES)/nsdev_boot.rel: tests/target/ns/nsdev_boot.c \
 		tests/target/include/ns_test.h drivers/include/driver.h | $(MODULES)
@@ -1122,13 +1125,19 @@ IPC_CHANNEL_TEST_LINK := -b _CODE=0x2000 -b _RCONST=0x3F00 -b _DATA=0x4000 \
 
 ipc-channel-image: $(IPC_CHANNEL_TEST_DIR)/ipc_channel_test.ihx
 
-# The errno values and the no-process pid, as assembler symbols.
-$(IPC_CHANNEL_TEST_ABI): abi/kos/errno.h kernel/include/process.h
+# The errno values, the no-process pid and the channel-call layouts
+# (kernel/ipc/ipc_layout.h, the one source the C side also compiles), as
+# assembler symbols, for the channel call (kernel/ipc/ipc_call.inc) in the
+# production and test images.
+$(IPC_CHANNEL_TEST_ABI) $(SYSTEM_DIR)/kos_abi.inc: abi/kos/errno.h kernel/include/process.h \
+		kernel/ipc/ipc_layout.h
 	@mkdir -p $(@D)
 	sed -n -E 's/^#define (KOS_E[A-Z0-9]+)[[:space:]]+(0x[0-9A-Fa-f]+)u?.*/\1 = \2/p' \
 		abi/kos/errno.h > $@.tmp
 	sed -n -E 's/^#define (PROCESS_NO_PROCESS)[[:space:]]+(0x[0-9A-Fa-f]+)u?.*/\1 = \2/p' \
 		kernel/include/process.h >> $@.tmp
+	sed -n -E 's/^#define (IPC_[A-Z0-9_]+)[[:space:]]+(0x[0-9A-Fa-f]+|[0-9]+)u?[[:space:]]*$$/\1 = \2/p' \
+		kernel/ipc/ipc_layout.h >> $@.tmp
 	mv $@.tmp $@
 
 $(IPC_CHANNEL_TEST_DIR)/channel_test.rel: tests/target/ipc_channel/channel_test.asm \

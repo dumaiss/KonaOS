@@ -2,21 +2,18 @@
  * KonaOS object and namespace syscall bodies.
  *
  * The VFS side of the object lifecycle (architecture 4.9, 4.10 and
- * 6.2): SYS_BIND, SYS_CALL, SYS_UNBIND, SYS_NS_ENUM, SYS_CHDIR and
+ * 6.2): SYS_BIND, SYS_UNBIND, SYS_NS_ENUM, SYS_NS_OP, SYS_CHDIR and
  * SYS_GETCWD.  Each body validates its complete argument block, copies the
  * caller path into the shared VFS workspace path view, normalizes it
  * against the caller's CWD and hands the canonical absolute path to the VFS
  * root router (kernel/vfs/router.c).  The namespace enumeration writes
- * entries
- * into the caller buffer window through the checked page-copy path.
+ * entries into the caller buffer window through the checked page-copy path.
  *
- * The object family runs at the outermost call level: when the resolved
- * handle names a `/fs` object, the FS provider is entered as plain C
- * (`vfs_ns_fs_call`), so the driver the provider forwards to is dispatched
- * by the IPC layer as an outermost call and runs on the driver stack
- * (architecture 4.2, 4.9).  Every other handle - a device object, the
- * in-process ROMFS FILE provider - takes the ordinary IPC path
- * (kernel/ipc/ipc.c ipc_syscall_call_object).
+ * Bind returns a channel handle; calls on it go straight to the fixed
+ * channel-call dispatcher (RST 20h, kernel/ipc/ipc_call.asm) and never
+ * enter this family.  The provider calls these bodies make (OPEN,
+ * ACQUIRE, RELEASE, the /fs namespace operations) are nucleus peer calls at
+ * the outermost level, so the provider runs on the driver stack.
  *
  * Result conventions (docs/abi.md section 6): a successful number is
  * published in HL with carry clear; every refusal is a carried KOS_E* in
@@ -24,7 +21,7 @@
  * block's path fields and the 0100h-DFFFh buffer window for `out`.
  */
 
-#include "kos/ipc.h"
+#include "kos/protocol.h"
 #include "kos/object.h"
 #include "kos/syscall.h"
 #include "kos/errno.h"
@@ -224,42 +221,66 @@ static void object_ns_enum(uint16_t block)
 }
 
 /**
- * Validate block/frame length/reserved and current pid handle. Route FS
- * endpoint directly to in-process filesystem bridge; other endpoints use
- * object IPC. Both returned integers are cast to the success result,
- * including negative transport values; only local validation uses carried
- * EINVAL. The normal IPC path also stores status in the IPC argument block,
- * separate from its frame buffer; early FS refusals need not write it. No local error
- * reinterpretation or handle transfer.
+ * SYS_NS_OP: validate the block, normalize the path (and RENAME's second
+ * path) against the caller's CWD, run the operation and, for STAT, copy the
+ * 16-byte struct kfs_stat to the caller's path2 buffer. Success publishes 0;
+ * every refusal is a carried errno and writes nothing to the caller.
+ *
+ * Implementation walkthrough:
+ * 1. Validate the block, the operation and the STAT destination.
+ * 2. Normalize both paths in the workspace path view and run the operation.
+ * 3. Copy the STAT record out through the syscall staging.
  */
-static void object_call(uint16_t block)
+static void object_ns_op(uint16_t block)
 {
-	struct kos_ipc_call_args *args = (struct kos_ipc_call_args *)block;
-	const struct vfs_handle_entry *entry;
+	struct kos_ns_op_args *args = (struct kos_ns_op_args *)block;
+	struct kfs_stat st;
+	uint8_t op;
+	int result;
 
-	if (!kos_syscall_block_ok(block, sizeof(*args)) ||
-	    args->frame_length == 0u ||
-	    args->frame_length > KOS_IPC_FRAME_SIZE ||
-	    args->reserved != 0u) {
+	/* Phase 1: block, operation, destination. */
+	if (!kos_syscall_block_ok(block, sizeof(*args)) || args->reserved != 0u ||
+	    args->op < KFS_OP_MKDIR || args->op > KFS_OP_STAT ||
+	    (args->op == KFS_OP_STAT &&
+	     !kos_syscall_buffer_ok(args->path2, (uint16_t)sizeof(st)))) {
 		kos_syscall_error(KOS_EINVAL);
 		return;
 	}
-	/*
-	 * The caller's bound handle: its entry names the endpoint and the
-	 * provider object (vfs_ns_resolve's lookup, read in place).
-	 */
-	entry = vfs_handle_find(process_current_pid(), args->handle);
-	if (entry == (const struct vfs_handle_entry *)0) {
-		kos_syscall_error(KOS_EINVAL);
+	op = args->op;
+	/* Phase 2: canonical paths, then the operation. */
+	vfs_ws_enter(VFS_WS_VIEW_PATH);
+	result = object_normalize_path(args->path, args->length);
+	if (result == 0 && op == KFS_OP_RENAME) {
+		result = kos_object_copy_path(args->path2, args->length2, VFS_WS_IN_B);
+		if (result == 0) {
+			result = vfs_path_normalize_at(vfs_cwd_for(process_current_pid()),
+						       VFS_WS_IN_B, VFS_WS_NORM_B,
+						       KOS_PATH_MAX);
+		}
+	}
+	if (result == 0) {
+		result = vfs_ns_op(op, VFS_WS_NORM_A,
+				   op == KFS_OP_RENAME ? (const char *)VFS_WS_NORM_B
+						       : (const char *)0, &st);
+	}
+	vfs_ws_leave(VFS_WS_VIEW_PATH);
+	if (result < 0) {
+		object_fail(result);
 		return;
 	}
-	if (entry->endpoint == VFS_NS_FS_ENDPOINT) {
-		kos_syscall_success((uint16_t)vfs_ns_fs_call(
-			args->handle, entry->object, args));
-		return;
+	/* Phase 3: the STAT record. */
+	if (op == KFS_OP_STAT) {
+		uint8_t i;
+
+		for (i = 0u; i < (uint8_t)sizeof(st); ++i) {
+			kos_user_copy_staging[i] = ((const uint8_t *)&st)[i];
+		}
+		if (kos_syscall_copy_to_caller(args->path2, (uint16_t)sizeof(st)) != 0u) {
+			kos_syscall_error(KOS_EFAULT);
+			return;
+		}
 	}
-	kos_syscall_success((uint16_t)ipc_syscall_call_object(
-		args, entry->endpoint, entry->object));
+	kos_syscall_success(0);
 }
 
 /**
@@ -372,9 +393,6 @@ void kos_object_dispatch(uint8_t number, uint16_t block)
 	case KOS_SYSCALL_BIND:
 		object_bind(block);
 		return;
-	case KOS_SYSCALL_CALL:
-		object_call(block);
-		return;
 	case KOS_SYSCALL_UNBIND:
 		object_unbind(block);
 		return;
@@ -386,6 +404,9 @@ void kos_object_dispatch(uint8_t number, uint16_t block)
 		return;
 	case KOS_SYSCALL_GETCWD:
 		object_getcwd(block);
+		return;
+	case KOS_SYSCALL_NS_OP:
+		object_ns_op(block);
 		return;
 	/* Phase 3: Publish ENOSYS for numbers outside the assigned family, preserving
 	 * ordinary gate return.

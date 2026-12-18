@@ -236,115 +236,41 @@ int vfs_ns_install_publication(const char *name, uint8_t type, uint8_t number,
 	return ns_pub_add(name, length, type, number, object, 0u);
 }
 
-/* --- bind and release ---------------------------------------------------- */
+/* --- open --------------------------------------------------------------- */
 
 /**
- * Attempt descriptor-less KOS_OP_RELEASE naming endpoint/object and exclusive
- * flag; ignore status. Caller checks MOD_EP_RELEASE before calling when
- * required; this function itself does not enforce declaration. No guaranteed
- * acknowledgment; frame local, provider identity remains caller-owned until
- * row cleanup.
- */
-void vfs_device_notify_release(uint8_t endpoint, uint8_t object,
-			       uint8_t exclusive)
-{
-	struct kos_ipc_frame frame;
-
-	frame.op = KOS_OP_RELEASE;
-	frame.flags = 0u;
-	frame.desc = KOS_IPC_DESC_NONE;
-	frame.arg0 = object;
-	frame.arg1 = exclusive;
-	(void)ipc_nucleus_call(endpoint, &frame);
-}
-
-/**
- * Request exclusive acquisition of endpoint/object using descriptor-less
- * synchronous IPC; return provider status unchanged. No handle publication
- * occurs here.
- */
-static int vfs_device_acquire(uint8_t endpoint, uint8_t object)
-{
-	struct kos_ipc_frame frame;
-
-	frame.op = KOS_OP_ACQUIRE;
-	frame.flags = 0u;
-	frame.desc = KOS_IPC_DESC_NONE;
-	frame.arg0 = object;
-	frame.arg1 = 0u;
-	return ipc_nucleus_call(endpoint, &frame);
-}
-
-/**
- * Bind provider-relative rel for pid with only EXCLUSIVE flag. Return handle
- * and set nonnull type on success; EINVAL bad flags, EISDIR root/container,
- * ENOENT missing, ENOTSUP unsupported hold, EMFILE pool full, or acquisition
- * status. Reserve row before acquire and release it on refusal; successful
- * handle owns release notification.
- *
  * Implementation walkthrough:
- * 1. Reserve global row before fallible exclusive acquisition.
- * 2. Acquire provider ownership or release reserved row on refusal.
- * 3. Commit endpoint/object/flags and type output only after success.
+ * 1. DEVICE binds define one flag, KOS_BIND_EXCLUSIVE.
+ * 2. The name must be a published object, not the root or a group.
+ * 3. An exclusive hold needs an endpoint that declares release, so the hold
+ *    ends when its channel goes.
  */
-int vfs_device_bind(uint8_t pid, const char *rel, uint16_t flags,
-			  uint8_t *type)
+int vfs_device_open(const char *rel, uint16_t flags, struct vfs_open *out)
 {
-	const struct vfs_ns_publication *pub = vfs_pub_find(rel);
-	struct vfs_handle_entry *entry;
-	const uint16_t defined = (uint16_t)KOS_BIND_EXCLUSIVE;
-	uint8_t exclusive = (uint8_t)((flags & defined) != 0u ? 1u : 0u);
+	const struct vfs_ns_publication *pub;
 
-	if ((flags & (uint16_t)~defined) != 0u) {
-		return -KOS_EINVAL; /* DEVICE binds define one flag */
+	/* Phase 1: flags. */
+	if ((flags & (uint16_t)~(uint16_t)KOS_BIND_EXCLUSIVE) != 0u) {
+		return -KOS_EINVAL;
 	}
+	/* Phase 2: a published object. */
+	pub = vfs_pub_find(rel);
 	if (pub == (const struct vfs_ns_publication *)0) {
-		if (rel[0] == '\0') {
-			return -KOS_EISDIR; /* `/dev` itself */
-		}
-		return -KOS_ENOENT;
+		return rel[0] == '\0' ? -KOS_EISDIR : -KOS_ENOENT;
 	}
 	if (pub->flags != 0u) {
 		return -KOS_EISDIR; /* a grouping entry, not an object */
 	}
-	if (exclusive != 0u) {
-		if ((ipc_endpoint_flags(pub->number) & MOD_EP_RELEASE) ==
-		    0u) {
-			/*
-			 * The endpoint declares no exclusive support: only a driver that restores
-			 * the device needs one.
-			 */
-			return -KOS_ENOTSUP;
-		}
+	/* Phase 3: exclusive support. */
+	if ((flags & KOS_BIND_EXCLUSIVE) != 0u &&
+	    (ipc_endpoint_flags(pub->number) & MOD_EP_RELEASE) == 0u) {
+		return -KOS_ENOTSUP;
 	}
-	/*
-	 * Phase 1 — Reserve global row before fallible exclusive acquisition.
-	 */
-	entry = vfs_handle_alloc(pid, KOS_HANDLE_FIRST_BOUND);
-	if (entry == (struct vfs_handle_entry *)0) {
-		return -KOS_EMFILE;
-	}
-	/*
-	 * Phase 2 — Acquire provider ownership or release reserved row on refusal.
-	 */
-	if (exclusive != 0u) {
-		int result = vfs_device_acquire(pub->number, pub->object);
-
-		if (result < 0) {
-			vfs_handle_release(entry);
-			return result;
-		}
-	}
-	/*
-	 * Phase 3 — Commit endpoint/object/flags and type output only after success.
-	 */
-	entry->type = pub->type;
-	entry->endpoint = pub->number;
-	entry->object = pub->object;
-	entry->flags = (uint8_t)(exclusive != 0u ? VFS_HANDLE_EXCLUSIVE
-						 : 0u);
-	*type = pub->type;
-	return (int)entry->number;
+	out->endpoint = pub->number;
+	out->object = pub->object;
+	out->type = pub->type;
+	out->kind = 0u;
+	return 0;
 }
 
 /**

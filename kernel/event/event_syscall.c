@@ -12,8 +12,6 @@
 #include "kernel/ipc/ipc.h"
 #include "kernel/irq/irq_private.h"
 #include "kernel/syscall/diag.h"
-#include "kernel/vfs/vfs.h"
-#include "kernel/vfs/nucleus_policy.h"
 #include "kernel/memory/view.h"
 
 #include "mod.h"
@@ -29,27 +27,28 @@ static void event_fail(int result)
 }
 
 /**
- * Build a synchronous descriptor-free KOS_OP_SUBSCRIBE IPC frame for endpoint,
- * sub. The stack frame is borrowed only during ipc_nucleus_call; return its
- * status unchanged. sub=0 requests unsubscribe; callers decide whether to
+ * Send KOS_OP_SUBSCRIBE to the channel's endpoint by peer call: C = object,
+ * DE = sub (0 requests unsubscribe). Return the endpoint's status, or ENODEV
+ * when the endpoint has no channel-call row; callers decide whether to
  * ignore failure.
  */
-static int event_subscribe(uint8_t endpoint, uint8_t sub)
+static int event_subscribe(uint8_t endpoint, uint8_t object, uint8_t sub)
 {
-	struct kos_ipc_frame frame;
+	struct kos_ipc_msg msg;
 
-	frame.op = KOS_OP_SUBSCRIBE;
-	frame.flags = 0u;
-	frame.desc = KOS_IPC_DESC_NONE;
-	frame.arg0 = sub;
-	frame.arg1 = 0u;
-	return ipc_nucleus_call(endpoint, &frame);
+	msg.op = KOS_OP_SUBSCRIBE;
+	msg.object = object;
+	msg.de = sub;
+	msg.hl = 0u;
+	msg.buffer = 0u;
+	msg.word = 0u;
+	return kos_ipc_call(endpoint, &msg);
 }
 
 /**
  * Implement SYS_NOTIFY on a caller-supplied page-zero argument address. See event.h
- * for errors and lifetime. Implementation walkthrough: validate
- * block/namespace, locate the existing pair, handle unsubscribe or validate a
+ * for errors and lifetime. Implementation walkthrough: validate the block and
+ * the channel row (the call's three compares), locate the existing pair, handle unsubscribe or validate a
  * subscriber, reserve a free row under IRQ lock, call the driver, then publish
  * handler/trampoline. Reservation failure changes no row; driver refusal frees
  * only the new row owner. Unsubscribe ignores driver status after local
@@ -59,29 +58,28 @@ void kos_event_notify(uint16_t block)
 {
 	struct kos_notify_args *args = (struct kos_notify_args *)block;
 	struct kos_event_row *row = (struct kos_event_row *)0;
-	struct kos_vfs_resolve_request resolve;
-	uint8_t endpoint = 0u;
-	uint8_t object = 0u;
+	const struct ipc_chan_row *channel;
+	uint8_t endpoint;
+	uint8_t object;
 	uint8_t pid = process_current_pid();
 	uint8_t sub = 0u;
 	uint8_t i;
 	int result;
 
-	/* Phase 1: validate caller block and resolve the owned namespace handle. */
+	/* Phase 1: validate caller block and the caller's live channel row. */
 	if (!kos_syscall_block_ok(block, (uint16_t)sizeof(*args)) ||
-	    args->reserved != 0u) {
+	    args->reserved != 0u ||
+	    (args->handle & IPC_CH_ROW_MASK) >= IPC_CH_ROWS) {
 		kos_syscall_error(KOS_EINVAL);
 		return;
 	}
-	resolve.pid = pid;
-	resolve.handle = args->handle;
-	resolve.endpoint = &endpoint;
-	resolve.object = &object;
-	result = kos_vfs_invoke(KOS_VFS_POLICY_RESOLVE, (uint16_t)&resolve);
-	if (result < 0) {
-		event_fail(result);
+	channel = &ipc_chan[args->handle & IPC_CH_ROW_MASK];
+	if (channel->tag != args->handle || channel->owner != pid) {
+		kos_syscall_error(KOS_EINVAL);
 		return;
 	}
+	endpoint = (uint8_t)(channel->endpoint & IPC_CH_ENDPOINT_MASK);
+	object = channel->object;
 	/* Phase 2: locate existing pair before deciding removal/replacement/allocation. */
 	for (i = 0u; i < KOS_EVENT_MAX; ++i) {
 		if (kos_event_table[i].owner == pid &&
@@ -106,11 +104,16 @@ void kos_event_notify(uint16_t block)
 		row->handler = 0u;
 		row->trampoline = 0u;
 		irq_arch_unlock(token);
-		(void)event_subscribe(endpoint, 0u);
+		(void)event_subscribe(endpoint, object, 0u);
 		kos_syscall_success(0u);
 		return;
 	}
-	/* Phase 3 subscription: validate capability and both code addresses before reservation. */
+	/* Phase 3 subscription: the endpoint, its capability and both code
+	 * addresses before reservation. */
+	if (ipc_ep[endpoint].code3 == 0u) {
+		kos_syscall_error(KOS_ENODEV); /* no channel-call row */
+		return;
+	}
 	if ((ipc_endpoint_flags(endpoint) & MOD_EP_EVENTS) == 0u) {
 		kos_syscall_error(KOS_ENOTSUP);
 		return;
@@ -147,7 +150,7 @@ void kos_event_notify(uint16_t block)
 		row->pending = 0u;
 		row->missed = 0u;
 		irq_arch_unlock(token);
-		result = event_subscribe(endpoint, sub);
+		result = event_subscribe(endpoint, object, sub);
 		if (result != 0) {
 			token = irq_arch_lock();
 			row->owner = 0u;

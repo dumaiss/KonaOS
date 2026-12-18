@@ -91,22 +91,27 @@
 #define KOS_CLASS_INSTANCE 0u
 
 /**
- * Common endpoint lifecycle operation kos op subscribe; frame arguments and
- * ignored release result are described above. No caller-buffer ownership
- * transfer.
+ * Common endpoint lifecycle operations.  The nucleus sends them as nucleus
+ * calls in register form (caller A = 80h), never a client: C = the object,
+ * no buffer.  A nonzero HL result is ignored for RELEASE.
+ *
+ *   SUBSCRIBE  DE = the subscription for NOTIFY on a channel naming the
+ *              object; only to an endpoint that declares events.  DE = 0
+ *              unsubscribes: on NOTIFY's unsubscribe, and when a channel
+ *              that subscribed is released (unbind or exit), whether or
+ *              not other channels still name the object.  HL = 0 or a
+ *              negative errno.
+ *   ACQUIRE    DE = 0: the exclusive hold an exclusive bind takes once its
+ *              channel row is reserved.  HL = 0 or -KOS_EBUSY.  Only one
+ *              channel holds an object exclusively; ordinary channels
+ *              coexist with the holder, and the device gates what only the
+ *              holder may do.
+ *   RELEASE    DE = 1 when an exclusive channel goes (the hold ends, other
+ *              channels may remain); DE = 0 when the last channel naming
+ *              the object goes, and for an object opened and never bound.
  */
 #define KOS_OP_SUBSCRIBE 0xFDu
-/**
- * Common endpoint lifecycle operation kos op acquire; frame arguments and
- * ignored release result are described above. No caller-buffer ownership
- * transfer.
- */
 #define KOS_OP_ACQUIRE 0xFEu
-/**
- * Common endpoint lifecycle operation kos op release; frame arguments and
- * ignored release result are described above. No caller-buffer ownership
- * transfer.
- */
 #define KOS_OP_RELEASE 0xFFu
 
 /* --- console driver (class KOS_CLASS_CONSOLE) ---------------------------

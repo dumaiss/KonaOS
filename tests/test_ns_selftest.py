@@ -58,15 +58,15 @@ DRIVER_MANIFESTS = {
                                    "console-serial.json"),
     "nsdev": os.path.join(ROOT, "tests", "ns", "manifests", "nsdev.json"),
 }
-NSDEV = os.path.join(ROOT, "tests", "target", "ns", "nsdev.c")
+NSDEV = os.path.join(ROOT, "tests", "target", "ns", "nsdev.asm")
 
 IMAGE_SUBDIR = os.path.join(ROOT, "build-ns-selftest")
 PROD_SUBDIR = os.path.join(ROOT, "build")
 MODULE_DIR = os.path.join(IMAGE_SUBDIR, "sys", "modules")
 
 # The syscall numbers and the protocol types abi/kos/object.h pins.
-SYSCALLS = {"KOS_SYSCALL_BIND": "0x06u", "KOS_SYSCALL_CALL": "0x07u",
-            "KOS_SYSCALL_UNBIND": "0x08u", "KOS_SYSCALL_NS_ENUM": "0x09u"}
+SYSCALLS = {"KOS_SYSCALL_BIND": "0x06u", "KOS_SYSCALL_UNBIND": "0x08u",
+            "KOS_SYSCALL_NS_ENUM": "0x09u", "KOS_SYSCALL_NS_OP": "0x13u"}
 TYPES = {"KOS_TYPE_SERIAL": "1u", "KOS_TYPE_VIDEO": "2u",
          "KOS_TYPE_BLOCK": "3u", "KOS_TYPE_INPUT": "4u",
          "KOS_TYPE_IOC": "5u", "KOS_TYPE_CONSOLE": "6u",
@@ -169,6 +169,9 @@ class TestNsAbi(unittest.TestCase):
         self.assertRegex(text, r"#define KOS_SYSCALL_BIND\s+0x06u")
         self.assertRegex(text, r"#define KOS_SYSCALL_CHDIR\s+0x0Au")
         self.assertRegex(text, r"#define KOS_SYSCALL_GETCWD\s+0x0Bu")
+        # The channel call is RST 20h: the object family has no CALL.
+        self.assertNotIn("KOS_SYSCALL_CALL", text)
+        self.assertIn("ns_op argument block must be 10 packed bytes", text)
 
 
 class TestNsContainers(unittest.TestCase):
@@ -275,14 +278,14 @@ class TestExecStagesItsPathInFixedCore(unittest.TestCase):
         call = source.split("static void syscall_exec(uint16_t block)", 1)[1].split("\n}")[0]
         self.assertLess(call.index("syscall_exec_prepare("), call.index("process_launch("))
 
-    def test_the_bind_holds_the_path_view_and_nothing_else_does(self):
+    def test_the_open_holds_the_path_view_and_nothing_else_does(self):
         source = read(os.path.join(ROOT, "kernel", "process", "exec.c"))
-        bind = source[source.index("int process_prepare"):]
-        bind = bind[:bind.index("vfs_handle_find(")]
-        self.assertLess(bind.index("vfs_ws_enter(VFS_WS_VIEW_PATH)"),
-                        bind.index("vfs_ns_bind("))
-        self.assertLess(bind.index("vfs_ns_bind("),
-                        bind.index("vfs_ws_leave(VFS_WS_VIEW_PATH)"))
+        prepare = source[source.index("int process_prepare"):]
+        prepare = prepare[:prepare.index("exec_file_size(")]
+        self.assertLess(prepare.index("vfs_ws_enter(VFS_WS_VIEW_PATH)"),
+                        prepare.index("vfs_ns_open("))
+        self.assertLess(prepare.index("vfs_ns_open("),
+                        prepare.index("vfs_ws_leave(VFS_WS_VIEW_PATH)"))
 
     def test_the_retired_scratch_leaves_no_declaration_behind(self):
         for rel in ("kernel/process/process.c",
@@ -310,8 +313,18 @@ class TestNsClient(unittest.TestCase):
             self.assertIn(token, text, token)
         # A root-level name has no provider owner: the router refuses it
         # instead of falling back to a provider.
-        self.assertIn('check("file-root-refused"', text)
+        self.assertIn('check("bind-root-name"', text)
         self.assertIn('== -KOS_ENOENT', text)
+        # Channel calls go through RST 20h; NS_OP through RST 30h.
+        self.assertIn("rst\t0x20", read(os.path.join(ROOT, "tests", "ns", "nscall.asm")))
+        self.assertIn("KOS_SYSCALL_NS_OP", text)
+        for token in ('check("stale-call"', 'check("rebound-call"', 'check("table-emfile"',
+                      'check("full-exclusive-no-acquire"', 'check("exclusive-blocks-exclusive"',
+                      'check("exclusive-allows-shared"', 'check("shared-allows-exclusive"',
+                      'check("notify-subscribe"', 'check("notify-unbind-unsubscribes"',
+                      'check("child-exit-unsubscribes"', 'check("child-parent-notify"',
+                      'check("last-call"'):
+            self.assertIn(token, text, token)
         self.assertIn("KFILE_OP_READ", text)
         self.assertIn("KFILE_OP_SEEK", text)
         self.assertIn("KFILE_OP_META", text)
@@ -328,8 +341,8 @@ class TestNsClient(unittest.TestCase):
 
     def test_child_program_uses_the_standard_handles(self):
         text = read(CHILD)
-        self.assertIn("KOS_HANDLE_STDOUT", text)
-        self.assertIn("bind(\"/dev/console\"", text)
+        self.assertIn("NS_STARTUP_STDOUT", text)
+        self.assertIn("foreign call", text)
         self.assertIn("nschild: OK", text)
         # The child checks the CWD inheritance rule from its own side.
         self.assertIn('chdir("/system")', text)
@@ -374,8 +387,8 @@ class TestNsImageLayout(unittest.TestCase):
     def test_namespace_objects_link_into_vfs_code(self):
         link = json.loads(read(os.path.join(IMAGE_SUBDIR, "konaos.checked.json")))
         for name in ("_vfs_ns_bind", "_vfs_ns_unbind", "_vfs_ns_enum",
-                     "_vfs_ns_file_bind", "_vfs_ns_file_dispatch",
-                     "_kos_object_dispatch", "_vfs_ns_init"):
+                     "_vfs_ns_open", "_vfs_ns_op", "_vfs_channel_bind",
+                     "_kos_object_dispatch"):
             address = self.syms[name]
             self.assertTrue(any(start <= address < start + size and zone == "vfs" and role == "code"
                                 for start, size, zone, role in link["areas"].values()), name)

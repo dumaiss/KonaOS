@@ -1,33 +1,43 @@
 #!/usr/bin/env python3
-"""Namespace acceptance replay.
+"""Namespace and channel acceptance replay.
 
 Boots build-ns-selftest/konaos-ns-selftest.bin -- the production boot
 path with the namespace objects linked in at the placement production will
 use, the DEVICE publication table built by the host from the three driver
-containers, and the SDK client booting as /system/ns.exe -- and checks the
+containers, and the client booting as /system/ns.exe -- and checks the
 recorded transcript:
 
-* the standard handles exist before any bind and the console driver is
-  reachable through the handle `/dev/console` publishes;
-* `bind` on the host-built table reports the protocol type the manifest
-  declares (SERIAL, INPUT, VIDEO, CONSOLE), a grouping name refuses with
-  KOS_EISDIR and a call on the bound handle reaches the publishing
-  endpoint (the synthetic publisher's deterministic answers);
-* the `/system` FILE provider reads, seeks and reports metadata, refuses a
-  write with KOS_EROFS, and a root-level name has no provider owner;
-* the handle table fills to VFS_HANDLE_MAX, reports -KOS_EMFILE and
-* releases
-  every entry the client unbinds;
+* the startup block reports two standard channels before any bind, and
+  `bind` on the host-built table reports the protocol type the manifest
+  declares (SERIAL, INPUT, VIDEO, CONSOLE) while a grouping name refuses
+  with KOS_EISDIR;
+* an RST 20h channel call on a bound handle reaches the publishing
+  endpoint (the synthetic publisher's deterministic answers, its caller
+  identity and object id);
+* the channel matrix: an out-of-range, a released, a stale and a foreign
+  handle are refused; a released row is rebound under a new generation;
+  all 24 rows fill and the next bind reports -KOS_EMFILE, and an exclusive
+  bind refused by the full table reaches no ACQUIRE or RELEASE; the last
+  channel naming an object releases it while a shared one does not; an
+  exclusive bind acquires the device, is refused only by another exclusive
+  holder, coexists with ordinary channels both ways and releases its hold
+  on unbind;
+* NOTIFY subscribes through the channel row, and releasing a subscribed
+  channel unsubscribes it at the endpoint;
+* the `/system` FILE endpoint reads, seeks and reports metadata over
+  channel calls, refuses a write with KOS_EROFS, and NS_OP answers STAT
+  and refuses mutations;
 * `ns_enum` pages `/`, `/dev` and `/system` with its cookie, and the
   `/system` names and sizes match the packed image;
-* `chdir`/`getcwd` traverse the namespace through provider validation (the
-  VFS root, `/system`, a grouping container and `..`) and refuse a
-  bindable object, an absent name and a provider the image does not carry,
-  with the CWD untouched by a refusal;
-* the child the client execs gets its own two standard handles, inherits
-  the parent's CWD and cannot move the parent's CWD with its own `chdir`,
-  and none of the parent's bound handles;
-* the client's own verdict line reports every check, and the monitor
+* `chdir`/`getcwd` traverse the namespace through provider validation;
+* exec loads the child from ROMFS; the child gets its own two standard
+  channels, inherits the parent's CWD, cannot call, unbind or subscribe
+  through the parent's handles, makes its own RST 20h call (the provider
+  sees the child's identity), and its exit releases its rows and
+  unsubscribes the object it shares with the parent, which can then
+  subscribe it; the launcher then continues the parent, which calls its
+  channels again;
+* the client's own verdict line reports every check, and the launcher
   reports a zero exit status.
 
 The named build artifacts are required prerequisites.
@@ -53,25 +63,29 @@ SELFTEST_OK = "ns selftest: OK\r\n"
 SELFTEST_FAIL = "ns selftest: FAIL\r\n"
 PANIC = "PANIC"
 
-# The transcript the client and the loader produce, in order.  The client
-# numbers are the handles `bind` returns: the standard handles are 1 and 2,
-# and the DEVICE table's bounds hand out 3 and up in call order.
+# The transcript the client, the child and the loader produce, in order.
+# Handles are channel tags (generation << 5 | row); the first process's
+# standard channels are rows 0 and 1 in their first generation.
 TRANSCRIPT = [
     "KonaOS 0.0\r\n",
     "platform: Zephyr-80\r\n",
     "kernel entry: OK\r\n",
     "serial: OK\r\n",
-    "console: driver OK\r\n",
     "ns: probe\r\n",
-    "ns: /dev/console -> 6 handle 3\r\n",
+    "ns: standard handles 0020 0021\r\n",
+    "ns: /dev/console -> 6\r\n",
     "ns: /dev/input/keyboard -> 4\r\n",
     "ns: /dev/video -> 2\r\n",
-    "ns: call /dev/video whoami -> 4E53\r\n",
+    "ns: call /dev/video whoami -> 4E53 object 2\r\n",
     "ns: call ping -> 4E53 1234\r\n",
     "ns: /dev/serial/0 -> 1\r\n",
-    "ns: handle table 22 bound, refuse -23\r\n",
+    "ns: channels 22 bound, refuse -23\r\n",
+    "ns: stale ",
+    "ns: exclusive ",
+    "ns: notify -> 0 object 2\r\n",
     "ns: file read 24, first sio.mod\r\n",
     "ns: file size 72\r\n",
+    "ns: stat /system/ns.exe -> 0 type 1\r\n",
     "ns: /dev entry serial type 0 container\r\n",
     "ns: /dev entry console type 6\r\n",
     "ns: /dev entry input type 0 container\r\n",
@@ -82,16 +96,19 @@ TRANSCRIPT = [
     "ns: /system entry drivers.man\r\n",
     "ns: /system entry ns.exe\r\n",
     "ns: /system entry nschild.exe\r\n",
-    "ns: /system 7 entries\r\n",
+    "ns: /system entries 7\r\n",
     "ns: cwd /system\r\n",
     "ns: cwd /dev\r\n",
-    "nschild: stdout ok\r\n",
+    "nschild: start\r\n",
+    "nschild: standard handles ",
     "nschild: cwd /dev\r\n",
     "nschild: cwd /system\r\n",
-    "nschild: /dev/console -> 6 handle 3\r\n",
-    "nschild: unbind 3 -> 0\r\n",
+    "nschild: parent channel refused\r\n",
+    "nschild: /dev/video caller ",
     "nschild: OK\r\n",
     "ns: exec /system/nschild.exe -> 0\r\n",
+    "ns: child exit releases 0 unsubscribes 1\r\n",
+    "ns: notify after child -> 0\r\n",
 ]
 
 # The namespace owns `/` from the first instruction, so no boot line
@@ -120,15 +137,9 @@ class NsSelftestReplay(Replay, unittest.TestCase):
         verdict line arrives before it)."""
         z = self.make_cpu()
         self.start_kernel(z)
-        for _ in range(limit):
-            self.feed(z)
-            z.step()
-            if z.halted:
-                return z
-            tail = bytes(z.sio_tx).split(EXIT_LINE, 1)
-            if len(tail) == 2 and b"\r\n" in tail[1]:
-                break
+        self.run_until(z, stops=[EXIT_LINE], limit=limit)
         return z
+
     def test_boot_transcript_and_verdict(self):
         z = self.boot()
         sio = z.sio_tx.decode("ascii", "replace")
@@ -152,9 +163,18 @@ class NsSelftestReplay(Replay, unittest.TestCase):
         self.assertIsNotNone(match, sio)
         passed, total = int(match.group(1)), int(match.group(2))
         self.assertEqual(passed, total)
-        # The namespace checks plus the CWD/inheritance outcomes.
-        self.assertGreaterEqual(total, 90)
-        self.assertIn(EXIT_LINE.decode("ascii"), sio)
+        # The channel matrix, the namespace checks, the child's lifecycle
+        # and the parent's calls after the launcher resumed it.
+        self.assertGreaterEqual(total, 150)
+        # The parent ran on after its child: the launcher reports the
+        # parent's own exit once, after the child's lines.
+        self.assertEqual(sio.count(EXIT_LINE.decode("ascii")), 1)
+        self.assertGreater(sio.index(EXIT_LINE.decode("ascii")),
+                           sio.index("nschild: OK\r\n"))
+        # A child's handle carries the child's own pid to the provider.
+        caller = re.search(r"nschild: /dev/video caller (\d+)\r\n", sio)
+        self.assertIsNotNone(caller, sio)
+        self.assertNotEqual(int(caller.group(1)), 0)
 
     def test_boot_manifest_matches_the_read(self):
         """The client read /system/drivers.man; compare what it saw with
@@ -173,11 +193,14 @@ class NsSelftestReplay(Replay, unittest.TestCase):
         self.assertIn("ns: file read %d, first sio.mod\r\n" % MAN_RECORD, sio)
         self.assertIn("ns: file size %d\r\n" % MAN_SIZE, sio)
 
-    def test_the_image_carries_the_namespace_routed_family(self):
+    def test_the_image_carries_the_channel_family(self):
         self.assertIn("_vfs_ns_bind", self.syms)
-        self.assertIn("_vfs_ns_file_bind", self.syms)
-        self.assertIn("_kos_object_dispatch", self.syms)
-        self.assertIn("_ipc_syscall_call_object", self.syms)
+        self.assertIn("_vfs_ns_open", self.syms)
+        self.assertIn("_vfs_channel_bind", self.syms)
+        self.assertIn("_kos_ipc_call", self.syms)
+        self.assertIn("_romfs_endpoint_entry", self.syms)
+        self.assertIn("kos_call_entry", self.syms)
+        self.assertNotIn("_ipc_syscall_call_object", self.syms)
         # Cold half, the placement production will use.
         self.assertGreaterEqual(self.syms["_vfs_ns_bind"] & 0xFFFF, 0x6000)
         self.assertLess(self.syms["_vfs_ns_bind"] & 0xFFFF, 0xA000)

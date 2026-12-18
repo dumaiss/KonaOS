@@ -551,6 +551,59 @@ def placement():
     return out
 
 
+def layout_constants():
+    """The IPC_* values of kernel/ipc/ipc_layout.h, the one source of the
+    channel-call layouts both the C side and the core use."""
+    with open(os.path.join(ROOT, "kernel", "ipc", "ipc_layout.h")) as handle:
+        return {m[1]: int(m[2], 0) for m in
+                re.finditer(r"^#define (IPC_\w+)\s+(0x[0-9A-Fa-f]+|\d+)u?\s*$", handle.read(), re.M)}
+
+
+def assembler_equates(path):
+    with open(path) as handle:
+        return {m[1]: int(m[2], 0) for m in
+                re.finditer(r"^(IPC_\w+)\s*=\s*(0x[0-9A-Fa-f]+|\d+)\b", handle.read(), re.M)}
+
+
+class TestSharedLayout(unittest.TestCase):
+    def test_the_layouts_have_one_source(self):
+        layout = layout_constants()
+        for name in ("IPC_CH_ROWS", "IPC_CH_FREE", "IPC_CH_ROW_MASK", "IPC_CH_ENDPOINT_MASK",
+                     "IPC_EP_ROWS", "IPC_EP_ROMFS", "IPC_DIR_IN", "IPC_DIR_OUT", "IPC_DIR_INOUT",
+                     "IPC_BUF_MAX", "IPC_CALLER_PROVIDER", "IPC_MSG_REPLY_BC"):
+            self.assertIn(name, layout)
+        # Neither the core nor its include, nor the C header, restates them.
+        for path in (("kernel", "ipc", "ipc_call.inc"), ("kernel", "ipc", "ipc_call.asm")):
+            self.assertEqual(set(assembler_equates(os.path.join(ROOT, *path))) & set(layout), set(),
+                             path)
+        with open(os.path.join(ROOT, "kernel", "ipc", "ipc_core.h")) as handle:
+            core_h = handle.read()
+        self.assertEqual(set(re.findall(r"^#define (IPC_\w+)\s", core_h, re.M)) & set(layout), set())
+        self.assertIn('#include "kernel/ipc/ipc_layout.h"', core_h)
+
+    @require(os.path.exists(os.path.join(BUILD, "kos_abi.inc")),
+             "build the image first: make ipc-channel-image")
+    def test_the_generated_equates_match_the_source(self):
+        self.assertEqual(assembler_equates(os.path.join(BUILD, "kos_abi.inc")), layout_constants())
+
+    def test_row_and_message_field_order(self):
+        layout = layout_constants()
+        # struct ipc_chan_row, struct ipc_ep_row, struct ipc_slot_image and
+        # struct kos_ipc_msg field order (kernel/ipc/ipc_core.h checks the C
+        # structures against these at compile time).
+        self.assertEqual([layout[f"IPC_CH_{f}"] for f in ("TAG", "OWNER", "ENDPOINT", "OBJECT", "SIZE")],
+                         [0, 1, 2, 3, 4])
+        self.assertEqual([layout[f"IPC_EP_{f}"] for f in
+                          ("CODE3", "CODE4", "DATA5", "DATA6", "ENTRY", "FLAGS", "BUSY", "SIZE")],
+                         [0, 1, 2, 3, 4, 6, 7, 8])
+        self.assertEqual([layout[f"IPC_SLOT_{f}"] for f in ("ADDR", "LENGTH", "DIR", "PAGE0", "PAGE1", "IMAGE")],
+                         [0, 2, 4, 5, 6, 7])
+        self.assertEqual([layout[f"IPC_MSG_{f}"] for f in
+                          ("OP", "OBJECT", "DE", "HL", "BUFFER", "WORD", "REPLY_DE", "REPLY_BC", "SIZE")],
+                         [0, 1, 2, 4, 6, 8, 10, 12, 14])
+        self.assertLess(layout["IPC_EP_ROMFS"], layout["IPC_EP_ROWS"])
+
+
 @require(os.path.exists(IHX), "build the image first: make ipc-channel-image")
 class TestIpcChannel(unittest.TestCase):
     @classmethod

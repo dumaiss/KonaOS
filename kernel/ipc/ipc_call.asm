@@ -53,6 +53,8 @@
 	.globl kos_copy_in, kos_copy_out, ipc_copy, ipc_copy_move
 	.globl ipc_call_begin, ipc_call_end
 	.globl ipc_ep, ipc_chan, ipc_desc, ipc_owner, ipc_tables_end
+	.globl _ipc_ep, _ipc_chan, _ipc_core_init
+	.globl _kos_ipc_call, _kos_ipc_call_pages, _kos_copy, _kos_map_code
 	.globl ipc_depth, ipc_prepared
 	.globl kos_gate_saved_a, kos_gate_saved_iff, kos_gate_saved_context
 	.globl kos_gate_saved_sp, kos_gate_stack_top, kos_gate_exit_tail
@@ -63,7 +65,7 @@
 
 ; ---- page zero: the RST 20h vector --------------------------------------------
 
-	.area _PAGE_ZERO_RST20 (ABS)
+	.area _PAGE_ZERO_CALL (ABS)
 	.org 0x0020
 ; ----------------------------------------------------------------------
 ; Routine: _kos_rst20_vector
@@ -1365,6 +1367,212 @@ cy_busy:
 
 ipc_call_end::
 
+; ---- fixed: C adapters and table setup ------------------------------------------
+
+; C view of a call: struct kos_ipc_msg (kernel/ipc/ipc_core.h), whose
+; IPC_MSG_* offsets come from kernel/ipc/ipc_layout.h through kos_abi.inc.
+
+; ----------------------------------------------------------------------
+; Routine: _kos_ipc_call
+; Purpose:
+;   SDCC adapter for kos_ipc_peer: int16_t kos_ipc_call(uint8_t endpoint,
+;   struct kos_ipc_msg *msg).
+; Entry:
+;   A = endpoint index, DE = message (sdcccall(1)).  System bank; the
+;   rules of kos_ipc_peer apply (not inside an IRQ handler; a depth-0
+;   caller's SP is not on the driver stack).
+; Exit:
+;   DE = the provider's HL result, with its DE and BC stored in the
+;   message's reply words; or DE = -errno for a structural refusal (the
+;   reply words are then unchanged).
+; Clobbers:
+;   AF, BC, HL.  IX and IY preserved.
+; Stack:
+;   Eight bytes plus kos_ipc_peer's use.
+; Mapping / Interrupts:
+;   As kos_ipc_peer: the caller's windows 3-6 and IFF are restored.
+; ----------------------------------------------------------------------
+_kos_ipc_call::
+	push	ix
+	push	iy
+	push	de
+	call	ic_load
+	call	kos_ipc_peer
+	jr	ic_done
+
+; ----------------------------------------------------------------------
+; Routine: _kos_ipc_call_pages
+; Purpose:
+;   SDCC adapter for kos_ipc_nucleus: int16_t kos_ipc_call_pages(uint8_t
+;   endpoint, struct kos_ipc_msg *msg), where the message's buffer field
+;   points at a prepared slot image naming physical pages.
+; Entry:
+;   As _kos_ipc_call; nucleus code at depth 0 only.
+; Exit / Clobbers / Stack / Mapping / Interrupts:
+;   As _kos_ipc_call; refusals are kos_ipc_nucleus's.
+; ----------------------------------------------------------------------
+_kos_ipc_call_pages::
+	push	ix
+	push	iy
+	push	de
+	call	ic_load
+	call	kos_ipc_nucleus
+ic_done:
+	pop	ix			; the message
+	jr	c,ic_refused
+	ld	IPC_MSG_REPLY_DE(ix),e
+	ld	IPC_MSG_REPLY_DE + 1(ix),d
+	ld	IPC_MSG_REPLY_BC(ix),c
+	ld	IPC_MSG_REPLY_BC + 1(ix),b
+	ex	de,hl
+	jr	ic_out
+ic_refused:
+	neg				; A = errno (1-127), never 0
+	ld	e,a
+	ld	d,#0xFF
+ic_out:
+	pop	iy
+	pop	ix
+	ret
+
+; ic_load: DE = message; loads B, C, DE, HL, IX, IY from it.  A kept.
+ic_load:
+	push	de
+	pop	ix
+	ld	b,IPC_MSG_OP(ix)
+	ld	c,IPC_MSG_OBJECT(ix)
+	ld	e,IPC_MSG_DE(ix)
+	ld	d,IPC_MSG_DE + 1(ix)
+	ld	l,IPC_MSG_HL(ix)
+	ld	h,IPC_MSG_HL + 1(ix)
+	push	hl
+	ld	l,IPC_MSG_WORD(ix)
+	ld	h,IPC_MSG_WORD + 1(ix)
+	push	hl
+	ld	l,IPC_MSG_BUFFER(ix)
+	ld	h,IPC_MSG_BUFFER + 1(ix)
+	push	hl
+	pop	ix
+	pop	iy
+	pop	hl
+	ret
+
+; ----------------------------------------------------------------------
+; Routine: _kos_copy
+; Purpose:
+;   SDCC adapter for ipc_copy: int16_t kos_copy(uint8_t dir, uint16_t
+;   provider, uint16_t offset, uint16_t length, uint16_t token).
+; Entry:
+;   A = IPC_DIR_IN (caller buffer to provider) or IPC_DIR_OUT, DE =
+;   provider address, then offset, length and the request token on the
+;   stack (sdcccall(1); the callee removes them).  A provider running for
+;   that request.
+; Exit:
+;   DE = bytes copied, or -errno (ipc_copy's refusals).
+; Clobbers:
+;   AF, BC, HL.  IX and IY preserved.
+; Stack:
+;   Removes its six argument bytes.
+; Mapping / Interrupts:
+;   As ipc_copy: one borrowed data window, restored.
+; ----------------------------------------------------------------------
+_kos_copy::
+	push	ix			; IX, return, offset, length, token
+	ld	ix,#0
+	add	ix,sp
+	ld	l,6(ix)
+	ld	h,7(ix)
+	push	hl			; length
+	ld	l,4(ix)
+	ld	h,5(ix)
+	push	hl			; offset
+	ld	l,8(ix)
+	ld	h,9(ix)
+	push	hl			; token
+	ex	de,hl			; HL = provider address
+	pop	ix			; IX = token
+	pop	de			; DE = offset
+	pop	bc			; BC = length; A = direction throughout
+	call	ipc_copy
+	pop	ix
+	jr	c,kc_refused
+	ex	de,hl
+	jr	kc_drop
+kc_refused:
+	neg
+	ld	e,a
+	ld	d,#0xFF
+kc_drop:
+	pop	hl			; return address
+	pop	bc			; offset, length, token: the callee's
+	pop	bc
+	pop	bc
+	jp	(hl)
+
+; ----------------------------------------------------------------------
+; Routine: _kos_map_code
+; Purpose:
+;   SDCC adapter for the CODE-pair writer: void kos_map_code(uint16_t
+;   pages), mapping system windows 3-4 to pages (low byte window 3, high
+;   byte window 4) - how a caller puts back a CODE pair it saved from the
+;   system mirror before a call that may leave another pair mapped.
+; Entry:
+;   HL = pages (sdcccall(1)).  System bank, fixed caller, stable SP.
+; Exit:
+;   Windows 3-4 and their mirror entries name the pages.
+; Clobbers:
+;   AF, BC, DE, HL.
+; Stack:
+;   None beyond the writer's return.
+; Mapping / Interrupts:
+;   Only through sr_map_code; IFF unchanged.
+; ----------------------------------------------------------------------
+_kos_map_code::
+	ex	de,hl
+	jp	sr_map_code
+
+; ----------------------------------------------------------------------
+; Routine: _ipc_core_init
+; Purpose:
+;   Empty endpoint and channel tables before any endpoint is installed:
+;   no endpoint, every channel free with tag = row (generation 0), no
+;   request and no prepared image.
+; Entry:
+;   Boot, system bank, before the first bind or call.
+; Exit:
+;   Tables set.
+; Clobbers:
+;   AF, BC, HL.
+; Stack / Mapping / Interrupts:
+;   No use; no DAT write; no change.
+; ----------------------------------------------------------------------
+_ipc_core_init::
+	ld	hl,#ipc_ep
+	ld	b,#IPC_EP_ROWS * IPC_EP_SIZE
+	xor	a
+100$:
+	ld	(hl),a
+	inc	hl
+	djnz	100$
+	ld	hl,#ipc_chan
+	ld	bc,#IPC_CH_ROWS << 8	; B = rows left, C = row
+101$:
+	ld	(hl),c			; tag = row: generation 0
+	inc	hl
+	ld	(hl),#IPC_CH_FREE
+	inc	hl
+	ld	(hl),a
+	inc	hl
+	ld	(hl),a
+	inc	hl
+	inc	c
+	djnz	101$
+	ld	(ipc_depth),a
+	ld	h,a
+	ld	l,a
+	ld	(ipc_prepared),hl
+	ret
+
 ; ---- fixed data: tables ---------------------------------------------------------
 ; Each table must lie inside one 256-byte page (8-bit offset arithmetic).
 ; Placement rule: _IPC_TABLES holds only these tables and starts on a
@@ -1378,7 +1586,9 @@ ipc_call_end::
 ; takes the next generation, and its allocation cursor advances past the
 ; row it binds, so a just-released row is the last to be reused.
 	.area _IPC_TABLES
+_ipc_ep::				; the C name (kernel/ipc/ipc_core.h)
 ipc_ep::	.ds	IPC_EP_ROWS * IPC_EP_SIZE	; endpoint rows
+_ipc_chan::
 ipc_chan::	.ds	IPC_CH_ROWS * IPC_CH_SIZE	; channel rows
 ipc_desc::	.ds	IPC_MAX_DEPTH * IPC_SLOT_SIZE	; one slot per request
 ipc_owner::	.ds	IPC_MAX_DEPTH			; endpoint of each live request

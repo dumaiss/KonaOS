@@ -16,13 +16,13 @@
  * process_prepare_program() loads, unless a test has put an EXE container
  * in the store below: then EXEC runs the container loader,
  * process_prepare(), whose one FILE is that container.  The store is SRAM
- * pages the test fills and reserves; the FILE calls (size, seek, read)
- * stand in for a filesystem driver's FILE (kernel/vfs/vfs.h
- * vfs_ns_file_call: a read lands straight in the caller's page list), and
- * a test can make the n-th call fail or return short, refuse the child's
- * CWD slot, and read back the handles bound and the CWD slots held.  Not
- * modelled: the namespace (any path names the store), ROMFS EXE entries
- * and descriptor staging.
+ * pages the test fills and reserves; the FILE requests (META, SEEK, READ)
+ * stand in for a filesystem endpoint's (kos_ipc_call and, for READ,
+ * kos_ipc_call_pages: a read lands straight in the slot image's pages),
+ * and a test can make the n-th request fail or return short, refuse the
+ * child's CWD slot, and read back the objects open and the CWD slots held.
+ * Not modelled: the namespace (any path names the store), ROMFS EXE
+ * entries and channel rows (none is live, so NOTIFY refuses).
  */
 
 #include "kos/syscall.h"
@@ -41,6 +41,7 @@
 #include "kernel/vfs/nucleus_policy.h"
 #include "kernel/vfs/vfs.h"
 #include "kernel/ipc/ipc.h"
+#include "kernel/ipc/ipc_core.h"
 #include "kernel/event/event.h"
 #include "romfs.h"
 
@@ -101,11 +102,15 @@ uint8_t process_test_fail_at;          /* the call that fails; 0: none         *
 int16_t process_test_fail_result;      /* what it returns                      */
 uint8_t process_test_cwd_fail;         /* nonzero: the CWD slot is refused     */
 uint8_t process_test_cwd_live;         /* one bit per pid holding a CWD slot   */
-uint8_t process_test_bound;            /* handles bound to the store           */
+uint8_t process_test_bound;            /* objects open on the store            */
 int16_t process_test_exec_result;      /* the last process_prepare() result    */
 static uint32_t process_test_pos;
-static struct vfs_handle_entry process_test_file;
 uint8_t vfs_workspace[VFS_WORKSPACE_SIZE];
+
+/* The channel-call tables (kernel/ipc/ipc_call.asm in the kernel): no
+ * endpoint row and no live channel. */
+struct ipc_ep_row ipc_ep[IPC_EP_ROWS];
+struct ipc_chan_row ipc_chan[IPC_CH_ROWS];
 
 void vfs_process_exit(uint8_t pid)
 {
@@ -152,83 +157,96 @@ int kos_service_invoke(uint8_t selector, uint16_t argument)
 
 /* The EXE container loader's VFS and store calls (kernel/process/exec.c):
  * the image loads its one program with process_prepare_program, so the
- * container path finds no file. */
+ * container path finds no file unless a test filled the store. */
 uint8_t kos_user_copy_staging[KOS_SYSCALL_STAGE_SIZE];
 
-uint8_t vfs_owner_current(void)
+int vfs_ns_open(const char *norm, uint16_t flags, struct vfs_open *out)
 {
-	return process_current_pid();
-}
-
-int vfs_ns_bind(uint8_t pid, const char *norm, uint16_t flags,
-		uint8_t *type)
-{
-	(void)pid;
 	(void)norm;
 	(void)flags;
 	if (process_test_store_size == 0u) {
 		return -KOS_ENOENT;
 	}
 	++process_test_bound;
-	process_test_file.type = KOS_TYPE_FILE;
-	process_test_file.number = 1u;
-	process_test_file.endpoint = 0x10u; /* a driver's FILE, not ROMFS */
-	process_test_file.object = 1u;
+	out->endpoint = 1u; /* a filesystem endpoint, not ROMFS */
+	out->object = 1u;
+	out->type = KOS_TYPE_FILE;
+	out->kind = 0u;
 	process_test_pos = 0u;
-	*type = KOS_TYPE_FILE;
-	return 1;
-}
-
-int vfs_ns_unbind(uint8_t pid, uint8_t handle)
-{
-	(void)pid;
-	(void)handle;
-	if (process_test_bound == 0u) {
-		return -KOS_EINVAL;
-	}
-	--process_test_bound;
 	return 0;
 }
 
-struct vfs_handle_entry *vfs_handle_find(uint8_t pid, uint8_t number)
+void vfs_object_release(uint8_t endpoint, uint8_t object)
 {
-	(void)pid;
-	(void)number;
-	return (process_test_bound != 0u) ? &process_test_file
-				     : (struct vfs_handle_entry *)0;
+	(void)endpoint;
+	(void)object;
+	if (process_test_bound != 0u) {
+		--process_test_bound;
+	}
 }
 
-/* KFILE_OP_META (the size at payload 4-7), _SEEK (payload 1-4) and _READ
- * (up to `length` bytes at the position, straight into `map`/`addr`). */
-int16_t vfs_ns_file_call(uint8_t handle, uint8_t object,
-			 struct kos_ipc_frame *frame, const uint8_t *map,
-			 uint16_t addr, uint16_t length)
+/* Count the request and apply the injected failure; nonzero: return it. */
+static int16_t process_test_request(uint8_t op, int16_t *result)
 {
-	uint32_t left;
-
-	(void)handle;
-	(void)object;
 	if (process_test_calls < sizeof(process_test_ops)) {
-		process_test_ops[process_test_calls] = frame->op;
+		process_test_ops[process_test_calls] = op;
 	}
 	if (++process_test_calls == process_test_fail_at) {
-		return process_test_fail_result;
+		*result = process_test_fail_result;
+		return 1;
 	}
-	if (frame->op == KFILE_OP_META) {
-		frame->payload[4] = (uint8_t)process_test_store_size;
-		frame->payload[5] = (uint8_t)(process_test_store_size >> 8);
-		frame->payload[6] = (uint8_t)(process_test_store_size >> 16);
-		frame->payload[7] = (uint8_t)(process_test_store_size >> 24);
+	return 0;
+}
+
+/* KFILE_OP_META (a struct kfs_stat into the buffer) and _SEEK (a five-byte
+ * IN buffer: whence, then the offset).  Other requests: EINVAL. */
+int16_t kos_ipc_call(uint8_t endpoint, struct kos_ipc_msg *msg)
+{
+	int16_t result;
+
+	(void)endpoint;
+	if (msg->op != KFILE_OP_META && msg->op != KFILE_OP_SEEK) {
+		return -KOS_EINVAL;
+	}
+	if (process_test_request(msg->op, &result) != 0) {
+		return result;
+	}
+	if (msg->op == KFILE_OP_META) {
+		struct kfs_stat *st = (struct kfs_stat *)msg->buffer;
+
+		st->type = KFS_TYPE_FILE;
+		st->attributes = 0u;
+		st->reserved = 0u;
+		st->size = process_test_store_size;
+		st->ctime = KFS_TIME_UNKNOWN;
+		st->mtime = KFS_TIME_UNKNOWN;
 		return 0;
 	}
-	if (frame->op == KFILE_OP_SEEK) {
-		process_test_pos = (uint32_t)frame->payload[1] |
-			      ((uint32_t)frame->payload[2] << 8) |
-			      ((uint32_t)frame->payload[3] << 16) |
-			      ((uint32_t)frame->payload[4] << 24);
-		return 0;
+	{
+		const uint8_t *request = (const uint8_t *)msg->buffer;
+
+		process_test_pos = (uint32_t)request[1] | ((uint32_t)request[2] << 8) |
+				   ((uint32_t)request[3] << 16) | ((uint32_t)request[4] << 24);
 	}
-	if (frame->op != KFILE_OP_READ) {
+	return 0;
+}
+
+/* KFILE_OP_READ: up to the slot image's length at the position, straight
+ * into the pages it names. */
+int16_t kos_ipc_call_pages(uint8_t endpoint, struct kos_ipc_msg *msg)
+{
+	const struct ipc_slot_image *image = (const struct ipc_slot_image *)msg->buffer;
+	uint8_t map[KOS_DAT_ENTRIES];
+	uint8_t slot = (uint8_t)(image->addr >> 13);
+	uint16_t length = image->length;
+	uint32_t left;
+	int16_t result;
+
+	(void)endpoint;
+	if (process_test_request(msg->op, &result) != 0) {
+		return result;
+	}
+	if (msg->op != KFILE_OP_READ) {
 		return -KOS_EINVAL;
 	}
 	left = (process_test_pos < process_test_store_size)
@@ -236,40 +254,35 @@ int16_t vfs_ns_file_call(uint8_t handle, uint8_t object,
 	if (length > left) {
 		length = (uint16_t)left;
 	}
+	map[slot] = image->page0;
+	if (slot + 1u < KOS_DAT_ENTRIES) {
+		map[slot + 1u] = image->page1;
+	}
 	if (length != 0u) {
 		kos_pages_copy(&process_test_store_pages[(uint8_t)(process_test_pos >> 13)],
-			       (uint16_t)process_test_pos & 0x1FFFu, map, addr,
+			       (uint16_t)process_test_pos & 0x1FFFu, map, image->addr,
 			       length);
 	}
 	process_test_pos += length;
 	return (int16_t)length;
 }
 
-int vfs_process_start(uint8_t pid, uint8_t parent_pid)
+/* The CODE-pair writer process_exec uses; this image does not run it. */
+void kos_map_code(uint16_t pages)
+{
+	(void)pages;
+}
+
+int vfs_process_start(uint8_t pid, uint8_t parent_pid, uint8_t *std)
 {
 	(void)parent_pid;
 	if (process_test_cwd_fail != 0u) {
 		return -KOS_ENOSPC;
 	}
 	process_test_cwd_live |= (uint8_t)(1u << pid);
+	std[0] = 0u;
+	std[1] = 0u;
 	return 0;
-}
-
-int romfs_read_pages(const romfs_file_t *file, uint32_t offset,
-		     const uint8_t *dst_map, uint16_t dst, uint16_t length)
-{
-	(void)file;
-	(void)offset;
-	(void)dst_map;
-	(void)dst;
-	(void)length;
-	return -KOS_EINVAL;
-}
-
-int kos_romfs_read(const romfs_file_t *file, uint32_t offset,
-		  const uint8_t *dst_map, uint16_t dst, uint16_t length)
-{
-	return romfs_read_pages(file, offset, dst_map, dst, length);
 }
 
 void kos_rt_release_process(uint8_t pid)
@@ -277,29 +290,10 @@ void kos_rt_release_process(uint8_t pid)
 	(void)pid;
 }
 
-/* NOTIFY's resolver and driver call (kernel/event/event_syscall.c): no
- * handle names an endpoint here. */
-int vfs_ns_resolve(uint8_t pid, uint8_t handle, uint8_t *endpoint,
-		   uint8_t *object)
-{
-	(void)pid;
-	(void)handle;
-	(void)endpoint;
-	(void)object;
-	return -KOS_EINVAL;
-}
-
 uint8_t ipc_endpoint_flags(uint8_t number)
 {
 	(void)number;
 	return 0u;
-}
-
-int16_t ipc_nucleus_call(uint8_t handle, struct kos_ipc_frame *frame)
-{
-	(void)handle;
-	(void)frame;
-	return -KOS_EINVAL;
 }
 
 static uint16_t read_le16(uint16_t addr)

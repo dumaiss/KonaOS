@@ -1,13 +1,16 @@
 /**
  * object/namespace ABI. bind resolves borrowed nonempty path1..127bytes
- * to process-owned opaque handle and reports actual protocol type; call names
- * that handle, not an endpoint/table index; unbind releases locally while
- * provider cleanup errors can be ignored. Process-start console handles1/2 are
- * bound afresh, can be absent or partially bound, and are not inherited
- * instances. Low0100h..1FFFh argument blocks and current caller0100h..DFFFh
- * buffers follow syscall gate validation. Enumeration records and cookie are
- * caller-owned output state; partial output may precede errors. Type numbers,
- * handle constants and packed records below are stable interface values.
+ * to a process-owned channel handle and reports the actual protocol type;
+ * the caller then calls the channel with RST 20h (the handle is a channel
+ * tag, not an endpoint or table index); unbind releases the channel while
+ * provider cleanup errors can be ignored. A process's two standard
+ * channels are created at launch and reported in its startup block
+ * (process.h); they can be absent and are not inherited instances.
+ * Low0100h..1FFFh argument blocks and current caller0100h..DFFFh buffers
+ * follow syscall gate validation. Enumeration records and cookie are
+ * caller-owned output state; partial output may precede errors. Type
+ * numbers, handle constants and packed records below are stable interface
+ * values.
  */
 
 #ifndef KOS_OBJECT_H
@@ -22,11 +25,6 @@
  * carry/primary-result rules are documented in this header. This is the current selector; it allocates no storage.
  */
 #define KOS_SYSCALL_BIND    0x06u
-/**
- * RST30 selector for call; syscall input/output blocks and
- * carry/primary-result rules are documented in this header. This is the current selector; it allocates no storage.
- */
-#define KOS_SYSCALL_CALL    0x07u
 /**
  * RST30 selector for unbind; syscall input/output blocks and
  * carry/primary-result rules are documented in this header. This is the current selector; it allocates no storage.
@@ -47,6 +45,12 @@
  * carry/primary-result rules are documented in this header. This is the current selector; it allocates no storage.
  */
 #define KOS_SYSCALL_GETCWD  0x0Bu
+/**
+ * RST30 selector for a namespace operation on a path (struct
+ * kos_ns_op_args): KFS_OP_MKDIR, RMDIR, UNLINK, RENAME or STAT
+ * (abi/kos/protocol.h).  Carry clear: HL = 0.  Carry set: A = errno.
+ */
+#define KOS_SYSCALL_NS_OP   0x13u
 
 /* --- 8-bit protocol types ------------------------------------------------ */
 
@@ -113,10 +117,12 @@
 
 /* --- standard handle numbers -------------------------------------------- */
 
+/* The SDK stream layer's standard handle numbers.  A process's standard
+ * channels are the handles in its startup block (KOS_STARTUP_STDOUT and
+ * KOS_STARTUP_STDIN in process.h); no channel handle is below 20h, so these
+ * numbers name no channel. */
 #define KOS_HANDLE_STDOUT 1u
 #define KOS_HANDLE_STDIN  2u
-
-/* The first number `bind` hands out; handles 1..2 are the standard ones. */
 #define KOS_HANDLE_FIRST_BOUND 3u
 
 /* --- namespace enumeration ---------------------------------------------- */
@@ -152,6 +158,24 @@ struct kos_ns_entry {
 };
 
 /* --- argument blocks ----------------------------------------------------- */
+
+/**
+ * Ten-byte low-window NS_OP block.  `op` is a KFS_OP_* name operation;
+ * `path`/`length` name the target (1..127 bytes, resolved against the CWD
+ * like bind).  RENAME passes the new name in `path2`/`length2`; STAT passes
+ * a 16-byte `struct kfs_stat` destination in `path2` and ignores `length2`;
+ * the other operations ignore both.  Partial results are never written.
+ * SDCC layout is packed without inserted field padding; multibyte fields
+ * are little-endian.  This record owns no allocation.
+ */
+struct kos_ns_op_args {
+	uint8_t  op;       /* KFS_OP_MKDIR..KFS_OP_STAT              */
+	uint8_t  reserved; /* 0                                      */
+	uint16_t path;
+	uint16_t length;
+	uint16_t path2;    /* RENAME: new name; STAT: kfs_stat out   */
+	uint16_t length2;  /* RENAME: new name length                */
+};
 
 /**
  * Eight-byte low-window BIND input path pointer/length/flags and output
@@ -237,6 +261,10 @@ _Static_assert(__builtin_offsetof(struct kos_ns_enum_args, cookie) == 4,
 	       "ns_enum cookie offset");
 _Static_assert(__builtin_offsetof(struct kos_ns_enum_args, count) == 10,
 	       "ns_enum count offset");
+_Static_assert(sizeof(struct kos_ns_op_args) == 10,
+	       "ns_op argument block must be 10 packed bytes");
+_Static_assert(__builtin_offsetof(struct kos_ns_op_args, path2) == 6,
+	       "ns_op second path offset");
 _Static_assert(sizeof(struct kos_chdir_args) == 4,
 	       "chdir argument block must be 4 packed bytes");
 _Static_assert(__builtin_offsetof(struct kos_chdir_args, path) == 0,

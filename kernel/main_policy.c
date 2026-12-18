@@ -231,45 +231,50 @@ uint8_t kernel_console_handle(void)
 }
 
 /**
- * Send one PUTC IPC request for ch to the published console endpoint in handle
- * (not a process-bound handle). Return ipc_nucleus_call status unchanged.
- * Caller supplies a live endpoint and serializes nucleus IPC; the stack frame
- * is borrowed only for this synchronous call. No descriptor or output
- * acknowledgment beyond the provider result is added.
+ * Fill msg for one register-form console request: op, DE = arg, no buffer.
+ */
+static void kernel_console_msg(struct kos_ipc_msg *msg, uint8_t op, uint16_t arg)
+{
+	msg->op = op;
+	msg->object = 0u;
+	msg->de = arg;
+	msg->hl = 0u;
+	msg->buffer = 0u;
+	msg->word = 0u;
+}
+
+/**
+ * Send one PUTC peer call (DE = ch) to the published console endpoint in
+ * handle (an endpoint number, not a process-bound handle). Return the call
+ * status unchanged: ENODEV when the endpoint has no channel-call row.
+ * Caller serializes nucleus calls. No output acknowledgment beyond the
+ * provider result is added.
  */
 static int kernel_console_putc(uint8_t handle, uint8_t ch)
 {
-	struct kos_ipc_frame frame;
+	struct kos_ipc_msg msg;
 
-	frame.op = KCONSOLE_OP_PUTC;
-	frame.flags = 0u;
-	frame.desc = KOS_IPC_DESC_NONE;
-	frame.arg0 = ch;
-	frame.arg1 = 0u;
-	return ipc_nucleus_call(handle, &frame);
+	kernel_console_msg(&msg, KCONSOLE_OP_PUTC, ch);
+	return kos_ipc_call(handle, &msg);
 }
 
 /**
  * Resolve the console endpoint and attempt RESET before launching a program.
- * Return -KOS_ENODEV if absent, otherwise IPC status unchanged. A successful
+ * Return -KOS_ENODEV if absent, otherwise the call status unchanged. A successful
  * provider reset requests clean screen/defaults/input discard; this wrapper
  * does not guarantee those effects after an error, and boot policy
  * intentionally ignores its result.
  */
 static int kernel_console_reset(void)
 {
-	struct kos_ipc_frame frame;
+	struct kos_ipc_msg msg;
 	uint8_t handle = kernel_console_handle();
 
 	if (handle == 0u) {
 		return -KOS_ENODEV;
 	}
-	frame.op = KCONSOLE_OP_RESET;
-	frame.flags = 0u;
-	frame.desc = KOS_IPC_DESC_NONE;
-	frame.arg0 = 0u;
-	frame.arg1 = 0u;
-	return ipc_nucleus_call(handle, &frame);
+	kernel_console_msg(&msg, KCONSOLE_OP_RESET, 0u);
+	return kos_ipc_call(handle, &msg);
 }
 
 /**

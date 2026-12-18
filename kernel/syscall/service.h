@@ -4,7 +4,6 @@
 
 #include "kos/types.h"
 
-#define KOS_SERVICE_IPC_CAPTURE 0xFDu
 #define KOS_SERVICE_RT_BOOT 0xFEu
 #define KOS_SERVICE_RT_RELEASE_PROCESS 0xFFu
 

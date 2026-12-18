@@ -15,7 +15,7 @@
 	.globl sr_data6_close_resident,sr_previous_data6,sr_map_data6
 
 	.globl _ipc_invoke, _ipc_invoke_here
-	.globl _endpoint_for,_ipc_invoke_endpoint,_ipc_call_file
+	.globl _endpoint_for,_ipc_invoke_endpoint
 	.globl _ipc_call_owner,_ipc_call_depth
 	.globl kos_driver_stack, kos_driver_stack_top
 	.globl ipc_asm_begin, ipc_asm_end
@@ -520,7 +520,6 @@ IPC_ENDPOINT_BINDING = 8
 IPC_FRAME_STATUS = 30
 IPC_CALL_DEPTH = 4
 IPC_REENTRANT_BIT = 0
-IPC_FILE_BIT = 7
 IPC_BAD_ENDPOINT = 0x02
 IPC_BUSY_ENDPOINT = 0x04
 IPC_FULL_DEPTH = 0x06
@@ -528,8 +527,8 @@ IPC_FULL_DEPTH = 0x06
 ; int16_t ipc_call_endpoint(uint8_t number, struct kos_ipc_frame *frame)
 ; SDCC: A = number, DE = frame/result. IX and IFF preserved, IY caller-saved.
 ; Refuse absent, busy and full endpoints in that order with no frame write.
-; The FILE helper owns its publication. The driver path keeps its borrowed
-; frame and DEHL activation token on the caller's stable stack. The invoked
+; The driver path keeps its borrowed frame and DEHL activation token on the
+; caller's stable stack. The invoked
 ; driver preserves IX, which names the fixed endpoint row until completion.
 _ipc_call_endpoint::
 	push	ix
@@ -550,8 +549,6 @@ ipc_call_check_depth:
 	ld	a,(_ipc_call_depth)
 	cp	#IPC_CALL_DEPTH
 	jp	nc,ipc_call_full
-	bit	IPC_FILE_BIT,IPC_ENDPOINT_FLAGS(ix)
-	jp	nz,ipc_call_file_route
 
 	ld	l,IPC_ENDPOINT_BINDING(ix)
 	ld	h,IPC_ENDPOINT_BINDING + 1(ix)
@@ -606,13 +603,6 @@ ipc_call_check_depth:
 	ld	(hl),d
 	pop	ix
 	ret
-
-ipc_call_file_route:
-	pop	de
-	push	ix
-	pop	hl
-	pop	ix
-	jp	_ipc_call_file
 
 ipc_call_scope_refused:
 	ld	a,e

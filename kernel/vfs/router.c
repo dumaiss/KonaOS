@@ -7,22 +7,25 @@
  * case-insensitively, by its first component to the three static providers -
  * `/fs`, `/system` and `/dev`. The selected provider owns everything below its
  * root; this module never interprets a provider's internal hierarchy beyond
- * selecting the provider. FS provider nucleus routing: it forwards the
- * remainder below `/fs` to the filesystem driver over IPC, whose endpoint
- * comes from the host-built `/fs` publication (a build with no filesystem
- * driver is KOS_ENODEV). It holds no FAT/FS2 semantics: paths, name operations
- * and enumeration are the driver's. ROMFS provider kernel/vfs/system.c over
- * the one ROMFS reader: binds a FILE instance served in-process, so `/system`
- * works before any resident driver exists. DEVICE provider the host-built
- * publication table below. The packer emits one bindable record per `/dev`
- * object from the selected drivers' metadata and the resident loader installs
- * them; installing a record also adds the grouping rows of its parent paths
- * (`/dev/input`, `/dev/serial`), so the table is exactly the flat publication
- * set plus its containers - no driver registers a string at run time. Path
- * normalization and the caller CWD stay in kernel/vfs/path.c and
- * kernel/vfs/handles.c; the syscall bodies hand this module a canonical
- * absolute path. Candidate objects come from the ROMFS directory
- * (`romfs_entry_at`) and the publication table, both small and static.
+ * selecting the provider.
+ *
+ * Bind resolves a path to an opened (endpoint, object) and publishes it as a
+ * channel row (kernel/vfs/handles.c); after that the VFS has no part in the
+ * channel's calls. /fs files are opened on the filesystem endpoint, whose
+ * number comes from the host-built `/fs` publication (a build with no
+ * filesystem driver is KOS_ENODEV), and /system files on the ROMFS FILE
+ * endpoint (IPC_EP_ROMFS, kernel/romfs/endpoint.c), both with a KFS_OP_OPEN
+ * peer call. /dev names come from the host-built publication table: the
+ * packer emits one bindable record per `/dev` object from the selected
+ * drivers' metadata and the resident loader installs them; installing a
+ * record also adds the grouping rows of its parent paths (`/dev/input`,
+ * `/dev/serial`), so the table is exactly the flat publication set plus its
+ * containers - no driver registers a string at run time.
+ *
+ * Namespace operations on paths (NS_OP: MKDIR, RMDIR, UNLINK, RENAME, STAT),
+ * enumeration and the CWD check route the same way. Path normalization and
+ * the caller CWD stay in kernel/vfs/path.c and kernel/vfs/handles.c; the
+ * syscall bodies hand this module a canonical absolute path.
  */
 
 #include "kernel/vfs/vfs.h"
@@ -39,107 +42,140 @@
 #include "kos/protocol.h"
 
 /**
- * Validate canonical absolute norm and nonnull type, split provider component
- * and route FS/system/dev. FS root reserves namespace handle, unavailable FS
- * ENODEV; provider errors/handle allocation pass through, unknown root ENOENT.
- * Return owned handle and write type only on success. Borrowed path stays
- * visible across provider remaps; outer caller owns workspace and failure
- * cleanup delegated provider.
- *
- * Implementation walkthrough:
- * 1. Validate canonical path/output and split first component.
- * 2. Route filesystem root versus FILE without changing provider identity.
- * 3. Route ROMFS/device providers; return ENOENT for all other roots.
+ * Open a /system file on the ROMFS endpoint: HL = the name below /system
+ * without its '/', DE = flags; the endpoint answers the object in HL and the
+ * entry's ROMFS_FLAG_* kind in DE.
  */
-int vfs_ns_bind(uint8_t pid, const char *norm, uint16_t flags, uint8_t *type)
+static int ns_system_open(const char *rel, uint16_t flags, struct vfs_open *out)
+{
+	struct kos_ipc_msg msg;
+	int16_t result;
+
+	if (rel[0] == '\0') {
+		return -KOS_EISDIR;
+	}
+	msg.op = KFS_OP_OPEN;
+	msg.object = 0u;
+	msg.de = flags;
+	msg.hl = (uint16_t)&rel[1];
+	msg.buffer = 0u;
+	msg.word = 0u;
+	msg.reply_de = 0u;
+	result = kos_ipc_call(IPC_EP_ROMFS, &msg);
+	if (result < 0) {
+		return result;
+	}
+	out->endpoint = IPC_EP_ROMFS;
+	out->object = (uint8_t)result;
+	out->type = KOS_TYPE_FILE;
+	out->kind = (uint8_t)msg.reply_de;
+	return 0;
+}
+
+/**
+ * Implementation walkthrough:
+ * 1. Validate the canonical path and split its provider component.
+ * 2. Route /fs, /system and /dev; anything else has no provider.
+ */
+int vfs_ns_open(const char *norm, uint16_t flags, struct vfs_open *out)
 {
 	uint16_t length;
 	const char *rest;
-	int result;
 
-	/*
-	 * Phase 1 — Validate canonical path/output and split first component.
-	 */
-	if (norm == (const char *)0 || norm[0] != '/' ||
-	    type == (uint8_t *)0) {
+	/* Phase 1: the provider component. */
+	if (norm == (const char *)0 || norm[0] != '/') {
 		return -KOS_EINVAL;
 	}
 	length = vfs_component_length(norm + 1);
 	rest = &norm[1u + length];
-	/*
-	 * Phase 2 — Route filesystem root versus FILE without changing provider
-	 * identity.
-	 */
+	/* Phase 2: the provider. */
 	if (vfs_component_eq(norm + 1, length, "fs")) {
 		if (vfs_ns_fs_endpoint == 0u) {
 			return -KOS_ENODEV; /* no filesystem driver in this build */
 		}
 		if (rest[0] == '\0') {
-			/*
-			 * The filesystem-namespace handle: `fs.h` binds the root and sends its name
-			 * operations with the path remainder.
-			 */
-			result = vfs_fs_alloc(pid, KOS_TYPE_FS, 0u, 0u);
-			if (result >= 0) {
-				*type = KOS_TYPE_FS;
-			}
-			return result;
+			return -KOS_EISDIR;
 		}
-		return vfs_fs_bind_file(pid, rest, flags, type);
+		return vfs_fs_open(rest, flags, out);
 	}
-	/*
-	 * Phase 3 — Route ROMFS/device providers; return ENOENT for all other roots.
-	 */
 	if (vfs_component_eq(norm + 1, length, "system")) {
-		return vfs_ns_file_bind(pid, rest, flags, type);
+		return ns_system_open(rest, flags, out);
 	}
 	if (vfs_component_eq(norm + 1, length, "dev")) {
-		return vfs_device_bind(pid, rest, flags, type);
+		return vfs_device_open(rest, flags, out);
 	}
 	return -KOS_ENOENT;
 }
 
 /**
- * Refuse standard/zero handles or missing pid-owned binding with EINVAL.
- * Notify/release provider and events then clear row, return 0 regardless of
- * ignored provider teardown statuses. Handle lifetime ends locally; serialized
- * caller cannot reuse pointer afterward.
+ * Implementation walkthrough:
+ * 1. Open the object.
+ * 2. Refuse an exclusive bind while another channel holds the object
+ *    exclusively; ordinary binds coexist with the holder.
+ * 3. Publish the channel. With no free row, refuse before any provider call
+ *    (a FILE open is released; a device open made no call).
+ * 4. An exclusive bind acquires the device (the endpoint declared release,
+ *    which vfs_device_open checked); a refusal withdraws the row.
  */
-int vfs_ns_unbind(uint8_t pid, uint8_t handle)
+int vfs_ns_bind(uint8_t pid, const char *norm, uint16_t flags, uint8_t *type)
 {
-	struct vfs_handle_entry *entry;
+	struct vfs_open open;
+	uint8_t exclusive;
+	int handle;
+	int result;
 
-	/*
-	 * The standard handles are not a caller's to release: `bind` never returns
-	 * their numbers and a program that dropped its console could not report why.
-	 * Process teardown is the one caller that releases them (vfs_process_exit).
-	 */
-	if (handle < KOS_HANDLE_FIRST_BOUND) {
+	if (type == (uint8_t *)0) {
 		return -KOS_EINVAL;
 	}
-	entry = vfs_handle_find(pid, handle);
-	if (entry == (struct vfs_handle_entry *)0) {
-		return -KOS_EINVAL;
+	/* Phase 1: the object. */
+	result = vfs_ns_open(norm, flags, &open);
+	if (result < 0) {
+		return result;
 	}
-	vfs_ns_release_entry(entry);
-	return 0;
+	exclusive = (uint8_t)((open.type != KOS_TYPE_FILE &&
+			       (flags & KOS_BIND_EXCLUSIVE) != 0u) ? IPC_CH_EXCLUSIVE : 0u);
+	/* Phase 2: exclusivity against the live rows. */
+	result = vfs_channel_conflict(open.endpoint, open.object, exclusive);
+	/* Phase 3: the channel. */
+	handle = result;
+	if (result == 0) {
+		handle = vfs_channel_bind(pid, open.endpoint, open.object, exclusive);
+		result = handle < 0 ? handle : 0;
+	}
+	if (result < 0) {
+		if (open.type == KOS_TYPE_FILE) {
+			vfs_object_release(open.endpoint, open.object);
+		}
+		return result;
+	}
+	/* Phase 4: the device hold. */
+	if (exclusive != 0u) {
+		struct kos_ipc_msg msg;
+
+		msg.op = KOS_OP_ACQUIRE;
+		msg.object = open.object;
+		msg.de = 0u;
+		msg.hl = 0u;
+		msg.buffer = 0u;
+		msg.word = 0u;
+		result = kos_ipc_call(open.endpoint, &msg);
+		if (result < 0) {
+			vfs_channel_withdraw((uint8_t)handle);
+			return result;
+		}
+	}
+	*type = open.type;
+	return handle;
 }
 
-/**
- * Resolve pid/handle to borrowed row, write nonnull endpoint/object outputs on
- * success 0; invalid/stale/foreign binding EINVAL leaves outputs unchanged. No
- * resource/mapping acquisition.
- */
-int vfs_ns_resolve(uint8_t pid, uint8_t handle, uint8_t *endpoint,
-		   uint8_t *object)
+int vfs_ns_unbind(uint8_t pid, uint8_t handle)
 {
-	struct vfs_handle_entry *entry = vfs_handle_find(pid, handle);
+	struct ipc_chan_row *row = vfs_channel_find(pid, handle);
 
-	if (entry == (struct vfs_handle_entry *)0) {
+	if (row == (struct ipc_chan_row *)0) {
 		return -KOS_EINVAL;
 	}
-	*endpoint = entry->endpoint;
-	*object = entry->object;
+	vfs_channel_release(row);
 	return 0;
 }
 
@@ -282,230 +318,138 @@ int vfs_ns_enum(uint8_t bank, const char *norm, uint16_t *cookie,
 	return -KOS_ENOENT;
 }
 
-/**
- * Initialize borrowed frame op/flags/desc/args then route normalized path.
- * System STAT fills metadata, mutations EROFS; other non-FS ENOENT; missing FS
- * ENODEV; cross-provider rename EXDEV. Borrowed stable workspace pointers
- * encoded for driver call; return signed status and reply. No local descriptor
- * or token acquired.
- */
-int vfs_fs_namespace_op(uint8_t op, const char *norm,
-			      const char *norm_b, struct kos_ipc_frame *frame)
-{
-	int result;
 
-	frame->op = op;
-	frame->flags = 0u;
-	frame->desc = KOS_IPC_DESC_NONE;
-	frame->arg0 = 0u;
-	frame->arg1 = 0u;
+/* --- namespace operations ------------------------------------------------ */
+
+/**
+ * Implementation walkthrough:
+ * 1. /system: STAT from the ROMFS directory; every mutation is EROFS.
+ * 2. /fs: forward to the filesystem endpoint; RENAME stays inside /fs.
+ * 3. The root, a provider root and /dev hold no mutable names.
+ */
+int vfs_ns_op(uint8_t op, const char *norm, const char *norm_b,
+	      struct kfs_stat *st)
+{
+	if (op < KFS_OP_MKDIR || op > KFS_OP_STAT || norm == (const char *)0 ||
+	    norm[0] != '/') {
+		return -KOS_EINVAL;
+	}
+	/* Phase 1: ROMFS. */
 	if (vfs_path_under(norm, "/system")) {
-		/*
-		 * ROMFS is read-only: only metadata has an answer.
-		 */
 		if (op == KFS_OP_STAT) {
-			frame->payload[0] = norm[7];
-			return vfs_ns_file_meta(norm + 7, frame);
+			return vfs_romfs_stat(norm + 7, st);
 		}
 		return -KOS_EROFS;
 	}
-	if (!vfs_path_under(norm, VFS_NS_FS_ROOT)) {
-		return -KOS_ENOENT;
-	}
-	if (vfs_ns_fs_endpoint == 0u) {
-		return -KOS_ENODEV;
-	}
-	vfs_fs_put_path(frame->payload, vfs_fs_rel(norm));
-	if (op == KFS_OP_RENAME) {
-		if (norm_b == (const char *)0 ||
-		    !vfs_path_under(norm_b, VFS_NS_FS_ROOT)) {
-			return -KOS_EXDEV;
-		}
-		vfs_fs_put_path(&frame->payload[2], vfs_fs_rel(norm_b));
-	}
-	result = ipc_nucleus_call(vfs_ns_fs_endpoint, frame);
-	return result;
-}
-
-/**
- * Resolve current-owner handle or EINVAL, replace synthetic FS marker with
- * actual endpoint (ENODEV absent) and stamp object into payload. Forward with
- * serialized ipc_nucleus_call_pages, map/addr/length caller-prevalidated;
- * nonzero length OUT descriptor,0 caller sets NONE. Return provider result;
- * local binding not released or changed.
- */
-int16_t vfs_ns_file_call(uint8_t handle, uint8_t object,
-			 struct kos_ipc_frame *frame, const uint8_t *map,
-			 uint16_t addr, uint16_t length)
-{
-	struct vfs_handle_entry *entry;
-	uint8_t endpoint;
-
-	entry = vfs_handle_find(vfs_owner_current(), handle);
-
-	if (entry == (struct vfs_handle_entry *)0) {
-		return -KOS_EINVAL;
-	}
-	endpoint = entry->endpoint;
-	if (endpoint == VFS_NS_FS_ENDPOINT) {
+	/* Phase 2: the filesystem driver. */
+	if (vfs_path_under(norm, VFS_NS_FS_ROOT)) {
 		if (vfs_ns_fs_endpoint == 0u) {
 			return -KOS_ENODEV;
 		}
-		endpoint = vfs_ns_fs_endpoint;
-		frame->payload[0] = object;
-		handle = 0u;
-		object = 0u;
+		if (op == KFS_OP_RENAME &&
+		    (norm_b == (const char *)0 || !vfs_path_under(norm_b, VFS_NS_FS_ROOT))) {
+			return -KOS_EXDEV;
+		}
+		return vfs_fs_op(op, norm + 3, norm_b == (const char *)0 ? norm_b : norm_b + 3, st);
 	}
-	return ipc_nucleus_call_pages(endpoint, object, handle, frame, map,
-				      addr, length);
+	/* Phase 3: no provider holds a mutable name here. */
+	if (op == KFS_OP_STAT && norm[1] == '\0') {
+		st->type = KFS_TYPE_DIR;
+		st->attributes = 0u;
+		st->reserved = 0u;
+		st->size = 0u;
+		st->ctime = KFS_TIME_UNKNOWN;
+		st->mtime = KFS_TIME_UNKNOWN;
+		return 0;
+	}
+	return vfs_path_under(norm, "/dev") ? -KOS_ENOTSUP : -KOS_ENOENT;
 }
 
 /**
- * Set required nonnull ok 0 then validate canonical absolute norm. Root/system
- * root/dev containers set ok 1; FS STAT checks DIR, other paths ENOENT/ENOTDIR
- * or provider error. Return 0 even when valid FS metadata says not directory
- * (ok 0). Borrowed path must stay driver-visible; no persistent handle.
+ * Validate canonical norm and decide whether it is a directory: the root and
+ * the three provider roots are; /fs asks the filesystem endpoint (STAT);
+ * /system is flat; under /dev a grouping name is and an object is not.
  */
 int vfs_ns_dir_check(const char *norm, uint8_t *ok)
 {
-	struct kos_ipc_frame frame;
 	uint16_t length;
+	const char *rel;
 
-	*ok = 0u;
 	if (norm == (const char *)0 || norm[0] != '/') {
 		return -KOS_EINVAL;
 	}
+	*ok = 1u;
 	if (norm[1] == '\0') {
-		*ok = 1u; /* the VFS owns `/`; it is traversable */
 		return 0;
 	}
 	length = vfs_component_length(norm + 1);
+	rel = &norm[1u + length];
 	if (vfs_component_eq(norm + 1, length, "fs")) {
+		struct kfs_stat st;
 		int result;
 
 		if (vfs_ns_fs_endpoint == 0u) {
 			return -KOS_ENODEV;
 		}
-		frame.op = KFS_OP_STAT;
-		frame.flags = 0u;
-		frame.desc = KOS_IPC_DESC_NONE;
-		frame.arg0 = 0u;
-		frame.arg1 = 0u;
-		vfs_fs_put_path(frame.payload, vfs_fs_rel(norm));
-		result = ipc_nucleus_call(vfs_ns_fs_endpoint, &frame);
+		if (rel[0] == '\0') {
+			return 0;
+		}
+		result = vfs_fs_op(KFS_OP_STAT, rel, (const char *)0, &st);
 		if (result < 0) {
 			return result;
 		}
-		*ok = (uint8_t)((frame.payload[0] == KFS_TYPE_DIR) ? 1u : 0u);
+		*ok = (uint8_t)(st.type == KFS_TYPE_DIR);
 		return 0;
 	}
 	if (vfs_component_eq(norm + 1, length, "system")) {
-		if (norm[1u + length] == '\0') {
-			*ok = 1u;
-			return 0;
-		}
-		return -KOS_ENOTDIR; /* ROMFS is flat */
+		return rel[0] == '\0' ? 0 : -KOS_ENOTDIR; /* ROMFS is flat */
 	}
 	if (vfs_component_eq(norm + 1, length, "dev")) {
-		const char *rel = &norm[1u + length];
+		const struct vfs_ns_publication *pub;
 
 		if (rel[0] == '\0') {
-			*ok = 1u;
 			return 0;
 		}
-		{
-			const struct vfs_ns_publication *pub = vfs_pub_find(rel);
-
-			if (pub == (const struct vfs_ns_publication *)0) {
-				return -KOS_ENOENT;
-			}
-			if (pub->flags == 0u) {
-				return -KOS_ENOTDIR; /* a bindable object */
-			}
-			*ok = 1u;
+		pub = vfs_pub_find(rel);
+		if (pub == (const struct vfs_ns_publication *)0) {
+			return -KOS_ENOENT;
 		}
-		return 0;
+		return pub->flags == 0u ? -KOS_ENOTDIR : 0; /* an object, or a group */
 	}
 	return -KOS_ENOENT;
 }
 
 /* --- nucleus setup -------------------------------------------------------- */
 
-/**
- * The VFS bootstrap (kernel/main.c): the ROMFS reader first, so `/system` is
- * usable before any resident driver exists, then the handle/CWD state, the
- * empty provider tables and the in-process FILE endpoint. There is no mount
- * phase: the three providers are static.
- */
+/** Bootstrap-to-ready latch; set only after ROMFS and namespace setup. */
 static uint8_t vfs_ready;
 
 /**
- * Initialize ROMFS first, then reset handle/CWD and publication state, install
- * in-process FILE endpoint. Return first error or 0; publish ready only on
- * complete success. One-time boot call; partial initialized tables persist on
- * refusal, no rollback/repeat endpoint cleanup.
- *
- * Implementation walkthrough:
- * 1. Validate ROMFS before exposing system namespace.
- * 2. Initialize pools/publications then install FILE endpoint.
- * 3. Publish READY only after all setup, no rollback on earlier refusal.
+ * Initialize ROMFS, the channel cursor and CWD pool, and the publication
+ * table. Return the ROMFS error without publishing readiness.
  */
 int vfs_init(void)
 {
-	/*
-	 * Phase 1 — Validate ROMFS before exposing system namespace.
-	 */
 	int result = kos_romfs_init();
 
 	if (result != 0) {
 		return result;
 	}
-	/*
-	 * Phase 2 — Initialize pools/publications then install FILE endpoint.
-	 */
-	vfs_fs_state_init();
+	vfs_channels_init();
 	vfs_ns_reset();
-	result = vfs_ns_init();
-	if (result != 0) {
-		return result;
-	}
-	/*
-	 * Phase 3 — Publish READY only after all setup, no rollback on earlier
-	 * refusal.
-	 */
 	vfs_ready = 1u;
 	return 0;
 }
 
-/**
- * Return READY only after successful vfs_init publication; otherwise
- * BOOTSTRAP. No initialization work or failure is performed.
- */
+/** Return bootstrap or ready phase from the readiness latch. */
 uint8_t vfs_phase(void)
 {
 	return (vfs_ready != 0u) ? VFS_PHASE_READY : VFS_PHASE_BOOTSTRAP;
 }
 
-/**
- * Clear publication count and selected filesystem endpoint; stale row bytes
- * remain outside count. Bootstrap-only reset, no driver release or handle
- * teardown.
- */
+/** Forget every publication and the filesystem endpoint. */
 void vfs_ns_reset(void)
 {
 	vfs_ns_pub_count = 0;
 	vfs_ns_fs_endpoint = 0;
-}
-
-/**
- * Install nonreentrant in-process ROMFS FILE endpoint while matching provider
- * CODE group selected. Return 0 or ENOSPC for any installer refusal; no
- * duplicate/reinit rollback.
- */
-int vfs_ns_init(void)
-{
-	if (ipc_install_file_endpoint(VFS_NS_FILE_ENDPOINT) < 0) {
-		return -KOS_ENOSPC;
-	}
-	return 0;
 }

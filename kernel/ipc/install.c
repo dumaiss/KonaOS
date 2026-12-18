@@ -20,23 +20,56 @@ extern int16_t ipc_invoke_here(uint16_t entry, struct kos_ipc_frame *frame);
 #include "kernel/memory/view.h"
 
 #include "kernel/ipc/ipc_private.h"
+#include "mod.h"
 #include "driver_bindings.h"
 
 extern const struct kos_view sr_views[SR_VIEW_MAX];
 
+/* The ROMFS FILE endpoint's row (kernel/ipc/ipc_layout.h) is never a host
+ * driver's: the loader refuses numbers above MOD_MAX_IMAGES, and the host
+ * table holds IPC_ENDPOINT_MAX rows. */
+_Static_assert(IPC_EP_ROMFS > MOD_MAX_IMAGES && IPC_EP_ROMFS > IPC_ENDPOINT_MAX &&
+	       IPC_EP_ROMFS < IPC_EP_ROWS, "ROMFS endpoint row collides with host numbers");
+
 /**
- * Publish supplied one-based slot for a host or reserved nucleus endpoint
- * number; unsupported number ranges have no direct-map entry and use
- * endpoint_for scanning. Loader serializes table mutation.
+ * Publish supplied one-based slot for a host endpoint number; other numbers
+ * have no direct-map entry and use endpoint_for scanning. Loader serializes
+ * table mutation.
  */
 void endpoint_map(uint8_t number, uint8_t slot)
 {
 	if (number <= (uint8_t)IPC_ENDPOINT_MAX) {
 		ipc_host_slot[number] = slot;
-	} else if ((uint8_t)(number - IPC_EP_NUCLEUS_BASE) <
-		   (uint8_t)IPC_NUCLEUS_SLOTS) {
-		ipc_nucleus_slot[(uint8_t)(number - IPC_EP_NUCLEUS_BASE)] = slot;
 	}
+}
+
+/**
+ * Fill channel-call endpoint row number from a register-ABI record: the
+ * CODE pair of its binding view, the driver-state page at window 5 and the
+ * extension page at window 6 when the binding requests them (0 = none), the
+ * handler and the MOD_EP_* flags, when the record is register-ABI
+ * (IPC_EP_VERSION_REGISTER). The binding was validated, so the views exist.
+ * A number beyond the table has no row.
+ */
+static void endpoint_row(const struct ipc_endpoint_record *record)
+{
+	struct ipc_ep_row *row;
+	const uint8_t *code = sr_views[(uint8_t)record->binding >> 3].pages;
+
+	if ((record->version & IPC_EP_VERSION_REGISTER) == 0u ||
+	    record->number >= IPC_EP_ROWS) {
+		return;
+	}
+	row = &ipc_ep[record->number];
+	row->code4 = code[1];
+	row->data5 = (record->binding & IPC_DATA_PRIMARY)
+		? sr_views[KOS_BIND_DRIVER_STATE_DATA_ID >> 3].pages[0] : 0u;
+	row->data6 = (record->binding & IPC_DATA_EXTENSION)
+		? sr_views[KOS_BIND_DRIVER_EXTENSION_DATA_ID >> 3].pages[0] : 0u;
+	row->entry = record->entry;
+	row->flags = record->flags;
+	row->busy = 0u;
+	row->code3 = code[0]; /* last: a nonzero CODE3 publishes the row */
 }
 
 /**
@@ -117,7 +150,8 @@ static uint8_t driver_bulk_present(uint8_t kind, uint16_t size)
 
 /**
  * Install a borrowed nonnull host record during serialized boot. Copy metadata
- * and bind its CODE, DATA and bulk extent permanently; reject full/duplicate table with
+ * and bind its CODE, DATA and bulk extent permanently; a register-ABI record
+ * (IPC_EP_VERSION_REGISTER) also gets its channel-call endpoint row; reject full/duplicate table with
  * ENOSPC or an invalid dispatch, binding or unbacked bulk extent with EINVAL. Number-zero rejection
  * belongs to the loader, not this function. No allocation or rollback of prior
  * records.
@@ -129,9 +163,8 @@ int8_t ipc_install_endpoint(const struct ipc_endpoint_record *record)
 	/*
 	 * The loader already checked the record against the container; the checks
 	 * here protect the nucleus table (capacity, uniqueness) and the call
-	 * machinery (a dispatch entry inside the driver window). The table also holds
-	 * the in-process provider endpoints, which are installed above the host
-	 * range, so uniqueness - not "slot == number - 1" - is the invariant.
+	 * machinery (a dispatch entry inside the driver window). Images install in
+	 * load order, so uniqueness - not "slot == number - 1" - is the invariant.
 	 */
 	if (endpoint_count >= IPC_ENDPOINT_MAX ||
 	    endpoint_for(record->number) != (struct ipc_endpoint *)0) {
@@ -154,6 +187,7 @@ int8_t ipc_install_endpoint(const struct ipc_endpoint_record *record)
 	ep->bulk_size = record->bulk_size;
 	++endpoint_count;
 	endpoint_map(record->number, endpoint_count);
+	endpoint_row(record);
 	return 0;
 }
 

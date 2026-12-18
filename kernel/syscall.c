@@ -217,9 +217,9 @@ static void syscall_getinfo(uint16_t block)
 }
 
 /**
- * Look up /ioc and attempt IOC_CMD_RESET via synchronous nucleus IPC. Missing
- * endpoint returns ENODEV; every returning IPC attempt yields EIO regardless
- * of its status. Successful hardware reset cannot return. This routine does
+ * Look up /ioc and send IOC_CMD_RESET by nucleus peer call. A missing
+ * publication or an endpoint the call admission refuses as absent returns
+ * ENODEV; every other returning call yields EIO regardless of its status. Successful hardware reset cannot return. This routine does
  * not locally DI, stop CTC channels or jump to ROM; those effects belong to
  * controller reset.
  */
@@ -234,7 +234,7 @@ static void syscall_reboot(void)
 	 * (KOS_ENODEV) or a controller that did not take the command
 	 * (KOS_EIO).
 	 */
-	struct kos_ipc_frame frame;
+	struct kos_ipc_msg msg;
 	int publication = kos_vfs_invoke(KOS_VFS_POLICY_ENDPOINT, (uint16_t)"/ioc");
 	uint8_t ioc = publication > 0 ? (uint8_t)publication : 0u;
 
@@ -242,12 +242,17 @@ static void syscall_reboot(void)
 		syscall_error(KOS_ENODEV);
 		return;
 	}
-	frame.op = KIOC_OP_COMMAND;
-	frame.flags = 0u;
-	frame.desc = KOS_IPC_DESC_NONE;
-	frame.arg0 = IOC_CMD_RESET;
-	frame.arg1 = 0u;
-	(void)ipc_nucleus_call(ioc, &frame);
+	/* KIOC_OP_COMMAND register form: DE = the command, no buffer. */
+	msg.op = KIOC_OP_COMMAND;
+	msg.object = 0u;
+	msg.de = IOC_CMD_RESET;
+	msg.hl = 0u;
+	msg.buffer = 0u;
+	msg.word = 0u;
+	if (kos_ipc_call(ioc, &msg) == -KOS_ENODEV) {
+		syscall_error(KOS_ENODEV);
+		return;
+	}
 	syscall_error(KOS_EIO);
 }
 
@@ -392,13 +397,15 @@ void kernel_syscall_dispatch(void)
 	syscall_error(KOS_ENOSYS);
 
 	/*
-	 * Object and namespace family (06h-0Bh): bind, call,
-	 * unbind, ns_enum, chdir, getcwd.
+	 * Object and namespace family (06h, 08h-0Bh, 13h): bind, unbind,
+	 * ns_enum, chdir, getcwd, ns_op.  07h is unassigned (ENOSYS).
 	 */
 	/* Phase 2: Route the object family and admit the XMEM manager.
 	 */
-	if (kos_syscall_number >= KOS_SYSCALL_BIND &&
-	    kos_syscall_number <= KOS_SYSCALL_GETCWD) {
+	if ((kos_syscall_number >= KOS_SYSCALL_BIND &&
+	     kos_syscall_number <= KOS_SYSCALL_GETCWD &&
+	     kos_syscall_number != KOS_SYSCALL_BIND + 1u) ||
+	    kos_syscall_number == KOS_SYSCALL_NS_OP) {
 		int result = kos_vfs_invoke(kos_syscall_number, kos_syscall_args);
 
 		if (result != 0) {

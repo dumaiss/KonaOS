@@ -444,6 +444,8 @@ class TestEventRules(unittest.TestCase):
                                          lines[index + 3].strip())
         self.assertEqual(sorted(sites), sorted([
             "kernel/irq/entry.asm",
+            "kernel/ipc/ipc_call.asm",
+            "kernel/ipc/ipc_call.asm",
             "kernel/process/launch.asm",
             "kernel/syscall/entry.asm",
             "kernel/memory/view_ops.asm",
@@ -467,10 +469,10 @@ class TestEventRules(unittest.TestCase):
         self.assertLess(reboot.index("if (ioc == 0u)"),
                         reboot.index("syscall_error(KOS_ENODEV)"))
         self.assertLess(reboot.index("syscall_error(KOS_ENODEV)"),
-                        reboot.index("frame.op = KIOC_OP_COMMAND"))
-        self.assertLess(reboot.index("frame.arg0 = IOC_CMD_RESET"),
-                        reboot.index("ipc_nucleus_call(ioc, &frame)"))
-        self.assertLess(reboot.index("ipc_nucleus_call(ioc, &frame)"),
+                        reboot.index("msg.op = KIOC_OP_COMMAND"))
+        self.assertLess(reboot.index("msg.de = IOC_CMD_RESET"),
+                        reboot.index("kos_ipc_call(ioc, &msg)"))
+        self.assertLess(reboot.index("kos_ipc_call(ioc, &msg)"),
                         reboot.index("syscall_error(KOS_EIO)"))
 
 

@@ -239,6 +239,12 @@ t_rt_tick::
 _irq_dispatch::
 _early_console_init::
 	ret
+; The channel-call entry a child's RST 20h vector names: this image links
+; no channel-call core, and its programs make no channel call.
+kos_call_entry::
+	scf
+	ld	a,#0x03			; KOS_ENODEV
+	ret
 _panic::
 	ld	(t_panic),hl
 	halt

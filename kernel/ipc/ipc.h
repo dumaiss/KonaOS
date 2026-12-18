@@ -17,17 +17,7 @@
 #include "kos/types.h"
 
 #include "driver.h"
-
-/**
- *: the caller's mapping value (its page-0 page), saved by the syscall gate
- * in common state (kernel/memory/mapping.asm).
- */
-extern uint8_t kos_gate_saved_context;
-/**
- * Read gate-saved caller page-zero identity; valid during serialized syscall
- * context. This macro does not select a DAT mapping.
- */
-#define ipc_gate_context() (kos_gate_saved_context)
+#include "kernel/ipc/ipc_core.h"
 
 /**
  * Driver endpoint consumed by serialized boot. Binding holds the pinned CODE
@@ -48,7 +38,10 @@ struct ipc_endpoint_record {
 /** Install the checked record during boot or return negative errno. */
 int8_t ipc_install_endpoint(const struct ipc_endpoint_record *record);
 
-/** Return the endpoint's flags, or zero if absent. */
+/**
+ * Return the MOD_EP_* flags of channel-call endpoint row number, or zero if
+ * the row is empty.
+ */
 uint8_t ipc_endpoint_flags(uint8_t number);
 
 /** Boot-owned resolved dependency numbers. Drivers copy retained numbers. */
@@ -73,88 +66,13 @@ uint8_t ipc_driver_binding_valid(uint16_t entry, uint16_t binding);
 int ipc_driver_initialize(const struct ipc_endpoint_record *driver,
 			  uint16_t boot_entry, uint16_t init_entry);
 
-/* --- in-process (nucleus) endpoints ------------------------------------
- *
- * Architecture 4.10: a namespace provider the nucleus serves itself -
- * the ROMFS FILE provider - exports an endpoint like any other; its
- * dispatch entry is a nucleus function address and the call runs in place.
- * The flag bit is nucleus-internal and never comes from a host record. */
-#define IPC_EP_NUCLEUS 0x80u
-
 /*
- * The reserved nucleus endpoint range: above every host-assigned driver number
- * (the loader numbers the driver records from 1, bounded by IPC_ENDPOINT_MAX).
+ * A driver endpoint record whose version byte has this bit set declares a
+ * register-ABI handler (kernel/ipc/ipc_call.asm): install also fills its
+ * channel-call endpoint row, so channels and peer calls reach it.  A record
+ * without the bit keeps only the driver callback row; a channel or peer call
+ * naming it is refused with ENODEV at admission.
  */
-#define IPC_EP_NUCLEUS_BASE 0x80u
-
-/** Install the builtin FILE endpoint during serialized namespace startup. */
-int8_t ipc_install_file_endpoint(uint8_t number);
-
-
-/**
- * Set serialized nucleus handle/object identity around one endpoint dispatch
- * and reset both to zero afterward. Return signed status; completed invocation
- * writes frame->status, early refusal need not. Does not save an ancestor
- * identity, capture a descriptor or stage frame; caller owns visible nonnull
- * frame and outermost identity lifetime.
- */
-int16_t ipc_call_object(uint8_t endpoint, uint8_t object, uint8_t handle,
-			struct kos_ipc_frame *frame);
-
-/**
- * Dispatch prevalidated page-zero args to resolved endpoint/object. Clear
- * descriptors, optionally capture one caller buffer, stamp frame desc and
- * expose argument address for borrow overlap checks. Descriptor refusal writes
- * args->status=EINVAL only. Completed invocation writes frame.status; endpoint
- * early refusal may not. Always write args->status after attempted dispatch,
- * reset object/borrow-argument identity and clear descriptors. Return signed
- * primary status published carry-clear by syscall; both status fields are
- * distinct.
- */
-int16_t ipc_syscall_call_object(struct kos_ipc_call_args *args,
-				uint8_t endpoint, uint8_t object);
-
-/* --- nucleus-side calls -------------------------------------------------- */
-
-/**
- * Serialized outermost nucleus call: copy nonnull frame through global fixed
- * call_frame and copy reply back. Return EINVAL for NULL, otherwise endpoint
- * status and always set returned frame->status, including dispatch refusal.
- * Incoming desc is retained, not forced to NONE; descriptor-less callers
- * initialize it. No caller descriptor is captured; shared frame is not
- * nested-safe.
- */
-int16_t ipc_nucleus_call(uint8_t handle, struct kos_ipc_frame *frame);
-
-/**
- * Use gate-saved caller page-zero identity to capture nonempty addr/length/dir
- * for the serialized outermost staged call. Return descriptor/endpoint status
- * and copy reply per ipc_nucleus_call_desc; no independent ownership transfer.
- */
-int16_t ipc_nucleus_call_gate(uint8_t handle, struct kos_ipc_frame *frame,
-			      uint16_t addr, uint16_t length, uint8_t dir);
-
-/**
- * Serialized outermost FILE/provider call through borrowed stable page list
- * map (NULL means direct nucleus memory). Reject NULL frame or
- * length>KOS_IPC_DESC_MAX. Nonzero length installs OUT descriptor 0; zero
- * length retains incoming frame desc, so descriptor-less callers set NONE.
- * Stage globally, dispatch object/handle, copy reply/status back and clear
- * descriptors. No concurrent/nested shared-frame lifetime is permitted; caller
- * validates map/address extent.
- */
-int16_t ipc_nucleus_call_pages(uint8_t endpoint, uint8_t object,
-			       uint8_t handle, struct kos_ipc_frame *frame,
-			       const uint8_t *map, uint16_t addr,
-			       uint16_t length);
-
-/**
- * Copy length<=KOS_SYSCALL_STAGE_SIZE bytes from nucleus-owned
- * kos_user_copy_staging to live OUT descriptor at offset. Caller prevalidates
- * staging capacity and fills bytes first; api_copy validates
- * descriptor/destination range only. Return length or EBUSY/EINVAL. Shared
- * staging is serialized, not common-resident.
- */
-int16_t ipc_nucleus_copy_out(uint8_t desc, uint16_t offset, uint16_t length);
+#define IPC_EP_VERSION_REGISTER 0x80u
 
 #endif /* KONAOS_KERNEL_IPC_IPC_H */

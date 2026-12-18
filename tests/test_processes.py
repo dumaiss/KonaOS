@@ -275,17 +275,21 @@ class TestPages(ProcessFixtureCase):
         self.assertEqual(cached(z), self.image_addr(0))
         self.assertEqual(self.kword(z, "_kos_dat_running"),
                          self.image_addr(0))
-        # Page zero: the three entry stubs, the startup block, zeroes.
+        # Page zero: the four entry stubs, the startup block, zeroes.
         entry = self.sym("kos_syscall_entry")
         views = self.sym("kos_view_entry")
+        calls = self.sym("kos_call_entry")
         page0 = bytes(z.phys[image[0] * PAGE:image[0] * PAGE + 0x100])
+        self.assertEqual(page0[0x20:0x23],
+                         bytes([0xC3, calls & 0xFF, calls >> 8]))
         self.assertEqual(page0[0x28:0x2B],
                          bytes([0xC3, views & 0xFF, views >> 8]))
         self.assertEqual(page0[0x30:0x33],
                          bytes([0xC3, entry & 0xFF, entry >> 8]))
         self.assertEqual(page0[0x66:0x69], NMI_STUB)
         self.assertEqual(page0[0x80:0x83], bytes([1, 0, 0]))
-        rest = (page0[:0x28] + page0[0x2B:0x30] + page0[0x33:0x66] +
+        rest = (page0[:0x20] + page0[0x23:0x28] + page0[0x2B:0x30] +
+                page0[0x33:0x66] +
                 page0[0x69:0x80])
         self.assertEqual(rest, bytes(len(rest)))
         # The image from ROM, then its BSS.

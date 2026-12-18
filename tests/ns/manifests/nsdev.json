@@ -7,9 +7,11 @@
     {
       "class": 30,
       "instance": 0,
-      "version": 1,
+      "version": 129,
       "dispatch": "nsdev_dispatch",
-      "flags": 0
+      "flags": 0,
+      "release": true,
+      "events": true
     }
   ],
   "publishes": [

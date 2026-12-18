@@ -1,16 +1,19 @@
 /*
  * KonaOS format-4 validation and process loading.
  *
- * process_prepare binds the executable as a FILE and validates the header
- * and segment table before allocating its slot, CWD and seven primary
- * pages. It installs page-zero vectors and startup data, loads the image
- * and BSS, then segment objects and CODE views. ROMFS payloads copy from
- * ROM pages directly; other FILE reads use page-list descriptors bounded
- * by KOS_IPC_DESC_MAX, seeking only between nonconsecutive reads.
- * Normal load failures release views, objects and pages and attempt source
- * unbind; the unexpected missing-handle branch has no explicit unbind. The child
- * becomes RUNNING only through the common launch gate.
- * Loader metadata stays in the selected VFS view. Inputs crossing a view use stable storage.
+ * process_prepare opens the executable as a kernel-held (endpoint, object)
+ * through the VFS - the same resolution and KFS_OP_OPEN peer call a bind
+ * makes, without a channel - and validates the header and segment table
+ * before allocating its slot, CWD, standard channels and seven primary
+ * pages. It installs page-zero vectors and startup data, loads the image and
+ * BSS, then segment objects and CODE views. Every read is a READ request to
+ * the file's endpoint through the trusted nucleus entry (kos_ipc_call_pages)
+ * whose buffer names physical pages - the child's, a segment's or the
+ * loader's own - at most 4096 bytes each, seeking only between
+ * nonconsecutive reads. The object is released (KOS_OP_RELEASE) on success
+ * and on every failure after the open; normal load failures also release
+ * views, objects and pages. The child becomes RUNNING only through the
+ * common launch gate. Loader metadata stays in the selected VFS view.
  */
 
 #include "kernel/syscall/rt.h"
@@ -28,17 +31,6 @@
 #include "kernel/memory/pages.h"
 #include "kernel/memory/view.h"
 #define EXEC_BOARD EXE_BOARD_ZEPHYR80
-/*
- * exec_ns_call borrows the live FILE and frame for one synchronous
- * metadata/seek call; dir is evaluated but ignored, no descriptor is
- * supplied. Reads go through
- * exec_payload.
- */
-#define exec_ns_call(file, frame, length, dir) \
-	((void)(dir), vfs_ns_file_call((file)->number, (file)->object, \
-				       (frame), (const uint8_t *)0, 0u, \
-				       (length)))
-
 /**
  * Serialized loader VFS header scratch, stable for the whole load.
  * Never pass its pointer to a callee that evicts the active VFS view; copy cross-
@@ -377,129 +369,96 @@ int exe_validate_segments(const struct exe_header *header,
 
 
 /**
- * Build one descriptor-less synchronous metadata/seek FILE request from a
- * live borrowed handle. Return provider status and optionally copy its reply
- * to reply, even on error. file and reply must survive provider remapping; no
- * handle ownership transfers.
+ * Fill msg for one request to the program's object: op, C = object, no
+ * argument words, no buffer.
  */
-static int exec_file_call(const struct vfs_handle_entry *file, uint8_t op,
-			  uint8_t arg0, uint16_t arg1, uint16_t length,
-			  uint8_t dir, struct kos_ipc_frame *reply)
+static void exec_msg(const struct vfs_open *src, struct kos_ipc_msg *msg, uint8_t op)
 {
-	struct kos_ipc_frame frame;
-	int result;
-
-	frame.op = op;
-	frame.flags = 0u;
-	frame.desc = KOS_IPC_DESC_NONE;
-	frame.arg0 = arg0;
-	frame.arg1 = arg1;
-	frame.payload[0] = file->object;
-	result = exec_ns_call(file, &frame, length, dir);
-	if (reply != (struct kos_ipc_frame *)0) {
-		*reply = frame;
-	}
-	return result;
+	msg->op = op;
+	msg->object = src->object;
+	msg->de = 0u;
+	msg->hl = 0u;
+	msg->buffer = 0u;
+	msg->word = 0u;
 }
 
 /**
- * Read live FILE metadata and decode its little-endian 32-bit size into
- * nonnull size only after nonnegative provider status. Negative status is
- * passed through; metadata reply length is trusted.
+ * Read the open file's size from its META record (struct kfs_stat, copied
+ * by the provider into this stack buffer). Return 0 with *size, or the
+ * provider's negative status.
  */
-static int exec_file_size(const struct vfs_handle_entry *file,
-			  uint32_t *size)
+static int exec_file_size(const struct vfs_open *src, uint32_t *size)
 {
-	struct kos_ipc_frame frame;
+	struct kos_ipc_msg msg;
+	struct kfs_stat st;
 	int result;
 
-	result = exec_file_call(file, KFILE_OP_META, 0u, 0u, 0u,
-				KOS_IPC_DESC_NONE, &frame);
+	exec_msg(src, &msg, KFILE_OP_META);
+	msg.buffer = (uint16_t)&st;
+	msg.word = IPC_BUF_WORD(IPC_DIR_OUT, sizeof(st));
+	result = kos_ipc_call(src->endpoint, &msg);
 	if (result < 0) {
 		return result;
 	}
-	*size = (uint32_t)frame.payload[4] |
-		((uint32_t)frame.payload[5] << 8) |
-		((uint32_t)frame.payload[6] << 16) |
-		((uint32_t)frame.payload[7] << 24);
+	*size = st.size;
 	return 0;
 }
 
 /**
- * Seek a live bound FILE to absolute 32-bit offset with no descriptor. Return
- * provider status unchanged; payload bytes carry offset little-endian. Does
- * not itself update exec_pos.
+ * Seek the open file to an absolute offset: SEEK with a five-byte IN buffer
+ * (KFS_SEEK_SET, then the offset little-endian). Return the provider's
+ * status; exec_pos is the caller's.
  */
-static int exec_seek(const struct vfs_handle_entry *file, uint32_t offset)
+static int exec_seek(const struct vfs_open *src, uint32_t offset)
 {
-	struct kos_ipc_frame frame;
+	struct kos_ipc_msg msg;
+	uint8_t request[5];
 	int result;
 
-	frame.op = KFILE_OP_SEEK;
-	frame.flags = 0u;
-	frame.desc = KOS_IPC_DESC_NONE;
-	frame.arg0 = KFS_SEEK_SET;
-	frame.arg1 = 0u;
-	frame.payload[0] = file->object;
-	frame.payload[1] = (uint8_t)offset;
-	frame.payload[2] = (uint8_t)(offset >> 8);
-	frame.payload[3] = (uint8_t)(offset >> 16);
-	frame.payload[4] = (uint8_t)(offset >> 24);
-	result = exec_ns_call(file, &frame, 0u, KOS_IPC_DESC_NONE);
-	return result;
+	request[0] = KFS_SEEK_SET;
+	request[1] = (uint8_t)offset;
+	request[2] = (uint8_t)(offset >> 8);
+	request[3] = (uint8_t)(offset >> 16);
+	request[4] = (uint8_t)(offset >> 24);
+	exec_msg(src, &msg, KFILE_OP_SEEK);
+	msg.buffer = (uint16_t)request;
+	msg.word = IPC_BUF_WORD(IPC_DIR_IN, sizeof(request));
+	result = kos_ipc_call(src->endpoint, &msg);
+	return result < 0 ? result : 0;
 }
 
 /*
- * The bound executable's FILE position after the last read: a read that
- * continues there takes no seek.  Unknown until the header is read.
+ * The open file's position after the last read: a read that continues there
+ * takes no seek. Unknown until the header is read.
  */
 #define EXEC_POS_UNKNOWN 0xFFFFFFFFul
 /**
- * Serialized bound FILE stream position after last requested read;
- * EXEC_POS_UNKNOWN forces initial seek. Failed read aborts load despite
- * optimistic cursor advance, and next header read resets it.
+ * Serialized file position after the last requested read; EXEC_POS_UNKNOWN
+ * forces the first seek. A failed read aborts the load, and the next header
+ * read resets it.
  */
 static uint32_t exec_pos;
 
-static int exec_payload(const struct vfs_handle_entry *file,
-			uint32_t offset, const uint8_t *map, uint16_t addr,
-			uint16_t length);
+static int exec_payload(const struct vfs_open *src, uint32_t offset,
+			const uint8_t *map, uint16_t addr, uint16_t length);
 
 /**
- * Reset serialized exec_pos to unknown, then read the fixed header into VFS
- * loader-owned scratch. Convert payload READ refusal to FILESIZE; propagate
- * other results. No allocation, and no scratch pointer escapes the active VFS view.
+ * Reset exec_pos to unknown, then read the fixed header into VFS loader
+ * scratch. Convert a short read to FILESIZE; propagate other results.
  */
-static int exec_read_header(const struct vfs_handle_entry *file)
+static int exec_read_header(const struct vfs_open *src)
 {
 	int result;
 
 	exec_pos = EXEC_POS_UNKNOWN;
-	result = exec_payload(file, 0u, (const uint8_t *)0,
-			      (uint16_t)&exe_pending_header,
-			      EXE_HEADER_SIZE);
+	result = exec_payload(src, 0u, (const uint8_t *)0,
+			      (uint16_t)&exe_pending_header, EXE_HEADER_SIZE);
 	return (result == EXE_EXEC_ERR_READ) ? EXE_EXEC_ERR_FILESIZE : result;
 }
 
-/*
- * The loader reads forward from a fixed offset and never needs the reply
- * position, so no KFILE_OP_SEEK/CUR/END use exists.
- */
-
-/**
- * Attempt unbind of file->number for pid; release/close status is
- * intentionally ignored. The borrowed handle entry must remain valid until
- * its number is read. No guaranteed provider acknowledgment.
- */
-static void exec_close(const struct vfs_handle_entry *file, uint8_t pid)
-{
-	(void)vfs_ns_unbind(pid, file->number);
-}
-
-
 /* `length` bytes at `offset` into the loader's own `dst`. */
-#define exec_stream(file, offset, dst, length) \
-	exec_payload((file), (offset), (const uint8_t *)0, (uint16_t)(dst), \
+#define exec_stream(src, offset, dst, length) \
+	exec_payload((src), (offset), (const uint8_t *)0, (uint16_t)(dst), \
 		     (length))
 
 /**
@@ -507,13 +466,13 @@ static void exec_close(const struct vfs_handle_entry *file, uint8_t pid)
  * nonempty, then validate all rows. Header has passed validation; return read
  * or row error unchanged. No process resources are acquired.
  */
-static int exec_read_segments(const struct vfs_handle_entry *file,
+static int exec_read_segments(const struct vfs_open *src,
 			      const struct exe_header *header)
 {
 	int result;
 
 	if (header->segment_count != 0u) {
-		result = exec_stream(file, header->segment_table_offset,
+		result = exec_stream(src, header->segment_table_offset,
 				     (uint8_t *)exe_pending_segments,
 				     (uint16_t)((uint16_t)header->segment_count *
 						EXE_SEGMENT_ENTRY_SIZE));
@@ -537,10 +496,19 @@ extern const uint8_t kos_process_page_zero_vector[];
 extern const uint8_t kos_view_vector[];
 /** Link-resolved common NMI forwarding cell copied to child 0066h. */
 extern const uint8_t kos_process_nmi_vector[];
+/**
+ * Three-byte JP kos_call_entry template copied to child 0020h, the RST 20h
+ * channel-call vector (kernel/process/launch.asm).
+ */
+extern const uint8_t kos_process_rst20_vector[];
+/** The child's RST 20h vector address. */
+#define KOS_CALL_VECTOR 0x0020u
 
 /**
- * Reserve slot, optional inherited CWD and seven primary pages, then
- * construct zone plan, page zero and startup tail. zones must point to four
+ * Reserve slot, optional inherited CWD with the two standard channels, and
+ * seven primary pages, then construct zone plan, page zero (the RST 20h,
+ * RST 28h, RST 30h and NMI vectors) and the startup block (tail and the
+ * standard channel handles). zones must point to four
  * readable bytes; NULL is not accepted. Tail window/length is prevalidated by
  * caller. Copy zones to stack before crossing to another prepared view, which can displace
  * loader metadata. Return pid or negative error; allocation refusals release
@@ -560,6 +528,7 @@ static int exec_child_pages(uint8_t parent_pid, uint16_t args,
 			    const uint8_t *zones)
 {
 	uint8_t head[2];
+	uint8_t std[2];
 	uint8_t *image;
 	uint8_t pid;
 	int result;
@@ -578,7 +547,7 @@ static int exec_child_pages(uint8_t parent_pid, uint16_t args,
 	 * for the kernel launcher).
 	 */
 	if (with_cwd != 0u) {
-		result = vfs_process_start(pid, parent_pid);
+		result = vfs_process_start(pid, parent_pid, std);
 		if (result != 0) {
 			process_slot_release(pid);
 			return result;
@@ -632,6 +601,12 @@ static int exec_child_pages(uint8_t parent_pid, uint16_t args,
 		       KOS_VIEW_VECTOR, 3u);
 	kos_driver_copy((const uint8_t *)0, (uint16_t)kos_process_nmi_vector, image,
 		       KOS_NMI_ENTRY, 3u);
+	kos_driver_copy((const uint8_t *)0, (uint16_t)kos_process_rst20_vector, image,
+		       KOS_CALL_VECTOR, 3u);
+	if (with_cwd != 0u) {
+		kos_driver_copy((const uint8_t *)0, (uint16_t)std, image,
+				KOS_STARTUP_STDOUT, 2u);
+	}
 	head[0] = KOS_STARTUP_VERSION;
 	head[1] = (uint8_t)args_length;
 	kos_driver_copy((const uint8_t *)0, (uint16_t)head, image,
@@ -700,84 +675,63 @@ struct exec_dat {
 };
 
 /**
- * Read length bytes from a live FILE at 32-bit offset into map/addr; NULL map
- * means loader system memory. Caller supplies valid page lists, extents and
- * writable destination. ROMFS uses direct page copy; other providers receive
- * bounded page-list descriptors and seek only on discontinuity. Return
- * negative provider status or EXE_EXEC_ERR_READ on short read. Partial writes
- * remain for caller rollback; shared exec_pos permits one load only.
+ * Read length bytes at 32-bit offset of the open file into map/addr; NULL
+ * map means the loader's own system memory. Each request names its
+ * destination's physical pages, so the provider fills memory that is not
+ * mapped. Return EXE_EXEC_OK, a negative provider status, or
+ * EXE_EXEC_ERR_READ on a short read. Partial writes remain for the caller's
+ * rollback; shared exec_pos permits one load only.
  *
  * Implementation walkthrough:
- * 1. Use ROMFS direct-page path when available; short read refuses immediately.
- * 2. Snapshot destination system page ids on stack before provider can evict
- * loader DATA.
- * 3. Stream descriptor-bounded chunks, seeking only when requested offset differs
- * from cursor.
- * 4. Advance optimistic cursor before provider call; any failed/short read aborts
- * load.
- * 5. Commit completed chunk progress; partial destination bytes remain for outer
- * rollback.
+ * 1. Snapshot the loader's own page ids before a provider remaps windows.
+ * 2. Per chunk of at most 4096 bytes: seek only when the offset differs
+ *    from the position.
+ * 3. Name the chunk's two logical pages in a slot image and READ into it;
+ *    any failed or short read aborts the load.
+ * 4. Advance.
  */
-static int exec_payload(const struct vfs_handle_entry *file,
-			uint32_t offset, const uint8_t *map, uint16_t addr,
-			uint16_t length)
+static int exec_payload(const struct vfs_open *src, uint32_t offset,
+			const uint8_t *map, uint16_t addr, uint16_t length)
 {
-	struct kos_ipc_frame frame;
 	struct exec_dat here;
+	struct ipc_slot_image image;
+	struct kos_ipc_msg msg;
 	int result;
 
-	/* Phase 1: Use ROMFS direct-page path when available; short read refuses
-	 * immediately.
-	 */
-	if (file->endpoint == VFS_NS_FILE_ENDPOINT) {
-		if (kos_romfs_read(&file->u.ns.romfs, offset, map, addr,
-				     length) != (int)length) {
-			return EXE_EXEC_ERR_READ;
-		}
-		return EXE_EXEC_OK;
-	}
-	/* Phase 2: Snapshot destination system page ids on stack before provider can
-	 * evict loader DATA.
-	 */
+	/* Phase 1: the loader's own pages. */
 	if (map == (const uint8_t *)0) {
 		here = *(volatile const struct exec_dat *)KOS_DAT_SYSTEM;
 		map = here.page;
 	}
-	/* Phase 3: Stream descriptor-bounded chunks, seeking only when requested offset
-	 * differs from cursor.
-	 */
 	while (length != 0u) {
-		uint16_t chunk = (length > KOS_IPC_DESC_MAX)
-			? (uint16_t)KOS_IPC_DESC_MAX : length;
+		uint16_t chunk = (length > IPC_BUF_MAX) ? (uint16_t)IPC_BUF_MAX : length;
+		uint8_t slot = (uint8_t)(addr >> 13);
 
+		/* Phase 2: seek only on a discontinuity. */
 		if (offset != exec_pos) {
-			result = exec_seek(file, offset);
+			result = exec_seek(src, offset);
 			if (result != 0) {
 				return result;
 			}
 		}
-
-		/* Phase 4: Advance optimistic cursor before provider call; any failed/short read
-		 * aborts load.
-		 */
 		exec_pos = offset + chunk;
-		frame.op = KFILE_OP_READ;
-		frame.flags = 0u;
-		frame.desc = KOS_IPC_DESC_NONE;
-		frame.arg0 = 0u;
-		frame.arg1 = chunk;
-		frame.payload[0] = file->object;
-		result = vfs_ns_file_call(file->number, file->object, &frame,
-					  map, addr, chunk);
+		/* Phase 3: the chunk's pages, then the read. */
+		image.addr = addr;
+		image.length = chunk;
+		image.dir = IPC_DIR_OUT;
+		image.page0 = map[slot];
+		image.page1 = slot + 1u < KOS_DAT_ENTRIES ? map[slot + 1u] : 0u;
+		exec_msg(src, &msg, KFILE_OP_READ);
+		msg.buffer = (uint16_t)&image;
+		msg.word = IPC_BUF_WORD(IPC_DIR_OUT, chunk);
+		result = kos_ipc_call_pages(src->endpoint, &msg);
 		if (result < 0) {
 			return result;
 		}
 		if (result != (int)chunk) {
 			return EXE_EXEC_ERR_READ;
 		}
-		/* Phase 5: Commit completed chunk progress; partial destination bytes remain for
-		 * outer rollback.
-		 */
+		/* Phase 4: the next chunk. */
 		offset = exec_pos;
 		addr = (uint16_t)(addr + chunk);
 		length = (uint16_t)(length - chunk);
@@ -816,7 +770,7 @@ static int exec_segment_view(uint8_t pid, uint8_t id)
  * CODE views only after all segment bytes are ready. Header/table are
  * validated VFS scratch. Only pid/id and stack page lists cross the native
  * manager view. Return first failure without local rollback; process_prepare
- * owns source unbind and process_slot_release for all partial allocations.
+ * owns the object release and process_slot_release for all partial allocations.
  *
  * Implementation walkthrough:
  * 1. Load primary bytes before zeroing exactly its declared BSS.
@@ -826,7 +780,7 @@ static int exec_segment_view(uint8_t pid, uint8_t id)
  * state
  * crosses launch.
  */
-static int exec_load_child(const struct vfs_handle_entry *file,
+static int exec_load_child(const struct vfs_open *src,
 			   const struct exe_header *header, uint8_t pid,
 			   uint8_t *image)
 {
@@ -835,7 +789,7 @@ static int exec_load_child(const struct vfs_handle_entry *file,
 	int result;
 
 	/* Phase 1: Load primary bytes before zeroing exactly its declared BSS. */
-	result = exec_payload(file, header->primary_payload_offset, image,
+	result = exec_payload(src, header->primary_payload_offset, image,
 			      EXE_LOAD_BASE, header->image_size);
 	if (result != EXE_EXEC_OK) {
 		return result;
@@ -852,7 +806,7 @@ static int exec_load_child(const struct vfs_handle_entry *file,
 		if (exec_segment_alloc(pid, segment, pages) != 0) {
 			return EXE_EXEC_ERR_NOSPACE;
 		}
-		result = exec_payload(file, segment->payload_offset, pages, 0u,
+		result = exec_payload(src, segment->payload_offset, pages, 0u,
 				      segment->image_size);
 		if (result != EXE_EXEC_OK) {
 			return result;
@@ -875,112 +829,89 @@ static int exec_load_child(const struct vfs_handle_entry *file,
 }
 
 /**
- * Prepare a SUSPENDED child from a borrowed NUL-terminated VFS path. Validate
- * tail length/null outputs, bind and inspect FILE metadata before reserving
- * child resources. parent_pid is a valid process id or PROCESS_KERNEL_PARENT.
- * args_length is 0..KOS_STARTUP_TAIL_MAX; args is ignored at zero, otherwise
- * a caller-prevalidated current-map buffer. Copy the tail verbatim and append
- * NUL in child startup block at 0080h. Loader scratch stays in VFS storage
- * rather than placing buffers larger than 32 bytes on the SYS_EXEC common
- * gate stack; preparation fully returns before launch. Return negative
- * provider/allocation error or granular EXE_EXEC_ERR_*; child is written only
- * on complete success. Normal failure paths unbind source and roll back
- * allocated slot; an unexpected missing handle after bind returns EINVAL
- * without explicit unbind. No RUNNING publication occurs here.
+ * Prepare a SUSPENDED child from a borrowed NUL-terminated canonical VFS
+ * path. Validate tail length/null outputs, open the file and inspect its
+ * metadata before reserving child resources. parent_pid is a valid process
+ * id or PROCESS_KERNEL_PARENT. args_length is 0..KOS_STARTUP_TAIL_MAX; args
+ * is ignored at zero, otherwise a caller-prevalidated current-map buffer.
+ * Copy the tail verbatim and append NUL in child startup block at 0080h.
+ * Loader scratch stays in VFS storage rather than placing buffers larger
+ * than 32 bytes on the SYS_EXEC common gate stack; preparation fully returns
+ * before launch. Return negative provider/allocation error or granular
+ * EXE_EXEC_ERR_*; child is written only on complete success. The opened
+ * object is released on every path after the open, and a partial child is
+ * rolled back. No RUNNING publication occurs here.
  *
  * Implementation walkthrough:
- * 1. Validate local arguments before holding path workspace and binding a source
- * FILE.
- * 2. Reject non-FILE source and inspect bound entry; missing entry has no explicit
- * unbind.
+ * 1. Validate local arguments, then open the file as a kernel-held object.
+ * 2. Refuse a non-FILE object and a ROMFS entry that is not an executable.
  * 3. Validate metadata/header/table before child slot or pages are acquired.
- * 4. Reserve child resources only after metadata succeeds; close source on
- * refusal.
- * 5. Load all payloads/views, close source, then roll back partial child on error.
- * 6. Publish prepared value only after source lifetime and all fallible steps end.
+ * 4. Reserve child resources only after metadata succeeds.
+ * 5. Load all payloads/views, release the object, then roll back a partial
+ *    child on error.
+ * 6. Publish the prepared value only after every fallible step.
  */
 int process_prepare(const char *path, uint8_t parent_pid, uint16_t args,
 		    uint16_t args_length, struct process_child *child)
 {
-	struct vfs_handle_entry *file;
+	struct vfs_open src;
 	struct exe_geometry geo;
-	uint8_t type = 0u;
 	uint8_t pid;
 	uint32_t file_size = 0u;
 	int result;
 
-	/* Phase 1: Validate local arguments before holding path workspace and binding a
-	 * source FILE.
-	 */
+	/* Phase 1: arguments, then the kernel-held open. */
 	if (path == (const char *)0 || child == (struct process_child *)0 ||
 	    args_length > KOS_STARTUP_TAIL_MAX) {
 		return -KOS_EINVAL;
 	}
 	vfs_ws_enter(VFS_WS_VIEW_PATH);
-	result = vfs_ns_bind(vfs_owner_current(), path,
-			     (uint16_t)KFS_O_READ, &type);
+	result = vfs_ns_open(path, (uint16_t)KFS_O_READ, &src);
 	vfs_ws_leave(VFS_WS_VIEW_PATH);
 	if (result < 0) {
 		return result;
 	}
-	/* Phase 2: Reject non-FILE source and inspect bound entry; missing entry has no
-	 * explicit unbind.
-	 */
-	if (type != KOS_TYPE_FILE) {
-		(void)vfs_ns_unbind(vfs_owner_current(), (uint8_t)result);
-		return -KOS_EISDIR;
+	/* Phase 2: an executable FILE. */
+	if (src.type != KOS_TYPE_FILE) {
+		return -KOS_EISDIR; /* a device object: nothing was opened */
 	}
-	file = vfs_handle_find(vfs_owner_current(), (uint8_t)result);
-	if (file == (struct vfs_handle_entry *)0) {
-		return -KOS_EINVAL;
-	}
-	if (file->endpoint == VFS_NS_FILE_ENDPOINT &&
-	    file->u.ns.romfs.flags != ROMFS_FLAG_EXE) {
-		exec_close(file, vfs_owner_current());
+	if (src.endpoint == IPC_EP_ROMFS && src.kind != ROMFS_FLAG_EXE) {
+		vfs_object_release(src.endpoint, src.object);
 		return EXE_EXEC_ERR_TYPE;
 	}
-	/* Phase 3: Validate metadata/header/table before child slot or pages are
-	 * acquired.
-	 */
-	result = exec_file_size(file, &file_size);
+	/* Phase 3: metadata, header and table. */
+	result = exec_file_size(&src, &file_size);
 	if (result == 0) {
-		result = exec_read_header(file);
+		result = exec_read_header(&src);
 	}
 	if (result == 0) {
 		result = exe_validate_header(&exe_pending_header, file_size,
 					     &geo);
 	}
 	if (result == 0) {
-		result = exec_read_segments(file, &exe_pending_header);
+		result = exec_read_segments(&src, &exe_pending_header);
 	}
 	if (result != 0) {
-		exec_close(file, vfs_owner_current());
+		vfs_object_release(src.endpoint, src.object);
 		return result;
 	}
-	/* Phase 4: Reserve child resources only after metadata succeeds; close source on
-	 * refusal.
-	 */
+	/* Phase 4: the child's slot, CWD, standard channels and pages. */
 	result = exec_child_pages(parent_pid, args, args_length, 1u,
 				  exe_pending_header.zones);
 	if (result < 0) {
-		exec_close(file, vfs_owner_current());
+		vfs_object_release(src.endpoint, src.object);
 		return result;
 	}
 	pid = (uint8_t)result;
-	/* Phase 5: Load all payloads/views, close source, then roll back partial child on
-	 * error.
-	 */
-	result = exec_load_child(file, &exe_pending_header, pid,
+	/* Phase 5: load, release the object, roll back on error. */
+	result = exec_load_child(&src, &exe_pending_header, pid,
 				 kos_dat_images[pid]);
-	exec_close(file, vfs_owner_current());
+	vfs_object_release(src.endpoint, src.object);
 	if (result != EXE_EXEC_OK) {
 		process_slot_release(pid);
 		return result;
 	}
-
-	/* Phase 6: Publish prepared value only after source lifetime and all fallible
-	 * steps end.
-	 */
+	/* Phase 6: the prepared child. */
 	child->pid = pid;
 	child->page0 = kos_dat_images[pid][0];
 	child->entry = geo.entry;

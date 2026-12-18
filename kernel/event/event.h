@@ -185,9 +185,11 @@ void kos_event_post(uint16_t sub, uint8_t bank);
 
 /**
  * SYS_NOTIFY: block is a checked page-zero kos_notify_args address for the
- * running process. Success returns syscall result 0; invalid
- * block/reserved/code range gives EINVAL, namespace failure propagates,
- * unsubscribe without a row gives ENOENT, unsupported endpoint gives ENOTSUP,
+ * running process; handle is one of its live channels. Success returns
+ * syscall result 0; invalid block/reserved/code range or a handle that is
+ * not a live channel of the caller gives EINVAL, unsubscribe without a row
+ * gives ENOENT, an endpoint without a channel-call row gives ENODEV, an
+ * endpoint without events gives ENOTSUP,
  * full table gives ENOSPC. New driver negative status propagates; positive
  * refusal becomes EBUSY. New binding lives until handle/process teardown or
  * unsubscribe; handler/trampoline are borrowed process code below common.
@@ -206,11 +208,12 @@ void kos_event_notify(uint16_t block);
 void kos_event_return(void);
 
 /**
- * Remove rows matching pid/handle under saved-IFF IRQ lock. No return status
- * or driver call; VFS owns KOS_OP_RELEASE. Caller owns serialized handle
- * teardown; unrelated rows/handler flag remain.
+ * Remove rows matching pid/handle under saved-IFF IRQ lock and return how
+ * many matched. No driver call: VFS sends the endpoint its unsubscribe and
+ * KOS_OP_RELEASE. Caller owns serialized handle teardown; unrelated
+ * rows/handler flag remain.
  */
-void kos_event_handle_release(uint8_t pid, uint8_t handle);
+uint8_t kos_event_handle_release(uint8_t pid, uint8_t handle);
 
 /**
  * Remove all pid rows and clear its handler flag when pid is in range, under

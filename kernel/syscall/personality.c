@@ -26,16 +26,18 @@
 #include "xmem.h"
 
 /**
- * Attempt one synchronous teardown IPC to named published endpoint. name must
+ * Attempt one synchronous teardown peer call (op, C = object, DE = de) to
+ * the named published endpoint. name must
  * be NUL-terminated in at most seven bytes: copy into eight-byte stack rel
  * before the VFS policy call displaces the personality CODE group. Missing endpoint is silently
- * skipped and IPC status is ignored; no acknowledged device shutdown is
+ * skipped and the call status (ENODEV for an endpoint without a
+ * channel-call row) is ignored; no acknowledged device shutdown is
  * promised.
  */
-static void personality_call(const char *name, uint8_t op, uint8_t arg0,
-			     uint16_t arg1)
+static void personality_call(const char *name, uint8_t op, uint8_t object,
+			     uint16_t de)
 {
-	struct kos_ipc_frame frame;
+	struct kos_ipc_msg msg;
 	char rel[8];
 	int endpoint;
 	uint8_t i = 0u;
@@ -47,12 +49,13 @@ static void personality_call(const char *name, uint8_t op, uint8_t arg0,
 	if (endpoint <= 0) {
 		return;
 	}
-	frame.op = op;
-	frame.flags = 0u;
-	frame.desc = KOS_IPC_DESC_NONE;
-	frame.arg0 = arg0;
-	frame.arg1 = arg1;
-	(void)ipc_nucleus_call((uint8_t)endpoint, &frame);
+	msg.op = op;
+	msg.object = object;
+	msg.de = de;
+	msg.hl = 0u;
+	msg.buffer = 0u;
+	msg.word = 0u;
+	(void)kos_ipc_call((uint8_t)endpoint, &msg);
 }
 
 /**

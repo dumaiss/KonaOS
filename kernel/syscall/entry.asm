@@ -24,6 +24,7 @@
 	.globl kos_gate_saved_iff
 	.globl kos_gate_saved_a
 	.globl kos_gate_stack_top
+	.globl kos_gate_exit_tail
 	.globl _kernel_syscall_dispatch
 	.globl _kos_event_syscall_exit
 	.globl _kos_syscall_number
@@ -156,6 +157,31 @@ entry_iff1:
 	KOS_MAP_RESTORE
 
 	; Restore the exact caller SP; the caller stack is visible again.
+	; The RST 20h channel gate (kernel/ipc/ipc_call.asm) shares the exit
+	; from here on.
+; ----------------------------------------------------------------------
+; Routine: kos_gate_exit_tail
+; Purpose:
+;   Shared return of the RST 30h and RST 20h gates: caller SP, event
+;   delivery, result registers and the caller's IFF.
+; Entry:
+;   Caller's working mapping selected, IRQs masked, kos_gate_saved_sp/iff
+;   and kos_gate_result_hl/a/c valid; BC, DE, IX, IY hold the values the
+;   caller gets back (the event frame saves them when a delivery is due).
+; Exit:
+;   Returns to the caller with A = result A, HL = result HL, carry = result
+;   flag and the saved IFF (EI; RET when enabled), or transfers to an
+;   event handler that resumes the caller with those registers.
+; Clobbers:
+;   AF, HL.
+; Stack:
+;   SP becomes the caller's saved SP.
+; Mapping:
+;   No DAT write.
+; Interrupts:
+;   Masked until the final EI; RET of the enabled path.
+; ----------------------------------------------------------------------
+kos_gate_exit_tail::
 	ld	hl,(kos_gate_saved_sp)
 	ld	sp,hl
 

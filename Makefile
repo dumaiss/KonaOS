@@ -218,7 +218,8 @@ SYSTEM_GEN_FLAGS := $(SYSTEM_OMIT.$(SYSTEM))
 .PHONY: all test check check-fast clean sim-core mod-test romfs-test exe-test \
  monitor-test ioc-test hid-test v9958-test sdk acceptance-images \
  console-serial-selftest fs-selftest ns-selftest ipc-selftest xmem-selftest \
- helloworld-image phase-image boot-fallback-selftest image boot_test transitions_test process_test
+ helloworld-image phase-image boot-fallback-selftest image boot_test transitions_test process_test \
+ ipc-channel-image ipc-channel-selftest
 
 all: image
 
@@ -1011,7 +1012,7 @@ $(eval $(call ACCEPTANCE_IMAGE,phase,build-phase,production,KOS_PHASE_FLAGS=-DKO
 
 acceptance-images: console-serial-image console-missing-image driver-init-fail-image \
 	fs-image ipc-image xmem-image ns-image boot-missing-image boot-corrupt-image \
-	hello-image phase-image-build
+	hello-image phase-image-build ipc-channel-image
 
 phase-image-build: phase-image
 
@@ -1092,6 +1093,61 @@ $(TRANSITIONS_TEST_DIR)/transitions_test.bin: $(TRANSITIONS_TEST_RELS)
 	$(SDLDZ80) -m -w -i $(TRANSITIONS_TEST_DIR)/transitions_test.ihx $(TRANSITIONS_TEST_LINK) \
 		$(TRANSITIONS_TEST_RELS)
 	makebin -s 524288 $(TRANSITIONS_TEST_DIR)/transitions_test.ihx $@
+
+# Channel-call self-test image (test-only): the channel call
+# (kernel/ipc/ipc_call.asm) with both gates, page zero, the comparing
+# writers, the DAT state, the IRQ executive and trampoline with its writer
+# keys and the event core, linked around a fixture of C-symbol stubs, a
+# process and test providers in two CODE pairs
+# (tests/target/ipc_channel/channel_test.asm).  The test loads the linked
+# records into SRAM by link page (tests/test_ipc_channel_sim.py).
+# ipc_asm.asm takes the production placement's binding constants.
+
+IPC_CHANNEL_TEST_DIR := build-ipc-channel-test
+IPC_CHANNEL_TEST_KERNEL := kernel/syscall/page_zero.asm kernel/syscall/entry.asm \
+	kernel/ipc/ipc_call.asm kernel/ipc/ipc_asm.asm kernel/memory/view_static.asm \
+	kernel/memory/mapping.asm kernel/memory/page_copy.asm kernel/irq/entry.asm \
+	kernel/irq/vectors.asm kernel/irq/init.asm kernel/event/event_common.asm \
+	kernel/irq/code_end.asm
+IPC_CHANNEL_TEST_ABI := $(IPC_CHANNEL_TEST_DIR)/kos_abi.inc
+IPC_CHANNEL_TEST_INC := $(TRANSITIONS_TEST_INC) kernel/ipc/ipc_call.inc \
+	kernel/memory/view_core.inc kernel/runtime/fastcopy.inc $(SYSTEM_DIR)/bindings.inc \
+	$(IPC_CHANNEL_TEST_ABI)
+IPC_CHANNEL_TEST_RELS := $(IPC_CHANNEL_TEST_DIR)/channel_test.rel \
+	$(foreach src,$(IPC_CHANNEL_TEST_KERNEL),$(IPC_CHANNEL_TEST_DIR)/$(subst /,_,$(basename $(src))).rel)
+IPC_CHANNEL_TEST_LINK := -b _CODE=0x2000 -b _RCONST=0x3F00 -b _DATA=0x4000 \
+	-b _VIEW_FRAMES=0x5500 -b _IPC_TABLES=0x5800 -b _IRQ_BOOT=0x5B00 \
+	-b _COMMON=0xE000 -b _COMMON_DATA=0xE800 -b _PROV_A=0x16000 -b _PROV_B=0x26000 \
+	-b _PROC=0x36000
+
+ipc-channel-image: $(IPC_CHANNEL_TEST_DIR)/ipc_channel_test.ihx
+
+# The errno values and the no-process pid, as assembler symbols.
+$(IPC_CHANNEL_TEST_ABI): abi/kos/errno.h kernel/include/process.h
+	@mkdir -p $(@D)
+	sed -n -E 's/^#define (KOS_E[A-Z0-9]+)[[:space:]]+(0x[0-9A-Fa-f]+)u?.*/\1 = \2/p' \
+		abi/kos/errno.h > $@.tmp
+	sed -n -E 's/^#define (PROCESS_NO_PROCESS)[[:space:]]+(0x[0-9A-Fa-f]+)u?.*/\1 = \2/p' \
+		kernel/include/process.h >> $@.tmp
+	mv $@.tmp $@
+
+$(IPC_CHANNEL_TEST_DIR)/channel_test.rel: tests/target/ipc_channel/channel_test.asm \
+		$(IPC_CHANNEL_TEST_INC)
+	@mkdir -p $(IPC_CHANNEL_TEST_DIR)
+	$(SDASZ80) -plosgff $(KOS_ASFLAGS) -I$(IPC_CHANNEL_TEST_DIR) -o $@ $<
+
+define IPC_CHANNEL_TEST_RULE
+$(IPC_CHANNEL_TEST_DIR)/$(subst /,_,$(basename $(1))).rel: $(1) $(IPC_CHANNEL_TEST_INC)
+	@mkdir -p $(IPC_CHANNEL_TEST_DIR)
+	$(SDASZ80) -plosgff $(KOS_ASFLAGS) -I$(SYSTEM_DIR) -I$(IPC_CHANNEL_TEST_DIR) -o $$@ $$<
+endef
+$(foreach src,$(IPC_CHANNEL_TEST_KERNEL),$(eval $(call IPC_CHANNEL_TEST_RULE,$(src))))
+
+$(IPC_CHANNEL_TEST_DIR)/ipc_channel_test.ihx: $(IPC_CHANNEL_TEST_RELS)
+	$(SDLDZ80) -m -w -i $@ $(IPC_CHANNEL_TEST_LINK) $(IPC_CHANNEL_TEST_RELS)
+
+ipc-channel-selftest: ipc-channel-image $(SIM_CORE_LIB)
+	$(PYTHON) -m unittest tests.test_ipc_channel_sim -v
 
 # Zephyr-80 processes image (test-only, ): the nucleus's
 # page allocator, page copy, view operations, launch gate, process lifecycle,

@@ -8,7 +8,8 @@
       "instance": 0,
       "version": 1,
       "dispatch": "console_driver_dispatch",
-      "flags": 0
+      "flags": 0,
+      "abi": "c"
     }
   ],
   "publishes": [

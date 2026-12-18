@@ -8,7 +8,8 @@
       "instance": 0,
       "version": 1,
       "dispatch": "c7_driver_call",
-      "flags": 0
+      "flags": 0,
+      "abi": "c"
     }
   ],
   "publishes": [],

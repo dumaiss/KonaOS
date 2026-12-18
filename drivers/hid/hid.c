@@ -63,25 +63,53 @@
 struct khid_state hid_state;
 
 /**
- * Driver-owned borrowed fixed bootstrap API pointer, initialized before
- * dispatch/IRQ use and retained for image lifetime.
+ * The all-zero mouse report: no mouse, a down link or the backoff.
  */
-static const struct driver_api *hid_api;
+static const uint8_t hid_mouse_none[KMOUSE_REPORT_LEN] = {0u};
+
+/**
+ * Copy count bytes from src to dst, both in this driver's mapped windows
+ * (the IOC reply frame and the ring share the driver state page). A pointer
+ * loop: inputs are at most a ring's worth of bytes.
+ */
+static void hid_copy(uint8_t *dst, const uint8_t *src, uint8_t count)
+{
+	while (count != 0u) {
+		*dst++ = *src++;
+		--count;
+	}
+}
+
+/**
+ * One peer call to the IOC dependency: op with DE = de and, for a COMMAND's
+ * request DATA, the direct form's block (hid_state.ioc_request, in the shared
+ * driver state). Returns the IOC result; msg receives the reply words (a
+ * COMMAND's reply DE = the staged reply frame, readable until the next
+ * exchange).
+ */
+static int16_t hid_ioc(uint8_t op, uint16_t de, struct kos_ipc_msg *msg)
+{
+	msg->op = op;
+	msg->object = 0u;
+	msg->de = de;
+	msg->hl = (uint16_t)&hid_state.ioc_request;
+	msg->buffer = 0u;
+	msg->word = 0u;
+	return kos_ipc_call(hid_state.ioc_handle, msg);
+}
 
 /**
  * Request only free ring space through IOC and validate
  * transport/type/status/length before copying staged bytes. Return received
- * count or 0 on refusal; two wrap-split moves may modify free storage before
- * later failure, but head/count publish only after both succeed. Controller
- * already dequeued bytes, so failed local copy cannot retry the same input.
- * Nonnull state and live API/endpoint required.
+ * count or 0 on refusal; head/count publish only after the wrap-split copies.
+ * Controller already dequeued bytes, so a refused reply cannot retry the same
+ * input. Nonnull state and live endpoint required.
  *
  * Implementation walkthrough:
  * 1. Bound request to actual free ring capacity before controller dequeue.
  * 2. Validate transport/type/status/length before local ring copy.
- * 3. Copy possibly wrapped free storage; later failure leaves head/count
- * unpublished.
- * 4. Commit ring membership only after every local copy succeeds.
+ * 3. Copy possibly wrapped free storage.
+ * 4. Commit ring membership after the local copies.
  */
 static uint8_t hid_fetch(struct khid_state *state)
 {
@@ -90,8 +118,8 @@ static uint8_t hid_fetch(struct khid_state *state)
 	uint16_t insert;
 	uint16_t room;
 	uint16_t first;
-	struct kos_ipc_frame frame;
-	int16_t result;
+	struct kos_ipc_msg msg;
+	const struct kioc_frame *reply;
 
 	/*
 	 * Phase 1 — Bound request to actual free ring capacity before controller
@@ -108,34 +136,29 @@ static uint8_t hid_fetch(struct khid_state *state)
 	if (free_space > IOC_HID_INPUT_MAX_DATA) {
 		free_space = IOC_HID_INPUT_MAX_DATA;
 	}
-	frame.op = KIOC_OP_COMMAND;
-	frame.flags = 0u;
-	frame.desc = KOS_IPC_DESC_NONE;
-	frame.arg0 = IOC_CMD_HID_INPUT;
-	frame.arg1 = 1u;
-	frame.payload[0] = free_space;
+	state->ioc_request = free_space;
 	/*
 	 * Phase 2 — Validate transport/type/status/length before local ring copy.
 	 */
-	result = hid_api->call(state->ioc_handle, KIOC_OP_COMMAND, &frame);
-	if (result != 0) {
+	if (hid_ioc(KIOC_OP_COMMAND, IOC_CMD_HID_INPUT | (1u << 8), &msg) != 0) {
 		return 0u;
 	}
-	if (frame.arg0 != IOC_RSP_HID_INPUT) {
-		return 0u;
-	}
-	if (frame.payload[2] != 0u) {
+	/*
+	 * Reply BC = type | status << 8.
+	 */
+	if (msg.reply_bc != IOC_RSP_HID_INPUT) {
 		return 0u;
 	}
 	/*
 	 * DATA = queued, dropped, then the translated bytes.
 	 */
-	if (frame.arg1 < IOC_HID_INPUT_META_LEN ||
-	    frame.arg1 > (uint8_t)(IOC_HID_INPUT_META_LEN +
-				   IOC_HID_INPUT_MAX_DATA)) {
+	reply = (const struct kioc_frame *)msg.reply_de;
+	if (reply->length < IOC_HID_INPUT_META_LEN ||
+	    reply->length > (uint8_t)(IOC_HID_INPUT_META_LEN +
+				      IOC_HID_INPUT_MAX_DATA)) {
 		return 0u;
 	}
-	payload = (uint8_t)(frame.arg1 - IOC_HID_INPUT_META_LEN);
+	payload = (uint8_t)(reply->length - IOC_HID_INPUT_META_LEN);
 
 	/*
 	 * The MCU dequeued what it sent: anything beyond what was asked for, or
@@ -149,23 +172,17 @@ static uint8_t hid_fetch(struct khid_state *state)
 	}
 	/*
 	 * The translated bytes follow the two DATA head bytes in the reply frame the
-	 * IOC driver staged for this call, so the commit is one same-domain copy per
-	 * ring run - no intermediate frame, and no byte-at-a-time index (the
-	 * container format rejects the byte-fragmented address form a byte cursor
-	 * compiles to).
+	 * IOC driver staged for this call (the shared driver state), so the commit
+	 * is one same-domain pointer copy per ring run - no intermediate frame, and
+	 * no byte-at-a-time index (the container format rejects the
+	 * byte-fragmented address form an indexed cursor compiles to).
 	 */
 	/*
-	 * Phase 3 — Copy possibly wrapped free storage; later failure leaves
-	 * head/count unpublished.
+	 * Phase 3 — Copy possibly wrapped free storage.
 	 */
 	if (payload != 0u) {
 		uint8_t *ring = state->ring;
-		uint16_t source = (uint16_t)((uint16_t)(frame.payload[0] |
-							((uint16_t)
-							 frame.payload[1]
-							 << 8)) +
-					     3u +
-					     IOC_HID_INPUT_META_LEN);
+		const uint8_t *source = reply->data + IOC_HID_INPUT_META_LEN;
 
 		insert = state->head;
 		room = (uint16_t)(KHID_RING_SIZE - insert);
@@ -173,19 +190,14 @@ static uint8_t hid_fetch(struct khid_state *state)
 		if (first > room) {
 			first = room;
 		}
-		if (hid_api->move(source, (uint16_t)(ring + insert),
-				  first) < 0) {
-			return 0u;
-		}
-		if (first < payload &&
-		    hid_api->move((uint16_t)(source + first),
-				  (uint16_t)ring,
-				  (uint16_t)(payload - first)) < 0) {
-			return 0u;
+		hid_copy(ring + insert, source, (uint8_t)first);
+		if (first < payload) {
+			hid_copy(ring, source + first,
+				 (uint8_t)(payload - first));
 		}
 	}
 	/*
-	 * Phase 4 — Commit ring membership only after every local copy succeeds.
+	 * Phase 4 — Commit ring membership after the local copies.
 	 */
 	state->head = (uint8_t)((state->head + payload) &
 				(KHID_RING_SIZE - 1u));
@@ -208,7 +220,7 @@ static uint8_t hid_fetch(struct khid_state *state)
  */
 static uint8_t hid_driver(struct khid_state *state)
 {
-	struct kos_ipc_frame frame;
+	struct kos_ipc_msg msg;
 	int16_t status;
 
 	/*
@@ -221,15 +233,10 @@ static uint8_t hid_driver(struct khid_state *state)
 		return 0u;
 	}
 
-	frame.op = KIOC_OP_STATUS;
-	frame.flags = 0u;
-	frame.desc = KOS_IPC_DESC_NONE;
-	frame.arg0 = 0u;
-	frame.arg1 = 0u;
 	/*
 	 * Phase 2 — Read semantic doorbell and reset backoff on release/failure.
 	 */
-	status = hid_api->call(state->ioc_handle, KIOC_OP_STATUS, &frame);
+	status = hid_ioc(KIOC_OP_STATUS, 0u, &msg);
 	if (status < 0 ||
 	    ((uint16_t)status & KIOC_STATUS_HID_PENDING) == 0u) {
 		/*
@@ -344,17 +351,19 @@ int hid_getc(void *vstate)
 }
 
 /**
- * Drain requested frame arg1 bytes via bounded ring staging and copy_out at
- * arg0+done. Return transferred count or EINVAL for copy failure; bytes
- * dequeued before a failed copy are not restored. Borrowed frame/descriptor
- * stay valid for dispatch.
+ * KHID_OP_READ_TEXT: drain up to the OUT buffer's length via bounded ring
+ * staging, copying each chunk out at done. Return transferred count or EINVAL
+ * for a missing buffer or copy failure; bytes dequeued before a failed copy
+ * are not restored.
  */
-static int16_t hid_driver_read(struct kos_ipc_frame *frame)
+static int16_t hid_driver_read(struct kos_request *r)
 {
-	uint16_t offset = frame->arg0;
-	uint16_t length = frame->arg1;
+	uint16_t length = KOS_REQ_LENGTH(r);
 	uint16_t done = 0u;
 
+	if ((KOS_REQ_DIR(r) & KOS_IPC_DIR_OUT) == 0u) {
+		return (int16_t)-KOS_EINVAL;
+	}
 	while (done < length) {
 		uint16_t chunk = (uint16_t)(length - done);
 		int result;
@@ -370,9 +379,8 @@ static int16_t hid_driver_read(struct kos_ipc_frame *frame)
 		if (result == 0) {
 			break;
 		}
-		if (hid_api->copy_out(frame->desc, (uint16_t)(offset + done),
-				      hid_state.read_buffer_address,
-				      (uint16_t)result) < 0) {
+		if (kos_copy_out(r->token, done, hid_state.read_buffer,
+				 (uint16_t)result) < 0) {
 			return (int16_t)-KOS_EINVAL;
 		}
 		done = (uint16_t)(done + (uint16_t)result);
@@ -381,16 +389,16 @@ static int16_t hid_driver_read(struct kos_ipc_frame *frame)
 }
 
 /**
- * Serve READ_TEXT/POLL/GETC/READY on nonnull visible frame; return respective
- * count/byte/readiness or EINVAL unknown op. READY tests stored nonzero IOC
- * dependency, not a fresh link probe; transport failure is empty input through
- * fetch policy.
+ * Keyboard channel-call handler (the generated shim's body): READ_TEXT into
+ * an OUT buffer, POLL, GETC, READY; EINVAL for anything else. READY tests the
+ * stored nonzero IOC dependency, not a fresh link probe; transport failure is
+ * empty input through the fetch policy.
  */
-int16_t hid_driver_dispatch(struct kos_ipc_frame *frame)
+int16_t hid_driver_dispatch(struct kos_request *r)
 {
-	switch (frame->op) {
+	switch (r->op) {
 	case KHID_OP_READ_TEXT:
-		return hid_driver_read(frame);
+		return hid_driver_read(r);
 	case KHID_OP_POLL:
 		return (int16_t)hid_poll(&hid_state);
 	case KHID_OP_GETC:
@@ -406,36 +414,34 @@ int16_t hid_driver_dispatch(struct kos_ipc_frame *frame)
 }
 
 /**
- * Zero 9-byte reply first. Return 0 zero report when IOC handle absent,
- * penalty active, transport failure or unknown command; transport failure
- * grows mouse backoff, success clears it. Valid reply requires
- * type/status/exact length else EIO; copy borrowed staged DATA to frame
- * payload before another IOC exchange. Controller motion consumed once; no
- * retry of same report.
+ * KMOUSE_OP_READ: copy the 9-byte report to an OUT buffer of at least
+ * KMOUSE_REPORT_LEN bytes. An all-zero report answers 0 when the IOC handle is
+ * absent, the penalty is active, the transport failed or the controller lacks
+ * the command; a transport failure grows the mouse backoff, a reply clears it.
+ * A reply with another type/status/length is EIO. The report is copied from
+ * the IOC driver's staged reply before another exchange; controller motion is
+ * consumed once, never retried.
  */
-static int16_t hid_mouse_read(struct kos_ipc_frame *frame)
+static int16_t hid_mouse_read(struct kos_request *r)
 {
-	struct kos_ipc_frame ioc;
-	const uint8_t *report;
-	uint8_t i;
+	struct kos_ipc_msg msg;
+	const uint8_t *report = hid_mouse_none;
+	const struct kioc_frame *reply;
+	int16_t copied;
 	uint8_t backoff;
 
-	for (i = 0u; i < IOC_HID_MOUSE_LEN; ++i) {
-		frame->payload[i] = 0u;
+	if ((KOS_REQ_DIR(r) & KOS_IPC_DIR_OUT) == 0u ||
+	    KOS_REQ_LENGTH(r) < KMOUSE_REPORT_LEN) {
+		return (int16_t)-KOS_EINVAL;
 	}
 	if (hid_state.ioc_handle == 0u) {
-		return 0;
+		goto copy;
 	}
 	if (hid_state.mouse_penalty != 0u) {
 		--hid_state.mouse_penalty;
-		return 0;
+		goto copy;
 	}
-	ioc.op = KIOC_OP_COMMAND;
-	ioc.flags = 0u;
-	ioc.desc = KOS_IPC_DESC_NONE;
-	ioc.arg0 = IOC_CMD_HID_MOUSE;
-	ioc.arg1 = 0u;
-	if (hid_api->call(hid_state.ioc_handle, KIOC_OP_COMMAND, &ioc) != 0) {
+	if (hid_ioc(KIOC_OP_COMMAND, IOC_CMD_HID_MOUSE, &msg) != 0) {
 		/*
 		 * A dead link must not cost a full IOC timeout on every read: the next reads
 		 * answer zeros without a command.
@@ -448,49 +454,45 @@ static int16_t hid_mouse_read(struct kos_ipc_frame *frame)
 		}
 		hid_state.mouse_backoff = backoff;
 		hid_state.mouse_penalty = backoff;
-		return 0;
+		goto copy;
 	}
 	hid_state.mouse_penalty = 0u;
 	hid_state.mouse_backoff = 0u;
-	if (ioc.arg0 == IOC_RSP_UNKNOWN_CMD) {
-		/*
-		 * A controller without the command: no mouse.
-		 */
-		return 0;
-	}
-	if (ioc.arg0 != IOC_RSP_HID_MOUSE || ioc.payload[2] != 0u ||
-	    ioc.arg1 != IOC_HID_MOUSE_LEN) {
-		return (int16_t)-KOS_EIO;
-	}
 	/*
-	 * The DATA follows the TYPE, STATUS and LENGTH bytes of the reply frame the
-	 * IOC driver staged in the hot tier.
+	 * Reply BC = type | status << 8. A controller without the command: no
+	 * mouse.
 	 */
-	report = (const uint8_t *)(uint16_t)((uint16_t)(ioc.payload[0] |
-						       ((uint16_t)
-							ioc.payload[1]
-							<< 8)) +
-					     3u);
-	for (i = 0u; i < IOC_HID_MOUSE_LEN; ++i) {
-		frame->payload[i] = report[i];
+	if ((uint8_t)msg.reply_bc != IOC_RSP_UNKNOWN_CMD) {
+		reply = (const struct kioc_frame *)msg.reply_de;
+		if (msg.reply_bc != IOC_RSP_HID_MOUSE ||
+		    reply->length != IOC_HID_MOUSE_LEN) {
+			return (int16_t)-KOS_EIO;
+		}
+		/*
+		 * The DATA of the reply frame the IOC driver staged in the shared driver
+		 * state.
+		 */
+		report = reply->data;
 	}
-	return 0;
+copy:
+	copied = kos_copy_out(r->token, 0u, report, KMOUSE_REPORT_LEN);
+	return copied < 0 ? copied : 0;
 }
 
 /**
- * Serve KMOUSE_OP_READ through hid_mouse_read, otherwise EINVAL. Borrowed
- * frame payload receives report; no descriptor or retained caller pointer.
+ * Mouse channel-call handler (the generated shim's body): KMOUSE_OP_READ
+ * through hid_mouse_read, otherwise EINVAL.
  */
-int16_t hid_mouse_dispatch(struct kos_ipc_frame *frame)
+int16_t hid_mouse_dispatch(struct kos_request *r)
 {
-	if (frame->op == KMOUSE_OP_READ) {
-		return hid_mouse_read(frame);
+	if (r->op == KMOUSE_OP_READ) {
+		return hid_mouse_read(r);
 	}
 	return (int16_t)-KOS_EINVAL;
 }
 
 /**
- * Borrow API, copy required dependency and clear ring/backoff/staging state.
+ * Copy the required dependency and clear ring/backoff state.
  * Missing dependency returns 1. Failed READY probe permanently clears stored
  * handle but returns 0; later keyboard/mouse operations do not reacquire it.
  * No IRQ/allocation; init readiness is distinct from live link recovery.
@@ -498,10 +500,8 @@ int16_t hid_mouse_dispatch(struct kos_ipc_frame *frame)
 uint8_t hid_driver_init(const struct driver_boot *boot)
 {
 	uint8_t handle;
-	struct kos_ipc_frame frame;
+	struct kos_ipc_msg msg;
 
-	hid_api = boot->api;
-	hid_state.read_buffer_address = (uint16_t)hid_state.read_buffer;
 	hid_state.head = 0u;
 	hid_state.tail = 0u;
 	hid_state.count = 0u;
@@ -527,12 +527,7 @@ uint8_t hid_driver_init(const struct driver_boot *boot)
 	 * Probe once; failure clears stored handle permanently. KHID_OP_READY reports
 	 * this stored availability snapshot.
 	 */
-	frame.op = KIOC_OP_READY;
-	frame.flags = 0u;
-	frame.desc = KOS_IPC_DESC_NONE;
-	frame.arg0 = 0u;
-	frame.arg1 = 0u;
-	if (hid_api->call(handle, KIOC_OP_READY, &frame) != 1) {
+	if (hid_ioc(KIOC_OP_READY, 0u, &msg) != 1) {
 		hid_state.ioc_handle = 0u;
 	}
 	return 0u;

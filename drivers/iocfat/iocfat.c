@@ -9,8 +9,8 @@
  * host-linked at its final driver-domain logical addresses and its IOC
  * transport dependency is host-resolved (`depends: [{class: 5, instance:
  * 0}]`), so it never looks a peer up at run time. Every buffer it names in a
- * copy is `DRIVER_IO` (8000h-BFFFh), and the FS2 cache and the transfer
- * staging live there. Driver-to-driver data movement is direct: the IOC
+ * copy is in the driver state (A000h-BFFFh), and the transfer staging lives
+ * there. Driver-to-driver data movement is direct: the IOC
  * driver's staged reply frame and bulk buffer are driver-domain memory, so one
  * same-domain copy reaches them (4.9). Ownership and limits: - four file
  * handles and one directory handle, matching the CAPS v1 slot counts, so
@@ -24,11 +24,12 @@
  * batch re-opens the directory and skips to it (see the listing memo at the
  * enumeration operation); - FS2 tokens never escape the driver; a bound file's
  * identity is its slot index plus one, which the nucleus records as the
- * handle's object (`payload[0]` of every FILE operation). Nucleus transport
- * (abi/kos/protocol.h): name operations receive their path in a nucleus
- * request buffer named by `payload[0..1]` - the fixed-core VFS workspace,
- * which this driver's window always maps - and enumeration also receives the
- * caller's entry array as the call descriptor. A card that is absent or
+ * handle's object (C of every FILE operation); the handle's last release
+ * (KOS_OP_RELEASE with DE = 0: unbind, process exit, exec) closes it. Nucleus
+ * transport (abi/kos/protocol.h): name operations come only from the nucleus
+ * and receive their path in HL - the fixed-core VFS workspace, which this
+ * driver's window always maps - and enumeration also receives the caller's
+ * entry array as the request's OUT buffer. A card that is absent or
  * unreadable does not fail the driver's init (a required driver that cannot
  * initialize is a boot failure, and `/system` must stay usable): every
  * operation then answers (-KOS_ENODEV), the one documented error for "`/fs`
@@ -207,14 +208,14 @@ struct iocfat_file {
 };
 
 /*
- * KFILE_OP_TRUNCATE: `payload[1..4]` is the new length. A length at or past
+ * KFILE_OP_TRUNCATE: DE:HL (low:high) is the new length. A length at or past
  * the current size is a no-op (FatFs truncation only shrinks); otherwise the
  * FS2 TRUNCATE, then the whole cache drops (the file's cached blocks would
  * otherwise serve bytes past the new end) and the position past the new end
  * clamps to it. The 32-bit work lives in iocfat_trunc.asm so the operation
  * fits the driver hot budget.
  */
-extern int16_t iocfat_truncate_op(struct kos_ipc_frame *frame);
+extern int16_t iocfat_truncate_op(struct kos_request *r);
 
 /*
  * The extending-write size note (iocfat_trunc.asm): the position becomes the
@@ -317,13 +318,13 @@ struct iocfat_instance {
 struct iocfat_instance iocfat;
 
 /**
- * Driver-owned borrowed fixed bootstrap API pointer, initialized before
- * dispatch/IRQ use and retained for image lifetime.
+ * Driver-owned borrowed fixed bootstrap API pointer (the bulk callbacks),
+ * initialized before dispatch and retained for image lifetime.
  */
 const struct driver_api *iocfat_api;
 /**
  * Copied required IOC dependency number; init returns fatal 1 when 0. All wire
- * requests use bootstrap callbacks through this endpoint.
+ * requests are kos_ipc_call peer calls to this endpoint.
  */
 uint8_t iocfat_ioc;   /* the host-resolved IOC endpoint               */
 /**
@@ -343,13 +344,9 @@ uint8_t iocfat_run;   /* CAPS offers FS2_READ_RUN                       */
  */
 uint8_t iocfat_ring_lost; /* a change dropped the rings since a fill */
 /**
- * Shared synchronous IPC envelope for IOC command/transfer handshake,
- * overwritten on each serialized request; no caller pointer ownership.
- */
-struct kos_ipc_frame iocfat_frame;
-/**
- * Serialized FS2 request scratch with command/status/length/data consumed by
- * assembly exchange; no concurrent operation lifetime.
+ * Serialized FS2 request scratch: its data[] is the IOC direct form's request
+ * block (COMMAND_READ's capacity and buffer words at data[20..23]), consumed
+ * by the assembly exchange; no concurrent operation lifetime.
  */
 struct kioc_frame iocfat_request;
 /**
@@ -443,8 +440,8 @@ uint8_t *iocfat_pathbuf;
  * --- read-path phase instrument (drivers/include/ioc_phases.h) -------- The
  * measurement build's own table - the phases this driver owns (entry, cache
  * answer, staging copy, the copy back to the caller, return) - and the IOC
- * driver's table, whose driver-domain address every command reply carries in
- * `payload[5..6]` beside the staged frame and the bulk buffer. The
+ * driver's table, whose driver-domain address follows the IOC driver's staged
+ * reply frame (bytes 29-30). The
  * delimiters are here: this driver knows when a read begins, so it clears
  * both masks then (a cache hit then has no transport phases at all), and
  * KFILE_OP_PHASES merges the peer's stamps into this one. No shipped image
@@ -573,20 +570,7 @@ static void iocfat_copy(uint8_t *dst, const uint8_t *src, uint16_t n)
 	kos_block_copy(dst, src, n);
 }
 
-
-static uint16_t iocfat_addr(const uint8_t *payload);
 /* --- transport -------------------------------------------------------- */
-
-/**
- * Decode little-endian logical pointer from two readable payload bytes; caller
- * provides visible nucleus workspace spelling and guarantees lifetime through
- * dispatch. No address validation or pointer ownership transfer.
- */
-static uint16_t iocfat_addr(const uint8_t *payload)
-{
-	return (uint16_t)((uint16_t)payload[0] |
-			  ((uint16_t)payload[1] << 8));
-}
 
 /*
  * One command exchange with the resident IOC driver (iocfat_read.asm): 0 or a
@@ -689,8 +673,8 @@ _Static_assert(sizeof(struct iocfat_cfile) == 9 &&
 _Static_assert(IOCFAT_CACHE_FILES == 8u && IOCFAT_CACHE_PATH == 128u &&
 	       IOCFAT_CACHE_PATHS_AT == 0x4000u,
 	       "iocfat_cfile.asm CF_FILES/CF_PATH/CF_PATHS_AT_HI");
-_Static_assert(__builtin_offsetof(struct driver_api, bulk_read) == 8 &&
-	       __builtin_offsetof(struct driver_api, bulk_write) == 10,
+_Static_assert(__builtin_offsetof(struct driver_api, bulk_read) == 0 &&
+	       __builtin_offsetof(struct driver_api, bulk_write) == 2,
 	       "iocfat_cfile.asm API_BULK_*");
 #endif /* __SDCC */
 
@@ -1261,27 +1245,17 @@ static int iocfat_file_close(uint8_t object)
 }
 
 /*
- * The read path (iocfat_read.asm). iocfat_read is KFILE_OP_READ's body: the
- * read's leading whole blocks of an uncached file go straight from the card
- * into the caller's buffer while the nucleus lends it (borrow: page 0 on)
- * and the handle's ring does not hold them - no ring, no copy - and the rest
- * through iocfat_file_read, which serves the bytes from the handle's ring (one
- * copy_out per run of consecutive blocks) or from a cache slot (one
- * bulk_copy_out per block the ring does not hold) and otherwise refills the
- * ring: the blocks the request needs, or the whole ring when the read
- * continues where the previous one ended (read-ahead). Both advance the
- * position past what was delivered and return the count or a negative error.
- * The read-path measurement build calls iocfat_file_read itself (never lent).
+ * The read path (iocfat_read.asm). iocfat_read is KFILE_OP_READ's body: it
+ * serves len bytes into the request's OUT buffer (token) from the handle's
+ * ring (one kos_copy_out per run of consecutive blocks) or from a cache slot
+ * (one kos_bulk_copy_out per block the ring does not hold) and otherwise
+ * refills the ring: the blocks the request needs, or the whole ring when the
+ * read continues where the previous one ended (read-ahead). It advances the
+ * position past what was delivered and returns the count or a negative error.
+ * The caller's buffer is never borrowed: this driver declares both DATA
+ * windows, so there is no window to lend it in (DESIGN 4.3).
  */
-int iocfat_read(struct iocfat_file *handle, uint16_t len, uint8_t desc,
-		uint16_t at);
-/**
- * The bytes the read delivered so far: iocfat_file_read counts on from them
- * (iocfat_read zeroes it on entry).
- */
-extern uint16_t iocfat_read_done;
-int iocfat_file_read(struct iocfat_file *handle, uint16_t len,
-		     uint8_t desc, uint16_t at);
+int iocfat_read(struct iocfat_file *handle, uint16_t len, uint16_t token);
 #if defined(__SDCC)
 _Static_assert(sizeof(struct iocfat_file) == 21 &&
 	       __builtin_offsetof(struct iocfat_file, token) == 2 &&
@@ -1296,16 +1270,16 @@ _Static_assert(sizeof(struct iocfat_file) == 21 &&
 	       __builtin_offsetof(struct iocfat_cslot, block) == 3 &&
 	       __builtin_offsetof(struct iocfat_cslot, stamp) == 7 &&
 	       IOCFAT_CACHE_SLOTS == 32u && IOCFAT_FILE_HANDLES == 4u &&
-	       __builtin_offsetof(struct kos_ipc_frame, payload) == 6 &&
+	       __builtin_offsetof(struct kos_ipc_msg, de) == 2 &&
+	       __builtin_offsetof(struct kos_ipc_msg, hl) == 4 &&
+	       __builtin_offsetof(struct kos_ipc_msg, reply_de) == 10 &&
+	       sizeof(struct kos_ipc_msg) == 14 &&
 	       KIOC_COMMAND_READ_CAPACITY == 20u &&
 	       KIOC_COMMAND_READ_BUFFER == 22u &&
 	       KIOC_PROTOCOL_REQUEST_MAX == 24u &&
 	       KIOC_PROTOCOL_FRAME_DATA == 26u &&
-	       __builtin_offsetof(struct driver_api, copy_out) == 4 &&
-	       __builtin_offsetof(struct driver_api, bulk_write) == 10 &&
-	       __builtin_offsetof(struct driver_api, bulk_copy_out) == 28 &&
-	       __builtin_offsetof(struct driver_api, borrow) == 30 &&
-	       __builtin_offsetof(struct driver_api, borrow_release) == 32 &&
+	       __builtin_offsetof(struct driver_api, bulk_write) == 2 &&
+	       KIOC_PROTOCOL_FRAME_SIZE == 29u &&
 	       FS2_CMD_READ == 0x36u && FS2_CMD_READ_RUN == 0x45u &&
 	       FS2_CMD_WRITE == 0x3Eu && FS2_STATUS_STALE == 0x49u &&
 	       FS2_OFF_READY_LEN == 2u && FS2_OFF_READY_OFF == 4u &&
@@ -1944,15 +1918,13 @@ static int iocfat_rename_path(const char *oldpath, const char *newpath)
 /* --- the driver dispatch ---------------------------------------------- */
 
 /**
- * Resolve payload 0 FILE and require OUT descriptor or EINVAL. Read arg1 at
- * current position into descriptor offset arg0; return completed count
- * (EOF/late-error short) or first error from assembly. Optional measurement
- * clears/stamps table and uses single instrumented reader. File position
- * advances only for delivered bytes; no atomic destination guarantee.
+ * KFILE_OP_READ: read the OUT buffer's length at the current position into it;
+ * return completed count (EOF/late-error short) or first error from assembly.
+ * Optional measurement clears/stamps table. File position advances only for
+ * delivered bytes; no atomic destination guarantee.
  */
-static int16_t iocfat_read_op(struct kos_ipc_frame *frame)
+static int16_t iocfat_read_op(struct iocfat_file *file, struct kos_request *r)
 {
-	struct iocfat_file *file = iocfat_file_get(frame->payload[0]);
 	int result;
 
 #if KOS_IOC_PHASES
@@ -1963,23 +1935,13 @@ static int16_t iocfat_read_op(struct kos_ipc_frame *frame)
 	iocfat_phase_begin();
 	iocfat_phase_note(KFILE_PHASE_ENTERED);
 #endif
-	if (file == (struct iocfat_file *)0 ||
-	    frame->desc == KOS_IPC_DESC_NONE) {
+	if ((KOS_REQ_DIR(r) & KOS_IPC_DIR_OUT) == 0u) {
 		return (-KOS_EINVAL);
 	}
 	/*
 	 * A short count is end of file or an error after some bytes.
 	 */
-#if KOS_IOC_PHASES
-	/*
-	 * The measurement build times the ring path, one block a read.
-	 */
-	iocfat_read_done = 0u;
-	result = iocfat_file_read(file, frame->arg1, frame->desc,
-				  frame->arg0);
-#else
-	result = iocfat_read(file, frame->arg1, frame->desc, frame->arg0);
-#endif
+	result = iocfat_read(file, KOS_REQ_LENGTH(r), r->token);
 #if KOS_IOC_PHASES
 	/*
 	 * The call's own end (the success exit; an error return leaves the steps it
@@ -1993,21 +1955,19 @@ static int16_t iocfat_read_op(struct kos_ipc_frame *frame)
 }
 
 /**
- * Write frame arg1 bytes from IN descriptor arg0 through 512-byte ring chunks.
- * Invalid file/descriptor EINVAL; late copy/transfer failure returns earlier
- * completed byte count, first failure its error. Ring invalidated before
- * staging, cache invalidated after write attempt; previous stored
- * data/position changes remain, no atomicity.
+ * KFILE_OP_WRITE: write the IN buffer through 512-byte ring chunks. Missing
+ * buffer EINVAL; late copy/transfer failure returns earlier completed byte
+ * count, first failure its error. Ring invalidated before staging, cache
+ * invalidated after write attempt; previous stored data/position changes
+ * remain, no atomicity.
  */
-static int16_t iocfat_write_op(struct kos_ipc_frame *frame)
+static int16_t iocfat_write_op(struct iocfat_file *file,
+			       struct kos_request *r)
 {
-	struct iocfat_file *file = iocfat_file_get(frame->payload[0]);
-	uint16_t length = frame->arg1;
-	uint16_t offset = frame->arg0;
+	uint16_t length = KOS_REQ_LENGTH(r);
 	uint16_t done = 0u;
 
-	if (file == (struct iocfat_file *)0 ||
-	    frame->desc == KOS_IPC_DESC_NONE) {
+	if ((KOS_REQ_DIR(r) & KOS_IPC_DIR_IN) == 0u) {
 		return (-KOS_EINVAL);
 	}
 	while (done < length) {
@@ -2018,9 +1978,7 @@ static int16_t iocfat_write_op(struct kos_ipc_frame *frame)
 			chunk = (uint16_t)IOCFAT_BLOCK_SIZE;
 		}
 		iocfat_ring_drop();
-		if (iocfat_api->copy_in(frame->desc,
-					(uint16_t)(offset + done),
-					(uint16_t)iocfat_ring, chunk) < 0) {
+		if (kos_copy_in(r->token, done, iocfat_ring, chunk) < 0) {
 			return (done != 0u) ? (int16_t)done
 					    : (int16_t)-KOS_EINVAL;
 		}
@@ -2034,183 +1992,144 @@ static int16_t iocfat_write_op(struct kos_ipc_frame *frame)
 }
 
 /**
- * Resolve FILE object and whence, compute signed 32-bit base plus payload
- * offset, reject negative target with EINVAL then update position/reply. No
- * explicit signed-overflow guard or EOF clamp; caller must stay in
- * representable arithmetic range. Invalid object/whence EINVAL; no controller
- * I/O/generation check.
+ * KFILE_OP_SEEK: the IN buffer's five bytes are the whence and a signed
+ * 32-bit offset; compute base plus offset, reject a negative target with
+ * EINVAL, then update the position and reply it in DE (low) and BC (high). No
+ * explicit signed-overflow guard or EOF clamp; no controller I/O/generation
+ * check.
  */
-static int16_t iocfat_seek_op(struct kos_ipc_frame *frame)
+static int16_t iocfat_seek_op(struct iocfat_file *file, struct kos_request *r)
 {
-	struct iocfat_file *file = iocfat_file_get(frame->payload[0]);
+	uint8_t request[5];
 	int32_t base;
 	int32_t target;
 
-	if (file == (struct iocfat_file *)0) {
+	if (KOS_REQ_LENGTH(r) < sizeof(request) ||
+	    kos_copy_in(r->token, 0u, request, sizeof(request)) < 0) {
 		return (-KOS_EINVAL);
 	}
-	if (frame->arg0 == KFS_SEEK_SET) {
+	if (request[0] == KFS_SEEK_SET) {
 		base = 0;
-	} else if (frame->arg0 == KFS_SEEK_CUR) {
+	} else if (request[0] == KFS_SEEK_CUR) {
 		base = (int32_t)file->offset;
-	} else if (frame->arg0 == KFS_SEEK_END) {
+	} else if (request[0] == KFS_SEEK_END) {
 		base = (int32_t)file->size;
 	} else {
 		return (-KOS_EINVAL);
 	}
-	target = base + (int32_t)iocfat_get32(&frame->payload[1]);
+	target = base + (int32_t)iocfat_get32(&request[1]);
 	if (target < 0) {
 		return (-KOS_EINVAL);
 	}
 	file->offset = (uint32_t)target;
-	iocfat_put32(&frame->payload[1], file->offset);
+	r->reply_de = (uint16_t)file->offset;
+	r->reply_bc = (uint16_t)(file->offset >> 16);
 	return 0;
 }
 
 /**
- * Require live local FILE object or EINVAL; copy packed metadata with current
- * local size/type and unknown times to frame payload, return 0. Does not check
- * generation or query medium; borrowed frame writable and local handle may be
- * stale.
+ * Copy a packed struct kfs_stat to the request's OUT buffer; return 0 or the
+ * copy refusal (no OUT buffer, or one shorter than the record).
  */
-static int16_t iocfat_meta_op(struct kos_ipc_frame *frame)
+static int16_t iocfat_stat_out(const struct kos_request *r,
+			       const struct kfs_stat *st)
 {
-	struct iocfat_file *file = iocfat_file_get(frame->payload[0]);
+	int16_t copied = kos_copy_out(r->token, 0u, st, sizeof(*st));
+
+	return copied < 0 ? copied : 0;
+}
+
+/**
+ * KFILE_OP_META: the packed metadata with current local size/type and unknown
+ * times to the OUT buffer. Does not check generation or query medium; the
+ * local handle may be stale.
+ */
+static int16_t iocfat_meta_op(struct iocfat_file *file, struct kos_request *r)
+{
 	struct kfs_stat st;
 
-	if (file == (struct iocfat_file *)0) {
-		return (-KOS_EINVAL);
-	}
 	st.type = KFS_TYPE_FILE;
 	st.attributes = 0u;
 	st.reserved = 0u;
 	st.size = file->size;
 	st.ctime = KFS_TIME_UNKNOWN;
 	st.mtime = KFS_TIME_UNKNOWN;
-	kos_block_copy(frame->payload, &st, sizeof(st));
-	return 0;
-}
-
-/**
- * Resolve local FILE payload 0 or EINVAL, then return generation-aware SYNC
- * result unchanged. No object release or retained frame pointer.
- */
-static int16_t iocfat_sync_op(struct kos_ipc_frame *frame)
-{
-	struct iocfat_file *file = iocfat_file_get(frame->payload[0]);
-
-	if (file == (struct iocfat_file *)0) {
-		return (-KOS_EINVAL);
-	}
-	return (int16_t)iocfat_file_sync(file);
+	return iocfat_stat_out(r, &st);
 }
 
 #if KOS_IOC_PHASES
 /**
- * Optional KOS_IOC_PHASES: merge local/peer last-read valid stamps into frame
- * payload, local copy first then peer overrides its valid phases. COLD control
- * invalidates cache; SINGLE control changes future read mode. Return 0, no
- * validation of other control bits or snapshot atomicity; shared peer
- * address/measurement table serialized.
+ * Optional KOS_IOC_PHASES: DE = the KFILE_PHASE_CTL_* bits; merge local/peer
+ * last-read valid stamps, local copy first then peer overrides its valid
+ * phases, and copy the record to the OUT buffer. COLD control invalidates
+ * cache; SINGLE control changes future read mode. Return 0 or the copy
+ * refusal; no validation of other control bits or snapshot atomicity.
  */
-static int16_t iocfat_phases_op(struct kos_ipc_frame *frame)
+static int16_t iocfat_phases_op(struct kos_request *r)
 {
 	/*
-	 * The merge runs on the reply payload itself, through pointers: the two bases
-	 * arrive as parameters (so SDCC emits word relocations for the global
-	 * addresses) and the per-phase accesses go through the payload copy, so SDCC
-	 * never computes the global table's address a byte at a time - the form the
-	 * container packer rejects.
+	 * The merge runs on a stack copy, through pointers: the two bases arrive as
+	 * parameters (so SDCC emits word relocations for the global addresses), so
+	 * SDCC never computes the global table's address a byte at a time - the
+	 * form the container packer rejects.
 	 */
-	struct kfile_phases *merged = (struct kfile_phases *)frame->payload;
+	struct kfile_phases merged;
 	uint8_t i;
+	int16_t copied;
 
-	if ((frame->arg0 & KFILE_PHASE_CTL_COLD) != 0u) {
+	if ((r->de & KFILE_PHASE_CTL_COLD) != 0u) {
 		iocfat_cache_drop_all();
 	}
-	iocfat_phase_single = (uint8_t)((frame->arg0 &
+	iocfat_phase_single = (uint8_t)((r->de &
 					 KFILE_PHASE_CTL_SINGLE) != 0u);
-	iocfat_copy(frame->payload, (const uint8_t *)&iocfat_phases,
+	iocfat_copy((uint8_t *)&merged, (const uint8_t *)&iocfat_phases,
 		    (uint16_t)sizeof(struct kfile_phases));
 	if (iocfat_phase_peer != 0u) {
 		const struct kfile_phases *peer =
 			(const struct kfile_phases *)iocfat_phase_peer;
-		uint16_t valid = merged->valid;
+		uint16_t valid = merged.valid;
 
 		for (i = 0u; i < (uint8_t)KFILE_PHASE_COUNT; ++i) {
 			if ((peer->valid & (uint16_t)(1u << i)) != 0u) {
-				merged->elapsed_1[i] = peer->elapsed_1[i];
-				merged->elapsed_2[i] = peer->elapsed_2[i];
+				merged.elapsed_1[i] = peer->elapsed_1[i];
+				merged.elapsed_2[i] = peer->elapsed_2[i];
 				valid |= (uint16_t)(1u << i);
 			}
 		}
-		merged->valid = valid;
+		merged.valid = valid;
 	}
-	return 0;
+	copied = kos_copy_out(r->token, 0u, &merged, sizeof(merged));
+	return copied < 0 ? copied : 0;
 }
 #endif
 
 /**
- * Decode stable workspace path address and 16-bit open flags from borrowed
- * frame payload. Call file_open, return error unchanged; on success payload 0
- * receives owned object and return 0. No frame/path pointer retained;
- * controller/local token lifetime ends at close.
+ * KFS_OP_STAT: resolve the workspace path at HL and fill local stat; on
+ * success copy the packed record to the OUT buffer, otherwise propagate the
+ * error. No FILE token retained.
  */
-static int16_t iocfat_open_op(struct kos_ipc_frame *frame)
+static int16_t iocfat_stat_op(struct kos_request *r)
 {
-	const char *path = (const char *)iocfat_addr(frame->payload);
-	uint16_t flags = (uint16_t)((uint16_t)frame->payload[2] |
-				    ((uint16_t)frame->payload[3] << 8));
-	uint8_t object = 0u;
-	uint32_t size = 0u;
-	int result = iocfat_file_open(path, flags, &object, &size);
-
-	if (result != 0) {
-		return (int16_t)result;
-	}
-	frame->payload[0] = object;
-	return 0;
-}
-
-/**
- * Close FILE object named by payload 0 and return final close status. Local
- * slot is released even if controller close fails; SYNC status is overwritten
- * per file_close contract. No caller frame retention.
- */
-static int16_t iocfat_close_op(struct kos_ipc_frame *frame)
-{
-	return (int16_t)iocfat_file_close(frame->payload[0]);
-}
-
-/**
- * Resolve borrowed stable workspace path and fill local stat; on success copy
- * entire packed record to frame payload and return 0, otherwise propagate
- * error without reply copy. No FILE token retained.
- */
-static int16_t iocfat_stat_op(struct kos_ipc_frame *frame)
-{
-	const char *path = (const char *)iocfat_addr(frame->payload);
 	struct kfs_stat st;
-	int result = iocfat_stat_path(path, &st);
+	int result = iocfat_stat_path((const char *)r->hl, &st);
 
 	if (result != 0) {
 		return (int16_t)result;
 	}
-	kos_block_copy(frame->payload, &st, sizeof(st));
-	return 0;
+	return iocfat_stat_out(r, &st);
 }
 
 /**
- * Enumerate namespace records through required OUT descriptor into
- * capacity>=one row. Continue matching path/generation/cookie from parked dir
- * or open/skip afresh. Return completed-entry count; late READDIR/copy_out
+ * KFS_OP_ENUM: HL = the workspace path, DE = the cookie, the OUT buffer the
+ * caller's entry array (at least one row). Continue matching
+ * path/generation/cookie from parked dir or open/skip afresh. Return
+ * completed-entry count with reply DE = the next cookie; late READDIR/copy
  * errors are suppressed into that count (possibly 0). Skip EOF/error closes
  * and returns empty with cookie 0. Full resumable batch parks dir, other exits
- * close best-effort; prior caller rows/memo remain. Frame cookie updated to
- * completed cursor, no atomic output.
+ * close best-effort; prior caller rows/memo remain. No atomic output.
  *
  * Implementation walkthrough:
- * 1. Validate output descriptor/capacity before continuation selection.
+ * 1. Validate output buffer/capacity before continuation selection.
  * 2. Resume matching generation/path/cookie or consume known clean end.
  * 3. Otherwise validate/open and skip to requested cookie; skip failure
  * becomes empty batch.
@@ -2219,13 +2138,11 @@ static int16_t iocfat_stat_op(struct kos_ipc_frame *frame)
  * 5. Park only resumable full batch; otherwise close, publish next cookie and
  * completed count.
  */
-static int16_t iocfat_enum_op(struct kos_ipc_frame *frame)
+static int16_t iocfat_enum_op(struct kos_request *r)
 {
-	const char *path = (const char *)iocfat_addr(frame->payload);
-	uint16_t cookie = (uint16_t)((uint16_t)frame->payload[2] |
-				     ((uint16_t)frame->payload[3] << 8));
-	uint16_t out_size = (uint16_t)((uint16_t)frame->payload[4] |
-				       ((uint16_t)frame->payload[5] << 8));
+	const char *path = (const char *)r->hl;
+	uint16_t cookie = r->de;
+	uint16_t out_size = KOS_REQ_LENGTH(r);
 	struct iocfat_dir *dir;
 	struct kos_ns_entry entry;
 	uint16_t slot = 0u;
@@ -2238,10 +2155,10 @@ static int16_t iocfat_enum_op(struct kos_ipc_frame *frame)
 	int result;
 
 	/*
-	 * Phase 1 — Validate output descriptor/capacity before continuation
+	 * Phase 1 — Validate output buffer/capacity before continuation
 	 * selection.
 	 */
-	if (frame->desc == KOS_IPC_DESC_NONE ||
+	if ((KOS_REQ_DIR(r) & KOS_IPC_DIR_OUT) == 0u ||
 	    out_size < KOS_NS_ENTRY_SIZE) {
 		return (-KOS_EINVAL);
 	}
@@ -2257,6 +2174,7 @@ static int16_t iocfat_enum_op(struct kos_ipc_frame *frame)
 			 * Paging past the end the last batch reached.
 			 */
 			iocfat_list_ended = 0u;
+			r->reply_de = cookie;
 			return 0;
 		}
 		more = 1u; /* the same listing: resume a parked directory */
@@ -2306,10 +2224,8 @@ static int16_t iocfat_enum_op(struct kos_ipc_frame *frame)
 		int read = iocfat_dir_read(dir, &seen);
 
 		if (read <= 0) {
-			cookie = 0u;
 			(void)iocfat_dir_close(dir);
-			frame->payload[2] = 0u;
-			frame->payload[3] = 0u;
+			r->reply_de = 0u;
 			return 0;
 		}
 		++skip;
@@ -2346,9 +2262,8 @@ read_batch:
 		iocfat_ring_drop();
 		iocfat_copy(iocfat_ring, (const uint8_t *)&entry,
 			    (uint16_t)KOS_NS_ENTRY_SIZE);
-		if (iocfat_api->copy_out(frame->desc, slot,
-					 (uint16_t)iocfat_ring,
-					 (uint16_t)KOS_NS_ENTRY_SIZE) < 0) {
+		if (kos_copy_out(r->token, slot, iocfat_ring,
+				 (uint16_t)KOS_NS_ENTRY_SIZE) < 0) {
 			break;
 		}
 		slot = (uint16_t)(slot + KOS_NS_ENTRY_SIZE);
@@ -2371,87 +2286,124 @@ read_batch:
 					      iocfat_list_path[0] != '\0');
 	}
 	iocfat_parked_next = cookie;
-	frame->payload[2] = (uint8_t)cookie;
-	frame->payload[3] = (uint8_t)(cookie >> 8);
+	r->reply_de = cookie;
 	return (int16_t)written;
 }
 
 /**
- * Refuse unready service ENODEV and nonzero flags EINVAL. Keep listing only
- * across ENUM/STAT, otherwise close parked/memo state before routing FILE/FS2
- * operations. Return helper signed status/count unchanged, EINVAL unknown.
- * Payload path pointers are stable nucleus workspace, frame/descriptor
- * borrowed for call.
+ * Channel-call handler (the generated shim's body). Refuse unready service
+ * ENODEV. Keep listing only across ENUM/STAT, otherwise close parked/memo
+ * state before routing. FILE operations name their instance in C (EINVAL for
+ * an unknown one); the namespace operations and the release come only from
+ * the nucleus (EINVAL otherwise) and take workspace paths in HL (RENAME's
+ * target in DE). KOS_OP_RELEASE with DE = 0 (the last channel, an object never
+ * bound, exec's release) closes the instance. Return helper signed
+ * status/count unchanged, EINVAL unknown.
  *
  * Implementation walkthrough:
- * 1. Reject unavailable media/flags before mutating listing state.
+ * 1. Reject unavailable media before mutating listing state.
  * 2. Expire listing on operations that cannot reuse its metadata.
- * 3. Dispatch FILE and namespace protocols; helper statuses/counts pass
- * through.
+ * 3. Dispatch the nucleus-only namespace protocol and the release.
+ * 4. Resolve the instance, then dispatch the FILE protocol; helper
+ * statuses/counts pass through.
  */
-int16_t iocfat_dispatch(struct kos_ipc_frame *frame)
+int16_t iocfat_dispatch(struct kos_request *r)
 {
+	struct iocfat_file *file;
+	uint8_t op = r->op;
+
 	/*
-	 * Phase 1 — Reject unavailable media/flags before mutating listing state.
+	 * Phase 1 — Reject unavailable media before mutating listing state.
 	 */
 	if (iocfat_ready == 0u) {
 		return (-KOS_ENODEV); /* absent or unreadable card */
 	}
-	if (frame->flags != 0u) {
-		return (-KOS_EINVAL); /* the operations define no flags */
-	}
 	/*
 	 * Phase 2 — Expire listing on operations that cannot reuse its metadata.
 	 */
-	if (frame->op != KFS_OP_ENUM && frame->op != KFS_OP_STAT) {
+	if (op != KFS_OP_ENUM && op != KFS_OP_STAT) {
 		iocfat_list_forget();
 	}
 	/*
-	 * Phase 3 — Dispatch FILE and namespace protocols; helper statuses/counts
-	 * pass through.
+	 * Phase 3 — Dispatch the nucleus-only namespace protocol and the release.
 	 */
-	switch (frame->op) {
-	case KFILE_OP_READ:
-		return iocfat_read_op(frame);
-	case KFILE_OP_WRITE:
-		return iocfat_write_op(frame);
-	case KFILE_OP_SEEK:
-		return iocfat_seek_op(frame);
-	case KFILE_OP_META:
-		return iocfat_meta_op(frame);
-	case KFILE_OP_SYNC:
-		return iocfat_sync_op(frame);
-	case KFILE_OP_TRUNCATE:
-		return iocfat_truncate_op(frame);
+	if (op >= KFS_OP_MKDIR || op == KOS_OP_RELEASE) {
+		if (r->caller != KOS_IPC_CALLER_PROVIDER) {
+			return (-KOS_EINVAL);
+		}
+		switch (op) {
+		case KOS_OP_RELEASE:
+			/*
+			 * DE = 1 ends an exclusive hold, which a FILE never has; DE = 0 is
+			 * the instance's last release.
+			 */
+			return r->de != 0u ? 0
+					   : (int16_t)iocfat_file_close(r->object);
+		case KFS_OP_OPEN:
+			{
+				uint8_t object = 0u;
+				uint32_t size = 0u;
+				int result = iocfat_file_open((const char *)r->hl,
+							      r->de, &object,
+							      &size);
+
+				return result != 0 ? (int16_t)result
+						   : (int16_t)object;
+			}
+		case KFS_OP_STAT:
+			return iocfat_stat_op(r);
+		case KFS_OP_MKDIR:
+			return (int16_t)iocfat_mkdir_path((const char *)r->hl);
+		case KFS_OP_RMDIR:
+			return (int16_t)iocfat_rmdir_path((const char *)r->hl);
+		case KFS_OP_UNLINK:
+			return (int16_t)iocfat_unlink_path((const char *)r->hl);
+		case KFS_OP_RENAME:
+			return (int16_t)iocfat_rename_path((const char *)r->hl,
+							   (const char *)r->de);
+		case KFS_OP_ENUM:
+			return iocfat_enum_op(r);
+		default:
+			return (-KOS_EINVAL);
+		}
+	}
+	/*
+	 * Phase 4 — Resolve the instance, then dispatch the FILE protocol; helper
+	 * statuses/counts pass through.
+	 */
 #if KOS_IOC_PHASES
-	case KFILE_OP_PHASES:
-		return iocfat_phases_op(frame);
+	if (op == KFILE_OP_PHASES) {
+		return iocfat_phases_op(r);
+	}
 #endif
-	case KFS_OP_OPEN:
-		return iocfat_open_op(frame);
-	case KFS_OP_CLOSE:
-		return iocfat_close_op(frame);
-	case KFS_OP_STAT:
-		return iocfat_stat_op(frame);
-	case KFS_OP_MKDIR:
-		return (int16_t)iocfat_mkdir_path(
-			(const char *)iocfat_addr(frame->payload));
-	case KFS_OP_RMDIR:
-		return (int16_t)iocfat_rmdir_path(
-			(const char *)iocfat_addr(frame->payload));
-	case KFS_OP_UNLINK:
-		return (int16_t)iocfat_unlink_path(
-			(const char *)iocfat_addr(frame->payload));
-	case KFS_OP_RENAME:
-		return (int16_t)iocfat_rename_path(
-			(const char *)iocfat_addr(frame->payload),
-			(const char *)iocfat_addr(&frame->payload[2]));
-	case KFS_OP_ENUM:
-		return iocfat_enum_op(frame);
-	default:
+	file = iocfat_file_get(r->object);
+	if (file == (struct iocfat_file *)0) {
 		return (-KOS_EINVAL);
 	}
+	/* A compare chain: the file pointer holds BC, so SDCC's table form
+	 * here would index through DE, which the placement checker does not
+	 * admit. */
+	if (op == KFILE_OP_READ) {
+		return iocfat_read_op(file, r);
+	}
+	if (op == KFILE_OP_WRITE) {
+		return iocfat_write_op(file, r);
+	}
+	if (op == KFILE_OP_SEEK) {
+		return iocfat_seek_op(file, r);
+	}
+	if (op == KFILE_OP_META) {
+		return iocfat_meta_op(file, r);
+	}
+	if (op == KFILE_OP_SYNC) {
+		return (int16_t)iocfat_file_sync(file);
+	}
+	if (op == KFILE_OP_TRUNCATE) {
+		return iocfat_truncate_op(r);
+	}
+	return (-KOS_EINVAL);
 }
+
 
 /**
  * Zero serialized IOCFAT instance bytes before initialization; separate

@@ -1,6 +1,6 @@
 ; -----------------------------------------------------------------------------
 ; Namespace acceptance: raw gates and output for the client programs (test
-; artifact, tests/ns/ns.c and tests/ns/nschild.c).
+; artifact, tests/ns/ns.c, tests/ns/nschild.c and tests/ns/drv.c).
 ;
 ; ns_call issues one channel call through RST 20h exactly as the register
 ; ABI states it (kernel/ipc/ipc_call.asm), so the programs exercise the
@@ -16,6 +16,7 @@
 	.globl _ns_call
 	.globl _ns_syscall
 	.globl _ns_putc
+	.globl _ns_after_ix, _ns_after_iy, _ns_after_carry
 
 	.area _CODE
 
@@ -30,6 +31,9 @@
 ; Exit:
 ;   DE = the provider's HL, with its DE and BC stored in reply_de and
 ;   reply_bc; or DE = -errno for a refusal (reply words unchanged).
+;   ns_after_ix and ns_after_iy hold IX and IY as RST 20h returned them
+;   (the ABI keeps both: the buffer and its word); ns_after_carry is 1 for
+;   a carried (structural) refusal, else 0.
 ; Clobbers:
 ;   AF, BC, HL.  IX and IY preserved.
 ; ----------------------------------------------------------------------
@@ -65,8 +69,12 @@ _ns_call::
 	pop	hl
 	pop	de
 	rst	0x20
+	ld	(_ns_after_ix),ix	; flags kept: carry is the refusal
+	ld	(_ns_after_iy),iy
 	pop	ix			; IX = msg
 	jr	c,100$
+	xor	a
+	ld	(_ns_after_carry),a
 	ld	10(ix),e
 	ld	11(ix),d
 	ld	12(ix),c
@@ -74,6 +82,10 @@ _ns_call::
 	ex	de,hl
 	jr	101$
 100$:
+	ld	e,a
+	ld	a,#1
+	ld	(_ns_after_carry),a	; a structural refusal
+	ld	a,e
 	neg
 	ld	e,a
 	ld	d,#0xFF
@@ -117,3 +129,9 @@ _ns_syscall::
 _ns_putc::
 	out	(0x22),a
 	ret
+
+	.area _DATA
+
+_ns_after_ix::	.ds	2
+_ns_after_iy::	.ds	2
+_ns_after_carry::	.ds	1

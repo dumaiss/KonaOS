@@ -8,14 +8,16 @@
       "instance": 0,
       "version": 1,
       "dispatch": "hid_driver_dispatch",
-      "flags": 0
+      "flags": 0,
+      "abi": "c"
     },
     {
       "class": 11,
       "instance": 0,
       "version": 1,
       "dispatch": "hid_mouse_dispatch",
-      "flags": 0
+      "flags": 0,
+      "abi": "c"
     }
   ],
   "publishes": [

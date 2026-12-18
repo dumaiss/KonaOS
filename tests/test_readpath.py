@@ -277,8 +277,7 @@ class TestPhaseBuildWiring(unittest.TestCase):
                                              "iocfat_phase_note",
                                              "iocfat_phase_begin",
                                              "iocfat_phase_peer",
-                                             "KFILE_OP_PHASES")),
-                ("kernel/vfs/fs.c", ("KFILE_OP_PHASES",))):
+                                             "KFILE_OP_PHASES"))):
             text = read(os.path.join(ROOT, name))
             stripped = strip_phase_blocks(text)
             for token in tokens:
@@ -306,18 +305,19 @@ class TestPhaseBuildWiring(unittest.TestCase):
         for name, token in (("drivers/ioc/ioc.c", "ioc_phases_stamp"),
                             ("drivers/ioc/ioc_boot.c", "ioc_phases_ctc1"),
                             ("drivers/iocfat/iocfat.c", "iocfat_phase_note"),
-                            ("drivers/ioc/ioc_proto.c", "payload[5]")):
+                            ("drivers/ioc/ioc_proto.c",
+                             "ioc_reply_frame + KIOC_PROTOCOL_FRAME_SIZE")):
             text = read(os.path.join(ROOT, name))
             self.assertIn(token, text, name)
             self.assertNotIn(token, strip_phase_blocks(text), name)
 
-    def test_the_kernel_forwards_the_op_inside_its_guard(self):
+    def test_the_kernel_never_sees_the_op(self):
+        # A FILE op travels on the file object's channel straight to the
+        # filesystem driver's handler; the /fs forwarder only opens it, so
+        # the measurement op needs no kernel guard at all.
         text = read(os.path.join(ROOT, "kernel", "vfs", "fs.c"))
-        guarded = text.split("#if KOS_IOC_PHASES", 1)[1].split("#endif", 1)[0]
-        self.assertIn("KFILE_OP_PHASES", guarded)
-        stripped = strip_phase_blocks(text)
-        self.assertIn("if (args->op <= KFILE_OP_SYNC", stripped)
-        self.assertNotIn("KFILE_OP_PHASES", stripped)
+        self.assertNotIn("KFILE_OP_PHASES", text)
+        self.assertNotIn("KOS_IOC_PHASES", text)
 
 
 class TestPhaseAbi(unittest.TestCase):

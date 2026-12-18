@@ -24,7 +24,7 @@
 
 	.globl _sound_io_reset
 	.globl _sound_io_write_sequence
-	.globl _sound_driver_api
+	.globl _kos_copy_in
 
 ; The SN76489's silence bytes: latch and data for tone generator 0 at
 ; attenuation 15, the same for tone generators 1 and 2, and the noise
@@ -38,34 +38,6 @@ KOS_SOUND_TARGET_MAX = KOS_SOUND_DAC_PORT - KOS_SOUND_PSG0_PORT
 KOS_SOUND_EINVAL     = 0xFFFE
 
 	.area _DRIVER_SMALL
-
-; ----------------------------------------------------------------------
-; Routine: sound_io_call_hl
-;
-; Purpose:
-;   Tail-jump to bootstrap callback.
-; Entry:
-;   HL=executable callback, other registers/stack arranged.
-; Exit:
-;   Callback returns to original caller with its result convention.
-; Clobbers:
-;   Callback contract.
-; Stack:
-;   No extra frame/SP switch; JP(HL) preserves original CALL return.
-; Mapping:
-;   Fixed callback remains executable while driver domain mapped.
-; Interrupts:
-;   No local DI/EI; callback applies its restrictions.
-;
-;
-; Algorithm details:
-;   The write sequence reaches the bootstrap interface's copy_in through
-;   its function pointer; this is the local indirect call, not the shared
-;   SDCC runtime object.
-;
-; ----------------------------------------------------------------------
-sound_io_call_hl:
-	jp	(hl)
 
 ; ----------------------------------------------------------------------
 ; Routine: _sound_io_reset
@@ -121,8 +93,8 @@ sound_io_silence:
 ; Purpose:
 ;   Validate then output sound target/value pairs.
 ; Entry:
-;   A desc,DE nonzero even length (C enforced), stable IN descriptor
-;   across both passes, singleton batch/API.
+;   HL request token, DE nonzero even length (C enforced); the request's
+;   IN buffer stays stable across both passes; singleton batch.
 ; Exit:
 ;   DE length bit pattern on success or EINVAL. Validation refusal no OUT,
 ;   write-pass recopy failure may follow earlier OUTs; IX/SP restored.
@@ -132,48 +104,47 @@ sound_io_silence:
 ; Stack:
 ;   Current mapped driver stack, normal CALL/RET; no SP switch.
 ; Mapping:
-;   Driver code/state and all borrowed buffers remain mapped; no local DAT
-;   write.
+;   Driver code/state remain mapped; kos_copy_in maps and restores its own
+;   window per chunk; no local DAT write.
 ; Interrupts:
-;   No local DI/EI; caller supplies foreground serialization. Called
-;   callbacks/port primitives follow their stated entry-IFF policy.
+;   No local DI/EI; caller supplies foreground serialization.
 ;
 ;
 ; Algorithm details:
-;   int16_t sound_io_write_sequence(uint8_t desc, uint16_t length);
-;     sdcccall(1): A = desc, DE = length.  Two passes over the descriptor's
+;   int16_t sound_io_write_sequence(uint16_t token, uint16_t length);
+;     sdcccall(1): HL = token, DE = length.  Two passes over the IN buffer's
 ;     {target, value} pairs, 64 bytes a chunk, each chunk copied into
 ;     sound_batch.  The validate pass checks every target, last chunk
 ;     first, so it ends holding the first chunk; the write pass then
 ;     performs the whole sequence in order from that chunk, copying only the
-;     chunks after it: validation failure causes no OUT; descriptor contents stay stable across both passes, and a
+;     chunks after it: validation failure causes no OUT; buffer contents stay stable across both passes, and a
 ;     sequence of up to 32 pairs moves once.  Returns length, or
 ;     -KOS_EINVAL. A write-pass recopy failure can follow earlier OUTs;
 ;     successful uint16 length is returned as DE bits (signed above 32767).
 ;
-;     The frame holds desc, length and done; -8/-7 hold the chunk size.  The
-;     bootstrap copy_in is (*sound_driver_api).copy_in, the second table entry (call is skipped).
+;     The frame holds token, length and done; -8/-7 hold the chunk size.
+;     Each chunk comes through kos_copy_in with the request token.
 ;
 ;   Implementation walkthrough:
-;     1. Capture descriptor/length and allocate local frame; C prevalidates
+;     1. Capture token/length and allocate local frame; C prevalidates
 ;     nonzero even length.
 ;     2. Validate targets last chunk to first; no OUT occurs on this pass.
 ;     3. Write first retained then recopied later chunks in source order;
-;     descriptor must stay stable.
+;     buffer must stay stable.
 ;     4. Restore IX/SP on success or refusal; late recopy failure may follow
 ;     earlier OUTs.
 ;
 ; ----------------------------------------------------------------------
-	; Phase 1 — Capture descriptor/length and allocate local frame; C
+	; Phase 1 — Capture token/length and allocate local frame; C
 	; prevalidates nonzero even length.
 _sound_io_write_sequence::
 	push	ix
 	ld	ix,#0
 	add	ix,sp
-	ld	hl,#-8
+	push	hl			; -2/-1: token
+	ld	hl,#-6
 	add	hl,sp
 	ld	sp,hl
-	ld	-2(ix),a		; desc
 	ld	-4(ix),e
 	ld	-3(ix),d		; length
 	dec	de
@@ -210,7 +181,7 @@ sound_io_validate_pair:
 ; ports are consecutive on this card; OUTI sends the value and counts the
 ; pair.
 	; Phase 3 — Write first retained then recopied later chunks in source
-	; order; descriptor must stay stable.
+	; order; buffer must stay stable.
 sound_io_write_begin:
 	ld	hl,#_sound_batch
 	ld	b,-8(ix)
@@ -254,21 +225,21 @@ sound_io_sequence_exit:
 ; Purpose:
 ;   Copy current sound chunk into 64-byte batch.
 ; Entry:
-;   IX=write_sequence local frame with desc/length/done; nonzero even
+;   IX=write_sequence local frame with token/length/done; nonzero even
 ;   remaining length established by C caller.
 ; Exit:
 ;   Z successful nonnegative copy, NZ negative; chunk size at IX-8/-7,
 ;   batch overwritten.
 ; Clobbers:
-;   AF,BC,DE,HL plus callback clobbers; IX frame retained.
+;   AF,BC,DE,HL plus kos_copy_in's clobbers (not IX); IX frame retained.
 ; Stack:
-;   Current write_sequence frame; push length/destination for copy_in,
-;   callback consumes them.
+;   Current write_sequence frame; push length/destination for kos_copy_in,
+;   which pops them.
 ; Mapping:
-;   Driver batch/API/frame remain mapped; copy_in owns private copy
-;   windows.
+;   Driver batch/frame remain mapped; kos_copy_in borrows its own window
+;   and restores it.
 ; Interrupts:
-;   No local DI/EI; copy callback refuses IRQ/span contexts.
+;   No local DI/EI; kos_copy_in refuses IRQ context.
 ;
 ;
 ; Algorithm details:
@@ -297,16 +268,10 @@ sound_io_chunk_sized:
 	ld	hl,#_sound_batch
 	push	hl
 	ld	e,-6(ix)
-	ld	d,-5(ix)
-	ld	hl,(_sound_driver_api)
-	inc	hl			; skip call, the first entry
-	inc	hl
-	ld	a,(hl)			; copy_in's address
-	inc	hl
-	ld	h,(hl)
-	ld	l,a
-	ld	a,-2(ix)		; desc (loading the pointer uses A)
-	call	sound_io_call_hl
+	ld	d,-5(ix)		; offset = done
+	ld	l,-2(ix)
+	ld	h,-1(ix)		; token
+	call	_kos_copy_in
 	bit	7,d
 	ret
 

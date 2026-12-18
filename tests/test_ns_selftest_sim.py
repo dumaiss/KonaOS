@@ -3,9 +3,9 @@
 
 Boots build-ns-selftest/konaos-ns-selftest.bin -- the production boot
 path with the namespace objects linked in at the placement production will
-use, the DEVICE publication table built by the host from the three driver
-containers, and the client booting as /system/ns.exe -- and checks the
-recorded transcript:
+use, the DEVICE publication table built by the host from the five driver
+containers, the IOC peer serving a card, and the client booting as
+/system/ns.exe -- and checks the recorded transcript:
 
 * the startup block reports two standard channels before any bind, and
   `bind` on the host-built table reports the protocol type the manifest
@@ -37,6 +37,13 @@ recorded transcript:
   unsubscribes the object it shares with the parent, which can then
   subscribe it; the launcher then continues the parent, which calls its
   channels again;
+* the synthetic publisher's C endpoint (a generated shim around a body
+  that loads IY) leaves the client's IX and IY as they were, and its
+  kos_copy_in/out and kos_borrow move the client's INOUT buffer;
+* `/fs` on the IOC peer's card: NS_OP MKDIR, STAT, RENAME and RMDIR; a
+  FILE instance closes on unbind, on the exit of a child that leaked its
+  channel and after exec loads a program from `/fs` (each loop runs six
+  rounds, past IOC-FAT's four file instances);
 * the client's own verdict line reports every check, and the launcher
   reports a zero exit status.
 
@@ -54,6 +61,7 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 
 from replay import STEP_LIMIT, Replay  # noqa: E402
+from z80sim import IocCommandPeer  # noqa: E402
 import romfspack  # noqa: E402
 
 IMAGE_SUBDIR = "build-ns-selftest"
@@ -84,19 +92,25 @@ TRANSCRIPT = [
     "ns: exclusive ",
     "ns: notify -> 0 object 2\r\n",
     "ns: file read 24, first sio.mod\r\n",
-    "ns: file size 72\r\n",
+    "ns: file size 120\r\n",
     "ns: stat /system/ns.exe -> 0 type 1\r\n",
     "ns: /dev entry serial type 0 container\r\n",
     "ns: /dev entry console type 6\r\n",
+    "ns: /dev entry ioc type 5\r\n",
+    "ns: /dev entry rtclock type 5\r\n",
     "ns: /dev entry input type 0 container\r\n",
     "ns: /dev entry video type 2\r\n",
+    "ns: /dev entry nsc type 4\r\n",
     "ns: /system entry sio.mod\r\n",
     "ns: /system entry console-serial.mod\r\n",
+    "ns: /system entry ioc.mod\r\n",
+    "ns: /system entry iocfat.mod\r\n",
     "ns: /system entry nsdev.mod\r\n",
     "ns: /system entry drivers.man\r\n",
+    "ns: /system entry monitor.exe\r\n",
     "ns: /system entry ns.exe\r\n",
     "ns: /system entry nschild.exe\r\n",
-    "ns: /system entries 7\r\n",
+    "ns: /system entries 9\r\n",
     "ns: cwd /system\r\n",
     "ns: cwd /dev\r\n",
     "nschild: start\r\n",
@@ -109,15 +123,27 @@ TRANSCRIPT = [
     "ns: exec /system/nschild.exe -> 0\r\n",
     "ns: child exit releases 0 unsubscribes 1\r\n",
     "ns: notify after child -> 0\r\n",
+    # The C endpoint: the caller's IY (an IN word of 4 bytes) survived a
+    # body that loads IY; the copy and the borrow moved the INOUT bytes.
+    "ns: c endpoint iy 4004\r\n",
+    "ns: c endpoint copy 36\r\n",
+    "ns: c endpoint borrow 44\r\n",
+    "ns: c endpoint keep 60\r\n",
+    "ns: c endpoint nest 60\r\n",
+    # /fs on the card peer: each loop runs past IOC-FAT's four instances.
+    "ns: fs unbind rounds 6\r\n",
+    "ns: fs exit rounds 6\r\n",
+    "ns: fs exec rounds 6\r\n",
 ]
 
 # The namespace owns `/` from the first instruction, so no boot line
 # reports a mount outcome.
 MOUNT_LINE = "vfs: "
 
-# /system/drivers.man: one 24-byte record per loaded image, load order.
+# /system/drivers.man: one 24-byte record per loaded image, load order
+# (SIO, the serial console, IOC, IOC-FAT, the synthetic publisher).
 MAN_RECORD = 24
-MAN_SIZE = MAN_RECORD * 3
+MAN_SIZE = MAN_RECORD * 5
 
 
 # The launcher's line when the client - the image's boot program - exits
@@ -136,6 +162,11 @@ class NsSelftestReplay(Replay, unittest.TestCase):
         """Boot until the launcher reports the client's exit status (the
         verdict line arrives before it)."""
         z = self.make_cpu()
+        # The IOC peer serves IOC-FAT's card for the /fs checks.
+        peer = IocCommandPeer()
+        z.hid = peer
+        z.ioc_peer = peer
+        z.peer = peer
         self.start_kernel(z)
         self.run_until(z, stops=[EXIT_LINE], limit=limit)
         return z

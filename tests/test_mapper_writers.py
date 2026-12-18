@@ -242,14 +242,27 @@ class TestProductionWriters(unittest.TestCase):
         self.assertEqual(low, 0xF4F2)  # fixed handler, exact repair word and saved aperture pages
 
     def test_prepared_pair_restores_its_exact_actual_predecessor(self):
+        # The channel call's comparing writers: sr_map_code takes the
+        # provider's prepared CODE pair in DE, sr_map_data5 its DATA5 page in
+        # E.  Each publishes the mirror before OUT and skips unchanged pages,
+        # so the caller restores by passing the captured predecessors back.
         z=self.machine()
-        z.hl = self.checked["drivers"]["sio"]["binding"]
         wanted = self.checked["contexts"]["driver_small"]["pages"][3:6]
-        writes, _ = self.invoke(z, "_ipc_sr_enter")
-        self.assertEqual(writes, [(5, wanted[2]), (3, wanted[0]), (4, wanted[1])])
-        self.assertEqual((z.de & 255, z.de >> 8, z.hl),
-                         (1, self.entries[5], self.entries[3] | self.entries[4] << 8))
-        writes, _ = self.invoke(z, "_ipc_sr_leave")
-        self.assertEqual(writes, list(zip(range(3, 6), self.entries[3:6])))
+        z.de = wanted[0] | wanted[1] << 8
+        writes, _ = self.invoke(z, "sr_map_code")
+        self.assertEqual(writes, [(3, wanted[0]), (4, wanted[1])])
+        z.de = wanted[2]
+        writes, _ = self.invoke(z, "sr_map_data5")
+        self.assertEqual(writes, [(5, wanted[2])])
+        self.assertEqual([z.rd(0xEF10 + n) for n in range(3, 6)], wanted)
+        z.de = wanted[0] | wanted[1] << 8
+        writes, _ = self.invoke(z, "sr_map_code")
+        self.assertEqual(writes, [])
+        z.de = self.entries[3] | self.entries[4] << 8
+        writes, _ = self.invoke(z, "sr_map_code")
+        z.de = self.entries[5]
+        more, _ = self.invoke(z, "sr_map_data5")
+        self.assertEqual(writes + more, list(zip(range(3, 6), self.entries[3:6])))
         self.assertEqual(list(z.mapper.entries), self.entries)
+        self.assertEqual(bytes(z.rd(0xEF10+i) for i in range(16)), bytes(self.entries))
         self.assertEqual(z.sp, 0xF500)

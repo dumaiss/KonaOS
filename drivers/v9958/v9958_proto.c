@@ -2,8 +2,8 @@
  * KonaOS V9958 resident driver glue. The video protocol of abi/kos/protocol.h
  * (class KOS_CLASS_VIDEO, instance 0, version KOS_PROTOCOL_VERSION) in front
  * of the driver in v9958.c: KVIDEO_OP_SEND the seven native operations; the
- * streaming operations copy the caller's payload into this driver's DRIVER_IO
- * staging block in bounded chunks and stream it; KVIDEO_OP_WRITE terminal
+ * streaming operations copy the caller's IN buffer into this driver's staging
+ * block in bounded chunks (kos_copy_in with the request token) and stream it; KVIDEO_OP_WRITE terminal
  * bytes, fed through the renderer's private stack wrapper; KVIDEO_OP_PUTC one
  * terminal byte; KVIDEO_OP_DIRECT_INFO the direct-graphics record
  * (abi/kos/kvideo.h), served only while the object is held exclusively;
@@ -26,8 +26,8 @@
 #include "v9958_driver.h"
 
 /*
- * Staging block in the DRIVER_IO area (8000h-BFFFh): the fast copy range the
- * streaming operations and the terminal write copy into.
+ * Staging block in the driver state: the streaming operations, the terminal
+ * write and the render passes copy the caller's buffer into it.
  */
 #define V9958_DRIVER_BATCH 64u
 
@@ -46,39 +46,72 @@ static uint8_t v9958_batch[V9958_DRIVER_BATCH];
  * Contents borrowed until next copy; initialized before validation.
  */
 static uint8_t *v9958_batch_ptr;
-/**
- * Driver-owned runtime logical address of local staging, initialized after
- * relocation. Referenced only during serialized operations; address is not
- * physical-page identity.
- */
-static uint16_t v9958_batch_address;
 
 /**
- * Copy length descriptor bytes at frame arg0+at into 64-byte driver batch.
- * Caller bounds length<=64 and validated arithmetic; return 0 or EINVAL on
- * callback error. Shared staging is overwritten, no VRAM access.
+ * KVIDEO_OP_INFO's record (struct kconsole_info): the terminal's grid and
+ * attributes, the render stream served, zero reserved bytes.
  */
-static int16_t v9958_render_copy(const struct kos_ipc_frame *frame,
+static const uint8_t v9958_info[KCONSOLE_INFO_SIZE] = {
+	V9958_COLUMNS, V9958_ROWS, KCONSOLE_ATTR_REVERSE,
+	KCONSOLE_INFO_RENDER, 0u, 0u, 0u, 0u
+};
+
+/**
+ * KVIDEO_OP_DIRECT_INFO's record (struct kvideo_direct_info): version,
+ * backend, capability flags, 128 KiB VRAM, the five ports, zero reserved
+ * bytes.
+ */
+static const uint8_t v9958_direct_record[sizeof(struct kvideo_direct_info)] = {
+	KVIDEO_DIRECT_INFO_VERSION,
+	KVIDEO_BACKEND_V9958,
+	(uint8_t)(KVIDEO_DIRECT_IO | KVIDEO_HW_WAIT | KVIDEO_PALETTE |
+		  KVIDEO_YJK),
+	0u, /* the flags' high byte */
+	128u,
+	0u, /* vram_kib's high byte */
+	KOS_V9958_DATA_PORT,
+	KOS_V9958_CMD_PORT,
+	KOS_V9958_PALETTE_PORT,
+	KOS_V9958_INDIRECT_PORT,
+	KOS_V9958_CONFIG_PORT
+};
+
+/**
+ * Copy length bytes of the request's IN buffer at offset at into the 64-byte
+ * driver batch. Caller bounds length<=64 and validated arithmetic; return 0
+ * or EINVAL on copy refusal. Shared staging is overwritten, no VRAM access.
+ */
+static int16_t v9958_render_copy(const struct kos_request *r,
 				 uint16_t at, uint16_t length)
 {
-	if (v9958_driver_api->copy_in(frame->desc,
-			(uint16_t)((uint16_t)frame->arg0 + at),
-			v9958_batch_address, length) < 0) {
+	if (kos_copy_in(r->token, at, v9958_batch, length) < 0) {
 		return (int16_t)-KOS_EINVAL;
 	}
 	return 0;
 }
 
 /**
- * Read full borrowed IN descriptor stream without VRAM mutation: validate
+ * Copy a constant record to the request's OUT buffer. Return 0 or the copy
+ * refusal (no OUT buffer, or one shorter than length).
+ */
+static int16_t v9958_record_out(const struct kos_request *r,
+				const uint8_t *record, uint16_t length)
+{
+	int16_t copied = kos_copy_out(r->token, 0u, record, length);
+
+	return copied < 0 ? copied : 0;
+}
+
+/**
+ * Read the whole IN buffer's stream without VRAM mutation: validate
  * total/header, every record extent/op/geometry/attribute and final-only
  * STATE. Return 0 or EINVAL on malformed/copy failure, including empty stream.
- * Shared 64-byte batch overwritten. Caller must keep descriptor contents
+ * Shared 64-byte batch overwritten. Caller must keep the buffer contents
  * immutable through second pass; validation alone does not guarantee late copy
  * success.
  *
  * Implementation walkthrough:
- * 1. Validate descriptor, total extent and header before record walk.
+ * 1. Validate buffer, total extent and header before record walk.
  * 2. Check each record boundary before decoding its operation-specific
  * geometry.
  * 3. Validate text/invert spans, final STATE placement and SCROLL bounds
@@ -86,19 +119,16 @@ static int16_t v9958_render_copy(const struct kos_ipc_frame *frame,
  * 4. Reject header-only stream; successful validation still requires unchanged
  * data for second pass.
  */
-static int16_t v9958_render_validate(const struct kos_ipc_frame *frame)
+static int16_t v9958_render_validate(const struct kos_request *r)
 {
-	uint16_t length = frame->arg1;
+	uint16_t length = KOS_REQ_LENGTH(r);
 	uint16_t at = KCONSOLE_RENDER_HEADER_SIZE;
 
 	/*
-	 * Phase 1 — Validate descriptor, total extent and header before record walk.
+	 * Phase 1 — Validate buffer, total extent and header before record walk.
 	 */
-	if (frame->desc == KOS_IPC_DESC_NONE ||
-	    length < KCONSOLE_RENDER_HEADER_SIZE ||
-	    length > KOS_IPC_DESC_MAX ||
-	    (uint16_t)(frame->arg0 + length) < frame->arg0 ||
-	    v9958_render_copy(frame, 0u, KCONSOLE_RENDER_HEADER_SIZE) < 0) {
+	if (length < KCONSOLE_RENDER_HEADER_SIZE ||
+	    v9958_render_copy(r, 0u, KCONSOLE_RENDER_HEADER_SIZE) < 0) {
 		return (int16_t)-KOS_EINVAL;
 	}
 	if (v9958_batch_ptr[0] != KCONSOLE_RENDER_VERSION ||
@@ -117,7 +147,7 @@ static int16_t v9958_render_validate(const struct kos_ipc_frame *frame)
 		uint8_t record_length;
 
 		if ((uint16_t)(length - at) < 2u ||
-		    v9958_render_copy(frame, at, 2u) < 0) {
+		    v9958_render_copy(r, at, 2u) < 0) {
 			return (int16_t)-KOS_EINVAL;
 		}
 		op = v9958_batch_ptr[0];
@@ -135,7 +165,7 @@ static int16_t v9958_render_validate(const struct kos_ipc_frame *frame)
 			uint8_t count;
 
 			if (record_length < KCONSOLE_RENDER_SPAN_BASE ||
-			    v9958_render_copy(frame, at,
+			    v9958_render_copy(r, at,
 					       KCONSOLE_RENDER_SPAN_BASE) < 0) {
 				return (int16_t)-KOS_EINVAL;
 			}
@@ -153,7 +183,7 @@ static int16_t v9958_render_validate(const struct kos_ipc_frame *frame)
 		} else if (op == KCONSOLE_RENDER_STATE) {
 			if (record_length != KCONSOLE_RENDER_STATE_SIZE ||
 			    (uint16_t)(at + record_length) != length ||
-			    v9958_render_copy(frame, at,
+			    v9958_render_copy(r, at,
 					       KCONSOLE_RENDER_STATE_SIZE) < 0 ||
 			    v9958_batch_ptr[2] >= V9958_COLUMNS ||
 			    v9958_batch_ptr[3] >= V9958_ROWS ||
@@ -163,7 +193,7 @@ static int16_t v9958_render_validate(const struct kos_ipc_frame *frame)
 			}
 		} else if (op == KCONSOLE_RENDER_SCROLL) {
 			if (record_length != KCONSOLE_RENDER_SCROLL_SIZE ||
-			    v9958_render_copy(frame, at,
+			    v9958_render_copy(r, at,
 					       KCONSOLE_RENDER_SCROLL_SIZE) < 0 ||
 			    v9958_batch_ptr[2] >= V9958_ROWS ||
 			    v9958_batch_ptr[3] == 0u ||
@@ -188,11 +218,11 @@ static int16_t v9958_render_validate(const struct kos_ipc_frame *frame)
 }
 
 /**
- * Second pass of prevalidated immutable descriptor stream on renderer private
+ * Second pass of prevalidated immutable buffer stream on renderer private
  * stack. Hold counts dropped length; otherwise mark render_active, apply
  * TEXT/INVERT/SCROLL/STATE records and return length. Late copy failure
  * returns EINVAL after partial VRAM/state mutation; assembly wrapper always
- * invokes finish cleanup. Descriptor contents must remain unchanged between
+ * invokes finish cleanup. Buffer contents must remain unchanged between
  * passes.
  *
  * Implementation walkthrough:
@@ -202,9 +232,9 @@ static int16_t v9958_render_validate(const struct kos_ipc_frame *frame)
  * leaves partial work.
  * 4. Return processed length; wrapper owns finish/sprite/stack cleanup.
  */
-int v9958_driver_render_worker(struct kos_ipc_frame *frame)
+int v9958_driver_render_worker(struct kos_request *r)
 {
-	uint16_t length = frame->arg1;
+	uint16_t length = KOS_REQ_LENGTH(r);
 	uint16_t at = KCONSOLE_RENDER_HEADER_SIZE;
 
 	/*
@@ -226,7 +256,7 @@ int v9958_driver_render_worker(struct kos_ipc_frame *frame)
 		uint8_t attr;
 		uint8_t count;
 
-		if (v9958_render_copy(frame, at, KCONSOLE_RENDER_SPAN_BASE) < 0) {
+		if (v9958_render_copy(r, at, KCONSOLE_RENDER_SPAN_BASE) < 0) {
 			return -KOS_EINVAL;
 		}
 		op = v9958_batch_ptr[0];
@@ -254,7 +284,7 @@ int v9958_driver_render_worker(struct kos_ipc_frame *frame)
 				if (chunk > V9958_DRIVER_BATCH) {
 					chunk = V9958_DRIVER_BATCH;
 				}
-				if (v9958_render_copy(frame, data_at, chunk) < 0) {
+				if (v9958_render_copy(r, data_at, chunk) < 0) {
 					return -KOS_EINVAL;
 				}
 				v9958_render_text_data(v9958_batch_ptr, chunk);
@@ -349,19 +379,17 @@ static int16_t v9958_vblank_subscribe(uint8_t sub)
 }
 
 /**
- * For nonzero arg1, copy descriptor bytes from offset 0 in 64-byte batches and
- * send native operation arg0. Zero EINVAL; first copy failure EINVAL, late
- * copy failure earlier count, native failure EINVAL even after prior writes.
- * Borrowed descriptor stays stable; port output cannot be rolled back.
+ * For a nonempty IN buffer, copy its bytes in 64-byte batches and send native
+ * operation E. No buffer EINVAL; first copy failure EINVAL, late copy failure
+ * earlier count, native failure EINVAL even after prior writes. The buffer
+ * stays stable; port output cannot be rolled back.
  */
-static int16_t v9958_driver_stream(struct kos_ipc_frame *frame)
+static int16_t v9958_driver_stream(struct kos_request *r)
 {
-	uint8_t operation = frame->arg0;
-	uint16_t offset = frame->arg0;
-	uint16_t length = frame->arg1;
+	uint8_t operation = (uint8_t)r->de;
+	uint16_t length = KOS_REQ_LENGTH(r);
 	uint16_t done = 0u;
 
-	(void)offset;
 	/*
 	 * The streaming operations' protocol rule, the same one v9958_send() applies:
 	 * a zero-length transfer is refused.
@@ -375,9 +403,7 @@ static int16_t v9958_driver_stream(struct kos_ipc_frame *frame)
 		if (chunk > V9958_DRIVER_BATCH) {
 			chunk = V9958_DRIVER_BATCH;
 		}
-		if (v9958_driver_api->copy_in(frame->desc, done,
-					       v9958_batch_address,
-					       chunk) < 0) {
+		if (kos_copy_in(r->token, done, v9958_batch, chunk) < 0) {
 			return done != 0u ? (int16_t)done
 					  : (int16_t)-KOS_EINVAL;
 		}
@@ -391,15 +417,13 @@ static int16_t v9958_driver_stream(struct kos_ipc_frame *frame)
 }
 
 /**
- * Stage arg1 descriptor bytes from arg0 in 64-byte chunks and call
- * private-stack terminal writer. Return earlier completed count on late
- * copy/worker failure or first error; no atomic output. Borrowed
- * frame/descriptor expire after dispatch.
+ * Stage the IN buffer in 64-byte chunks and call the private-stack terminal
+ * writer. Return earlier completed count on late copy/worker failure or first
+ * error; no atomic output.
  */
-static int16_t v9958_driver_write(struct kos_ipc_frame *frame)
+static int16_t v9958_driver_write(struct kos_request *r)
 {
-	uint16_t offset = frame->arg0;
-	uint16_t length = frame->arg1;
+	uint16_t length = KOS_REQ_LENGTH(r);
 	uint16_t done = 0u;
 
 	while (done < length) {
@@ -409,10 +433,7 @@ static int16_t v9958_driver_write(struct kos_ipc_frame *frame)
 		if (chunk > V9958_DRIVER_BATCH) {
 			chunk = V9958_DRIVER_BATCH;
 		}
-		if (v9958_driver_api->copy_in(frame->desc,
-					       (uint16_t)(offset + done),
-					       v9958_batch_address,
-					       chunk) < 0) {
+		if (kos_copy_in(r->token, done, v9958_batch, chunk) < 0) {
 			return done != 0u ? (int16_t)done
 					  : (int16_t)-KOS_EINVAL;
 		}
@@ -427,57 +448,38 @@ static int16_t v9958_driver_write(struct kos_ipc_frame *frame)
 }
 
 /**
- * Require current exclusive hold or EBUSY; fill 24-byte direct V9958 info with
- * ports/capabilities/VRAM size and zero tail, return 0. No hardware query or
- * per-handle owner validation. Borrowed frame writable, no pointer retained.
+ * Claim the VDP frame interrupt for v9958_vblank_irq (context 0). Its own
+ * function so the claim compiles to the one operand form the placement
+ * check pins (tools/kernelplace.py driver_code_operands). Returns the
+ * executive's status: 0, or nonzero when the source is held.
  */
-static int16_t v9958_direct_info(struct kos_ipc_frame *frame)
+int8_t v9958_vblank_claim(void)
 {
-	uint8_t *dst = frame->payload;
-	uint8_t left = KOS_IPC_PAYLOAD_SIZE - 11u;
-
-	if (v9958_state.exclusive == 0u) {
-		return (int16_t)-KOS_EBUSY;
-	}
-	*dst++ = KVIDEO_DIRECT_INFO_VERSION;
-	*dst++ = KVIDEO_BACKEND_V9958;
-	*dst++ = (uint8_t)(KVIDEO_DIRECT_IO | KVIDEO_HW_WAIT |
-			   KVIDEO_PALETTE | KVIDEO_YJK);
-	*dst++ = 0u; /* the flags' high byte */
-	*dst++ = 128u;
-	*dst++ = 0u; /* vram_kib's high byte */
-	*dst++ = KOS_V9958_DATA_PORT;
-	*dst++ = KOS_V9958_CMD_PORT;
-	*dst++ = KOS_V9958_PALETTE_PORT;
-	*dst++ = KOS_V9958_INDIRECT_PORT;
-	*dst++ = KOS_V9958_CONFIG_PORT;
-	do {
-		*dst++ = 0u;
-	} while (--left != 0u);
-	return 0;
+	return v9958_driver_api->irq_claim(KOS_IRQ_VDP_FF,
+					   (uint16_t)v9958_vblank_irq, 0u);
 }
 
 /**
- * Serve visible VIDEO frame through terminal/native/render/pointer/info paths
- * and exclusive lifecycle. Claim VDP IRQ before publishing hold; release
+ * Channel-call handler (the generated shim's body): terminal/native/render/
+ * pointer/info paths and exclusive lifecycle. Claim VDP IRQ before publishing hold; release
  * clears software hold/sub/status then resets display before releasing claim
  * (release status ignored). Return helper errors/count, EBUSY duplicate/claim
  * refusal, EINVAL unknown/malformed render. No provider unload or rollback of
  * partial VRAM changes.
  *
  * Implementation walkthrough:
- * 1. Select lifecycle and operation path on visible borrowed frame.
+ * 1. Select lifecycle and operation path.
  * 2. On exclusive release reset display before dropping IRQ claim; ignore
  * claim-release result.
  * 3. Validate entire stream before private-stack second pass; output may
  * remain after late copy refusal.
  */
-int16_t v9958_driver_dispatch(struct kos_ipc_frame *frame)
+int16_t v9958_driver_dispatch(struct kos_request *r)
 {
 	/*
-	 * Phase 1 — Select lifecycle and operation path on visible borrowed frame.
+	 * Phase 1 — Select lifecycle and operation path.
 	 */
-	switch (frame->op) {
+	switch (r->op) {
 	case KOS_OP_ACQUIRE:
 		/*
 		 * One object, one exclusive holder: the console's own handles are ordinary
@@ -486,9 +488,7 @@ int16_t v9958_driver_dispatch(struct kos_ipc_frame *frame)
 		if (v9958_state.exclusive != 0u) {
 			return (int16_t)-KOS_EBUSY;
 		}
-		if (v9958_driver_api->irq_claim(KOS_IRQ_VDP_FF,
-						(uint16_t)v9958_vblank_irq,
-						0u) != 0) {
+		if (v9958_vblank_claim() != 0) {
 			return (int16_t)-KOS_EBUSY;
 		}
 		v9958_state.exclusive = 1u;
@@ -499,7 +499,7 @@ int16_t v9958_driver_dispatch(struct kos_ipc_frame *frame)
 	 * ignore claim-release result.
 	 */
 	case KOS_OP_RELEASE:
-		if (frame->arg1 != 0u) {
+		if (r->de != 0u) {
 			/*
 			 * The takeover ended: the program may have left the VDP in any state, so
 			 * the driver re-runs the whole display init and the console draws again.
@@ -517,58 +517,58 @@ int16_t v9958_driver_dispatch(struct kos_ipc_frame *frame)
 		}
 		return 0;
 	case KOS_OP_SUBSCRIBE:
-		return v9958_vblank_subscribe(frame->arg0);
+		return v9958_vblank_subscribe((uint8_t)r->de);
 	case KVIDEO_OP_SEND:
-		if (frame->arg0 == KVIDEO_PRESENT ||
-		    frame->arg0 == KVIDEO_RESET) {
-			return (int16_t)v9958_send(&v9958_state, frame->arg0,
+		if ((uint8_t)r->de == KVIDEO_PRESENT ||
+		    (uint8_t)r->de == KVIDEO_RESET) {
+			return (int16_t)v9958_send(&v9958_state, (uint8_t)r->de,
 						   (const void *)0, 0u);
 		}
-		return v9958_driver_stream(frame);
+		return v9958_driver_stream(r);
 	case KVIDEO_OP_WRITE:
-		return v9958_driver_write(frame);
+		return v9958_driver_write(r);
 	case KVIDEO_OP_PUTC:
 		return (int16_t)v9958_char_putc(&v9958_state,
-						(char)frame->arg0);
+						(char)r->de);
 	case KVIDEO_OP_RESET:
 		return (int16_t)v9958_display_reset();
-	case KVIDEO_OP_INFO: {
+	case KVIDEO_OP_INFO:
 		/*
-		 * The terminal's grid and attributes (KCONSOLE_OP_INFO); the reserved bytes
-		 * are zero.
+		 * The terminal's grid and attributes (KCONSOLE_OP_INFO).
 		 */
-		uint8_t *info = frame->payload;
-		uint8_t left = KCONSOLE_INFO_SIZE - 4u;
-
-		*info++ = V9958_COLUMNS;
-		*info++ = V9958_ROWS;
-		*info++ = KCONSOLE_ATTR_REVERSE;
-		*info++ = KCONSOLE_INFO_RENDER;
-		do {
-			*info++ = 0u;
-		} while (--left != 0u);
-		return 0;
-	}
+		return v9958_record_out(r, v9958_info, KCONSOLE_INFO_SIZE);
 	/*
 	 * Phase 3 — Validate entire stream before private-stack second pass; output
 	 * may remain after late copy refusal.
 	 */
 	case KVIDEO_OP_RENDER:
-		if (v9958_render_validate(frame) < 0) {
+		if (v9958_render_validate(r) < 0) {
 			return (int16_t)-KOS_EINVAL;
 		}
-		return (int16_t)v9958_render_transaction(frame);
+		return (int16_t)v9958_render_transaction(r);
 	case KVIDEO_OP_DIRECT_INFO:
-		return v9958_direct_info(frame);
+		/*
+		 * The direct-graphics record, for the exclusive holder only; no
+		 * per-handle owner validation.
+		 */
+		if (v9958_state.exclusive == 0u) {
+			return (int16_t)-KOS_EBUSY;
+		}
+		return v9958_record_out(r, v9958_direct_record,
+					sizeof(v9958_direct_record));
 	case KVIDEO_OP_POINTER:
-		return (int16_t)v9958_pointer(frame->arg1, frame->arg0);
+		/*
+		 * DE = y, HL = x.
+		 */
+		return (int16_t)v9958_pointer(r->hl, r->de);
 	default:
 		return (int16_t)-KOS_EINVAL;
 	}
 }
 
 /**
- * Borrow boot API, initialize relocated batch pointers, build mapped expansion
+ * Borrow boot API (IRQ, event and font-span callbacks), initialize the
+ * relocated batch pointer, build mapped expansion
  * pages and return 0. bulk_map failure is ignored by expansion helper;
  * loader/domain and serialized nonborrow context are required. Display
  * bring-up belongs to boot entry.
@@ -579,7 +579,6 @@ uint8_t v9958_driver_init(const struct driver_boot *boot)
 
 	v9958_driver_api = api;
 	v9958_set_api(api);
-	v9958_batch_address = (uint16_t)v9958_batch;
 	v9958_batch_ptr = v9958_batch;
 	v9958_expand_init();
 	return 0u;

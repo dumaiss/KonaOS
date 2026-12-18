@@ -9,8 +9,8 @@
  * The checks cover:
  *
  *   * the standard handles: two channels in the startup block, valid and
- *     distinct; a call on one reaches admission and is refused ENODEV
- *     because the console endpoint has no channel-call row;
+ *     distinct; a call on one reaches the console driver, whose serial
+ *     build answers RENDER with ENOTSUP;
  *   * `bind` on the host-built table reports the protocol type the table
  *     declares, grouping entries refuse with KOS_EISDIR, and a call
  *     reaches the publishing endpoint with the bound object and the
@@ -28,8 +28,16 @@
  *   * a /system FILE channel reads, seeks and reports metadata, refuses
  *     a write with KOS_EROFS, and reads 0 bytes at end of file;
  *   * NS_OP: STAT on /, /system and a /system file, KOS_EROFS for the
- *     mutating operations on /system, KOS_ENODEV for /fs without a
- *     filesystem, KOS_ENOTSUP under /dev, KOS_ENOENT elsewhere;
+ *     mutating operations on /system, KOS_ENOTSUP under /dev, KOS_ENOENT
+ *     elsewhere;
+ *   * the C endpoint (/dev/nsc): a body that loads IY leaves the caller's
+ *     IX and IY as they were, and kos_copy_in/out and kos_borrow move the
+ *     caller's INOUT buffer; a borrow left unreleased ends with its
+ *     request, so a later nested borrow under the same endpoint succeeds;
+ *   * /fs on the simulator's card: NS_OP MKDIR, STAT, RENAME and RMDIR; a
+ *     FILE instance closes on unbind, on the exit of a child that leaked
+ *     its channel, and after an exec loads a program from /fs - each loop
+ *     runs past IOC-FAT's four file instances;
  *   * `ns_enum` pages `/`, `/dev`, `/dev/input` and `/system`;
  *   * `chdir`/`getcwd` traverse the namespace through provider validation;
  *   * a child started with SYS_EXEC from /system gets its own standard
@@ -59,8 +67,10 @@
 /* Four entries per page: 112 bytes of caller buffer. */
 #define NS_ENUM_PAGE 4u
 
-/* /system/drivers.man holds one 24-byte record per resident driver. */
+/* /system/drivers.man holds one 24-byte record per resident driver: SIO,
+ * the serial console, IOC, IOC-FAT and the synthetic publisher. */
 #define NS_MAN_RECORD 24u
+#define NS_DRIVERS    5u
 
 static struct ns_msg msg;
 static struct kos_ns_entry entries[NS_ENUM_PAGE];
@@ -128,10 +138,10 @@ static void test_standard(void)
 	check("std-stdout-valid", NS_HANDLE_OK(out));
 	check("std-stdin-valid", NS_HANDLE_OK(in));
 	check("std-distinct", out != in);
-	/* A live channel of this process: admission finds the console
-	 * endpoint, which has no channel-call row. */
-	check("std-stdout-enodev", ns_simple(out, 0u, 0u) == -KOS_ENODEV);
-	check("std-stdin-enodev", ns_simple(in, 0u, 0u) == -KOS_ENODEV);
+	/* A live channel of this process reaches the console driver: the
+	 * serial build refuses RENDER. */
+	check("std-stdout-console", ns_simple(out, KCONSOLE_OP_RENDER, 0u) == -KOS_ENOTSUP);
+	check("std-stdin-console", ns_simple(in, KCONSOLE_OP_RENDER, 0u) == -KOS_ENOTSUP);
 	ns_puts("ns: standard handles ");
 	ns_hex(out);
 	ns_puts(" ");
@@ -188,16 +198,22 @@ static void test_devices(void)
 	serial = bind("/dev/serial/0", 0u, &type);
 	check("bind-dev-serial", NS_HANDLE_OK(serial) && type == KOS_TYPE_SERIAL);
 	ns_line("ns: /dev/serial/0 -> ", type);
-	/* A frame-ABI driver has no channel-call row. */
-	check("call-serial-enodev", ns_simple((unsigned char)serial, 0u, 0u) == -KOS_ENODEV);
+	/* The SIO driver answers INFO into an OUT buffer. */
+	msg.op = KSIO_OP_INFO;
+	msg.de = 0u;
+	msg.hl = 0u;
+	msg.buffer = (unsigned int)file_data;
+	msg.word = NS_WORD(NS_DIR_OUT, KSIO_INFO_SIZE);
+	file_data[0] = 0u;
+	check("call-serial-info", ns_call((unsigned char)serial, &msg) == 0 &&
+	      file_data[0] == KSIO_CAP_DIRECT_IO);
 
 	/* Grouping entries are namespace metadata, not objects. */
 	check("bind-container", ns_bind("/dev", 0u) == -KOS_EISDIR);
 	check("bind-container-input", ns_bind("/dev/input", 0u) == -KOS_EISDIR);
 	check("bind-unknown-device", ns_bind("/dev/nosuch", 0u) == -KOS_ENOENT);
 	check("bind-unknown-file", ns_bind("/system/nosuch.exe", KFS_O_READ) == -KOS_ENOENT);
-	/* This build serves no /fs provider: it refuses the name cleanly. */
-	check("bind-fs-enodev", ns_bind("/fs/data", 0u) == -KOS_ENODEV);
+	check("bind-fs-absent", ns_bind("/fs/NOSUCH.DAT", KFS_O_READ) == -KOS_ENOENT);
 	check("bind-root-name", ns_bind("/drivers.man", KFS_O_READ) == -KOS_ENOENT);
 
 	check("unbind-console", unbind((unsigned char)console) == 0);
@@ -360,7 +376,7 @@ static void test_lifecycle(void)
 	      ns_unsubscribes((unsigned char)probe) == (unsigned char)(before.last + 1u));
 	check("notify-released", notify(first, ns_handler) == -KOS_EINVAL);
 	check("notify-zero", notify(0, ns_handler) == -KOS_EINVAL);
-	check("notify-std-enodev", notify(*NS_STARTUP_STDOUT, ns_handler) == -KOS_ENODEV);
+	check("notify-std-enotsup", notify(*NS_STARTUP_STDOUT, ns_handler) == -KOS_ENOTSUP);
 	check("life-probe-unbind", unbind((unsigned char)probe) == 0);
 }
 
@@ -415,11 +431,11 @@ static void test_file(void)
 	msg.word = NS_WORD(NS_DIR_OUT, sizeof(stat_record));
 	result = ns_call((unsigned char)handle, &msg);
 	check("file-meta", result == 0 && stat_record.type == KFS_TYPE_FILE &&
-	      stat_record.size == NS_MAN_RECORD * 3u);
+	      stat_record.size == NS_MAN_RECORD * NS_DRIVERS);
 
 	result = file_seek((unsigned char)handle, KFS_SEEK_END, 0u);
 	check("file-seek-end", result == 0);
-	check("file-size", msg.reply_de == NS_MAN_RECORD * 3u && msg.reply_bc == 0u);
+	check("file-size", msg.reply_de == NS_MAN_RECORD * NS_DRIVERS && msg.reply_bc == 0u);
 	ns_line("ns: file size ", (int)msg.reply_de);
 	check("file-read-eof", file_read((unsigned char)handle, 8u) == 0);
 
@@ -491,7 +507,6 @@ static void test_ns_op(void)
 	check("rmdir-system", ns_op(KFS_OP_RMDIR, "/system", (const char *)0) == -KOS_EROFS);
 	check("unlink-system", ns_op(KFS_OP_UNLINK, "/system/ns.exe", (const char *)0) == -KOS_EROFS);
 	check("rename-system", ns_op(KFS_OP_RENAME, "/system/ns.exe", "/system/x.exe") == -KOS_EROFS);
-	check("mkdir-fs", ns_op(KFS_OP_MKDIR, "/fs/new", (const char *)0) == -KOS_ENODEV);
 	check("stat-dev", ns_op(KFS_OP_STAT, "/dev/video", (const char *)0) == -KOS_ENOTSUP);
 	check("mkdir-root", ns_op(KFS_OP_MKDIR, "/new", (const char *)0) == -KOS_ENOENT);
 	check("ns-op-bad", ns_op(KFS_OP_OPEN, "/system", (const char *)0) == -KOS_EINVAL);
@@ -546,7 +561,7 @@ static void test_enum(void)
 	check("enum-root-end", result == 0 && cookie == 3u);
 
 	enum_page("/dev", &pages);
-	check("enum-dev-pages", pages == 4u);
+	check("enum-dev-pages", pages == 7u);
 
 	cookie = 0u;
 	result = list("/dev/input", &cookie, entries, NS_ENUM_PAGE);
@@ -566,7 +581,7 @@ static void test_enum(void)
 		}
 		count += (unsigned int)result;
 	}
-	check("enum-system-count", count == 7u);
+	check("enum-system-count", count == 9u);
 	ns_line("ns: /system entries ", (int)count);
 	check("enum-unknown", list("/dev/nosuch", &cookie, entries, NS_ENUM_PAGE) == -KOS_ENOENT);
 	check("enum-bad-page", list("/", &cookie, entries, 0u) == -KOS_EINVAL);
@@ -604,7 +619,7 @@ static void test_cwd(void)
 	check("cwd-dev-input", result == 10 && strcmp(cwd, "/dev/input") == 0);
 	check("chdir-object-refused", chdir("/dev/console") == -KOS_ENOTDIR);
 	check("chdir-absent", chdir("/dev/nosuch") == -KOS_ENOENT);
-	check("chdir-no-provider", chdir("/fs") == -KOS_ENODEV);
+	check("chdir-fs-absent", chdir("/fs/NOSUCH") == -KOS_ENOENT);
 	result = getcwd(cwd, sizeof(cwd));
 	check("cwd-survives-refusal", result == 10 && strcmp(cwd, "/dev/input") == 0);
 	check("chdir-dev", chdir("..") == 0);
@@ -613,6 +628,206 @@ static void test_cwd(void)
 	ns_puts("ns: cwd ");
 	ns_puts(cwd);
 	ns_puts("\r\n");
+}
+
+/* --- the C endpoint ---------------------------------------------------------- */
+
+/** One call to the C endpoint: op, DE = 1234h, IX = file_data, IY = word. */
+static int c_call(unsigned char handle, unsigned char op, unsigned int word)
+{
+	msg.op = op;
+	msg.de = 0x1234u;
+	msg.hl = 0u;
+	msg.buffer = (unsigned int)file_data;
+	msg.word = word;
+	return ns_call(handle, &msg);
+}
+
+/** The C endpoint: IY and IX kept across a body that loads IY, copy, borrow,
+ * and a nested borrow after a borrow its request returned with. */
+static void test_c_endpoint(void)
+{
+	unsigned char type = 0u;
+	unsigned int sum = 0u;
+	unsigned char index;
+	int handle;
+	int result;
+	int ok;
+
+	handle = bind("/dev/nsc", 0u, &type);
+	check("c-bind", NS_HANDLE_OK(handle) && type == KOS_TYPE_INPUT);
+	if (!NS_HANDLE_OK(handle)) {
+		return;
+	}
+	/* The body loads IY; the shim gives the caller its own back. */
+	result = c_call((unsigned char)handle, NS_C_OP_IY, NS_WORD(NS_DIR_IN, 4u));
+	check("c-iy-call", result == (int)NS_MAGIC && msg.reply_de == 0x1234u);
+	check("c-iy-kept", ns_after_iy == NS_WORD(NS_DIR_IN, 4u));
+	check("c-ix-kept", ns_after_ix == (unsigned int)file_data);
+	ns_puts("ns: c endpoint iy ");
+	ns_hex(ns_after_iy);
+	ns_puts("\r\n");
+
+	/* kos_copy_in, then kos_copy_out of each byte + 1. */
+	for (index = 0u; index < 8u; ++index) {
+		file_data[index] = (unsigned char)(index + 1u);
+	}
+	result = c_call((unsigned char)handle, NS_C_OP_COPY, NS_WORD(NS_DIR_INOUT, 8u));
+	ok = result == 36 && msg.reply_de == 8u;
+	for (index = 0u; index < 8u; ++index) {
+		ok = ok && file_data[index] == (unsigned char)(index + 2u);
+	}
+	check("c-copy", ok);
+	ns_line("ns: c endpoint copy ", result);
+
+	/* kos_borrow of the same bytes, each + 2 in place. */
+	for (index = 0u; index < 8u; ++index) {
+		sum += file_data[index];
+	}
+	result = c_call((unsigned char)handle, NS_C_OP_BORROW, NS_WORD(NS_DIR_INOUT, 8u));
+	ok = result == (int)sum && msg.reply_de == 8u;
+	for (index = 0u; index < 8u; ++index) {
+		ok = ok && file_data[index] == (unsigned char)(index + 4u);
+	}
+	check("c-borrow", ok);
+	ns_line("ns: c endpoint borrow ", result);
+
+	/* A borrow the endpoint does not release ends with its return: a
+	 * later request that borrows at depth 2, under the same endpoint at
+	 * depth 1, is not refused as if an ancestor still held it. */
+	sum = 0u;
+	for (index = 0u; index < 8u; ++index) {
+		sum += file_data[index];
+	}
+	result = c_call((unsigned char)handle, NS_C_OP_BORROW_KEEP, NS_WORD(NS_DIR_INOUT, 8u));
+	check("c-borrow-keep", result == (int)sum && msg.reply_de == 8u);
+	ns_line("ns: c endpoint keep ", result);
+	result = c_call((unsigned char)handle, NS_C_OP_NEST, NS_WORD(NS_DIR_INOUT, 8u));
+	ok = result == (int)sum && msg.reply_de == 8u;
+	for (index = 0u; index < 8u; ++index) {
+		ok = ok && file_data[index] == (unsigned char)(index + 6u);
+	}
+	check("c-borrow-nested-after-return", ok);
+	ns_line("ns: c endpoint nest ", result);
+	check("c-copy-direction", c_call((unsigned char)handle, NS_C_OP_COPY,
+					 NS_WORD(NS_DIR_IN, 8u)) == -KOS_EINVAL);
+	check("c-unbind", unbind((unsigned char)handle) == 0);
+}
+
+/* --- /fs on the card ---------------------------------------------------------- */
+
+/* Past IOC-FAT's four file instances. */
+#define NS_FS_ROUNDS 6u
+#define NS_FS_FILE  "/fs/NS.DAT"
+#define NS_FS_CHILD "/fs/NSCHILD.EXE"
+
+/** KFILE_OP_WRITE of length bytes of file_data (an IN buffer). */
+static int file_write(unsigned char handle, unsigned int length)
+{
+	msg.op = KFILE_OP_WRITE;
+	msg.de = 0u;
+	msg.hl = 0u;
+	msg.buffer = (unsigned int)file_data;
+	msg.word = NS_WORD(NS_DIR_IN, length);
+	return ns_call(handle, &msg);
+}
+
+/** Copy a /system program onto the card; return its size or -errno. */
+static int fs_copy(const char *from, const char *to)
+{
+	unsigned char type = 0u;
+	int source;
+	int target;
+	int result;
+	int total = 0;
+
+	source = bind(from, KFS_O_READ, &type);
+	if (source < 0) {
+		return source;
+	}
+	target = bind(to, KFS_O_WRITE | KFS_O_CREATE | KFS_O_TRUNC, &type);
+	if (target < 0) {
+		(void)unbind((unsigned char)source);
+		return target;
+	}
+	for (;;) {
+		result = file_read((unsigned char)source, sizeof(file_data));
+		if (result <= 0) {
+			break;
+		}
+		if (file_write((unsigned char)target, (unsigned int)result) != result) {
+			result = -KOS_EIO;
+			break;
+		}
+		total += result;
+	}
+	(void)unbind((unsigned char)source);
+	(void)unbind((unsigned char)target);
+	return result < 0 ? result : total;
+}
+
+/** /fs NS_OP, then the unbind, exit and exec release loops. */
+static void test_fs(void)
+{
+	unsigned char type = 0u;
+	unsigned char round;
+	int handle;
+	int result;
+	int ok;
+
+	/* NS_OP on the card. */
+	check("fs-mkdir", ns_op(KFS_OP_MKDIR, "/fs/NSDIR", (const char *)0) == 0);
+	check("fs-stat-dir", ns_op(KFS_OP_STAT, "/fs/NSDIR", (const char *)0) == 0 &&
+	      stat_record.type == KFS_TYPE_DIR);
+	check("fs-rename", ns_op(KFS_OP_RENAME, "/fs/NSDIR", "/fs/NSDIR2") == 0);
+	check("fs-stat-renamed", ns_op(KFS_OP_STAT, "/fs/NSDIR", (const char *)0) == -KOS_ENOENT);
+	check("fs-rmdir", ns_op(KFS_OP_RMDIR, "/fs/NSDIR2", (const char *)0) == 0);
+	check("fs-stat-removed", ns_op(KFS_OP_STAT, "/fs/NSDIR2", (const char *)0) == -KOS_ENOENT);
+
+	/* A file to bind. */
+	handle = bind(NS_FS_FILE, KFS_O_WRITE | KFS_O_CREATE | KFS_O_TRUNC, &type);
+	check("fs-create", NS_HANDLE_OK(handle) && type == KOS_TYPE_FILE);
+	if (!NS_HANDLE_OK(handle)) {
+		return;
+	}
+	memcpy(file_data, "nsfs", 4u);
+	check("fs-write", file_write((unsigned char)handle, 4u) == 4);
+	check("fs-create-unbind", unbind((unsigned char)handle) == 0);
+
+	/* Unbind closes the instance. */
+	ok = 1;
+	for (round = 0u; round < NS_FS_ROUNDS && ok; ++round) {
+		handle = ns_bind(NS_FS_FILE, KFS_O_READ);
+		ok = NS_HANDLE_OK(handle) && file_read((unsigned char)handle, 4u) == 4 &&
+		     memcmp(file_data, "nsfs", 4u) == 0 && unbind((unsigned char)handle) == 0;
+	}
+	check("fs-unbind-closes", ok);
+	ns_line("ns: fs unbind rounds ", round);
+
+	/* A child's exit closes the instance it leaked. */
+	ok = 1;
+	for (round = 0u; round < NS_FS_ROUNDS && ok; ++round) {
+		ok = run("/system/nschild.exe", "fs") == 0;
+	}
+	check("fs-exit-closes", ok);
+	handle = ns_bind(NS_FS_FILE, KFS_O_READ);
+	check("fs-exit-after", NS_HANDLE_OK(handle) && unbind((unsigned char)handle) == 0);
+	ns_line("ns: fs exit rounds ", round);
+
+	/* Exec from /fs closes the program's instance once it is loaded. */
+	result = fs_copy("/system/nschild.exe", NS_FS_CHILD);
+	check("fs-copy-child", result > 0);
+	ok = result > 0;
+	for (round = 0u; round < NS_FS_ROUNDS && ok; ++round) {
+		ok = run(NS_FS_CHILD, "exec") == 0;
+	}
+	check("fs-exec-closes", ok);
+	handle = ns_bind(NS_FS_FILE, KFS_O_READ);
+	check("fs-exec-after", NS_HANDLE_OK(handle) && unbind((unsigned char)handle) == 0);
+	ns_line("ns: fs exec rounds ", round);
+
+	check("fs-unlink-child", ns_op(KFS_OP_UNLINK, NS_FS_CHILD, (const char *)0) == 0);
+	check("fs-unlink-file", ns_op(KFS_OP_UNLINK, NS_FS_FILE, (const char *)0) == 0);
 }
 
 /* --- the child ---------------------------------------------------------------- */
@@ -713,6 +928,8 @@ int main(int argc, char **argv)
 	test_enum();
 	test_cwd();
 	test_child();
+	test_c_endpoint();
+	test_fs();
 
 	/* The last call: the publisher's CODE pair is what this program
 	 * leaves mapped for the launcher it returns to. */

@@ -4,7 +4,6 @@
 #include "kernel.h"
 #include "memory.h"
 #include "kernel/ipc/ipc.h"
-#include "kernel/ipc/ipc_private.h"
 #include "kernel/vfs/nucleus_policy.h"
 
 /** Completion latch. A failed boot retains earlier installations. */
@@ -77,19 +76,20 @@ static int driver_read_header(const romfs_file_t *file, struct mod_header *heade
 	return MOD_OK;
 }
 
-/** Resolve a metadata dependency against the endpoint registry already installed. */
+/** Resolve a metadata dependency against the endpoints already installed. */
 static uint8_t driver_dependency_valid(const struct mod_dependency *dependency)
 {
-	struct ipc_endpoint *provider;
+	const struct ipc_ep_meta *provider;
 
 	if (dependency->number == 0u) {
 		return 1u;
 	}
-	if (dependency->number > MOD_MAX_IMAGES) {
+	if (dependency->number > MOD_MAX_IMAGES ||
+	    ipc_endpoint_flags((uint8_t)dependency->number) == 0u) {
 		return 0u;
 	}
-	provider = endpoint_for((uint8_t)dependency->number);
-	return provider != 0 && provider->class == dependency->class &&
+	provider = &ipc_ep_meta[dependency->number];
+	return provider->class == dependency->class &&
 		provider->instance == dependency->instance;
 }
 
@@ -119,7 +119,9 @@ static int driver_load_image(const romfs_file_t *file)
 
 		if (driver_record(file, &at, &endpoint, MOD_ENDPOINT_SIZE) != MOD_OK ||
 		    endpoint.number == 0u || endpoint.number > MOD_MAX_IMAGES ||
-		    endpoint.flags & ~(MOD_EP_REENTRANT | MOD_EP_RELEASE | MOD_EP_EVENTS)) {
+		    (endpoint.flags & MOD_EP_REGISTER) == 0u ||
+		    endpoint.flags & ~(MOD_EP_REENTRANT | MOD_EP_RELEASE | MOD_EP_EVENTS |
+				       MOD_EP_REGISTER)) {
 			return MOD_EFORMAT;
 		}
 		record.class = endpoint.class;
@@ -158,7 +160,7 @@ static int driver_load_image(const romfs_file_t *file)
 			return MOD_EBUSY;
 		}
 	}
-	return ipc_driver_initialize(&record, header.boot_entry, header.init_entry);
+	return ipc_driver_initialize(record.number, header.boot_entry, header.init_entry);
 }
 
 /** Install the selected recovery records in order, then latch successful completion. */

@@ -9,7 +9,8 @@
       "version": 1,
       "dispatch": "sound_driver_dispatch",
       "flags": 0,
-      "release": true
+      "release": true,
+      "abi": "c"
     }
   ],
   "publishes": [

@@ -5,8 +5,8 @@
  * parent's stdout handle and the parent's pid.  It checks that:
  *
  *   * it starts with its own two standard channels in the startup block,
- *     not the parent's, naming the same console object (a call reaches
- *     admission and is refused ENODEV like the parent's);
+ *     not the parent's, naming the same console object (a call reaches the
+ *     console driver, which refuses RENDER with ENOTSUP like the parent's);
  *   * it starts in the parent's CWD and its own `chdir` moves only its own;
  *   * the parent's channel is foreign here: call, unbind and NOTIFY on it
  *     are KOS_EINVAL while the parent is suspended;
@@ -15,6 +15,11 @@
  * It exits holding a subscribed /dev/video channel on an object the
  * parent also has bound: the exit sweep must release the channel and
  * unsubscribe it at the publisher, which the parent reads back.
+ *
+ * Two one-word modes serve the parent's /fs release loops: "fs" binds
+ * /fs/NS.DAT, reads it and exits without unbinding (the exit sweep must
+ * close the IOC-FAT instance); "exec" exits at once (run from /fs, the
+ * loader must close the program's own instance).
  */
 
 #include "kos.h"
@@ -60,6 +65,27 @@ int main(int argc, char **argv)
 	int video;
 	int result;
 
+	if (argc == 1 && strcmp(argv[0], "exec") == 0) {
+		return 0;
+	}
+	if (argc == 1 && strcmp(argv[0], "fs") == 0) {
+		struct ns_msg read;
+		unsigned char data[4];
+
+		video = bind("/fs/NS.DAT", KFS_O_READ, &type);
+		if (!NS_HANDLE_OK(video)) {
+			return fail("fs bind");
+		}
+		read.op = KFILE_OP_READ;
+		read.de = 0u;
+		read.hl = 0u;
+		read.buffer = (unsigned int)data;
+		read.word = NS_WORD(NS_DIR_OUT, sizeof(data));
+		if (ns_call((unsigned char)video, &read) != (int)sizeof(data)) {
+			return fail("fs read");
+		}
+		return 0; /* leaked: the exit sweep closes it */
+	}
 	ns_puts("nschild: start\r\n");
 	/* The tail words, without a program name. */
 	if (argc != 3) {
@@ -73,7 +99,7 @@ int main(int argc, char **argv)
 	if (!NS_HANDLE_OK(out) || !NS_HANDLE_OK(in) || out == in || out == parent_stdout) {
 		return fail("standard handles");
 	}
-	if (ns_simple(out, 0u, 0u) != -KOS_ENODEV) {
+	if (ns_simple(out, KCONSOLE_OP_RENDER, 0u) != -KOS_ENOTSUP) {
 		return fail("stdout call");
 	}
 	ns_puts("nschild: standard handles ");

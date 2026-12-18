@@ -55,7 +55,7 @@ HOST_C = os.path.join(ROOT, "tests", "joy", "joy_host.c")
 HOST_TOOL = os.path.join(ROOT, "build", "host", "joy_decode")
 SYSTEMS = os.path.join(ROOT, "systems")
 VFS_H = os.path.join(ROOT, "kernel", "vfs", "vfs.h")
-IPC_PRIVATE_H = os.path.join(ROOT, "kernel", "ipc", "ipc_private.h")
+IPC_LAYOUT_H = os.path.join(ROOT, "kernel", "ipc", "ipc_layout.h")
 MODULES = os.path.join(ROOT, "build", "sys", "modules")
 JOY_MOD = os.path.join(MODULES, "joy.mod")
 PLAN = os.path.join(ROOT, "build", "konaos.checked.json")
@@ -160,7 +160,8 @@ class TestJoyContract(unittest.TestCase):
         self.assertEqual(placement["objects"]["drv_joy_io"]["place"], "driver_small")
         self.assertEqual(manifest["endpoints"],
                          [{"class": 12, "instance": 0, "version": 1,
-                           "dispatch": "joy_driver_dispatch", "flags": 0}])
+                           "dispatch": "joy_driver_dispatch", "flags": 0,
+                           "abi": "register"}])
         self.assertEqual(
             [(item["path"], item["type"], item["endpoint"], item["object"])
              for item in manifest["publishes"]],
@@ -171,7 +172,7 @@ class TestJoyContract(unittest.TestCase):
     def test_the_driver_reads_its_two_ports_only(self):
         code = "\n".join(line.split(";")[0]
                          for line in read(JOY_IO).splitlines())
-        self.assertEqual(re.findall(r"\bin\s+a,\((\w+)\)", code), ["c"])
+        self.assertEqual(re.findall(r"\bin\s+\w,\((\w+)\)", code), ["c"])
         self.assertEqual(re.findall(r"\bout\b", code), [])
         self.assertEqual(re.findall(r"ld\s+c,#(\w+)", code),
                          ["KOS_JOY0_PORT", "KOS_JOY1_PORT"])
@@ -323,7 +324,7 @@ class TestJoyArtifacts(unittest.TestCase):
                     path = path.rsplit("/", 1)[0]
                     rows.add(path)
         self.assertEqual(endpoints, 10)
-        self.assertLessEqual(endpoints + 1, value(IPC_PRIVATE_H, "IPC_ENDPOINT_MAX"))
+        self.assertLessEqual(endpoints + 1, value(IPC_LAYOUT_H, "IPC_EP_ROWS"))
         self.assertEqual(len(rows), 14)
         self.assertTrue({"/input/joy", "/input/joy/0", "/input/joy/1"} <= rows)
         self.assertLessEqual(len(rows), value(VFS_H, "VFS_NS_PUB_MAX"))

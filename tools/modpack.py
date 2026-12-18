@@ -33,17 +33,23 @@ NS_TABLE_ROWS = 16
 # Images per set (formats/include/mod.h MOD_MAX_IMAGES): the nucleus
 # endpoint table's size.
 MAX_IMAGES = 12
-# Endpoint flags: bit 0 is the re-entrancy declaration (KOS_IPC_EP_REENTRANT),
-# bit 1 the release declaration (MOD_EP_RELEASE): the manifest's
+# Endpoint flags (formats/include/mod.h MOD_EP_*): bit 0 the re-entrancy
+# declaration, bit 1 the release declaration (MOD_EP_RELEASE): the manifest's
 # `"release": true` asks the nucleus to tell the endpoint when a handle on
 # one of its objects is released; bit 2 the event declaration
 # (MOD_EP_EVENTS): the manifest's `"events": true` lets applications
 # subscribe to the endpoint's events (SYS_NOTIFY -> KOS_OP_SUBSCRIBE) and
-# the driver post them through the bootstrap interface's event_post.
+# the driver post them through the bootstrap interface's event_post; bit 3
+# the register-ABI handler (MOD_EP_REGISTER), which every endpoint carries:
+# the manifest's `"abi"` is "register" (an assembly handler) or "c" (a C
+# body behind the shim the link generates).
 EP_REENTRANT = 0x01
 EP_RELEASE = 0x02
 EP_EVENTS = 0x04
-EP_FLAGS = EP_REENTRANT | EP_RELEASE | EP_EVENTS
+EP_REGISTER = 0x08
+EP_FLAGS = EP_REENTRANT | EP_RELEASE | EP_EVENTS | EP_REGISTER
+# The manifest's endpoint handler forms.
+ENDPOINT_ABIS = ("register", "c")
 # Dependency declaration flags (the manifest's `optional`): an optional
 # dependency that no image in the set exports resolves to endpoint 0.
 DEVICE_ROOT = "/dev"
@@ -325,8 +331,11 @@ def bound_container(driver, generation):
                                    len(dependencies), len(publications), driver["bulk"],
                                    driver["boot"], driver["init"], driver["binding"], driver["bulk_size"]))
     for row in endpoints:
-        result.extend(struct.pack("<BBBBHH", *(row[key] for key in
-                             ("class", "instance", "version", "flags", "number", "dispatch"))))
+        # The register-ABI flag: every endpoint is a channel-call handler.
+        if row.get("abi") not in ENDPOINT_ABIS:
+            raise ModError(f"endpoint {row['class']}:{row['instance']} has no handler ABI")
+        result.extend(struct.pack("<BBBBHH", row["class"], row["instance"], row["version"],
+                                  row["flags"] | EP_REGISTER, row["number"], row["dispatch"]))
     for row in dependencies:
         result.extend(struct.pack("<BBH", row["class"], row["instance"], row["number"]))
     for row in publications:
@@ -391,7 +400,8 @@ def parse_bound(data, source="<driver binding>"):
     entries.extend(row[5] for row in endpoints)
     numbers = {row[4] for row in endpoints}
     if (len(numbers) != count or not all(0 < n <= MAX_IMAGES for n in numbers) or
-            any(row[3] & ~EP_FLAGS for row in endpoints) or any(row[2] > MAX_IMAGES for row in dependencies) or
+            any(row[3] & ~EP_FLAGS or not row[3] & EP_REGISTER for row in endpoints) or
+            any(row[2] > MAX_IMAGES for row in dependencies) or
             any(not 0x6000 <= entry < 0xA000 for entry in entries)):
         raise ModError(f"{source}: invalid endpoint, dependency or CODE entry")
     if any(not 0 < raw.find(b"\0") < PUBLICATION_NAME or

@@ -4,9 +4,9 @@
 #include "kos/errno.h"
 
 /** Provide a valid unpublished endpoint for the normal checked container. */
-int16_t init_fail_dispatch(struct kos_ipc_frame *frame)
+int16_t init_fail_dispatch(struct kos_request *r)
 {
-	(void)frame;
+	(void)r;
 	return -KOS_ENOSYS;
 }
 

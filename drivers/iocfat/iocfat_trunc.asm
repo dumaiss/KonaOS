@@ -2,8 +2,9 @@
 ; The IOC-FAT truncate operation (iocfat.c, KFILE_OP_TRUNCATE) and the
 ; extending-write size note, hand-written because their 32-bit compares
 ; and copies cost several times as much compiled and the operations must
-; fit the driver hot budget.  sdcccall(1): the frame arrives in HL, int16
-; results leave in DE; IX and IY are preserved.
+; fit the driver hot budget.  sdcccall(1): the request (struct
+; kos_request) arrives in HL, int16 results leave in DE; IX and IY are
+; preserved.
 ;
 ; struct iocfat_file (21 bytes, iocfat.c): used 0, flags 1, token 2..3,
 ; generation 4..7, offset 8..11, size 12..15, key 16, next 17..20.
@@ -117,7 +118,7 @@ tr_copy_down:
 ; Purpose:
 ;   Shrink FILE and clamp local cursor after acknowledged truncate.
 ; Entry:
-;   HL visible frame with object and 32-bit target; current
+;   HL = the struct kos_request: C object, DE:HL 32-bit target; current
 ;   generation/write permissions required.
 ; Exit:
 ;   DE 0 no-op/success or negative error; IX preserved. No grow;
@@ -136,8 +137,9 @@ tr_copy_down:
 ;
 ;
 ; Algorithm details:
-;   int16_t iocfat_truncate_op(struct kos_ipc_frame *frame);
-;     HL = frame.  The length (payload[1..4]) at or past the size is a no-op;
+;   int16_t iocfat_truncate_op(struct kos_request *r);
+;     HL = r.  The length (the request's DE then HL, bytes 12..15 of the
+;     record, little-endian) at or past the size is a no-op;
 ;     below it, the FS2 TRUNCATE, then the whole cache drops, the size takes
 ;     the length and the position past the new end clamps to it.
 ;
@@ -145,7 +147,7 @@ tr_copy_down:
 ;     1. Resolve FILE/generation/write permissions before size comparison.
 ;     2. Send controller truncate only for shrinking request.
 ;     3. After success invalidate cache then commit size and clamp position.
-;     4. Restore frame and return refusal or success; no grow behavior.
+;     4. Restore IX and return refusal or success; no grow behavior.
 ;
 ; ----------------------------------------------------------------------
 	; Phase 1 — Resolve FILE/generation/write permissions before size
@@ -153,8 +155,8 @@ tr_copy_down:
 _iocfat_truncate_op::
 	push	ix
 	push	hl
-	pop	ix			; IX = the frame
-	ld	a,6 (ix)		; payload[0]: the instance identity
+	pop	ix			; IX = the request
+	ld	a,2 (ix)		; C: the instance identity
 	call	_iocfat_file_get	; DE = the file, or 0
 	ld	a,d
 	or	a,e
@@ -190,8 +192,8 @@ tr_go:
 	; against the size, most significant byte first.
 	push	ix
 	pop	hl
-	ld	bc,#0x000A
-	add	hl,bc			; HL = frame+10 (length MSB)
+	ld	bc,#0x000F
+	add	hl,bc			; HL = request+15 (length MSB: H)
 	ex	de,hl			; DE = length MSB, HL = file
 	ld	bc,#0x000F
 	add	hl,bc
@@ -210,8 +212,8 @@ tr_shrink:
 	ldir				; DE = request+5 (FR_TRUNC_SIZE)
 	push	ix
 	pop	hl
-	ld	bc,#0x0007
-	add	hl,bc			; payload[1]
+	ld	bc,#0x000C
+	add	hl,bc			; request+12: the length, LSB first
 	ld	bc,#0x0004
 	ldir				; data[2..5] = the length
 	; The exchange, then its status.
@@ -266,7 +268,7 @@ tr_noop:
 	pop	de			; drop the file
 tr_zero:
 	ld	de,#0x0000
-	; Phase 4 — Restore frame and return refusal or success; no grow behavior.
+	; Phase 4 — Restore IX and return refusal or success; no grow behavior.
 tr_ret:
 	pop	ix
 	ret

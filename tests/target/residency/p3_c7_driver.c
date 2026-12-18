@@ -10,9 +10,10 @@ uint8_t c7_driver_init(const struct driver_boot *boot)
 	return 0u;
 }
 
-int16_t c7_driver_call(struct kos_ipc_frame *frame)
+/** Channel-call handler: op 0 counts and returns the count, else EINVAL. */
+int16_t c7_driver_call(struct kos_request *r)
 {
-	if (frame->op != 0u) {
+	if (r->op != 0u) {
 		return -KOS_EINVAL;
 	}
 	++c7_driver_count;

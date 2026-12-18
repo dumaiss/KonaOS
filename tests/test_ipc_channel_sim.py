@@ -14,15 +14,17 @@ and runs one ordered scenario in which every call is followed by another:
   pairs, and a forwarded buffer, with T-states and DAT entry writes;
 * refusals: handle 00h from pid 0, released and rebound rows, foreign,
   stale and out-of-range handles, an absent endpoint, bad buffers
-  (E000h-FFFFh included), a busy endpoint, depth 5, and copies with a
-  forged token;
+  (E000h-FFFFh included), a busy endpoint, depth 5, copies with a
+  forged token, and a copy whose provider stack lies in the window it
+  would borrow;
 * peer calls from a nucleus body on the gate stack (driver-stack switch,
   low water of both stacks), masked and with IRQs enabled, with the callee
   already mapped and not mapped, and with an IRQ right after the stack
   switch; kos_ipc_nucleus with a prepared slot that names pages nobody
   maps;
 * IRQ and NMI at provider entry, in the copy's move, between a writer's
-  mirror store and its OUT, and right after the gate's bank select.
+  mirror store and its OUT, and right after the gate's bank select; each
+  IRQ handler's own kos_copy_in and kos_ipc_peer are refused with EBUSY.
 
 After every call it checks the working bank, all sixteen mirrors and the
 control mirror, SP, IFF, IX, IY, depth, the endpoint busy counts, system
@@ -395,6 +397,13 @@ class Machine:
         self.call("c.out32.high", 10, ix=0xA100, iy=OUT | 32, expect=("ok", 32))
         self.check("c.out32.bytes", bytes(z.phys[0x95 * PAGE + 0x100:0x95 * PAGE + 0x120])
                    == bytes(range(0x80, 0xA0)))
+        # The copy refuses while the provider's stack lies in the window it
+        # would borrow (prov_snd's PS_STACK_OP variant runs on SP = D000h,
+        # window 6, and copies to window-5 memory): nothing moves.
+        z.phys[data5:data5 + 32] = bytes(32)
+        self.call("c.in32.stack_in_window", 2, op=0x55, ix=0xA000, iy=IN | 32,
+                  expect=("ok", -EINVAL))
+        self.check("c.in32.stack_in_window:no_bytes", provider_bytes() == bytes(32))
         # (d) nested: same pair, across pairs, a forwarded buffer.
         self.call("a.before_nested", 1)
         figures["d.same"] = row = self.call("d.nested.same_pair", 4)
@@ -459,6 +468,8 @@ class Machine:
                 z.phys[0x95 * PAGE + i] = 100 + i
             z.phys[data5:data5 + 32] = bytes(32)
             irq0, nmi0 = self.rd16("ct_irq_count"), self.rd16("ct_nmi_count")
+            self.wr8("ct_irq_copy", 0)
+            self.wr8("ct_irq_peer", 0)
             hook, st = self.inject(*inj) if inj else (None, {"fired": True})
             row = self.call(name, ch, enabled=True, hook=hook, **regs)
             took = (self.rd16("ct_irq_count") - irq0, self.rd16("ct_nmi_count") - nmi0)
@@ -466,6 +477,10 @@ class Machine:
             if inj:
                 want = (1, 0) if inj[1] == "irq" else (0, 1)
                 self.check(name + ":taken_once", took == want, took)
+                if inj[1] == "irq":
+                    refused = (self.rd8("ct_irq_copy"), self.rd8("ct_irq_peer"))
+                    self.check(name + ":handler_copy_peer_ebusy",
+                               refused == (EBUSY, EBUSY), refused)
                 masked = st.get("masked")
                 # A masked IRQ waits for the provider's EI; the rest resume in place.
                 self.check(name + ":resumed_unchanged",

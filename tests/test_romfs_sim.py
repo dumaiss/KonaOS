@@ -76,19 +76,22 @@ class RomfsSimBase(NucleusCase):
 
 class TestSubsystemRomfsReplay(RomfsSimBase):
     def test_boot_loads_sio_from_romfs_and_selftest_passes(self):
-        # The production boot loads the serial driver from ROMFS, runs its
-        # boot and init, and reaches the launcher's first program.
+        # The production boot loads the drivers from ROMFS, runs their boot
+        # and init, opens the console through the channel call and reaches
+        # the launcher's first program.
         replay = ConsoleReplay.open("build", "konaos.bin", "konaos.map")
         boot = replay.make_cpu()
-        launched = b"boot: /system/"
+        launched = "boot: /system/"
         for _ in range(BOOT_LIMIT // 1000000):
             boot.run(1000000)
-            if launched in bytes(boot.sio_tx):
+            if launched in replay.trace(boot):
                 break
         transcript = bytes(boot.sio_tx)
         self.assertIn(b"serial: OK\r\n", transcript)
-        self.assertIn(launched, transcript)
         self.assertNotIn(b"PANIC", transcript)
+        # From the console line on, the boot reports on the V9958 console.
+        self.assertIn("console: driver OK", replay.trace(boot))
+        self.assertIn(launched, replay.trace(boot))
         z = self.boot_romfs()
         chunks = []
         for at in range(0, len(self.sio_mod), 128):

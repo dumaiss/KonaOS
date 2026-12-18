@@ -26,17 +26,22 @@
 #define MOD_MAX_PUBLICATIONS 12u
 #define MOD_MAX_IMAGES       12u
 
-/* Endpoint flags: bit 0 is the re-entrancy declaration, the same bit the
- * endpoint table keeps (KOS_IPC_EP_REENTRANT, abi/kos/ipc.h); bit 1 asks
+/* Endpoint flags: bit 0 is the re-entrancy declaration (the channel-call
+ * endpoint row admits a second request while one is active); bit 1 asks
  * the nucleus to tell the endpoint when a handle on one of its objects is
  * released (KOS_OP_RELEASE), so a driver that owns restoreable hardware
  * state can take the device back; bit 2 declares device events (the
  * manifest's `"events": true`): SYS_NOTIFY may subscribe to the endpoint's
  * events, which arrive as KOS_OP_SUBSCRIBE, and the driver posts them with
- * the bootstrap interface's event_post (architecture 4.5/4.10). */
-#define MOD_EP_REENTRANT KOS_IPC_EP_REENTRANT
+ * the bootstrap interface's event_post (architecture 4.5/4.10); bit 3 marks
+ * a register-ABI handler (drivers/include/driver.h): the dispatch entry is
+ * an assembly handler or the generated C shim, never a frame dispatch.  The
+ * packer sets it for every endpoint (the manifest's "abi"), the link refuses
+ * an endpoint without it, and the loader installs only such endpoints. */
+#define MOD_EP_REENTRANT 0x01u
 #define MOD_EP_RELEASE   0x02u
 #define MOD_EP_EVENTS    0x04u
+#define MOD_EP_REGISTER  0x08u
 
 /** Checked recovery record for a driver with linked CODE and owned DATA. */
 struct mod_header {

@@ -7,7 +7,8 @@
       "instance": 0,
       "version": 1,
       "dispatch": "joy_driver_dispatch",
-      "flags": 0
+      "flags": 0,
+      "abi": "register"
     }
   ],
   "publishes": [

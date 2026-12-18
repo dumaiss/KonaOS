@@ -1220,8 +1220,8 @@ _v9958_char_write::
 ; Purpose:
 ;   Run validated render on private stack with sprite bracket.
 ; Entry:
-;   HL frame validated against immutable descriptor; nonreentrant
-;   foreground singleton saved-SP state.
+;   HL = the struct kos_request whose IN buffer was validated and stays
+;   immutable; nonreentrant foreground singleton saved-SP state.
 ; Exit:
 ;   DE worker result; cleanup/sprite/caller SP restored, finish worker
 ;   skipped while exclusive; partial VRAM effects remain on late error.
@@ -1232,15 +1232,16 @@ _v9958_char_write::
 ;   Save caller SP in singleton scratch, switch to private renderer stack,
 ;   then restore caller SP and return; nested entry is forbidden.
 ; Mapping:
-;   Driver code/state and all borrowed buffers remain mapped; no local DAT
-;   write.
+;   Driver code/state remain mapped (the request is on the fixed driver
+;   stack); the worker's kos_copy_in calls map and restore their own
+;   window; no local DAT write.
 ; Interrupts:
 ;   No local DI/EI; sprite-register callees preserve their own entry IFF.
 ;   Caller supplies foreground serialization.
 ;
 ;
 ; Algorithm details:
-;   int v9958_render_transaction(struct kos_ipc_frame *frame); frame in HL.
+;   int v9958_render_transaction(struct kos_request *r); r in HL.
 ;   Validation ran before this entry.  One private-stack/sprites-off interval
 ;   is
 ;   the transaction; finish sync runs once unless an exclusive hold suppresses it.

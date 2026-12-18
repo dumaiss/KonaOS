@@ -79,8 +79,6 @@ _irq_dispatch::
 
 ; Paths the self-test never takes.  Reaching one stops the test.
 _kernel_syscall_dispatch::
-_endpoint_for::
-_ipc_invoke_endpoint::
 sr_dynamic_data_retire::
 sr_cont_view::
 _panic::
@@ -102,11 +100,11 @@ ct_nucleus_done::
 	.area	_DATA
 _process_running_pid::	.ds	1
 _ipc_irq_active::	.ds	1
+_ipc_borrow_window::	.ds	1	; ipc.c's borrow record (ipc_retire clears it)
+_ipc_borrow_index::	.ds	1
 _irq_handler_entry::	.ds	2 * 8
 _irq_handler_context::	.ds	2 * 8
 _irq_handler_pages::	.ds	4 * 8
-_ipc_call_owner::	.ds	8
-_ipc_call_depth::	.ds	1
 _kos_syscall_number::	.ds	1
 _kos_syscall_args::	.ds	2
 _kos_syscall_result_a::	.ds	1
@@ -134,6 +132,9 @@ ct_rt_tick::
 ct_nmi_count::	.ds	2
 ct_irq_count::	.ds	2
 ct_irq_data::	.ds	1	; the handler's read of its DATA5 page
+ct_saved_sp::	.ds	2	; prov_snd's own SP across the stack-in-window copy
+ct_irq_copy::	.ds	1	; errno of the handler's kos_copy_in
+ct_irq_peer::	.ds	1	; errno of the handler's kos_ipc_peer
 
 	.area	_CHANNEL_TEST_RT (ABS)
 	.org	KOS_RT_VECTOR
@@ -167,8 +168,14 @@ pj_bad:
 	ld	hl,#-IPC_EINVAL
 	ret
 
-; Copy the whole IN buffer to PROVIDER_DATA.  HL = bytes or -errno.
+; Copy the whole IN buffer to PROVIDER_DATA.  HL = bytes or -errno.  Op
+; PS_STACK_OP runs the same copy on a stack at D000h, inside window 6, the
+; window a copy to PROVIDER_DATA borrows: the copy must refuse (EINVAL).
+PS_STACK_OP	= 0x55
 prov_snd::
+	ld	a,b			; the op
+	sub	#PS_STACK_OP
+	push	af			; Z: the stack-in-window variant
 	push	iy
 	pop	bc
 	ld	a,b
@@ -176,7 +183,16 @@ prov_snd::
 	ld	b,a
 	ld	hl,#PROVIDER_DATA
 	ld	de,#0
+	pop	af
+	jr	z,ps_stack
 	call	kos_copy_in
+	ret	nc
+	jp	prov_errno
+ps_stack:
+	ld	(ct_saved_sp),sp
+	ld	sp,#0xD000
+	call	kos_copy_in
+	ld	sp,(ct_saved_sp)	; flags kept
 	ret	nc
 	jp	prov_errno
 
@@ -273,13 +289,34 @@ prov_forge::
 	pop	ix
 	ret
 
-; The IRQ handler (claimed source CTC2): counts and reads its DATA5 page.
+; The IRQ handler (claimed source CTC2): counts and reads its DATA5 page,
+; then tries a copy and a peer call, both of which the channel core must
+; refuse with EBUSY before touching any shared cell.  ct_irq_copy and
+; ct_irq_peer keep the errno each returned (FFh: the call was accepted).
 ct_irq_handler::
 	ld	hl,(ct_irq_count)
 	inc	hl
 	ld	(ct_irq_count),hl
 	ld	a,(PROVIDER_DATA)
 	ld	(ct_irq_data),a
+	ld	hl,#PROVIDER_DATA
+	ld	de,#0
+	ld	bc,#1
+	call	kos_copy_in
+	jr	c,cih_copy
+	ld	a,#0xFF
+cih_copy:
+	ld	(ct_irq_copy),a
+	push	iy
+	ld	a,#EP_JOY
+	ld	bc,#0
+	ld	iy,#0
+	call	kos_ipc_peer
+	pop	iy
+	jr	c,cih_peer
+	ld	a,#0xFF
+cih_peer:
+	ld	(ct_irq_peer),a
 	ret
 
 ; A = errno -> HL = -errno.

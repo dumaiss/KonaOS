@@ -423,7 +423,6 @@ OWNER_FILES = (
     "tests/target/include/process_selftest.h",
     "systems/process.json",
     "systems/exe2.json",
-    "systems/ipc.json",
     "systems/ns.json",
     "systems/xmem.json",
     "systems/helloworld.json",

@@ -55,12 +55,16 @@
 	.globl ipc_ep, ipc_chan, ipc_desc, ipc_owner, ipc_tables_end
 	.globl _ipc_ep, _ipc_chan, _ipc_core_init
 	.globl _kos_ipc_call, _kos_ipc_call_pages, _kos_copy, _kos_map_code
+	.globl _kos_copy_in, _kos_copy_out, _ipc_request_slot
+	.globl _kos_map_data5, _kos_map_data6, kos_c_enter, kos_c_leave
+	.globl _ipc_owner, _ipc_depth
 	.globl ipc_depth, ipc_prepared
 	.globl kos_gate_saved_a, kos_gate_saved_iff, kos_gate_saved_context
 	.globl kos_gate_saved_sp, kos_gate_stack_top, kos_gate_exit_tail
 	.globl kos_gate_result_hl, kos_gate_result_a, kos_gate_result_c
 	.globl kos_driver_stack_top, __kos_mode_fault
 	.globl _process_running_pid, _ipc_irq_active
+	.globl _ipc_borrow_window, _ipc_borrow_index
 	.globl sr_map_code, sr_map_data5, sr_map_data6
 
 ; ---- page zero: the RST 20h vector --------------------------------------------
@@ -518,7 +522,9 @@ ad_full:
 ; Entry:
 ;   IRQs masked, depth >= 1.
 ; Exit:
-;   Depth - 1; the busy count of the endpoint that owned the request - 1.
+;   Depth - 1; the busy count of the endpoint that owned the request - 1;
+;   a borrow the request still records (kos_borrow, ipc.c) is forgotten:
+;   ipc_borrow_window = 0 when the new depth is the borrow's index.
 ; Clobbers:
 ;   AF.  BC, DE, HL preserved.
 ; Stack:
@@ -532,6 +538,10 @@ ipc_retire::
 	push	hl
 	ld	hl,#ipc_depth
 	dec	(hl)
+	ld	a,(_ipc_borrow_window)
+	or	a
+	jr	nz,rt_borrow		; out of line: most requests never borrow
+rt_kept:
 	ld	a,(hl)
 	add	a,#<ipc_owner
 	ld	l,a
@@ -546,6 +556,13 @@ ipc_retire::
 	dec	(hl)
 	pop	hl
 	ret
+rt_borrow:
+	ld	a,(_ipc_borrow_index)
+	cp	(hl)
+	jr	nz,rt_kept		; the borrow belongs to an outer request
+	xor	a
+	ld	(_ipc_borrow_window),a	; the request that borrowed returned
+	jr	rt_kept
 
 ; ----------------------------------------------------------------------
 ; Routine: ipc_dispatch_user
@@ -1170,8 +1187,9 @@ tk_bad:
 ; Exit:
 ;   Carry clear: HL = length moved (0 for length 0).  Carry set: A = EBUSY
 ;   inside an IRQ, or EINVAL for a bad token, a direction the request does
-;   not grant, offset + length beyond the buffer, or a provider range that
-;   crosses the borrowed window or wraps.
+;   not grant, offset + length beyond the buffer, a provider range that
+;   crosses the borrowed window or wraps, or a caller stack (SP - 1) inside
+;   the borrowed window.
 ; Clobbers:
 ;   AF, BC, DE, HL.
 ; Stack:
@@ -1189,7 +1207,8 @@ tk_bad:
 ;   1. Refuse inside an IRQ before writing any shared cell.
 ;   2. Resolve the token and check direction and extent against the slot;
 ;      derive the caller's logical address.
-;   3. Choose the borrowed window so the provider range lies outside it.
+;   3. Choose the borrowed window so the provider range lies outside it;
+;      refuse when the caller's stack lies inside it.
 ;   4. Per chunk (to the end of the caller's logical page): pick page0 or
 ;      page1 by the chunk's logical page, borrow the window, LDIR, give
 ;      the window back.
@@ -1266,6 +1285,17 @@ cy_win6:
 	ld	a,#6
 cy_window:
 	ld	(cp_win),a
+	; The caller's stack must lie outside the borrowed window: the copy
+	; pushes onto it while the window shows the caller page.  SP - 1 is
+	; the next byte a push writes.
+	ld	hl,#0xFFFF
+	add	hl,sp
+	rrca
+	rrca
+	rrca				; A = the window's base address >> 8
+	xor	h
+	and	#0xE0
+	jp	z,cy_bad		; SP - 1 inside the borrowed window
 cy_loop:
 	; Phase 4: chunk = min(left, room in this caller page).
 	ld	hl,(cp_caller)
@@ -1532,6 +1562,184 @@ _kos_map_code::
 	jp	sr_map_code
 
 ; ----------------------------------------------------------------------
+; Routine: _kos_copy_in / _kos_copy_out
+; Purpose:
+;   Driver SDCC wrappers for ipc_copy (drivers/include/driver.h):
+;   int16_t kos_copy_in(uint16_t token, uint16_t offset, void *dst,
+;   uint16_t length) and kos_copy_out(token, offset, const void *src,
+;   length).
+; Entry:
+;   HL = token, DE = offset, then the provider address and length on the
+;   stack (sdcccall(1); the callee removes them).  A provider running for
+;   that request.
+; Exit:
+;   DE = bytes copied, or -errno (ipc_copy's refusals: EBUSY in an IRQ
+;   handler, EINVAL for the token, direction, extent or provider range).
+; Clobbers:
+;   AF, BC, HL.  IX and IY preserved (IX carries the token only inside).
+; Stack:
+;   Removes its four argument bytes; two bytes for IX meanwhile.
+; Mapping / Interrupts:
+;   As ipc_copy: one borrowed data window per chunk, restored; IFF
+;   unchanged.
+; ----------------------------------------------------------------------
+_kos_copy_in::
+	ld	a,#IPC_DIR_IN
+	jr	kt_copy
+_kos_copy_out::
+	ld	a,#IPC_DIR_OUT
+kt_copy:
+	push	ix			; IX, return, address, length
+	push	hl
+	pop	ix			; IX = token
+	ld	hl,#4
+	add	hl,sp
+	ld	c,(hl)
+	inc	hl
+	ld	b,(hl)			; BC = provider address
+	inc	hl
+	push	bc
+	ld	c,(hl)
+	inc	hl
+	ld	b,(hl)			; BC = length
+	pop	hl			; HL = provider address; A = direction
+	call	ipc_copy
+	pop	ix
+	jr	c,kt_refused
+	ex	de,hl
+	jr	kt_drop
+kt_refused:
+	neg
+	ld	e,a
+	ld	d,#0xFF
+kt_drop:
+	pop	hl			; return address
+	pop	bc			; address, length: the callee's
+	pop	bc
+	jp	(hl)
+
+; ----------------------------------------------------------------------
+; Routine: _ipc_request_slot
+; Purpose:
+;   C view of ipc_token: const struct ipc_slot_image *ipc_request_slot(
+;   uint16_t token), the descriptor slot of the running provider's own live
+;   request, for the token-taking services written in C.
+; Entry:
+;   HL = token (sdcccall(1)).
+; Exit:
+;   DE = slot address, or 0 when the token does not name a live request of
+;   the endpoint running now.
+; Clobbers:
+;   AF, HL.  BC, IX and IY preserved.
+; Stack:
+;   Four bytes.
+; Mapping / Interrupts:
+;   None; no change (reads cells only masked code writes).
+; ----------------------------------------------------------------------
+_ipc_request_slot::
+	push	ix
+	push	hl
+	pop	ix
+	call	ipc_token
+	pop	ix
+	ex	de,hl
+	ret	nc
+	ld	de,#0
+	ret
+
+; ----------------------------------------------------------------------
+; Routine: _kos_map_data5 / _kos_map_data6
+; Purpose:
+;   SDCC adapters for the DATA writers: void kos_map_data5(uint8_t page)
+;   and kos_map_data6(uint8_t page) map system window 5 (A000h) or 6
+;   (C000h) to page through the comparing writer (mirror first, OUT only
+;   when it differs).
+; Entry:
+;   A = page (sdcccall(1)).  System bank, fixed caller.
+; Exit:
+;   The window and its mirror entry name the page.
+; Clobbers:
+;   AF, BC, DE, HL.
+; Stack:
+;   None beyond the writer's return.
+; Mapping / Interrupts:
+;   Only through sr_map_data5 / sr_map_data6; IFF unchanged.
+; ----------------------------------------------------------------------
+_kos_map_data5::
+	ld	e,a
+	jp	sr_map_data5
+_kos_map_data6::
+	ld	e,a
+	jp	sr_map_data6
+
+; ----------------------------------------------------------------------
+; Routine: kos_c_enter / kos_c_leave
+; Purpose:
+;   The fixed halves of a C handler's shim.  The link generates one shim
+;   per C endpoint in the driver's CODE pair (tools/kernelplace.py
+;   shim_source):
+;       CALL kos_c_enter / CALL body / JP kos_c_leave
+;   kos_c_enter turns the handler registers into a struct kos_request
+;   (drivers/include/driver.h) on the driver stack; kos_c_leave returns
+;   the body's result with the reply words and restores IY.
+; Entry:
+;   kos_c_enter: the handler registers (A caller, B op, C object, DE, HL,
+;   IX token, IY buffer word); stack: the shim's return, the dispatcher's
+;   return.  kos_c_leave: DE = the body's int16_t result, the request
+;   below the shim's continuation as kos_c_enter left it.
+; Exit:
+;   kos_c_enter returns to the shim with HL = the request.  kos_c_leave
+;   returns to the dispatcher with HL = result, DE = reply_de, BC =
+;   reply_bc, IY = the buffer word it was entered with.
+; Clobbers:
+;   kos_c_enter: HL, IY.  kos_c_leave: AF, BC, DE, HL, IY (restored).
+; Stack:
+;   The 16-byte request: HL in the slot the shim's return address held,
+;   then DE, IY, the zeroed reply words, IX, BC and AF below it, plus the
+;   body's use.  No EX (SP),IY: the shim's return travels in HL.
+; Mapping / Interrupts:
+;   None; unchanged.  Every word stays above SP while it is live.
+; Implementation walkthrough:
+;   1. Swap the shim's return address with HL: the argument takes the
+;      request's top word (hl), the return address is held in HL.
+;   2. Push de, word (IY), reply_bc = 0, reply_de = 0, token, BC, AF.
+;   3. Push the return and return to the shim with HL = SP + 2.
+;   4. Leave: drop AF, BC and the token, pop the reply words and IY, step
+;      over de and hl, return.
+; ----------------------------------------------------------------------
+kos_c_enter::
+	; Phase 1: hl = the caller's HL; HL = the shim's continuation.
+	ex	(sp),hl
+	; Phase 2: the rest of the request, top down.
+	push	de			; de
+	push	iy			; word
+	ld	iy,#0
+	push	iy			; reply_bc = 0
+	push	iy			; reply_de = 0
+	push	ix			; token
+	push	bc			; object, op
+	push	af			; pad, caller
+	; Phase 3: back to the shim with HL = the request.
+	push	hl
+	ld	hl,#2
+	add	hl,sp
+	ret
+kos_c_leave::
+	; Phase 4: HL = result, DE/BC = reply words, IY = word.
+	ex	de,hl
+	pop	af
+	pop	bc
+	pop	de			; AF, BC and token dropped
+	pop	de			; reply_de
+	pop	bc			; reply_bc
+	pop	iy			; the caller's IY
+	inc	sp
+	inc	sp
+	inc	sp
+	inc	sp			; de and hl dropped
+	ret
+
+; ----------------------------------------------------------------------
 ; Routine: _ipc_core_init
 ; Purpose:
 ;   Empty endpoint and channel tables before any endpoint is installed:
@@ -1591,6 +1799,7 @@ ipc_ep::	.ds	IPC_EP_ROWS * IPC_EP_SIZE	; endpoint rows
 _ipc_chan::
 ipc_chan::	.ds	IPC_CH_ROWS * IPC_CH_SIZE	; channel rows
 ipc_desc::	.ds	IPC_MAX_DEPTH * IPC_SLOT_SIZE	; one slot per request
+_ipc_owner::				; the C name (kernel/ipc/ipc_core.h)
 ipc_owner::	.ds	IPC_MAX_DEPTH			; endpoint of each live request
 ipc_tables_end::
 
@@ -1607,6 +1816,7 @@ ipc_tables_end::
 ; ---- fixed data: dispatcher state ------------------------------------------------
 
 	.area _DATA
+_ipc_depth::			; the C name (kernel/ipc/ipc_core.h)
 ipc_depth::	.ds	1	; live requests (0 = none)
 ipc_prepared::	.ds	2	; kos_ipc_nucleus slot image for the next peer call
 ipc_target:	.ds	1	; endpoint being admitted

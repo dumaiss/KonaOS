@@ -94,7 +94,7 @@
 	.globl _ioc_driver_rt, _ioc_driver_command
 	.globl _ioc_driver_command_read
 	.globl _ioc_admitted_read, _ioc_bulk_read
-	.globl _ioc_api, _ioc_reply_address, _ioc_state
+	.globl _ioc_reply_address, _ioc_state
 	.globl _ioc_io_run_read
 	.globl _ioc_io_bulk_write
 	.globl _ioc_io_status_sample
@@ -2123,21 +2123,21 @@ ioc_bulk_irq_restore:
 	jp	_ioc_io_irq_restore
 
 ; ---------------------------------------------------------------------------
-; int16_t ioc_driver_rt(struct kos_ipc_frame *frame);  HL = frame, DE = result.
+; int16_t ioc_driver_rt(struct kos_request *r);  HL = request, DE = result.
 ;   The RT clock's operations (abi/kos/protocol.h):
-;     KIOC_OP_RT_CLOCK  arg1 = rate Hz (0 stops), arg0 = the lane gap in
-;                       microseconds (0: the controller's KIOC_RT_GAP_US);
-;                       payload[0] = guard microseconds (0: default);
-;                       only while `/dev/rtclock`
-;                       is held.  The frame becomes a CMD_RT_CLOCK request
-;                       for ioc_driver_command; an older controller's
-;                       other reply class is -KOS_ENOTSUP, a refused rate
-;                       (non-zero status) -KOS_EINVAL.
+;     KIOC_OP_RT_CLOCK  DE = rate Hz (0 stops), L = the lane gap in
+;                       microseconds (0: the controller's KIOC_RT_GAP_US),
+;                       H = guard microseconds (0: default); only while
+;                       `/dev/rtclock` is held.  The request becomes a
+;                       CMD_RT_CLOCK exchange through ioc_driver_command; an
+;                       older controller's other reply class is
+;                       -KOS_ENOTSUP, a refused rate (non-zero status)
+;                       -KOS_EINVAL.
 ;     KOS_OP_ACQUIRE    object KIOC_RT_OBJECT only: one holder.
-;     KOS_OP_RELEASE    the exclusive hold of KIOC_RT_OBJECT ending (an
-;                       unbind or the holder's exit) stops the clock.
-;   Anything else is -KOS_EINVAL.  The frame: op 0, flags 1, desc 2,
-;   arg0 3, arg1 4-5, payload 6- (abi/kos/ipc.h).
+;     KOS_OP_RELEASE    the exclusive hold of KIOC_RT_OBJECT ending (DE != 0:
+;                       an unbind or the holder's exit) stops the clock.
+;   Anything else is -KOS_EINVAL.  struct kos_request (driver.h): object 2,
+;   op 3, de 4-5, hl 6-7 (pinned by ioc_proto.c).
 ; ---------------------------------------------------------------------------
 IOC_RT_OP_CLOCK   = 7             ; KIOC_OP_RT_CLOCK
 IOC_RT_OP_ACQUIRE = 0xFE          ; KOS_OP_ACQUIRE
@@ -2148,6 +2148,7 @@ IOC_RT_RSP        = 0xD0          ; IOC_RSP_RT_CLOCK
 IOC_RT_EINVAL     = 0xFFFE        ; -KOS_EINVAL
 IOC_RT_EBUSY      = 0xFFFC        ; -KOS_EBUSY
 IOC_RT_ENOTSUP    = 0xFFF9        ; -KOS_ENOTSUP
+IOC_RT_REQ_OBJECT = 2             ; struct kos_request object
 
 ; ----------------------------------------------------------------------
 ; Routine: _ioc_driver_rt
@@ -2155,60 +2156,67 @@ IOC_RT_ENOTSUP    = 0xFFF9        ; -KOS_ENOTSUP
 ; Purpose:
 ;   Serve RT clock/exclusive lifecycle.
 ; Entry:
-;   HL visible frame; singleton hold serialized.
+;   HL = the handler's struct kos_request; singleton hold serialized.
 ; Exit:
 ;   DE 0, EINVAL wrong object/op/rate/status, EBUSY duplicate hold, ENOTSUP
-;   unsupported reply or transport error. RELEASE clears hold before stop
-;   and does not roll back on failure.
+;   unsupported reply, or the transport error. RELEASE clears hold before
+;   stop and does not roll back on failure.
 ; Clobbers:
-;   AF/BC/DE/HL and command callback caller-saved registers.
+;   AF/BC/DE/HL and ioc_driver_command's caller-saved registers; IX kept.
 ; Stack:
 ;   Current mapped driver stack; local CALL/RET frames unwind, no stack
 ;   switch.
 ; Mapping:
-;   Driver code/state and borrowed extents remain visible; no local DAT
-;   write.
+;   Driver code/state remain visible; no local DAT write.
 ; Interrupts:
 ;   No local DI/EI; command helper owns transaction masking/restoration.
 ;
 ; Implementation walkthrough:
-;   1. Decode clock/acquire/release before changing singleton hold.
-;   2. Require hold and capture rate/gap/guard from caller frame.
-;   3. Rewrite frame and issue command; map transport/type/controller
-;   status separately.
+;   1. Load object, op and the argument words; decode clock/acquire/release
+;   before changing the singleton hold.
+;   2. Require hold for a clock change; stage rate/gap/guard as the
+;   CMD_RT_CLOCK DATA.
+;   3. Issue the command; map transport/type/controller status separately.
 ; ----------------------------------------------------------------------
-	; Phase 1 — Decode clock/acquire/release before changing singleton hold.
+	; Phase 1 — Load object, op and the argument words; decode
+	; clock/acquire/release before changing the singleton hold.
 _ioc_driver_rt::
-	ld	a,(hl)
+	inc	hl
+	inc	hl
+	ld	c,(hl)			; C = object
+	inc	hl
+	ld	a,(hl)			; A = op
+	ld	de,#9
+	add	hl,de			; HL = the request's DE (offset 12)
+	ld	e,(hl)
+	inc	hl
+	ld	d,(hl)			; DE = the rate, or RELEASE's exclusive flag
+	inc	hl
+	ld	b,(hl)			; B = gap
+	inc	hl
+	ld	h,(hl)			; H = guard
 	cp	#IOC_RT_OP_CLOCK
 	jr	z,ioc_rt_clock
-	inc	hl
-	inc	hl
-	inc	hl
 	cp	#IOC_RT_OP_ACQUIRE
 	jr	z,ioc_rt_acquire
 	cp	#IOC_RT_OP_RELEASE
 	jr	nz,ioc_rt_einval
-	; RELEASE: arg0 = the object, arg1 = 1 for the exclusive handle.
-	ld	a,(hl)
+	; RELEASE: C = the object, DE != 0 for the exclusive handle.
+	ld	a,c
 	cp	#IOC_RT_OBJECT
 	jr	nz,ioc_rt_zero
-	inc	hl
-	ld	a,(hl)
-	or	a
+	ld	a,d
+	or	e
 	jr	z,ioc_rt_zero
-	dec	hl
-	dec	hl
-	dec	hl
-	dec	hl			; the frame again
 	xor	a
 	ld	(_ioc_rt_held),a
-	ld	de,#0			; rate 0: stop
-	ld	b,d			; gap 0
-	ld	c,d			; guard 0
+	ld	d,a
+	ld	e,a			; rate 0: stop
+	ld	b,a			; gap 0
+	ld	h,a			; guard 0
 	jr	ioc_rt_send
 ioc_rt_acquire:
-	ld	a,(hl)
+	ld	a,c
 	cp	#IOC_RT_OBJECT
 	jr	nz,ioc_rt_einval
 	ld	a,(_ioc_rt_held)
@@ -2223,59 +2231,32 @@ ioc_rt_zero:
 ioc_rt_einval:
 	ld	de,#IOC_RT_EINVAL
 	ret
-	; Phase 2 — Require hold and capture rate/gap/guard from caller frame.
+	; Phase 2 — Require hold for a clock change; stage rate/gap/guard as the
+	; CMD_RT_CLOCK DATA.
 ioc_rt_clock:
 	ld	a,(_ioc_rt_held)
 	or	a
 	jr	z,ioc_rt_einval
-	push	hl
-	ld	de,#3
-	add	hl,de
-	ld	b,(hl)			; B = arg0, the lane gap (0: default)
-	inc	hl
-	ld	e,(hl)
-	inc	hl
-	ld	d,(hl)			; DE = arg1, the rate
-	inc	hl
-	ld	c,(hl)			; payload[0]: optional guard (0: default)
-	pop	hl
-	; HL = frame, DE = rate, B = gap: the CMD_RT_CLOCK request in the frame.
-	; Phase 3 — Rewrite frame and issue command; map transport/type/controller
-	; status separately.
 ioc_rt_send:
-	push	hl
-	inc	hl
-	inc	hl
-	inc	hl
-	ld	(hl),#IOC_RT_CMD	; arg0: the request type
-	inc	hl
-	ld	(hl),#4			; arg1: four DATA bytes
-	inc	hl
-	ld	(hl),#0
-	inc	hl
-	ld	(hl),e			; payload: rate low, high, gap
-	inc	hl
-	ld	(hl),d
-	inc	hl
-	ld	(hl),b
-	inc	hl
-	ld	(hl),c
-	pop	hl
-	push	hl
+	ld	(ioc_rt_data),de	; rate low, high
+	ld	a,b
+	ld	(ioc_rt_data + 2),a	; gap
+	ld	a,h
+	ld	(ioc_rt_data + 3),a	; guard
+	; Phase 3 — Issue the command; map transport/type/controller status
+	; separately.
+	ld	hl,#IOC_RT_CMD + 4 * 256	; type, four DATA bytes
+	ld	de,#ioc_rt_data
 	call	_ioc_driver_command
-	pop	hl
 	bit	7,d
 	ret	nz			; a transport error passes through
-	inc	hl
-	inc	hl
-	inc	hl
-	ld	a,(hl)			; arg0: the reply type
+	ld	hl,(_ioc_reply_address)
+	ld	a,(hl)			; the reply type
 	cp	#IOC_RT_RSP
 	ld	de,#IOC_RT_ENOTSUP
 	ret	nz
-	ld	de,#5
-	add	hl,de
-	ld	a,(hl)			; payload[2]: the reply status
+	inc	hl
+	ld	a,(hl)			; the reply status
 	or	a
 	ld	de,#0
 	ret	z
@@ -2283,26 +2264,23 @@ ioc_rt_send:
 	ret
 
 ; ---------------------------------------------------------------------------
-; int16_t ioc_driver_command_read(struct kos_ipc_frame *frame);  HL = frame.
-;   KIOC_OP_COMMAND_READ (ioc_proto.c has the contract): the request's
-;   DATA 2-5 are kept before the reply reuses the payload's head (the
-;   capacity, payload[20..21], and the buffer word, payload[22..23], stay
-;   in the frame); the command; then, before the first payload byte is stored, the admitted
-;   length must fit the capacity, the READY's DATA 4-7 (the staged reply
-;   frame's bytes 7-10) must echo the kept DATA 2-5, and the buffer must
-;   lie in the hot tier or inside the live borrow in the OUT direction
-;   (the driver API's `borrowed`).  A refusal abandons the admitted phase
-;   (IDLE, and the link recovers before the next command) and
-;   answers -KOS_EINVAL.  Out: DE = the bulk length, 0 when nothing was
-;   admitted, or a negative error.  IX is preserved.  No masking here: the
-;   receive masks per packet (ioc_io_bulk_read).
+; int16_t ioc_driver_command_read(uint16_t type_length, const uint8_t *block);
+;   HL = type | DATA length << 8, DE = the request block.
+;   KIOC_OP_COMMAND_READ (ioc_proto.c has the contract and checks the DATA
+;   length and the block's range): the command with the block's DATA; then,
+;   before the first payload byte is stored, the admitted length must fit the
+;   capacity (block word 20), the READY's DATA 4-7 (the staged reply frame's
+;   bytes 7-10) must echo the block's DATA 2-5, and the buffer (block word
+;   22) must lie in 6000h-DFFFh.  A refusal abandons the admitted phase
+;   (IDLE, and the link recovers before the next command) and answers
+;   -KOS_EINVAL.  Out: DE = the bulk length, 0 when nothing was admitted, or
+;   a negative error.  IX is preserved.  No masking here: the receive masks
+;   per packet (ioc_io_bulk_read).
 ; ---------------------------------------------------------------------------
 IOC_CR_CAPACITY  = 20             ; KIOC_COMMAND_READ_CAPACITY
 IOC_CR_BUFFER    = 22             ; KIOC_COMMAND_READ_BUFFER
 IOC_CR_ECHO      = 2              ; request DATA 2-5 (the FS2 offset)
 IOC_CR_READY_OFF = 3 + 4          ; reply frame: TYPE STATUS LENGTH, DATA 4
-IOC_CR_BORROWED  = 34             ; struct driver_api `borrowed`
-IOC_CR_OUT       = 1              ; KOS_IPC_DESC_OUT
 IOC_CR_EINVAL    = 0xFFFE         ; -KOS_EINVAL
 
 ; ----------------------------------------------------------------------
@@ -2311,73 +2289,63 @@ IOC_CR_EINVAL    = 0xFFFE         ; -KOS_EINVAL
 ; Purpose:
 ;   Combine command READY admission and bulk receive.
 ; Entry:
-;   HL frame, request<=20 bytes, capacity and direct hot/live OUT-borrow
-;   extent; descriptor stable across call.
+;   HL = type | length << 8 (length <= 20, checked by the caller), DE = the
+;   request block, wholly in 6000h-DFFFh and stable across the call.
 ; Exit:
-;   DE length,0 without admission or negative error. Check capacity/echo
-;   before receiving; refusal clears phase and sets recovery. Payload may
-;   be partial after receive failure.
+;   DE length, 0 without admission, or negative error. Capacity, echo and
+;   buffer are checked before receiving; refusal clears phase and sets
+;   recovery. The buffer may be partial after a receive failure.
 ; Clobbers:
-;   AF/BC/DE/HL and callback caller-saved registers; IX saved/restored,
+;   AF/BC/DE/HL and the helpers' caller-saved registers; IX saved/restored,
 ;   AF' clobbered through bulk receive.
 ; Stack:
 ;   Current mapped driver stack; local CALL/RET frames unwind, no stack
 ;   switch.
 ; Mapping:
-;   Driver code/state and borrowed extents remain visible; no local DAT
-;   write.
+;   Driver code/state and the caller's block/buffer remain visible; no local
+;   DAT write.
 ; Interrupts:
 ;   No local DI/EI; command and per-packet bulk helpers preserve entry
 ;   IFF.
 ;
 ; Implementation walkthrough:
-;   1. Capture request echo before command overwrites reply payload.
+;   1. Run the command with the block's DATA.
 ;   2. Check admitted capacity and exact offset echo before destination
 ;   use.
-;   3. Validate live OUT borrow when hot-range direct path is unavailable.
+;   3. Require the buffer inside the driver windows.
 ;   4. Receive only after admission; refusal abandons phase and requires
 ;   recovery.
 ; ----------------------------------------------------------------------
-	; Phase 1 — Capture request echo before command overwrites reply payload.
+	; Phase 1 — Run the command with the block's DATA.
 _ioc_driver_command_read::
 	push	ix
-	push	hl
-	pop	ix			; IX = the frame
-	ld	a,5 (ix)		; arg1 high: the request length
-	or	a
-	jp	nz,ioc_cr_einval
-	ld	a,4 (ix)
-	cp	#IOC_CR_CAPACITY + 1
-	jp	nc,ioc_cr_einval
-	ld	de,#6 + IOC_CR_ECHO
-	add	hl,de
-	ld	de,#ioc_cr_keep
-	ld	bc,#4
-	ldir				; the request's DATA 2-5
-	push	ix
-	pop	hl
+	push	de
+	pop	ix			; IX = the block
 	call	_ioc_driver_command
 	ld	a,d
 	or	e
-	jp	nz,ioc_cr_out		; a transport error passes through
+	jr	nz,ioc_cr_out		; a transport error passes through
 	ld	hl,#_ioc_state
 	call	_ioc_admitted_read
 	ld	a,d
 	or	e
 	jr	z,ioc_cr_out		; no bulk phase: 0
 	ld	(ioc_cr_len),de
-	ld	l,6 + IOC_CR_CAPACITY (ix)
-	ld	h,6 + IOC_CR_CAPACITY + 1 (ix)
+	; Phase 2 — Check admitted capacity and exact offset echo before
+	; destination use.
+	ld	l,IOC_CR_CAPACITY (ix)
+	ld	h,IOC_CR_CAPACITY + 1 (ix)
 	or	a
 	sbc	hl,de
 	jr	c,ioc_cr_refuse		; more than the capacity
 	ld	hl,(_ioc_reply_address)
 	ld	bc,#IOC_CR_READY_OFF
 	add	hl,bc
-	ld	de,#ioc_cr_keep
+	push	ix
+	pop	de
+	inc	de
+	inc	de			; the block's DATA 2
 	ld	b,#4
-	; Phase 2 — Check admitted capacity and exact offset echo before
-	; destination use.
 ioc_cr_echo:
 	ld	a,(de)
 	cp	(hl)
@@ -2385,44 +2353,25 @@ ioc_cr_echo:
 	inc	hl
 	inc	de
 	djnz	ioc_cr_echo
-	ld	l,6 + IOC_CR_BUFFER (ix)
-	ld	h,6 + IOC_CR_BUFFER + 1 (ix)
+	; Phase 3 — Require the buffer inside the driver windows.
+	ld	l,IOC_CR_BUFFER (ix)
+	ld	h,IOC_CR_BUFFER + 1 (ix)
 	ld	de,(ioc_cr_len)
 	ld	a,h
 	cp	#0x60
-	jr	c,ioc_cr_lent		; below the hot tier
+	jr	c,ioc_cr_refuse		; below the driver windows
 	add	hl,de
 	dec	hl			; the last byte
-	jr	c,ioc_cr_lent
+	jr	c,ioc_cr_refuse
 	ld	a,h
 	cp	#0xE0
-	jr	c,ioc_cr_receive	; inside 6000h-DFFFh
-	; Phase 3 — Validate live OUT borrow when hot-range direct path is
-	; unavailable.
-ioc_cr_lent:
-	ld	hl,(_ioc_api)
-	ld	bc,#IOC_CR_BORROWED
-	add	hl,bc
-	ld	c,(hl)
-	inc	hl
-	ld	b,(hl)
-	ld	a,#IOC_CR_OUT
-	push	af
-	inc	sp
-	ld	l,6 + IOC_CR_BUFFER (ix)
-	ld	h,6 + IOC_CR_BUFFER + 1 (ix)
-	ld	de,(ioc_cr_len)
-	call	ioc_cr_call_bc		; borrowed(buffer, length, OUT)
-	ld	a,d
-	or	e
-	jr	z,ioc_cr_refuse
+	jr	nc,ioc_cr_refuse	; past DFFFh
 	; Phase 4 — Receive only after admission; refusal abandons phase and
 	; requires recovery.
-ioc_cr_receive:
 	ld	hl,(ioc_cr_len)
 	push	hl
-	ld	e,6 + IOC_CR_BUFFER (ix)
-	ld	d,6 + IOC_CR_BUFFER + 1 (ix)
+	ld	e,IOC_CR_BUFFER (ix)
+	ld	d,IOC_CR_BUFFER + 1 (ix)
 	ld	hl,#_ioc_state
 	call	_ioc_bulk_read
 	ld	a,d
@@ -2437,32 +2386,9 @@ ioc_cr_refuse:
 	ld	(_ioc_state + IOC_ST_PHASE),a
 	inc	a
 	ld	(_ioc_state + IOC_ST_RECOVER),a
-ioc_cr_einval:
 	ld	de,#IOC_CR_EINVAL
 ioc_cr_out:
 	pop	ix
-	ret
-; ----------------------------------------------------------------------
-; Routine: ioc_cr_call_bc
-;
-; Purpose:
-;   Call borrowed callback indirectly.
-; Entry:
-;   BC executable target, callback arguments in registers/stack.
-; Exit:
-;   Callback result; returns to helper caller.
-; Clobbers:
-;   Callback contract; push/RET itself changes no registers/flags.
-; Stack:
-;   Push target then RET into it; original CALL return remains for
-;   callback.
-; Mapping:
-;   No local DAT change; caller owns target/argument mapping lifetime.
-; Interrupts:
-;   No local DI/EI; callback contract applies.
-; ----------------------------------------------------------------------
-ioc_cr_call_bc:
-	push	bc
 	ret
 
 ; ---------------------------------------------------------------------------
@@ -2490,6 +2416,6 @@ _ioc_bulk_save:		.ds 5
 _ioc_rt_held:		.ds 1		; `/dev/rtclock` held
 _ioc_bulk_hunt:		.ds 1
 _ioc_bulk_token:	.ds 1
-; COMMAND_READ's kept request DATA 2-5 and the admitted length.
-ioc_cr_keep:		.ds 4
+; COMMAND_READ's admitted length; the RT clock's CMD_RT_CLOCK DATA.
 ioc_cr_len:		.ds 2
+ioc_rt_data:		.ds 4

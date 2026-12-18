@@ -7,11 +7,20 @@
     {
       "class": 30,
       "instance": 0,
-      "version": 129,
+      "version": 1,
       "dispatch": "nsdev_dispatch",
       "flags": 0,
       "release": true,
-      "events": true
+      "events": true,
+      "abi": "register"
+    },
+    {
+      "class": 31,
+      "instance": 0,
+      "version": 1,
+      "dispatch": "nsdev_c_dispatch",
+      "flags": 1,
+      "abi": "c"
     }
   ],
   "publishes": [
@@ -32,7 +41,16 @@
         "instance": 0
       },
       "object": 2
+    },
+    {
+      "path": "/dev/nsc",
+      "type": "INPUT",
+      "endpoint": {
+        "class": 31,
+        "instance": 0
+      },
+      "object": 1
     }
   ],
-  "depends": []
+  "depends": ["#31"]
 }

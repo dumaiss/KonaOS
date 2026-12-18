@@ -194,8 +194,8 @@ SYSTEM_SUFFIX.console-serial := -console-serial-selftest
 SYSTEM_SUFFIX.console-serial-missing := -console-serial-fail-selftest
 SYSTEM_SUFFIX.console-init-fail := -driver-init-fail-selftest
 SYSTEM_SUFFIX.fs := -fs-selftest
-SYSTEM_SUFFIX.ipc := -ipc-selftest
 SYSTEM_SUFFIX.ns := -ns-selftest
+SYSTEM_SUFFIX.drv := -drv-selftest
 SYSTEM_SUFFIX.xmem := -xmem-selftest
 SYSTEM_SUFFIX.helloworld := -helloworld
 SYSTEM_SUFFIX.boot-missing := -boot-missing-selftest
@@ -219,7 +219,7 @@ SYSTEM_GEN_FLAGS := $(SYSTEM_OMIT.$(SYSTEM))
 
 .PHONY: all test check check-fast clean sim-core mod-test romfs-test exe-test \
  monitor-test ioc-test hid-test v9958-test sdk acceptance-images \
- console-serial-selftest fs-selftest ns-selftest ipc-selftest xmem-selftest \
+ console-serial-selftest fs-selftest ns-selftest drv-selftest xmem-selftest \
  helloworld-image phase-image boot-fallback-selftest image boot_test transitions_test process_test \
  ipc-channel-image ipc-channel-selftest
 
@@ -694,23 +694,6 @@ $(eval $(call exe_program,far_data,tests/fardata,\
 $(MODULES)/known.bin: tests/fardata/known.bin | $(MODULES)
 	cp $< $@
 
-$(eval $(call exe_program,ipc,tests/target/ipc,\
-	ipc.c,STACK=256,STAGE=1,\
-	INCLUDES=tests/target/include:user/sdk/src))
-
-# IPC caller-buffer probe: the boot
-# program of the IPC acceptance image.  NO_CRT0 with a custom entry and
-# LOWBASE=0x0300 and CODEBASE=0x0360 put the SDK's 93-byte low-data area
-# immediately above 0100h-02FFh, which is left as
-# a plain 512-byte buffer: the only way a EXE image can name the caller
-# window itself as a copy destination.
-$(eval $(call exe_program,ipccopy,tests/target/ipc,\
-	ipccopy.c ipccopy_entry.asm,NO_CRT0=1,ENTRY=ipc_copy_entry,\
-	LOWBASE=0x0300,CODEBASE=0x0360,STAGE=1,\
-	INCLUDES=tests/target/include))
-
-$(EXE_USER_ROOT)/ipc/ipc.rel $(EXE_USER_ROOT)/ipccopy/ipccopy.rel: tests/target/include/ipc_test.h
-
 # Namespace acceptance programs: the client the image
 # boots (KOS_BOOT_PROGRAM=/system/ns.exe) and the child it SYS_EXECs.  Both
 # are SDK programs whose channel calls and output go through
@@ -722,6 +705,13 @@ $(eval $(call exe_program,ns,tests/ns,\
 
 $(eval $(call exe_program,nschild,tests/ns,\
 	nscall.asm nsout.c nschild.c,STACK=192,STAGE=1,\
+	INCLUDES=tests/target/include))
+
+# Driver handler acceptance client: the program the drv image boots
+# (KOS_BOOT_PROGRAM=/system/drv.exe), a raw RST 20h client of the converted
+# JOY, timer, sound, HID and V9958 handlers (tests/test_drv_selftest_sim.py).
+$(eval $(call exe_program,drv,tests/ns,\
+	nscall.asm nsout.c drv.c,STACK=256,STAGE=1,\
 	INCLUDES=tests/target/include))
 
 # Deterministic malformed EXE containers (see
@@ -811,41 +801,6 @@ $(BUILD)/recovery.romfs: $(BUILD)/store.json $(DRV_SET_MODS) \
 # only when a system file selects them.  Their object names carry a prefix so
 # they can never collide with a production driver's objects in one module
 # directory.
-
-# The synthetic IPC drivers provide CODE, canonical DATA and an optional
-# boot initializer. The con fixture also puts a copy buffer in its CODE
-# placement to exercise the out-of-DATA-window transfer path. These
-# test drivers also get the platform-private IRQ constants
-# (platform/zephyr80/private/irq.h) that the `irqx` driver programs CTC0
-# with; the production driver roots stay public-only.
-$(MODULES)/ipc_%.rel: tests/target/ipc/%.c tests/target/include/ipc_test.h \
-		drivers/include/driver.h | $(MODULES)
-	$(SDCC) $(MOD_CFLAGS) --dataseg DRIVER_IO -Itests/target/include \
-		-Iplatform/zephyr80/private $< -o $@
-
-$(MODULES)/ipc_%_boot.rel: tests/target/ipc/%_boot.c \
-		tests/target/include/ipc_test.h drivers/include/driver.h | $(MODULES)
-	$(SDCC) $(MOD_CFLAGS) --codeseg BOOT --dataseg BOOT_DATA \
-		-Itests/target/include $< -o $@
-
-# The `echo` and `irqx` mapped segments (architecture 5.2): the const
-# pattern is the segment image, echo's scratch area its BSS.
-$(MODULES)/ipc_echo_map.rel $(MODULES)/ipc_irqx_map.rel: \
-		$(MODULES)/ipc_%_map.rel: tests/target/ipc/%_map.c \
-		tests/target/include/ipc_test.h | $(MODULES)
-	$(SDCC) $(MOD_CFLAGS) --constseg MAPPED --dataseg MAPPED_BSS \
-		-Itests/target/include $< -o $@
-
-# The `fat` bulk segment (architecture 5.2): the pattern bulk_copy_out
-# delivers, the segment's image.
-$(MODULES)/ipc_fat_bulk.rel: tests/target/ipc/fat_bulk.c \
-		tests/target/include/ipc_test.h | $(MODULES)
-	$(SDCC) $(MOD_CFLAGS) --constseg FAT_BULK -Itests/target/include \
-		$< -o $@
-
-$(MODULES)/ipc_con_slow.rel: tests/target/ipc/con_slow.c \
-		tests/target/include/ipc_test.h drivers/include/driver.h | $(MODULES)
-	$(SDCC) $(MOD_CFLAGS) --dataseg HOT -Itests/target/include $< -o $@
 
 # The namespace acceptance synthetic publisher: one real
 # driver image whose /dev publications travel in the container the loader
@@ -1004,9 +959,9 @@ $(eval $(call ACCEPTANCE_IMAGE,console-serial,build-console-serial-selftest,cons
 $(eval $(call ACCEPTANCE_IMAGE,console-missing,build-console-serial-fail-selftest,console-serial-missing,,-console-serial-fail-selftest))
 $(eval $(call ACCEPTANCE_IMAGE,driver-init-fail,build-driver-init-fail-selftest,console-init-fail,,-driver-init-fail-selftest))
 $(eval $(call ACCEPTANCE_IMAGE,fs,build-fs-selftest,fs,,-fs-selftest))
-$(eval $(call ACCEPTANCE_IMAGE,ipc,build-ipc-selftest,ipc,,-ipc-selftest))
 $(eval $(call ACCEPTANCE_IMAGE,xmem,build-xmem-selftest,xmem,,-xmem-selftest))
 $(eval $(call ACCEPTANCE_IMAGE,ns,build-ns-selftest,ns,,-ns-selftest))
+$(eval $(call ACCEPTANCE_IMAGE,drv,build-drv-selftest,drv,,-drv-selftest))
 $(eval $(call ACCEPTANCE_IMAGE,boot-missing,build-boot-missing-selftest,boot-missing,,-boot-missing-selftest))
 $(eval $(call ACCEPTANCE_IMAGE,boot-corrupt,build-boot-corrupt-selftest,boot-corrupt,,-boot-corrupt-selftest))
 $(eval $(call ACCEPTANCE_IMAGE,hello,build-helloworld,helloworld,,-helloworld))
@@ -1014,7 +969,7 @@ $(eval $(call ACCEPTANCE_IMAGE,residency-growth,build-residency-growth,residency
 $(eval $(call ACCEPTANCE_IMAGE,phase,build-phase,production,KOS_PHASE_FLAGS=-DKOS_IOC_PHASES=1,))
 
 acceptance-images: console-serial-image console-missing-image driver-init-fail-image \
-	fs-image ipc-image xmem-image ns-image boot-missing-image boot-corrupt-image \
+	fs-image xmem-image ns-image drv-image boot-missing-image boot-corrupt-image \
 	hello-image phase-image-build ipc-channel-image
 
 phase-image-build: phase-image
@@ -1023,12 +978,12 @@ console-serial-selftest: console-serial-image console-missing-image driver-init-
 	$(PYTHON) -m unittest tests.test_console_serial -v
 fs-selftest: all fs-image
 	$(PYTHON) -m unittest tests.test_fs_selftest_sim tests.test_events tests.test_far_data tests.test_io_sim -v
-ipc-selftest: ipc-image
-	$(PYTHON) -m unittest tests.test_ipc_selftest_sim -v
 xmem-selftest: xmem-image
 	$(PYTHON) -m unittest tests.test_xmem_selftest_sim -v
 ns-selftest: ns-image
 	$(PYTHON) -m unittest tests.test_ns_selftest_sim -v
+drv-selftest: drv-image
+	$(PYTHON) -m unittest tests.test_drv_selftest_sim -v
 boot-fallback-selftest: boot-missing-image boot-corrupt-image
 	$(PYTHON) -m unittest tests.test_boot_policy -v
 helloworld-image: hello-image

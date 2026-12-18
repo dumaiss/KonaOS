@@ -33,6 +33,17 @@ Words are little-endian. Each entry PC is logical in the selected CODE view. Zer
 | 04h | 2 | `number` |
 | 06h | 2 | `dispatch` |
 
+`flags` holds the endpoint's capabilities ([mod.h](../formats/include/mod.h)):
+
+| Bit | Name | Meaning |
+|---:|---|---|
+| 01h | `MOD_EP_REENTRANT` | The endpoint may be entered while one of its requests is live |
+| 02h | `MOD_EP_RELEASE` | The nucleus sends `KOS_OP_RELEASE` when an exclusive channel, or the last channel naming an object, goes |
+| 04h | `MOD_EP_EVENTS` | The endpoint takes `KOS_OP_SUBSCRIBE` |
+| 08h | `MOD_EP_REGISTER` | `dispatch` is a register-ABI handler of the channel call |
+
+Every endpoint carries `MOD_EP_REGISTER`; the bit replaced the interim version bit 80h. The module producer sets it for each endpoint whose manifest names an `"abi"`. The value `"register"` means an assembly handler that takes the message registers directly. The value `"c"` means a C body behind a generated shim. The producer, the placement checker and the loader all refuse an endpoint without the bit. For a C endpoint, `dispatch` is the shim (`_<body>_shim`), not the body. The checker generates one shim per C endpoint in the driver's own CODE group and pins its bytes: `CALL kos_c_enter`, `CALL <body>`, `JP kos_c_leave`. [Driver development](driver-development.md#handlers-and-the-request) describes the handler contract.
+
 ### Dependency row
 
 | Offset | Bytes | Field |
@@ -68,7 +79,7 @@ A required driver failure stops boot with earlier installations intact. A comple
 
 ## Implementation locator
 
-[Format records](../formats/include/mod.h) · [Runtime bootstrap API](../drivers/include/driver.h) · [Loader](../kernel/driver/driver_loader.c) · [IPC call/IRQ mapping](../kernel/ipc/ipc.c) · [Assembly call shim](../kernel/ipc/ipc_asm.asm) · [Manifest ownership](../drivers/manifests.md) · [Host packer](../tools/modpack.py)
+[Format records](../formats/include/mod.h) · [Runtime bootstrap API](../drivers/include/driver.h) · [Loader](../kernel/driver/driver_loader.c) · [Channel call and handler shim halves](../kernel/ipc/ipc_call.asm) · [Driver services](../kernel/ipc/ipc.c) · [Endpoint install](../kernel/ipc/install.c) · [Shim generator](../tools/kernelplace.py) · [Manifest ownership](../drivers/manifests.md) · [Host packer](../tools/modpack.py)
 
 ## Further reading
 

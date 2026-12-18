@@ -373,7 +373,7 @@ class TestIocDriverArtifact(unittest.TestCase):
         self.assertEqual(manifest["endpoints"],
                          [{"class": 5, "instance": 0, "version": 1,
                            "dispatch": "ioc_driver_dispatch", "flags": 0,
-                           "release": True}])
+                           "release": True, "abi": "c"}])
         self.assertEqual(manifest["depends"], [])
 
     def test_system_file_and_boot_order(self):

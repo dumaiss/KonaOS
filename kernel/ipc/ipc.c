@@ -1,85 +1,42 @@
-/* Fixed IPC policy and callbacks for prepared driver CODE and DATA views. */
+/*
+ * Fixed driver services (drivers/include/driver.h): endpoint metadata, the
+ * owner-scoped bulk, IRQ and font-span services, the token-taking bulk copy
+ * and borrow, the callback table and driver init.  The channel call, the
+ * copy and the peer call themselves are kernel/ipc/ipc_call.asm.
+ *
+ * The owner of a service call is the endpoint whose request runs now
+ * (ipc_owner[ipc_depth - 1]), or at depth 0 the image being initialized:
+ * a driver reaches only its own bulk extent, IRQ binding and font.
+ */
 
-#include "kos/ipc.h"
-#include "kos/syscall.h"
 #include "kos/errno.h"
 #include "irq_types.h"
 #include "kernel.h"
 #include "platform.h"
-#include "process.h"
+#include "mod.h"
 
 #include "kernel/event/event.h"
 #include "kernel/ipc/ipc.h"
-#include "kernel/ipc/ipc_private.h"
 #include "kernel/ipc/ipc_core.h"
 
 #include "kernel/irq/irq_private.h"
-#include "kernel/syscall/diag.h"
-
-extern int16_t ipc_invoke(uint16_t entry, struct kos_ipc_frame *frame);
-extern int16_t ipc_invoke_here(uint16_t entry, struct kos_ipc_frame *frame);
 #include "kernel/memory/pages.h"
 #include "kernel/memory/view.h"
 #include "driver_bindings.h"
 
-/* Foreground initializer owns its extent until a nested dispatch publishes
- * its own endpoint. The init request lives on the stable boot stack. */
-static const struct ipc_endpoint_record *ipc_initializing;
-
 extern const struct kos_view sr_views[];
 const uint8_t *ipc_active_pages(void);
-uint32_t ipc_sr_enter(uint16_t binding);
-void ipc_sr_leave(uint32_t acquired);
 
 /** Canonical private display and cache storage installed by boot. */
 static const uint8_t ipc_font_pages[] = KOS_DRIVER_FONT_PAGES;
 static const uint8_t ipc_cache_pages[] = KOS_DRIVER_CACHE_PAGES;
 
 /**
- * The bulk-map span: 0 closed, 1 open; the page-0 entry it replaced; the spans
- * the endpoint return path had to close (a driver fault).
+ * Per-endpoint metadata by endpoint number, filled by install; row 0 and
+ * rows of absent endpoints stay zero (no bulk, no binding).
  */
-static uint8_t ipc_bulk_open;
-static uint8_t ipc_bulk_saved;
-/**
- * Fixed-core count of dispatch returns that forced a leaked bulk span closed;
- * wraps at 16 bits.
- */
-uint16_t ipc_bulk_faults;
-int16_t ipc_bulk_map(void);
-void ipc_bulk_unmap(void);
+struct ipc_ep_meta ipc_ep_meta[IPC_EP_META_ROWS];
 
-/*
- * Frames and descriptors are bounded tables in fixed data. The endpoint table
- * holds the selected driver endpoints for the driver callback path.
- */
-
-/**
- * Private permanent dispatch record, copied from host metadata or synthesized
- * nucleus endpoint. Busy is transient. The checked link supplies prepared
- * CODE and required DATA for each resident driver endpoint.
- */
-
-
-/**
- * Boot-installed permanent endpoint metadata. busy changes around synchronous
- * dispatch; number maps refer to row+1, not endpoint number order.
- */
-struct ipc_endpoint endpoints[IPC_ENDPOINT_MAX];
-/**
- * Loader/installer-owned count of initialized endpoint rows; never
- * decremented.
- */
-uint8_t endpoint_count;
-/*
- * Each endpoint's table slot by number (index + 1; 0 = none) for host numbers
- * 1..IPC_ENDPOINT_MAX. Images install in load order, so the slot is not the
- * number; without the map every lookup would scan.
- */
-/**
- * Boot-owned host endpoint-number to row+1 map;0 denotes no direct-map answer.
- */
-uint8_t ipc_host_slot[IPC_ENDPOINT_MAX + 1u];
 /**
  * Loader-owned fixed-core array of resolved endpoint numbers in manifest
  * order, unused tail zero. Overwritten for every image init; driver copies
@@ -87,54 +44,21 @@ uint8_t ipc_host_slot[IPC_ENDPOINT_MAX + 1u];
  */
 uint8_t kos_driver_deps[KOS_IPC_DRIVER_MAX_DEPS];
 
-/**
- * The endpoint being dispatched at each call level: api_bulk_read resolves the
- * calling driver from the innermost entry (drivers register one bulk extent
- * each).
- */
-const struct ipc_endpoint *ipc_call_owner[KOS_IPC_MAX_NESTING];
+/** The endpoint number of the image being initialized at depth 0, else 0. */
+static uint8_t ipc_initializing;
 
 /**
- * Fixed four-row captured descriptor pool; ipc_desc_live owns membership, depth
- * owns visibility, map is borrowed until outer call release.
+ * The font span: 0 closed, 1 open; the page-0 entry it replaced.
  */
-struct ipc_desc ipc_descs[IPC_DESC_MAX];
+static uint8_t ipc_bulk_open;
+static uint8_t ipc_bulk_saved;
+int16_t ipc_bulk_map(void);
+void ipc_bulk_unmap(void);
 
 /**
- * Serialized bitset of captured descriptors. Outer staged/syscall helpers
- * clear all bits; nested drivers only consume ancestor captures.
- */
-uint8_t ipc_desc_live;
-/**
- * Immutable one-bit masks for four descriptor slots; index validated before
- * lookup.
- */
-static const uint8_t desc_bit[IPC_DESC_MAX] = { 1u, 2u, 4u, 8u };
-
-/**
- * Serialized fixed-core dispatch depth; ipc_call_owner indices below depth
- * identify active bulk owners. Increment before invocation and decrement after
- * return.
- */
-uint8_t ipc_call_depth;
-
-/**
- * Free-running 16-bit count incremented after completed descriptor or
- * bulk-to-descriptor copy. Current copy resolver has one page-window path; no
- * timing measurement is implied.
- */
-uint16_t ipc_copy_window;
-/**
- * Fixed-core 16-bit diagnostic counter reserved for slow copy outcomes;
- * current copy_move only increments ipc_copy_window.
- */
-uint16_t ipc_copy_slow;
-
-/**
- * IRQ ownership state: one driver handler per source, the granularity the
- * bootstrap interface documents (`irq_claim` claims *a* source). The timer
- * driver owns two channels - its tick and its event timer - and each needs its
- * own in-image handler. Claim publishes each handler's prepared mapping.
+ * IRQ ownership state: one driver handler per source. The timer driver owns
+ * two channels - its tick and its event timer - and each needs its own
+ * in-image handler. Claim publishes each handler's prepared mapping.
  */
 uint16_t irq_handler_entry[IRQ_SOURCE_COUNT];
 /**
@@ -142,161 +66,41 @@ uint16_t irq_handler_entry[IRQ_SOURCE_COUNT];
  * only for nonzero handler entry; cleared on release.
  */
 uint16_t irq_handler_context[IRQ_SOURCE_COUNT];
-/** Prepared per-source mapping published before the executive claim. */
+/** Prepared per-source mapping (windows 3-6) published before the claim. */
 uint8_t irq_handler_pages[IRQ_SOURCE_COUNT][4];
 /**
- * Fixed-core trampoline-owned flag set while driver handler executes, cleared
- * after exact DAT restore. Restricted callbacks use it to refuse foreground
- * operations.
+ * Set by the trampoline while a driver handler executes, cleared after the
+ * exact DAT restore. The copy, peer, bulk and borrow services refuse EBUSY
+ * while it is set.
  */
 uint8_t ipc_irq_active;
 
 /**
- * The one live borrow (api_borrow): the caller bytes lent as plain memory, its
- * direction and the call level that took it; borrow_len 0 is none.
+ * The one borrow (kos_borrow): the window it took (0 = none, 5 or 6), the
+ * page that window held, and the index of the request that took it.
+ * ipc_retire (ipc_call.asm) clears ipc_borrow_window when that request
+ * returns, so a recorded borrow always belongs to a live request.
  */
-static uint16_t borrow_at;
-/**
- * Single borrow validity and clamped byte length;0 means absent.
- * Release/owning dispatch invalidates it.
- */
-static uint16_t borrow_len;
-/**
- * Direction of currently valid borrow; stale when borrow_len is zero.
- */
-static uint8_t borrow_dir;
-/**
- * Taking dispatch depth used to preserve ancestor borrow across nested calls;
- * meaningful only with live borrow.
- */
-static uint8_t borrow_depth;
-/* --- copy path helpers -------------------------------------------------- */
+uint8_t ipc_borrow_window;
+static uint8_t borrow_saved;
+uint8_t ipc_borrow_index;
 
 /**
- * Test nonzero length, addr >=6000h and the 16-bit wrapped end <=E000h. This
- * predicate does not reject wraparound or starts above E000h; callers must
- * supply genuinely bounded driver-window ranges. It is not a complete
- * memory-safety check.
+ * Return the metadata of the endpoint the services act for (the running
+ * request's, else the initializing image's), or NULL when none: depth 0
+ * outside init, or an endpoint row without metadata (the ROMFS endpoint).
  */
-static uint8_t in_driver_window(uint16_t addr, uint16_t length)
+static const struct ipc_ep_meta *ipc_owner_meta(void)
 {
-	return (uint8_t)(length != 0u && addr >= IPC_DRIVER_HOT_BASE &&
-			 (uint16_t)(addr + length) <= IPC_DRIVER_HOT_END);
-}
+	uint8_t number = ipc_initializing;
 
-/**
- * Resolve nonempty driver-side range to the active page list or NULL for
- * fixed/common nucleus memory. Reject wrapped nonzero ends; exact 10000h end
- * is accepted only for common memory. map is nonnull output, written only on
- * success. No mapping changes.
- */
-static uint8_t driver_side(uint16_t addr, uint16_t length,
-			   const uint8_t **map)
-{
-	uint16_t end = (uint16_t)(addr + length);
-
-	if (length == 0u || (end != 0u && end < addr)) {
-		return 0u;
+	if (ipc_depth != 0u) {
+		number = ipc_owner[ipc_depth - 1u];
 	}
-	if (addr >= IPC_DRIVER_HOT_BASE && end != 0u &&
-	    end <= IPC_DRIVER_HOT_END) {
-		*map = ipc_active_pages();
-		return 1u;
+	if (number == 0u || number >= IPC_EP_META_ROWS) {
+		return (const struct ipc_ep_meta *)0;
 	}
-	if ((addr >= KOS_NUCLEUS_BASE && end != 0u &&
-	     end <= KOS_DRIVER_STACK_BASE) || addr >= KOS_COMMON_BASE) {
-		*map = (const uint8_t *)0;
-		return 1u;
-	}
-	return 0u;
-}
-
-/**
- * Copy a nonempty subrange of borrowed captured desc in dir between caller
- * pages and driver_addr. Return length or EINVAL for extent/resolver refusal;
- * direction has already been checked by api_copy. kos_driver_copy owns its
- * temporary stack and copy-window restoration. Increment window counter only
- * after copying; no partial-copy failure is exposed.
- */
-static int16_t copy_move(const struct ipc_desc *desc, uint16_t driver_addr,
-			 uint16_t offset, uint16_t length, uint8_t dir)
-{
-	const uint8_t *driver_map;
-	uint16_t caller_addr;
-
-	if (length == 0u || offset > desc->length ||
-	    length > (uint16_t)(desc->length - offset) ||
-	    !driver_side(driver_addr, length, &driver_map)) {
-		return -KOS_EINVAL;
-	}
-	caller_addr = (uint16_t)(desc->addr + offset);
-	if (dir == KOS_IPC_DESC_IN) {
-		kos_driver_copy(desc->map, caller_addr, driver_map,
-				driver_addr, length);
-	} else {
-		kos_driver_copy(driver_map, driver_addr, desc->map,
-				caller_addr, length);
-	}
-	++ipc_copy_window;
-	return (int16_t)length;
-}
-
-/* --- descriptor capture and lookup -------------------------------------- */
-
-/**
- * Return borrowed live descriptor only when id is in range and capture depth
- * is strictly below current ipc_call_depth; otherwise NULL. Its pointer expires
- * when the outer capturing call clears ipc_desc_live.
- */
-static struct ipc_desc *desc_lookup(uint8_t id)
-{
-	if (id >= IPC_DESC_MAX) {
-		return (struct ipc_desc *)0;
-	}
-	if ((ipc_desc_live & desc_bit[id]) == 0u || ipc_descs[id].depth >= ipc_call_depth) {
-		return (struct ipc_desc *)0;
-	}
-	return &ipc_descs[id];
-}
-
-/* --- endpoint registration, lookup and dispatch -------------------------- */
-
-/**
- * Resolve nonzero endpoint number through the host slot map with
- * stored-number confirmation, then scan a missed number. Return stable
- * table row or NULL. Slots need not follow endpoint number order; no table
- * mutation.
- */
-struct ipc_endpoint *endpoint_for(uint8_t handle)
-{
-	/*
-	 * The slot map answers, confirmed by the stored number; a number outside
-	 * its range falls back to a scan.
-	 */
-	struct ipc_endpoint *ep;
-	uint8_t slot = 0u;
-	uint8_t left;
-
-	if (handle == 0u) {
-		return (struct ipc_endpoint *)0;
-	}
-	if (handle <= (uint8_t)IPC_ENDPOINT_MAX) {
-		slot = ipc_host_slot[handle];
-	}
-	if (slot != 0u) {
-		ep = &endpoints[(uint8_t)(slot - 1u)];
-		if (ep->number == handle) {
-			return ep;
-		}
-	}
-	ep = endpoints;
-	for (left = endpoint_count; left != 0u; --left) {
-		if (ep->number == handle) {
-			return ep;
-		}
-		++ep;
-	}
-	return (struct ipc_endpoint *)0;
+	return &ipc_ep_meta[number];
 }
 
 /**
@@ -311,182 +115,49 @@ uint8_t ipc_endpoint_flags(uint8_t number)
 		       ? ipc_ep[number].flags : 0u;
 }
 
-/* The native dispatch entry in ipc_asm.asm owns these C layout assumptions. */
-_Static_assert(__builtin_offsetof(struct ipc_endpoint, flags) == 4u &&
-               __builtin_offsetof(struct ipc_endpoint, busy) == 7u &&
-               __builtin_offsetof(struct ipc_endpoint, binding) == 8u,
-               "native IPC endpoint layout");
-_Static_assert(__builtin_offsetof(struct kos_ipc_frame, status) == 30u &&
-               sizeof(ipc_call_owner[0]) == 2u,
-               "native IPC frame and owner layout");
-_Static_assert(KOS_IPC_EP_REENTRANT == 0x01u && KOS_IPC_MAX_NESTING == 4u,
-               "native IPC flags and depth");
-_Static_assert(KOS_EINVAL == 0x02 && KOS_EBUSY == 0x04 && KOS_ENOSPC == 0x06,
-               "native IPC refusal codes");
-
-extern int16_t ipc_call_endpoint(uint8_t number, struct kos_ipc_frame *frame);
-
-static int16_t api_copy(uint8_t id, uint16_t offset, uint16_t driver_addr,
-			uint16_t length, uint8_t dir);
+/* --- bulk ---------------------------------------------------------------- */
 
 /**
- * Close a leaked page-zero bulk span before restoring the predecessor mapping and
- * increment ipc_bulk_faults. Clear borrow when its taking depth is this
- * dispatch or deeper; an ancestor borrow survives nested return. Runs while
- * ipc_call_depth still includes the returning dispatch.
+ * Return the active mapping (a snapshot of the system DAT) for a nonempty
+ * range wholly inside the hot driver windows 6000h-DFFFh, else NULL. No
+ * mapping change.
  */
-static void ipc_span_close(void)
+static const uint8_t *ipc_hot(uint16_t addr, uint16_t length)
 {
-	if (ipc_bulk_open != 0u) {
-		ipc_bulk_unmap();
-		++ipc_bulk_faults;
+	if (length == 0u || addr < IPC_DRIVER_HOT_BASE || addr >= IPC_DRIVER_HOT_END ||
+	    length > (uint16_t)(IPC_DRIVER_HOT_END - addr)) {
+		return (const uint8_t *)0;
 	}
-	/*
-	 * Nor does a borrow outlive the dispatch that took it.
-	 */
-	if (borrow_depth >= ipc_call_depth) {
-		borrow_len = 0u;
-	}
+	return ipc_active_pages();
 }
 
 /**
- * Invoke an admitted endpoint on the fixed driver stack or the live nested
- * stack. Retire any temporary page-zero lease before the binding is left.
- */
-int16_t ipc_invoke_endpoint(const struct ipc_endpoint *ep,
-			   struct kos_ipc_frame *frame)
-{
-	int16_t result = ipc_call_depth != 1u ? ipc_invoke_here(ep->dispatch, frame)
-					     : ipc_invoke(ep->dispatch, frame);
-
-	ipc_span_close();
-	return result;
-}
-
-/* --- the driver bootstrap interface ------------------------------------ */
-
-/*
- * Exported api_* callbacks stay in fixed/common memory across prepared CODE
- * and DATA selections. The linked placement checker verifies their residency.
- */
-
-/**
- * Refuse IRQ/bulk span with EBUSY, absent/wrong-direction live descriptor with
- * EINVAL; otherwise copy requested offset/length through copy_move. Captured
- * outer owner retains descriptor lifetime; driver address stays readable for
- * the copy.
- */
-static int16_t api_copy(uint8_t id, uint16_t offset, uint16_t driver_addr,
-			uint16_t length, uint8_t dir)
-{
-	struct ipc_desc *desc;
-
-	if (ipc_irq_active | ipc_bulk_open) {
-		return -KOS_EBUSY;
-	}
-	desc = desc_lookup(id);
-	if (desc == (struct ipc_desc *)0 || desc->dir != dir) {
-		return -KOS_EINVAL;
-	}
-	return copy_move(desc, driver_addr, offset, length, dir);
-}
-
-/**
- * Synchronous dependency call using borrowed visible frame; set frame op
- * before endpoint routing. IRQ/bulk span returns EBUSY before mutation.
- * Endpoint refusal may leave frame status unchanged; completed dispatch writes
- * it. Peer calls share the outer descriptor lifetime and restore the
- * predecessor CODE and DATA on return.
- */
-int16_t api_call(uint8_t dependency_ref, uint8_t op,
-			struct kos_ipc_frame *frame)
-{
-	if (ipc_irq_active | ipc_bulk_open) {
-		return -KOS_EBUSY;
-	}
-	frame->op = op;
-	return ipc_call_endpoint(dependency_ref, frame);
-}
-
-/**
- * Copy length bytes from live IN descriptor at offset to dst; return length or
- * EBUSY/EINVAL from api_copy. dst must be visible driver-side memory, with no
- * ownership transfer.
- */
-int16_t api_copy_in(uint8_t desc, uint16_t offset, uint16_t dst,
-			   uint16_t length)
-{
-	return api_copy(desc, offset, dst, length, KOS_IPC_DESC_IN);
-}
-
-/**
- * Copy length bytes from src to live OUT descriptor at offset; return length
- * or EBUSY/EINVAL from api_copy. src remains borrowed throughout the copy.
- */
-int16_t api_copy_out(uint8_t desc, uint16_t offset, uint16_t src,
-			    uint16_t length)
-{
-	return api_copy(desc, offset, src, length, KOS_IPC_DESC_OUT);
-}
-
-/**
- * Move nonempty src/dst within the active apertures using direct page-copy
- * semantics; IRQ returns EBUSY, in_driver_window refusal EINVAL. Return length
- * after copy. The hot-range predicate uses wrapped 16-bit ends and does not
- * fully validate ranges; caller supplies nonwrapping6000h..DFFFh extents. A
- * bulk span is not independently refused here.
- */
-int16_t api_move(uint16_t src, uint16_t dst, uint16_t length)
-{
-	if (ipc_irq_active) {
-		return -KOS_EBUSY;
-	}
-	if (!in_driver_window(src, length) || !in_driver_window(dst, length)) {
-		return -KOS_EINVAL;
-	}
-	/*
-	 * Both ends are mapped, so use one LDIR.
-	 */
-	kos_pages_copy((const uint8_t *)0, src, (const uint8_t *)0, dst,
-		       length);
-	return (int16_t)length;
-}
-
-/**
- * Validate a nonempty cache range against the current dispatch owner. An
- * initializer supplies the owner only until it calls a dependency. Offset
- * and length stay within the three pinned cache pages. DAT stays unchanged.
+ * Validate a nonempty cache range against the owner's cache extent: offset
+ * and length stay within it. DAT stays unchanged.
  */
 static uint8_t ipc_cache_valid(uint16_t offset, uint16_t length)
 {
-	uint8_t bulk = IPC_BULK_NONE;
-	uint16_t size = 0u;
+	const struct ipc_ep_meta *owner = ipc_owner_meta();
 
-	if (ipc_call_depth != 0u) {
-		const struct ipc_endpoint *owner = ipc_call_owner[ipc_call_depth - 1u];
-
-		bulk = owner->bulk;
-		size = owner->bulk_size;
-	} else if (ipc_initializing != 0) {
-		bulk = ipc_initializing->bulk;
-		size = ipc_initializing->bulk_size;
-	}
-	return bulk == IPC_BULK_CACHE && length != 0u && offset <= size &&
-		length <= (uint16_t)(size - offset);
+	return owner != (const struct ipc_ep_meta *)0 && owner->bulk == IPC_BULK_CACHE &&
+		length != 0u && offset <= owner->bulk_size &&
+		length <= (uint16_t)(owner->bulk_size - offset);
 }
 
 /**
  * Copy an owned cache range from its pinned pages into visible hot storage.
- * An IRQ or low-page span returns EBUSY. Invalid extent or hot range returns
+ * An IRQ or font span returns EBUSY. Invalid extent or hot range returns
  * EINVAL. The preserving copy restores the active views and stack.
  */
 int16_t api_bulk_read(uint16_t offset, uint16_t dst, uint16_t length)
 {
 	const uint8_t *map;
+
 	if (ipc_irq_active | ipc_bulk_open) {
 		return -KOS_EBUSY;
 	}
-	if (!ipc_cache_valid(offset, length) || !driver_side(dst, length, &map) || map == 0) {
+	map = ipc_hot(dst, length);
+	if (map == (const uint8_t *)0 || !ipc_cache_valid(offset, length)) {
 		return -KOS_EINVAL;
 	}
 	kos_driver_copy(ipc_cache_pages, offset, map, dst, length);
@@ -494,52 +165,151 @@ int16_t api_bulk_read(uint16_t offset, uint16_t dst, uint16_t length)
 }
 
 /**
- * Copy visible hot bytes to the current owner's cache range. Check context,
- * owner and both extents before passing the active DAT snapshot to the
- * preserving copy. Return EBUSY, EINVAL or the copied length.
+ * Copy visible hot bytes to the owner's cache range. Return EBUSY, EINVAL or
+ * the copied length, as api_bulk_read.
  */
 int16_t api_bulk_write(uint16_t offset, uint16_t src, uint16_t length)
 {
 	const uint8_t *map;
+
 	if (ipc_irq_active | ipc_bulk_open) {
 		return -KOS_EBUSY;
 	}
-	if (!ipc_cache_valid(offset, length) || !driver_side(src, length, &map) || map == 0) {
+	map = ipc_hot(src, length);
+	if (map == (const uint8_t *)0 || !ipc_cache_valid(offset, length)) {
 		return -KOS_EINVAL;
 	}
 	kos_driver_copy(map, src, ipc_cache_pages, offset, length);
 	return (int16_t)length;
 }
 
-
 /**
- * Copy endpoint-owned bulk offset bulk directly to OUT descriptor id at
- * offset. Return EBUSY in IRQ/span, EINVAL for unavailable
- * descriptor/direction/bulk/range, else length and increment copy counter.
- * Borrowed descriptor/map remain owned by outer capture; private copy stack
- * restores the predecessor mappings.
+ * Copy the owner's cache bytes at bulk straight into the OUT buffer of the
+ * request named by token, at offset. The caller pages come from the
+ * request's slot (the address's logical page and the next), never from the
+ * current map. Return length, EBUSY in an IRQ handler or font span, EINVAL
+ * for the token, direction, buffer or cache extent.
  */
-int16_t api_bulk_copy_out(uint8_t id, uint16_t offset, uint16_t bulk,
+int16_t kos_bulk_copy_out(uint16_t token, uint16_t offset, uint16_t bulk,
 			  uint16_t length)
 {
-	const struct ipc_desc *desc;
-	uint16_t caller_addr;
+	const struct ipc_slot_image *slot;
+	uint8_t map[9];
+	uint8_t page;
 
 	if (ipc_irq_active | ipc_bulk_open) {
 		return -KOS_EBUSY;
 	}
-	desc = desc_lookup(id);
-	if (desc == (struct ipc_desc *)0 || desc->dir != KOS_IPC_DESC_OUT ||
-	    !ipc_cache_valid(bulk, length) || offset > desc->length ||
-	    length > (uint16_t)(desc->length - offset)) {
+	slot = ipc_request_slot(token);
+	if (slot == (const struct ipc_slot_image *)0 ||
+	    (slot->dir & IPC_DIR_OUT) == 0u || !ipc_cache_valid(bulk, length) ||
+	    offset > slot->length || length > (uint16_t)(slot->length - offset)) {
 		return -KOS_EINVAL;
 	}
-	caller_addr = (uint16_t)(desc->addr + offset);
-	kos_driver_copy(ipc_cache_pages, bulk, desc->map, caller_addr,
+	page = (uint8_t)(slot->addr >> 13);
+	map[page] = slot->page0;
+	map[(uint8_t)(page + 1u)] = slot->page1;
+	kos_driver_copy(ipc_cache_pages, bulk, map, (uint16_t)(slot->addr + offset),
 			length);
-	++ipc_copy_window;
 	return (int16_t)length;
 }
+
+/* --- borrow (DESIGN §4.3) ------------------------------------------------ */
+
+/**
+ * Drop the borrow of the request running now and map its saved page back;
+ * an ancestor's borrow stays recorded. A borrow whose request already
+ * returned was cleared by ipc_retire (a peer return restored the caller's
+ * windows, and a user return leaves the undeclared window to the next
+ * mapper).
+ */
+static void ipc_borrow_drop(void)
+{
+	if (ipc_borrow_window != 0u &&
+	    (uint8_t)(ipc_borrow_index + 1u) == ipc_depth) {
+		if (ipc_borrow_window == 6u) {
+			kos_map_data6(borrow_saved);
+		} else {
+			kos_map_data5(borrow_saved);
+		}
+		ipc_borrow_window = 0u;
+	}
+}
+
+/**
+ * Map the caller page holding offset of the request's buffer into the DATA
+ * window the running endpoint does not declare (6, else 5) and return the
+ * window address, the run clamped to the buffer and that page in *len.
+ * NULL in an IRQ handler or font span, for a bad token, a direction the
+ * request does not grant, an empty run, an endpoint with both DATA windows,
+ * or while an ancestor request holds the borrow. A borrow of the running
+ * request is replaced.
+ *
+ * Implementation walkthrough:
+ * 1. Refuse the contexts and requests that cannot borrow.
+ * 2. Choose the window the endpoint leaves free.
+ * 3. Clamp, record the borrow, map the page and return its window address.
+ */
+uint8_t *kos_borrow(uint16_t token, uint16_t offset, uint16_t length,
+		    uint8_t dir, uint16_t *len)
+{
+	const struct ipc_slot_image *slot;
+	const struct ipc_ep_row *row;
+	uint16_t at;
+	uint16_t room;
+	uint8_t page;
+
+	/* Phase 1: context, ancestor borrow, token, direction, extent. */
+	if (ipc_irq_active | ipc_bulk_open) {
+		return (uint8_t *)0;
+	}
+	if (ipc_borrow_window != 0u &&
+	    (uint8_t)(ipc_borrow_index + 1u) < ipc_depth) {
+		return (uint8_t *)0;
+	}
+	slot = ipc_request_slot(token);
+	if (slot == (const struct ipc_slot_image *)0 || dir == 0u ||
+	    (slot->dir & dir) != dir || length == 0u || offset >= slot->length) {
+		return (uint8_t *)0;
+	}
+	/* Phase 2: the undeclared window. */
+	row = &ipc_ep[ipc_owner[ipc_depth - 1u]];
+	if (row->data5 != 0u && row->data6 != 0u) {
+		return (uint8_t *)0;
+	}
+	ipc_borrow_drop();
+	/* Phase 3: clamp to the buffer and to the caller page. */
+	if (length > (uint16_t)(slot->length - offset)) {
+		length = (uint16_t)(slot->length - offset);
+	}
+	at = (uint16_t)(slot->addr + offset);
+	room = (uint16_t)(KOS_DAT_PAGE_SIZE - (at & (KOS_DAT_PAGE_SIZE - 1u)));
+	if (length > room) {
+		length = room;
+	}
+	page = ((at ^ slot->addr) & 0xE000u) == 0u ? slot->page0 : slot->page1;
+	ipc_borrow_index = (uint8_t)(ipc_depth - 1u);
+	*len = length;
+	at &= (uint16_t)(KOS_DAT_PAGE_SIZE - 1u);
+	if (row->data6 == 0u) {
+		ipc_borrow_window = 6u;
+		borrow_saved = ((volatile const uint8_t *)KOS_DAT_SYSTEM)[6];
+		kos_map_data6(page);
+		return (uint8_t *)(0xC000u + at);
+	}
+	ipc_borrow_window = 5u;
+	borrow_saved = ((volatile const uint8_t *)KOS_DAT_SYSTEM)[5];
+	kos_map_data5(page);
+	return (uint8_t *)(0xA000u + at);
+}
+
+/** End the borrow and give its window back; a no-op without one. */
+void kos_borrow_release(void)
+{
+	ipc_borrow_drop();
+}
+
+/* --- console, IRQ and event callbacks ------------------------------------ */
 
 /**
  * Early-console SIO0/B control/status port binding; direct reads inspect
@@ -553,14 +323,11 @@ static __sfr __at KOS_SIO0B_DATA ipc_sio_data;
 
 /**
  * Attempt one common-resident early-console byte; bounded transmitter timeout
- * can silently drop it. No result, allocation or descriptor access;
- * independent of resident console ownership.
+ * can silently drop it. No result, allocation or buffer access; independent
+ * of resident console ownership.
  */
 void api_console_putc(uint8_t byte)
 {
-	/*
-	 * The early console path stays nucleus-owned and common-resident.
-	 */
 	early_console_putc((char)byte);
 }
 
@@ -584,8 +351,6 @@ int8_t api_console_getc(void)
 	return (int8_t)ipc_sio_data;
 }
 
-/* --- IRQ ownership: nucleus vectoring, driver handler ------------------- */
-
 /*
  * The trampoline is assembly (ipc_asm.asm), which reads the three tables
  * above: its path is the interrupt latency of every driver handler.
@@ -593,31 +358,29 @@ int8_t api_console_getc(void)
 extern void ipc_irq_trampoline(void *context);
 
 /**
- * Claim source with a handler in the current prepared CODE view and a borrowed context. Invalid
- * source/entry returns EINVAL, occupied source or executive refusal EBUSY.
- * Publish entry/context before executive claim; failed claim clears entry
- * only. Caller serializes ownership and keeps code/context resident; no
- * per-process cleanup.
+ * Claim source with a handler in the owner's CODE pair and a borrowed
+ * context. The handler's mapping is the owner image's CODE pair, the
+ * driver-state page and the extension page (else the manager page). No
+ * owner, an invalid source or entry returns EINVAL, an occupied source or
+ * executive refusal EBUSY. Publish entry/context before the executive
+ * claim; a failed claim clears the entry only.
  */
 int8_t api_irq_claim(uint8_t source, uint16_t handler,
 			    uint16_t context)
 {
-	uint16_t binding = 0u;
+	const struct ipc_ep_meta *owner = ipc_owner_meta();
+	uint16_t binding;
 	uint8_t *pages;
 	const struct kos_view *code;
 
-	if (ipc_call_depth != 0u) {
-		binding = ipc_call_owner[ipc_call_depth - 1u]->binding;
-	} else if (ipc_initializing != 0) {
-		binding = ipc_initializing->binding;
-	}
-	if (source >= IRQ_SOURCE_COUNT || binding == 0u ||
+	if (source >= IRQ_SOURCE_COUNT || owner == (const struct ipc_ep_meta *)0 ||
 	    handler < IPC_DRIVER_HOT_BASE || handler >= IPC_DRIVER_CODE_END) {
 		return (int8_t)(-KOS_EINVAL);
 	}
 	if (irq_handler_entry[source] != 0u) {
 		return (int8_t)(-KOS_EBUSY);
 	}
+	binding = owner->binding;
 	code = &sr_views[(uint8_t)binding >> 3];
 	pages = irq_handler_pages[source];
 	pages[0] = code->pages[0];
@@ -653,7 +416,7 @@ int8_t api_irq_release(uint8_t source)
 
 /**
  * Post sub through event engine using interrupted/foreground identity. Ignore
- * foreground posts inside a bulk span; IRQ posts may proceed because that span
+ * foreground posts inside a font span; IRQ posts may proceed because that span
  * belongs to interrupted code. Invalid subscription handling belongs to event
  * engine; no queue delivery occurs here.
  */
@@ -661,10 +424,6 @@ void api_event_post(uint16_t sub)
 {
 	uint8_t bank;
 
-	/*
-	 * The span's own driver may not post; a handler that interrupted a span posts
-	 * as from anywhere else (the span is not its state).
-	 */
 	if (ipc_bulk_open != 0u && ipc_irq_active == 0u) {
 		return;
 	}
@@ -673,32 +432,19 @@ void api_event_post(uint16_t sub)
 	kos_event_post(sub, bank);
 }
 
+/* --- font span ------------------------------------------------------------ */
+
 /**
- * Open one page-zero span or return EBUSY if already open. Publish open flag
- * before borrowing the active driver's low extent and saving prior mapping.
- * Internal caller owns IRQ/borrow exclusion and code/stack visibility; no
- * allocation or status from mapping primitive.
- *
- * Implementation walkthrough:
- * 1. Reject nested span before publishing any mapping state.
- * 2. Publish ownership before replacing page zero; fixed execution remains
- * visible.
+ * Open the font span: map the owner's font extent at system entry 0 and save
+ * the prior page. EBUSY in an IRQ handler, for an open span or an owner
+ * without a font extent. Fixed execution stays visible throughout.
  */
-int16_t ipc_bulk_map(void)
+int16_t api_bulk_map(void)
 {
-	/*
-	 * Phase 1 — Reject nested span before publishing any mapping state.
-	 */
-	if (ipc_bulk_open != 0u) {
-		return -KOS_EBUSY;
-	}
-	/*
-	 * Phase 2 — Publish ownership before replacing page zero; fixed execution
-	 * remains visible.
-	 */
-	if ((ipc_call_depth == 0u &&
-	     (ipc_initializing == 0 || ipc_initializing->bulk != IPC_BULK_FONT)) ||
-	    (ipc_call_depth != 0u && ipc_call_owner[ipc_call_depth - 1u]->bulk != IPC_BULK_FONT)) {
+	const struct ipc_ep_meta *owner = ipc_owner_meta();
+
+	if (ipc_irq_active | ipc_bulk_open ||
+	    owner == (const struct ipc_ep_meta *)0 || owner->bulk != IPC_BULK_FONT) {
 		return -KOS_EBUSY;
 	}
 	ipc_bulk_open = 1u;
@@ -707,130 +453,16 @@ int16_t ipc_bulk_map(void)
 }
 
 /**
- * If a span is open, restore saved entry 0 before clearing open flag; closed
- * span is a no-op. Fixed code/common or fixed stack and saved mapping remain
- * visible through restore. No IRQ state change or failure result.
- *
- * Implementation walkthrough:
- * 1. Leave closed spans untouched.
- * 2. Restore saved page zero before clearing ownership.
+ * If a span is open, restore saved entry 0 before clearing the open flag; a
+ * closed span is a no-op. No IRQ state change or failure result.
  */
 void ipc_bulk_unmap(void)
 {
-	/*
-	 * Phase 1 — Leave closed spans untouched.
-	 */
 	if (ipc_bulk_open == 0u) {
 		return;
 	}
-	/*
-	 * Phase 2 — Restore saved page zero before clearing ownership.
-	 */
 	(void)kos_system_page_zero_swap(ipc_bulk_saved);
 	ipc_bulk_open = 0u;
-}
-
-/**
- * Refuse IRQ or live borrow with EBUSY, then open page-zero bulk span. Caller
- * must end span before return; dispatch closes leaks and counts them. While
- * open caller frame/page-zero buffers are unavailable and restricted callbacks
- * refuse.
- */
-int16_t api_bulk_map(void)
-{
-	if (ipc_irq_active) {
-		return -KOS_EBUSY;
-	}
-	/*
-	 * A span replaces system entry 0, the alias a borrow lends.
-	 */
-	if (borrow_len != 0u) {
-		return -KOS_EBUSY;
-	}
-	return ipc_bulk_map();
-}
-
-/**
- * Lend nonzero descriptor subrange only from captured caller page 0 still
- * aliased at system entry 0. Reject IRQ/span/existing borrow and wrong
- * direction/identity/range. Clamp to descriptor/page boundary, publish single
- * borrow and write nonnull len only on success; return address or NULL. Borrow
- * lasts until release or taking dispatch returns; does not allocate/remap.
- *
- * Implementation walkthrough:
- * 1. Exclude incompatible lifetimes and validate descriptor
- * identity/direction.
- * 2. Clamp the lent run to descriptor and caller page zero.
- * 3. Commit one borrow only after every refusal check; release belongs to
- * dispatch.
- */
-uint8_t *api_borrow(uint8_t id, uint16_t offset, uint16_t length,
-		    uint8_t dir, uint16_t *len)
-{
-	const struct ipc_desc *desc;
-	uint16_t at;
-
-	/*
-	 * Phase 1 — Exclude incompatible lifetimes and validate descriptor
-	 * identity/direction.
-	 */
-	if (ipc_irq_active | ipc_bulk_open || borrow_len != 0u) {
-		return (uint8_t *)0;
-	}
-	desc = desc_lookup(id);
-	if (desc == (const struct ipc_desc *)0 || desc->dir != dir ||
-	    desc->latch == 0u || length == 0u || offset >= desc->length ||
-	    desc->latch != ((volatile const uint8_t *)KOS_DAT_SYSTEM)[0]) {
-		return (uint8_t *)0;
-	}
-	/*
-	 * Phase 2 — Clamp the lent run to descriptor and caller page zero.
-	 */
-	if (length > (uint16_t)(desc->length - offset)) {
-		length = (uint16_t)(desc->length - offset);
-	}
-	at = (uint16_t)(desc->addr + offset);
-	if (at < KOS_IPC_BORROW_BASE || at >= KOS_DAT_PAGE_SIZE) {
-		return (uint8_t *)0;
-	}
-	if (length > (uint16_t)(KOS_DAT_PAGE_SIZE - at)) {
-		length = (uint16_t)(KOS_DAT_PAGE_SIZE - at);
-	}
-	/*
-	 * Phase 3 — Commit one borrow only after every refusal check; release belongs
-	 * to dispatch.
-	 */
-	borrow_at = at;
-	borrow_len = length;
-	borrow_dir = dir;
-	borrow_depth = ipc_call_depth;
-	*len = length;
-	return (uint8_t *)at;
-}
-
-/**
- * Invalidate the single global borrow by clearing its length; no mapping
- * change, memory copy or owner check. Driver must stop using lent address
- * before release.
- */
-void api_borrow_release(void)
-{
-	borrow_len = 0u;
-}
-
-/**
- * Return addr when dir and entire addr/length lie within live borrow,
- * otherwise NULL. Zero length is accepted at its endpoint. Validation does not
- * extend borrow lifetime or grant ownership.
- */
-uint8_t *api_borrowed(uint16_t addr, uint16_t length, uint8_t dir)
-{
-	if (borrow_len != 0u && dir == borrow_dir && addr >= borrow_at &&
-	    length <= borrow_len &&
-	    (uint16_t)(addr - borrow_at) <= (uint16_t)(borrow_len - length)) {
-		return (uint8_t *)addr;
-	}
-	return (uint8_t *)0;
 }
 
 /**
@@ -839,10 +471,6 @@ uint8_t *api_borrowed(uint16_t addr, uint16_t length, uint8_t dir)
  * negotiation.
  */
 const struct driver_api ipc_api = {
-	api_call,
-	api_copy_in,
-	api_copy_out,
-	api_move,
 	api_bulk_read,
 	api_bulk_write,
 	api_console_putc,
@@ -853,15 +481,11 @@ const struct driver_api ipc_api = {
 	api_event_post,
 	api_bulk_map,
 	ipc_bulk_unmap,
-	api_bulk_copy_out,
-	api_borrow,
-	api_borrow_release,
-	api_borrowed,
 };
 
 /**
  * The bootstrap bundle lives in fixed nucleus data and stays visible while the
- * driver selects its prepared CODE and DATA.
+ * driver's CODE and DATA occupy windows 3-6.
  */
 static struct driver_boot driver_boot_bundle = {
 	&ipc_api,
@@ -869,21 +493,36 @@ static struct driver_boot driver_boot_bundle = {
 };
 
 /**
- * Preflight the full prepared binding before publishing the initializer's
- * ownership. Execute hardware boot with masked IRQs, then call init with
- * the borrowed fixed bootstrap bundle and caller IFF. Close any page-zero
- * span before unpublishing ownership and restoring predecessor scopes.
+ * Map the image of installed endpoint number (its row's CODE pair and
+ * declared DATA pages) through the comparing writers, run the hardware boot
+ * entry with IRQs masked and init with the bundle, close a span init left
+ * open, then map the saved windows 3-6 back.
+ *
+ * Implementation walkthrough:
+ * 1. Save the system mirror's windows 3-6 and map the image.
+ * 2. Publish the initializing owner, run boot and init.
+ * 3. Close a leaked span, unpublish and restore windows 3-6.
  */
-int ipc_driver_initialize(const struct ipc_endpoint_record *driver,
-			  uint16_t boot_entry, uint16_t init_entry)
+int ipc_driver_initialize(uint8_t number, uint16_t boot_entry,
+			  uint16_t init_entry)
 {
-	uint32_t scope = ipc_sr_enter(driver->binding);
+	const struct ipc_ep_row *row = &ipc_ep[number];
+	const uint8_t *mirror = (const uint8_t *)KOS_DAT_SYSTEM;
+	uint16_t code = (uint16_t)mirror[3] | ((uint16_t)mirror[4] << 8);
+	uint8_t data5 = mirror[5];
+	uint8_t data6 = mirror[6];
 	uint8_t status = 0u;
 
-	if (((uint8_t)scope & 0x80u) != 0u) {
-		return -(int16_t)((uint8_t)scope & 0x7Fu);
+	/* Phase 1: the image's windows. */
+	kos_map_code((uint16_t)row->code3 | ((uint16_t)row->code4 << 8));
+	if (row->data5 != 0u) {
+		kos_map_data5(row->data5);
 	}
-	ipc_initializing = driver;
+	if (row->data6 != 0u) {
+		kos_map_data6(row->data6);
+	}
+	/* Phase 2: boot and init. */
+	ipc_initializing = number;
 	if (boot_entry != 0xFFFFu) {
 		uint8_t token = irq_arch_lock();
 
@@ -893,8 +532,11 @@ int ipc_driver_initialize(const struct ipc_endpoint_record *driver,
 	if (init_entry != 0xFFFFu) {
 		status = ((uint8_t (*)(const struct driver_boot *))init_entry)(&driver_boot_bundle);
 	}
+	/* Phase 3: restore. */
 	ipc_bulk_unmap();
-	ipc_initializing = 0;
-	ipc_sr_leave(scope);
+	ipc_initializing = 0u;
+	kos_map_code(code);
+	kos_map_data5(data5);
+	kos_map_data6(data6);
 	return status == 0u ? 0 : -KOS_EIO;
 }

@@ -6,11 +6,11 @@
  * coarse path. It owns the card's reset and a batched write, and keeps no copy
  * of the chips' registers: a program holding the device exclusively may write
  * them directly, so every reset has to recover from any register state.
- * KSOUND_OP_INFO the card description, descriptor-less; KSOUND_OP_WRITE
- * {target, value} pairs through a 64-byte DRIVER_IO buffer, validated in full
- * before the first OUT; KSOUND_OP_RESET the reset routine. KOS_OP_ACQUIRE
- * takes the exclusive hold (a second one is -KOS_EBUSY) and resets the card;
- * KOS_OP_RELEASE with arg1 != 0 ends a hold and resets it. WRITE and RESET are
+ * KSOUND_OP_INFO the card description into an OUT buffer; KSOUND_OP_WRITE
+ * {target, value} pairs from an IN buffer through a 64-byte DRIVER_IO batch,
+ * validated in full before the first OUT; KSOUND_OP_RESET the reset routine.
+ * KOS_OP_ACQUIRE takes the exclusive hold (a second one is -KOS_EBUSY) and
+ * resets the card; KOS_OP_RELEASE with DE != 0 ends a hold and resets it. WRITE and RESET are
  * served on any handle. sound_io.asm owns every port access: the reset and the
  * write loop. The image links no multiply or divide runtime.
  */
@@ -23,13 +23,8 @@
 #include "hardware.h"
 
 extern void sound_io_reset(void);
-extern int16_t sound_io_write_sequence(uint8_t desc, uint16_t length);
+extern int16_t sound_io_write_sequence(uint16_t token, uint16_t length);
 
-/**
- * Driver-owned borrowed fixed bootstrap API pointer, initialized before
- * dispatch/IRQ use and retained for image lifetime.
- */
-const struct driver_api *sound_driver_api;
 /**
  * Driver-owned single exclusive-hold flag; acquire resets before set,
  * exclusive release clears/resets. Ordinary write/reset remain served.
@@ -37,11 +32,11 @@ const struct driver_api *sound_driver_api;
 static uint8_t sound_exclusive;
 
 /**
- * KSOUND_OP_INFO's 24-byte reply payload (struct ksound_info): version, the
- * three capabilities, four PSGs at E0h-E3h, the DAC at E4h, the 3,579,545 Hz
- * PSG clock little-endian, and zero reserved bytes.
+ * KSOUND_OP_INFO's 24-byte record (struct ksound_info): version, the three
+ * capabilities, four PSGs at E0h-E3h, the DAC at E4h, the 3,579,545 Hz PSG
+ * clock little-endian, and zero reserved bytes.
  */
-static const uint8_t sound_info_record[KOS_IPC_PAYLOAD_SIZE] = {
+static const uint8_t sound_info_record[sizeof(struct ksound_info)] = {
 	KSOUND_INFO_VERSION,
 	(uint8_t)(KSOUND_CAP_DIRECT_IO | KSOUND_CAP_BATCH_WRITE |
 		  KSOUND_CAP_DAC),
@@ -59,57 +54,33 @@ static const uint8_t sound_info_record[KOS_IPC_PAYLOAD_SIZE] = {
 };
 
 /**
- * Copy immutable 24-byte sound hardware record to borrowed frame payload and
- * return 0. No port access or ownership change.
+ * Channel-call handler (the generated shim's body). INFO copies the 24-byte
+ * record to an OUT buffer of at least that size; WRITE streams the IN
+ * buffer's {target, value} pairs (nonzero even length), validated in full
+ * before the first OUT; RESET silences the card. ACQUIRE is EBUSY while held,
+ * otherwise resets before publishing the hold; RELEASE with DE != 0 (an
+ * exclusive end) clears the hold and resets. Anything else is EINVAL.
+ * Ordinary WRITE/RESET are served while held; no per-caller identity check.
  */
-static int16_t sound_info(struct kos_ipc_frame *frame)
+int16_t sound_driver_dispatch(struct kos_request *r)
 {
-	const uint8_t *src = sound_info_record;
-	uint8_t *dst = frame->payload;
-	uint8_t left = KOS_IPC_PAYLOAD_SIZE;
+	uint16_t length = KOS_REQ_LENGTH(r);
 
-	do {
-		*dst = *src;
-		++dst;
-		++src;
-	} while (--left != 0u);
-	return 0;
-}
-
-/**
- * Require live descriptor and nonzero even byte length arg1, then execute
- * target/value sequence. Return EINVAL malformed or assembly result. Whole
- * stream targets are validated before output; caller descriptor remains
- * borrowed for two passes.
- */
-static int16_t sound_write(struct kos_ipc_frame *frame)
-{
-	uint16_t length = frame->arg1;
-
-	if (frame->desc == KOS_IPC_DESC_NONE || length == 0u ||
-	    (length & 1u) != 0u) {
-		return (int16_t)-KOS_EINVAL;
-	}
-	return sound_io_write_sequence(frame->desc, length);
-}
-
-/**
- * Reject nonzero flags/unknown op with EINVAL. INFO copies record, WRITE
- * validates/streams pairs, RESET silences hardware. Acquire EBUSY if held,
- * otherwise reset before publishing hold; only exclusive release clears
- * hold/resets. Ordinary WRITE/RESET are served even while held; no per-caller
- * identity check.
- */
-int16_t sound_driver_dispatch(struct kos_ipc_frame *frame)
-{
-	if (frame->flags != 0u) {
-		return (int16_t)-KOS_EINVAL;
-	}
-	switch (frame->op) {
+	switch (r->op) {
 	case KSOUND_OP_INFO:
-		return sound_info(frame);
+		if ((KOS_REQ_DIR(r) & KOS_IPC_DIR_OUT) == 0u ||
+		    length < sizeof(sound_info_record)) {
+			return (int16_t)-KOS_EINVAL;
+		}
+		length = kos_copy_out(r->token, 0u, sound_info_record,
+				      sizeof(sound_info_record));
+		return (int16_t)length < 0 ? (int16_t)length : 0;
 	case KSOUND_OP_WRITE:
-		return sound_write(frame);
+		if ((KOS_REQ_DIR(r) & KOS_IPC_DIR_IN) == 0u || length == 0u ||
+		    (length & 1u) != 0u) {
+			return (int16_t)-KOS_EINVAL;
+		}
+		return sound_io_write_sequence(r->token, length);
 	case KSOUND_OP_RESET:
 		sound_io_reset();
 		return 0;
@@ -129,7 +100,7 @@ int16_t sound_driver_dispatch(struct kos_ipc_frame *frame)
 		 * Only the exclusive hold's end resets the card; an ordinary handle going
 		 * away changes nothing the driver owns.
 		 */
-		if (frame->arg1 != 0u) {
+		if (r->de != 0u) {
 			sound_exclusive = 0u;
 			sound_io_reset();
 		}
@@ -140,12 +111,12 @@ int16_t sound_driver_dispatch(struct kos_ipc_frame *frame)
 }
 
 /**
- * Borrow boot API, reset all PSGs/DAC and return 0. Caller holds serialized
- * boot/device ownership; no IRQ claim or allocation.
+ * Reset all PSGs/DAC and return 0. Caller holds serialized boot/device
+ * ownership; no IRQ claim or allocation.
  */
 uint8_t sound_driver_init(const struct driver_boot *boot)
 {
-	sound_driver_api = boot->api;
+	(void)boot;
 	sound_io_reset();
 	return 0u;
 }

@@ -48,6 +48,11 @@ CONSOLE_DRIVER_FAILED = b"console: driver failed\r\n"
 # The init-status refusal: the image loaded, its init
 # returned non-zero, and the loader's failure line names it.
 LOADER_INVALID = b"driver loader: init_fail.mod: invalid\r\n"
+# One endpoint row's size, from the shared channel-core layout.
+with open(os.path.join(ROOT, "kernel", "ipc", "ipc_layout.h")) as _layout:
+    IPC_EP_SIZE = next(int(line.split()[2].rstrip("u"), 0)
+                       for line in _layout
+                       if line.startswith("#define IPC_EP_SIZE "))
 
 
 class SerialBase(ConsoleReplayBase):
@@ -60,14 +65,17 @@ class SerialBase(ConsoleReplayBase):
     HOST_SYNC = b"\xaa\x55"
 
     def assert_driver_set(self, z, selected, installed):
-        """Read back the installed host slots for this checked link."""
+        """Read back the installed endpoint rows for this checked link: a
+        row is installed when its CODE3 page (byte 0 of the IPC_EP_SIZE-byte
+        row) is nonzero."""
         self.assertEqual(self.checked_link["driver_order"], list(selected))
-        slots = self.syms["_ipc_host_slot"]
+        rows = self.syms["_ipc_ep"]
         for name in selected:
             for endpoint in self.checked_link["drivers"][name]["endpoints"]:
                 with self.subTest(driver=name, endpoint=endpoint["number"]):
-                    slot, = self.nucleus_bytes(z, slots + endpoint["number"], 1)
-                    self.assertEqual(bool(slot), name in installed)
+                    code3, = self.nucleus_bytes(
+                        z, rows + IPC_EP_SIZE * endpoint["number"], 1)
+                    self.assertEqual(bool(code3), name in installed)
 
     def run_to_halt(self, z):
         launcher = self.syms["_kernel_boot_launcher"] & 0xFFFF

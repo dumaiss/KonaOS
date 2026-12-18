@@ -7,9 +7,10 @@
  * nucleus the vectoring (the claim runs here, in the runtime driver domain
  * where the bootstrap interface is visible); boot timer_boot.c: the one-time
  * channel programming, which runs through the boot-domain entry and is never
- * needed again. Both operations are descriptor-less: the reply carries the
- * count (NOW) or the clock constants (INFO) as protocol payload. A failed
- * claim would leave the clock dead, so the init refuses the image.
+ * needed again. The handler is C ("abi": "c", drivers/include/driver.h): NOW
+ * replies the count in DE/BC, INFO copies the clock constants to the
+ * request's OUT buffer, EVENT takes the period in DE/HL. A failed claim would
+ * leave the clock dead, so the init refuses the image.
  */
 
 #include "kos/errno.h"
@@ -31,68 +32,61 @@ extern void timer_event_release(void);
 const struct driver_api *timer_driver_api;
 
 /**
- * Encode value as four little-endian bytes at caller-prevalidated frame
- * payload offset at. Borrowed frame is writable; no bounds check.
+ * The INFO reply (KTIMER_INFO_SIZE bytes): counts per 10 s, then counts per
+ * tick, both little-endian u32.
  */
-static void timer_put_u32(struct kos_ipc_frame *frame, uint8_t at,
-			  uint32_t value)
-{
-	frame->payload[at] = (uint8_t)(value & 0xFFu);
-	frame->payload[at + 1u] = (uint8_t)((value >> 8) & 0xFFu);
-	frame->payload[at + 2u] = (uint8_t)((value >> 16) & 0xFFu);
-	frame->payload[at + 3u] = (uint8_t)((value >> 24) & 0xFFu);
-}
+static const uint32_t timer_info[2] = {
+	KOS_TIMER_COUNTS_PER_10S, KOS_TIMER_COUNTS_PER_TICK
+};
 
 /**
- * Decode four readable little-endian frame payload bytes at
- * caller-prevalidated at. No mutation or bounds check.
- */
-static uint32_t timer_get_u32(struct kos_ipc_frame *frame, uint8_t at)
-{
-	return (uint32_t)frame->payload[at] |
-	       ((uint32_t)frame->payload[at + 1u] << 8) |
-	       ((uint32_t)frame->payload[at + 2u] << 16) |
-	       ((uint32_t)frame->payload[at + 3u] << 24);
-}
-
-/**
- * Serve NOW/INFO payloads, EVENT arm and single subscription lifecycle on
- * borrowed frame. Duplicate subscription EBUSY; acquire ENOTSUP; unknown
- * EINVAL. RELEASE stops event source regardless of object. Frame storage is
- * not retained and tick clock remains shared.
+ * Serve NOW (reply DE/BC = the count, low word first), INFO (the clock
+ * constants to the OUT buffer), EVENT (period = DE | HL << 16) and the
+ * single subscription lifecycle. Duplicate subscription EBUSY; acquire
+ * ENOTSUP; unknown operation or an INFO buffer that is not OUT and at least
+ * KTIMER_INFO_SIZE bytes EINVAL. RELEASE stops the event source regardless
+ * of object. The tick clock remains shared.
  *
  * Implementation walkthrough:
- * 1. Decode descriptor-less clock versus event protocol.
+ * 1. Serve the clock and event protocol.
  * 2. Enforce single subscription before state mutation.
  * 3. Stop event source on release; shared clock rejects exclusive takeover.
  */
-int16_t timer_driver_dispatch(struct kos_ipc_frame *frame)
+int16_t timer_driver_dispatch(struct kos_request *r)
 {
+	uint32_t now;
+	int16_t copied;
+
 	/*
-	 * Phase 1 — Decode descriptor-less clock versus event protocol.
+	 * Phase 1 — Serve the clock and event protocol.
 	 */
-	switch (frame->op) {
+	switch (r->op) {
 	case KTIMER_OP_NOW:
-		timer_put_u32(frame, 0u, timer_counts_now());
+		now = timer_counts_now();
+		r->reply_de = (uint16_t)now;
+		r->reply_bc = (uint16_t)(now >> 16);
 		return 0;
 	case KTIMER_OP_INFO:
-		timer_put_u32(frame, 0u, KOS_TIMER_COUNTS_PER_10S);
-		timer_put_u32(frame, 4u, KOS_TIMER_COUNTS_PER_TICK);
-		return 0;
+		if ((KOS_REQ_DIR(r) & KOS_IPC_DIR_OUT) == 0u ||
+		    KOS_REQ_LENGTH(r) < KTIMER_INFO_SIZE) {
+			return (int16_t)-KOS_EINVAL;
+		}
+		copied = kos_copy_out(r->token, 0u, timer_info, KTIMER_INFO_SIZE);
+		return copied < 0 ? copied : 0;
 	case KTIMER_OP_EVENT:
-		return (int16_t)timer_event_arm(timer_get_u32(frame, 0u));
+		return (int16_t)timer_event_arm((uint32_t)r->de | ((uint32_t)r->hl << 16));
 	/*
 	 * Phase 2 — Enforce single subscription before state mutation.
 	 */
 	case KOS_OP_SUBSCRIBE:
 		/*
-		 * arg0 = the subscription id, 0 when it went away. One event source: a
+		 * DE = the subscription id, 0 when it went away. One event source: a
 		 * second subscriber is refused.
 		 */
-		if (frame->arg0 != 0u && timer_event_subscribed() != 0u) {
+		if (r->de != 0u && timer_event_subscribed() != 0u) {
 			return (int16_t)-KOS_EBUSY;
 		}
-		timer_event_subscribe(frame->arg0);
+		timer_event_subscribe((uint8_t)r->de);
 		return 0;
 	/*
 	 * Phase 3 — Stop event source on release; shared clock rejects exclusive

@@ -241,6 +241,12 @@ def load_driver(path, driver_id):
         for field in ("release", "events"):
             if field in endpoint and type(endpoint[field]) is not bool:
                 raise SystemError(f"{path}: endpoints[{index}].{field} must be a boolean")
+        # Every endpoint is a channel-call handler (drivers/include/driver.h):
+        # an assembly handler ("register") or a C body behind a generated
+        # shim ("c").  There is no frame dispatch.
+        if endpoint.get("abi") not in modpack.ENDPOINT_ABIS:
+            raise SystemError(f"{path}: endpoints[{index}].abi must be one of "
+                              f"{', '.join(modpack.ENDPOINT_ABIS)}")
     for index, entry in enumerate(manifest.get("depends", [])):
         if not isinstance(entry, str):
             raise SystemError("%s: depends[%d] must be a string like "

@@ -33,15 +33,16 @@ void sio0b_setup(void);
 void sio0b_restore(void);
 
 /**
- * Serve visible serial frame. During exclusive hold no ordinary data op
- * touches ports: count dropped output, GETC EAGAIN, POLL/READ 0. INFO fills
- * ports/baud; acquire returns EBUSY or owns hold; exclusive release restores
- * channel/drains FIFO. Unknown op EINVAL; ordinary release is a no-op.
+ * Channel-call handler (the generated shim's body). During exclusive hold no
+ * ordinary data op touches ports: count dropped output, GETC EAGAIN,
+ * POLL/READ 0. INFO copies ports/baud to an OUT buffer; acquire returns EBUSY
+ * or owns hold; exclusive release (DE != 0) restores channel/drains FIFO.
+ * Unknown op EINVAL; ordinary release is a no-op.
  */
-int16_t sio_driver_dispatch(struct kos_ipc_frame *frame);
+int16_t sio_driver_dispatch(struct kos_request *r);
 /**
- * Borrow nonnull boot API and initialize stage address; return 0. Hardware
- * setup belongs to boot segment; no IRQ or allocation.
+ * Nothing to set up at runtime; return 0. Hardware setup belongs to the boot
+ * segment; no IRQ or allocation.
  */
 uint8_t sio_driver_init(const struct driver_boot *boot);
 

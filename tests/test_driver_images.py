@@ -7,7 +7,7 @@ from tools import modpack, pack_image, romfspack
 
 ROOT = Path(__file__).resolve().parent.parent
 SYSTEMS = (("build", "production"), ("build-fs-selftest", "fs"),
-           ("build-ns-selftest", "ns"), ("build-ipc-selftest", "ipc"))
+           ("build-ns-selftest", "ns"))
 
 
 class TestCheckedDriverImages(unittest.TestCase):

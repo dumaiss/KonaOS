@@ -1,12 +1,9 @@
 /*
- * KonaOS kernel-private IPC interface (kernel/ipc). The substrate itself is
- * fixed-core code: the endpoint table, the call machinery, the descriptor
- * table, the copy resolvers and the IRQ trampoline all execute, and are
- * touched, while prepared driver CODE and DATA are exposed. This header declares only
- * what the service syscall bodies and the fixed assembly primitives
- * expose. Descriptors retain the syscall gate's saved page-zero identity and
- * the caller's current page list, including its open views. Fixed nucleus
- * state remains visible while entries 3-6 are remapped.
+ * KonaOS kernel-private driver interface (kernel/ipc): endpoint install,
+ * driver init and the fixed services behind drivers/include/driver.h.  The
+ * channel-call core itself is kernel/ipc/ipc_call.asm (kernel/ipc/
+ * ipc_core.h).  Everything here is fixed nucleus code and data, visible
+ * while driver CODE and DATA occupy windows 3-6.
  */
 
 #ifndef KONAOS_KERNEL_IPC_IPC_H
@@ -19,9 +16,15 @@
 #include "driver.h"
 #include "kernel/ipc/ipc_core.h"
 
+/* Driver windows: CODE pairs and handlers lie in 6000h-9FFFh; hot driver
+ * memory (CODE and both DATA windows) in 6000h-DFFFh. */
+#define IPC_DRIVER_HOT_BASE 0x6000u
+#define IPC_DRIVER_CODE_END 0xA000u
+#define IPC_DRIVER_HOT_END  0xE000u
+
 /**
- * Driver endpoint consumed by serialized boot. Binding holds the pinned CODE
- * ID and required canonical DATA apertures. Bulk names an owned extent.
+ * One checked MOD endpoint on its way to install: the endpoint fields and
+ * the image's binding (CODE view ID | IPC_DATA_* bits) and bulk extent.
  */
 struct ipc_endpoint_record {
 	uint8_t class;
@@ -35,7 +38,30 @@ struct ipc_endpoint_record {
 	uint16_t bulk_size;
 };
 
-/** Install the checked record during boot or return negative errno. */
+/**
+ * What the nucleus keeps per installed driver endpoint besides its channel-
+ * call row: the dependency key (class, instance) and the image's binding
+ * and bulk extent, which the owner-scoped services (bulk, IRQ claim, font
+ * span) read.  Indexed by endpoint number (1..MOD_MAX_IMAGES).
+ */
+struct ipc_ep_meta {
+	uint8_t class;
+	uint8_t instance;
+	uint8_t bulk;
+	uint16_t binding;
+	uint16_t bulk_size;
+};
+
+/* Endpoint numbers are 1..12 (MOD_MAX_IMAGES); row 0 is never installed. */
+#define IPC_EP_META_ROWS 13u
+extern struct ipc_ep_meta ipc_ep_meta[IPC_EP_META_ROWS];
+
+/**
+ * Install a checked register-ABI endpoint during boot: fill its metadata and
+ * publish its channel-call endpoint row.  Returns 0, -ENOSPC for a number
+ * out of range or already installed, -EINVAL for a record without
+ * MOD_EP_REGISTER, an invalid entry or binding, or an unbacked bulk extent.
+ */
 int8_t ipc_install_endpoint(const struct ipc_endpoint_record *record);
 
 /**
@@ -58,21 +84,15 @@ extern uint8_t kos_driver_deps[KOS_IPC_DRIVER_MAX_DEPS];
 uint8_t ipc_driver_binding_valid(uint16_t entry, uint16_t binding);
 
 /**
- * Run optional boot and init entries with their prepared driver views and
- * the caller's stable boot stack. The boot entry runs with IRQs masked.
- * Init borrows the fixed API/dependency bundle and may use its owned extent.
- * Restore views and IFF on return. FFFFh denotes an absent entry.
+ * Run an image's optional boot and init entries with its CODE pair and
+ * declared DATA pages mapped at windows 3-6 (through the comparing writers)
+ * on the caller's stable boot stack; number is one of the image's installed
+ * endpoints, which owns the bulk, IRQ and font services meanwhile.  The boot
+ * entry runs with IRQs masked; init receives the fixed API/dependency
+ * bundle.  Windows 3-6 and IFF are restored on return.  FFFFh denotes an
+ * absent entry.  Returns 0, -EIO for an init that refused.
  */
-int ipc_driver_initialize(const struct ipc_endpoint_record *driver,
-			  uint16_t boot_entry, uint16_t init_entry);
-
-/*
- * A driver endpoint record whose version byte has this bit set declares a
- * register-ABI handler (kernel/ipc/ipc_call.asm): install also fills its
- * channel-call endpoint row, so channels and peer calls reach it.  A record
- * without the bit keeps only the driver callback row; a channel or peer call
- * naming it is refused with ENODEV at admission.
- */
-#define IPC_EP_VERSION_REGISTER 0x80u
+int ipc_driver_initialize(uint8_t number, uint16_t boot_entry,
+			  uint16_t init_entry);
 
 #endif /* KONAOS_KERNEL_IPC_IPC_H */

@@ -30,8 +30,8 @@ CF_BYTES       = 9
 CF_FILES       = 8		; IOCFAT_CACHE_FILES
 CF_PATH        = 128		; IOCFAT_CACHE_PATH
 CF_PATHS_AT_HI = 0x40		; IOCFAT_CACHE_PATHS_AT = 4000h
-API_BULK_READ  = 8		; struct driver_api
-API_BULK_WRITE = 10
+API_BULK_READ  = 0		; struct driver_api
+API_BULK_WRITE = 2
 
 	.area _DRIVER_STATE
 cf_length:

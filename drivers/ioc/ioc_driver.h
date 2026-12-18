@@ -86,17 +86,22 @@ uint16_t ioc_status(void *state);
 void ioc_boot_entry(void);
 
 /**
- * Route visible IOC frame to command/reply/bulk/status/readiness/combined
- * read; default invokes RT lifecycle decoder, which refuses unsupported op.
- * Return helper status/count unchanged; transport and controller statuses
- * remain distinct. Caller owns descriptor/frame lifetime.
+ * Channel-call handler (the generated shim's body): command/reply, bulk,
+ * status, readiness and combined read; anything else goes to the RT lifecycle
+ * decoder, which refuses unsupported ops. Transport and controller statuses
+ * remain distinct.
  */
-int16_t ioc_driver_dispatch(struct kos_ipc_frame *frame);
+int16_t ioc_driver_dispatch(struct kos_request *r);
 /**
- * Borrow API and initialize stage/optional phase addresses, then attempt
- * bounded LINK_SYNC. Return 0 even when link unavailable; readiness snapshot
- * reflects init probe, not every subsequent recovery. Required malformed
- * dependencies are handled by clients/packer, no IRQ claim.
+ * Execute one command exchange (type in the low byte of type_length, DATA
+ * length in the high byte, DATA at data) into the staged reply frame. Return 0
+ * or a transport error. Shared by the handler and ioc_io.asm.
+ */
+int16_t ioc_driver_command(uint16_t type_length, const uint8_t *data);
+/**
+ * Initialize stage/optional phase addresses, then attempt bounded LINK_SYNC.
+ * Return 0 even when link unavailable; readiness snapshot reflects init
+ * probe, not every subsequent recovery. No IRQ claim.
  */
 uint8_t ioc_driver_init(const struct driver_boot *boot);
 
@@ -110,8 +115,8 @@ extern struct ioc_state ioc_state;
 #if KOS_IOC_PHASES
 /*
  * Read-path phase instrument (drivers/include/ioc_phases.h): the IOC driver's
- * own table and its address, which is published in the KIOC_OP_COMMAND reply's
- * payload[5..6] so the IOC-FAT driver can follow it. The bulk receive's three
+ * own table and its address, which follows the staged reply frame (bytes 29-30)
+ * so the IOC-FAT driver can follow it. The bulk receive's three
  * stamps are inline assembly in ioc_io.asm, and their validity bits are set by
  * ioc.c once a transfer has validated. Nothing here exists outside a
  * measurement build.

@@ -287,12 +287,12 @@ int v9958_char_putc(void *state, char ch);
  */
 int v9958_char_write(void *state, const char *buf, uint16_t len);
 /**
- * Private-stack/sprite transaction for nonnull frame already validated against
- * immutable descriptor. Worker may return EINVAL after partial VRAM mutation;
+ * Private-stack/sprite transaction for a request whose IN buffer was already
+ * validated (v9958_render_validate) and stays immutable. Worker may return EINVAL after partial VRAM mutation;
  * wrapper always synchronizes/clears render flag and restores caller stack. No
  * nested renderer entry permitted.
  */
-int v9958_render_transaction(struct kos_ipc_frame *frame);
+int v9958_render_transaction(struct kos_request *r);
 
 /**
  * Singleton permanent terminal/display state shared by C and assembly.
@@ -454,14 +454,14 @@ void v9958_render_scroll(uint8_t top, uint8_t height, uint8_t direction,
  */
 void v9958_render_finish_worker(void);
 /**
- * Second pass of prevalidated immutable descriptor stream on renderer private
+ * Second pass of prevalidated immutable buffer stream on renderer private
  * stack. Hold counts dropped length; otherwise mark render_active, apply
  * TEXT/INVERT/SCROLL/STATE records and return length. Late copy failure
  * returns EINVAL after partial VRAM/state mutation; assembly wrapper always
- * invokes finish cleanup unless exclusive hold skips it. Descriptor contents
+ * invokes finish cleanup unless exclusive hold skips it. Buffer contents
  * must remain unchanged between passes.
  */
-int v9958_driver_render_worker(struct kos_ipc_frame *frame);
+int v9958_driver_render_worker(struct kos_request *r);
 
 /*
  * Internal result convention of the bring-up chain.
@@ -524,16 +524,22 @@ void v9958_expand_init(void);
 void v9958_boot_entry(void);
 
 /**
- * Serve visible VIDEO frame through terminal/native/render/pointer/info paths
- * and exclusive lifecycle. Claim VDP IRQ before publishing hold; release
+ * Channel-call handler (the generated shim's body): terminal/native/render/
+ * pointer/info paths and exclusive lifecycle. Claim VDP IRQ before publishing hold; release
  * clears software hold/sub/status then resets display before releasing claim
  * (release status ignored). Return helper errors/count, EBUSY duplicate/claim
  * refusal, EINVAL unknown/malformed render. No provider unload or rollback of
  * partial VRAM changes.
  */
-int16_t v9958_driver_dispatch(struct kos_ipc_frame *frame);
+int16_t v9958_driver_dispatch(struct kos_request *r);
 /**
- * Borrow boot API, initialize relocated batch pointers, build mapped expansion
+ * Claim the VDP frame interrupt for v9958_vblank_irq. Return 0, or the
+ * executive's refusal.
+ */
+int8_t v9958_vblank_claim(void);
+/**
+ * Borrow boot API (IRQ, event and font-span callbacks), initialize the
+ * relocated batch pointer, build mapped expansion
  * pages and return 0. bulk_map failure is ignored by expansion helper;
  * loader/domain and serialized nonborrow context are required. Display
  * bring-up belongs to boot entry.

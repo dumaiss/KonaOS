@@ -11,7 +11,8 @@
       "dispatch": "v9958_driver_dispatch",
       "flags": 0,
       "release": true,
-      "events": true
+      "events": true,
+      "abi": "c"
     }
   ],
   "publishes": [

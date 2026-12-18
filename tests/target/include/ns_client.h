@@ -11,8 +11,9 @@
 #define KONAOS_TARGET_NS_CLIENT_H
 
 /* Buffer word: bits 0-12 length, bits 14-15 direction. */
-#define NS_DIR_IN  1u
-#define NS_DIR_OUT 2u
+#define NS_DIR_IN    1u
+#define NS_DIR_OUT   2u
+#define NS_DIR_INOUT 3u
 #define NS_WORD(dir, length) ((unsigned int)(((unsigned int)(dir) << 14) | (length)))
 
 /* The startup block's standard channel handles (abi/kos/process.h). */
@@ -37,6 +38,11 @@ struct ns_msg {
 };
 
 int ns_call(unsigned char handle, struct ns_msg *msg);
+/* IX and IY as the last ns_call's RST 20h returned them. */
+extern unsigned int ns_after_ix;
+extern unsigned int ns_after_iy;
+/* 1 when the last ns_call returned carry (a structural refusal), else 0. */
+extern unsigned char ns_after_carry;
 int ns_syscall(unsigned char number, void *block);
 void ns_putc(char c);
 

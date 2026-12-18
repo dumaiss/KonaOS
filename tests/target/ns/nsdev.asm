@@ -25,6 +25,7 @@
 
 	.globl _nsdev_dispatch
 	.globl _nsdev_init
+	.globl _nsdev_c_self
 
 NS_OP_PING      = 0
 NS_OP_WHOAMI    = 1
@@ -150,10 +151,11 @@ _nsdev_dispatch::
 ; ----------------------------------------------------------------------
 ; Routine: _nsdev_init
 ; Purpose:
-;   Driver activation: clear the counters.  uint8_t nsdev_init(const
-;   struct driver_boot *boot) under sdcccall(1).
+;   Driver activation: keep the C endpoint's own number (the image's one
+;   dependency, boot->deps[0], for NS_C_OP_NEST) and clear the counters.
+;   uint8_t nsdev_init(const struct driver_boot *boot) under sdcccall(1).
 ; Entry:
-;   HL = boot record (unused); driver state mapped.
+;   HL = boot record {api, deps}; driver state mapped.
 ; Exit:
 ;   A = 0 (ready).
 ; Clobbers:
@@ -162,6 +164,14 @@ _nsdev_dispatch::
 ;   None; no DAT write; IFF unchanged.
 ; ----------------------------------------------------------------------
 _nsdev_init::
+	inc	hl
+	inc	hl
+	ld	a,(hl)
+	inc	hl
+	ld	h,(hl)
+	ld	l,a			; HL = boot->deps
+	ld	a,(hl)
+	ld	(_nsdev_c_self),a
 	ld	hl,#nsdev_calls
 	ld	b,#nsdev_end - nsdev_calls
 	xor	a

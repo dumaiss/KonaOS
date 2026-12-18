@@ -4,6 +4,8 @@
   "drivers": [
     "sio",
     "console-serial",
+    "ioc",
+    "iocfat",
     "tests/ns/manifests/nsdev"
   ],
   "boot": "/system/ns.exe",

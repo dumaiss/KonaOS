@@ -6,9 +6,7 @@
 #include "kos.h"
 
 #include "kos/protocol.h"
-
-#define console_handle() KOS_HANDLE_STDOUT
-#define console_input_handle() KOS_HANDLE_STDIN
+#include "kos_internal.h"
 
 /* One output buffer per program: a screen line's worth, and a descriptor
  * well inside the 4,096 bytes the protocol allows. */
@@ -34,25 +32,24 @@ static unsigned int console_len;
 void (*kos_stream_flush)(void);
 
 /**
- * Send one IN descriptor through the standard stdout handle, setting WRITE
- * length/offset. Caller owns readable bytes until synchronous reply; return
- * signed call result. Uses shared IPC marshaling; no retry of a short provider
- * write.
+ * Send len bytes (1..4096) as one console WRITE on the standard output
+ * channel, the bytes as the request's IN buffer. Caller owns the bytes until
+ * the synchronous reply; return the bytes written or a negative error. No
+ * retry of a short provider write.
  */
 static int console_send(const char *buf, unsigned int len)
 {
-	struct kos_ipc_request req;
-	int handle;
+	struct kos_msg msg;
 
-	handle = console_handle();
-	req.frame.op = KCONSOLE_OP_WRITE;
-	req.frame.flags = 0;
-	req.frame.arg0 = 0u;
-	req.frame.arg1 = len;
-	req.buffer = (void *)buf;
-	req.length = len;
-	req.direction = KOS_IPC_DESC_IN;
-	return call((unsigned char)handle, &req);
+	if (len > KOS_IPC_BUF_MAX) {
+		return -KOS_EINVAL;
+	}
+	msg.op = KCONSOLE_OP_WRITE;
+	msg.de = 0u;
+	msg.hl = 0u;
+	msg.buffer = (void *)buf;
+	msg.word = KOS_IPC_BUF_WORD(KOS_IPC_DIR_IN, len);
+	return kos_call(kos_stdout_channel(), &msg);
 }
 
 /**
@@ -133,47 +130,38 @@ int console_write(const char *buf, unsigned int len)
  */
 int console_read(char *buf, unsigned int len)
 {
-	struct kos_ipc_request req;
-	int handle;
+	struct kos_msg msg;
 
 	if (len == 0) {
 		return 0;
 	}
-	if (buf == (char *)0) {
+	if (buf == (char *)0 || len > KOS_IPC_BUF_MAX) {
 		return -KOS_EINVAL;
 	}
 	(void)console_flush();
-	handle = console_input_handle();
-	req.frame.op = KCONSOLE_OP_READ;
-	req.frame.flags = 0;
-	req.frame.arg0 = 0u;
-	req.frame.arg1 = len;
-	req.buffer = (void *)buf;
-	req.length = len;
-	req.direction = KOS_IPC_DESC_OUT;
-	return call((unsigned char)handle, &req);
+	msg.op = KCONSOLE_OP_READ;
+	msg.de = 0u;
+	msg.hl = 0u;
+	msg.buffer = buf;
+	msg.word = KOS_IPC_BUF_WORD(KOS_IPC_DIR_OUT, len);
+	return kos_call(kos_stdin_channel(), &msg);
 }
 
 /**
- *  Ignore pending-output flush errors and issue descriptor-free POLL through
- * stdin; return provider readiness or negative call result.
+ *  Ignore pending-output flush errors and issue a buffer-free POLL on the
+ * standard input channel; return provider readiness or negative call result.
  * @see user/sdk/include/kos/console.h for caller contract.
  */
 int console_poll(void)
 {
-	struct kos_ipc_request req;
-	int handle;
+	struct kos_msg msg;
 
 	(void)console_flush();
-	handle = console_input_handle();
-	req.frame.op = KCONSOLE_OP_POLL;
-	req.frame.flags = 0;
-	req.frame.arg0 = 0u;
-	req.frame.arg1 = 0u;
-	req.buffer = (void *)0;
-	req.length = 0u;
-	req.direction = KOS_IPC_DESC_IN;
-	return call((unsigned char)handle, &req);
+	msg.op = KCONSOLE_OP_POLL;
+	msg.de = 0u;
+	msg.hl = 0u;
+	msg.word = 0u;
+	return kos_call(kos_stdin_channel(), &msg);
 }
 
 /**

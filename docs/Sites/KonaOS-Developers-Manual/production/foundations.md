@@ -127,7 +127,7 @@ Keep the validated EXE and its matching map together. If you change the program,
 
 # 3 | Process entry, arguments and exit
 
-At the instant of entry there is no C argument vector. HL points to 0080h in the process’s low page. A byte there identifies startup-block version 1. The next byte gives the raw tail length, zero through 125. The tail follows at offset two and is NUL-terminated. The loader has already established the working map, installed low stubs, cleared declared BSS and prepared a stack in permanent memory. It transfers control to 0100h plus the header’s entry offset.
+At the instant of entry there is no C argument vector. HL points to 0080h in the process’s low page. A byte there identifies startup-block version 1. The next byte gives the raw tail length, zero through 123. The tail follows at offset two and is NUL-terminated. Bytes 00FEh and 00FFh supply the standard output and input channels. The loader has already established the working map, installed low stubs, cleared declared BSS and prepared a stack in permanent memory. It transfers control to 0100h plus the header’s entry offset.
 
 @plate lifetime
 

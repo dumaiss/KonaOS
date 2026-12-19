@@ -60,6 +60,9 @@ extern uint8_t ipc_owner[IPC_MAX_DEPTH];
 /** Live requests: 0 while no provider runs. */
 extern uint8_t ipc_depth;
 
+/** Live font span's owning depth plus one, or zero when no span is mapped. */
+extern uint8_t ipc_bulk_owner;
+
 #if defined(__SDCC)
 #define IPC_AT(type, field, at) \
 	_Static_assert(__builtin_offsetof(struct type, field) == (at), #type "." #field)
@@ -109,14 +112,6 @@ _Static_assert(IPC_DIR_IN == KOS_IPC_DIR_IN && IPC_DIR_OUT == KOS_IPC_DIR_OUT &&
  * 0 only (nucleus code, not a provider).
  */
 int16_t kos_ipc_call_pages(uint8_t endpoint, struct kos_ipc_msg *msg);
-
-/**
- * Provider copy for the request identified by token: dir IPC_DIR_IN moves
- * length bytes at offset of the caller's buffer to provider, IPC_DIR_OUT
- * the reverse.  Returns length, or -errno (EINVAL, EBUSY).
- */
-int16_t kos_copy(uint8_t dir, uint16_t provider, uint16_t offset,
-		 uint16_t length, uint16_t token);
 
 /**
  * The descriptor slot (first IPC_SLOT_IMAGE bytes: struct ipc_slot_image)

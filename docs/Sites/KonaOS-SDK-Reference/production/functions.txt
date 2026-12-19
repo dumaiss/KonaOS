@@ -27,7 +27,7 @@ joy_read | Sample the cached controller port directly and return its raw byte. J
 joy_read_call | Request a controller sample through the provider and place the raw byte in caller storage on success. Use this form when the input value and the operation status must remain distinct.
 joy_dirs | Convert the active-low sample into active-high direction and fire flags. Interpret keypad input separately because its encodings share bits with directions.
 joy_key | Decode the keypad nibble into an ASCII digit, star or pound sign. An unmapped nibble yields −1.
-call | Make a synchronous request on a typed binding using a value frame and optional buffer descriptor. Keep the mapped buffer valid through the reply and interpret the returned status according to that protocol.
+kos_call | Send a synchronous register message on a bound channel. Keep its optional buffer valid through the reply and check the refused flag before using returned words.
 bind | Resolve a path and acquire a process-owned handle with the requested flags. Save the reported type when deciding which operations the handle accepts.
 unbind | Release a binding owned by the calling process. Stop all clients borrowing that identity before making the call.
 chdir | Set the process’s current directory by resolving the supplied path. Subsequent relative paths are interpreted against the new directory after success.
@@ -251,6 +251,10 @@ snd_note_for | Start a tone with an explicit gate duration in ticks. The supplie
 snd_note_off | Begin the release portion of the current tone using its current level. A failed release compilation can leave the voice idle.
 snd_voice_silence | Clear a voice and its release state without scheduling an instrument release. The engine consumes the requested silence through its output path.
 snd_set_noise | Set the mode and rate of a logical noise channel. A rate coupled to tone channel two can be refused if the paired voice is in use.
+snd_phrase_parse | Parse a NUL-terminated phrase into a bounded tone event array. On failure the event array is untouched and error_offset names the offending byte.
+snd_phrase_compile | Compile tone events for a defined instrument. Pass a null output buffer to obtain the exact byte count before allocating storage.
+snd_phrase_start | Publish a validated resident tone program on an idle voice. Keep the borrowed program readable and immutable until every borrower is stopped or released.
+snd_phrase_stop | Detach a phrase from the voice. An inactive stop succeeds. The next tick emits silence after the stop.
 snd_zvg_open | Open a register stream on one chip and reserve all four of its voices. The library copies the reader descriptor but continues to borrow its source.
 snd_zvg_prepare | Refill the command ring in preparation or after an underrun. A successful return can still leave space unused or the next command incomplete.
 snd_zvg_play | Start decoding a prepared register stream and flush prior shadow output. Prefill first because starting playback does not fetch a complete first command.

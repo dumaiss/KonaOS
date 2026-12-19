@@ -28,8 +28,8 @@ typedef void (*kos_event_handler_t)(unsigned int count, unsigned int missed);
 int notify(int handle, kos_event_handler_t handler);
 
 /**
- * Encode period_counts as four little-endian payload bytes and call TIMER
- * EVENT without a descriptor. Return provider result. Zero stops; nonzero
+ * Send TIMER EVENT with period_counts in DE (low word) and HL (high word),
+ * no buffer. Return provider result. Zero stops; nonzero
  * periods use modular signed-half-range scheduling assumptions; no independent
  * hardware timing guarantee.
  */

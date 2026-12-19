@@ -2291,6 +2291,7 @@ IOC_CR_EINVAL    = 0xFFFE         ; -KOS_EINVAL
 ; Entry:
 ;   HL = type | length << 8 (length <= 20, checked by the caller), DE = the
 ;   request block, wholly in 6000h-DFFFh and stable across the call.
+;   The validated destination is the word after the return address.
 ; Exit:
 ;   DE length, 0 without admission, or negative error. Capacity, echo and
 ;   buffer are checked before receiving; refusal clears phase and sets
@@ -2318,6 +2319,12 @@ IOC_CR_EINVAL    = 0xFFFE         ; -KOS_EINVAL
 ; ----------------------------------------------------------------------
 	; Phase 1 — Run the command with the block's DATA.
 _ioc_driver_command_read::
+	; Keep the explicitly supplied destination in serialized driver state.
+	pop	bc
+	ex	(sp),hl
+	ld	(ioc_cr_dst),hl
+	pop	hl
+	push	bc
 	push	ix
 	push	de
 	pop	ix			; IX = the block
@@ -2354,8 +2361,7 @@ ioc_cr_echo:
 	inc	de
 	djnz	ioc_cr_echo
 	; Phase 3 — Require the buffer inside the driver windows.
-	ld	l,IOC_CR_BUFFER (ix)
-	ld	h,IOC_CR_BUFFER + 1 (ix)
+	ld	hl,(ioc_cr_dst)
 	ld	de,(ioc_cr_len)
 	ld	a,h
 	cp	#0x60
@@ -2370,8 +2376,7 @@ ioc_cr_echo:
 	; requires recovery.
 	ld	hl,(ioc_cr_len)
 	push	hl
-	ld	e,IOC_CR_BUFFER (ix)
-	ld	d,IOC_CR_BUFFER + 1 (ix)
+	ld	de,(ioc_cr_dst)
 	ld	hl,#_ioc_state
 	call	_ioc_bulk_read
 	ld	a,d
@@ -2418,4 +2423,5 @@ _ioc_bulk_hunt:		.ds 1
 _ioc_bulk_token:	.ds 1
 ; COMMAND_READ's admitted length; the RT clock's CMD_RT_CLOCK DATA.
 ioc_cr_len:		.ds 2
+ioc_cr_dst:		.ds 2
 ioc_rt_data:		.ds 4

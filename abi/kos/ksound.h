@@ -7,17 +7,17 @@
  * exclusively may write the chips directly; every reset recovers from any
  * state.
  *
- *   KSOUND_OP_INFO  (0)  no descriptor; the reply payload is a struct
+ *   KSOUND_OP_INFO  (0)  OUT buffer of at least 24 bytes: receives a struct
  *                        ksound_info: the card's targets, their ports and
  *                        the PSG clock.
- *   KSOUND_OP_WRITE (1)  descriptor IN, arg0 = 0, arg1 = the byte count:
- *                        a sequence of struct ksound_write pairs
+ *   KSOUND_OP_WRITE (1)  IN buffer, its length the byte count: a sequence
+ *                        of struct ksound_write pairs
  *                        {target, value}, performed in order as fast as
  *                        the hardware allows.  The count must be even and
  *                        non-zero, and every target one the card has
  *                        (-KOS_EINVAL before any write otherwise).
  *                        Returns the bytes consumed.
- *   KSOUND_OP_RESET (2)  no descriptor: silence and reinitialize the card.
+ *   KSOUND_OP_RESET (2)  no buffer: silence and reinitialize the card.
  *                        Returns 0.
  *
  * The endpoint serves KOS_OP_ACQUIRE (the exclusive hold: refused while
@@ -84,7 +84,7 @@ struct ksound_write {
 
 #if defined(__SDCC)
 _Static_assert(sizeof(struct ksound_info) == 24,
-	       "ksound_info must fill the 24-byte frame payload");
+	       "ksound_info is the 24-byte INFO record");
 _Static_assert(__builtin_offsetof(struct ksound_info, psg_ports) == 4 &&
 	       __builtin_offsetof(struct ksound_info, psg_clock_hz) == 8,
 	       "ksound_info layout");

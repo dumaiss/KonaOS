@@ -6,10 +6,9 @@
  * event timer - an application that subscribed to device events must
  * not leave its event timer armed after handle release; the timer driver
  * stops channel 3 itself, and unclaimed interrupts reach this backstop.
- * Channel 0's
- * start/stop programming is acceptance-only and lives with the suite that
- * needs it (tests/target/ipc/irqx.c); no production image declares it.
- * The ports are the *physical*
+ * No image programs channel 0 as a timer (the CTC vector base is
+ * written through its port); its quiesce covers a channel another agent
+ * left armed.  The ports are the *physical*
  * channels (hardware.h: channel 1 answers 42h, channel 2 answers 41h), so
  * a quiesce writes the channel the interrupt vectors for, not the address
  * that looks like its number.

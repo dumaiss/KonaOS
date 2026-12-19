@@ -35,7 +35,7 @@ else
 include $(KOS_SDK_ROOT)/mk/kos.mk
 
 # CODEBASE leaves 015Dh-1FFFh free for the run-time copy of OS-7.  The SDK
-# gate data remains at 0100h-015Ch; the native code and libkos start at 2000h.
+# gate data remains at 0100h-012Ch; the native code and libkos start at 2000h.
 # On Zephyr-80 Mk2 the cartridge's 8000h-BFFFh is the data zone `cart`.
 $(eval $(call exe_program,dkkos,.,main.c native.asm,STACK=1024,CODEBASE=0x2000,INCLUDES=$(KOS_SDK_ROOT)/include/kos,ZONES=cart=4+2))
 

@@ -90,7 +90,7 @@ def record():
     return {"binding": 329, "boot": 0x6100, "init": 0x6200,
             "bulk": 0, "bulk_size": 0,
             "endpoints": [{"class": 1, "instance": 0, "version": 1, "flags": 3,
-                           "number": 1, "dispatch": 0x6300}],
+                           "number": 1, "dispatch": 0x6300, "abi": "register"}],
             "dependencies": [{"class": 5, "instance": 0, "number": 2}],
             "publications": [{"name": "/serial/0", "type": 1, "number": 1, "object": 0}]}
 
@@ -103,7 +103,7 @@ class TestNativeDriverBindings(unittest.TestCase):
         self.assertEqual(parsed["generation"], GENERATION)
         self.assertEqual(parsed["binding"], row["binding"])
         self.assertEqual((parsed["boot"], parsed["init"]), (row["boot"], row["init"]))
-        self.assertEqual(parsed["endpoints"], [(1, 0, 1, 3, 1, 0x6300)])
+        self.assertEqual(parsed["endpoints"], [(1, 0, 1, 3 | modpack.EP_REGISTER, 1, 0x6300)])
         self.assertEqual(parsed["dependencies"], [(5, 0, 2)])
         self.assertEqual(parsed["publications"], [("/serial/0", 1, 1, 0)])
 

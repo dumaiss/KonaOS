@@ -1,10 +1,10 @@
 # A | Crossing and transfer costs
 
-A 512-byte read has a price only after you say where the bytes are coming from and where they are going. On the measured path, moving the destination of an uncached read from page zero to high memory added 13,616 T-states. The request size, file interface and number of useful bytes stayed the same. That difference is large enough to matter when the next audio page is almost due.
+A 512-byte read has a price only after you say where the bytes are coming from and where they are going. In the measured uncached 512-byte read, page zero and high memory each took 66,572 T-states. Both destinations were eligible for direct receive into a captured caller page. A cache-populating miss does extra work that matters when the next audio page is almost due.
 
 ### Reading the measurements
 
-The figures come from **Crossing and transfer costs** in the KonaOS architecture documentation (`docs/architecture.md`). They were recorded with simulator peripheral peers at 10 MHz. Raw service probes span RST 30h through return with maskable interrupts disabled. The SDK probes include their wrapper through return. Device waits follow the simulated peer. Use these observations to compare paths, then measure the intended board, medium and interrupt load for a deadline.
+The figures come from **Crossing and transfer costs** in the KonaOS architecture documentation (`docs/architecture.md`). They were recorded with simulator peripheral peers at 10 MHz. Raw probes span RST 20h or RST 30h through return with maskable interrupts disabled. The SDK probes include their wrapper through return. Device waits follow the simulated peer. Use these observations to compare paths, then measure the intended board, medium and interrupt load for a deadline.
 
 One Z80 T-state lasts 0.1 µs at 10 MHz. Divide a T-state count by 10,000 to obtain milliseconds. TIMER counts in chapter 11 use a different unit, 25.6 µs per count. All times below are rounded to the displayed precision. Each total already includes the work performed inside its measured boundary.
 
@@ -14,23 +14,23 @@ One Z80 T-state lasts 0.1 µs at 10 MHz. Divide a T-state count by 10,000 to obt
 
 | Operation and destination | State or request | T-states | Time at 10 MHz |
 | --- | --- | ---: | ---: |
-| Unassigned syscall | Gate round trip | 1,921 | 0.1921 ms |
-| Null IPC | Empty request | 7,359 | 0.7359 ms |
-| FILE to page zero | 512 B, handle ring hit | 25,859 | 2.5859 ms |
-| FILE to page zero | 512 B, block-cache hit | 26,865 | 2.6865 ms |
-| FILE to page zero | 512 B, uncached stream | 72,791 | 7.2791 ms |
-| FILE to high memory | 512 B, uncached stream | 86,407 | 8.6407 ms |
-| FILE to high memory | 512 B, cache-populating miss | 98,911 | 9.8911 ms |
-| XMEM to caller | 512 B, within one logical page | 14,620 | 1.4620 ms |
-| Caller to XMEM | 512 B, within one logical page | 14,614 | 1.4614 ms |
-| XMEM to caller | 512 B, crossing a logical page | 15,842 | 1.5842 ms |
-| Caller to XMEM | 512 B, crossing a logical page | 15,836 | 1.5836 ms |
-| SDK fread | 8 × 512 B, block-cache hit | 157,988 | 15.7988 ms |
-| SDK fread | 8 × 512 B, cache-populating miss | 706,728 | 70.6728 ms |
+| Unassigned syscall | Gate round trip | 1,366 | 0.1366 ms |
+| Null channel call | Provider change | 1,901 | 0.1901 ms |
+| Null channel call | Provider already resident | 1,860 | 0.1860 ms |
+| FILE to page zero | 512 B, handle ring hit | 16,900 | 1.6900 ms |
+| FILE to page zero | 512 B, block-cache hit | 20,380 | 2.0380 ms |
+| FILE to page zero or high memory | 512 B, uncached stream | 66,572 | 6.6572 ms |
+| FILE to high memory | 512 B, cache-populating miss | 89,946 | 8.9946 ms |
+| XMEM to caller | 512 B within one high logical page, after FILE | 16,688 | 1.6688 ms |
+| Caller to XMEM | 512 B within one high logical page, after FILE | 16,695 | 1.6695 ms |
+| XMEM to caller | 512 B crossing a logical page, after FILE | 18,137 | 1.8137 ms |
+| Caller to XMEM | 512 B crossing a logical page, after FILE | 18,143 | 1.8143 ms |
+| SDK fread | 8 × 512 B, block-cache hit | 147,955 | 14.7955 ms |
+| SDK fread | 8 × 512 B, cache-populating miss | 687,979 | 68.7979 ms |
 
-A ring hit consumes bytes already retained for the reading handle. A provider block-cache hit skips controller I/O but still delivers bytes to the application. On an uncached stream the provider may lend a destination in page zero to the receive path. High memory requires intermediate receive and copy work. Populating the cache adds another distinct operation. Keep these cases separate in a performance report. Adding the null IPC time to the FILE total would charge part of the same crossing twice.
+A ring hit consumes bytes already retained for the reading handle. A provider block-cache hit skips controller I/O and delivers bytes to the application. On an eligible uncached stream the provider receives into a captured caller page through an unused DATA window. Other buffers use the ordinary staged path. Populating the cache also retains bytes for future reads. Adding the null call time to the FILE total would charge part of the same crossing twice.
 
-The two SDK reads delivered 4 KiB apiece. Dividing payload by measured duration gives approximately 253 KiB/s on the cache-hit path and 56.6 KiB/s on the populating miss. These are effective rates for the entire measured call. They cannot determine the card’s sustained bandwidth. If your refill must finish within 20 ms, the hit fits with about 4.2 ms to spare and the miss overruns by about 50.7 ms, before any decoding or drawing. Testing only repeated reads of the same block would hide the more expensive case.
+The two SDK reads delivered 4 KiB apiece. Dividing payload by measured duration gives approximately 270 KiB/s on the cache-hit path and 58.1 KiB/s on the populating miss. These are effective rates for the entire measured call. For a 20 ms refill deadline, the hit leaves about 5.2 ms and the miss exceeds the budget by about 48.8 ms, before any decoding or drawing. Testing repeated reads of the same block would hide the more expensive case.
 
 ### Mapping transitions and interrupt exposure
 

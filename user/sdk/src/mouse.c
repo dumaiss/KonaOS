@@ -31,32 +31,25 @@ int mouse_open(void)
 }
 
 /**
- *  Require nonnull writable nine-byte report; issue descriptor-free MOUSE READ
- * and copy payload only on nonnegative result.
+ *  Require nonnull writable nine-byte report; issue MOUSE READ with the report
+ * as the request's OUT buffer, which the driver fills.
  * @see user/sdk/include/kos/mouse.h for caller contract.
  */
 int mouse_read(int handle, struct mouse_report *r)
 {
-	struct kos_ipc_request req;
+	struct kos_msg msg;
 	int result;
 
 	if (r == (struct mouse_report *)0) {
 		return -KOS_EINVAL;
 	}
-	req.frame.op = KMOUSE_OP_READ;
-	req.frame.flags = 0u;
-	req.frame.desc = KOS_IPC_DESC_NONE;
-	req.frame.arg0 = 0u;
-	req.frame.arg1 = 0u;
-	req.buffer = (void *)0;
-	req.length = 0u;
-	req.direction = KOS_IPC_DESC_IN;
-	result = call((unsigned char)handle, &req);
-	if (result < 0) {
-		return result;
-	}
-	memcpy(r, req.frame.payload, KMOUSE_REPORT_LEN);
-	return 0;
+	msg.op = KMOUSE_OP_READ;
+	msg.de = 0u;
+	msg.hl = 0u;
+	msg.buffer = r;
+	msg.word = KOS_IPC_BUF_WORD(KOS_IPC_DIR_OUT, KMOUSE_REPORT_LEN);
+	result = kos_call((unsigned char)handle, &msg);
+	return result < 0 ? result : 0;
 }
 
 /**
@@ -162,23 +155,19 @@ int pointer_open(void)
 }
 
 /**
- * Send descriptor-free VIDEO POINTER with low8 y and16-bit x. Caller supplies
+ * Send buffer-free VIDEO POINTER with x in HL and y in DE. Caller supplies
  * encoded visible/hide coordinates; provider validates range/hold, return its
  * status. No local pointer state retained.
  */
 static int pointer_call(int video, unsigned int x, unsigned int y)
 {
-	struct kos_ipc_request req;
+	struct kos_msg msg;
 
-	req.frame.op = KVIDEO_OP_POINTER;
-	req.frame.flags = 0u;
-	req.frame.desc = KOS_IPC_DESC_NONE;
-	req.frame.arg0 = (uint8_t)y;
-	req.frame.arg1 = x;
-	req.buffer = (void *)0;
-	req.length = 0u;
-	req.direction = KOS_IPC_DESC_IN;
-	return call((unsigned char)video, &req);
+	msg.op = KVIDEO_OP_POINTER;
+	msg.de = y;
+	msg.hl = x;
+	msg.word = 0u;
+	return kos_call((unsigned char)video, &msg);
 }
 
 /**

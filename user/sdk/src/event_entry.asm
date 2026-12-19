@@ -28,14 +28,14 @@ SYS_EVENT_RETURN = 0x0E
 ;   stack. Singleton93-byte save relies on nonnested event delivery.
 ; Mapping:
 ;   Trampoline,handler and save buffer remain permanent. Save nonzero linker
-;   low-data extent, which must fit fixed93-byte capacity; accepted maps
-;   use5Dh.
+;   low-data extent, which must fit the fixed 45-byte capacity; accepted
+;   maps use 2Dh.
 ; Interrupts:
 ;   Entry IRQs enabled; normal path has no DI/EI. Unexpected EVENT_RETURN
 ;   return traps DI/HALT. Other SDK globals are not backed up.
 ; Invariants:
 ;   Save/restore linker-sized nonzero _KOS_SDK_DATA around handler; fixed
-;   save capacity93bytes must cover linked length (accepted maps5Dh).
+;   save capacity 45 bytes must cover linked length (accepted maps 2Dh).
 ;   Singleton save relies on nonnested events. No normal-path DI/EI. Other
 ;   SDK globals are NOT preserved; handler avoids interrupted
 ;   parser/stdio/console state. Unexpected syscall return traps DI/HALT.
@@ -87,7 +87,9 @@ _kos_event_entry::
 	halt
 	jr	001$
 
-; Fixed93-byte save capacity must cover nonzero l__KOS_SDK_DATA; accepted linked extent is93. All marshaling bytes are saved; other SDK globals are not.
+; Fixed 45-byte save capacity must cover nonzero l__KOS_SDK_DATA; the
+; accepted linked extent is 45.  All marshaling bytes are saved; other SDK
+; globals are not.
 	.area _DATA
 _kos_event_block_save::
-	.ds	93
+	.ds	45

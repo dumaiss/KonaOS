@@ -65,7 +65,7 @@ class App:
 
     def __init__(self, name, exe, line, first, files=None, keys=None,
                  after=None, leave=None, where="trace", check=None,
-                 sound=False, variant="", budget=BUDGET):
+                 sound=False, variant="", budget=BUDGET, peer_replies=None):
         self.name = name
         self.exe = exe
         self.line = line
@@ -79,6 +79,7 @@ class App:
         self.sound = sound
         self.variant = variant
         self.budget = budget
+        self.peer_replies = peer_replies or {}
 
 
 def apps():
@@ -100,16 +101,19 @@ def apps():
         App("KonaCommander", "kc", "/fs/kc.exe", r"File Edit View Help",
             keys=b"\x1b[B", leave=b"q", where="screen",
             files={"ALPHA.TXT": b"alpha\n", "BETA.TXT": b"beta\n"}),
+        App("PadStat", "padstat", "/fs/padstat.exe /p 0",
+            r"10: 10 11 12 13 14 15 16 17 18 19",
+            peer_replies={0x0D: (0x8D, bytes(range(26)))}),
         App("SDBench", "sdbench", "/fs/sdbench.exe /fs/BENCH.BIN",
-            r"SDBench for KonaOS",
+            r"Checksum: E000:6000 +PASS",
             files={"BENCH.BIN": bytes((i * 7) & 255
                                       for i in range(16384))},
-            after=r"4096 B", budget=300_000_000),
+            budget=300_000_000),
         App("SDBench", "sdbench", "/fs/sdbench.exe -n /fs/BENCH.BIN",
-            r"SDBench for KonaOS", variant="-n",
+            r"Checksum: E000:6000 +PASS", variant="-n",
             files={"BENCH.BIN": bytes((i * 7) & 255
                                       for i in range(16384))},
-            after=r"consistent|checksum|reads", budget=300_000_000),
+            budget=300_000_000),
         App("RTBench", "rtbench", "/fs/rtbench.exe /fs/BENCH.BIN 11025 28",
             r"RT clock 11025 Hz",
             files={"BENCH.BIN": bytes((i * 7) & 255
@@ -217,6 +221,7 @@ class Launch(unittest.TestCase):
         files = dict(app.files)
         files[app.exe.upper() + ".EXE"] = read(program_path(app))
         z = replay.make_cpu()
+        z.hid.custom_replies.update(app.peer_replies)
         for name, data in files.items():
             z.hid.fs2_add(name, data)
         if app.sound:

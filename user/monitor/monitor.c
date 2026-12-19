@@ -68,19 +68,16 @@ static const char mon_erase_echo[] = "\b \b";
 static unsigned char mon_lane;      /* lane handle, 0 when absent        */
 static unsigned char mon_lane_byte; /* 1: the current byte came from it  */
 
-/* One descriptor-free call on the lane. */
-static int mon_lane_call(unsigned char op, unsigned int arg0)
+/* One buffer-free call on the lane, its argument in DE. */
+static int mon_lane_call(unsigned char op, unsigned int arg)
 {
-	struct kos_ipc_request req;
+	struct kos_msg msg;
 
-	req.frame.op = op;
-	req.frame.flags = 0u;
-	req.frame.arg0 = arg0;
-	req.frame.arg1 = 0u;
-	req.buffer = (void *)0;
-	req.length = 0u;
-	req.direction = KOS_IPC_DESC_IN;
-	return call(mon_lane, &req);
+	msg.op = op;
+	msg.de = arg;
+	msg.hl = 0u;
+	msg.word = 0u;
+	return kos_call(mon_lane, &msg);
 }
 
 /* Bind the lane when the store publishes a SERIAL object under that name. */

@@ -32,14 +32,15 @@ void exit(int status);
 int console_write(const char *buf, unsigned int len);
 /**
  * Return0 for length0; reject NULL nonempty buffer with EINVAL. Ignore
- * pre-read flush errors, then issue nonblocking READ through stdin into
- * caller-owned writable bytes. Return count or negative call result; no input
+ * pre-read flush errors, then issue a nonblocking READ on the standard input
+ * channel into caller-owned writable bytes (the request's OUT buffer, up to
+ * 4096 bytes). Return count or negative call result; no input
  * allocation or ownership transfer.
  */
 int console_read(char *buf, unsigned int len);
 /**
- * Ignore pending-output flush errors and issue descriptor-free POLL through
- * stdin; return provider readiness or negative call result. Does not consume
+ * Ignore pending-output flush errors and issue a buffer-free POLL on the
+ * standard input channel; return provider readiness or negative call result. Does not consume
  * input, but may consume buffered output.
  */
 int console_poll(void);
@@ -66,9 +67,10 @@ int console_flush(void);
 int console_render(const void *stream, unsigned int length);
 
 /**
- * Require nonnull writable out; send INFO through stdout and copy its payload
- * only after nonnegative result. Return0 or negative call/local EINVAL; buffer
- * and shared IPC blocks must remain available for the synchronous call.
+ * Require nonnull writable out; send INFO on the standard output channel with
+ * out as the request's OUT buffer, which the console fills with the grid and
+ * its capabilities. Return 0 or a negative error (local EINVAL for NULL);
+ * out must remain writable for the synchronous call.
  */
 int console_info(struct kconsole_info *out);
 

@@ -130,7 +130,7 @@ for ms in [0,20,40,60,80]:
     x=round(x0+ms*scale)
     d.line((x,141,x,288),stroke,2)
     label(x,311,str(ms)+' ms',24,muted,'InstrumentSans-Regular','mm')
-for y,value,name,color in [(164,15.7988,'Block-cache hit',teal),(234,70.6728,'Cache-populating miss',navy)]:
+for y,value,name,color in [(164,14.7955,'Block-cache hit',teal),(234,68.7979,'Cache-populating miss',navy)]:
     label(42,y+16,name,27,ink,'InstrumentSans-Bold','lm')
     end=round(x0+value*scale)
     d.rectangle((x0,y,end,y+33), fill=color)
@@ -146,36 +146,6 @@ def band(x1, x2, y, h, color, text='', fg=paper, size=30):
     if text:
         label((x1+x2)/2, y+h/2, text, size, fg, 'InstrumentSans-Bold', 'mm')
 
-
-plate('02a', 'Two status words in one CALL', 388)
-# Both bands share a scale, so frame +30 sits exactly above CALL +40.
-origin, unit = 47, 27
-def offset(n):
-    return origin+n*unit
-
-mono(origin, 101, 'CALL  /  44 bytes', 26, ink)
-for start, stop, fill, word, color in [
-        (0,10,navy,'Call arguments',paper),
-        (10,42,teal,'Embedded IPC frame',paper),
-        (42,44,ochre,'',paper)]:
-    band(offset(start),offset(stop),174,62,fill,word,color)
-for n in [0,10,42]:
-    mono(offset(n),138,'+'+str(n),24)
-d.line((offset(10),237,offset(10),291),teal,2)
-d.line((offset(42)-2,237,offset(42)-2,291),teal,2)
-mono(origin,295,'FRAME',26,ink)
-mono(origin,328,'32 bytes',24)
-for start,stop,color,word in [(0,6,navy,'Prefix'),(6,30,teal,'Payload'),(30,32,ochre,'')]:
-    band(offset(10+start),offset(10+stop),293,54,color,word)
-for n in [0,6,30]:
-    mono(offset(10+n),257,'+'+str(n),24)
-# Leader below the frame runs to the centre of the status word.
-x=offset(41)
-d.line((x,348,x,369,offset(34),369),ochre,2)
-label(offset(34)-9,368,'Frame status',25,ochre,'InstrumentSans-Bold','rm')
-d.line([(offset(44)-1,203),(1253,203),(1253,118),(offset(39),118)],fill=ochre,width=2)
-label(offset(39)-9,117,'CALL status',25,ochre,'InstrumentSans-Bold','rm')
-save('call-frame')
 
 plate('03a', 'Across a single CODE zone', 414)
 # Read left to right; each vertical move changes where the CPU fetches code.

@@ -386,7 +386,8 @@ class TestTimerContract(unittest.TestCase):
         self.assertEqual(manifest["endpoints"],
                          [{"class": 10, "instance": 0, "version": 1,
                            "dispatch": "timer_driver_dispatch",
-                           "flags": 0, "release": True, "events": True}])
+                           "flags": 0, "release": True, "events": True,
+                           "abi": "c"}])
         self.assertEqual(manifest["publishes"],
                          [{"path": "/dev/timer", "type": "TIMER",
                            "endpoint": {"class": 10, "instance": 0},

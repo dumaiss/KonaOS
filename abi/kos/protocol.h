@@ -242,10 +242,6 @@
 #define KJOY_OP_READ    0u
 #define KJOY_OP_INFO    1u
 #define KJOY_PAD_MAX    2u /* the pads the driver serves             */
-/* The retired frame form's INFO payload offsets, kept for the SDK until
- * IPCS-P5 converts its client. */
-#define KJOY_INFO_COUNT 0u /* INFO payload offset: the pad count      */
-#define KJOY_INFO_PORTS 1u /* INFO payload offset: pad 0's port       */
 
 /* --- video driver (class KOS_CLASS_VIDEO) -------------------------------
  *
@@ -643,14 +639,13 @@ struct kfile_phases {
 
 /* --- filesystem-namespace protocol (type KOS_TYPE_FS) -------------------
  *
- * `bind(path, 0)` on a provider root - `bind("/fs", 0)` or
- * `bind("/system", 0)` - yields a filesystem-namespace handle: the
- * caller's key to the name operations that act on paths rather than on an
- * open file (architecture 4.10).  `mkdir`, `rmdir`, `unlink`, `rename`
- * and `stat` in `fs.h` build on it; there is no DIRECTORY handle and no
- * universal directory protocol.
+ * The name operations act on paths rather than on an open file
+ * (architecture 4.10).  An application has no handle for them: `mkdir`,
+ * `rmdir`, `unlink`, `rename` and `stat` in `fs.h` issue the NS_OP
+ * syscall (KOS_SYSCALL_NS_OP, kos/object.h), and enumeration is NS_ENUM.
+ * There is no DIRECTORY handle and no universal directory protocol.
  *
- * The application names the target path in a namespace call
+ * The application names the target path in that syscall
  * (kernel/syscall/object.c); the nucleus resolves it and, below `/fs`,
  * forwards the path remainder - the target path with the provider root
  * removed, e.g. `/GAMES` for `/fs/GAMES` - to the filesystem driver.  The

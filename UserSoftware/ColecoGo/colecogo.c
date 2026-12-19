@@ -123,10 +123,10 @@ static int load_file(const char *path, uint8_t *buffer, uint16_t length)
 	while (done < length) {
 		uint16_t chunk = (uint16_t)(length - done);
 
-		/* One KonaOS IPC descriptor carries at most 4096 bytes.  Asking the
+		/* One KonaOS channel-call buffer carries at most 4096 bytes.  Asking the
 		 * FILE wrapper for a whole cartridge is rejected as -KOS_EINVAL. */
-		if (chunk > KOS_IPC_DESC_MAX) {
-			chunk = KOS_IPC_DESC_MAX;
+		if (chunk > KOS_IPC_BUF_MAX) {
+			chunk = KOS_IPC_BUF_MAX;
 		}
 		result = read((uint16_t)handle, buffer + done, chunk);
 		if (result <= 0) {

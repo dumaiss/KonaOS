@@ -393,8 +393,13 @@ static void syscall_xmem(uint8_t number, uint16_t block)
  */
 void kernel_syscall_dispatch(void)
 {
+	uint8_t selector = kos_syscall_number;
+
 	/* Phase 1: The default for an unassigned selector is ENOSYS. */
 	syscall_error(KOS_ENOSYS);
+	if (selector > KOS_SYSCALL_VIEW_RELEASE) {
+		return;
+	}
 
 	/*
 	 * Object and namespace family (06h, 08h-0Bh, 13h): bind, unbind,
@@ -402,11 +407,11 @@ void kernel_syscall_dispatch(void)
 	 */
 	/* Phase 2: Route the object family and admit the XMEM manager.
 	 */
-	if ((kos_syscall_number >= KOS_SYSCALL_BIND &&
-	     kos_syscall_number <= KOS_SYSCALL_GETCWD &&
-	     kos_syscall_number != KOS_SYSCALL_BIND + 1u) ||
-	    kos_syscall_number == KOS_SYSCALL_NS_OP) {
-		int result = kos_vfs_invoke(kos_syscall_number, kos_syscall_args);
+	if ((selector >= KOS_SYSCALL_BIND &&
+	     selector <= KOS_SYSCALL_GETCWD &&
+	     selector != KOS_SYSCALL_BIND + 1u) ||
+	    selector == KOS_SYSCALL_NS_OP) {
+		int result = kos_vfs_invoke(selector, kos_syscall_args);
 
 		if (result != 0) {
 			syscall_error((uint8_t)-result);
@@ -419,22 +424,22 @@ void kernel_syscall_dispatch(void)
 	 * segment info and segment map (20h-27h, architecture 4.8-6.7); on
 	 * 20h-26h, where 25h is KOS_ENOSYS and 27h unassigned.
 	 */
-	if (kos_syscall_number >= KOS_SYSCALL_XMEM_ALLOC &&
-	    kos_syscall_number <= KOS_SYSCALL_SEG_INFO) {
-		syscall_xmem(kos_syscall_number, kos_syscall_args);
+	if (selector >= KOS_SYSCALL_XMEM_ALLOC &&
+	    selector <= KOS_SYSCALL_SEG_INFO) {
+		syscall_xmem(selector, kos_syscall_args);
 		return;
 	}
 	/* The view calls (2Eh-2Fh) are the family's too on. */
-	if (kos_syscall_number == KOS_SYSCALL_VIEW_PREPARE ||
-	    kos_syscall_number == KOS_SYSCALL_VIEW_RELEASE) {
-		syscall_xmem(kos_syscall_number, kos_syscall_args);
+	if (selector == KOS_SYSCALL_VIEW_PREPARE ||
+	    selector == KOS_SYSCALL_VIEW_RELEASE) {
+		syscall_xmem(selector, kos_syscall_args);
 		return;
 	}
 
 	/* Phase 3: Dispatch remaining individual bodies; successful nonreturning
 	 * transitions abandon this frame.
 	 */
-	switch (kos_syscall_number) {
+	switch (selector) {
 	case KOS_SYSCALL_EXIT:
 		syscall_exit(kos_syscall_args);
 		break;
@@ -460,7 +465,7 @@ void kernel_syscall_dispatch(void)
 	case KOS_SYSCALL_RT_REGISTER:
 	case KOS_SYSCALL_RT_RELEASE:
 	case KOS_SYSCALL_RT_INFO: {
-		int result = kos_service_invoke(kos_syscall_number, kos_syscall_args);
+		int result = kos_service_invoke(selector, kos_syscall_args);
 
 		if (result != 0) {
 			syscall_error((uint8_t)-result);

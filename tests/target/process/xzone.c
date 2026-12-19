@@ -21,7 +21,7 @@
 
 /* libkos's raw gate and its argument scratch (0100h: a syscall block
  * must lie in 0100h-1FFFh, and this program's BSS ends past 2000h). */
-int kos_ipc_raw(unsigned char number, void *block);
+int kos_syscall(unsigned char number, void *block);
 extern unsigned char kos_scratch[];
 #define prepare (*(struct kos_view_prepare_args *)kos_scratch)
 
@@ -117,7 +117,7 @@ int main(void)
 	prepare.offset_high = 0u;
 	prepare.zone = 1u;
 	prepare.length = OBJECT;
-	view = kos_ipc_raw(KOS_SYSCALL_VIEW_PREPARE, &prepare);
+	view = kos_syscall(KOS_SYSCALL_VIEW_PREPARE, &prepare);
 	check("prepare", handle >= 1 && view > 0 &&
 	      prepare.address == 0x4000u && prepare.span == OBJECT);
 	check("open", view_op(VIEW_OPEN | (unsigned int)view) == 0u);

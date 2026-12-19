@@ -161,14 +161,18 @@ class DeviceReleaseHost(unittest.TestCase):
         with open(V9958_CONTAINER, "rb") as handle:
             endpoints = container_endpoints(handle.read())
         flags = [fields[3] for fields in endpoints]
+        # Every packed endpoint is entered as a handler (EP_REGISTER,
+        # IPCS-P4): a C body behind its generated shim here.
         self.assertEqual(flags,
-                         [modpack.EP_RELEASE | modpack.EP_EVENTS],
+                         [modpack.EP_RELEASE | modpack.EP_EVENTS |
+                          modpack.EP_REGISTER],
                          endpoints)
         with open(os.path.join(ROOT, "build", "konaos.checked.json"),
                   encoding="utf-8") as handle:
             report = json.load(handle)
         self.assertEqual(report["drivers"]["v9958"]["endpoints"][0]["flags"],
-                         modpack.EP_RELEASE | modpack.EP_EVENTS)
+                         modpack.EP_RELEASE | modpack.EP_EVENTS |
+                         modpack.EP_REGISTER)
 
     def test_release_key_requires_a_boolean(self):
         manifest = json.loads(read_text(V9958_JSON))

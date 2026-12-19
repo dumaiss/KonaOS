@@ -233,7 +233,7 @@ int kres_kona_size(void *ctx, uint32_t *out)
 }
 
 /**
- * Read at most one 4096-byte IPC descriptor and return its byte count or
+ * Read at most one 4096-byte IPC buffer and return its byte count or
  * error. Larger requests deliberately return a short count for the core's
  * continuation loop.
  */
@@ -244,8 +244,8 @@ int kres_kona_read(void *ctx, void *dst, unsigned int size)
 	if (handle < 0) {
 		return handle;
 	}
-	if (size > KOS_IPC_DESC_MAX) {
-		size = KOS_IPC_DESC_MAX;
+	if (size > KOS_IPC_BUF_MAX) {
+		size = KOS_IPC_BUF_MAX;
 	}
 	return read((unsigned int)handle, dst, size);
 }

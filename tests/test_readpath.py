@@ -21,10 +21,10 @@ module holds the outcome checks:
   is the number of reads whose previous step was stamped, so the
   cache-hit pass leaves the transport rows at one per block - the sum
   check holds (no mismatch, no torn pair, the worst deviation inside the
-  program's four-count allowance), and the nucleus's own copy-path
-  counters moved the way the two buffer passes say they must (those
-  counters witness the bytes of a read; the test uses them as a
-  cross-check of the path claim, not as the measurement);
+  program's four-count allowance), and the token copy's borrowed-window
+  DAT writes moved at least once per read (they witness the bytes of a
+  read; the test uses them as a cross-check of the path claim, not as the
+  measurement);
 * the same program in the production image gets KOS_EINVAL from the fetch
   and says so, which is the run-time form of "the op is absent there".
 
@@ -70,10 +70,6 @@ DATA_BYTES = 8192
 # cache behaviour is exactly one miss and three hits per block.
 BLOCKS = 2
 READS = (BLOCKS, BLOCKS, BLOCKS * 4)
-
-# descriptor-copy accounting (kernel/ipc/ipc.c desc_copy). Console
-# traffic also copies descriptors, so the file-read count is a lower bound.
-PATH_COUNTERS = {"D": "_ipc_copy_window"}
 
 # The phases the bulk receive stamps inline (KFILE_PHASE_* ids, pinned to
 # abi/kos/protocol.h below) and the byte offset of the table's second
@@ -333,12 +329,14 @@ class TestPhaseAbi(unittest.TestCase):
         self.assertIn("uint16_t valid;", body)
         self.assertIn("uint8_t flags;", body)
         self.assertIn("uint8_t path;", body)
-        # Two ten-byte arrays, a mask and two flag bytes: exactly the
-        # frame payload the packed table travels in.
-        payload = re.search(r"#define KOS_IPC_PAYLOAD_SIZE (\d+)u",
-                            read(os.path.join(ROOT, "abi", "kos",
-                                              "ipc.h")))
-        self.assertEqual(2 * 10 + 2 + 1 + 1, int(payload.group(1)))
+        # Two ten-byte arrays, a mask and two flag bytes: the 24-byte
+        # packed table the OUT buffer receives.
+        self.assertIn("Twenty-four-byte optional FILE read instrument",
+                      text)
+        self.assertIn("KOS_IPC_BUF_WORD(KOS_IPC_DIR_OUT,\n"
+                      "\t\t\t\t    sizeof(struct kfile_phases))",
+                      read(os.path.join(ROOT, "tests", "perf",
+                                        "readphase.c")))
 
     def test_the_phase_ids_are_the_stamp_order(self):
         text = read(PROTOCOL_H)
@@ -432,10 +430,6 @@ class ReadphaseReplay(ConsoleReplay, unittest.TestCase):
         self.pump(z)
         return "".join(z.glyphs)[since:]
 
-    def counters(self, z):
-        return {letter: self.read16(z, symbol)
-                for letter, symbol in PATH_COUNTERS.items()}
-
     def receive_windows(self, z):
         """The masked bulk receives, as (open, close) T-state pairs.
 
@@ -497,12 +491,18 @@ class TestInstrumentedReadPath(ReadphaseReplay):
                           "(make phase-image)")
 
     def test_the_report_covers_every_phase_step(self):
+        from simcore.core import Profile
+
         z = self.start(PHASE_SUBDIR, PHASE_IMAGE)
-        before = self.counters(z)
+        profile = Profile(z, 1).attach()
+        profile.state.enabled = 1
         since = len(z.glyphs)
-        trace = self.type_line(z, "readph %s %d" % (DATA_NAME, BLOCKS),
-                               "readphase: end", since=since)
-        after = self.counters(z)
+        try:
+            trace = self.type_line(z, "readph %s %d" % (DATA_NAME, BLOCKS),
+                                   "readphase: end", since=since)
+        finally:
+            profile.state.enabled = 0
+            profile.detach()
         self.assertIn("readphase: begin", trace)
         passes = parse_report(trace)
         self.assertEqual(sorted(passes), [1, 2, 3], trace)
@@ -528,15 +528,16 @@ class TestInstrumentedReadPath(ReadphaseReplay):
                          (BLOCKS, READS[2] - BLOCKS))
 
         # A row's sample count is the number of reads whose previous step
-        # was stamped: the miss-only passes fill every row, and the
-        # cache-hit pass keeps the transport rows at one per block.
-        miss_rows = {phase: READS[0] for phase in PHASES}
-        miss_rows["entered"] = 0
+        # was stamped. Direct receive in passes 1 and 2 has no COPY phase;
+        # the LAST to CALLER interval includes returning the borrowed window.
+        # The partial-block pass stages its one transport per block.
+        reads_direct = {phase: READS[0] for phase in PHASES}
+        reads_direct["entered"] = reads_direct["copy"] = 0
         hit_rows = {"entered": 0, "cache": READS[2],
                     "sent": BLOCKS, "reply": BLOCKS, "admit": BLOCKS,
                     "first": BLOCKS, "last": BLOCKS, "copy": BLOCKS,
                     "caller": READS[2], "return": READS[2]}
-        for number, expected in ((1, miss_rows), (2, miss_rows),
+        for number, expected in ((1, reads_direct), (2, reads_direct),
                                  (3, hit_rows)):
             torn = int(passes[number]["sum"].group(4))
             samples = {phase: row[0] for phase, row
@@ -571,8 +572,8 @@ class TestInstrumentedReadPath(ReadphaseReplay):
                 if phase in ("last", "copy", "caller"):
                     self.assertGreater(high, 0.0, phase)
 
-        # The sum check: every fully stamped block's ten differences add
-        # up to its ENTERED-to-RETURN difference, exactly or to within the
+        # The sum check: a fully observed block's phase differences add up
+        # to its ENTERED-to-RETURN difference, exactly or to within the
         # allowance the program names.  The receive's raw stamps can catch
         # one channel stepping between their two reads; the program
         # resolves such a pair to its nearest candidate, and this check is
@@ -590,9 +591,18 @@ class TestInstrumentedReadPath(ReadphaseReplay):
             self.assertLessEqual(worst, 4, match.group(0))
             self.assertLessEqual(torn, stamped // 2, match.group(0))
 
-        # Each read copies its descriptor through the DAT path.
-        self.assertGreaterEqual((after["D"] - before["D"]) % 0x10000,
-                                sum(READS))
+        # The native simulator handles DAT OUT without calling io_out.
+        # Count the real writer sites, direct loans and token moves in the
+        # replay. The phase-table replies also contribute token moves.
+        _, executed, *_ = profile.arrays()
+
+        def visits(name):
+            return int(executed[self.nucleus_address(self.syms[name])])
+
+        self.assertGreaterEqual(visits("_kos_borrow"), READS[0] + READS[1])
+        self.assertGreaterEqual(visits("ipc_copy_move"), sum(READS))
+        writes = visits("sr_map_data5_out") + visits("sr_map_data6_out")
+        self.assertGreaterEqual(writes, sum(READS))
 
         # The receiver's budget: every masked receive in the replay -
         # the boot's file loads as much as the program's own reads -

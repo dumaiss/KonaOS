@@ -47,6 +47,7 @@
 #define BANNER_IOC_PING       0x01u
 #define BANNER_IOC_PING_REPLY 0x81u
 #define BANNER_IOC_LEVEL_DATA 16u
+#define BANNER_IOC_FRAME_LENGTH 2u
 #define BANNER_IOC_FRAME_DATA 3u
 
 /* The command-port register select for R#14 (VRAM A16..A14), and the
@@ -91,17 +92,14 @@ static int banner_video_send(int handle, unsigned char op,
 			     const unsigned char *payload,
 			     unsigned int length)
 {
-	struct kos_ipc_request req;
+	struct kos_msg msg;
 
-	req.frame.op = KVIDEO_OP_SEND;
-	req.frame.flags = 0u;
-	req.frame.desc = KOS_IPC_DESC_NONE;
-	req.frame.arg0 = op;
-	req.frame.arg1 = length;
-	req.buffer = (void *)payload;
-	req.length = length;
-	req.direction = KOS_IPC_DESC_IN;
-	return call((unsigned char)handle, &req);
+	msg.op = KVIDEO_OP_SEND;
+	msg.de = op;
+	msg.hl = 0u;
+	msg.buffer = (void *)payload;
+	msg.word = length == 0u ? 0u : KOS_IPC_BUF_WORD(KOS_IPC_DIR_IN, length);
+	return kos_call((unsigned char)handle, &msg);
 }
 
 /* Put the logo on the screen, one VRAM row at a time.  A machine without
@@ -164,7 +162,7 @@ static int shell_abi_level(void)
  * build publishes no IOC driver or the controller does not answer. */
 static int shell_ioc_level(void)
 {
-	struct kos_ipc_request req;
+	struct kos_msg msg;
 	unsigned char type = 0u;
 	unsigned char reply[KIOC_PROTOCOL_FRAME_SIZE];
 	int handle = bind("/dev/ioc", 0u, &type);
@@ -174,30 +172,23 @@ static int shell_ioc_level(void)
 		return -1;
 	}
 	if (type == KOS_TYPE_IOC) {
-		req.frame.op = KIOC_OP_COMMAND;
-		req.frame.flags = 0u;
-		req.frame.desc = KOS_IPC_DESC_NONE;
-		req.frame.arg0 = BANNER_IOC_PING;
-		req.frame.arg1 = 0u;          /* no echo pattern       */
-		req.buffer = (void *)0;
-		req.length = 0u;
-		req.direction = KOS_IPC_DESC_IN;
-		if (call((unsigned char)handle, &req) >= 0 &&
-		    req.frame.arg0 == BANNER_IOC_PING_REPLY &&
-		    req.frame.payload[2] == 0u &&
-		    req.frame.arg1 > BANNER_IOC_LEVEL_DATA) {
-			/* The copy lands at the same offset in the caller's
-			 * buffer as in the stored frame: take the whole
-			 * frame. */
-			req.frame.op = KIOC_OP_REPLY;
-			req.frame.desc = KOS_IPC_DESC_NONE;
-			req.frame.arg0 = 0u;
-			req.frame.arg1 = KIOC_PROTOCOL_FRAME_SIZE;
-			req.buffer = reply;
-			req.length = KIOC_PROTOCOL_FRAME_SIZE;
-			req.direction = KOS_IPC_DESC_OUT;
-			if (call((unsigned char)handle, &req) ==
-			    (int)KIOC_PROTOCOL_FRAME_SIZE) {
+		/* PING with no DATA; the reply words carry its type and
+		 * status, the stored frame the rest. */
+		msg.op = KIOC_OP_COMMAND;
+		msg.de = BANNER_IOC_PING;     /* E = type, D = 0 DATA bytes */
+		msg.hl = 0u;
+		msg.word = 0u;
+		if (kos_call((unsigned char)handle, &msg) >= 0 &&
+		    msg.reply_bc == BANNER_IOC_PING_REPLY) { /* STATUS 0 */
+			msg.op = KIOC_OP_REPLY;
+			msg.de = 0u;          /* from the frame's start */
+			msg.hl = 0u;
+			msg.buffer = reply;
+			msg.word = KOS_IPC_BUF_WORD(KOS_IPC_DIR_OUT,
+						    KIOC_PROTOCOL_FRAME_SIZE);
+			if (kos_call((unsigned char)handle, &msg) ==
+			    (int)KIOC_PROTOCOL_FRAME_SIZE &&
+			    reply[BANNER_IOC_FRAME_LENGTH] > BANNER_IOC_LEVEL_DATA) {
 				result = (int)reply[BANNER_IOC_FRAME_DATA +
 						    BANNER_IOC_LEVEL_DATA];
 			}

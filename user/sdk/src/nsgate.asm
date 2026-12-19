@@ -7,10 +7,9 @@
 	.globl _kos_ns_enum_block
 	.globl _kos_chdir_block
 	.globl _kos_getcwd_block
-	.globl _kos_ipc_raw_call
 
 ; Program-owned low gate blocks: bind8,unbind1,enum12,chdir4,getcwd4.
-; runtime.asm owns adjacent scratch/raw/CALL storage. All wrappers share this
+; runtime.asm owns the adjacent 16-byte scratch. All wrappers share this
 ; serialized section; request pointer fields borrow caller bytes until reply.
 	.area _KOS_SDK_DATA
 

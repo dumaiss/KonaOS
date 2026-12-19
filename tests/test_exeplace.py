@@ -141,7 +141,7 @@ class ExecutableProgram(object):
             handle.write("\n".join(
                 ["-n", "-m", "-w", "-i %s" % os.path.join(self.dir,
                                                           "prog.ihx"),
-                 "-b _KOS_SDK_DATA = 0x0100", "-b _CODE = 0x015D"] +
+                 "-b _KOS_SDK_DATA = 0x0100", "-b _CODE = 0x012D"] +
                 self.objects + ["-e"]) + "\n")
         self.place = os.path.join(self.dir, "place")
 
@@ -290,7 +290,7 @@ class TestSegments(unittest.TestCase):
         fixed = self.placement["fixed"]
         # The SDK area, four veneers, the bank table and the segment
         # start hook (JP kos_vcall_init).
-        self.assertEqual(fixed["run0"], 0x5D + 6 * 4 + 8 + 3)
+        self.assertEqual(fixed["run0"], 0x2D + 6 * 4 + 8 + 3)
         self.assertEqual(self.sym["kos_seg_start"] + 3,
                          self.sym["_kos_bank_segments"] + 8 + 3)
 
@@ -1191,9 +1191,9 @@ class TestHeadroom(unittest.TestCase):
         zones = exepack.parse_zones("exec=4+3/code")
         segments = exepack.parse_segments("one@exec:two@exec", "", zones)
         expected = {
-            0: ({"aa", "bb", "cc", "dd", "ee"}, 0),
-            64: ({"aa", "bb", "dd", "ee"}, 64),
-            200: ({"aa", "dd", "ff"}, 204),
+            0: ({"aa", "bb", "cc", "dd", "ee", "ff"}, 40),
+            64: ({"aa", "bb", "cc", "dd"}, 68),
+            200: ({"aa", "cc", "ee", "ff"}, 200),
         }
         sizes = {"aa": 3896, "bb": 128, "cc": 64, "dd": 32, "ee": 20, "ff": 8}
         for headroom, (kept, slack) in expected.items():
@@ -1207,11 +1207,11 @@ class TestHeadroom(unittest.TestCase):
                 self.assertFalse(bad)
                 self.assertEqual(dict(need), {"_b": "two", "_a": "one"})
                 self.assertEqual(plan.runs, [(0x0100, 0x7F00)])
-                self.assertEqual(exeplace.fixed_bytes(plan, 0), 104)
+                self.assertEqual(exeplace.fixed_bytes(plan, 0), 56)
                 actual = {name for name in sizes if plan.where[(name + ".rel", "code")] == "permanent"}
                 self.assertEqual(actual, kept)
                 used = 28000 + sum(sizes[name] for name in actual)
-                self.assertEqual(0x7F00 - 0x0100 - 104 - 2 * 6 - used, slack)
+                self.assertEqual(0x7F00 - 0x0100 - 56 - 2 * 6 - used, slack)
                 self.assertIsNotNone(exeplace.pack_runs(plan, 2, slack))
                 self.assertIsNone(exeplace.pack_runs(plan, 2, slack + 1))
                 self.assertIsNotNone(exeplace.pack_runs(plan, 0, slack + 12))

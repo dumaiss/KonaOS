@@ -106,7 +106,7 @@ def link_script(cfg, outdir):
     with open(lk, "w") as handle:
         handle.write("\n".join(
             ["-n", "-m", "-w", "-i %s" % os.path.join(outdir, "app.ihx"),
-             "-b _KOS_SDK_DATA = 0x0100", "-b _CODE = 0x015D"] + objects +
+             "-b _KOS_SDK_DATA = 0x0100", "-b _CODE = 0x012D"] + objects +
             ["-l %s" % lib for lib in libraries] + ["-e"]) + "\n")
     return lk, objects
 

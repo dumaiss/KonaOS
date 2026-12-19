@@ -287,12 +287,12 @@ def build_ranges():
                                                 plan["driver_owners"]["timer"]]
 
     # The nucleus copies the console batch into the driver's staging
-    # block: the API trampoline and its copy loop.
+    # block: the driver copy service (kos_copy_in) and its copy loop.
     kernel_symbols = sorted(read_symbols(KERNEL_MAP).items(),
                             key=lambda pair: pair[1])
     kernel_bounds = {name: address for name, address in kernel_symbols}
     staging = []
-    for name in ("_api_copy_in",):
+    for name in ("_kos_copy_in",):
         start = kernel_bounds[name]
         end = None
         for other, address in kernel_symbols:

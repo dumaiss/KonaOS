@@ -100,40 +100,39 @@ static unsigned int le16(const unsigned char *data)
 }
 
 /* Submit one controller command through the resident IOC driver, then copy
- * its stored native reply into this process through the descriptor form. */
+ * its stored native reply into this process through an OUT buffer. */
 static int ioc_command(unsigned char command, const unsigned char *data,
 		       unsigned char length, unsigned char expected,
 		       unsigned char *reply_data, unsigned char reply_length)
 {
-	struct kos_ipc_request request;
+	struct kos_msg msg;
 	unsigned char native[KIOC_FRAME_SIZE];
 	int result;
 
-	memset(&request, 0, sizeof(request));
-	request.frame.op = KIOC_OP_COMMAND;
-	request.frame.arg0 = command;
-	request.frame.arg1 = length;
-	memcpy(request.frame.payload, data, length);
-	result = call(ioc_handle, &request);
+	msg.op = KIOC_OP_COMMAND;
+	msg.de = (unsigned int)command | ((unsigned int)length << 8);
+	msg.hl = 0u;
+	msg.buffer = (void *)data;
+	msg.word = length != 0u ?
+		   KOS_IPC_BUF_WORD(KOS_IPC_DIR_IN, length) : 0u;
+	result = kos_call(ioc_handle, &msg);
 	if (result < 0) {
 		return result;
 	}
-	if (request.frame.arg0 == IOC_RSP_UNKNOWN) {
+	/* reply BC = reply type | reply STATUS << 8 */
+	if ((unsigned char)msg.reply_bc == IOC_RSP_UNKNOWN) {
 		return -KOS_ENOSYS;
 	}
-	if (request.frame.arg0 != expected ||
-	    request.frame.arg1 != reply_length ||
-	    request.frame.payload[2] != 0u) {
+	if (msg.reply_bc != (unsigned int)expected) {
 		return -KOS_EIO;
 	}
 
-	memset(&request, 0, sizeof(request));
-	request.frame.op = KIOC_OP_REPLY;
-	request.frame.arg1 = KIOC_FRAME_SIZE;
-	request.buffer = native;
-	request.length = KIOC_FRAME_SIZE;
-	request.direction = KOS_IPC_DESC_OUT;
-	result = call(ioc_handle, &request);
+	msg.op = KIOC_OP_REPLY;
+	msg.de = 0u;
+	msg.hl = 0u;
+	msg.buffer = native;
+	msg.word = KOS_IPC_BUF_WORD(KOS_IPC_DIR_OUT, KIOC_FRAME_SIZE);
+	result = kos_call(ioc_handle, &msg);
 	if (result != KIOC_FRAME_SIZE || native[0] != expected ||
 	    native[1] != 0u || native[2] != reply_length) {
 		return result < 0 ? result : -KOS_EIO;

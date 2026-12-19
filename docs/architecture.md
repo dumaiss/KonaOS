@@ -83,7 +83,7 @@ The table identifies both implementation responsibilities and the boundaries bet
 | [kernel/include/](../kernel/include/) | Nucleus-private headers. | Private to nucleus implementation; not an application or driver API. |
 | [kernel/driver/](../kernel/driver/) | Resident-driver loading and bootstrap services. | Owns the nucleus side of driver loading and bootstrap services; device behaviour belongs to the driver. |
 | [kernel/event/](../kernel/event/) | Deferred process-event delivery. | Owns event-delivery machinery; device-specific event production belongs to drivers. |
-| [kernel/ipc/](../kernel/ipc/) | Endpoint dispatch, call frames and descriptor copy paths. | Owns call-frame and descriptor mechanisms; providers implement protocol operations. |
+| [kernel/ipc/](../kernel/ipc/) | The RST 20h channel gate, endpoint dispatch, nested calls and the request-token copy services. | Owns the channel, request and buffer mechanisms; providers implement protocol operations. |
 | [kernel/irq/](../kernel/irq/) | Interrupt entry, dispatch and source control. | Owns interrupt entry and dispatch; drivers handle their devices after dispatch. |
 | [kernel/lib/](../kernel/lib/) | Small shared nucleus helpers. | Shared nucleus implementation support, not a public SDK interface. |
 | [kernel/memory/](../kernel/memory/) | DAT mapping operations, page allocation and copying, native crossing gates, prepared views and CODE activations. | Owns safe mapping transitions, including instruction and stack reachability. Nucleus assembly uses [map_ops.inc](../kernel/memory/map_ops.inc) for its mapping operations. |
@@ -306,13 +306,17 @@ There is no general scheduling decision to make after an ordinary child exits. T
 
 ## 6. Crossing into the nucleus
 
-SDCC's C calling convention governs a call between linked functions. The ABI governs a call from any compatible program into a separately built nucleus. An SDK wrapper can change its C implementation while continuing to marshal the same selector and argument record. The distinction also lets an assembly program call the system directly.
+SDCC's C calling convention governs a call between linked functions. The ABI governs a call from any compatible program into a separately built nucleus. An SDK wrapper can change its C implementation while continuing to load the same registers or marshal the same argument record. The distinction also lets an assembly program call the system directly.
 
-Consider a FILE call whose output buffer lies in an open DATA view. The wrapper puts its argument record in permanent low memory. It loads A with the CALL selector, HL with the record address and executes `RST 30h`. The CPU has already pushed the return PC on the process stack when the low stub transfers to the common gate.
+There are two crossings. A system operation (BIND, EXEC, an XMEM copy, a view preparation) uses `RST 30h` with a selector and, where needed, an argument record in permanent low memory. An operation on a bound object (a file read, a console write, a sound batch) uses `RST 20h`, the channel call, with a register message and no record.
 
-The gate saves the caller SP without another push on that stack, switches to its common stack, saves the preserved registers and captures the actual working map. It can then select the system context and lend system entry zero to the process's low page. The dispatcher sees the argument record at its original low address. The rest of the caller's map is represented by the saved page list. A pointer into the DATA view must be resolved against that list. Looking it up in the child's home image would put the bytes in the wrong object.
+Consider a FILE read whose output buffer lies in an open DATA view. The wrapper loads A with the file's channel handle, B with READ, IX with the buffer address and IY with the buffer word (OUT, 512 bytes), and executes `RST 20h`. The CPU has already pushed the return PC on the process stack when the low stub transfers to the common gate.
 
-The dispatcher checks the request and calls the service with the caller's saved interrupt state. On ordinary return the gate masks IRQs around restoration, restores registers and the exact map, then restores the process stack. A safe return boundary also provides an opportunity to deliver a pending event. The application ultimately resumes with its previous interrupt-enable state and its view still open. BC, DE, IX and IY survive an ordinary returning call. AF and HL carry results. A structural error sets carry and supplies errno in A. A completed CALL clears carry and can still return a negative signed provider result. A write that reached the provider can have effects before that result arrives.
+The gate saves the caller SP without another push on that stack, switches to its common stack and selects the system bank. It lends no page and writes no DAT entry: the working bank, with the DATA view's entries, stays as it was. The fixed dispatcher compares the handle's row, generation and owner, then captures the buffer as its length, direction and the physical pages behind its first and next logical page, read from the working entries. A pointer into the DATA view is resolved through those entries once; looking it up in the child's home image would put the bytes in the wrong object.
+
+The provider runs under the caller's saved interrupt state and moves bytes with the nucleus copy service, which maps the captured pages into a borrowed window. On return the gate masks IRQs, selects the working bank again and restores the process stack. A safe return boundary also provides an opportunity to deliver a pending event. The application resumes with its previous interrupt-enable state and its view still open. IX and IY survive a channel call. HL carries the provider's signed result and DE and BC two reply words. A structural refusal (a stale handle, an inadmissible buffer, a busy endpoint) sets carry and supplies errno in A before any provider runs. A completed call clears carry and can still return a negative result; a write that reached the provider can have effects before that result arrives.
+
+An `RST 30h` call differs in the middle step: the gate saves the preserved registers, captures the working map and lends the process's low page at system entry zero, so the dispatcher sees the argument record at its original address. BC, DE, IX and IY survive it; AF and HL carry results.
 
 ### Operations and result channels
 
@@ -321,14 +325,14 @@ The ordinary entry is `RST 30h`, with A selecting the operation and HL naming it
 | Facility | Selectors | Purpose |
 |---|---|---|
 | Process | `00h`, `04h–05h`, `0Ch` | EXIT, GETINFO, synchronous EXEC and REBOOT. |
-| Objects and namespace | `06h–0Bh` | BIND, CALL, UNBIND, enumeration and current-directory operations. |
+| Objects and namespace | `06h`, `08h–0Bh`, `13h` | BIND, UNBIND, enumeration, current-directory and path operations (NS_OP). Calls on a bound handle use `RST 20h`. |
 | Events and takeover | `0Dh–0Fh` | NOTIFY, EVENT_RETURN and PERSONALITY. |
 | Real-time owner | `10h–12h` | Register, release and inspect the RT route. |
 | Extended memory | `20h–24h`, `26h` | Allocate, free, read, write and inspect objects; inspect loader segments. |
 | Diagnostics | `28h–2Dh` | Supported memory, I/O and system inspection. |
 | Prepared views | `2Eh–2Fh` | Prepare and release descriptors. OPEN, CLOSE, REPLACE, ENTER and LEAVE use the separate `RST 28h` gate. |
 
-An unassigned selector returns `ENOSYS`. Carry set reports a structural error in A. Carry clear reports completion of dispatch, with HL carrying the primary result; a provider may still report a negative signed status. File transfer counts, EOF and errors must remain distinguishable. An error can occur after some bytes have already reached a device or file.
+An unassigned selector, including `07h`, returns `ENOSYS`. Carry set reports a structural error in A. Carry clear reports completion of dispatch, with HL carrying the primary result. A channel call follows the same carry rule, and its carry-clear HL is the provider's signed result, which may be negative. File transfer counts, EOF and errors must remain distinguishable. An error can occur after some bytes have already reached a device or file.
 
 [errno.h](../abi/kos/errno.h) defines the shared error vocabulary: invalid arguments, absent devices or names, busy resources, capacity exhaustion, unsupported operations, timeouts and I/O failures, plus filesystem-specific conditions. Handle exhaustion uses `EMFILE`; resource or storage exhaustion can use `ENOSPC`. Each operation documents which errors it can return. Internal loader rejection codes and IOC transport status are separate vocabularies and must not be interpreted as carried errno values.
 
@@ -376,23 +380,23 @@ activation bounds, replacement and linked bootstrap inputs.
 
 ### Crossing and transfer costs
 
-At 10 MHz, one Z80 T-state is 0.1 microsecond. The following CPU costs use the simulator's peripheral peers with maskable interrupts disabled. Raw service measurements span `RST 30h` through return; SDK measurements include their probe wrapper through return. Device waits follow the peer model, so these figures describe CPU paths rather than physical card or controller latency.
+At 10 MHz, one Z80 T-state is 0.1 microsecond. The following CPU costs use the simulator's peripheral peers with maskable interrupts disabled. Raw measurements span the invoking `RST 20h` channel call or `RST 30h` system service through return. SDK measurements include the wrapper through return. Device waits follow the peer model, so these figures describe CPU paths rather than physical card or controller latency.
 
 | Operation and state | T-states | Time at 10 MHz |
 |---|---:|---:|
-| Unassigned syscall round trip | 1,921 | 192.1 µs |
-| Null IPC request | 7,359 | 735.9 µs |
-| FILE read, 512 bytes into page zero, provider ring hit | 25,859 | 2.586 ms |
-| FILE read, 512 bytes into page zero, provider block-cache hit | 26,865 | 2.687 ms |
-| FILE read, 512 bytes into page zero, uncached stream | 72,791 | 7.279 ms |
-| FILE read, 512 bytes into high memory, uncached stream | 86,407 | 8.641 ms |
-| FILE read, 512 bytes into high memory, populating cache miss | 98,911 | 9.891 ms |
-| XMEM read / write, 512 bytes without a logical-page crossing | 14,620 / 14,614 | 1.462 / 1.461 ms |
-| XMEM read / write, 512 bytes across a logical-page boundary | 15,842 / 15,836 | 1.584 / 1.584 ms |
-| SDK fread, eight 512-byte items, block-cache hit | 157,988 | 15.799 ms |
-| SDK fread, eight 512-byte items, populating cache miss | 706,728 | 70.673 ms |
+| Unassigned syscall round trip | 1,366 | 136.6 µs |
+| Null channel call, provider change / already resident | 1,901 / 1,860 | 190.1 / 186.0 µs |
+| SOUND write, 32-byte high-memory buffer | 8,440 | 844.0 µs |
+| FILE read, 512 bytes into page zero, provider ring hit | 16,900 | 1.690 ms |
+| FILE read, 512 bytes into page zero, provider block-cache hit | 20,380 | 2.038 ms |
+| FILE read, 512 bytes into page zero or high memory, uncached stream | 66,572 | 6.657 ms |
+| FILE read, 512 bytes into high memory, populating cache miss | 89,946 | 8.995 ms |
+| XMEM read / write, 512 bytes in one high logical page, after FILE | 16,688 / 16,695 | 1.669 / 1.670 ms |
+| XMEM read / write, 512 bytes across a logical-page boundary, after FILE | 18,137 / 18,143 | 1.814 / 1.814 ms |
+| SDK fread, eight 512-byte items, block-cache hit | 147,955 | 14.796 ms |
+| SDK fread, eight 512-byte items, populating cache miss | 687,979 | 68.798 ms |
 
-A ring hit uses bytes retained by the reading handle. A block-cache hit avoids controller I/O but still transfers bytes to the caller. An uncached stream and a miss that populates the cache perform different work. Page-zero lending can avoid the intermediate receive/copy path required by a high buffer. These distinctions matter more than a single undifferentiated “file read” cost.
+A ring hit uses bytes retained by the reading handle. A block-cache hit avoids controller I/O and delivers bytes to the caller. An uncached aligned block can receive into a captured caller page through an unused provider DATA window in low or high memory. A page crossing or unavailable window invokes the ordinary staged copy. A cache-populating miss also saves the data for subsequent reads. Each operation has its own measured cost.
 
 Prepared views do the descriptor setup once, so opening the view repeatedly only needs the mapping operation. The following transition costs include the calling RST or CALL through its return. Cached veneer overhead subtracts the 27-T direct no-op call. The masked column counts instruction time starting with IFF1 clear; it does not include application work between entry and leave.
 
@@ -422,44 +426,46 @@ sequenceDiagram
     participant App as Application
     participant Kernel as Nucleus
     participant Driver as Prepared driver
-    participant Copy as Fixed callback
-    App->>App: Fill request and buffer direction/range
-    App->>Kernel: CALL handle
-    Kernel->>Kernel: Validate handle, capture caller pages, create frame
-    Kernel->>Driver: Dispatch endpoint with frame and temporary descriptor identity
-    Driver->>Copy: Request descriptor copy
-    Copy->>Copy: Resolve offset to physical pages, copy bytes
-    Copy-->>Driver: Copy result
-    Driver->>Driver: Set protocol result, finish any borrow
-    Driver-->>Kernel: Return
-    Kernel->>Kernel: Retire call-depth resources, restore map and stack
-    Kernel-->>App: Reply
-    App->>App: Inspect structural result, service status and transferred count
+    participant Copy as Copy service
+    App->>App: Load handle, op, DE/HL, buffer and buffer word
+    App->>Kernel: RST 20h
+    Kernel->>Kernel: Check handle, capture the buffer's pages into request slot 0
+    Kernel->>Driver: Enter handler: caller, op, object, DE/HL, buffer word, token
+    Driver->>Copy: kos_copy_out(token, offset, source, length)
+    Copy->>Copy: Check range and direction, borrow a window per page, copy
+    Copy-->>Driver: Bytes moved or -EINVAL
+    Driver-->>Kernel: HL result, DE/BC reply words
+    Kernel->>Kernel: Retire the request, select the working bank
+    Kernel-->>App: Carry clear, HL, DE, BC
+    App->>App: Inspect structural result, then the signed result and reply words
 ```
 
-The 32-byte request/reply frame carries an operation, inline arguments and small results. A descriptor captures a larger caller span for that invocation, up to 4096 bytes. The copy callback checks identity, direction, offset and driver-side extent, splitting physical copies at page boundaries. A driver may use its assigned bulk storage to retain data between operations. For a suitable low caller buffer it can temporarily borrow page zero, avoiding a copy. Conversely, mapping a driver's low bulk region lends that mapping for a limited span. Such access must end before a conflicting remap. Returning from dispatch expires access owned by that depth. Saving the pointer in a persistent driver variable does not extend the loan.
+The register message carries an operation, two argument words and, on return, a signed result and two reply words. A buffer word names one caller span for that invocation, up to 4096 bytes, with its direction. The handler receives the buffer word and a request token rather than the caller's pointer. The copy services (`kos_copy_in`, `kos_copy_out` and the bulk copy from a driver's cache) check the token, offset, length and direction against the capture, borrow one data window per caller page and split copies at page boundaries. The native borrow service (`kos_borrow`) checks the same token, extent and direction. It lends one page through an undeclared DATA window, using the comparing DAT writers that activation uses. A request may replace its own loan. A nested request leaves an outer loan alone, and release restores the displaced page. A driver may use its assigned bulk storage to retain data between operations. Mapping a driver's low bulk region lends that mapping for a limited span; such access must end before a conflicting remap. Returning from dispatch retires the token. A later request can reuse the same slot and token value. Discard it at return.
 
-For example, let a viewer request 32 bytes into a DATA view at 9FF0h. The first sixteen destination bytes use the physical page currently at 8000h–9FFFh. The next sixteen start at offset zero of the page currently at A000h. Under the driver map, 9FF0h can be driver storage. Capturing the caller's two entries before dispatch lets a fixed copy routine reach the right destinations even when those physical pages are far apart. The driver receives a descriptor and a length. It never has to reconstruct the viewer's address space.
+For example, let a viewer request 32 bytes into a DATA view at 9FF0h. The first sixteen destination bytes use the physical page currently at 8000h–9FFFh. The next sixteen start at offset zero of the page currently at A000h. Under the driver map, 9FF0h can be driver storage. Capturing the caller's two entries before dispatch lets the copy service reach the right destinations even when those physical pages are far apart. The driver receives a token and a length. It never has to reconstruct the viewer's address space.
 
-A driver-to-driver call creates a nested frame and preserves the outer call's state. Dispatch allows at most four levels and refuses recursion into an active endpoint unless it declares reentrancy. A persistent driver with shared scratch must honor that declaration. A synchronous return tells the caller when the endpoint finished using its descriptor. The provider's signed result tells it whether the operation succeeded and, for a transfer, how much progress it made.
+A driver-to-driver call (`kos_ipc_call`) takes the next request slot and preserves the outer call's state; it can forward a sub-range of its own buffer by setting the buffer word's forward bit. Dispatch allows at most four levels and refuses recursion into an active endpoint unless it declares reentrancy. A persistent driver with shared scratch must honor that declaration. A synchronous return tells the caller when the endpoint finished using its buffer. The provider's signed result tells it whether the operation succeeded and, for a transfer, how much progress it made.
 
 ## 9. Names, objects and files
 
 The root router recognizes a small, static set of providers. The root exposes the top-level namespace. Under `/system` the nucleus presents flat, immutable recovery entries. Under `/fs` the external filesystem provider manages files and directories. Under `/dev` driver publications expose typed objects. The nucleus normalizes separators and dot components and resolves relative paths against a process's current directory. A child receives a copy of that directory, so changing it in the child leaves the shell's location intact.
 
-Bind resolves a path, obtains any provider-side object, and assigns a local handle. CALL uses that handle and its protocol. UNBIND releases the local claim and invokes provider cleanup where required. Standard output and input use handles 1 and 2 when established. Ordinary bindings begin at 3. A FILE object carries an open cursor. FS operations work on the namespace, for example looking up metadata, enumerating directories or changing names. Holding a file handle and enumerating its parent directory consume different state.
+Bind resolves a path, obtains any provider-side object, and assigns a channel handle: a channel-table row and its generation, owned by the binding process. A channel call uses that handle and its protocol. UNBIND frees the row and invokes provider cleanup where required; the row's next binding takes a new generation, so a stale copy of the handle is refused. A program's standard output and input channels are the handles the loader writes at 00FEh and 00FFh of its startup block, or 0 when the parent established none. A FILE object carries an open cursor. FS operations work on the namespace, for example looking up metadata, enumerating directories or changing names. Holding a file handle and enumerating its parent directory consume different state.
 
 ```mermaid
 flowchart TB
     Read["fread"] --> Buffer["SDK stream buffer"]
     Buffer --> Raw["Raw FILE read"]
-    Raw --> Lookup["Syscall and handle lookup"]
+    Raw --> Lookup["Channel admission and buffer capture"]
     Lookup --> File["IOC-FAT file and cursor"]
     File --> Cache{"Cache hit?"}
     Cache -->|"Yes"| Copy["Descriptor copy to caller"]
     Cache -->|"No"| IOC["IOC command and bulk transfer"]
-    IOC --> Copy
-    Copy --> Items["Stream supplies requested items"]
+    IOC --> Loan{"Eligible DATA loan?"}
+    Loan -->|"Yes"| Direct["Receive through caller-page loan"]
+    Loan -->|"No"| Copy
+    Direct --> Items["Stream supplies requested items"]
+    Copy --> Items
 ```
 
 On a buffered read, the application first consumes locally available bytes. A refill issues a bounded request. IOC-FAT can satisfy it from a cached block or request data from the controller. The returned count determines how far the provider cursor advances. The SDK may have read ahead, so the stream's logical position tracks bytes consumed by the application. For a recovery file, routing reaches a nucleus FILE cursor over a validated ROMFS extent. Fixed copy windows make its physical ROM pages readable in chunks. The same stream interface works before writable storage is available.
@@ -554,7 +560,7 @@ Optional libraries are static archives. Selecting a library allows the linker to
 
 An EXE carries a `KEX2` header, primary payload and CODE/DATA segment records. The header declares format, ABI and board compatibility, image and BSS sizes, entry offset, permanent stack and up to four zones. Segment records carry identities, kinds, link addresses and payload extents. The file contains linked bytes, not a runtime relocation program. The [EXE reference](exe-format.md) supplies the record layout and rejection rules.
 
-The loader places the primary image at `0100h`, builds the low vectors and startup block, zeros declared BSS and supplies a permanent stack. Entry is `0100h + entry_offset`; HL identifies the startup block at `0080h`. The raw argument tail is at most 125 bytes. The SDK copies it into permanent storage before its first syscall, initializes CODE descriptor caches, splits arguments into its bounded argv array and calls main. Returning from main takes the SDK exit path; returning directly from the process entry is a fault. The loader sets up entry state; the startup adapter turns that into the call to main expected by the compiler.
+The loader places the primary image at `0100h`, builds the low vectors and startup block, zeros declared BSS and supplies a permanent stack. Entry is `0100h + entry_offset`; HL identifies the startup block at `0080h`. The raw argument tail is at most 123 bytes. The SDK copies it into permanent storage before its first syscall, initializes CODE descriptor caches, splits arguments into its bounded argv array and calls main. Returning from main takes the SDK exit path; returning directly from the process entry is a fault. The loader sets up entry state; the startup adapter turns that into the call to main expected by the compiler.
 
 ### Programs supplied in the recovery store
 

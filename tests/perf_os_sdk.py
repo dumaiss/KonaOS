@@ -33,10 +33,13 @@ BUCKETS = ('sdk', 'entry_return', 'object_handle', 'ipc', 'mapping',
 BLOCK_COPY = (0xA0, 0xA8, 0xB0, 0xB8)
 LIMIT = 40_000_000
 # Functions whose entries are counted (calls, not instructions).
-ENTRY_POINTS = ('_ipc_call_endpoint', '_api_call', '_ipc_syscall_call_object',
-                '_iocfat_transfer', '_iocfat_file_read', '_iocfat_file_write', '_api_bulk_read',
-                '_api_bulk_write', '_api_bulk_copy_out', '_kos_page_copy', '_kos_dat_span_enter',
-                '_kos_dat_span_restore', '_api_borrow', '_api_borrowed')
+ENTRY_POINTS = ('ipc_user_call', 'kos_ipc_peer', '_kos_ipc_call', 'ipc_capture_user',
+                '_iocfat_transfer', '_api_bulk_read', '_api_bulk_write', '_kos_bulk_copy_out',
+                'kos_copy_in', 'kos_copy_out', 'ipc_copy', '_kos_page_copy', '_kos_borrow',
+                '_kos_borrow_release')
+# Buffer directions as the rows name them (0 IN, 1 OUT, 255 none) and the
+# buffer word's direction field (abi/kos/ipc.h KOS_IPC_DIR_*).
+BUFFER_DIR = {0: 1, 1: 2}
 CODE, BLOCK, TEXT, RETURN = 0x1C00, 0x1D00, 0x1D80, 0xD100
 PATTERN = bytes((i * 37 + (i >> 8)) & 255 for i in range(65536))
 
@@ -234,6 +237,7 @@ def category(identity):
     if owner.startswith('driver:'):
         return 'driver'
     if any(s in name for s in ('page_copy', 'user_copy', 'window_copy', 'copy_move', 'copy_staged', 'api_copy', 'api_bulk_', 'api_borrow', 'bulk_source', 'bulk_transfer', 'kos_pages_copy',
+                               'ipc_copy', 'kos_copy_in', 'kos_copy_out', 'bulk_copy_out', 'kos_borrow', 'kos_block_copy', 'driver_copy',
                                'pages_move', 'page_side', 'xmem_transfer', 'aux_copy', 'syscall_copy_')):
         return 'copy_setup'
     if any(s in name for s in ('view_', 'service_gate', 'dat_map', 'mapping', 'upcall', 'ipc_invoke')):
@@ -295,8 +299,12 @@ class Span:
         who = self.identity.lookup(pa)
         if pc == CODE and z.rd(pc) == 0xF7:
             who = ('probe', 'raw_rst', 'RST30')
+        if pc == CODE and z.rd(pc) == 0xE7:
+            who = ('probe', 'raw_rst', 'RST20')
         if pc == 0x30 and z.rd(pc) == 0xC3 and z.rd16(pc + 1) == self.identity.syms['kos_syscall_entry']:
             who = ('kernel', 'page_zero', 'syscall_vector')
+        if pc == 0x20 and z.rd(pc) == 0xC3 and z.rd16(pc + 1) == self.identity.syms.get('kos_call_entry'):
+            who = ('kernel', 'page_zero', 'call_vector')
         op, ext = z.rd(pc), z.rd((pc + 1) & 65535)
         interrupt = bool(z.nmi_pending or (z.int_pending and z.iff1 and not z.ei_delay and z.im == 2))
         if interrupt:
@@ -308,8 +316,13 @@ class Span:
             port = ((z.a << 8) | ext) if op == 0xD3 else z.bc if op == 0xED and ext & 0xC7 == 0x41 else None
             if port is not None and (port & 255) <= (15 if z.mapper else 0) and not port & 0x8000:
                 self.counts['dat_writes'] += 1
+                value = z.a if op == 0xD3 else (z.b, z.c, z.d, z.e, z.h, z.l, 0, z.a)[(ext >> 3) & 7]
+                if z.mapper and z.mapper.entries[port & 15] != value:
+                    self.counts['dat_changes'] += 1
             if op == 0xF7:
                 self.counts['syscalls'] += 1
+            if op == 0xE7:
+                self.counts['channel_calls'] += 1
             if who[2] in ENTRY_POINTS and pa == self.identity.entry(who, pa):
                 self.counts['entry:' + who[2]] += 1
         for name, lo, hi in self.stacks:
@@ -553,14 +566,30 @@ class Runner:
         result = self.raw(8, bytes([handle]))
         assert not result['carry'], result
 
-    def call(self, handle, op, length=0, address=0, direction=255, payload=b'', enabled=False):
-        frame = bytes([op, 0, 255, 0]) + struct.pack('<H', length) + payload.ljust(24, b'\0') + b'\0\0'
-        data = bytes([handle, op, 0, 32]) + struct.pack('<HHBB', address, length, direction, 0) + frame + b'\0\0'
-        return self.raw(7, data, enabled)
+    def call(self, handle, op, length=0, address=0, direction=255, payload=b'', enabled=False,
+             de=0, hl=0):
+        """One channel call (RST 20h): A = handle, B = op, DE/HL, IX =
+        buffer, IY = buffer word.  A payload travels as an IN buffer at
+        BLOCK.  The result carries HL as status, carry and A as error."""
+        z = self.z
+        if payload:
+            put(z, BLOCK, payload)
+            address, length, direction = BLOCK, len(payload), 0
+        word = 0 if direction == 255 or not length else (BUFFER_DIR[direction] << 14) | length
+        put(z, CODE, b'\xE7\0')
+        z.halted = False
+        z.iff1 = z.iff2 = enabled
+        z.pc, z.a, z.b = CODE, handle, op
+        z.de, z.hl, z.ix, z.iy = de, hl, address, word
+        result = run_span(z, CODE + 1, self.id)
+        result['status'] = z.hl - 65536 if z.hl & 0x8000 else z.hl
+        result['carry'] = z.f & 1
+        if result['carry']:
+            result['error'] = z.a
+        return result
 
     def seek(self, handle, offset):
-        # iocfat_seek_op takes the offset at payload[1..4]; payload[0] is
-        # the routed object identity.
+        # SEEK's 5-byte IN record: whence (SEEK_SET), the signed offset.
         result = self.call(handle, 2, payload=b'\0' + offset.to_bytes(4, 'little'))
         assert result['status'] == 0 and not result['carry'], result
 
@@ -608,7 +637,7 @@ class Runner:
         peer saw and the cache deliveries the profile counted."""
         reads = int(result['peer_commands'].get('0x36', 0))
         # A cache hit delivers straight from the cache to the caller.
-        fills = result['counts'].get('entry:_api_bulk_copy_out', 0) if 'counts' in result else None
+        fills = result['counts'].get('entry:_kos_bulk_copy_out', 0) if 'counts' in result else None
         if reads:
             return 'populating_miss' if cached else 'uncached_stream'
         if fills is None:
@@ -650,6 +679,20 @@ class Runner:
         result = self.call(joy, 0)
         assert result['status'] == 0 and not result['carry']
         self.add('raw.null_ipc', result, interrupt_mode='masked')
+        result = self.call(joy, 0)
+        assert result['status'] == 0 and not result['carry'], result
+        if self.profile:
+            assert result['counts'].get('dat_writes', 0) == 0, result
+        self.add('raw.null_ipc.mapped', result, interrupt_mode='masked')
+        # INFO leaves the production console's different CODE pair in the
+        # provider windows without drawing to the display.
+        result = self.call(z.rd(0x00FE), 7, 16, BLOCK, 1)
+        assert not result['carry'] and result['status'] == 0, result
+        result = self.call(joy, 0)
+        assert result['status'] == 0 and not result['carry'], result
+        if self.profile:
+            assert result['counts'].get('dat_changes', 0) > 0, result
+        self.add('raw.null_ipc.unmapped', result, interrupt_mode='masked')
         sound = self.bind('/dev/sound', 0)
         self.small = self.other = self.large = None
         # Open-view buffer cases are the probe's sdk.view rows. These
@@ -914,22 +957,22 @@ class Runner:
         LARGE and OTHER handles are open)."""
         z = self.z
         meta = dict(buffer='high', address=0xA000, alignment=0, interrupt_mode='masked')
-        # A handle number the process does not hold: the syscall fails
+        # The channel gate refuses a handle the process does not hold
         # (carry set, A = KOS_EINVAL).
         result = self.guarded_read(0xF0, 512, 0xA000)
         assert result['carry'] and result['error'] == 2, result
         self.add('outcome.file.bad_handle', result, length=512, **meta)
-        # An operation the file object does not implement: the driver
-        # replies -KOS_EINVAL.
+        # The channel is valid. IOC-FAT receives the request and rejects
+        # the unsupported operation with -KOS_EINVAL and carry clear.
         result = self.call(self.large, 0x7E)
         assert result['status'] == -2 and not result['carry'], result
         self.add('outcome.file.bad_op', result, length=0, **meta)
-        # A descriptor whose range wraps past FFFFh is refused by the IPC
-        # layer (a carry-clear -KOS_EINVAL reply).
-        # The wrapped tail would land on the page-0 vectors.
+        # A buffer outside 0100h-DFFFh (this one would wrap past FFFFh onto
+        # the page-0 vectors) is a structural refusal of the channel call:
+        # carry set, A = KOS_EINVAL, nothing reaches the driver.
         before = get(z, 0, 0xF0)
         result = self.call(self.large, 0, 512, 0xFEF0, 1)
-        assert result['status'] == -2 and not result['carry'], result
+        assert result['carry'] and result['error'] == 2, result
         assert get(z, 0, 0xF0) == before, 'a refused descriptor changed page 0'
         self.add('outcome.descriptor.wrap', result, **dict(meta, length=512, address=0xFEF0, alignment=0xF0))
         # End of file: nothing is delivered and the call succeeds.
@@ -1009,8 +1052,8 @@ def package_inputs(rows):
     inputs['144_uncached'] = {name: dict(tstates=row['tstates'], driver=row['buckets']['driver'],
                                          copy_passes=row.get('copy_passes'),
                                          copy_setup=row['buckets']['copy_setup'],
-                                         borrow_calls=row['counts'].get('entry:_api_borrow', 0),
-                                         lent_receives=row['counts'].get('entry:_api_borrowed', 0),
+                                         borrow_calls=row['counts'].get('entry:_kos_borrow', 0),
+                                         copy_calls=row['counts'].get('entry:ipc_copy', 0),
                                          peripheral_input_bytes=row['counts'].get('peripheral_input_bytes'))
                               for name, row in table.items() if '.uncached_stream.' in name}
     inputs['145_copy_ledger'] = {name: dict(copy_passes=row.get('copy_passes'),

@@ -56,7 +56,7 @@ class TestSharedFour(rings.TestHandleRings):
                 before = self.mapping()
                 status, carry = self.raw_call(hs[i], shell.KFILE_OP_READ, 8192, 256, shell.DESC_OUT)
                 self.assertEqual((status, carry), (256, 0))
-                self.assert_exact(before)
+                self.assert_user_return(before)
                 self.assertEqual(self.bytes_at(8192, 256), self.want[i * 4096 + 256:i * 4096 + 512])
         for h in hs:
             self.close(h)
@@ -113,20 +113,23 @@ class TestSharedFour(rings.TestHandleRings):
         self.seek(hs[0], 1024)
 
         def refuse(z):
-            entry = self.syms['_iocfat_dispatch']
-            self.assertEqual(z.mapper.physical(z.pc),
-                             self.driver_physical(z, entry, "driver_file"))
-            self.assertEqual(z.rd(z.hl), shell.KFILE_OP_READ)
-            z.wr(z.hl + 2, 255)
+            entry = self.checked_link["drivers"]["iocfat"]["endpoints"][0]["dispatch"]
+            self.assertTrue(self.driver_here(z, entry, "driver_file"))
+            self.assertEqual(z.b, shell.KFILE_OP_READ)
+            # Wait until the provider has selected the new ring owner and
+            # is about to copy. Substitute an index with no live request.
+            copy = self.syms["ipc_copy"]
+            self.step(lambda m: m.pc == copy and m.mapper.physical(copy) == self.nucleus(copy))
+            z.ix ^= 0x2000
         self.actions = [refuse]
         before = self.mapping()
         self.assertEqual(self.raw_call(hs[0], shell.KFILE_OP_READ, 8192, 256, shell.DESC_OUT), (-2, 0))
         self.assertFalse(self.actions)
-        self.assert_exact(before)
+        self.assert_user_return(before)
         self.inspect_rings()
         self.assertEqual(self.raw_call(hs[0], shell.KFILE_OP_READ, 8192, 256, shell.DESC_OUT), (256, 0))
         self.assertEqual(self.bytes_at(8192, 256), self.want[1024:1280])
-        self.assert_exact(before)
+        self.assert_user_return(before)
         for h in hs:
             self.close(h)
 
@@ -149,7 +152,7 @@ class TestSharedFour(rings.TestHandleRings):
             self.assertEqual(carry, 0)
             count = self.z.rd(7434) | self.z.rd(7435) << 8
             self.assertGreater(count, 0)
-            self.assert_exact(before)
+            self.assert_user_return(before)
             for i in order:
                 self.step_read(hs[i], i * 4096 + 512)
         for h in hs:
@@ -209,11 +212,9 @@ class TestSharedFour(rings.TestHandleRings):
             self.close(h)
 
     def bound_rows(self):
-        """Read the provider's table from its checked physical backing."""
-        address = self.syms["_vfs_handles"] & 0xFFFF
-        page = self.checked_link["contexts"]["vfs"]["pages"][address >> 13]
-        base = (page << 13) | (address & 8191)
-        return [bytes(self.z.phys[base + i * 21:base + (i + 1) * 21]) for i in range(24)]
+        """Read the nucleus channel table from its fixed physical backing."""
+        base = self.nucleus(self.syms["_ipc_chan"])
+        return [bytes(self.z.phys[base + i * 4:base + (i + 1) * 4]) for i in range(24)]
 
     def bind_result(self, path):
         self.put(self.z, 0x1d80, path.encode() + b'\0')
@@ -225,7 +226,7 @@ class TestSharedFour(rings.TestHandleRings):
         card = [self.open_ro('/fs/S.EXE') for _ in range(3)]
         rom = [self.open_ro('/system/shell.exe') for _ in range(17)]
         rows = self.bound_rows()
-        self.assertEqual(sum(row[0] != 255 for row in rows), 24)
+        self.assertEqual(sum(row[1] != 255 for row in rows), 24)
         _, carry, _ = self.bind_result('/system/shell.exe')
         self.assertEqual((carry, self.z.a), (1, 23))
         # A failed global allocation must close the newly acquired fourth controller token.
@@ -237,10 +238,11 @@ class TestSharedFour(rings.TestHandleRings):
             before = self.mapping()
             self.assertEqual(self.raw_call(handle, shell.KFILE_OP_READ, 0x2000, 128, shell.DESC_OUT), (128, 0))
             self.assertEqual(self.bytes_at(0x2000, 128), self.want[index * 4096 + 256:index * 4096 + 384])
-            self.assert_exact(before)
+            self.assert_user_return(before)
         self.close(rom[8])
         replacement = self.open_ro('/system/shell.exe')
-        self.assertEqual(replacement, rom[8])
+        self.assertEqual(replacement & 31, rom[8] & 31)
+        self.assertNotEqual(replacement, rom[8])
         rom[8] = replacement
         # Handle numbers separated by eight collide in the memo; all retain independent cursors.
         for handle in rom:
@@ -253,7 +255,7 @@ class TestSharedFour(rings.TestHandleRings):
             self.before = current
         for handle in card + rom:
             self.close(handle)
-        self.assertEqual(sum(row[0] != 255 for row in self.bound_rows()), 4)
+        self.assertEqual(sum(row[1] != 255 for row in self.bound_rows()), 4)
 
     def test_suspended_parent_retains_many_romfs_rows_through_fourth_slot_loader(self):
         retained = [self.open_ro('/system/shell.exe') for _ in range(10)]
@@ -300,19 +302,19 @@ class TestSharedFour(rings.TestHandleRings):
             self.close(readers[1])
         before = self.mapping()
         self.assertEqual(self.raw_call(writer, self.KFILE_OP_TRUNCATE,
-                                      payload=b'\0' + (513).to_bytes(4, 'little')), (0, 0))
-        self.assert_exact(before)
+                                      de=513), (0, 0))
+        self.assert_user_return(before)
         self.assertEqual(len(self.z.hid.fs2_files[('T0.BIN',)]), 513)
-        self.assertEqual(self.raw_call(writer, 3), (0, 0))  # KFILE_OP_META
-        # Public kfs_stat.size is four bytes into the reply payload.
-        self.assertEqual(int.from_bytes(self.bytes_at(self.BLOCK + 20, 4), 'little'), 513)
+        self.assertEqual(self.raw_call(writer, 3, self.BUFFER, 16, shell.DESC_OUT), (0, 0))  # KFILE_OP_META
+        # Public kfs_stat.size is four bytes into the output record.
+        self.assertEqual(int.from_bytes(self.bytes_at(self.BUFFER + 4, 4), 'little'), 513)
         for index, handle in enumerate(readers, 1):
             if close_third and index == 2:
                 continue
             self.assertEqual(self.raw_call(handle, shell.KFILE_OP_READ, 0x2000, 128, shell.DESC_OUT), (128, 0))
             offset = index * 4096 + 173
             self.assertEqual(self.bytes_at(0x2000, 128), self.contents[index][offset:offset + 128])
-            self.assert_exact(before)
+            self.assert_user_return(before)
         self.assertEqual(self.read(writer, 0, 0x2000, 1024)[0], 513)
         self.assertEqual(self.bytes_at(0x2000, 513), self.contents[0][:513])
         self.inspect_rings()
@@ -339,7 +341,7 @@ class TestSharedFour(rings.TestHandleRings):
         self.z.phys[physical] = 1
         try:
             self.assertEqual(self.raw_call(writer, self.KFILE_OP_TRUNCATE,
-                                          payload=b'\0' + (257).to_bytes(4, 'little')), (-20, 0))
+                                          de=257), (-20, 0))
         finally:
             self.z.phys[physical] = 0
         self.assertEqual(self.z.hid.fs2_counts[self.z.hid.CMD_FS2_TRUNCATE], before)
@@ -350,17 +352,17 @@ class TestSharedFour(rings.TestHandleRings):
             peer.CMD_FS2_TRUNCATE, seq, peer.ST_FS2_READ_ONLY)
         try:
             self.assertEqual(self.raw_call(writer, self.KFILE_OP_TRUNCATE,
-                                          payload=b'\0' + (257).to_bytes(4, 'little')), (-20, 0))
+                                          de=257), (-20, 0))
         finally:
             peer._fs2_truncate = original
         self.assertEqual(peer.fs2_counts[peer.CMD_FS2_TRUNCATE], before + 1)
         self.assertEqual(bytes(peer.fs2_files[('WRITE.BIN',)]), data)
-        self.assertEqual(self.raw_call(writer, 3), (0, 0))
-        self.assertEqual(int.from_bytes(self.bytes_at(self.BLOCK + 20, 4), 'little'), len(data))
-        self.assert_exact(mapping)
+        self.assertEqual(self.raw_call(writer, 3, self.BUFFER, 16, shell.DESC_OUT), (0, 0))
+        self.assertEqual(int.from_bytes(self.bytes_at(self.BUFFER + 4, 4), 'little'), len(data))
+        self.assert_user_return(mapping)
         reader = self.open_ro('/fs/WRITE.BIN')
         self.assertEqual(self.raw_call(reader, self.KFILE_OP_TRUNCATE,
-                                      payload=b'\0' + (257).to_bytes(4, 'little')), (-20, 0))
+                                      de=257), (-20, 0))
         self.close(reader)
         self.close(writer)
 

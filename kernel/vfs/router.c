@@ -366,9 +366,9 @@ int vfs_ns_op(uint8_t op, const char *norm, const char *norm_b,
 }
 
 /**
- * Validate canonical norm and decide whether it is a directory: the root and
- * the three provider roots are; /fs asks the filesystem endpoint (STAT);
- * /system is flat; under /dev a grouping name is and an object is not.
+ * Check whether a canonical path names a directory. Ask the filesystem
+ * endpoint to STAT /fs and its descendants so even the root requires media.
+ * /system is flat and /dev grouping names are directories.
  */
 int vfs_ns_dir_check(const char *norm, uint8_t *ok)
 {
@@ -390,9 +390,6 @@ int vfs_ns_dir_check(const char *norm, uint8_t *ok)
 
 		if (vfs_ns_fs_endpoint == 0u) {
 			return -KOS_ENODEV;
-		}
-		if (rel[0] == '\0') {
-			return 0;
 		}
 		result = vfs_fs_op(KFS_OP_STAT, rel, (const char *)0, &st);
 		if (result < 0) {

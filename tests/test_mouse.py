@@ -175,7 +175,8 @@ class TestMouseContract(unittest.TestCase):
         manifest = json.loads(read(HID_JSON))
         self.assertEqual(manifest["endpoints"][1],
                          {"class": 11, "instance": 0, "version": 1,
-                          "dispatch": "hid_mouse_dispatch", "flags": 0})
+                          "dispatch": "hid_mouse_dispatch", "flags": 0,
+                          "abi": "c"})
         self.assertEqual(manifest["publishes"][1],
                          {"path": "/dev/input/mouse", "type": "MOUSE",
                           "endpoint": {"class": 11, "instance": 0},

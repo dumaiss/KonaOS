@@ -966,7 +966,7 @@ class TestEventDeadlineReplay(EventsReplayMixin, FsSelftestSimBase):
         # Pin the three deterministic spans, including IRQ costs. Native
         # IPC dispatch shifts when CTC interrupts land in save and restore.
         # The paired trace measures the same non-IRQ costs in both images.
-        self.assertEqual(totals, (90500, 145833, 263420))
+        self.assertEqual(totals, (90500, 86259, 208855))
         self.assertEqual(per_delivery, sum(totals) / deliveries)
         share = per_delivery * 50.0 / TSTATES_PER_SECOND
         print("events: mechanism %.2f T/delivery, %.5f%% CPU at 50 Hz"

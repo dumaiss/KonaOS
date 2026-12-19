@@ -340,8 +340,9 @@ static void exec_case(void)
 		}
 	}
 
-	/* The child leaked a card file and a bound `/fs`: if the kernel had
-	 * not released them, this open would report -KOS_EMFILE. */
+	/* The child leaked a card file and two store files.  The replay
+	 * reads the driver's file slots and the kernel's channel table just
+	 * before this open; the open proves the card file opens again. */
 	if (card != 0) {
 		int handle = open(stage ? HW_FILE : FS_FILE,
 				      (unsigned char)(KFS_O_WRITE |
@@ -454,23 +455,25 @@ static int truncate_case(void)
 	if (ro >= 0) {
 		(void)close((unsigned int)ro);
 	}
-	/* The `call` gate: an op the FILE gate does not forward (0xEE)
-	 * is refused with -KOS_EINVAL.  The refusal must surface as the
-	 * call's result - the reply status field stays 0 on a refusal,
-	 * so returning the status instead would report success here. */
+	/* A failed operation against a structural refusal: an op the
+	 * provider does not serve (0xEE) reaches it and fails with
+	 * -KOS_EINVAL as its own result (carry clear, `refused` 0), while a
+	 * handle that names no channel (0) is refused by the nucleus with the
+	 * same errno but `refused` 1 and never reaches a provider. */
 	{
-		struct kos_ipc_request req;
+		struct kos_msg msg;
+		int failed;
+		unsigned char failed_refused;
 
-		req.frame.op = 0xEEu;
-		req.frame.flags = 0u;
-		req.frame.desc = KOS_IPC_DESC_NONE;
-		req.frame.arg0 = 0u;
-		req.frame.arg1 = 0u;
-		req.buffer = (void *)0;
-		req.length = 0u;
-		req.direction = KOS_IPC_DESC_NONE;
+		msg.op = 0xEEu;
+		msg.de = 0u;
+		msg.hl = 0u;
+		msg.word = 0u;
+		failed = kos_call((unsigned char)handle, &msg);
+		failed_refused = msg.refused;
 		check("trunc-call-refusal",
-		      call((unsigned char)handle, &req) == -KOS_EINVAL);
+		      failed == -KOS_EINVAL && failed_refused == 0u &&
+		      kos_call(0u, &msg) == -KOS_EINVAL && msg.refused == 1u);
 	}
 	(void)close((unsigned int)handle);
 	(void)unlink(TR_FILE);

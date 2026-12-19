@@ -19,29 +19,23 @@
 struct gfx_state gfx_state;
 
 /**
- * Issue the descriptor-free direct-info request through the live VIDEO
- * handle. Copy the payload only after a nonnegative primary result; return
- * provider/structural failure unchanged.
+ * Issue DIRECT_INFO through the live VIDEO handle with info as the request's
+ * OUT buffer, which the driver fills; return 0 or the provider/structural
+ * failure unchanged.
  */
 static int gfx_call_direct_info(struct kvideo_direct_info *info)
 {
-	struct kos_ipc_request req;
+	struct kos_msg msg;
 	int result;
 
-	req.frame.op = KVIDEO_OP_DIRECT_INFO;
-	req.frame.flags = 0u;
-	req.frame.desc = KOS_IPC_DESC_NONE;
-	req.frame.arg0 = 0u;
-	req.frame.arg1 = 0u;
-	req.buffer = (void *)0;
-	req.length = 0u;
-	req.direction = KOS_IPC_DESC_IN;
-	result = call((unsigned char)gfx_state.video_handle, &req);
-	if (result < 0) {
-		return result;
-	}
-	memcpy(info, req.frame.payload, sizeof(struct kvideo_direct_info));
-	return 0;
+	msg.op = KVIDEO_OP_DIRECT_INFO;
+	msg.de = 0u;
+	msg.hl = 0u;
+	msg.buffer = info;
+	msg.word = KOS_IPC_BUF_WORD(KOS_IPC_DIR_OUT,
+				    sizeof(struct kvideo_direct_info));
+	result = kos_call((unsigned char)gfx_state.video_handle, &msg);
+	return result < 0 ? result : 0;
 }
 
 /**

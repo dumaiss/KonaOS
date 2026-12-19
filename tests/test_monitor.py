@@ -75,7 +75,7 @@ MONITOR_MODULES = {
 # runtime's own `kos_scratch` is a user-side object, so the
 # sweep names the kernel families instead of the bare `_kos_` prefix.
 KERNEL_PREFIXES = (
-    "_kos_syscall", "_kos_diag", "_kos_bank", "_kos_user", "_kos_process",
+    "_kos_syscall_", "_kos_diag", "_kos_bank", "_kos_user", "_kos_process",
     "_process_", "_kernel", "_irq_", "_console_driver", "_console_forward",
     "_console_api", "_console_in", "_console_out", "_device_",
     "_romfs_", "_module_", "_mod_", "_exe_validate", "_early_console",
@@ -175,9 +175,9 @@ class TestMonitorArtifacts(unittest.TestCase):
             self.fail("the monitor manifest has not been built")
         manifest = exepack.load_manifest(MONITOR_JSON)
         self.assertEqual(manifest["entry"], "kos_entry")
-        # The SDK's low-data area is 93 bytes: the scratch
-        # and raw request blocks, the call block and the nsgate blocks.
-        self.assertEqual(manifest["entry_offset"], 93)
+        # The SDK's low-data area is 45 bytes: the scratch and the
+        # nsgate blocks (the channel call stages nothing in memory).
+        self.assertEqual(manifest["entry_offset"], 45)
         self.assertEqual(manifest["scratch"]["symbol"], "kos_scratch")
         self.assertEqual(manifest["scratch"]["size"], 16)
 
@@ -193,7 +193,7 @@ class TestMonitorArtifacts(unittest.TestCase):
         self.assertEqual(fields["image_size"], manifest["image_size"])
         self.assertEqual(fields["bss_size"], manifest["bss_size"])
         self.assertEqual(fields["stack_size"], manifest["stack_size"])
-        self.assertEqual(geo["entry"], 0x015D)
+        self.assertEqual(geo["entry"], 0x012D)
         self.assertEqual(report["sha256"],
                          hashlib.sha256(data).hexdigest())
         self.assertEqual(report["scratch"], manifest["scratch"])

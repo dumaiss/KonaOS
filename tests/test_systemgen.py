@@ -43,7 +43,7 @@ def driver_manifest(driver_id, **overrides):
         "name": driver_id,
         "init": "%s_init" % driver_id,
         "endpoints": [{"class": 16, "instance": 0, "version": 1,
-                       "dispatch": "%s_dispatch" % driver_id, "flags": 0}],
+                       "dispatch": "%s_dispatch" % driver_id, "flags": 0, "abi": "register"}],
         "publishes": [],
         "depends": [],
     }
@@ -186,7 +186,7 @@ class TestDependencies(TreeCase):
     def test_resolves_a_type_name_to_the_selected_endpoint(self):
         self.driver("ioc", endpoints=[{"class": 5, "instance": 0,
                                        "version": 1, "dispatch": "d",
-                                       "flags": 0}])
+                                       "flags": 0, "abi": "register"}])
         self.driver("hid", depends=["IOC"])
         path = self.system(drivers=["ioc", "hid"])
         self.assertEqual(self.run_generator(path), 0)
@@ -196,7 +196,7 @@ class TestDependencies(TreeCase):
     def test_resolves_an_instance(self):
         self.driver("video", endpoints=[{"class": 2, "instance": 1,
                                          "version": 1, "dispatch": "d",
-                                         "flags": 0}])
+                                         "flags": 0, "abi": "register"}])
         self.driver("app", depends=["VIDEO:1"])
         path = self.system(drivers=["video", "app"])
         self.assertEqual(self.run_generator(path), 0)
@@ -206,7 +206,7 @@ class TestDependencies(TreeCase):
     def test_resolves_a_raw_test_class(self):
         self.driver("echo", endpoints=[{"class": 16, "instance": 0,
                                         "version": 1, "dispatch": "d",
-                                        "flags": 0}])
+                                        "flags": 0, "abi": "register"}])
         self.driver("user", endpoints=[], depends=["#16"])
         path = self.system(drivers=["echo", "user"])
         self.assertEqual(self.run_generator(path), 0)
@@ -225,7 +225,7 @@ class TestDependencies(TreeCase):
         for name in ("hid", "other"):
             self.driver(name, endpoints=[{"class": 4, "instance": 0,
                                           "version": 1, "dispatch": "d",
-                                          "flags": 0}])
+                                          "flags": 0, "abi": "register"}])
         self.driver("app", depends=["INPUT"])
         path = self.system(drivers=["hid", "other", "app"])
         with self.assertRaisesRegex(

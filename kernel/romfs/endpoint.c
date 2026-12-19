@@ -24,9 +24,8 @@
  * Any other operation, a bad object or a missing buffer: EINVAL.
  *
  * The handler runs on the driver stack with the loader CODE pair at
- * windows 3-4 (its DATA follows the boot code inside that pair); reads
- * stage ROM bytes in this group's DATA, then copy them out through the
- * request token.
+ * windows 3-4 (its DATA follows the boot code inside that pair). READ
+ * moves ROM bytes to the physical pages captured by the request token.
  */
 
 #include "kos/errno.h"
@@ -40,7 +39,6 @@
 #include "driver_bindings.h"
 
 #define ROMFS_EP_FILES 24u
-#define ROMFS_EP_STAGE 512u
 
 /** One open /system file: its directory record, position and use. */
 struct romfs_open {
@@ -51,10 +49,9 @@ struct romfs_open {
 
 /** Open records, indexed by object. */
 static struct romfs_open romfs_open_files[ROMFS_EP_FILES];
-/** ROM bytes on their way to a client buffer. */
-static uint8_t romfs_stage[ROMFS_EP_STAGE];
 
 extern const struct kos_view sr_views[];
+extern uint8_t ipc_irq_active;
 /** The register entry (kernel/romfs/endpoint_entry.asm). */
 extern void romfs_endpoint_entry(void);
 
@@ -112,45 +109,46 @@ static int16_t romfs_ep_open(struct romfs_msg *m)
 }
 
 /**
- * Read from the position into the OUT buffer, one stage at a time.  Stops
- * at end of file; a failed copy after some bytes moved still advances the
- * position by what was delivered and reports the error.
+ * Validate the full OUT request before copying, then clamp to EOF and
+ * advance by the bytes delivered. Only the captured pages participate in
+ * the physical copy; the provider's current map can differ from them.
  */
 static int16_t romfs_ep_read(struct romfs_open *open, struct romfs_msg *m)
 {
+	const struct ipc_slot_image *slot;
 	uint16_t wanted = msg_length(m);
-	uint16_t done = 0u;
+	uint8_t map[9];
+	uint8_t page;
+	uint32_t left;
+	int16_t copied;
 
-	if ((msg_dir(m) & IPC_DIR_OUT) == 0u || wanted == 0u) {
+	if (ipc_irq_active | ipc_bulk_owner) {
+		return -KOS_EBUSY;
+	}
+	slot = ipc_request_slot(m->token);
+	if (slot == (const struct ipc_slot_image *)0 ||
+	    (msg_dir(m) & IPC_DIR_OUT) == 0u ||
+	    (slot->dir & IPC_DIR_OUT) == 0u ||
+	    wanted == 0u || wanted > IPC_BUF_MAX || wanted > slot->length ||
+	    (uint16_t)(slot->addr + wanted - 1u) < slot->addr) {
 		return -KOS_EINVAL;
 	}
-	while (done < wanted) {
-		uint32_t left = open->file.size - open->position;
-		uint16_t chunk = (uint16_t)(wanted - done);
-		int copied;
-
-		if (left == 0u) {
-			break;
-		}
-		if (chunk > ROMFS_EP_STAGE) {
-			chunk = ROMFS_EP_STAGE;
-		}
-		if ((uint32_t)chunk > left) {
-			chunk = (uint16_t)left;
-		}
-		copied = romfs_read_pages(&open->file, open->position, (const uint8_t *)0,
-					  (uint16_t)romfs_stage, chunk);
-		if (copied < 0) {
-			return (int16_t)copied;
-		}
-		copied = kos_copy(IPC_DIR_OUT, (uint16_t)romfs_stage, done, chunk, m->token);
-		if (copied < 0) {
-			return (int16_t)copied;
-		}
-		open->position += chunk;
-		done = (uint16_t)(done + chunk);
+	if (open->position > open->file.size) {
+		return -KOS_EINVAL;
 	}
-	return (int16_t)done;
+	left = open->file.size - open->position;
+	if ((uint32_t)wanted > left) {
+		wanted = (uint16_t)left;
+	}
+	page = (uint8_t)(slot->addr >> 13);
+	map[page] = slot->page0;
+	map[(uint8_t)(page + 1u)] = slot->page1;
+	copied = romfs_read_pages(&open->file, open->position, map,
+				  slot->addr, wanted);
+	if (copied > 0) {
+		open->position += (uint16_t)copied;
+	}
+	return copied;
 }
 
 static int16_t romfs_ep_seek(struct romfs_open *open, struct romfs_msg *m)
@@ -163,7 +161,7 @@ static int16_t romfs_ep_seek(struct romfs_open *open, struct romfs_msg *m)
 	if (msg_length(m) < sizeof(request) || (msg_dir(m) & IPC_DIR_IN) == 0u) {
 		return -KOS_EINVAL;
 	}
-	copied = kos_copy(IPC_DIR_IN, (uint16_t)request, 0u, sizeof(request), m->token);
+	copied = kos_copy_in(m->token, 0u, request, sizeof(request));
 	if (copied < 0) {
 		return copied;
 	}
@@ -201,7 +199,7 @@ static int16_t romfs_ep_meta(struct romfs_open *open, struct romfs_msg *m)
 	st.size = open->file.size;
 	st.ctime = KFS_TIME_UNKNOWN;
 	st.mtime = KFS_TIME_UNKNOWN;
-	copied = kos_copy(IPC_DIR_OUT, (uint16_t)&st, 0u, sizeof(st), m->token);
+	copied = kos_copy_out(m->token, 0u, &st, sizeof(st));
 	return copied < 0 ? copied : 0;
 }
 

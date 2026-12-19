@@ -48,7 +48,7 @@
 /**
  * RST30 selector for a namespace operation on a path (struct
  * kos_ns_op_args): KFS_OP_MKDIR, RMDIR, UNLINK, RENAME or STAT
- * (abi/kos/protocol.h).  Carry clear: HL = 0.  Carry set: A = errno.
+ * (kos/protocol.h).  Carry clear: HL = 0.  Carry set: A = errno.
  */
 #define KOS_SYSCALL_NS_OP   0x13u
 

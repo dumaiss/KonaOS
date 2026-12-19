@@ -6,26 +6,29 @@ This is the assembly-facing register/crossing reference for programs. [Public AB
 
 The ABI is the point at which an independently built program asks the operating system to perform an operation. Its definition must remain meaningful even when the caller and nucleus were compiled with different internal layouts. It describes the selector, registers, byte layout of arguments, result convention and state that survives the crossing. In contrast, an ordinary SDCC function call depends on the compiler's convention for passing parameters, saving registers and returning values.
 
-An SDK function is the bridge between those two contracts. It can accept ordinary C arguments, construct a packed request, invoke the register ABI and translate the result back to the C interface. An assembly program can construct the same request without using the C wrapper. Neither program needs to know the nucleus's link address, internal C signature or prepared CODE placement.
+An SDK function is the bridge between those two contracts. It can accept ordinary C arguments, load a register message or construct a packed request, invoke the register ABI and translate the result back to the C interface. An assembly program can construct the same request without using the C wrapper. Neither program needs to know the nucleus's link address, internal C signature or prepared CODE placement.
 
 The Z80's RST instruction is useful for such a boundary because its entry address is fixed. KonaOS installs a low-page trampoline in each executable context rather than requiring the nucleus to occupy the application's ordinary address space. The ABI is thus independent of the physical pages that contain either computation.
 
-## Why there are two RST entry points
+## Why there are three RST entry points
 
-KonaOS has one general syscall entry, **RST 30h**, and a smaller, specialized mapping entry, **RST 28h**. Both enter nucleus code through fixed Z80 vectors, but they do different jobs.
+KonaOS has one general syscall entry, **RST 30h**, one channel-call entry, **RST 20h**, and a smaller, specialized mapping entry, **RST 28h**. All three enter nucleus code through fixed Z80 vectors, but they do different jobs.
 
 | Entry | Job | Arguments and execution |
 |---|---|---|
-| `RST 30h` | General services: files, devices, processes, allocation and preparation or release of view descriptors. | A selects the service; most calls use a packed argument block in low memory. Dispatch can select prepared service and driver CODE with the caller's saved interrupt state. |
+| `RST 30h` | General services: binding and releasing channels, namespace operations, processes, allocation and preparation or release of view descriptors. | A selects the service; most calls use a packed argument block in low memory. Dispatch can select prepared service CODE with the caller's saved interrupt state. |
+| `RST 20h` | A call on a bound channel: every file, device and console operation. | A names the channel; B, DE and HL carry the operation and two argument words; IX and IY name at most one caller buffer. A fixed dispatcher validates the handle and the buffer and enters the provider. |
 | `RST 28h` | Change visibility using prepared DATA views or enter/leave a CODE segment. | H selects the operation; L carries a view id or activation cookie, with E also used by REPLACE. A short fixed-code path changes the selected zone with maskable interrupts disabled, then restores the caller's interrupt state. |
 
-The split keeps repeated mapping operations small. Preparing a view involves checking an object range, finding its backing pages and allocating a descriptor. That work belongs on the general syscall path. Opening the prepared view only needs to check its identity and current use, save the preceding view and install the zone's pages. It does not need an argument block, a provider call or another pass through the general dispatcher. CODE ENTER similarly uses a prepared descriptor, while taking an activation slot to remember where to return.
+The channel call is separate from RST 30h because it is the hot path: a file read or a console write is a register message, not an argument block, so the crossing lends no page and copies no record. The handle was checked once at BIND; each call compares the handle's row, generation and owner, captures the buffer and enters the provider. [Channel calls](#channel-calls) gives the registers.
+
+The RST 28h split keeps repeated mapping operations small. Preparing a view involves checking an object range, finding its backing pages and allocating a descriptor. That work belongs on the general syscall path. Opening the prepared view only needs to check its identity and current use, save the preceding view and install the zone's pages. It does not need an argument block, a provider call or another pass through the general dispatcher. CODE ENTER similarly uses a prepared descriptor, while taking an activation slot to remember where to return.
 
 For example, a program allocates an XMEM object and prepares a DATA view through `RST 30h`. It can then OPEN the view, process its bytes and CLOSE it through `RST 28h`, repeating that sequence without preparing the same view again. The loader prepares CODE descriptors; permanent SDK veneers use `RST 28h` to enter and leave them around calls between segments.
 
-There is also a difference in the return path. An ordinary `RST 30h` call restores the exact working map it found on entry. A successful `RST 28h` operation deliberately returns with the selected zone changed; closing a view or leaving an activation restores its predecessor. The code finishing the transition and the process stack must therefore stay outside the replaceable zones. A failed mapping operation leaves the visible map unchanged.
+There is also a difference in the return path. An ordinary `RST 30h` or `RST 20h` call returns with the exact working map it found on entry. A successful `RST 28h` operation deliberately returns with the selected zone changed; closing a view or leaving an activation restores its predecessor. The code finishing the transition and the process stack must therefore stay outside the replaceable zones. A failed mapping operation leaves the visible map unchanged.
 
-The two entries have different register-preservation rules, listed below. `RST 28h` still checks ownership, nesting and descriptor validity; it is a compact mapping interface, not unchecked access to the DAT.
+The register-preservation rules of each entry are listed below. `RST 28h` still checks ownership, nesting and descriptor validity; it is a compact mapping interface, not unchecked access to the DAT.
 
 ## System entry from a working map
 
@@ -45,7 +48,7 @@ The common gate saves and restores crossing state. The fixed dispatcher validate
 
 The gate has to preserve an interrupted computation while another execution environment uses the same CPU. Its tasks are more extensive than saving registers in a conventional subroutine: it must retain the return address, preserve the actual mapping, choose a stack that remains accessible, establish the nucleus's mapping and reconstruct the caller's context when the operation ends.
 
-Dispatch takes place in fixed nucleus code, and selects prepared service or driver CODE when needed. A syscall's selector determines the operation; a CALL request then identifies a typed object and protocol operation. Those are two separate dispatch levels. The syscall itself does not need a selector for every operation offered by every device.
+Dispatch takes place in fixed nucleus code, and selects prepared service or driver CODE when needed. A syscall's selector determines a system operation; a channel call's handle identifies a typed object and its B register a protocol operation. Those are two separate entries. The syscall gate does not need a selector for every operation offered by every device, and the channel call does not pass through the selector table.
 
 ## Registers and results
 
@@ -53,7 +56,7 @@ Dispatch takes place in fixed nucleus code, and selects prepared service or driv
 |---|---|
 | RST 30h input | A = selector; HL = argument-block logical address where required |
 | Carried error | Carry set, A = errno |
-| Successful gate result | Carry clear, HL = primary result; CALL primary result is signed and may be negative |
+| Successful gate result | Carry clear, HL = primary result |
 | Preserved on ordinary returning syscall path | BC, DE, IX, IY, caller SP, exact working map and saved IFF state |
 | Unspecified/result state | AF/HL are result state; other flags and alternate registers have no general syscall guarantee |
 
@@ -61,30 +64,44 @@ Dispatch takes place in fixed nucleus code, and selects prepared service or driv
 
 Nonreturning lifecycle operations and event transfer use their own continuation/frame paths rather than the ordinary return row.
 
-CALL's [32-byte frame](../abi/kos/ipc.h) has a six-byte prefix, 24-byte payload and signed status at frame offset 30. Its 44-byte argument block has the frame at offset 10 and a separate status at offset 42. Completed endpoint calls write frame status; CALL separately writes block status. Early refusal can retain either incoming value. Carry clear is not a promise that a provider returned nonnegative status.
+### Channel calls
+
+A channel call is a register message on a handle returned by BIND. The [channel-call header](../abi/kos/ipc.h) owns the buffer word; each protocol header owns its operations and reply words.
+
+| Boundary | Contract |
+|---|---|
+| RST 20h input | A = handle (bits 0–4 row, 5–7 generation); B = operation; DE, HL = argument words; IX = buffer address; IY = buffer word, 0 for no buffer (IX is then ignored) |
+| Buffer word | Bits 0–12 length 1–4096; bit 13 forward, refused from a program; bits 14–15 direction: 1 IN (the provider reads it), 2 OUT (the provider writes it), 3 INOUT |
+| Structural refusal | Carry set, A = errno: EINVAL for a stale, foreign or out-of-range handle or an inadmissible buffer; ENODEV, EBUSY or ENOSPC when the endpoint is absent, busy and not reentrant, or the call depth is full |
+| Provider reply | Carry clear; HL = signed result (negative = −errno from the provider); DE and BC = two reply words, defined by the operation |
+| Preserved | IX, IY, SP, the exact working map and the saved IFF state |
+| Not preserved | AF, BC, DE and HL are result state; the alternate BC is scratch |
+
+The crossing selects the system bank without writing a DAT entry; page zero is not lent, so a channel call has no argument block in low memory. A buffer is captured on entry as its address, length, direction and the two physical pages it can touch. The provider never sees the caller's pointer: it names the buffer by a request token and moves bytes with the nucleus copy services, which refuse a range or direction outside the capture.
+
+The SDK's typed entry is `kos_call(handle, &msg)` with a 14-byte `struct kos_msg` (op, a refused flag, DE, HL, buffer, buffer word, and the two reply words). It returns HL; after a structural refusal it returns `-errno` and sets `refused`. [SDK](sdk.md) describes the wrappers built on it.
 
 ### Interpreting the result of a service request
 
-There are two questions after CALL: did the crossing and request dispatch succeed, and what did the provider report about its operation? A malformed argument record or invalid handle may prevent the system from reaching the endpoint. A valid, dispatched READ can still return a negative I/O error from the provider. These cases must not be treated as interchangeable.
+There are two questions after a channel call: did the crossing and request dispatch succeed, and what did the provider report about its operation? An invalid handle or buffer prevents the system from reaching the endpoint. A valid, dispatched READ can still return a negative I/O error from the provider. These cases must not be treated as interchangeable.
 
 ```mermaid
 flowchart TB
-    Entry["RST 30h returns"] --> Carry{"Carry set?"}
-    Carry -->|Yes| Error["errno in A<br/>Provider output is not a completed result"]
-    Carry -->|No| Result["HL contains the primary result"]
-    Result --> Call["For CALL: interpret HL as signed provider status"]
-    Call --> Sign{"Negative?"}
+    Entry["RST 20h returns"] --> Carry{"Carry set?"}
+    Carry -->|Yes| Error["errno in A<br/>The provider did not run; the buffer is untouched"]
+    Carry -->|No| Result["HL: signed provider result<br/>DE, BC: reply words"]
+    Result --> Sign{"Negative?"}
     Sign -->|Yes| ProtocolError["Protocol error"]
     Sign -->|No| Success["Operation-specific result"]
 ```
 
-CALL also has status fields in its frame and enclosing argument block. An early refusal may leave incoming bytes unchanged, so a wrapper cannot blindly examine an old payload or status value before interpreting the actual result. For a read, a positive count is progress, not necessarily the full request. For a failed device write, a negative status does not certify that no earlier bytes were emitted.
+A structural refusal leaves the buffer and the reply words meaningless, so a wrapper checks carry (the SDK's `refused`) before it reads DE, BC or an OUT buffer. For a read, a positive count is progress, not necessarily the full request. For a failed device write, a negative result does not certify that no earlier bytes were emitted.
 
-This distinction lets one gate carry many protocol vocabularies while retaining a consistent structural failure convention. The exact binary records follow.
+This distinction lets one gate carry many protocol vocabularies while retaining a consistent structural failure convention. The RST 30h binary records follow.
 
 ### RST 30h selector inventory
 
-Fields are listed in increasing address order. The widths are in bits. A field of type u16 used as a pointer is a logical address in the caller's map. Set reserved fields to zero. Unless a row says otherwise, its HL result is the carry-clear result; refusals use carry set with errno in A. Only CALL interprets its primary result as a signed provider status.
+Fields are listed in increasing address order. The widths are in bits. A field of type u16 used as a pointer is a logical address in the caller's map. Set reserved fields to zero. Unless a row says otherwise, its HL result is the carry-clear result; refusals use carry set with errno in A. No selector returns a signed provider status; that is the channel call's result.
 
 | number | name | block (in) | result | Details |
 |---|---|---|---| --- |
@@ -92,7 +109,7 @@ Fields are listed in increasing address order. The widths are in bits. A field o
 | `04h` | `GETINFO` | Writable 6-byte record at the input HL address | `HL` = 6 bytes written | [Returned record](#returned-records), [process identity](memory.md#working-images-and-stack-reservations) |
 | `05h` | `EXEC` | `{path:u16, length:u16, args:u16, args_length:u16}` | Carry clear: `HL` = the child's 16-bit exit status, not signed provider status. Refusal: carry set, A = errno. | [Loading an EXE](exe-format.md#admission-and-loading), [parent and child](architecture.md#5-from-shell-to-child-and-back) |
 | `06h` | `BIND` | `{path:u16, length:u16, flags:u16, type:u8 out, reserved:u8}` | `HL` = handle; `type` written | [Paths and bindings](vfs.md#paths-and-bindings) |
-| `07h` | `CALL` | `{handle:u8, op:u8, flags:u8, frame_length:u8, buffer:u16, length:u16, direction:u8, reserved:u8, frame:32 bytes, status:i16}` | `HL` = the protocol status | [IPC and endpoints](devices.md#calling-a-driver), [file operations](filesystem.md#transfer-semantics) |
+| `07h` | Reserved | — | `ENOSYS` | Unassigned; returns `ENOSYS`. Channel calls use [RST 20h](#channel-calls). |
 | `08h` | `UNBIND` | `{handle:u8}` | `HL` = 0 | [Releasing bindings](vfs.md#from-bind-to-exit) |
 | `09h` | `NS_ENUM` | `{path:u16, length:u16, cookie:u16 in/out, out:u16, out_size:u16, count:u16 out}` | `HL` = entries written | [Enumeration](vfs.md#resolving-a-relative-name) |
 | `0Ah` | `CHDIR` | `{path:u16, length:u16}` | `HL` = 0 | [Current directories](vfs.md#current-directories-and-synchronous-children) |
@@ -104,6 +121,7 @@ Fields are listed in increasing address order. The widths are in bits. A field o
 | `10h` | `RT_REGISTER` | `{handler:u16}` | Carry clear: `HL` = 0. Carry set: A = `KOS_EINVAL` for an invalid block or handler outside the RT region; A = `KOS_EBUSY` if another process owns the route. | [RT ownership and NMI](architecture.md#10-interrupts-events-and-real-time-nmi), [PCM region](snd-sdk.md#pcm-common-region) |
 | `11h` | `RT_RELEASE` | none | Carry clear: `HL` = 0, including when the caller owns nothing. Leaves another owner unchanged; does not stop the clock. No operation-specific error. | [RT release](snd-sdk.md#stopping-playback-is-an-ownership-transition) |
 | `12h` | `RT_INFO` | `{buffer:u16}` | Carry clear: `HL` = 0 and an 8-byte record at `buffer`. Carry set: A = `EINVAL` for an invalid block/output range, or `EFAULT` if the copy fails. | [Returned record](#returned-records), [PCM region](snd-sdk.md#pcm-common-region) |
+| `13h` | `NS_OP` | `{op:u8, reserved:u8, path:u16, length:u16, path2:u16, length2:u16}` | `HL` = 0. RENAME names the new path in `path2`/`length2`; STAT writes a 16-byte `struct kfs_stat` at `path2`. | [Namespace operations](vfs.md#namespace-operations) |
 | `20h` | `XMEM_ALLOC` | `{size:u16, flags:u16}` | `HL` = object handle | [Objects and allocation](memory.md#object-and-view-admission) |
 | `21h` | `XMEM_FREE` | `{handle:u16}` | `HL` = 0 | [Object and view lifetimes](memory.md#changing-visibility) |
 | `22h` | `XMEM_READ` | `{handle:u16, offset:u16, buffer:u16, length:u16, offset_high:u8, reserved:u8}` | HL = bytes moved | [Copying object data](memory.md#allocating-storage-versus-displaying-storage), [copy windows](memory.md#copy-windows-accessing-two-physical-pages-without-moving-the-cpu) |
@@ -162,13 +180,13 @@ Success clears carry. Refusal sets carry and A gives errno. IX, IY, the alternat
 
 ## Address windows and startup data
 
-A complete ordinary syscall block lies in `0100h–1FFFh`; normal caller buffers lie in `0100h–DFFFh` without wrap. Specific zero-length paths can bypass buffer validation; a generic zero-length predicate still requires a valid start. Strings use counted non-NUL path bytes (1–127), with a terminator appended only after a successful copy.
+A complete ordinary syscall block lies in `0100h–1FFFh`; normal caller buffers, including a channel call's buffer, lie in `0100h–DFFFh` without wrap. Specific zero-length paths can bypass buffer validation; a generic zero-length predicate still requires a valid start. Strings use counted non-NUL path bytes (1–127), with a terminator appended only after a successful copy.
 
 Startup at `0080h` is [process ABI data](../abi/kos/process.h). Program low stubs occupy `0000h–00FFh`; executable load base is `0100h`. Multibyte records are little-endian and follow the target's packed SDCC layout assertions; host consumers decode wire bytes rather than assuming host structure padding.
 
 ### Entry into a process
 
-HL points at 0080h. Byte 0 is version 1, byte 1 is the raw tail length (0–125), and byte 2 begins the tail followed by NUL. An empty tail still gets a valid block. The loader supplies a return trap on the permanent stack. Returning directly to that trap reports EFAULT. Use EXIT to return an application status. Copy low startup bytes into ordinary caller storage before naming them as a syscall buffer.
+HL points at 0080h. Byte 0 is version 1, byte 1 is the raw tail length (0–123), and byte 2 begins the tail followed by NUL. Bytes 00FEh and 00FFh hold the standard output and input channel handles, or 0 where the parent established none. An empty tail still gets a valid block. The loader supplies a return trap on the permanent stack. Returning directly to that trap reports EFAULT. Use EXIT to return an application status. Copy low startup bytes into ordinary caller storage before naming them as a syscall buffer.
 
 ### Startup is a separate ABI boundary
 
@@ -186,21 +204,21 @@ A child launch is synchronous; exit returns status through the retained parent c
 
 ### Worked crossing: reading into a DATA view from a CODE segment
 
-Consider a program whose CODE zone currently exposes a loaded decoder and whose DATA zone exposes part of an image object. The decoder issues a file read into a DATA-zone pointer. Its permanent SDK wrapper builds the CALL block in the low argument area. At entry the logical addresses of both the decoder and the image depend on active views.
+Consider a program whose CODE zone currently exposes a loaded decoder and whose DATA zone exposes part of an image object. The decoder issues a file read into a DATA-zone pointer. Its SDK wrapper loads the register message: the FILE handle in A, READ in B, the destination in IX and an OUT buffer word in IY. At entry the logical addresses of both the decoder and the image depend on active views.
 
 ```mermaid
 flowchart TB
-    Entry["1. RST 30h in the process map<br/>CODE and DATA views active<br/>CPU pushes PC on the permanent process stack"]
-    Entry --> Gate["2. Common entry<br/>Save SP and capture the exact working map<br/>Use the common gate stack"]
-    Gate --> System["3. Select system context<br/>Fixed nucleus and lent process low page visible<br/>Caller map retained for return"]
-    System --> Dispatch["4. Dispatch FILE operation<br/>Resolve destination through saved DATA entries<br/>Driver or ROMFS copies the bytes"]
-    Dispatch --> Restore["5. Common return code<br/>Restore the captured CODE and DATA entries"]
+    Entry["1. RST 20h in the process map<br/>CODE and DATA views active<br/>CPU pushes PC on the permanent process stack"]
+    Entry --> Gate["2. Common entry<br/>Save SP, move to the common gate stack<br/>Select the system bank; the working bank keeps the map"]
+    Gate --> Check["3. Fixed dispatcher<br/>Handle row, generation and owner<br/>Capture the buffer's two physical pages"]
+    Check --> Dispatch["4. Provider runs the FILE READ<br/>Copies to the token's buffer<br/>through a borrowed data window"]
+    Dispatch --> Restore["5. Common return code<br/>Select the working bank again"]
     Restore --> Resume["6. Resume the process<br/>Restore original SP and PC"]
 ```
 
-At step 2 it is not sufficient to identify the process by its page zero. That identifies the working context, not the whole map. At step 4 the destination pointer must be interpreted using the saved DATA-zone entries, even though the physical pages visible at that logical address in the system context are now different. The descriptor copy mechanism supplies that interpretation.
+At step 2 the gate does not lend the process's page zero or rewrite any working entry; selecting the system bank leaves the working bank, with its CODE and DATA entries, intact. At step 3 the destination pointer is interpreted once, through the working entries for its logical page and the next, even though the physical pages visible at that logical address in the system context are different. At step 4 the provider names the buffer by its request token, never by the caller's pointer, and the copy service maps each captured page into a borrowed window.
 
-At step 5, restoring the home image rather than the captured image could put the return PC into a different CODE segment or hide the data just read. Likewise restoring SP before restoring its backing would risk reading the wrong return address. The ordering ensures the original execution resumes with the bytes and instructions it expected.
+At step 5 the working bank is selected again, so the return PC and the data just read are seen through the same CODE and DATA entries as before the call. SP is restored only after that selection, so its backing is the caller's.
 
 If an eligible deferred event is delivered during return, it uses the retained foreground context and permanent event path. Event-scoped mapping restrictions prevent the handler from dismantling the interrupted CODE activation or its previously opened DATA views. When the event returns, the original computation can continue.
 
@@ -254,13 +272,13 @@ Diagnostic public constants and monitor guards do not all describe the implement
 
 ### Handling a refusal
 
-For EXEC, an invalid argument block, inadmissible tail or malformed image returns carry set with A = EINVAL. A mismatched board returns EBOARD through the same channel. Missing source, exhausted resources and an execution-depth refusal use ENOENT, ENOSPC and EBUSY. Once the child runs and exits, EXEC returns carry clear and its 16-bit exit status in HL. A value such as `FF80h` is a child-supplied status, not a refusal or a negative CALL result; check carry before interpreting it. A failed EXIT block instead synthesizes EFAULT for the terminating process.
+For EXEC, an invalid argument block, inadmissible tail or malformed image returns carry set with A = EINVAL. A mismatched board returns EBOARD through the same channel. Missing source, exhausted resources and an execution-depth refusal use ENOENT, ENOSPC and EBUSY. Once the child runs and exits, EXEC returns carry clear and its 16-bit exit status in HL. A value such as `FF80h` is a child-supplied status, not a refusal or a negative channel-call result; check carry before interpreting it. A failed EXIT block instead synthesizes EFAULT for the terminating process.
 
-For CALL, validate the wrapper before interpreting the frame. An invalid handle or malformed wrapper can fail before dispatch. A descriptor that the endpoint cannot use, an attempted reentrant call or a provider I/O error can surface as signed status. The frame prefix, in bytes, is op at 0, flags at 1, desc at 2, arg0 at 3 and little-endian arg1 at 4. The payload occupies bytes 6–29. Check the result channel before consuming payload or assuming the provider filled an OUT buffer.
+For a channel call, check carry before the reply. A stale handle, a buffer outside `0100h–DFFFh`, a zero or oversized length, a buffer word without a direction or with the forward bit set refuse with carry and EINVAL before dispatch; an absent endpoint, a busy non-reentrant endpoint or a full call depth refuse with ENODEV, EBUSY or ENOSPC. A buffer the operation cannot use (the wrong direction or too short) and a provider I/O error surface as a negative HL. Check the result before consuming reply words or assuming the provider filled an OUT buffer.
 
-## Frame and nesting bounds
+## Buffer and nesting bounds
 
-Low data and descriptor capacity constrain calls independently of total process memory. IPC captures at most 4096 bytes per descriptor and has a four-deep nested-call bound. Use the public source contract for each operation's smaller limit. No copied timing table is an ABI guarantee.
+A channel call names at most one buffer, of 1–4096 bytes. Calls nest four deep: a provider may call another endpoint, and forward a sub-range of its own buffer, while the depth lasts. Use the public source contract for each operation's smaller limit. No copied timing table is an ABI guarantee.
 
 ## Implementation locator
 
@@ -268,8 +286,9 @@ Low data and descriptor capacity constrain calls independently of total process 
 |---|---|
 | [Gate](../kernel/syscall/entry.asm) | Register, SP, map and IFF restoration |
 | [Dispatcher/range checks](../kernel/syscall.c) | Selector and argument validation |
-| [Object calls](../kernel/syscall/object.c), [SDK calls](../user/sdk/src/ipc.c) | Structural versus signed result channels |
-| [IPC](../kernel/ipc/ipc.c) | Frame status and descriptor lifetime |
+| [Bind and release](../kernel/syscall/object.c), [SDK bindings](../user/sdk/src/ipc.c) | Channel handles |
+| [Channel gate and dispatcher](../kernel/ipc/ipc_call.asm) | RST 20h, handle and buffer checks, nested calls, the copy services |
+| [SDK channel call](../user/sdk/src/ipcgate.asm) | `kos_call`: structural versus signed result channels |
 | [View entry](../kernel/memory/view_ops.asm) | RST 28h transitions |
 | [Event trampoline](../user/sdk/src/event_entry.asm) | Handler marshaling backup and return |
 

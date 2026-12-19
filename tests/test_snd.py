@@ -1168,7 +1168,7 @@ class TestSndZtrClient(SndCase):
         z, since = self.start(
             {"ZTRTEST.EXE": program, "RUN.ZTR": fixture},
             b"/fs/ztrtest.exe ztr /fs/run.ztr timed\r")
-        self.run_to_pattern(z, "ztr PASS", since=since,
+        self.run_to_pattern(z, r"sndtest: ztr PASS [^\n]*\n", since=since,
                             budget=600_000_000)
         transcript = self.trace(z, since)
         self.assertIn("sndtest: ztr PASS 5 %d 0" %

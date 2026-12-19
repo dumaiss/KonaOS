@@ -1,6 +1,6 @@
 # B | Status and error codes
 
-First identify the boundary that produced the value. A carried syscall refusal places the positive errno in A. Public wrappers commonly return its negative as a C integer. A successful CALL gate can return a negative provider status. A successful EXEC gate can return any 16-bit child exit status. Buffered routines also have their own EOF, short-count and error-indicator conventions. Read the individual contract before translating a value into a diagnostic.
+First identify the boundary that produced the value. A carried syscall refusal places the positive errno in A. Public wrappers commonly return its negative as a C integer. An admitted channel call can return a negative provider status. A successful EXEC gate can return any 16-bit child exit status. Buffered routines also have their own EOF, short-count and error-indicator conventions. Read the individual contract before translating a value into a diagnostic.
 
 @errors
 
@@ -31,7 +31,7 @@ Decode each nonzero zone byte by extracting first page from bits 0–2, page cou
 
 ### An actual primary image
 
-The chapter 2 ARGVIEW build with the edition kit and SDCC 4.5.0 produced a 4,838-byte file. Its 40-byte header precedes 4,798 primary bytes. The manifest records 295 additional BSS bytes, a 256-byte stack, a stack top of E000h and entry offset 005Dh. The loader enters at 015Dh. Adding the BSS size to the expected file length would incorrectly reject this file. In this build there are no segment payloads to add. Compiler or kit changes can move these figures.
+The chapter 2 ARGVIEW build has one primary image and no additional segment payloads. Its file length is the 40-byte header plus the recorded primary image length. The declared stack is 256 bytes at E000h. The loader adds the entry offset to the 0100h load base. BSS and stack bytes are reserved at launch and have no payload bytes in the file.
 
 For another EXE first check identity and exact byte length. Check that each nonempty file extent lies inside it and is disjoint from the header, table and other payloads. Next check the in-memory extent including BSS, the entry and the exclusive stack interval. Finally round each segment independently to 8 KiB pages and add the page counts. For example, two one-byte segments consume two pages of segment backing, regardless of their proximity in the file. Admission still depends on resources available when the child is launched.
 
@@ -59,16 +59,17 @@ On the carried path A contains the errno. Save it before using A to format a dia
 | --- | --- | --- |
 | 00 | EXIT | 16-bit status. Accepted call does not return |
 | 04–06 | GETINFO, EXEC, BIND | Six-byte process info, 16-bit child status, or new handle and type |
-| 07–0B | CALL, UNBIND, NS_ENUM, CHDIR, GETCWD | CALL has a 32-byte inline frame and separate descriptor. Enumeration updates a cookie |
+| 08–0B | UNBIND, NS_ENUM, CHDIR, GETCWD | Enumeration updates a cookie |
 | 0C–0F | REBOOT, NOTIFY, EVENT_RETURN, PERSONALITY | A live event return resumes the retained frame. Admitted personality takeover leaves KonaOS |
 | 10–12 | RT_REGISTER, RT_RELEASE, RT_INFO | Route registration is independent of clock ownership. RT_INFO writes eight bytes |
+| 13 | NS_OP | Path operation with a second path for RENAME or an output record for STAT |
 | 20–24 | XMEM_ALLOC, XMEM_FREE, XMEM_READ, XMEM_WRITE, XMEM_INFO | For UNITS allocations, interpret info sizes in pages |
 | 26 | SEG_INFO | Twelve-byte descriptor including handle, zone, prepared view and logical base |
 | 28–2B | MEM_READ, MEM_WRITE, IO_IN, IO_OUT | Operate in the caller’s map or at an admitted I/O port |
 | 2D | SYSTEM_INFO | Nine-byte IRQ snapshot, record version 2 |
 | 2E–2F | VIEW_PREPARE, VIEW_RELEASE | Prepare returns an identity and writes address/span. Release a closed descriptor |
 
-Unassigned selectors, including 25h, 27h and 2Ch, return ENOSYS. In particular, the selector 28h at RST 30h is a diagnostic memory read. The instruction RST 28h invokes an entirely different gate.
+Unassigned selectors, including 07h, 25h, 27h and 2Ch, return ENOSYS. In particular, the selector 28h at RST 30h is a diagnostic memory read. The instruction RST 28h invokes an entirely different gate.
 
 ### RST 28h mapping transitions
 
@@ -120,7 +121,7 @@ When diagnosing a discrepancy, use the records that belong to the exact kit and 
 | --- | --- |
 | What can this C caller pass and retain? | The declaration and contract in the installed `include` tree. The standalone SDK Reference includes the public and ABI headers in its offline reader |
 | Why did the layout move or the packer refuse? | `mk/kos.mk`, the program’s `place/placement.txt`, its linked map and manifest. Consult `docs/sdk.md`, `docs/memory.md` and `docs/exe-format.md` for the rules |
-| What bytes cross the gate? | `include/abi/kos` and `docs/abi.md`. Distinguish the selector argument block from the provider’s frame |
+| What bytes cross the gate? | `include/abi/kos` and `docs/abi.md`. System services use a selector and argument record. Bound channel calls use registers |
 | Which service owns a file or peripheral? | `docs/vfs.md`, `docs/filesystem.md` and `docs/devices.md`. The configured image determines which providers are present |
 | Which rendering or playback operations have partial effects? | `docs/tui-sdk.md`, `docs/gfx-sdk.md` and `docs/snd-sdk.md` with the corresponding public headers |
 | How can another tool make a compatible asset? | `docs/kres-format.md`, `docs/kres-sdk.md`, `docs/ZTR-Format.md`, `docs/csm-language.md` and the kit’s image and audio converters |

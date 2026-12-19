@@ -23,25 +23,24 @@ int open(const char *path, unsigned char flags);
  */
 int close(unsigned int handle);
 /**
- * Require nonnull buffer and nonzero length, else EINVAL. Narrow handle
- * to8bits and send FILE READ(OUT)/WRITE(IN) at descriptor offset0. Return
- * provider signed count/status; caller owns stable buffer extent for the
- * synchronous call and accepts partial effects.
+ * Require a nonnull buffer and a length of 1..4096, else -KOS_EINVAL.
+ * Narrow handle to 8 bits and send FILE READ with the buffer as the request's OUT buffer. Return the bytes read
+ * (0 at end of file, fewer than length on a short read) or a negative
+ * error; the caller owns the buffer for the synchronous call.
  */
 int read(unsigned int handle, void *buffer, unsigned int length);
 /**
- * Require nonnull buffer and nonzero length, else EINVAL. Narrow handle
- * to8bits and send FILE READ(OUT)/WRITE(IN) at descriptor offset0. Return
- * provider signed count/status; caller owns stable buffer extent for the
- * synchronous call and accepts partial effects.
+ * Require a nonnull buffer and a length of 1..4096, else -KOS_EINVAL.
+ * Narrow handle to 8 bits and send FILE WRITE with the buffer as the request's IN buffer. Return the bytes written
+ * (fewer than length on a short write) or a negative error.
  */
 int write(unsigned int handle, const void *buffer, unsigned int length);
 
 /**
- * Send signed32 offset in payload[1..4] and origin in arg0. Return negative
- * call result, else reconstruct signed long position from reply; positions
- * above LONG_MAX have negative representation. Handle narrows to8bits;
- * provider validates origin/range.
+ * Send FILE SEEK with a five-byte IN record (origin, then the signed 32-bit
+ * offset). Return a negative error, else the new position from the reply
+ * words; positions above LONG_MAX have negative representation. Handle
+ * narrows to 8 bits; provider validates origin/range.
  */
 long seek(unsigned int handle, long offset, unsigned char whence);
 /**
@@ -50,42 +49,44 @@ long seek(unsigned int handle, long offset, unsigned char whence);
  */
 int sync(unsigned int handle);
 /**
- * Send unsigned32 new length in FILE TRUNCATE payload[1..4], no descriptor.
+ * Send FILE TRUNCATE with the unsigned 32-bit new length in DE (low) and HL
+ * (high), no buffer.
  * Return provider status; file position/contents effects and read-only refusal
  * belong to provider. Handle narrows8bits.
  */
 int  truncate(unsigned int handle, unsigned long length);
 
 /**
- * Validate nonnull out/path, bind owning FS root, request STAT using path IN
- * descriptor, then attempt unbind ignoring result. Copy packed metadata only
- * after nonnegative reply; return0 or negative error. Caller owns writable
- * out.
+ * Validate nonnull out and the path, then ask the nucleus (SYS_NS_OP STAT)
+ * for the packed metadata, which it writes to out only on success. Return 0
+ * or a negative error. The path may be absolute or CWD-relative.
  */
 int stat(const char *path, struct kfs_stat *out);
 /**
- * Validate the nonempty path and invoke the corresponding FS name operation
- * through a temporary root handle. Return provider status; unbind cleanup
- * errors are ignored. Paths are borrowed and may be absolute or CWD-relative.
+ * Validate the nonempty path and run the name operation through the
+ * nucleus (SYS_NS_OP), which resolves the path and asks its provider.
+ * Return 0 or a negative error. The path is borrowed for the call and may be
+ * absolute or CWD-relative.
  */
 int mkdir(const char *path);
 /**
- * Validate the nonempty path and invoke the corresponding FS name operation
- * through a temporary root handle. Return provider status; unbind cleanup
- * errors are ignored. Paths are borrowed and may be absolute or CWD-relative.
+ * Validate the nonempty path and run the name operation through the
+ * nucleus (SYS_NS_OP), which resolves the path and asks its provider.
+ * Return 0 or a negative error. The path is borrowed for the call and may be
+ * absolute or CWD-relative.
  */
 int rmdir(const char *path);
 /**
- * Validate the nonempty path and invoke the corresponding FS name operation
- * through a temporary root handle. Return provider status; unbind cleanup
- * errors are ignored. Paths are borrowed and may be absolute or CWD-relative.
+ * Validate the nonempty path and run the name operation through the
+ * nucleus (SYS_NS_OP), which resolves the path and asks its provider.
+ * Return 0 or a negative error. The path is borrowed for the call and may be
+ * absolute or CWD-relative.
  */
 int unlink(const char *path);
 /**
- * Validate both paths, pack oldpath NUL newpath into singleton rename storage
- * and call the old path provider root, then attempt unbind. Return operation
- * result; destination routing/cross-provider refusal is nucleus policy. Shared
- * buffer makes this nonreentrant.
+ * Validate both paths and run SYS_NS_OP RENAME. Return 0 or a negative
+ * error; destination routing and cross-provider refusal are nucleus policy.
+ * Uses the shared syscall scratch, so calls are serialized.
  */
 int rename(const char *oldpath, const char *newpath);
 

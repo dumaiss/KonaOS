@@ -26,7 +26,7 @@ int xview(unsigned int handle, unsigned long offset, unsigned int length,
 	kos_scratch.view_prepare.length = length;
 	kos_scratch.view_prepare.address = 0u;
 	kos_scratch.view_prepare.span = 0u;
-	id = kos_ipc_raw(KOS_SYSCALL_VIEW_PREPARE, &kos_scratch.view_prepare);
+	id = kos_syscall(KOS_SYSCALL_VIEW_PREPARE, &kos_scratch.view_prepare);
 	if (id < 0) {
 		return id;
 	}
@@ -48,7 +48,7 @@ int vfree(struct kview *v)
 
 	kos_scratch.view_release.view = v->id;
 	kos_scratch.view_release.reserved = 0u;
-	result = kos_ipc_raw(KOS_SYSCALL_VIEW_RELEASE,
+	result = kos_syscall(KOS_SYSCALL_VIEW_RELEASE,
 			     &kos_scratch.view_release);
 	if (result == 0) {
 		v->id = 0u;

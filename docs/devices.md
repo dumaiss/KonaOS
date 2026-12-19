@@ -12,7 +12,7 @@ The separation into a nucleus and prepared driver views is an execution boundary
 
 ## Calling a driver
 
-The nucleus routes typed process handles to endpoints/object ids. Driver CODE executes at system entries 3–4 with its declared DATA visible at entries 5–6. Fixed and common callbacks remain available. Descriptor copies resolve the captured current caller map. Exclusive device handles authorize direct SDK port paths; they do not assign a fixed physical bank.
+A program calls a driver with the channel call, `RST 20h` on a bound handle ([registers](abi.md#channel-calls)). The fixed dispatcher maps the endpoint's CODE at system entries 3–4 and its declared DATA at entries 5–6 and enters its handler with the caller, operation, object, argument words, buffer word and a request token. Fixed and common services remain available. The token copies resolve the caller's buffer through the pages captured at entry. Exclusive device handles authorize direct SDK port paths; they do not assign a fixed physical bank.
 
 ### From a publication to a running endpoint
 
@@ -32,14 +32,14 @@ sequenceDiagram
         Driver-->>Kernel: Acquisition result
     end
     Kernel-->>Process: Handle and protocol type
-    Process->>Kernel: CALL handle
-    Kernel->>Kernel: Resolve endpoint and instance
-    Kernel->>Kernel: Capture caller buffer and save mapping
-    Kernel->>Driver: Enter prepared bindings and dispatch
-    Note over Driver: Call dependency as needed<br/>Copy or borrow caller buffer
-    Driver-->>Kernel: Result
-    Kernel->>Kernel: Restore caller context
-    Kernel-->>Process: Reply and status
+    Process->>Kernel: RST 20h on the handle
+    Kernel->>Kernel: Check the channel row: endpoint and object
+    Kernel->>Kernel: Capture the caller buffer's pages
+    Kernel->>Driver: Map CODE and DATA, enter the handler
+    Note over Driver: Call dependency as needed<br/>Copy or borrow through the token
+    Driver-->>Kernel: HL result, DE/BC reply words
+    Kernel->>Kernel: Retire the request, select the working bank
+    Kernel-->>Process: Result and reply words
     Process->>Kernel: UNBIND
     Kernel->>Driver: Release notification
     Note over Driver: Restore device policy
@@ -47,7 +47,7 @@ sequenceDiagram
 
 The outermost invocation uses the fixed driver stack. System entries 3–4 hold the current CODE view. Entries 5–6 hold the required DATA views. Nested driver calls can retain canonical state across CODE changes.
 
-A nested invocation is still a distinct IPC operation with its own frame and lifetime. The kernel must be able to distinguish the returning inner call's temporary resources from those belonging to the outer invocation. A driver with a single scratch buffer cannot safely call back into its own endpoint simply because its instructions remain mapped; the endpoint's reentrancy declaration and depth limit establish which call patterns are supported.
+A nested invocation (`kos_ipc_call`) is still a distinct request with its own slot, token and lifetime. The kernel must be able to distinguish the returning inner call's temporary resources from those belonging to the outer invocation. A driver with a single scratch buffer cannot safely call back into its own endpoint simply because its instructions remain mapped; the endpoint's reentrancy declaration and depth limit establish which call patterns are supported.
 
 ## Published devices
 
@@ -65,67 +65,69 @@ A nested invocation is still a distinct IPC operation with its own frame and lif
 
 Production selects the video/HID console in [its system description](../systems/production.json). The dependencies above are endpoint classes resolved from the selected [driver manifests](../drivers/manifests.md); “—” means no dependency on another driver, not no hardware requirement. Dependency selection is a build choice; required-driver failure is not runtime fallback.
 
-## Descriptors, copies and borrowing
+## Request tokens, copies and borrowing
 
-The [IPC ABI](../abi/kos/ipc.h) owns the 32-byte frame, directions and signed result channels. A descriptor captures a bounded caller buffer for one synchronous invocation; callbacks validate live id/direction/offset/driver-side extent before copying. Nucleus staging capacity is an additional caller obligation.
+The [channel-call ABI](../abi/kos/ipc.h) owns the buffer word, directions and the two result channels; the [driver interface](../drivers/include/driver.h) owns the handler registers and the services below. A call captures at most one bounded caller buffer for one synchronous request. The handler names it only by the request token in IX, and every service checks the token, direction, offset and length against the capture before it touches a byte.
 
-Borrow lends an eligible caller page-zero span without copying, writes required length output only on success, and expires when its owning dispatch returns. Explicit release ends it earlier before conflicting remaps/lifetimes; dispatch cleanup invalidates the returning depth automatically. Bulk callbacks access the calling endpoint's assigned extent. Bulk-map temporarily lends driver page zero; no descriptor/raw pointer persists beyond its span.
+`kos_copy_in` and `kos_copy_out` move bytes between the buffer and provider memory through one borrowed data window per caller page. `kos_bulk_copy_out` delivers bytes from the driver's cache extent straight into an OUT buffer. `kos_borrow` maps the caller page holding part of the buffer into the DATA window the endpoint does not declare and returns its window address, clamped to that page. An address remains usable until this request replaces or releases its loan, or returns. The bulk callbacks in the `driver_api` table move bytes between the driver's own cache extent and its hot memory, and `bulk_map` maps its font extent at system entry 0 until `bulk_unmap`, which the driver must call before it returns.
 
-Nonreentrant active endpoints refuse recursion unless declared reentrant. Nested calls have a four-level limit. IRQ callbacks and event posting have separate restrictions; foreground open spans prohibit operations whose remaps would invalidate them.
+Nonreentrant active endpoints refuse recursion unless declared reentrant. Nested calls have a four-level limit. The copy services and `kos_ipc_call` return `EBUSY` in an IRQ handler. `kos_borrow` returns NULL there, and `kos_borrow_release` is a foreground-only operation. An active font span also prevents bulk copies and new loans. Token values may be reused when another request enters the same slot. Retain a token only while its request is live.
 
-### Why the descriptor is not a pointer
+### Why the token is not a pointer
 
-A caller may have an extended-memory view open when it requests a transfer. Consider a caller passing a 32-byte destination at `9FF0h`. Sixteen bytes lie at the end of one logical page, and sixteen at the beginning of the next. Neither page need be the corresponding primary page of the process, and the two physical pages need not be contiguous. Once the driver CODE view is selected, the numeric address `9FF0h` belongs to that view. The captured descriptor still names the caller’s physical pages.
+A caller may have an extended-memory view open when it requests a transfer. Consider a caller passing a 32-byte destination at `9FF0h`. Sixteen bytes lie at the end of one logical page, and sixteen at the beginning of the next. Neither page need be the corresponding primary page of the process, and the two physical pages need not be contiguous. Once the driver CODE view is selected, the numeric address `9FF0h` belongs to that view. The captured request still names the caller's physical pages.
 
-The nucleus resolves this problem before the crossing. It captures the actual caller map and a bounded span in a descriptor. A driver receives a descriptor identity rather than an unrestricted pointer. When it wants to return bytes, the fixed callback checks that the descriptor is live, permits output, and covers the requested range. It resolves the first sixteen bytes against one physical entry and the rest against the next. The copy code performs the transfer without requiring the application map to be active and restores the driver windows before returning to it.
+The nucleus resolves this problem at the crossing. It records the buffer's length, direction and the two physical pages it can touch in the request's slot. A driver receives the token rather than a pointer. When it wants to return bytes, `kos_copy_out` checks that the token names a live request whose buffer permits output and covers the range. It copies the first sixteen bytes through one physical page and the rest through the next, borrowing a window for each and restoring it before returning to the driver.
 
-Descriptor direction is defined from the perspective of the caller. A write to a device supplies IN data; a read from a device supplies OUT storage. A nested service can forward an admitted descriptor without turning the caller's buffer into driver-owned state. The synchronous lifetime is what makes this feasible: a descriptor cannot remain usable after its owning request has returned.
+Direction is defined from the perspective of the caller. A write to a device supplies IN data; a read from a device supplies OUT storage. A nested service can forward a sub-range of its own request (the buffer word's forward bit) without turning the caller's buffer into driver-owned state. The synchronous lifetime is what makes this feasible: a token does not name a buffer after its request has returned.
 
 ### Choosing between copy, bulk storage and borrowing
 
 Drivers have three related but different ways to move larger data:
 
-* A descriptor copy moves bytes between a captured caller span and driver-accessible storage. It is the general path for noncontiguous physical pages and mapped application zones.
-* Persistent driver bulk storage lets a provider retain data, such as cached filesystem blocks, between requests. A bulk copy can deliver bytes from that storage without first staging them in a second hot buffer.
-* A borrow makes a suitable caller page-zero buffer temporarily accessible through system entry zero. A receiving service can write directly into the loan instead of receiving into a scratch buffer and copying afterward.
+* A token copy moves bytes between the caller's buffer and driver-accessible storage. It is the general path for noncontiguous physical pages and mapped application zones.
+* Persistent driver bulk storage lets a provider retain data, such as cached filesystem blocks, between requests. A bulk copy can deliver bytes from that storage to the caller without first staging them in a second hot buffer.
+* A borrow makes one page of the caller's buffer visible in a driver DATA window. A receiving service can write directly into it instead of receiving into a scratch buffer and copying afterward.
 
-The protocol operation defines the accepted transfer forms. An SDK wrapper chooses among forms exposed to the caller using the buffer location and reported capabilities; a driver can also choose copy, bulk access or borrowing internally through nucleus callbacks. For example, IOC-FAT can borrow an admitted descriptor span for an IOC transfer. The operation's length, direction and ownership requirements still apply, with additional checks for each mechanism. Neither a caller nor a wrapper can substitute a raw or borrowed address where the protocol accepts only a descriptor.
+The protocol operation defines the accepted transfer forms; a driver chooses copy, bulk access or borrowing internally. The operation's length, direction and ownership requirements still apply, with additional checks for each mechanism. Between drivers, a provider caller may instead name a block in the shared driver state by its driver-domain address (the IOC direct form); application buffers are never named this way.
 
-Borrowing changes the mapping, not ownership. The caller still owns the physical page; the driver holds only a temporary right to access a bounded span during dispatch. Mapping a driver's lower bulk extent uses a related mechanism in the other direction: the driver exposes its own page zero for a limited operation. These uses compete for the same logical window, so a live borrow or bulk-map span must be ended before an operation that would replace it. The dispatch cleanup invalidates temporary access at the appropriate return depth.
+Borrowing changes the mapping, not ownership. The caller still owns the physical page; the driver holds only a temporary right to access a bounded span during dispatch. Mapping a driver's font extent at entry 0 is a related mechanism for the driver's own storage. End a loan or font span before an incompatible remap. A valid new loan can replace this request’s existing loan. An inner request cannot replace an outer loan. Retirement clears the retiring request's loan and restores entry 0 if it left a font span open. A nested return preserves an outer request's span.
 
-The performance benefit of lending depends on the location and geometry of the original buffer. It is not a general DMA mechanism and cannot make an arbitrary application pointer valid in the driver map. The copy path is necessary even on a system where the common case can avoid it.
+The benefit of a borrow depends on the geometry of the original buffer: it covers one page at a time. It is not a general DMA mechanism and cannot make an arbitrary application pointer valid in the driver map. The copy path is necessary even where the common case can avoid it.
 
 ## Device operations
 
-In these tables, descriptor directions refer to the caller. IN supplies bytes to a service and OUT receives them. Small inline results travel in the reply frame.
+These tables give each operation's registers (B is the operation number) and buffer. A buffer is the call's whole buffer: its length is the transfer length. Directions refer to the caller: IN supplies bytes to a service and OUT receives them. HL returns the result; small replies travel in DE and BC. [protocol.h](../abi/kos/protocol.h) is the exact reference.
 
 ### Serial console and direct serial
 
 SIO bounds its waits. A timeout after a prefix can produce a short count. INFO supplies the data and control ports individually. While a direct holder owns the channel, even rescue-console polling must leave the ports alone. Releasing a direct hold reapplies channel setup and drains the receive FIFO.
 
-| op | number | frame | result |
+| op | number | registers and buffer | result |
 |---|---|---|---|
-| `KSIO_OP_PUTC` | 0 | `arg0` = byte | 0 or `-KOS_ETIMEDOUT` |
-| `KSIO_OP_WRITE` | 1 | desc in, offset, length | bytes written |
+| `KSIO_OP_PUTC` | 0 | E = byte | 0 or `-KOS_ETIMEDOUT` |
+| `KSIO_OP_WRITE` | 1 | IN buffer | bytes written |
 | `KSIO_OP_POLL` | 2 | — | 1 when a byte is pending, else 0 |
 | `KSIO_OP_GETC` | 3 | — | byte 0-255, or `-KOS_EAGAIN` |
-| `KSIO_OP_READ` | 4 | desc out, offset, length | bytes drained |
-| `KSIO_OP_INFO` | 5 | — | 0; `payload[0]` the flags (`KSIO_CAP_DIRECT_IO`), `[1]` the data port, `[2]` the control port, `[3..6]` the baud rate little-endian |
+| `KSIO_OP_READ` | 4 | OUT buffer | bytes drained |
+| `KSIO_OP_INFO` | 5 | OUT buffer of at least `KSIO_INFO_SIZE` bytes | 0; the buffer holds the flags (`KSIO_CAP_DIRECT_IO`), the data port, the control port and the baud rate, little-endian |
 
 ### IOC command and bulk lanes
 
 A command reply can admit one bulk phase only when the request class supports it and the READY record supplies a valid direction, transfer id and length (1–512 bytes). An ordinary reply of the same size leaves the lane idle. The driver refuses competing operations until the admitted phase finishes. A bulk write needs a successful DONE with the matching transfer id. On malformed replies, mismatched completion or timeout, the driver releases the lane and clears admission. Link recovery precedes the next command. A successful transport exchange can still carry a controller refusal.
 
-| op | number | frame | result |
+The direct form, for provider callers only, names a block in the shared driver state at HL instead of a buffer.
+
+| op | number | registers and buffer | result |
 |---|---|---|---|
-| `KIOC_OP_COMMAND` | 0 | `arg0` request type, `arg1` DATA length (0-24), `payload` DATA | 0; reply: `arg0` type, `arg1` DATA length, `payload[0..1]` reply-frame address, `payload[2]` STATUS |
-| `KIOC_OP_REPLY` | 1 | desc out, offset, length | bytes copied from the stored reply |
-| `KIOC_OP_BULK_READ` | 2 | `arg1` length (1-512); desc out, or `payload[0..1]` a buffer in the calling driver’s admitted mapping | the length |
-| `KIOC_OP_BULK_WRITE` | 3 | `arg1` length (1-512); desc in, or `payload[0..1]` a buffer in the calling driver’s admitted mapping | the length |
+| `KIOC_OP_COMMAND` | 0 | E = request type, D = DATA length (0-24); the DATA is the IN buffer's first D bytes (direct form: the block at HL) | 0; reply DE = the 29-byte reply frame's driver-domain address, reply BC = reply type, STATUS in the high byte |
+| `KIOC_OP_REPLY` | 1 | DE = offset in the stored reply frame (0-29); OUT buffer | bytes copied from the stored reply |
+| `KIOC_OP_BULK_READ` | 2 | OUT buffer of 1-512 bytes (direct form: DE = length, HL = the block) | the length |
+| `KIOC_OP_BULK_WRITE` | 3 | IN buffer of 1-512 bytes (direct form: DE = length, HL = the block) | the length |
 | `KIOC_OP_STATUS` | 4 | — | the semantic status word (`KIOC_STATUS_*`) |
 | `KIOC_OP_READY` | 5 | — | 1 when the link is up and no recovery is pending |
-| `KIOC_OP_COMMAND_READ` | 6 | as `KIOC_OP_COMMAND` with DATA 0-20, `payload[20..21]` the capacity, `payload[22..23]` the buffer: a buffer in the calling driver’s admitted mapping, or inside the live lend (`borrowed`) | the bulk length, 0 when the reply admitted no bulk phase; the READY is refused (`-KOS_EINVAL`, the link recovers before the next command) unless it admits at most the capacity into that buffer and echoes the request's DATA 2-5 (the FS2 offset) at its DATA 4-7, all checked before the first payload byte is stored |
-| `KIOC_OP_RT_CLOCK` | 7 | `arg1` rate in Hz, 0 stops | 0; `-KOS_EINVAL` without the `/dev/rtclock` hold or for a rate the controller refuses, `-KOS_ENOTSUP` for firmware without the RT clock |
+| `KIOC_OP_COMMAND_READ` | 6 | direct form only: E = type, D = DATA length (0-20), HL = the request block holding the DATA, the capacity word and the receive address | the bulk length, 0 when the reply admitted no bulk phase; the READY is refused (`-KOS_EINVAL`, the link recovers before the next command) unless it admits at most the capacity and echoes the request's DATA 2-5 (the FS2 offset) at its DATA 4-7, all checked before the first payload byte is stored |
+| `KIOC_OP_RT_CLOCK` | 7 | DE = rate in Hz, 0 stops; L = lane gap µs, H = guard µs (0 for the defaults) | 0; `-KOS_EINVAL` without the `/dev/rtclock` hold or for a rate the controller refuses, `-KOS_ENOTSUP` for firmware without the RT clock |
 
 #### The IOC as a transport
 
@@ -155,7 +157,7 @@ flowchart TB
     Recovery -->|Link recovered, fresh command| Command
 ```
 
-The receiving buffer must be admitted before the first bulk byte is stored. COMMAND_READ is useful to a client that can supply an eligible hot buffer or borrowed span, because the command and bounded data reception can then be one operation from that client's perspective. Capacity, direction and the echoed offset identify the data expected by the consumer; accepting bytes for a different file position would corrupt an apparently successful read.
+The receiving buffer must be admitted before the first bulk byte is stored. COMMAND_READ is useful to a provider client that can name a receive block in the shared driver state, because the command and bounded data reception can then be one operation from that client's perspective. Capacity, direction and the echoed offset identify the data expected by the consumer; accepting bytes for a different file position would corrupt an apparently successful read.
 
 Sending all the bytes of a write is not the same as having the controller accept them. A matching successful DONE is required. This distinction propagates upward to IOC-FAT's write result and cache policy. When a transfer fails, a stale READY or mismatched DONE must not be reused by the next call. Recovery restores transport state; it does not roll back a provider operation or prove that bytes already received had no effect.
 
@@ -165,9 +167,9 @@ The command and bulk loops also coexist with asynchronous hardware activity. Som
 
 The keyboard ring buffers bytes, including control and VT100 sequences. The driver first serves available bytes. When the controller signals pending input, it requests only what it has room to retain because the controller dequeues the bytes it sends. An empty or failed fetch backs off so a dead link cannot monopolize console polling.
 
-| op | number | frame | result |
+| op | number | registers and buffer | result |
 |---|---|---|---|
-| `KHID_OP_READ_TEXT` | 0 | desc out, offset, maximum | bytes transferred (0 when empty) |
+| `KHID_OP_READ_TEXT` | 0 | OUT buffer, its length the maximum | bytes transferred (0 when empty) |
 | `KHID_OP_POLL` | 1 | — | 1 when a byte is buffered |
 | `KHID_OP_GETC` | 2 | — | byte, or `-KOS_EAGAIN` |
 | `KHID_OP_READY` | 3 | — | 1 when the IOC link is up |
@@ -182,23 +184,24 @@ A lack of input is ordinary, not exceptional. A busy polling application also ne
 
 Motion is relative. Each successful report consumes accumulated controller motion and includes held buttons and press edges. The application or SDK tracks position, scaling and clipping. Keyboard buffering and mouse backoff have independent state.
 
-| op | number | frame | result |
+| op | number | registers and buffer | result |
 |---|---|---|---|
-| `KMOUSE_OP_READ` | 0 | — | 0, the 9-byte report in the reply payload |
+| `KMOUSE_OP_READ` | 0 | OUT buffer of at least 9 bytes | 0, the 9-byte report in the buffer |
 
 ### V9958 terminal and direct graphics
 
 Terminal clients can send bytes or validated semantic rendering records. Direct graphics clients acquire exclusive VIDEO, read backend information and select their own mode. Terminal, VRAM and sprite state can all have changed when the holder releases the display. The provider owns restoration.
 
-| op | number | frame | result |
+| op | number | registers and buffer | result |
 |---|---|---|---|
-| `KVIDEO_OP_SEND` | 0 | `arg0` = operation; desc in, offset, length for the streaming ones | 0 or negative |
-| `KVIDEO_OP_WRITE` | 1 | desc in, offset, length: bytes for the terminal | bytes consumed |
-| `KVIDEO_OP_PUTC` | 2 | `arg0` = byte | 0 |
+| `KVIDEO_OP_SEND` | 0 | E = the VIDEO operation; IN buffer for the five streaming ones | 0 or negative |
+| `KVIDEO_OP_WRITE` | 1 | IN buffer: bytes for the terminal | bytes consumed |
+| `KVIDEO_OP_PUTC` | 2 | E = byte | 0 |
 | `KVIDEO_OP_RESET` | 3 | — | 0, or `-KOS_ENODEV` |
-| `KVIDEO_OP_RENDER` | 4 | desc in: one validated console render stream | bytes consumed |
-| `KVIDEO_OP_INFO` | 5 | — | 0 |
-| `KVIDEO_OP_DIRECT_INFO` | 6 | —, only to the exclusive holder | 0, or `-KOS_EBUSY` |
+| `KVIDEO_OP_RENDER` | 4 | IN buffer: one validated console render stream | bytes consumed |
+| `KVIDEO_OP_INFO` | 5 | OUT buffer: the terminal's `struct kconsole_info` | 0 |
+| `KVIDEO_OP_DIRECT_INFO` | 6 | OUT buffer: a `struct kvideo_direct_info`; only to the exclusive holder | 0, or `-KOS_EBUSY` |
+| `KVIDEO_OP_POINTER` | 7 | HL = x (0-509), DE = y (0-207); HL = `KVIDEO_POINTER_HIDE` hides | 0 |
 
 #### A terminal implemented on graphics hardware
 
@@ -212,26 +215,26 @@ Exclusive graphics changes who may configure the hardware. During a direct graph
 
 ### Console composition
 
-The configured console combines its output and input dependencies. The console can forward a descriptor down a nested call. INFO reports the grid and supported rendering capabilities. Test these capabilities before choosing a rendering path. A serial client can receive ANSI bytes even though it cannot execute a semantic cell-render stream.
+The configured console combines its output and input dependencies. It forwards each operation whole to the selected driver: the registers unchanged and the caller's buffer as a forward of its own request. INFO reports the grid and supported rendering capabilities. Test these capabilities before choosing a rendering path. A serial client can receive ANSI bytes even though it cannot execute a semantic cell-render stream.
 
-| op | number | frame | result |
+| op | number | registers and buffer | result |
 |---|---|---|---|
-| `KCONSOLE_OP_WRITE` | 0 | desc in, offset, length | bytes written |
-| `KCONSOLE_OP_READ` | 1 | desc out, offset, length | bytes pending, without waiting |
+| `KCONSOLE_OP_WRITE` | 0 | IN buffer | bytes written |
+| `KCONSOLE_OP_READ` | 1 | OUT buffer | bytes pending, without waiting |
 | `KCONSOLE_OP_GETC` | 2 | — | byte, or `-KOS_EAGAIN` |
 | `KCONSOLE_OP_POLL` | 3 | — | 1 when input is pending |
-| `KCONSOLE_OP_PUTC` | 4 | `arg0` = byte | 1, or negative |
+| `KCONSOLE_OP_PUTC` | 4 | E = byte | 1, or negative |
 | `KCONSOLE_OP_RESET` | 5 | — | 0 |
-| `KCONSOLE_OP_RENDER` | 6 | desc in, offset, length: one `kos/console_render.h` stream | bytes consumed, or `-KOS_ENOTSUP` |
-| `KCONSOLE_OP_INFO` | 7 | — | 0; the reply payload is `struct kconsole_info` |
+| `KCONSOLE_OP_RENDER` | 6 | IN buffer: one `kos/console_render.h` stream | bytes consumed, or `-KOS_ENOTSUP` |
+| `KCONSOLE_OP_INFO` | 7 | OUT buffer of at least `KCONSOLE_INFO_SIZE` bytes | 0; the buffer holds `struct kconsole_info` |
 
 ### Controller ports, timers and sound
 
-JOY publishes two objects served by one endpoint. READ samples the selected controller's active-low byte. The SDK decodes directions, buttons or keypad states; an idle byte can also indicate an absent pad.
+JOY publishes two objects served by one endpoint, an assembly handler that takes the registers directly. READ (E = the pad) returns the selected controller's active-low byte in reply E; INFO returns the pad count and the two ports in the reply words. The SDK decodes directions, buttons or keypad states; an idle byte can also indicate an absent pad.
 
-The CTC timer exposes NOW (0), INFO (1) and EVENT (2). NOW combines a tick count and down-counter, retrying if a tick changed between readings. INFO supplies the units needed for conversion. EVENT programs a subscribed event period, with zero stopping it. Applications that need elapsed time use unsigned differences and account for counter wrap. A notification may cover several periods.
+The CTC timer exposes NOW (0), INFO (1) and EVENT (2). NOW combines a tick count and down-counter, retrying if a tick changed between readings, and returns the count in reply DE (low) and BC (high). INFO writes the units needed for conversion to an 8-byte OUT buffer. EVENT programs a subscribed event period from DE (low) and HL (high), with zero stopping it. Applications that need elapsed time use unsigned differences and account for counter wrap. A notification may cover several periods.
 
-SOUND INFO describes the available backend and ports. WRITE consumes target/value pairs in order and RESET requests hardware initialization. A direct holder uses the reported capabilities to choose PSG output or the DAC. Releasing exclusive ownership invokes device reset. A batch refusal after output and the player's own cached register values have separate consequences. See [audio sessions](snd-sdk.md) for foreground and tick ownership.
+SOUND INFO writes the available backend and ports to an OUT buffer. WRITE consumes the IN buffer's target/value pairs in order and RESET requests hardware initialization. A direct holder uses the reported capabilities to choose PSG output or the DAC. Releasing exclusive ownership invokes device reset. A batch refusal after output and the player's own cached register values have separate consequences. See [audio sessions](snd-sdk.md) for foreground and tick ownership.
 
 #### Timer notifications and real-time sample deadlines
 
@@ -253,7 +256,7 @@ IOCFAT owns a cache extent of 32 × 512-byte blocks and 8 × 128-byte path recor
 
 Reset gives the driver objects their linked backing. The recovery loader installs [binding metadata](module-format.md) and invokes initialization. Foreground calls prepare all required DATA before they publish a call owner or enter CODE. The outer call uses the fixed driver stack. Nested calls keep the active stack and restore the predecessor mappings when they return. Calls on a driver-private DATA stack may reuse required DATA that is already mapped. Admission refuses any required DATA change while that stack is live.
 
-An IRQ forces its own prepared handler mapping on the ISR stack. It restores the interrupted map and mirror state without consuming foreground activation records. NMI keeps the interrupted mappings. Applications continue to bind typed endpoints and use synchronous protocol frames.
+An IRQ forces its own prepared handler mapping on the ISR stack. It restores the interrupted map and mirror state without consuming foreground activation records. NMI keeps the interrupted mappings. Applications continue to bind typed endpoints and make synchronous channel calls.
 
 ### Taking over a shared peripheral
 
@@ -265,27 +268,27 @@ Process-owned handles make these operations part of ordinary process teardown. T
 
 ## Restrictions during dispatch
 
-Driver-reachable nucleus code/data stays fixed/common. Driver private stacks obey the residency policy's remap checks. Borrow/bulk-map ownership is singleton and must be retired before unrelated remaps. NMI code does not remap or depend on these foreground windows.
+Driver-reachable nucleus code/data stays fixed/common. Driver private stacks obey the residency policy's remap checks. A borrow and a font span are each singletons and must be retired before unrelated remaps. NMI code does not remap or depend on these foreground windows.
 
 These constraints have different checks and consequences. [`mapcheck.py`](../tools/mapcheck.py) checks driver-reachable nucleus residency and declared private-stack placement against the [residency policy](../config/residency.json). It does not prove every runtime pointer or stack use safe: replacing the page that holds live code, data or a stack can make execution use unrelated bytes rather than return an error.
 
-Singleton access has runtime checks in the [IPC callbacks](../kernel/ipc/ipc.c): a second bulk-map span is refused with `EBUSY`, bulk-map refuses a live borrow, and borrow refuses an existing borrow or bulk-map span. These checks do not make arbitrary remapping safe. The driver must end temporary access before incompatible operations and stop using its pointer after release or dispatch cleanup; bypassing that lifetime can read or overwrite the wrong page. NMI code must preserve the foreground mapping even if it interrupts a transition. Violating that rule can corrupt the interrupted operation, with no general recovery path.
+The [bulk and font-span services](../kernel/ipc/ipc.c) refuse a second font span with `EBUSY` and hold bulk copies until the font span closes. The [native borrow service](../kernel/ipc/ipc_call.asm) refuses an active font span or an outer request's loan. Only the owning request may replace or release its loan, and release runs in foreground provider context. Stop using the address as soon as the loan ends. NMI handlers must preserve the foreground mapping throughout a transition.
 
 Direct port users retain a live exclusive handle and obey the reported backend/port capabilities. VDP command completion and two-byte port sequences have distinct wait/IFF contracts; a submitted command is not necessarily complete. Sound batches can partially OUT before refusal. Timer deadline comparisons rely on half-range arithmetic and sufficiently frequent observations.
 
 ## Device and transport failures
 
-IPC can fail after provider output; carried structural errors and negative signed results differ. Borrow-release and IRQ-release helpers do not universally revalidate owner identity. Driver boot or init failure can retain pages/metadata and is fatal for required drivers.
+A call can fail after provider output; carried structural refusals and negative signed results differ. Borrow release checks the active request depth. Its foreground precondition keeps an IRQ from altering the interrupted request's loan. Driver boot or init failure can retain pages/metadata and is fatal for required drivers.
 
 Limits that callers must account for include 16-bit driver-span addition wrap, IOC pre-copy staging bounds that remain caller obligations, IOCFAT seek overflow, timer half-range assumptions and HID initialization that latches availability failure. [Audio](snd-sdk.md) and [graphics](gfx-sdk.md) describe further direct-path cleanup/partial-effect limits.
 
 ## Driver budgets
 
-Prepared CODE groups, canonical state and dedicated font and cache pages have [linked capacity limits](memory.md#linked-budgets). Descriptors, nesting, staging and provider caches have their own limits. Accepted timing evidence applies only to its named path/configuration. MAME and source review do not prove peripheral wiring, real IRQ/NMI timing or analog output.
+Prepared CODE groups, canonical state and dedicated font and cache pages have [linked capacity limits](memory.md#linked-budgets). Request slots, nesting, staging and provider caches have their own limits. Accepted timing evidence applies only to its named path/configuration. MAME and source review do not prove peripheral wiring, real IRQ/NMI timing or analog output.
 
 ## Implementation locator
 
-[IPC](../kernel/ipc/ipc.c) · [Call/IRQ shim](../kernel/ipc/ipc_asm.asm) · [Loader](../kernel/driver/driver_loader.c) · [Driver API](../drivers/include/driver.h) · [IOC](../drivers/ioc/ioc_proto.c) · [HID](../drivers/hid/hid.c) · [VIDEO](../drivers/v9958/v9958_proto.c) · [CONSOLE](../drivers/console/console_proto.c) · [IOCFAT](../drivers/iocfat/iocfat.c) · [TIMER](../drivers/timer/timer_proto.c) · [SOUND](../drivers/sound/sound_proto.c) · [SIO](../drivers/sio/sio_proto.c) · [JOY](../drivers/joy/joy_io.asm)
+[Channel call and copies](../kernel/ipc/ipc_call.asm) · [Bulk, borrow and setup](../kernel/ipc/ipc.c) · [IRQ shim](../kernel/ipc/ipc_asm.asm) · [Loader](../kernel/driver/driver_loader.c) · [Driver API](../drivers/include/driver.h) · [IOC](../drivers/ioc/ioc_proto.c) · [HID](../drivers/hid/hid.c) · [VIDEO](../drivers/v9958/v9958_proto.c) · [CONSOLE](../drivers/console/console_proto.c) · [IOCFAT](../drivers/iocfat/iocfat.c) · [TIMER](../drivers/timer/timer_proto.c) · [SOUND](../drivers/sound/sound_proto.c) · [SIO](../drivers/sio/sio_proto.c) · [JOY](../drivers/joy/joy_io.asm)
 
 ## Further reading
 

@@ -701,7 +701,7 @@ $(MODULES)/known.bin: tests/fardata/known.bin | $(MODULES)
 # argument block.
 $(eval $(call exe_program,ns,tests/ns,\
 	nscall.asm nsout.c ns.c,STACK=256,STAGE=1,\
-	LOWBASE=0x0110,CODEBASE=0x016D,INCLUDES=tests/target/include))
+	LOWBASE=0x0110,CODEBASE=0x013D,INCLUDES=tests/target/include))
 
 $(eval $(call exe_program,nschild,tests/ns,\
 	nscall.asm nsout.c nschild.c,STACK=192,STAGE=1,\
@@ -971,6 +971,8 @@ $(eval $(call ACCEPTANCE_IMAGE,phase,build-phase,production,KOS_PHASE_FLAGS=-DKO
 acceptance-images: console-serial-image console-missing-image driver-init-fail-image \
 	fs-image xmem-image ns-image drv-image boot-missing-image boot-corrupt-image \
 	hello-image phase-image-build ipc-channel-image
+
+phase-image: $(EXE_USER_ROOT)/readphase.exe
 
 phase-image-build: phase-image
 

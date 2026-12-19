@@ -2,7 +2,7 @@ kos/console.h	Console bytes	A console may be serial or local. Query geometry and
 kos/key.h	Decoded keys	Preserve the full key code through dispatch. Printable bytes, extended navigation values and KEY_NONE represent different outcomes of one decoder.
 kos/mouse.h	Relative pointing input	A sample consumes relative movement. Take one sample, update position in the chosen coordinate space, then distribute button edges to interested controls.
 kos/joy.h	Controller ports	The checked read separates a refused operation from a raw input byte. Decode directions and keypad from the same observation of the intended port.
-kos/ipc.h	Namespace and typed calls	Bind once and retain the type. A CALL result is a signed protocol outcome after a successful crossing. Retire an owned handle with unbind.
+kos/ipc.h	Namespace and typed calls	Bind once and retain the type. Check the refusal flag before interpreting the channel's signed result and reply words. Retire an owned handle with unbind.
 kos/fs.h	Files and directories	Use raw FILE operations when transfer counts, offsets or directory lifetime matter. A source under /system is read-only. An open card file occupies a provider context.
 klibc/stdio.h	Buffered streams	A stream owns buffering and a logical position. Check exact element counts, EOF and error indicators according to the operation. Check flush and final close on output.
 klibc/string.h	Bytes and strings	Give memory routines a proven byte extent. String functions require an accessible terminator. Use memmove when the source and destination overlap.
@@ -22,7 +22,7 @@ tui.h	Text surfaces	The process owns the logical cell surface. Query its dimensi
 tui_widgets.h	Controls and dialogs	Controls borrow application-owned labels, lists and edit buffers. An input box can change its buffer even on cancellation. Shared modal saves limit nesting.
 kos/gfx.h	Display sessions	Acquire VIDEO before choosing a mode. Distinguish bitmap coordinates from the displayed page, queued commands from completion and upload byte counts from pixel widths.
 kos/kimg.h	Packed images	KIMG defines the 16-byte image header, version 1, followed by optional RGB palette triples and packed pixels. Decode the mode, dimensions and 32-bit payload size before opening an upload. The declared byte count and dimensions must agree with the chosen pixel representation.
-kos/sound.h	SOUND protocol	This header describes the SOUND provider’s frames, register writes and direct capabilities. Use the session API below when the program needs musical scheduling.
+kos/sound.h	SOUND protocol	This header describes the SOUND provider’s operations, register writes and direct capabilities. Use the session API below when the program needs musical scheduling.
 kos/snd.h	Music and samples	Choose the engine by the data consumed at its deadline. Service reader-backed streams in the foreground. Inspect latched status alongside service return values.
 kos/kres.h	Named resources	A resource descriptor, its container and the installed I/O context have nested lifetimes. Verify structure and inner formats separately. Check commit results before announcing a save.
 kos/kres_konaos.h	Target resource adapters	Install the read adapter for sealed assets. Mutable operations need the writable adapter and a catalog store. Release retained views before freeing their backing object.

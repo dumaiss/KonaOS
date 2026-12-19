@@ -13,7 +13,7 @@ The standalone kit supplies startup and archives in its `lib` directory. The pro
 | `STACK`, `STACK_TOP` | 256 bytes, exclusive top E000h | Reserve permanent stack, including nested calls and handler work |
 | `HEADROOM` | 64 bytes | Leave slack in permanent placement |
 | `SCRATCH`, `LOWBASE` | `kos_scratch:16`, 0100h | Identify gate-visible workspace for the image |
-| `CODEBASE`, `ENTRY` | 015Dh, `kos_entry` | Set the linked code origin and entry symbol |
+| `CODEBASE`, `ENTRY` | 012Dh, `kos_entry` | Set the linked code origin and entry symbol |
 | `NO_CRT0=1` | Custom entry | Replace SDK startup deliberately |
 | `ZONES`, `OVERLAYS`, `DATASEGS` | Named logical runs and bindings | Declare storage geometry to both placer and loader |
 | `BLOBS` | Colon-separated payload files | Include unbound DATA objects |
@@ -49,22 +49,21 @@ Relative names resolve against a canonical per-process CWD. Dot and parent compo
 
 `list(path, &cookie, entries, capacity)` uses an array of 28-byte namespace records and a caller-owned continuation. Begin with cookie zero, process exactly the returned count and pass the updated cookie into the next call. Use a small capacity whose product with the record size fits the target. Copy any retained name before reusing the array. A zero count ends the traversal. Some providers can turn a late enumeration failure into a short batch or apparent end; a backup utility needs independent evidence that its manifest is complete.
 
-### The synchronous IPC frame
+### The synchronous channel call
 
-A binding occupies a system row owned by this process and identifies a protocol, endpoint and provider object. `call` takes a narrow binding number and a request record. Keep the full result of `bind` in a signed variable long enough to test for refusal before converting it to the handle type. A negative error narrowed to eight bits can become a plausible-looking handle.
+A binding occupies a system row owned by the process and identifies a protocol, endpoint and provider object. Keep the full result of `bind` in a signed variable long enough to test it before converting it to the handle type. A negative error narrowed to eight bits can become a plausible-looking handle.
 
-A CALL carries a small value frame and, optionally, a descriptor covering bytes in the active caller map. The nucleus captures the extent and its backing pages for the synchronous crossing. The provider can copy through that description while it executes in a different map. It cannot keep a caller pointer and dereference it later. The caller owns the source or destination through reply. A mapped DATA buffer can therefore participate if its mapping and full extent remain valid for the call.
+`kos_call` sends a register message through RST 20h. The nucleus captures the optional buffer extent and its backing pages. A provider can copy through this description while it executes in a different map. The caller keeps the buffer's full extent valid through reply, including when it lies in an open DATA view.
 
-| Wire item | Size and position | Meaning to the caller |
-| --- | --- | --- |
-| Frame prefix | 6 bytes at frame offset 0 | Operation, flags, descriptor, arg0 and little-endian arg1 |
-| Payload | 24 bytes at offset 6 | Protocol-specific input and output |
-| Frame status | Signed 16 bits at offset 30 | Endpoint status for a completed dispatch |
-| Enclosing CALL record | 44 bytes, frame at offset 10 | Handle, descriptor extent and direction, frame and separate status at 42 |
+| Register or field | Meaning to the caller |
+| --- | --- |
+| A, B | Channel handle and operation |
+| DE, HL | Two arguments defined by the protocol |
+| IX, IY | Optional caller address and buffer word, with length and direction in IY |
+| Carry set, A | Structural refusal and errno |
+| Carry clear, HL, DE, BC | Signed operation result and two protocol reply words |
 
-@plate call-frame
-
-At RST 30h, carry set reports a structural refusal and A supplies errno. Carry clear returns the primary value in HL. For CALL that value is signed, so a negative provider result remains possible. Testing only carry and then consuming an old payload mistakes an I/O failure for fresh input. The C wrapper translates the crossing according to its own return contract. A short positive file read is successful progress. A failed device write can follow earlier effects at the peripheral.
+Check the structural refusal before the signed provider result. The SDK records refusal in the message's `refused` field. A short positive file read is successful progress. A failed device write can follow earlier effects at the peripheral.
 
 ### Who owns the release?
 
@@ -86,7 +85,7 @@ Choose a file interface by asking who should control the next byte position. A c
 
 `open` accepts `KFS_O_READ`, `KFS_O_WRITE` and the supported create, exclusive and truncate flags. Specify the intended access. An existing file, a directory and a missing name do not admit the same operation. Preserve a negative open result until you have reported it. On success the handle names a provider instance. `read` and `write` return signed byte counts. Advance by the count returned, stop on a negative result, and handle zero progress explicitly. Zero from a nonempty read at EOF is normal. Zero from a nonempty write cannot finish the request.
 
-`seek` takes a signed long offset and SET, CUR or END origin. The SDK returns the resulting position or an error. The wire operation reports status separately and carries the new position in its reply payload. `sync` requests the provider’s flush. `truncate` reduces a writable file to the specified length; a request at or beyond the current length leaves it unchanged. It cannot manufacture a larger file. Shrinking can clamp the current position and invalidate cached blocks.
+`seek` takes a signed long offset and SET, CUR or END origin. The SDK returns the resulting position or an error. The wire operation reports status separately and carries the new position in its reply words. `sync` requests the provider’s flush. `truncate` reduces a writable file to the specified length; a request at or beyond the current length leaves it unchanged. It cannot manufacture a larger file. Shrinking can clamp the current position and invalidate cached blocks.
 
 | Task | Interface | Consequence |
 | --- | --- | --- |

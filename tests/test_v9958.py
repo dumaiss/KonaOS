@@ -239,7 +239,7 @@ class TestDriverArtifact(unittest.TestCase):
         self.assertEqual(manifest["endpoints"],
                          [{"class": 2, "instance": 0, "version": 1,
                            "dispatch": "v9958_driver_dispatch", "flags": 0,
-                           "release": True, "events": True}])
+                           "release": True, "events": True, "abi": "c"}])
 
     def test_packed_container_and_the_mapped_font(self):
         if not os.path.exists(MOD):
@@ -354,7 +354,11 @@ class TestDriverSourceDiscipline(unittest.TestCase):
                 self.assertNotIn(needle, body, needle)
         acquire = self.proto.split("case KOS_OP_ACQUIRE:")[1].split(
             "case KOS_OP_RELEASE:")[0]
-        self.assertIn("irq_claim(KOS_IRQ_VDP_FF", acquire)
+        claim = self.proto.split("int8_t v9958_vblank_claim(void)")[1].split(
+            "int16_t v9958_driver_dispatch")[0]
+        self.assertIn("irq_claim(KOS_IRQ_VDP_FF", claim)
+        self.assertLess(acquire.index("v9958_vblank_claim()"),
+                        acquire.index("v9958_state.exclusive = 1u"))
         release = self.proto.split("case KOS_OP_RELEASE:")[1].split(
             "case KOS_OP_SUBSCRIBE:")[0]
         self.assertLess(release.index("v9958_display_reset()"),
@@ -538,17 +542,16 @@ class TestDriverSourceDiscipline(unittest.TestCase):
         # The record is the takeover's contract: the exclusive check runs
         # before anything touches the payload, and the payload is the
         # kvideo_direct_info fields, not a hardware probe.
-        direct = self.proto.split(
-            "static int16_t v9958_direct_info")[1].split(
-            "int16_t v9958_driver_dispatch")[0]
+        direct = self.proto.split("case KVIDEO_OP_DIRECT_INFO:")[1].split(
+            "case KVIDEO_OP_POINTER:")[0]
         self.assertLess(direct.index("v9958_state.exclusive == 0u"),
-                        direct.index("*dst++ = "
-                                     "KVIDEO_DIRECT_INFO_VERSION"))
+                        direct.index("v9958_record_out(r, v9958_direct_record"))
         self.assertIn("-KOS_EBUSY", direct)
+        record = self.proto.split("static const uint8_t v9958_direct_record")[1].split("};")[0]
         for needle in ("KVIDEO_DIRECT_INFO_VERSION", "KVIDEO_BACKEND_V9958",
                        "KVIDEO_YJK", "KOS_V9958_DATA_PORT",
                        "KOS_V9958_CONFIG_PORT"):
-            self.assertIn(needle, direct, needle)
+            self.assertIn(needle, record, needle)
 
     def test_no_font_table_in_the_driver_c(self):
         # No font byte table: the driver C contains no data initializer
@@ -625,7 +628,7 @@ class TestMapcheckRules(unittest.TestCase):
                 self.assertIn(owner, owners)
                 self.assertIn(zone, ("driver_ui", "driver_state", "driver_font"))
         self.assertEqual(checked["drivers"]["v9958"]["endpoints"][0]["dispatch"],
-                         linked["_v9958_driver_dispatch"] & 0xFFFF)
+                         linked["_v9958_driver_dispatch_shim"] & 0xFFFF)
 
 
 if __name__ == "__main__":

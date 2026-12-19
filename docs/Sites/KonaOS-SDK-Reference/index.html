@@ -97,9 +97,15 @@ int run(const char *path, const char *args);
 int reboot(void);
 
 #endif /* KOS_SDK_PROCESS_H */
-</pre></details></section><section class="family"><h3>Namespace and typed calls</h3><code>kos/ipc.h</code><p class="note">Bind once and retain the type. A CALL result is a signed protocol outcome after a successful crossing. Retire an owned handle with unbind.</p><article class="entry" id="api-call"><h4>call</h4><pre class="proto">int call(unsigned char handle, struct kos_ipc_request *req);</pre><p>Make a synchronous request on a typed binding using a value frame and optional buffer descriptor. Keep the mapped buffer valid through the reply and interpret the returned status according to that protocol.</p></article><article class="entry" id="api-bind"><h4>bind</h4><pre class="proto">int bind(const char *path, unsigned int flags, unsigned char *type);</pre><p>Resolve a path and acquire a process-owned handle with the requested flags. Save the reported type when deciding which operations the handle accepts.</p></article><article class="entry" id="api-unbind"><h4>unbind</h4><pre class="proto">int unbind(unsigned char handle);</pre><p>Release a binding owned by the calling process. Stop all clients borrowing that identity before making the call.</p></article><article class="entry" id="api-chdir"><h4>chdir</h4><pre class="proto">int chdir(const char *path);</pre><p>Set the process’s current directory by resolving the supplied path. Subsequent relative paths are interpreted against the new directory after success.</p></article><article class="entry" id="api-getcwd"><h4>getcwd</h4><pre class="proto">int getcwd(char *buffer, unsigned int length);</pre><p>Copy the canonical working directory into a caller-owned buffer. The result counts path bytes excluding the terminator, which still needs storage.</p></article><article class="entry" id="api-list"><h4>list</h4><pre class="proto">int list(const char *path, unsigned int *cookie, struct kos_ns_entry *out, unsigned int max_entries);</pre><p>Read a batch of namespace entries and update a continuation cookie. Start with cookie zero and consume only the reported entries before reusing the array.</p></article><details class="raw"><summary>kos/ipc.h · complete header</summary><pre>/**
- * ipc.h: SDK implementation/contracts. Public declarations own
- * caller-facing behavior; definitions document local state and ordering.
+</pre></details></section><section class="family"><h3>Namespace and typed calls</h3><code>kos/ipc.h</code><p class="note">Bind once and retain the type. Check the refusal flag before interpreting the channel&#x27;s signed result and reply words. Retire an owned handle with unbind.</p><article class="entry" id="api-kos_call"><h4>kos_call</h4><pre class="proto">int kos_call(unsigned char handle, struct kos_msg *msg);</pre><p>Send a synchronous register message on a bound channel. Keep its optional buffer valid through the reply and check the refused flag before using returned words.</p></article><article class="entry" id="api-bind"><h4>bind</h4><pre class="proto">int bind(const char *path, unsigned int flags, unsigned char *type);</pre><p>Resolve a path and acquire a process-owned handle with the requested flags. Save the reported type when deciding which operations the handle accepts.</p></article><article class="entry" id="api-unbind"><h4>unbind</h4><pre class="proto">int unbind(unsigned char handle);</pre><p>Release a binding owned by the calling process. Stop all clients borrowing that identity before making the call.</p></article><article class="entry" id="api-chdir"><h4>chdir</h4><pre class="proto">int chdir(const char *path);</pre><p>Set the process’s current directory by resolving the supplied path. Subsequent relative paths are interpreted against the new directory after success.</p></article><article class="entry" id="api-getcwd"><h4>getcwd</h4><pre class="proto">int getcwd(char *buffer, unsigned int length);</pre><p>Copy the canonical working directory into a caller-owned buffer. The result counts path bytes excluding the terminator, which still needs storage.</p></article><article class="entry" id="api-list"><h4>list</h4><pre class="proto">int list(const char *path, unsigned int *cookie, struct kos_ns_entry *out, unsigned int max_entries);</pre><p>Read a batch of namespace entries and update a continuation cookie. Start with cookie zero and consume only the reported entries before reusing the array.</p></article><details class="raw"><summary>kos/ipc.h · complete header</summary><pre>/**
+ * ipc.h: the SDK&#x27;s channel call and the object/namespace wrappers.
+ *
+ * A program reaches a driver or file provider through a channel: `bind`
+ * returns a handle, `kos_call` sends one message on it with RST 20h (the
+ * register ABI of the ABI header of the same name), and `unbind` or exit
+ * releases it.  The typed wrappers (console, files, devices) are thin
+ * layers over `kos_call`; a program needs it directly only for a protocol
+ * operation the SDK does not wrap.
  */
 
 #ifndef KOS_SDK_IPC_H
@@ -107,66 +113,79 @@ int reboot(void);
 
 #include &quot;kos/types.h&quot;
 #include &quot;kos/object.h&quot;
-/* The frame and descriptor definitions live in the ABI header of
- * the same name (the ABI&#x27;s kos/ipc.h): this SDK header only adds the client
- * wrappers, so it includes it. */
+/* The buffer word, its directions and the caller-identity values live in
+ * the ABI header of the same name (the ABI&#x27;s kos/ipc.h): this SDK header
+ * only adds the client side, so it includes it. */
 #include &quot;kos/ipc.h&quot;
 
 /**
- * Four-byte SDK-private raw request:number,16-bit low-block
- * pointer,carry-error flag. runtime.asm owns singleton storage; wrapper/gate
- * writes flag, caller inspects it before reply. Not safe for concurrent
- * foreground users. SDCC layout is packed without inserted field
- * padding; multibyte fields are little-endian. Size/offset assertions pin layout where present. This record owns no allocation.
+ * One channel-call message, owned by the caller for the length of one
+ * `kos_call`.
+ *
+ * The input fields become the call&#x27;s registers: `op` is B, `de` and `hl`
+ * the two argument words, `buffer` IX and `word` IY.  `word` is 0 for a
+ * call without a buffer, else KOS_IPC_BUF_WORD(direction, length) with a
+ * length of 1..KOS_IPC_BUF_MAX and the buffer wholly inside 0100h..DFFFh;
+ * the provider reads (IN) or writes (OUT) the buffer only during the call.
+ * `kos_call` writes the output fields: `refused` is 1 when the nucleus
+ * refused the call before it reached the provider (carry set), else 0;
+ * `reply_de` and `reply_bc` are the provider&#x27;s two reply words, written
+ * only when the call was not refused.  The record may live on the stack.
+ * Packed, little-endian; the field order is the adapter&#x27;s (ipcgate.asm).
  */
-struct kos_ipc_call_req {
-	unsigned char number;
-	void         *block;
-	unsigned char error; /* 1 when the syscall returned carry-set (-errno) */
+struct kos_msg {
+	uint8_t  op;       /* in: the protocol operation (B)               */
+	uint8_t  refused;  /* out: 1 = structural refusal, 0 = replied     */
+	uint16_t de;       /* in: argument word (DE)                       */
+	uint16_t hl;       /* in: argument word (HL)                       */
+	void    *buffer;   /* in: the buffer (IX); ignored when word is 0  */
+	uint16_t word;     /* in: the buffer word (IY), 0 = no buffer      */
+	uint16_t reply_de; /* out: reply word (DE)                         */
+	uint16_t reply_bc; /* out: reply word (BC)                         */
 };
 
-/**
- * Caller-owned SDK request combining frame and one optional borrowed
- * mapped buffer,length,direction. Synchronous call captures descriptor and
- * copies reply only when structural carry flag clears; negative provider
- * result can still copy frame. Early refusals may retain frame.status. Caller
- * controls request lifetime; shared marshal blocks serialize calls.
- */
-struct kos_ipc_request {
-	struct kos_ipc_frame frame;
-	void *buffer;
-	unsigned int length;
-	unsigned char direction;
-};
+#if defined(__SDCC)
+_Static_assert(sizeof(struct kos_msg) == 14, &quot;kos_msg is 14 packed bytes&quot;);
+_Static_assert(__builtin_offsetof(struct kos_msg, reply_de) == 10,
+	       &quot;kos_msg reply words follow the buffer word&quot;);
+#endif
 
 /**
- * Require nonnull request; marshal frame and optional caller buffer into
- * global44-byte block. Return signed primary result, including carry-clear
- * provider refusal. Only raw carry-set structural error skips frame copy;
- * carry-clear copies frame even on negative result. Completed endpoint writes
- * frame.status at30; separate args.status is42. Early refusal may retain
- * incoming frame.status. length0 ignores buffer; descriptors borrow current
- * mapped bytes until reply. Shared blocks/raw request forbid reentrant
- * foreground use.
+ * Send one message on a channel and wait for the reply (RST 20h).
+ *
+ * @param handle a channel from `bind`, or a standard channel from the
+ *        startup block (KOS_STARTUP_STDOUT, KOS_STARTUP_STDIN).
+ * @param msg the message; must be nonnull.  Its output fields are written
+ *        as `struct kos_msg` describes.
+ * @return the provider&#x27;s signed result (HL; negative = -errno for a failed
+ *         operation, with `msg-&gt;refused` 0), or -errno with `msg-&gt;refused`
+ *         1 when the nucleus refused the call: KOS_EINVAL (a handle that is
+ *         not the caller&#x27;s live channel, or a bad buffer word or extent),
+ *         KOS_ENODEV (the provider is absent), KOS_EBUSY (not accepted now;
+ *         nothing happened and a retry is safe) or KOS_ENOSPC (the call
+ *         chain is too deep).  A refused call reached no provider.
+ *
+ * Synchronous: the provider has finished with the buffer when this
+ * returns.  The caller&#x27;s IX and IY survive.  Reentrant: no SDK state is
+ * shared between calls, so an event handler may call while the
+ * foreground&#x27;s call is not in progress.
  */
-int call(unsigned char handle, struct kos_ipc_request *req);
+int kos_call(unsigned char handle, struct kos_msg *msg);
 
 /* --- object and namespace wrappers -------------------------------------
  *
- * The handle `call` names is a *process-owned object handle*
- * produced by
- * `bind`, never an endpoint number: endpoint numbers stay
- * nucleus-internal, and one handle names one bound instance of one
- * provider.  The two standard console handles (KOS_HANDLE_STDOUT,
- * KOS_HANDLE_STDIN) are bound at process start, so a program that only
- * talks to the console never calls `bind`.
+ * The handle `kos_call` names is a *process-owned channel* produced by
+ * `bind`, never an endpoint number: endpoint numbers stay nucleus-internal,
+ * and one channel names one bound instance of one provider.  The two
+ * standard console channels are created at process start and reported in
+ * the startup block (KOS_STARTUP_STDOUT, KOS_STARTUP_STDIN), so a program
+ * that only talks to the console never calls `bind`.
  */
 
 /**
  * Validate borrowed path1..127, stage shared BIND block and return handle or
- * negative error. If raw carry flag clears, copy resolved type only when
- * optional type pointer is nonnull. Caller owns resulting handle until
- * unbind/exit.
+ * negative error. On success copy resolved type only when the optional type
+ * pointer is nonnull. Caller owns resulting handle until unbind/exit.
  */
 int bind(const char *path, unsigned int flags, unsigned char *type);
 
@@ -193,9 +212,9 @@ int getcwd(char *buffer, unsigned int length);
 /**
  * Require nonnull cookie/out, max_entries&gt;0 and valid path. Buffer must hold
  * max_entries records and multiplication by record size must fit target
- * unsigned int; wrapper has no overflow check. On raw structural success
- * update cookie and return block count, otherwise return error. Partial output
- * may remain on refusal.
+ * unsigned int; wrapper has no overflow check. On success update cookie and
+ * return block count, otherwise return error. Partial output may remain on
+ * refusal.
  */
 int list(const char *path, unsigned int *cookie,
 		struct kos_ns_entry *out, unsigned int max_entries);
@@ -226,25 +245,24 @@ int open(const char *path, unsigned char flags);
  */
 int close(unsigned int handle);
 /**
- * Require nonnull buffer and nonzero length, else EINVAL. Narrow handle
- * to8bits and send FILE READ(OUT)/WRITE(IN) at descriptor offset0. Return
- * provider signed count/status; caller owns stable buffer extent for the
- * synchronous call and accepts partial effects.
+ * Require a nonnull buffer and a length of 1..4096, else -KOS_EINVAL.
+ * Narrow handle to 8 bits and send FILE READ with the buffer as the request&#x27;s OUT buffer. Return the bytes read
+ * (0 at end of file, fewer than length on a short read) or a negative
+ * error; the caller owns the buffer for the synchronous call.
  */
 int read(unsigned int handle, void *buffer, unsigned int length);
 /**
- * Require nonnull buffer and nonzero length, else EINVAL. Narrow handle
- * to8bits and send FILE READ(OUT)/WRITE(IN) at descriptor offset0. Return
- * provider signed count/status; caller owns stable buffer extent for the
- * synchronous call and accepts partial effects.
+ * Require a nonnull buffer and a length of 1..4096, else -KOS_EINVAL.
+ * Narrow handle to 8 bits and send FILE WRITE with the buffer as the request&#x27;s IN buffer. Return the bytes written
+ * (fewer than length on a short write) or a negative error.
  */
 int write(unsigned int handle, const void *buffer, unsigned int length);
 
 /**
- * Send signed32 offset in payload[1..4] and origin in arg0. Return negative
- * call result, else reconstruct signed long position from reply; positions
- * above LONG_MAX have negative representation. Handle narrows to8bits;
- * provider validates origin/range.
+ * Send FILE SEEK with a five-byte IN record (origin, then the signed 32-bit
+ * offset). Return a negative error, else the new position from the reply
+ * words; positions above LONG_MAX have negative representation. Handle
+ * narrows to 8 bits; provider validates origin/range.
  */
 long seek(unsigned int handle, long offset, unsigned char whence);
 /**
@@ -253,42 +271,44 @@ long seek(unsigned int handle, long offset, unsigned char whence);
  */
 int sync(unsigned int handle);
 /**
- * Send unsigned32 new length in FILE TRUNCATE payload[1..4], no descriptor.
+ * Send FILE TRUNCATE with the unsigned 32-bit new length in DE (low) and HL
+ * (high), no buffer.
  * Return provider status; file position/contents effects and read-only refusal
  * belong to provider. Handle narrows8bits.
  */
 int  truncate(unsigned int handle, unsigned long length);
 
 /**
- * Validate nonnull out/path, bind owning FS root, request STAT using path IN
- * descriptor, then attempt unbind ignoring result. Copy packed metadata only
- * after nonnegative reply; return0 or negative error. Caller owns writable
- * out.
+ * Validate nonnull out and the path, then ask the nucleus (SYS_NS_OP STAT)
+ * for the packed metadata, which it writes to out only on success. Return 0
+ * or a negative error. The path may be absolute or CWD-relative.
  */
 int stat(const char *path, struct kfs_stat *out);
 /**
- * Validate the nonempty path and invoke the corresponding FS name operation
- * through a temporary root handle. Return provider status; unbind cleanup
- * errors are ignored. Paths are borrowed and may be absolute or CWD-relative.
+ * Validate the nonempty path and run the name operation through the
+ * nucleus (SYS_NS_OP), which resolves the path and asks its provider.
+ * Return 0 or a negative error. The path is borrowed for the call and may be
+ * absolute or CWD-relative.
  */
 int mkdir(const char *path);
 /**
- * Validate the nonempty path and invoke the corresponding FS name operation
- * through a temporary root handle. Return provider status; unbind cleanup
- * errors are ignored. Paths are borrowed and may be absolute or CWD-relative.
+ * Validate the nonempty path and run the name operation through the
+ * nucleus (SYS_NS_OP), which resolves the path and asks its provider.
+ * Return 0 or a negative error. The path is borrowed for the call and may be
+ * absolute or CWD-relative.
  */
 int rmdir(const char *path);
 /**
- * Validate the nonempty path and invoke the corresponding FS name operation
- * through a temporary root handle. Return provider status; unbind cleanup
- * errors are ignored. Paths are borrowed and may be absolute or CWD-relative.
+ * Validate the nonempty path and run the name operation through the
+ * nucleus (SYS_NS_OP), which resolves the path and asks its provider.
+ * Return 0 or a negative error. The path is borrowed for the call and may be
+ * absolute or CWD-relative.
  */
 int unlink(const char *path);
 /**
- * Validate both paths, pack oldpath NUL newpath into singleton rename storage
- * and call the old path provider root, then attempt unbind. Return operation
- * result; destination routing/cross-provider refusal is nucleus policy. Shared
- * buffer makes this nonreentrant.
+ * Validate both paths and run SYS_NS_OP RENAME. Return 0 or a negative
+ * error; destination routing and cross-provider refusal are nucleus policy.
+ * Uses the shared syscall scratch, so calls are serialized.
  */
 int rename(const char *oldpath, const char *newpath);
 
@@ -327,14 +347,15 @@ void exit(int status);
 int console_write(const char *buf, unsigned int len);
 /**
  * Return0 for length0; reject NULL nonempty buffer with EINVAL. Ignore
- * pre-read flush errors, then issue nonblocking READ through stdin into
- * caller-owned writable bytes. Return count or negative call result; no input
+ * pre-read flush errors, then issue a nonblocking READ on the standard input
+ * channel into caller-owned writable bytes (the request&#x27;s OUT buffer, up to
+ * 4096 bytes). Return count or negative call result; no input
  * allocation or ownership transfer.
  */
 int console_read(char *buf, unsigned int len);
 /**
- * Ignore pending-output flush errors and issue descriptor-free POLL through
- * stdin; return provider readiness or negative call result. Does not consume
+ * Ignore pending-output flush errors and issue a buffer-free POLL on the
+ * standard input channel; return provider readiness or negative call result. Does not consume
  * input, but may consume buffered output.
  */
 int console_poll(void);
@@ -361,9 +382,10 @@ int console_flush(void);
 int console_render(const void *stream, unsigned int length);
 
 /**
- * Require nonnull writable out; send INFO through stdout and copy its payload
- * only after nonnegative result. Return0 or negative call/local EINVAL; buffer
- * and shared IPC blocks must remain available for the synchronous call.
+ * Require nonnull writable out; send INFO on the standard output channel with
+ * out as the request&#x27;s OUT buffer, which the console fills with the grid and
+ * its capabilities. Return 0 or a negative error (local EINVAL for NULL);
+ * out must remain writable for the synchronous call.
  */
 int console_info(struct kconsole_info *out);
 
@@ -541,8 +563,8 @@ struct mouse {
 int mouse_open(void);
 
 /**
- * Require nonnull writable nine-byte report; issue descriptor-free MOUSE READ
- * and copy payload only on nonnegative result. Return0 or negative error;
+ * Require nonnull writable nine-byte report; issue MOUSE READ with the report
+ * as the request&#x27;s OUT buffer, which the driver fills. Return0 or negative error;
  * controller motion/edges are consumed by reading. Zero report can represent
  * absent/unavailable/backoff state, not proof of successful hardware exchange.
  */
@@ -632,7 +654,7 @@ int pointer_hide(int video);
 #define JOY_KEY_NONE  0x0Fu
 
 /**
- * Accept one-digit pad0..9, bind its namespace name, validate JOY type/table
+ * Accept one-digit pad0..9, bind its namespace name, validate JOY type
  * range and INFO pad count, then cache port/pad and return owned handle. On
  * any post-bind refusal attempt unbind, ignoring cleanup result. No cache
  * publication before validated INFO.
@@ -640,21 +662,21 @@ int pointer_hide(int video);
 int joy_open(uint8_t pad);
 
 /**
- * Clear cached port at joy&amp;15 BEFORE unbind and return unbind result. Caller
+ * Clear cached port at joy&amp;31 BEFORE unbind and return unbind result. Caller
  * must use the actual joy_open handle; arbitrary aliases can clear another
  * cached slot.
  */
 int joy_close(int joy);
 
 /**
- * Use handle low4bits to select cached port; port0 returns JOY_IDLE, else one
+ * Use the handle&#x27;s row (low five bits) to select cached port; port0 returns JOY_IDLE, else one
  * IN. Caller must use a live joy_open handle; other integers can alias a
  * cached pad. No provider call or presence proof.
  */
 uint8_t joy_read(int joy);
 
 /**
- * Reject null raw, otherwise send cached joy_pad[joy&amp;15] to READ and write raw
+ * Reject null raw, otherwise send cached joy_pad[joy&amp;31] to READ and write raw
  * only after nonnegative result. Return0 or negative error. Actual live handle
  * required; masking is not handle validation.
  */
@@ -920,8 +942,8 @@ typedef void (*kos_event_handler_t)(unsigned int count, unsigned int missed);
 int notify(int handle, kos_event_handler_t handler);
 
 /**
- * Encode period_counts as four little-endian payload bytes and call TIMER
- * EVENT without a descriptor. Return provider result. Zero stops; nonzero
+ * Send TIMER EVENT with period_counts in DE (low word) and HL (high word),
+ * no buffer. Return provider result. Zero stops; nonzero
  * periods use modular signed-half-range scheduling assumptions; no independent
  * hardware timing guarantee.
  */
@@ -946,8 +968,8 @@ int timer_event(int handle, uint32_t period_counts);
 int timer_open(void);
 
 /**
- * Reject null now; descriptor-free NOW then copy four little-endian payload
- * bytes only after nonnegative result. Return0 or negative error. Borrowed
+ * Reject null now; send a buffer-free NOW and store the 32-bit count from the
+ * reply words only after a nonnegative result. Return0 or negative error. Borrowed
  * writable output and live timer handle required; driver snapshot can lag a
  * pending IRQ.
  */
@@ -3401,7 +3423,7 @@ _Static_assert(__builtin_offsetof(struct kimg_header, version) == 4 &amp;&amp;
 #endif /* __SDCC */
 
 #endif /* KOS_SDK_KIMG_H */
-</pre></details></section></section><section class="library" id="snd"><div class="meta">Library 06</div><h2>Sound SDK</h2><p class="format">libsnd · LIBS=snd  /  low-level SOUND calls in libkos</p><p class="intro">Start with the unit your clock consumes. Manual and tracker ticks advance musical state, a ZVG stream advances through timed register writes, and the PCM interrupt outputs one decoded sample. The foreground owns file reads and refills. Retain the reader, buffers and timer closure for as long as playback uses them.</p><section class="family"><h3>SOUND protocol</h3><code>kos/sound.h</code><p class="note">This header describes the SOUND provider’s frames, register writes and direct capabilities. Use the session API below when the program needs musical scheduling.</p><article class="entry" id="api-sound_open"><h4>sound_open</h4><pre class="proto">int sound_open(unsigned char exclusive);</pre><p>Bind the SOUND provider and check the type, requesting exclusivity when required. Retain the resulting handle for provider operations and release it with sound_close.</p></article><article class="entry" id="api-sound_close"><h4>sound_close</h4><pre class="proto">int sound_close(int handle);</pre><p>Release the SOUND binding and return the unbind result. Releasing exclusive ownership can trigger a provider reset, whose physical completion has no separate acknowledgement.</p></article><article class="entry" id="api-sound_info"><h4>sound_info</h4><pre class="proto">int sound_info(int handle, struct ksound_info *info);</pre><p>Query a live provider for its packed sound capabilities and port data. Inspect the output structure after a successful reply.</p></article><article class="entry" id="api-sound_write"><h4>sound_write</h4><pre class="proto">int sound_write(int handle, const struct ksound_write *writes, unsigned int count);</pre><p>Submit an ordered array of target/value pairs in bounded descriptor chunks. On a later failure the result can count earlier chunks even when part of the failed chunk also reached hardware.</p></article><article class="entry" id="api-sound_reset"><h4>sound_reset</h4><pre class="proto">int sound_reset(int handle);</pre><p>Send the provider’s reset request to the bound card. Use the returned provider status when deciding whether the reset was accepted.</p></article><article class="entry" id="api-sound_out"><h4>sound_out</h4><pre class="proto">void sound_out(unsigned char port, unsigned char value);</pre><p>Write a byte directly to a sound port. The caller must hold the exclusive device and use a port reported by that device.</p></article><details class="raw"><summary>kos/sound.h · complete header</summary><pre>/**
+</pre></details></section></section><section class="library" id="snd"><div class="meta">Library 06</div><h2>Sound SDK</h2><p class="format">libsnd · LIBS=snd  /  low-level SOUND calls in libkos</p><p class="intro">Start with the unit your clock consumes. Manual and tracker ticks advance musical state, a ZVG stream advances through timed register writes, and the PCM interrupt outputs one decoded sample. The foreground owns file reads and refills. Retain the reader, buffers and timer closure for as long as playback uses them.</p><section class="family"><h3>SOUND protocol</h3><code>kos/sound.h</code><p class="note">This header describes the SOUND provider’s operations, register writes and direct capabilities. Use the session API below when the program needs musical scheduling.</p><article class="entry" id="api-sound_open"><h4>sound_open</h4><pre class="proto">int sound_open(unsigned char exclusive);</pre><p>Bind the SOUND provider and check the type, requesting exclusivity when required. Retain the resulting handle for provider operations and release it with sound_close.</p></article><article class="entry" id="api-sound_close"><h4>sound_close</h4><pre class="proto">int sound_close(int handle);</pre><p>Release the SOUND binding and return the unbind result. Releasing exclusive ownership can trigger a provider reset, whose physical completion has no separate acknowledgement.</p></article><article class="entry" id="api-sound_info"><h4>sound_info</h4><pre class="proto">int sound_info(int handle, struct ksound_info *info);</pre><p>Query a live provider for its packed sound capabilities and port data. Inspect the output structure after a successful reply.</p></article><article class="entry" id="api-sound_write"><h4>sound_write</h4><pre class="proto">int sound_write(int handle, const struct ksound_write *writes, unsigned int count);</pre><p>Submit an ordered array of target/value pairs in bounded descriptor chunks. On a later failure the result can count earlier chunks even when part of the failed chunk also reached hardware.</p></article><article class="entry" id="api-sound_reset"><h4>sound_reset</h4><pre class="proto">int sound_reset(int handle);</pre><p>Send the provider’s reset request to the bound card. Use the returned provider status when deciding whether the reset was accepted.</p></article><article class="entry" id="api-sound_out"><h4>sound_out</h4><pre class="proto">void sound_out(unsigned char port, unsigned char value);</pre><p>Write a byte directly to a sound port. The caller must hold the exclusive device and use a port reported by that device.</p></article><details class="raw"><summary>kos/sound.h · complete header</summary><pre>/**
  * sound.h: SDK implementation/contracts. Public declarations own
  * caller-facing behavior; definitions document local state and ordering.
  */
@@ -3427,15 +3449,15 @@ int sound_open(unsigned char exclusive);
 int sound_close(int handle);
 
 /**
- * Reject null info; send descriptor-free INFO, copy full packed payload only
- * on nonnegative reply, return0 or negative result. Caller owns writable info
+ * Reject null info; send INFO with info as the request&#x27;s 24-byte OUT buffer,
+ * which the driver fills; return0 or negative result. Caller owns writable info
  * record.
  */
 int sound_info(int handle, struct ksound_info *info);
 
 /**
  * Require readable count write-pairs (NULL accepted when count0); split into
- * descriptors&lt;=4096bytes. Count whole requested chunks after nonnegative call.
+ * requests of at most 4096 bytes (the IN buffer limit). Count whole requested chunks after nonnegative call.
  * On failure return earlier pair count when nonzero, else negative status;
  * failed chunk may already have hardware effects from late recopy failure. No
  * retry or rollback; source stable across validation/output.
@@ -3444,7 +3466,7 @@ int sound_write(int handle, const struct ksound_write *writes,
 		unsigned int count);
 
 /**
- * Send descriptor-free SOUND RESET and return provider result. Card reset
+ * Send buffer-free SOUND RESET and return provider result. Card reset
  * effects are provider/hardware behavior, no additional local state.
  */
 int sound_reset(int handle);
@@ -3456,7 +3478,7 @@ int sound_reset(int handle);
 void sound_out(unsigned char port, unsigned char value);
 
 #endif /* KOS_SDK_SOUND_H */
-</pre></details></section><section class="family"><h3>Music and samples</h3><code>kos/snd.h</code><p class="note">Choose the engine by the data consumed at its deadline. Service reader-backed streams in the foreground. Inspect latched status alongside service return values.</p><article class="entry" id="api-snd_open"><h4>snd_open</h4><pre class="proto">int snd_open(void);</pre><p>Acquire exclusive SOUND access and initialize the supported PSG session and shadow state. Check success before assigning voices or attempting playback.</p></article><article class="entry" id="api-snd_close"><h4>snd_close</h4><pre class="proto">void snd_close(void);</pre><p>Retire the sound session and attempt to flush silence and release the card. Stop attached stream engines explicitly while their reader and timer lifetimes are still under application control.</p></article><article class="entry" id="api-snd_get_info"><h4>snd_get_info</h4><pre class="proto">int snd_get_info(struct snd_info *out);</pre><p>Query the provider and return card details with the session rates and output mode. This operation incurs provider IPC even after a successful open.</p></article><article class="entry" id="api-snd_set_output"><h4>snd_set_output</h4><pre class="proto">int snd_set_output(uint8_t mode);</pre><p>Select direct port writes or provider batches for PSG output. Changing modes does not explicitly drain already queued writes.</p></article><article class="entry" id="api-snd_set_rate"><h4>snd_set_rate</h4><pre class="proto">int snd_set_rate(uint16_t ticks_per_sec);</pre><p>Set the manual and effective tick rates to a value from 1 to 180 Hz. Changing it during song playback also changes the effective rate used by the library.</p></article><article class="entry" id="api-snd_tick_rate"><h4>snd_tick_rate</h4><pre class="proto">uint16_t snd_tick_rate(void);</pre><p>Read the stored effective tick rate. A zero value is possible before a rate has been established.</p></article><article class="entry" id="api-snd_timer_period"><h4>snd_timer_period</h4><pre class="proto">int snd_timer_period(uint32_t *counts);</pre><p>Calculate a timer period in counts from the current effective rate. Supply writable storage and check for refusal when the rate is zero.</p></article><article class="entry" id="api-snd_tick"><h4>snd_tick</h4><pre class="proto">int snd_tick(uint16_t elapsed_ticks);</pre><p>Advance the active music engines by the elapsed tick count, with bounded catch-up. Keep ZVG and ZTR mutually exclusive under this entry because the shared path can corrupt the tracker’s elapsed count.</p></article><article class="entry" id="api-snd_service"><h4>snd_service</h4><pre class="proto">int snd_service(void);</pre><p>Give the streamed engines a foreground opportunity to refill from their readers. Inspect each engine’s status for latched errors even when service returns zero.</p></article><article class="entry" id="api-snd_tick_ztr"><h4>snd_tick_ztr</h4><pre class="proto">int snd_tick_ztr(uint16_t elapsed_ticks);</pre><p>Advance only the resident ZTR engine and flush its pending output. It caps catch-up at sixteen ticks and leaves all file reads to the foreground.</p></article><article class="entry" id="api-snd_ztr_service"><h4>snd_ztr_service</h4><pre class="proto">int snd_ztr_service(void);</pre><p>Attempt to publish a successor tracker order or recover a due order after an underrun. Read the latched error from player status because this service returns zero even after a failed refill.</p></article><article class="entry" id="api-snd_set_note_table"><h4>snd_set_note_table</h4><pre class="proto">int snd_set_note_table(const uint16_t *divisors);</pre><p>Select a borrowed 96-entry divisor table or use NULL to restore the built-in table. Install a custom table before opening the session and keep its entries resident for playback.</p></article><article class="entry" id="api-snd_define_instrument"><h4>snd_define_instrument</h4><pre class="proto">int snd_define_instrument(uint8_t id, const snd_instrument_simple_t *instrument);</pre><p>Copy a validated instrument definition into one of eight slots. Later changes to the application’s source record do not alter that definition.</p></article><article class="entry" id="api-snd_note_on"><h4>snd_note_on</h4><pre class="proto">int snd_note_on(snd_voice_t voice, snd_note_t note, uint8_t instrument);</pre><p>Start a tone on the chosen logical voice using the defined instrument’s gate duration. A note-start failure during compilation can clear a previously sounding voice.</p></article><article class="entry" id="api-snd_note_for"><h4>snd_note_for</h4><pre class="proto">int snd_note_for(snd_voice_t voice, snd_note_t note, uint16_t duration_ticks, uint8_t instrument);</pre><p>Start a tone with an explicit gate duration in ticks. The supplied duration overrides the instrument’s normal gate for this note.</p></article><article class="entry" id="api-snd_note_off"><h4>snd_note_off</h4><pre class="proto">int snd_note_off(snd_voice_t voice);</pre><p>Begin the release portion of the current tone using its current level. A failed release compilation can leave the voice idle.</p></article><article class="entry" id="api-snd_voice_silence"><h4>snd_voice_silence</h4><pre class="proto">int snd_voice_silence(snd_voice_t voice);</pre><p>Clear a voice and its release state without scheduling an instrument release. The engine consumes the requested silence through its output path.</p></article><article class="entry" id="api-snd_set_noise"><h4>snd_set_noise</h4><pre class="proto">int snd_set_noise(snd_voice_t noise_voice, uint8_t mode, uint8_t rate);</pre><p>Set the mode and rate of a logical noise channel. A rate coupled to tone channel two can be refused if the paired voice is in use.</p></article><article class="entry" id="api-snd_zvg_open"><h4>snd_zvg_open</h4><pre class="proto">int snd_zvg_open(const kos_reader_t *source, uint8_t chip);</pre><p>Open a register stream on one chip and reserve all four of its voices. The library copies the reader descriptor but continues to borrow its source.</p></article><article class="entry" id="api-snd_zvg_prepare"><h4>snd_zvg_prepare</h4><pre class="proto">int snd_zvg_prepare(void);</pre><p>Refill the command ring in preparation or after an underrun. A successful return can still leave space unused or the next command incomplete.</p></article><article class="entry" id="api-snd_zvg_play"><h4>snd_zvg_play</h4><pre class="proto">int snd_zvg_play(void);</pre><p>Start decoding a prepared register stream and flush prior shadow output. Prefill first because starting playback does not fetch a complete first command.</p></article><article class="entry" id="api-snd_zvg_stop"><h4>snd_zvg_stop</h4><pre class="proto">int snd_zvg_stop(void);</pre><p>Drop the stream reservation and return to the manual rate. Whole-card shadow invalidation and flushing can affect desired output on other voices.</p></article><article class="entry" id="api-snd_zvg_close"><h4>snd_zvg_close</h4><pre class="proto">void snd_zvg_close(void);</pre><p>Stop the register stream and release its engine state. Close or free the backing reader separately according to its ownership.</p></article><article class="entry" id="api-snd_zvg_get_status"><h4>snd_zvg_get_status</h4><pre class="proto">int snd_zvg_get_status(struct snd_zvg_status *out);</pre><p>Copy the register decoder’s state, counters and latched error into caller storage. Treat the fields as an observation when tick delivery can intervene.</p></article><article class="entry" id="api-snd_ztr_open"><h4>snd_ztr_open</h4><pre class="proto">int snd_ztr_open(const kos_reader_t *source);</pre><p>Validate a borrowed song source, load its resident tables and claim its voices. Raw pattern bytes are fetched later, so admission alone cannot certify every order.</p></article><article class="entry" id="api-snd_ztr_prepare"><h4>snd_ztr_prepare</h4><pre class="proto">int snd_ztr_prepare(void);</pre><p>Fetch and publish order zero when the song is in PREPARING. A successful initial preparation makes it READY, where calling prepare again is a state error.</p></article><article class="entry" id="api-snd_ztr_play"><h4>snd_ztr_play</h4><pre class="proto">int snd_ztr_play(void);</pre><p>Start a READY tracker song and initialize channel output before advancing rows. Supply timer delivery and foreground service after playback begins.</p></article><article class="entry" id="api-snd_ztr_pause"><h4>snd_ztr_pause</h4><pre class="proto">int snd_ztr_pause(void);</pre><p>Mute selected voices and preserve the tracker’s musical position. The paused song continues to own its voice reservation and tables.</p></article><article class="entry" id="api-snd_ztr_resume"><h4>snd_ztr_resume</h4><pre class="proto">int snd_ztr_resume(void);</pre><p>Restore output for a paused song and return it to PLAYING. Resume elapsed tick delivery according to the application’s timing policy.</p></article><article class="entry" id="api-snd_ztr_stop"><h4>snd_ztr_stop</h4><pre class="proto">int snd_ztr_stop(void);</pre><p>Retire tracker playback, relinquish song voices and restore the manual rate. The application still owns the backing source.</p></article><article class="entry" id="api-snd_ztr_close"><h4>snd_ztr_close</h4><pre class="proto">void snd_ztr_close(void);</pre><p>Close tracker playback through its stop path. Release the borrowed reader’s underlying storage after the song is finished.</p></article><article class="entry" id="api-snd_ztr_get_status"><h4>snd_ztr_get_status</h4><pre class="proto">int snd_ztr_get_status(struct snd_ztr_status *out);</pre><p>Read the tracker’s position, state, refill error and timing counters. Check the error alongside underruns when a song stops advancing at an order boundary.</p></article><article class="entry" id="api-snd_ztr_tables"><h4>snd_ztr_tables</h4><pre class="proto">int snd_ztr_tables(struct snd_ztr_tables *out);</pre><p>Borrow read-only references to the resident song tables and their counts. Consume them while that song remains open and valid.</p></article><article class="entry" id="api-snd_pcm_open"><h4>snd_pcm_open</h4><pre class="proto">int snd_pcm_open(const kos_reader_t *source, void *buffer, uint16_t size);</pre><p>Parse a KPCM source and select common or caller-supplied compressed staging. Keep an external buffer of at least 1,024 bytes and the backing reader alive until close.</p></article><article class="entry" id="api-snd_pcm_get_info"><h4>snd_pcm_get_info</h4><pre class="proto">int snd_pcm_get_info(struct snd_pcm_info *out);</pre><p>Return PCM metadata and reread the name from the source. A failed name read can leave scalar fields and part of the name already copied.</p></article><article class="entry" id="api-snd_pcm_prepare"><h4>snd_pcm_prepare</h4><pre class="proto">int snd_pcm_prepare(void);</pre><p>Install the common handler and prefill decoded sample pages. This can modify common memory before play acquires the real-time clock.</p></article><article class="entry" id="api-snd_pcm_set_gap"><h4>snd_pcm_set_gap</h4><pre class="proto">int snd_pcm_set_gap(uint8_t us);</pre><p>Choose a nonzero lane gap in microseconds for the next playback start. It changes the stored setting without reprogramming a running clock.</p></article><article class="entry" id="api-snd_pcm_play"><h4>snd_pcm_play</h4><pre class="proto">int snd_pcm_play(uint8_t flags);</pre><p>Prepare as needed and start real-time sample delivery using the selected flags. Check acquisition of the route and clock before reporting that playback started.</p></article><article class="entry" id="api-snd_pcm_service"><h4>snd_pcm_service</h4><pre class="proto">int snd_pcm_service(void);</pre><p>Read and decode foreground data and publish completed pages to the sample consumer. Call regularly enough to cover the longest storage or drawing pause.</p></article><article class="entry" id="api-snd_pcm_pause"><h4>snd_pcm_pause</h4><pre class="proto">int snd_pcm_pause(void);</pre><p>Stop the sample clock while retaining the route and clock hold. The DAC is brought toward its pause level after the clock stops.</p></article><article class="entry" id="api-snd_pcm_resume"><h4>snd_pcm_resume</h4><pre class="proto">int snd_pcm_resume(void);</pre><p>Restart delivery for a paused sample stream. Clock restart can fail after the DAC has begun its transition.</p></article><article class="entry" id="api-snd_pcm_stop"><h4>snd_pcm_stop</h4><pre class="proto">int snd_pcm_stop(void);</pre><p>Stop sample delivery and attempt to release the real-time path. Retain the source until the PCM session is closed.</p></article><article class="entry" id="api-snd_pcm_close"><h4>snd_pcm_close</h4><pre class="proto">void snd_pcm_close(void);</pre><p>Retire the PCM stream and release resources owned by that session. Account separately for caller-owned reader and staging storage.</p></article><article class="entry" id="api-snd_pcm_get_status"><h4>snd_pcm_get_status</h4><pre class="proto">int snd_pcm_get_status(struct snd_pcm_status *out);</pre><p>Obtain the current playback state and sample-delivery counters. Compare underruns with played samples when investigating clicks or repeated material.</p></article><details class="raw"><summary>kos/snd.h · complete header</summary><pre>/* KonaOS libsnd: the userland musical playback SDK (docs/snd-sdk.md).
+</pre></details></section><section class="family"><h3>Music and samples</h3><code>kos/snd.h</code><p class="note">Choose the engine by the data consumed at its deadline. Service reader-backed streams in the foreground. Inspect latched status alongside service return values.</p><article class="entry" id="api-snd_phrase_parse"><h4>snd_phrase_parse</h4><pre class="proto">int snd_phrase_parse(const char *text, uint16_t default_ticks, snd_phrase_event_t *events, uint16_t capacity, uint16_t *written, uint16_t *error_offset);</pre><p>Parse a NUL-terminated phrase into a bounded tone event array. On failure the event array is untouched and error_offset names the offending byte.</p></article><article class="entry" id="api-snd_phrase_compile"><h4>snd_phrase_compile</h4><pre class="proto">int snd_phrase_compile(const snd_phrase_event_t *events, uint16_t count, uint8_t instrument, uint8_t *buffer, uint16_t capacity, uint16_t *written);</pre><p>Compile tone events for a defined instrument. Pass a null output buffer to obtain the exact byte count before allocating storage.</p></article><article class="entry" id="api-snd_phrase_start"><h4>snd_phrase_start</h4><pre class="proto">int snd_phrase_start(snd_voice_t voice, const uint8_t *program, uint16_t bytes);</pre><p>Publish a validated resident tone program on an idle voice. Keep the borrowed program readable and immutable until every borrower is stopped or released.</p></article><article class="entry" id="api-snd_phrase_stop"><h4>snd_phrase_stop</h4><pre class="proto">int snd_phrase_stop(snd_voice_t voice);</pre><p>Detach a phrase from the voice. An inactive stop succeeds. The next tick emits silence after the stop.</p></article><article class="entry" id="api-snd_open"><h4>snd_open</h4><pre class="proto">int snd_open(void);</pre><p>Acquire exclusive SOUND access and initialize the supported PSG session and shadow state. Check success before assigning voices or attempting playback.</p></article><article class="entry" id="api-snd_close"><h4>snd_close</h4><pre class="proto">void snd_close(void);</pre><p>Retire the sound session and attempt to flush silence and release the card. Stop attached stream engines explicitly while their reader and timer lifetimes are still under application control.</p></article><article class="entry" id="api-snd_get_info"><h4>snd_get_info</h4><pre class="proto">int snd_get_info(struct snd_info *out);</pre><p>Query the provider and return card details with the session rates and output mode. This operation incurs provider IPC even after a successful open.</p></article><article class="entry" id="api-snd_set_output"><h4>snd_set_output</h4><pre class="proto">int snd_set_output(uint8_t mode);</pre><p>Select direct port writes or provider batches for PSG output. Changing modes does not explicitly drain already queued writes.</p></article><article class="entry" id="api-snd_set_rate"><h4>snd_set_rate</h4><pre class="proto">int snd_set_rate(uint16_t ticks_per_sec);</pre><p>Set the manual and effective tick rates to a value from 1 to 180 Hz. Changing it during song playback also changes the effective rate used by the library.</p></article><article class="entry" id="api-snd_tick_rate"><h4>snd_tick_rate</h4><pre class="proto">uint16_t snd_tick_rate(void);</pre><p>Read the stored effective tick rate. A zero value is possible before a rate has been established.</p></article><article class="entry" id="api-snd_timer_period"><h4>snd_timer_period</h4><pre class="proto">int snd_timer_period(uint32_t *counts);</pre><p>Calculate a timer period in counts from the current effective rate. Supply writable storage and check for refusal when the rate is zero.</p></article><article class="entry" id="api-snd_tick"><h4>snd_tick</h4><pre class="proto">int snd_tick(uint16_t elapsed_ticks);</pre><p>Advance the active music engines by the elapsed tick count, with bounded catch-up. Keep ZVG and ZTR mutually exclusive under this entry because the shared path can corrupt the tracker’s elapsed count.</p></article><article class="entry" id="api-snd_service"><h4>snd_service</h4><pre class="proto">int snd_service(void);</pre><p>Give the streamed engines a foreground opportunity to refill from their readers. Inspect each engine’s status for latched errors even when service returns zero.</p></article><article class="entry" id="api-snd_tick_ztr"><h4>snd_tick_ztr</h4><pre class="proto">int snd_tick_ztr(uint16_t elapsed_ticks);</pre><p>Advance only the resident ZTR engine and flush its pending output. It caps catch-up at sixteen ticks and leaves all file reads to the foreground.</p></article><article class="entry" id="api-snd_ztr_service"><h4>snd_ztr_service</h4><pre class="proto">int snd_ztr_service(void);</pre><p>Attempt to publish a successor tracker order or recover a due order after an underrun. Read the latched error from player status because this service returns zero even after a failed refill.</p></article><article class="entry" id="api-snd_set_note_table"><h4>snd_set_note_table</h4><pre class="proto">int snd_set_note_table(const uint16_t *divisors);</pre><p>Select a borrowed 96-entry divisor table or use NULL to restore the built-in table. Install a custom table before opening the session and keep its entries resident for playback.</p></article><article class="entry" id="api-snd_define_instrument"><h4>snd_define_instrument</h4><pre class="proto">int snd_define_instrument(uint8_t id, const snd_instrument_simple_t *instrument);</pre><p>Copy a validated instrument definition into one of eight slots. Later changes to the application’s source record do not alter that definition.</p></article><article class="entry" id="api-snd_note_on"><h4>snd_note_on</h4><pre class="proto">int snd_note_on(snd_voice_t voice, snd_note_t note, uint8_t instrument);</pre><p>Start a tone on the chosen logical voice using the defined instrument’s gate duration. A note-start failure during compilation can clear a previously sounding voice.</p></article><article class="entry" id="api-snd_note_for"><h4>snd_note_for</h4><pre class="proto">int snd_note_for(snd_voice_t voice, snd_note_t note, uint16_t duration_ticks, uint8_t instrument);</pre><p>Start a tone with an explicit gate duration in ticks. The supplied duration overrides the instrument’s normal gate for this note.</p></article><article class="entry" id="api-snd_note_off"><h4>snd_note_off</h4><pre class="proto">int snd_note_off(snd_voice_t voice);</pre><p>Begin the release portion of the current tone using its current level. A failed release compilation can leave the voice idle.</p></article><article class="entry" id="api-snd_voice_silence"><h4>snd_voice_silence</h4><pre class="proto">int snd_voice_silence(snd_voice_t voice);</pre><p>Clear a voice and its release state without scheduling an instrument release. The engine consumes the requested silence through its output path.</p></article><article class="entry" id="api-snd_set_noise"><h4>snd_set_noise</h4><pre class="proto">int snd_set_noise(snd_voice_t noise_voice, uint8_t mode, uint8_t rate);</pre><p>Set the mode and rate of a logical noise channel. A rate coupled to tone channel two can be refused if the paired voice is in use.</p></article><article class="entry" id="api-snd_zvg_open"><h4>snd_zvg_open</h4><pre class="proto">int snd_zvg_open(const kos_reader_t *source, uint8_t chip);</pre><p>Open a register stream on one chip and reserve all four of its voices. The library copies the reader descriptor but continues to borrow its source.</p></article><article class="entry" id="api-snd_zvg_prepare"><h4>snd_zvg_prepare</h4><pre class="proto">int snd_zvg_prepare(void);</pre><p>Refill the command ring in preparation or after an underrun. A successful return can still leave space unused or the next command incomplete.</p></article><article class="entry" id="api-snd_zvg_play"><h4>snd_zvg_play</h4><pre class="proto">int snd_zvg_play(void);</pre><p>Start decoding a prepared register stream and flush prior shadow output. Prefill first because starting playback does not fetch a complete first command.</p></article><article class="entry" id="api-snd_zvg_stop"><h4>snd_zvg_stop</h4><pre class="proto">int snd_zvg_stop(void);</pre><p>Drop the stream reservation and return to the manual rate. Whole-card shadow invalidation and flushing can affect desired output on other voices.</p></article><article class="entry" id="api-snd_zvg_close"><h4>snd_zvg_close</h4><pre class="proto">void snd_zvg_close(void);</pre><p>Stop the register stream and release its engine state. Close or free the backing reader separately according to its ownership.</p></article><article class="entry" id="api-snd_zvg_get_status"><h4>snd_zvg_get_status</h4><pre class="proto">int snd_zvg_get_status(struct snd_zvg_status *out);</pre><p>Copy the register decoder’s state, counters and latched error into caller storage. Treat the fields as an observation when tick delivery can intervene.</p></article><article class="entry" id="api-snd_ztr_open"><h4>snd_ztr_open</h4><pre class="proto">int snd_ztr_open(const kos_reader_t *source);</pre><p>Validate a borrowed song source, load its resident tables and claim its voices. Raw pattern bytes are fetched later, so admission alone cannot certify every order.</p></article><article class="entry" id="api-snd_ztr_prepare"><h4>snd_ztr_prepare</h4><pre class="proto">int snd_ztr_prepare(void);</pre><p>Fetch and publish order zero when the song is in PREPARING. A successful initial preparation makes it READY, where calling prepare again is a state error.</p></article><article class="entry" id="api-snd_ztr_play"><h4>snd_ztr_play</h4><pre class="proto">int snd_ztr_play(void);</pre><p>Start a READY tracker song and initialize channel output before advancing rows. Supply timer delivery and foreground service after playback begins.</p></article><article class="entry" id="api-snd_ztr_pause"><h4>snd_ztr_pause</h4><pre class="proto">int snd_ztr_pause(void);</pre><p>Mute selected voices and preserve the tracker’s musical position. The paused song continues to own its voice reservation and tables.</p></article><article class="entry" id="api-snd_ztr_resume"><h4>snd_ztr_resume</h4><pre class="proto">int snd_ztr_resume(void);</pre><p>Restore output for a paused song and return it to PLAYING. Resume elapsed tick delivery according to the application’s timing policy.</p></article><article class="entry" id="api-snd_ztr_stop"><h4>snd_ztr_stop</h4><pre class="proto">int snd_ztr_stop(void);</pre><p>Retire tracker playback, relinquish song voices and restore the manual rate. The application still owns the backing source.</p></article><article class="entry" id="api-snd_ztr_close"><h4>snd_ztr_close</h4><pre class="proto">void snd_ztr_close(void);</pre><p>Close tracker playback through its stop path. Release the borrowed reader’s underlying storage after the song is finished.</p></article><article class="entry" id="api-snd_ztr_get_status"><h4>snd_ztr_get_status</h4><pre class="proto">int snd_ztr_get_status(struct snd_ztr_status *out);</pre><p>Read the tracker’s position, state, refill error and timing counters. Check the error alongside underruns when a song stops advancing at an order boundary.</p></article><article class="entry" id="api-snd_ztr_tables"><h4>snd_ztr_tables</h4><pre class="proto">int snd_ztr_tables(struct snd_ztr_tables *out);</pre><p>Borrow read-only references to the resident song tables and their counts. Consume them while that song remains open and valid.</p></article><article class="entry" id="api-snd_pcm_open"><h4>snd_pcm_open</h4><pre class="proto">int snd_pcm_open(const kos_reader_t *source, void *buffer, uint16_t size);</pre><p>Parse a KPCM source and select common or caller-supplied compressed staging. Keep an external buffer of at least 1,024 bytes and the backing reader alive until close.</p></article><article class="entry" id="api-snd_pcm_get_info"><h4>snd_pcm_get_info</h4><pre class="proto">int snd_pcm_get_info(struct snd_pcm_info *out);</pre><p>Return PCM metadata and reread the name from the source. A failed name read can leave scalar fields and part of the name already copied.</p></article><article class="entry" id="api-snd_pcm_prepare"><h4>snd_pcm_prepare</h4><pre class="proto">int snd_pcm_prepare(void);</pre><p>Install the common handler and prefill decoded sample pages. This can modify common memory before play acquires the real-time clock.</p></article><article class="entry" id="api-snd_pcm_set_gap"><h4>snd_pcm_set_gap</h4><pre class="proto">int snd_pcm_set_gap(uint8_t us);</pre><p>Choose a nonzero lane gap in microseconds for the next playback start. It changes the stored setting without reprogramming a running clock.</p></article><article class="entry" id="api-snd_pcm_play"><h4>snd_pcm_play</h4><pre class="proto">int snd_pcm_play(uint8_t flags);</pre><p>Prepare as needed and start real-time sample delivery using the selected flags. Check acquisition of the route and clock before reporting that playback started.</p></article><article class="entry" id="api-snd_pcm_service"><h4>snd_pcm_service</h4><pre class="proto">int snd_pcm_service(void);</pre><p>Read and decode foreground data and publish completed pages to the sample consumer. Call regularly enough to cover the longest storage or drawing pause.</p></article><article class="entry" id="api-snd_pcm_pause"><h4>snd_pcm_pause</h4><pre class="proto">int snd_pcm_pause(void);</pre><p>Stop the sample clock while retaining the route and clock hold. The DAC is brought toward its pause level after the clock stops.</p></article><article class="entry" id="api-snd_pcm_resume"><h4>snd_pcm_resume</h4><pre class="proto">int snd_pcm_resume(void);</pre><p>Restart delivery for a paused sample stream. Clock restart can fail after the DAC has begun its transition.</p></article><article class="entry" id="api-snd_pcm_stop"><h4>snd_pcm_stop</h4><pre class="proto">int snd_pcm_stop(void);</pre><p>Stop sample delivery and attempt to release the real-time path. Retain the source until the PCM session is closed.</p></article><article class="entry" id="api-snd_pcm_close"><h4>snd_pcm_close</h4><pre class="proto">void snd_pcm_close(void);</pre><p>Retire the PCM stream and release resources owned by that session. Account separately for caller-owned reader and staging storage.</p></article><article class="entry" id="api-snd_pcm_get_status"><h4>snd_pcm_get_status</h4><pre class="proto">int snd_pcm_get_status(struct snd_pcm_status *out);</pre><p>Obtain the current playback state and sample-delivery counters. Compare underruns with played samples when investigating clicks or repeated material.</p></article><details class="raw"><summary>kos/snd.h · complete header</summary><pre>/* KonaOS libsnd: the userland musical playback SDK (docs/snd-sdk.md).
  *
  * One process-local sound session above `/dev/sound` (kos/sound.h):
  * exclusive card ownership, a per-chip register shadow, a bounded
@@ -3627,6 +3649,48 @@ typedef struct snd_instrument_simple {
 	uint8_t noise_mode;      /* SND_NOISE_PERIODIC or _WHITE      */
 	uint8_t noise_rate;      /* 0..3; 3 couples the chip&#x27;s tone 2 */
 } snd_instrument_simple_t;
+
+/* Foreground phrase events. Parsing accepts only whitespace-separated lower-case
+ * pitches c0..b7 (A0-based range), optional #/b and @ticks, ~ rests and |.
+ * Required outputs are nonnull. Failure sets written=0 without touching events;
+ * error_offset is the offending token&#x27;s byte offset, 0 for bad arguments/length.
+ * Text is NUL-terminated, &lt;=65534 bytes; capacity/count &lt;=16383 events.
+ * Events and outputs must not overlap text
+ * or each other; event capacity&gt;0 requires storage. Durations are 1..65535. */
+#define SND_PHRASE_NOTE 0u
+#define SND_PHRASE_REST 1u
+#define SND_PHRASE_NO_ERROR 65535u
+typedef struct snd_phrase_event {
+	uint8_t kind;
+	snd_note_t note;
+	uint16_t ticks;
+} snd_phrase_event_t;
+int snd_phrase_parse(const char *text, uint16_t default_ticks,
+                     snd_phrase_event_t *events, uint16_t capacity,
+                     uint16_t *written, uint16_t *error_offset);
+/* Compile a defined tone instrument with note_for envelope/gate semantics.
+ * NULL buffer returns exact byte size including final silence/END. Failure sets
+ * written=0 and leaves buffer unchanged; capacity failure is ENOSPC, invalid
+ * arguments/events/size overflow EINVAL. Count must be &lt;=16383; nonzero count
+ * requires events. Zero events compile to silence/END.
+ * All input/output spans and result scalars must be disjoint. Output storage
+ * must not overlap any borrowed playback program, including a completed phrase
+ * whose caller has not explicitly stopped/silenced/closed all borrowing voices.
+ * Compilation neither reserves a voice nor changes playback. */
+int snd_phrase_compile(const snd_phrase_event_t *events, uint16_t count,
+                       uint8_t instrument, uint8_t *buffer,
+                       uint16_t capacity, uint16_t *written);
+/* Start borrows validated tone-only bytecode, &lt;=4 immediate commands between
+ * positive waits, with exact final ATTEN(0)/END. No copy or allocation. Buffer
+ * must remain readable, resident and immutable; transient DATA views are invalid.
+ * One immutable program may feed multiple voices. For safe reuse, borrow lasts
+ * until explicit stop/silence/close of every borrower, even after natural END.
+ * Active manual/phrase or stream ownership refuses EBUSY without replacement.
+ * New publication/stop preserve entry IFF; NMI must not consume phrase state.
+ * Stop detaches immediately; silence is emitted on the next tick. Inactive stop
+ * succeeds, but cannot stop a manually owned voice. */
+int snd_phrase_start(snd_voice_t voice, const uint8_t *program, uint16_t bytes);
+int snd_phrase_stop(snd_voice_t voice);
 
 /* snd_get_info&#x27;s record: the card and the current session. */
 /**
@@ -5734,18 +5798,19 @@ _Static_assert(__builtin_offsetof(struct kfs_dirent, name) == 16,
 
 #endif /* KONAOS_FS_H */
 </pre></details><details class="raw"><summary>abi/kos/ipc.h · complete header</summary><pre>/**
- * Synchronous IPC ABI. RST30 CALL uses a low0100h..1FFFh argument
- * block; current caller-map buffers are captured as bounded descriptors, not
- * cross-domain raw pointers. The common syscall gate saves caller SP/map/IFF,
- * selects system context on its common stack and restores caller context on
- * return. Carry-set structural error uses A errno; carry-clear HL is SIGNED
- * provider/nucleus result and can be negative. Completed endpoint invocation
- * writes frame.status at30, and CALL separately writes argument-block status
- * at42; early refusal can retain either stored value. Frame is6-byte
- * prefix+24payload+2status. Descriptor copies check direction/identity/extents
- * and use nucleus copy windows/borrowed spans. Internal uint16 driver-window arithmetic has a
- * separately recorded wrap limitation; no universal arbitrary-pointer safety
- * guarantee. Records below own the exact packing and values.
+ * Channel-call ABI (kernel/ipc/ipc_call.asm, DESIGN §1.2).
+ *
+ * A client calls with RST 20h: A = channel handle, B = operation, DE and HL
+ * = two argument words, IX = buffer address and IY = buffer word (0 = no
+ * buffer).  The provider replies HL = signed result (negative = -errno from
+ * the provider) and DE, BC = two reply words, carry clear; a structural
+ * refusal that never reached the provider returns carry set with A = errno
+ * (EINVAL, ENODEV, EBUSY, ENOSPC).  The client&#x27;s IX, IY, SP, mapping and IFF
+ * are preserved.  The provider side (registers at handler entry, the request
+ * token and the copy services) is drivers/include/driver.h.
+ *
+ * RST 30h has no call selector: 07h is unassigned (ENOSYS).  The SDK&#x27;s
+ * typed entry is kos_call (the SDK&#x27;s kos/ipc.h).
  */
 
 #ifndef KOS_IPC_H
@@ -5753,91 +5818,22 @@ _Static_assert(__builtin_offsetof(struct kfs_dirent, name) == 16,
 
 #include &quot;kos/types.h&quot;
 
-/**
- * RST30 selector for call; syscall input/output blocks and
- * carry/primary-result rules are documented in this header. This is the current selector; it allocates no storage.
- */
-#define KOS_SYSCALL_CALL   0x07u
+/* ---- the buffer word (IY) ------------------------------------------------
+ * Bits 0-12: length 1-4096.  Bit 13: forward (a provider names a sub-range
+ * of its own request; refused from a user).  Bits 14-15: direction. */
+#define KOS_IPC_BUF_MAX         0x1000u
+#define KOS_IPC_BUF_LENGTH_MASK 0x1FFFu
+#define KOS_IPC_BUF_FORWARD     0x2000u
+#define KOS_IPC_DIR_IN          1u /* the provider reads the buffer   */
+#define KOS_IPC_DIR_OUT         2u /* the provider writes it          */
+#define KOS_IPC_DIR_INOUT       3u
+#define KOS_IPC_BUF_WORD(dir, length) \
+	((uint16_t)(((uint16_t)(dir) &lt;&lt; 14) | (uint16_t)(length)))
 
-/* The request/reply frame: fixed size, copied at every crossing. */
-#define KOS_IPC_FRAME_SIZE   32u
-#define KOS_IPC_PAYLOAD_SIZE 24u
-
-/* Nesting limit: calls deep (application -&gt; VFS -&gt; IOC-FAT -&gt; IOC and the
- * loader&#x27;s upcall chain).  A deeper call is refused with KOS_ENOSPC. */
-#define KOS_IPC_MAX_NESTING 4u
-
-/* Descriptor ids are small integers assigned by the nucleus; the frame
- * carries KOS_IPC_DESC_NONE when the call named no buffer. */
-#define KOS_IPC_DESC_NONE 0xFFu
-
-/* Largest caller buffer the nucleus captures (one bounded cluster). */
-#define KOS_IPC_DESC_MAX 4096u
-
-/* Buffer descriptor directions. */
-#define KOS_IPC_DESC_IN  0u /* caller writes, driver reads (copy_in)  */
-#define KOS_IPC_DESC_OUT 1u /* driver writes, caller reads (copy_out) */
-
-/* Endpoint registration flags (driver bootstrap interface). */
-#define KOS_IPC_EP_REENTRANT 0x01u /* a call into an active endpoint runs */
-
-/**
- * Fixed32-byte request/reply envelope: op/flags/desc/arg0/arg1,24 payload
- * bytes, signed status at offset30. Caller owns request copy, nucleus captures
- * descriptor identity for synchronous lifetime. Completed endpoint writes
- * status; early refusal may leave incoming status unchanged. The six-byte
- * prefix plus24 payload plus2status is32, not8+24. SDCC layout is
- * packed without inserted field padding; multibyte fields are little-endian.
- * Size/offset assertions pin the layout where present. This record owns no
- * allocation.
- */
-struct kos_ipc_frame {
-	uint8_t op;                        /* protocol operation number  */
-	uint8_t flags;                     /* protocol flags             */
-	uint8_t desc;                      /* nucleus descriptor id      */
-	uint8_t arg0;                      /* protocol word 0            */
-	uint16_t arg1;                     /* protocol word 1            */
-	uint8_t payload[KOS_IPC_PAYLOAD_SIZE]; /* inline payload words   */
-	int16_t status;                    /* call status, filled by the nucleus */
-};
-
-/**
- * Forty-four-byte low-window CALL block:10-byte wrapper prefix,32-byte frame
- * and DISTINCT signed status at42. frame.status at30 within frame is
- * separately written on completed endpoint invocation. Carry-clear signed
- * primary result can be negative and early refusals can leave either stored
- * status unchanged. SDK serializes this global block. SDCC layout is
- * packed without inserted field padding; multibyte fields are little-endian.
- * Size/offset assertions pin the layout where present. This record owns no
- * allocation.
- */
-struct kos_ipc_call_args {
-	uint8_t handle;
-	uint8_t op;
-	uint8_t flags;
-	uint8_t frame_length;
-	uint16_t buffer;
-	uint16_t length;
-	uint8_t direction;
-	uint8_t reserved;
-	struct kos_ipc_frame frame;
-	int16_t status;
-};
-
-#if defined(__SDCC)
-_Static_assert(sizeof(struct kos_ipc_frame) == KOS_IPC_FRAME_SIZE,
-	       &quot;the IPC frame is fixed at 32 bytes&quot;);
-_Static_assert(__builtin_offsetof(struct kos_ipc_frame, payload) == 6,
-	       &quot;IPC frame payload must follow the header words&quot;);
-_Static_assert(__builtin_offsetof(struct kos_ipc_frame, status) == 30,
-	       &quot;IPC frame status must be the last field&quot;);
-_Static_assert(sizeof(struct kos_ipc_call_args) == 44,
-	       &quot;IPC call argument block must be 44 packed bytes&quot;);
-_Static_assert(__builtin_offsetof(struct kos_ipc_call_args, frame) == 10,
-	       &quot;IPC call frame offset&quot;);
-_Static_assert(__builtin_offsetof(struct kos_ipc_call_args, status) == 42,
-	       &quot;IPC call status offset&quot;);
-#endif
+/* Caller identity (A at provider entry): a user&#x27;s pid, or this bit | the
+ * calling endpoint for a provider&#x27;s peer call, or this bit alone for the
+ * nucleus. */
+#define KOS_IPC_CALLER_PROVIDER 0x80u
 
 #endif /* KOS_IPC_H */
 </pre></details><details class="raw"><summary>abi/kos/ksound.h · complete header</summary><pre>/* KonaOS SOUND driver protocol (public ABI): `/dev/sound`, driver
@@ -5849,17 +5845,17 @@ _Static_assert(__builtin_offsetof(struct kos_ipc_call_args, status) == 42,
  * exclusively may write the chips directly; every reset recovers from any
  * state.
  *
- *   KSOUND_OP_INFO  (0)  no descriptor; the reply payload is a struct
+ *   KSOUND_OP_INFO  (0)  OUT buffer of at least 24 bytes: receives a struct
  *                        ksound_info: the card&#x27;s targets, their ports and
  *                        the PSG clock.
- *   KSOUND_OP_WRITE (1)  descriptor IN, arg0 = 0, arg1 = the byte count:
- *                        a sequence of struct ksound_write pairs
+ *   KSOUND_OP_WRITE (1)  IN buffer, its length the byte count: a sequence
+ *                        of struct ksound_write pairs
  *                        {target, value}, performed in order as fast as
  *                        the hardware allows.  The count must be even and
  *                        non-zero, and every target one the card has
  *                        (-KOS_EINVAL before any write otherwise).
  *                        Returns the bytes consumed.
- *   KSOUND_OP_RESET (2)  no descriptor: silence and reinitialize the card.
+ *   KSOUND_OP_RESET (2)  no buffer: silence and reinitialize the card.
  *                        Returns 0.
  *
  * The endpoint serves KOS_OP_ACQUIRE (the exclusive hold: refused while
@@ -5926,7 +5922,7 @@ struct ksound_write {
 
 #if defined(__SDCC)
 _Static_assert(sizeof(struct ksound_info) == 24,
-	       &quot;ksound_info must fill the 24-byte frame payload&quot;);
+	       &quot;ksound_info is the 24-byte INFO record&quot;);
 _Static_assert(__builtin_offsetof(struct ksound_info, psg_ports) == 4 &amp;&amp;
 	       __builtin_offsetof(struct ksound_info, psg_clock_hz) == 8,
 	       &quot;ksound_info layout&quot;);
@@ -6004,14 +6000,17 @@ _Static_assert(__builtin_offsetof(struct kvideo_direct_info, flags) == 2 &amp;&a
 #endif /* KOS_KVIDEO_H */
 </pre></details><details class="raw"><summary>abi/kos/object.h · complete header</summary><pre>/**
  * object/namespace ABI. bind resolves borrowed nonempty path1..127bytes
- * to process-owned opaque handle and reports actual protocol type; call names
- * that handle, not an endpoint/table index; unbind releases locally while
- * provider cleanup errors can be ignored. Process-start console handles1/2 are
- * bound afresh, can be absent or partially bound, and are not inherited
- * instances. Low0100h..1FFFh argument blocks and current caller0100h..DFFFh
- * buffers follow syscall gate validation. Enumeration records and cookie are
- * caller-owned output state; partial output may precede errors. Type numbers,
- * handle constants and packed records below are stable interface values.
+ * to a process-owned channel handle and reports the actual protocol type;
+ * the caller then calls the channel with RST 20h (the handle is a channel
+ * tag, not an endpoint or table index); unbind releases the channel while
+ * provider cleanup errors can be ignored. A process&#x27;s two standard
+ * channels are created at launch and reported in its startup block
+ * (process.h); they can be absent and are not inherited instances.
+ * Low0100h..1FFFh argument blocks and current caller0100h..DFFFh buffers
+ * follow syscall gate validation. Enumeration records and cookie are
+ * caller-owned output state; partial output may precede errors. Type
+ * numbers, handle constants and packed records below are stable interface
+ * values.
  */
 
 #ifndef KOS_OBJECT_H
@@ -6026,11 +6025,6 @@ _Static_assert(__builtin_offsetof(struct kvideo_direct_info, flags) == 2 &amp;&a
  * carry/primary-result rules are documented in this header. This is the current selector; it allocates no storage.
  */
 #define KOS_SYSCALL_BIND    0x06u
-/**
- * RST30 selector for call; syscall input/output blocks and
- * carry/primary-result rules are documented in this header. This is the current selector; it allocates no storage.
- */
-#define KOS_SYSCALL_CALL    0x07u
 /**
  * RST30 selector for unbind; syscall input/output blocks and
  * carry/primary-result rules are documented in this header. This is the current selector; it allocates no storage.
@@ -6051,6 +6045,12 @@ _Static_assert(__builtin_offsetof(struct kvideo_direct_info, flags) == 2 &amp;&a
  * carry/primary-result rules are documented in this header. This is the current selector; it allocates no storage.
  */
 #define KOS_SYSCALL_GETCWD  0x0Bu
+/**
+ * RST30 selector for a namespace operation on a path (struct
+ * kos_ns_op_args): KFS_OP_MKDIR, RMDIR, UNLINK, RENAME or STAT
+ * (kos/protocol.h).  Carry clear: HL = 0.  Carry set: A = errno.
+ */
+#define KOS_SYSCALL_NS_OP   0x13u
 
 /* --- 8-bit protocol types ------------------------------------------------ */
 
@@ -6117,10 +6117,12 @@ _Static_assert(__builtin_offsetof(struct kvideo_direct_info, flags) == 2 &amp;&a
 
 /* --- standard handle numbers -------------------------------------------- */
 
+/* The SDK stream layer&#x27;s standard handle numbers.  A process&#x27;s standard
+ * channels are the handles in its startup block (KOS_STARTUP_STDOUT and
+ * KOS_STARTUP_STDIN in process.h); no channel handle is below 20h, so these
+ * numbers name no channel. */
 #define KOS_HANDLE_STDOUT 1u
 #define KOS_HANDLE_STDIN  2u
-
-/* The first number `bind` hands out; handles 1..2 are the standard ones. */
 #define KOS_HANDLE_FIRST_BOUND 3u
 
 /* --- namespace enumeration ---------------------------------------------- */
@@ -6156,6 +6158,24 @@ struct kos_ns_entry {
 };
 
 /* --- argument blocks ----------------------------------------------------- */
+
+/**
+ * Ten-byte low-window NS_OP block.  `op` is a KFS_OP_* name operation;
+ * `path`/`length` name the target (1..127 bytes, resolved against the CWD
+ * like bind).  RENAME passes the new name in `path2`/`length2`; STAT passes
+ * a 16-byte `struct kfs_stat` destination in `path2` and ignores `length2`;
+ * the other operations ignore both.  Partial results are never written.
+ * SDCC layout is packed without inserted field padding; multibyte fields
+ * are little-endian.  This record owns no allocation.
+ */
+struct kos_ns_op_args {
+	uint8_t  op;       /* KFS_OP_MKDIR..KFS_OP_STAT              */
+	uint8_t  reserved; /* 0                                      */
+	uint16_t path;
+	uint16_t length;
+	uint16_t path2;    /* RENAME: new name; STAT: kfs_stat out   */
+	uint16_t length2;  /* RENAME: new name length                */
+};
 
 /**
  * Eight-byte low-window BIND input path pointer/length/flags and output
@@ -6241,6 +6261,10 @@ _Static_assert(__builtin_offsetof(struct kos_ns_enum_args, cookie) == 4,
 	       &quot;ns_enum cookie offset&quot;);
 _Static_assert(__builtin_offsetof(struct kos_ns_enum_args, count) == 10,
 	       &quot;ns_enum count offset&quot;);
+_Static_assert(sizeof(struct kos_ns_op_args) == 10,
+	       &quot;ns_op argument block must be 10 packed bytes&quot;);
+_Static_assert(__builtin_offsetof(struct kos_ns_op_args, path2) == 6,
+	       &quot;ns_op second path offset&quot;);
 _Static_assert(sizeof(struct kos_chdir_args) == 4,
 	       &quot;chdir argument block must be 4 packed bytes&quot;);
 _Static_assert(__builtin_offsetof(struct kos_chdir_args, path) == 0,
@@ -6256,7 +6280,9 @@ _Static_assert(__builtin_offsetof(struct kos_getcwd_args, buffer) == 0,
  * process/startup ABI. Loader writes version1 raw tail
  * block0080h..00FFh in process page zero and launches with HL=0080h on
  * permanent stack. Raw bytes are transported verbatim; SDK copies tail before
- * crossings can reuse page zero, then parses it. GETINFO six-byte record uses
+ * crossings can reuse page zero, then parses it. The block&#x27;s last two bytes
+ * carry the process&#x27;s standard output and input channel handles (0 when the
+ * launch bound none). GETINFO six-byte record uses
  * process slot pid and physical page-zero identity. Synchronous exec nesting and
  * record layouts below are stable ABI values.
  */
@@ -6268,10 +6294,11 @@ _Static_assert(__builtin_offsetof(struct kos_getcwd_args, buffer) == 0,
 
 #define KOS_STARTUP_BASE     0x0080u /* startup block address            */
 #define KOS_STARTUP_VERSION  1u      /* block version byte               */
-#define KOS_STARTUP_TAIL_MAX 125u    /* largest accepted args_length     */
+#define KOS_STARTUP_TAIL_MAX 123u    /* largest accepted args_length     */
 
 /**
- * 128-byte startup view at0080h: version1,length&lt;=125,raw tail plus NUL.
+ * 128-byte startup view at0080h: version1,length&lt;=123,raw tail plus NUL,
+ * then the standard output and input channel handles at 00FEh and 00FFh.
  * Loader owns page-zero construction; program borrows until crossing can reuse
  * page zero. crt0 copies tail into permanent data before parsing. SDCC
  * layout is packed without inserted field padding; multibyte fields are
@@ -6282,7 +6309,13 @@ struct kos_startup {
 	uint8_t version;                              /* = 1            */
 	uint8_t length;                               /* 0..TAIL_MAX    */
 	char    tail[KOS_STARTUP_TAIL_MAX + 1u];      /* NUL-terminated */
+	uint8_t stdout_handle;                        /* channel, or 0  */
+	uint8_t stdin_handle;                         /* channel, or 0  */
 };
+
+/* Page-zero addresses of the two standard channel handles. */
+#define KOS_STARTUP_STDOUT 0x00FEu
+#define KOS_STARTUP_STDIN  0x00FFu
 
 /* SYS_GETINFO writes a six-byte v1 record at the argument block and
  * returns 6 in HL.  Record flag bit 0 is set when the parent is the
@@ -6313,10 +6346,12 @@ struct kos_info_record {
 #define KOS_EXEC_MAX_DEPTH 4u
 
 #if defined(__SDCC)
-_Static_assert(KOS_STARTUP_BASE + 2u + KOS_STARTUP_TAIL_MAX + 1u == 0x0100u,
+_Static_assert(KOS_STARTUP_BASE + 2u + KOS_STARTUP_TAIL_MAX + 1u + 2u == 0x0100u,
 	       &quot;the startup block must exactly fill 0080h-00FFh&quot;);
-_Static_assert(sizeof(struct kos_startup) == 2u + KOS_STARTUP_TAIL_MAX + 1u,
+_Static_assert(sizeof(struct kos_startup) == 2u + KOS_STARTUP_TAIL_MAX + 1u + 2u,
 	       &quot;the startup block view must match the page-zero layout&quot;);
+_Static_assert(KOS_STARTUP_BASE + __builtin_offsetof(struct kos_startup, stdout_handle) ==
+	       KOS_STARTUP_STDOUT, &quot;the standard output handle address&quot;);
 _Static_assert(sizeof(struct kos_info_record) == KOS_GETINFO_SIZE,
 	       &quot;getinfo record must be 6 packed bytes&quot;);
 _Static_assert(__builtin_offsetof(struct kos_info_record, page0) == 3,
@@ -6955,7 +6990,7 @@ _Static_assert(sizeof(struct kos_view_release_args) == 2,
 
 #endif /* KOS_XMEM_H */
 </pre></details></section>
-<section id="index"><h2>Alphabetical index</h2><ul class="names"><li><a href="#api-bind">bind</a></li><li><a href="#api-blob">blob</a></li><li><a href="#api-call">call</a></li><li><a href="#api-chdir">chdir</a></li><li><a href="#api-close">close</a></li><li><a href="#api-console_flush">console_flush</a></li><li><a href="#api-console_info">console_info</a></li><li><a href="#api-console_poll">console_poll</a></li><li><a href="#api-console_puts">console_puts</a></li><li><a href="#api-console_read">console_read</a></li><li><a href="#api-console_readline">console_readline</a></li><li><a href="#api-console_render">console_render</a></li><li><a href="#api-console_write">console_write</a></li><li><a href="#api-diag_io_in">diag_io_in</a></li><li><a href="#api-diag_io_out">diag_io_out</a></li><li><a href="#api-diag_mem_read">diag_mem_read</a></li><li><a href="#api-diag_mem_write">diag_mem_write</a></li><li><a href="#api-diag_system_info">diag_system_info</a></li><li><a href="#api-exit">exit</a></li><li><a href="#api-fclose">fclose</a></li><li><a href="#api-feof">feof</a></li><li><a href="#api-ferror">ferror</a></li><li><a href="#api-fflush">fflush</a></li><li><a href="#api-fgetc">fgetc</a></li><li><a href="#api-fgets">fgets</a></li><li><a href="#api-fmeasure">fmeasure</a></li><li><a href="#api-fopen">fopen</a></li><li><a href="#api-fputc">fputc</a></li><li><a href="#api-fputs">fputs</a></li><li><a href="#api-fread">fread</a></li><li><a href="#api-fseek">fseek</a></li><li><a href="#api-fstats">fstats</a></li><li><a href="#api-ftell">ftell</a></li><li><a href="#api-fwrite">fwrite</a></li><li><a href="#api-getc">getc</a></li><li><a href="#api-getchar">getchar</a></li><li><a href="#api-getcwd">getcwd</a></li><li><a href="#api-getinfo">getinfo</a></li><li><a href="#api-gfx_begin">gfx_begin</a></li><li><a href="#api-gfx_clear">gfx_clear</a></li><li><a href="#api-gfx_close">gfx_close</a></li><li><a href="#api-gfx_copy_rect">gfx_copy_rect</a></li><li><a href="#api-gfx_display_enable">gfx_display_enable</a></li><li><a href="#api-gfx_ellipse">gfx_ellipse</a></li><li><a href="#api-gfx_end">gfx_end</a></li><li><a href="#api-gfx_fill_ellipse">gfx_fill_ellipse</a></li><li><a href="#api-gfx_fill_rect">gfx_fill_rect</a></li><li><a href="#api-gfx_flush">gfx_flush</a></li><li><a href="#api-gfx_font_reset">gfx_font_reset</a></li><li><a href="#api-gfx_font_reset_glyph">gfx_font_reset_glyph</a></li><li><a href="#api-gfx_font_set_glyph">gfx_font_set_glyph</a></li><li><a href="#api-gfx_get_info">gfx_get_info</a></li><li><a href="#api-gfx_line">gfx_line</a></li><li><a href="#api-gfx_open">gfx_open</a></li><li><a href="#api-gfx_point">gfx_point</a></li><li><a href="#api-gfx_pointer_hide">gfx_pointer_hide</a></li><li><a href="#api-gfx_pointer_shape">gfx_pointer_shape</a></li><li><a href="#api-gfx_pointer_show">gfx_pointer_show</a></li><li><a href="#api-gfx_rect">gfx_rect</a></li><li><a href="#api-gfx_set_mode">gfx_set_mode</a></li><li><a href="#api-gfx_set_palette">gfx_set_palette</a></li><li><a href="#api-gfx_show_page">gfx_show_page</a></li><li><a href="#api-gfx_text">gfx_text</a></li><li><a href="#api-gfx_text_atlas">gfx_text_atlas</a></li><li><a href="#api-gfx_text_n">gfx_text_n</a></li><li><a href="#api-gfx_text_width">gfx_text_width</a></li><li><a href="#api-gfx_timing_mark">gfx_timing_mark</a></li><li><a href="#api-gfx_upload_begin">gfx_upload_begin</a></li><li><a href="#api-gfx_upload_end">gfx_upload_end</a></li><li><a href="#api-gfx_upload_lz">gfx_upload_lz</a></li><li><a href="#api-gfx_upload_write">gfx_upload_write</a></li><li><a href="#api-gfx_upload_xmem">gfx_upload_xmem</a></li><li><a href="#api-gfx_upload_xmem_free">gfx_upload_xmem_free</a></li><li><a href="#api-gfx_wait">gfx_wait</a></li><li><a href="#api-gfx_wait_vblank">gfx_wait_vblank</a></li><li><a href="#api-idle">idle</a></li><li><a href="#api-idle_input">idle_input</a></li><li><a href="#api-idle_input_ready">idle_input_ready</a></li><li><a href="#api-itoa">itoa</a></li><li><a href="#api-joy_close">joy_close</a></li><li><a href="#api-joy_dirs">joy_dirs</a></li><li><a href="#api-joy_key">joy_key</a></li><li><a href="#api-joy_open">joy_open</a></li><li><a href="#api-joy_read">joy_read</a></li><li><a href="#api-joy_read_call">joy_read_call</a></li><li><a href="#api-key_get">key_get</a></li><li><a href="#api-key_pending">key_pending</a></li><li><a href="#api-key_poll">key_poll</a></li><li><a href="#api-key_reset">key_reset</a></li><li><a href="#api-kos_reader_from_handle">kos_reader_from_handle</a></li><li><a href="#api-kos_reader_from_kres">kos_reader_from_kres</a></li><li><a href="#api-kos_reader_from_kres_direct">kos_reader_from_kres_direct</a></li><li><a href="#api-kos_reader_from_memory">kos_reader_from_memory</a></li><li><a href="#api-kos_reader_from_stdio">kos_reader_from_stdio</a></li><li><a href="#api-kos_reader_read_full">kos_reader_read_full</a></li><li><a href="#api-kres_build_abort">kres_build_abort</a></li><li><a href="#api-kres_build_add">kres_build_add</a></li><li><a href="#api-kres_build_begin">kres_build_begin</a></li><li><a href="#api-kres_build_end">kres_build_end</a></li><li><a href="#api-kres_build_write">kres_build_write</a></li><li><a href="#api-kres_cache_catalog">kres_cache_catalog</a></li><li><a href="#api-kres_catalog_bytes">kres_catalog_bytes</a></li><li><a href="#api-kres_close">kres_close</a></li><li><a href="#api-kres_compact">kres_compact</a></li><li><a href="#api-kres_create">kres_create</a></li><li><a href="#api-kres_create_container">kres_create_container</a></li><li><a href="#api-kres_delete">kres_delete</a></li><li><a href="#api-kres_extract">kres_extract</a></li><li><a href="#api-kres_flush">kres_flush</a></li><li><a href="#api-kres_get">kres_get</a></li><li><a href="#api-kres_install">kres_install</a></li><li><a href="#api-kres_install_mut">kres_install_mut</a></li><li><a href="#api-kres_iter_begin">kres_iter_begin</a></li><li><a href="#api-kres_iter_next">kres_iter_next</a></li><li><a href="#api-kres_load_begin">kres_load_begin</a></li><li><a href="#api-kres_load_cancel">kres_load_cancel</a></li><li><a href="#api-kres_load_step">kres_load_step</a></li><li><a href="#api-kres_open">kres_open</a></li><li><a href="#api-kres_rclose">kres_rclose</a></li><li><a href="#api-kres_read">kres_read</a></li><li><a href="#api-kres_read_direct">kres_read_direct</a></li><li><a href="#api-kres_read_records">kres_read_records</a></li><li><a href="#api-kres_rename">kres_rename</a></li><li><a href="#api-kres_reserve">kres_reserve</a></li><li><a href="#api-kres_resize">kres_resize</a></li><li><a href="#api-kres_seek">kres_seek</a></li><li><a href="#api-kres_stat">kres_stat</a></li><li><a href="#api-kres_verify">kres_verify</a></li><li><a href="#api-kres_write">kres_write</a></li><li><a href="#api-kres_write_records">kres_write_records</a></li><li><a href="#api-kres_xget">kres_xget</a></li><li><a href="#api-kres_xload_begin">kres_xload_begin</a></li><li><a href="#api-kres_xload_show">kres_xload_show</a></li><li><a href="#api-list">list</a></li><li><a href="#api-ltoa">ltoa</a></li><li><a href="#api-memcmp">memcmp</a></li><li><a href="#api-memcpy">memcpy</a></li><li><a href="#api-memmove">memmove</a></li><li><a href="#api-memset">memset</a></li><li><a href="#api-mkdir">mkdir</a></li><li><a href="#api-mouse_init">mouse_init</a></li><li><a href="#api-mouse_open">mouse_open</a></li><li><a href="#api-mouse_read">mouse_read</a></li><li><a href="#api-mouse_track">mouse_track</a></li><li><a href="#api-notify">notify</a></li><li><a href="#api-open">open</a></li><li><a href="#api-personality">personality</a></li><li><a href="#api-pointer_hide">pointer_hide</a></li><li><a href="#api-pointer_move">pointer_move</a></li><li><a href="#api-pointer_open">pointer_open</a></li><li><a href="#api-printf">printf</a></li><li><a href="#api-putc">putc</a></li><li><a href="#api-putchar">putchar</a></li><li><a href="#api-read">read</a></li><li><a href="#api-reboot">reboot</a></li><li><a href="#api-rename">rename</a></li><li><a href="#api-rewind">rewind</a></li><li><a href="#api-rmdir">rmdir</a></li><li><a href="#api-rt_close">rt_close</a></li><li><a href="#api-rt_gap">rt_gap</a></li><li><a href="#api-rt_info">rt_info</a></li><li><a href="#api-rt_open">rt_open</a></li><li><a href="#api-rt_rate">rt_rate</a></li><li><a href="#api-run">run</a></li><li><a href="#api-seek">seek</a></li><li><a href="#api-seginfo">seginfo</a></li><li><a href="#api-serial_getc_wait">serial_getc_wait</a></li><li><a href="#api-serial_hold">serial_hold</a></li><li><a href="#api-serial_putc">serial_putc</a></li><li><a href="#api-serial_release">serial_release</a></li><li><a href="#api-serial_rts">serial_rts</a></li><li><a href="#api-serial_write">serial_write</a></li><li><a href="#api-snd_close">snd_close</a></li><li><a href="#api-snd_define_instrument">snd_define_instrument</a></li><li><a href="#api-snd_get_info">snd_get_info</a></li><li><a href="#api-snd_note_for">snd_note_for</a></li><li><a href="#api-snd_note_off">snd_note_off</a></li><li><a href="#api-snd_note_on">snd_note_on</a></li><li><a href="#api-snd_open">snd_open</a></li><li><a href="#api-snd_pcm_close">snd_pcm_close</a></li><li><a href="#api-snd_pcm_get_info">snd_pcm_get_info</a></li><li><a href="#api-snd_pcm_get_status">snd_pcm_get_status</a></li><li><a href="#api-snd_pcm_open">snd_pcm_open</a></li><li><a href="#api-snd_pcm_pause">snd_pcm_pause</a></li><li><a href="#api-snd_pcm_play">snd_pcm_play</a></li><li><a href="#api-snd_pcm_prepare">snd_pcm_prepare</a></li><li><a href="#api-snd_pcm_resume">snd_pcm_resume</a></li><li><a href="#api-snd_pcm_service">snd_pcm_service</a></li><li><a href="#api-snd_pcm_set_gap">snd_pcm_set_gap</a></li><li><a href="#api-snd_pcm_stop">snd_pcm_stop</a></li><li><a href="#api-snd_service">snd_service</a></li><li><a href="#api-snd_set_noise">snd_set_noise</a></li><li><a href="#api-snd_set_note_table">snd_set_note_table</a></li><li><a href="#api-snd_set_output">snd_set_output</a></li><li><a href="#api-snd_set_rate">snd_set_rate</a></li><li><a href="#api-snd_tick">snd_tick</a></li><li><a href="#api-snd_tick_rate">snd_tick_rate</a></li><li><a href="#api-snd_tick_ztr">snd_tick_ztr</a></li><li><a href="#api-snd_timer_period">snd_timer_period</a></li><li><a href="#api-snd_voice_silence">snd_voice_silence</a></li><li><a href="#api-snd_ztr_close">snd_ztr_close</a></li><li><a href="#api-snd_ztr_get_status">snd_ztr_get_status</a></li><li><a href="#api-snd_ztr_open">snd_ztr_open</a></li><li><a href="#api-snd_ztr_pause">snd_ztr_pause</a></li><li><a href="#api-snd_ztr_play">snd_ztr_play</a></li><li><a href="#api-snd_ztr_prepare">snd_ztr_prepare</a></li><li><a href="#api-snd_ztr_resume">snd_ztr_resume</a></li><li><a href="#api-snd_ztr_service">snd_ztr_service</a></li><li><a href="#api-snd_ztr_stop">snd_ztr_stop</a></li><li><a href="#api-snd_ztr_tables">snd_ztr_tables</a></li><li><a href="#api-snd_zvg_close">snd_zvg_close</a></li><li><a href="#api-snd_zvg_get_status">snd_zvg_get_status</a></li><li><a href="#api-snd_zvg_open">snd_zvg_open</a></li><li><a href="#api-snd_zvg_play">snd_zvg_play</a></li><li><a href="#api-snd_zvg_prepare">snd_zvg_prepare</a></li><li><a href="#api-snd_zvg_stop">snd_zvg_stop</a></li><li><a href="#api-snprintf">snprintf</a></li><li><a href="#api-sound_close">sound_close</a></li><li><a href="#api-sound_info">sound_info</a></li><li><a href="#api-sound_open">sound_open</a></li><li><a href="#api-sound_out">sound_out</a></li><li><a href="#api-sound_reset">sound_reset</a></li><li><a href="#api-sound_write">sound_write</a></li><li><a href="#api-splitargs">splitargs</a></li><li><a href="#api-startup">startup</a></li><li><a href="#api-stat">stat</a></li><li><a href="#api-strchr">strchr</a></li><li><a href="#api-strcmp">strcmp</a></li><li><a href="#api-stream_plan">stream_plan</a></li><li><a href="#api-strlcat">strlcat</a></li><li><a href="#api-strlcpy">strlcpy</a></li><li><a href="#api-strlen">strlen</a></li><li><a href="#api-strncmp">strncmp</a></li><li><a href="#api-strrchr">strrchr</a></li><li><a href="#api-sync">sync</a></li><li><a href="#api-timer_event">timer_event</a></li><li><a href="#api-timer_now">timer_now</a></li><li><a href="#api-timer_open">timer_open</a></li><li><a href="#api-timer_us">timer_us</a></li><li><a href="#api-timer_wait_us">timer_wait_us</a></li><li><a href="#api-truncate">truncate</a></li><li><a href="#api-tui_begin">tui_begin</a></li><li><a href="#api-tui_button">tui_button</a></li><li><a href="#api-TUI_BUTTON">TUI_BUTTON</a></li><li><a href="#api-tui_checkbox">tui_checkbox</a></li><li><a href="#api-tui_clear">tui_clear</a></li><li><a href="#api-tui_clreol">tui_clreol</a></li><li><a href="#api-tui_clrline">tui_clrline</a></li><li><a href="#api-tui_confirm">tui_confirm</a></li><li><a href="#api-tui_cursor_hide">tui_cursor_hide</a></li><li><a href="#api-tui_cursor_show">tui_cursor_show</a></li><li><a href="#api-tui_delete_line">tui_delete_line</a></li><li><a href="#api-tui_end">tui_end</a></li><li><a href="#api-tui_fill">tui_fill</a></li><li><a href="#api-tui_flush">tui_flush</a></li><li><a href="#api-tui_frame">tui_frame</a></li><li><a href="#api-tui_frame_title">tui_frame_title</a></li><li><a href="#api-tui_get_attr">tui_get_attr</a></li><li><a href="#api-tui_get_size">tui_get_size</a></li><li><a href="#api-tui_get_style">tui_get_style</a></li><li><a href="#api-tui_get_window">tui_get_window</a></li><li><a href="#api-tui_getkey">tui_getkey</a></li><li><a href="#api-tui_gotoxy">tui_gotoxy</a></li><li><a href="#api-tui_hline">tui_hline</a></li><li><a href="#api-tui_init">tui_init</a></li><li><a href="#api-tui_input">tui_input</a></li><li><a href="#api-tui_input_run">tui_input_run</a></li><li><a href="#api-tui_insert_line">tui_insert_line</a></li><li><a href="#api-tui_key_pending">tui_key_pending</a></li><li><a href="#api-tui_label">tui_label</a></li><li><a href="#api-tui_listbox">tui_listbox</a></li><li><a href="#api-tui_menu_run">tui_menu_run</a></li><li><a href="#api-tui_menubar">tui_menubar</a></li><li><a href="#api-tui_message_box">tui_message_box</a></li><li><a href="#api-tui_mouse_disable">tui_mouse_disable</a></li><li><a href="#api-tui_mouse_enable">tui_mouse_enable</a></li><li><a href="#api-tui_mouse_get">tui_mouse_get</a></li><li><a href="#api-tui_mouse_hit">tui_mouse_hit</a></li><li><a href="#api-tui_pollkey">tui_pollkey</a></li><li><a href="#api-tui_pop_window">tui_pop_window</a></li><li><a href="#api-tui_printf">tui_printf</a></li><li><a href="#api-tui_printf_xy">tui_printf_xy</a></li><li><a href="#api-tui_push_window">tui_push_window</a></li><li><a href="#api-tui_put_text">tui_put_text</a></li><li><a href="#api-tui_putc">tui_putc</a></li><li><a href="#api-tui_putc_xy">tui_putc_xy</a></li><li><a href="#api-tui_puts">tui_puts</a></li><li><a href="#api-tui_puts_xy">tui_puts_xy</a></li><li><a href="#api-tui_reset_window">tui_reset_window</a></li><li><a href="#api-tui_restore">tui_restore</a></li><li><a href="#api-tui_save">tui_save</a></li><li><a href="#api-tui_saved_size">tui_saved_size</a></li><li><a href="#api-tui_scroll_rows">tui_scroll_rows</a></li><li><a href="#api-tui_set_attr">tui_set_attr</a></li><li><a href="#api-tui_set_style">tui_set_style</a></li><li><a href="#api-tui_shutdown">tui_shutdown</a></li><li><a href="#api-tui_statusbar">tui_statusbar</a></li><li><a href="#api-tui_vline">tui_vline</a></li><li><a href="#api-tui_wherex">tui_wherex</a></li><li><a href="#api-tui_wherey">tui_wherey</a></li><li><a href="#api-tui_window">tui_window</a></li><li><a href="#api-tui_write">tui_write</a></li><li><a href="#api-ultoa">ultoa</a></li><li><a href="#api-unbind">unbind</a></li><li><a href="#api-unlink">unlink</a></li><li><a href="#api-utoa">utoa</a></li><li><a href="#api-va_arg">va_arg</a></li><li><a href="#api-va_copy">va_copy</a></li><li><a href="#api-va_end">va_end</a></li><li><a href="#api-va_start">va_start</a></li><li><a href="#api-vclose">vclose</a></li><li><a href="#api-vfree">vfree</a></li><li><a href="#api-vopen">vopen</a></li><li><a href="#api-vreplace">vreplace</a></li><li><a href="#api-write">write</a></li><li><a href="#api-xalloc">xalloc</a></li><li><a href="#api-xfree">xfree</a></li><li><a href="#api-xinfo">xinfo</a></li><li><a href="#api-xload">xload</a></li><li><a href="#api-xread">xread</a></li><li><a href="#api-xview">xview</a></li><li><a href="#api-xwrite">xwrite</a></li></ul></section>
+<section id="index"><h2>Alphabetical index</h2><ul class="names"><li><a href="#api-bind">bind</a></li><li><a href="#api-blob">blob</a></li><li><a href="#api-chdir">chdir</a></li><li><a href="#api-close">close</a></li><li><a href="#api-console_flush">console_flush</a></li><li><a href="#api-console_info">console_info</a></li><li><a href="#api-console_poll">console_poll</a></li><li><a href="#api-console_puts">console_puts</a></li><li><a href="#api-console_read">console_read</a></li><li><a href="#api-console_readline">console_readline</a></li><li><a href="#api-console_render">console_render</a></li><li><a href="#api-console_write">console_write</a></li><li><a href="#api-diag_io_in">diag_io_in</a></li><li><a href="#api-diag_io_out">diag_io_out</a></li><li><a href="#api-diag_mem_read">diag_mem_read</a></li><li><a href="#api-diag_mem_write">diag_mem_write</a></li><li><a href="#api-diag_system_info">diag_system_info</a></li><li><a href="#api-exit">exit</a></li><li><a href="#api-fclose">fclose</a></li><li><a href="#api-feof">feof</a></li><li><a href="#api-ferror">ferror</a></li><li><a href="#api-fflush">fflush</a></li><li><a href="#api-fgetc">fgetc</a></li><li><a href="#api-fgets">fgets</a></li><li><a href="#api-fmeasure">fmeasure</a></li><li><a href="#api-fopen">fopen</a></li><li><a href="#api-fputc">fputc</a></li><li><a href="#api-fputs">fputs</a></li><li><a href="#api-fread">fread</a></li><li><a href="#api-fseek">fseek</a></li><li><a href="#api-fstats">fstats</a></li><li><a href="#api-ftell">ftell</a></li><li><a href="#api-fwrite">fwrite</a></li><li><a href="#api-getc">getc</a></li><li><a href="#api-getchar">getchar</a></li><li><a href="#api-getcwd">getcwd</a></li><li><a href="#api-getinfo">getinfo</a></li><li><a href="#api-gfx_begin">gfx_begin</a></li><li><a href="#api-gfx_clear">gfx_clear</a></li><li><a href="#api-gfx_close">gfx_close</a></li><li><a href="#api-gfx_copy_rect">gfx_copy_rect</a></li><li><a href="#api-gfx_display_enable">gfx_display_enable</a></li><li><a href="#api-gfx_ellipse">gfx_ellipse</a></li><li><a href="#api-gfx_end">gfx_end</a></li><li><a href="#api-gfx_fill_ellipse">gfx_fill_ellipse</a></li><li><a href="#api-gfx_fill_rect">gfx_fill_rect</a></li><li><a href="#api-gfx_flush">gfx_flush</a></li><li><a href="#api-gfx_font_reset">gfx_font_reset</a></li><li><a href="#api-gfx_font_reset_glyph">gfx_font_reset_glyph</a></li><li><a href="#api-gfx_font_set_glyph">gfx_font_set_glyph</a></li><li><a href="#api-gfx_get_info">gfx_get_info</a></li><li><a href="#api-gfx_line">gfx_line</a></li><li><a href="#api-gfx_open">gfx_open</a></li><li><a href="#api-gfx_point">gfx_point</a></li><li><a href="#api-gfx_pointer_hide">gfx_pointer_hide</a></li><li><a href="#api-gfx_pointer_shape">gfx_pointer_shape</a></li><li><a href="#api-gfx_pointer_show">gfx_pointer_show</a></li><li><a href="#api-gfx_rect">gfx_rect</a></li><li><a href="#api-gfx_set_mode">gfx_set_mode</a></li><li><a href="#api-gfx_set_palette">gfx_set_palette</a></li><li><a href="#api-gfx_show_page">gfx_show_page</a></li><li><a href="#api-gfx_text">gfx_text</a></li><li><a href="#api-gfx_text_atlas">gfx_text_atlas</a></li><li><a href="#api-gfx_text_n">gfx_text_n</a></li><li><a href="#api-gfx_text_width">gfx_text_width</a></li><li><a href="#api-gfx_timing_mark">gfx_timing_mark</a></li><li><a href="#api-gfx_upload_begin">gfx_upload_begin</a></li><li><a href="#api-gfx_upload_end">gfx_upload_end</a></li><li><a href="#api-gfx_upload_lz">gfx_upload_lz</a></li><li><a href="#api-gfx_upload_write">gfx_upload_write</a></li><li><a href="#api-gfx_upload_xmem">gfx_upload_xmem</a></li><li><a href="#api-gfx_upload_xmem_free">gfx_upload_xmem_free</a></li><li><a href="#api-gfx_wait">gfx_wait</a></li><li><a href="#api-gfx_wait_vblank">gfx_wait_vblank</a></li><li><a href="#api-idle">idle</a></li><li><a href="#api-idle_input">idle_input</a></li><li><a href="#api-idle_input_ready">idle_input_ready</a></li><li><a href="#api-itoa">itoa</a></li><li><a href="#api-joy_close">joy_close</a></li><li><a href="#api-joy_dirs">joy_dirs</a></li><li><a href="#api-joy_key">joy_key</a></li><li><a href="#api-joy_open">joy_open</a></li><li><a href="#api-joy_read">joy_read</a></li><li><a href="#api-joy_read_call">joy_read_call</a></li><li><a href="#api-key_get">key_get</a></li><li><a href="#api-key_pending">key_pending</a></li><li><a href="#api-key_poll">key_poll</a></li><li><a href="#api-key_reset">key_reset</a></li><li><a href="#api-kos_call">kos_call</a></li><li><a href="#api-kos_reader_from_handle">kos_reader_from_handle</a></li><li><a href="#api-kos_reader_from_kres">kos_reader_from_kres</a></li><li><a href="#api-kos_reader_from_kres_direct">kos_reader_from_kres_direct</a></li><li><a href="#api-kos_reader_from_memory">kos_reader_from_memory</a></li><li><a href="#api-kos_reader_from_stdio">kos_reader_from_stdio</a></li><li><a href="#api-kos_reader_read_full">kos_reader_read_full</a></li><li><a href="#api-kres_build_abort">kres_build_abort</a></li><li><a href="#api-kres_build_add">kres_build_add</a></li><li><a href="#api-kres_build_begin">kres_build_begin</a></li><li><a href="#api-kres_build_end">kres_build_end</a></li><li><a href="#api-kres_build_write">kres_build_write</a></li><li><a href="#api-kres_cache_catalog">kres_cache_catalog</a></li><li><a href="#api-kres_catalog_bytes">kres_catalog_bytes</a></li><li><a href="#api-kres_close">kres_close</a></li><li><a href="#api-kres_compact">kres_compact</a></li><li><a href="#api-kres_create">kres_create</a></li><li><a href="#api-kres_create_container">kres_create_container</a></li><li><a href="#api-kres_delete">kres_delete</a></li><li><a href="#api-kres_extract">kres_extract</a></li><li><a href="#api-kres_flush">kres_flush</a></li><li><a href="#api-kres_get">kres_get</a></li><li><a href="#api-kres_install">kres_install</a></li><li><a href="#api-kres_install_mut">kres_install_mut</a></li><li><a href="#api-kres_iter_begin">kres_iter_begin</a></li><li><a href="#api-kres_iter_next">kres_iter_next</a></li><li><a href="#api-kres_load_begin">kres_load_begin</a></li><li><a href="#api-kres_load_cancel">kres_load_cancel</a></li><li><a href="#api-kres_load_step">kres_load_step</a></li><li><a href="#api-kres_open">kres_open</a></li><li><a href="#api-kres_rclose">kres_rclose</a></li><li><a href="#api-kres_read">kres_read</a></li><li><a href="#api-kres_read_direct">kres_read_direct</a></li><li><a href="#api-kres_read_records">kres_read_records</a></li><li><a href="#api-kres_rename">kres_rename</a></li><li><a href="#api-kres_reserve">kres_reserve</a></li><li><a href="#api-kres_resize">kres_resize</a></li><li><a href="#api-kres_seek">kres_seek</a></li><li><a href="#api-kres_stat">kres_stat</a></li><li><a href="#api-kres_verify">kres_verify</a></li><li><a href="#api-kres_write">kres_write</a></li><li><a href="#api-kres_write_records">kres_write_records</a></li><li><a href="#api-kres_xget">kres_xget</a></li><li><a href="#api-kres_xload_begin">kres_xload_begin</a></li><li><a href="#api-kres_xload_show">kres_xload_show</a></li><li><a href="#api-list">list</a></li><li><a href="#api-ltoa">ltoa</a></li><li><a href="#api-memcmp">memcmp</a></li><li><a href="#api-memcpy">memcpy</a></li><li><a href="#api-memmove">memmove</a></li><li><a href="#api-memset">memset</a></li><li><a href="#api-mkdir">mkdir</a></li><li><a href="#api-mouse_init">mouse_init</a></li><li><a href="#api-mouse_open">mouse_open</a></li><li><a href="#api-mouse_read">mouse_read</a></li><li><a href="#api-mouse_track">mouse_track</a></li><li><a href="#api-notify">notify</a></li><li><a href="#api-open">open</a></li><li><a href="#api-personality">personality</a></li><li><a href="#api-pointer_hide">pointer_hide</a></li><li><a href="#api-pointer_move">pointer_move</a></li><li><a href="#api-pointer_open">pointer_open</a></li><li><a href="#api-printf">printf</a></li><li><a href="#api-putc">putc</a></li><li><a href="#api-putchar">putchar</a></li><li><a href="#api-read">read</a></li><li><a href="#api-reboot">reboot</a></li><li><a href="#api-rename">rename</a></li><li><a href="#api-rewind">rewind</a></li><li><a href="#api-rmdir">rmdir</a></li><li><a href="#api-rt_close">rt_close</a></li><li><a href="#api-rt_gap">rt_gap</a></li><li><a href="#api-rt_info">rt_info</a></li><li><a href="#api-rt_open">rt_open</a></li><li><a href="#api-rt_rate">rt_rate</a></li><li><a href="#api-run">run</a></li><li><a href="#api-seek">seek</a></li><li><a href="#api-seginfo">seginfo</a></li><li><a href="#api-serial_getc_wait">serial_getc_wait</a></li><li><a href="#api-serial_hold">serial_hold</a></li><li><a href="#api-serial_putc">serial_putc</a></li><li><a href="#api-serial_release">serial_release</a></li><li><a href="#api-serial_rts">serial_rts</a></li><li><a href="#api-serial_write">serial_write</a></li><li><a href="#api-snd_close">snd_close</a></li><li><a href="#api-snd_define_instrument">snd_define_instrument</a></li><li><a href="#api-snd_get_info">snd_get_info</a></li><li><a href="#api-snd_note_for">snd_note_for</a></li><li><a href="#api-snd_note_off">snd_note_off</a></li><li><a href="#api-snd_note_on">snd_note_on</a></li><li><a href="#api-snd_open">snd_open</a></li><li><a href="#api-snd_pcm_close">snd_pcm_close</a></li><li><a href="#api-snd_pcm_get_info">snd_pcm_get_info</a></li><li><a href="#api-snd_pcm_get_status">snd_pcm_get_status</a></li><li><a href="#api-snd_pcm_open">snd_pcm_open</a></li><li><a href="#api-snd_pcm_pause">snd_pcm_pause</a></li><li><a href="#api-snd_pcm_play">snd_pcm_play</a></li><li><a href="#api-snd_pcm_prepare">snd_pcm_prepare</a></li><li><a href="#api-snd_pcm_resume">snd_pcm_resume</a></li><li><a href="#api-snd_pcm_service">snd_pcm_service</a></li><li><a href="#api-snd_pcm_set_gap">snd_pcm_set_gap</a></li><li><a href="#api-snd_pcm_stop">snd_pcm_stop</a></li><li><a href="#api-snd_phrase_compile">snd_phrase_compile</a></li><li><a href="#api-snd_phrase_parse">snd_phrase_parse</a></li><li><a href="#api-snd_phrase_start">snd_phrase_start</a></li><li><a href="#api-snd_phrase_stop">snd_phrase_stop</a></li><li><a href="#api-snd_service">snd_service</a></li><li><a href="#api-snd_set_noise">snd_set_noise</a></li><li><a href="#api-snd_set_note_table">snd_set_note_table</a></li><li><a href="#api-snd_set_output">snd_set_output</a></li><li><a href="#api-snd_set_rate">snd_set_rate</a></li><li><a href="#api-snd_tick">snd_tick</a></li><li><a href="#api-snd_tick_rate">snd_tick_rate</a></li><li><a href="#api-snd_tick_ztr">snd_tick_ztr</a></li><li><a href="#api-snd_timer_period">snd_timer_period</a></li><li><a href="#api-snd_voice_silence">snd_voice_silence</a></li><li><a href="#api-snd_ztr_close">snd_ztr_close</a></li><li><a href="#api-snd_ztr_get_status">snd_ztr_get_status</a></li><li><a href="#api-snd_ztr_open">snd_ztr_open</a></li><li><a href="#api-snd_ztr_pause">snd_ztr_pause</a></li><li><a href="#api-snd_ztr_play">snd_ztr_play</a></li><li><a href="#api-snd_ztr_prepare">snd_ztr_prepare</a></li><li><a href="#api-snd_ztr_resume">snd_ztr_resume</a></li><li><a href="#api-snd_ztr_service">snd_ztr_service</a></li><li><a href="#api-snd_ztr_stop">snd_ztr_stop</a></li><li><a href="#api-snd_ztr_tables">snd_ztr_tables</a></li><li><a href="#api-snd_zvg_close">snd_zvg_close</a></li><li><a href="#api-snd_zvg_get_status">snd_zvg_get_status</a></li><li><a href="#api-snd_zvg_open">snd_zvg_open</a></li><li><a href="#api-snd_zvg_play">snd_zvg_play</a></li><li><a href="#api-snd_zvg_prepare">snd_zvg_prepare</a></li><li><a href="#api-snd_zvg_stop">snd_zvg_stop</a></li><li><a href="#api-snprintf">snprintf</a></li><li><a href="#api-sound_close">sound_close</a></li><li><a href="#api-sound_info">sound_info</a></li><li><a href="#api-sound_open">sound_open</a></li><li><a href="#api-sound_out">sound_out</a></li><li><a href="#api-sound_reset">sound_reset</a></li><li><a href="#api-sound_write">sound_write</a></li><li><a href="#api-splitargs">splitargs</a></li><li><a href="#api-startup">startup</a></li><li><a href="#api-stat">stat</a></li><li><a href="#api-strchr">strchr</a></li><li><a href="#api-strcmp">strcmp</a></li><li><a href="#api-stream_plan">stream_plan</a></li><li><a href="#api-strlcat">strlcat</a></li><li><a href="#api-strlcpy">strlcpy</a></li><li><a href="#api-strlen">strlen</a></li><li><a href="#api-strncmp">strncmp</a></li><li><a href="#api-strrchr">strrchr</a></li><li><a href="#api-sync">sync</a></li><li><a href="#api-timer_event">timer_event</a></li><li><a href="#api-timer_now">timer_now</a></li><li><a href="#api-timer_open">timer_open</a></li><li><a href="#api-timer_us">timer_us</a></li><li><a href="#api-timer_wait_us">timer_wait_us</a></li><li><a href="#api-truncate">truncate</a></li><li><a href="#api-tui_begin">tui_begin</a></li><li><a href="#api-tui_button">tui_button</a></li><li><a href="#api-TUI_BUTTON">TUI_BUTTON</a></li><li><a href="#api-tui_checkbox">tui_checkbox</a></li><li><a href="#api-tui_clear">tui_clear</a></li><li><a href="#api-tui_clreol">tui_clreol</a></li><li><a href="#api-tui_clrline">tui_clrline</a></li><li><a href="#api-tui_confirm">tui_confirm</a></li><li><a href="#api-tui_cursor_hide">tui_cursor_hide</a></li><li><a href="#api-tui_cursor_show">tui_cursor_show</a></li><li><a href="#api-tui_delete_line">tui_delete_line</a></li><li><a href="#api-tui_end">tui_end</a></li><li><a href="#api-tui_fill">tui_fill</a></li><li><a href="#api-tui_flush">tui_flush</a></li><li><a href="#api-tui_frame">tui_frame</a></li><li><a href="#api-tui_frame_title">tui_frame_title</a></li><li><a href="#api-tui_get_attr">tui_get_attr</a></li><li><a href="#api-tui_get_size">tui_get_size</a></li><li><a href="#api-tui_get_style">tui_get_style</a></li><li><a href="#api-tui_get_window">tui_get_window</a></li><li><a href="#api-tui_getkey">tui_getkey</a></li><li><a href="#api-tui_gotoxy">tui_gotoxy</a></li><li><a href="#api-tui_hline">tui_hline</a></li><li><a href="#api-tui_init">tui_init</a></li><li><a href="#api-tui_input">tui_input</a></li><li><a href="#api-tui_input_run">tui_input_run</a></li><li><a href="#api-tui_insert_line">tui_insert_line</a></li><li><a href="#api-tui_key_pending">tui_key_pending</a></li><li><a href="#api-tui_label">tui_label</a></li><li><a href="#api-tui_listbox">tui_listbox</a></li><li><a href="#api-tui_menu_run">tui_menu_run</a></li><li><a href="#api-tui_menubar">tui_menubar</a></li><li><a href="#api-tui_message_box">tui_message_box</a></li><li><a href="#api-tui_mouse_disable">tui_mouse_disable</a></li><li><a href="#api-tui_mouse_enable">tui_mouse_enable</a></li><li><a href="#api-tui_mouse_get">tui_mouse_get</a></li><li><a href="#api-tui_mouse_hit">tui_mouse_hit</a></li><li><a href="#api-tui_pollkey">tui_pollkey</a></li><li><a href="#api-tui_pop_window">tui_pop_window</a></li><li><a href="#api-tui_printf">tui_printf</a></li><li><a href="#api-tui_printf_xy">tui_printf_xy</a></li><li><a href="#api-tui_push_window">tui_push_window</a></li><li><a href="#api-tui_put_text">tui_put_text</a></li><li><a href="#api-tui_putc">tui_putc</a></li><li><a href="#api-tui_putc_xy">tui_putc_xy</a></li><li><a href="#api-tui_puts">tui_puts</a></li><li><a href="#api-tui_puts_xy">tui_puts_xy</a></li><li><a href="#api-tui_reset_window">tui_reset_window</a></li><li><a href="#api-tui_restore">tui_restore</a></li><li><a href="#api-tui_save">tui_save</a></li><li><a href="#api-tui_saved_size">tui_saved_size</a></li><li><a href="#api-tui_scroll_rows">tui_scroll_rows</a></li><li><a href="#api-tui_set_attr">tui_set_attr</a></li><li><a href="#api-tui_set_style">tui_set_style</a></li><li><a href="#api-tui_shutdown">tui_shutdown</a></li><li><a href="#api-tui_statusbar">tui_statusbar</a></li><li><a href="#api-tui_vline">tui_vline</a></li><li><a href="#api-tui_wherex">tui_wherex</a></li><li><a href="#api-tui_wherey">tui_wherey</a></li><li><a href="#api-tui_window">tui_window</a></li><li><a href="#api-tui_write">tui_write</a></li><li><a href="#api-ultoa">ultoa</a></li><li><a href="#api-unbind">unbind</a></li><li><a href="#api-unlink">unlink</a></li><li><a href="#api-utoa">utoa</a></li><li><a href="#api-va_arg">va_arg</a></li><li><a href="#api-va_copy">va_copy</a></li><li><a href="#api-va_end">va_end</a></li><li><a href="#api-va_start">va_start</a></li><li><a href="#api-vclose">vclose</a></li><li><a href="#api-vfree">vfree</a></li><li><a href="#api-vopen">vopen</a></li><li><a href="#api-vreplace">vreplace</a></li><li><a href="#api-write">write</a></li><li><a href="#api-xalloc">xalloc</a></li><li><a href="#api-xfree">xfree</a></li><li><a href="#api-xinfo">xinfo</a></li><li><a href="#api-xload">xload</a></li><li><a href="#api-xread">xread</a></li><li><a href="#api-xview">xview</a></li><li><a href="#api-xwrite">xwrite</a></li></ul></section>
 <details class="raw"><summary>Edition and licences</summary><p>December 2026. Declarations and header text come from KonaOS SDK 0.2.0. Function descriptions were written for this reference.</p><pre>                                 Apache License
                            Version 2.0, January 2004
                         http://www.apache.org/licenses/

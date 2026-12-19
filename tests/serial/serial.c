@@ -30,24 +30,24 @@
 static unsigned char lane;
 static char data[4];
 
-static int lane_call(unsigned char handle, uint8_t op, uint8_t arg0,
-		     uint16_t length, uint8_t direction,
-		     struct kos_ipc_request *req)
+/* One call with E = arg and, for a nonzero length, `buffer` as the
+ * request's buffer in direction dir. */
+static int lane_call(unsigned char handle, uint8_t op, uint8_t arg,
+		     void *buffer, uint16_t length, uint8_t dir)
 {
-	req->frame.op = op;
-	req->frame.flags = 0u;
-	req->frame.desc = KOS_IPC_DESC_NONE;
-	req->frame.arg0 = arg0;
-	req->frame.arg1 = length;
-	req->buffer = length != 0u ? (void *)data : (void *)0;
-	req->length = length;
-	req->direction = direction;
-	return call(handle, req);
+	struct kos_msg msg;
+
+	msg.op = op;
+	msg.de = arg;
+	msg.hl = 0u;
+	msg.buffer = buffer;
+	msg.word = length != 0u ? KOS_IPC_BUF_WORD(dir, length) : 0u;
+	return kos_call(handle, &msg);
 }
 
 int main(void)
 {
-	struct kos_ipc_request req;
+	unsigned char info[KSIO_INFO_SIZE];
 	unsigned char type = 0u;
 	unsigned int i;
 	int handle;
@@ -64,10 +64,11 @@ int main(void)
 		return 1;
 	}
 	lane = (unsigned char)handle;
-	result = lane_call(lane, KSIO_OP_INFO, 0u, 0u, KOS_IPC_DESC_IN, &req);
+	result = lane_call(lane, KSIO_OP_INFO, 0u, info, sizeof(info),
+			   KOS_IPC_DIR_OUT);
 	printf("serial: info %d", result);
-	for (i = 0u; i < KSIO_INFO_BAUD + 4u; ++i) {
-		printf(" %02x", (unsigned int)req.frame.payload[i]);
+	for (i = 0u; i < KSIO_INFO_SIZE; ++i) {
+		printf(" %02x", (unsigned int)info[i]);
 	}
 	printf("\r\n");
 
@@ -87,21 +88,21 @@ int main(void)
 	serial_rts(0u);
 	printf("serial: got %02x\r\n", (unsigned int)result);
 
-	r_getc = lane_call(lane, KSIO_OP_GETC, 0u, 0u, KOS_IPC_DESC_IN, &req);
-	r_poll = lane_call(lane, KSIO_OP_POLL, 0u, 0u, KOS_IPC_DESC_IN, &req);
-	r_read = lane_call(lane, KSIO_OP_READ, 0u, 4u, KOS_IPC_DESC_OUT, &req);
-	r_putc = lane_call(lane, KSIO_OP_PUTC, 'p', 0u, KOS_IPC_DESC_IN, &req);
+	r_getc = lane_call(lane, KSIO_OP_GETC, 0u, data, 0u, 0u);
+	r_poll = lane_call(lane, KSIO_OP_POLL, 0u, data, 0u, 0u);
+	r_read = lane_call(lane, KSIO_OP_READ, 0u, data, 4u, KOS_IPC_DIR_OUT);
+	r_putc = lane_call(lane, KSIO_OP_PUTC, 'p', data, 0u, 0u);
 	data[0] = 'a';
 	data[1] = 'b';
 	data[2] = 'c';
-	r_write = lane_call(lane, KSIO_OP_WRITE, 0u, 3u, KOS_IPC_DESC_IN, &req);
+	r_write = lane_call(lane, KSIO_OP_WRITE, 0u, data, 3u, KOS_IPC_DIR_IN);
 	printf("serial: ops %d %d %d %d %d\r\n", r_getc, r_poll, r_read, r_putc,
 	       r_write);
 
 	r_poll = console_poll();
 	r_read = console_read(data, 4u);
-	r_putc = lane_call(KOS_HANDLE_STDOUT, KCONSOLE_OP_PUTC, 'q', 0u,
-			 KOS_IPC_DESC_IN, &req);
+	r_putc = lane_call(*(const unsigned char *)KOS_STARTUP_STDOUT,
+			   KCONSOLE_OP_PUTC, 'q', data, 0u, 0u);
 	printf("serial: console %d %d %d\r\n", r_poll, r_read, r_putc);
 
 	result = serial_write("held", 4u);

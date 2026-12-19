@@ -46,7 +46,7 @@ int main(void)
 	struct ksound_info info;
 	struct ksound_write batch[4];
 	struct ksound_write bad;
-	struct kos_ipc_request req;
+	struct kos_msg msg;
 	unsigned int i;
 	int handle;
 	int exclusive;
@@ -80,17 +80,14 @@ int main(void)
 	result = sound_write(handle, &bad, 1u);
 	printf("sound: unknown %d\r\n", result);
 
-	/* The SDK sends whole pairs, so the odd byte count goes through the
-	 * raw call block: three bytes of a four-byte buffer. */
-	req.frame.op = KSOUND_OP_WRITE;
-	req.frame.flags = 0u;
-	req.frame.desc = KOS_IPC_DESC_NONE;
-	req.frame.arg0 = 0u;
-	req.frame.arg1 = 3u;
-	req.buffer = batch;
-	req.length = 4u;
-	req.direction = KOS_IPC_DESC_IN;
-	result = call((unsigned char)handle, &req);
+	/* The SDK sends whole pairs, so the odd byte count goes through a
+	 * raw call: a three-byte IN buffer. */
+	msg.op = KSOUND_OP_WRITE;
+	msg.de = 0u;
+	msg.hl = 0u;
+	msg.buffer = batch;
+	msg.word = KOS_IPC_BUF_WORD(KOS_IPC_DIR_IN, 3u);
+	result = kos_call((unsigned char)handle, &msg);
 	printf("sound: odd %d\r\n", result);
 
 	for (i = 0u; i < BIG_COUNT; ++i) {

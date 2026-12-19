@@ -138,11 +138,11 @@ Include [kos.h](../user/sdk/include/kos.h) and appropriate public SDK headers. T
 | Drawing/audio/resources/TUI | [gfx](../user/sdk/include/kos/gfx.h), [snd](../user/sdk/include/kos/snd.h), [kres](../user/sdk/include/kos/kres.h), [tui](../user/sdk/include/tui.h) |
 | Compact C support | [stdio](../user/sdk/include/klibc/stdio.h), [string](../user/sdk/include/klibc/string.h), [formatting](../user/sdk/include/klibc/fmt.h) |
 
-The SDK converts carried errors where specified; provider CALL may return negative signed status with carry clear. C `int`/pointers/counts and arithmetic representation follow the supported SDCC Z80 target, not a host compiler's defaults.
+The SDK converts carried errors where specified. Every operation on a bound handle goes through one entry, `kos_call(handle, &msg)` in [ipc](../user/sdk/include/kos/ipc.h): it loads the `RST 20h` registers from a `struct kos_msg` (op, DE, HL, buffer, buffer word), returns the provider's signed result in HL and stores the DE and BC reply words in the message. A structural refusal returns `-errno` and sets the message's `refused` flag, so a wrapper can tell a stale handle or inadmissible buffer from a provider that ran and failed. The typed wrappers (file, console, timer, sound, joystick, mouse, serial, graphics) are thin functions over it and keep their documented C results. C `int`/pointers/counts and arithmetic representation follow the supported SDCC Z80 target, not a host compiler's defaults.
 
 ### Reading the public interface families
 
-An application usually begins with process and console facilities, then chooses a file or device interface. Raw namespace and IPC calls are useful for typed protocols and lower-level services; the file wrapper translates the conventional file operations; compact C support handles ordinary memory, string, formatting and buffered-stream work. Higher-level libraries then build on those facilities rather than requiring new kernel operations for every use case.
+An application usually begins with process and console facilities, then chooses a file or device interface. Raw namespace calls and `kos_call` are useful for typed protocols and lower-level services; the file wrapper translates the conventional file operations; compact C support handles ordinary memory, string, formatting and buffered-stream work. Higher-level libraries then build on those facilities rather than requiring new kernel operations for every use case.
 
 The relevant header is the precise reference for the function's parameters, returned counts and supported flags. This chapter describes how to choose the interface, while [filesystem](filesystem.md) explains I/O semantics and the focused [graphics](gfx-sdk.md), [audio](snd-sdk.md), [text UI](tui-sdk.md) and [KRES](kres-sdk.md) manuals explain their application-specific lifecycle.
 
@@ -150,7 +150,7 @@ Timing facilities also have different purposes. Polling the monotonic timer lets
 
 ## Permanent and segmented storage
 
-Code/data requiring continuous visibility is permanent: entry/stack, low syscall staging, event handlers and their closure, CODE adapters/returns and asynchronously used tick state. A CODE segment may hide another segment while called; ordinary pointers into its hidden pages are not valid.
+Code/data requiring continuous visibility is permanent: entry/stack, the SDK's 45-byte low data at `0100h` (syscall scratch and namespace blocks; the program's code starts at `012Dh`), event handlers and their closure, CODE adapters/returns and asynchronously used tick state. A CODE segment may hide another segment while called; ordinary pointers into its hidden pages are not valid.
 
 EXE/SDK linking does not support initialized writable globals: [startup](../user/sdk/src/crt0.asm) has no copy step from SDCC’s `_INITIALIZER` to `_INITIALIZED`, and the [EXE packer](../tools/exepack.py) rejects either area when nonempty. The loader zeros declared BSS; constants are carried in image bytes under the placement rules. Use zero-initialized writable storage and assign its initial values at runtime. The compact runtime does not supply every ISO C facility; compiler helper/library availability and format widths remain source constraints.
 

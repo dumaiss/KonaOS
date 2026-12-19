@@ -234,7 +234,7 @@ static int16_t ioc_driver_bulk_write(struct kos_request *r)
  * (ioc_io_run_read).
  */
 extern int16_t ioc_driver_command_read(uint16_t type_length,
-				       const uint8_t *block);
+				       const uint8_t *block, uint16_t destination);
 #if defined(__SDCC)
 _Static_assert(KIOC_COMMAND_READ_CAPACITY == 20u &&
 	       KIOC_COMMAND_READ_BUFFER == 22u && KIOC_OK == 0 &&
@@ -246,6 +246,58 @@ _Static_assert(__builtin_offsetof(struct kos_request, object) == 2u &&
 	       __builtin_offsetof(struct kos_request, hl) == 14u,
 	       "ioc_io.asm ioc_driver_rt request offsets");
 #endif
+
+/**
+ * Receive an admitted command into the supplied driver destination or a
+ * forwarded, single-page OUT extent. Borrow before issuing a command; an
+ * unavailable or clipped borrow returns EAGAIN before wire activity.
+ *
+ * The forwarded form keeps the command block in the shared driver DATA page.
+ * The borrowed window replaces only the unused DATA window of the IOC.
+ * Restore that entry after the native command/receive path returns, including
+ * controller refusal and transport failure.
+ */
+static int16_t ioc_command_read(struct kos_request *r)
+{
+	const uint8_t *block;
+	uint16_t destination;
+	uint16_t length;
+	uint16_t lent;
+	int16_t result;
+
+	if ((uint8_t)(r->de >> 8) > KIOC_COMMAND_READ_CAPACITY) {
+		return (int16_t)-KOS_EINVAL;
+	}
+	if (KOS_REQ_DIR(r) == 0u) {
+		block = ioc_direct(r, r->hl, KIOC_COMMAND_READ_BUFFER + 2u);
+		if (block == (const uint8_t *)0) {
+			return (int16_t)-KOS_EINVAL;
+		}
+		destination = (uint16_t)block[KIOC_COMMAND_READ_BUFFER] |
+			((uint16_t)block[KIOC_COMMAND_READ_BUFFER + 1u] << 8);
+		return ioc_driver_command_read(r->de, block, destination);
+	}
+	if ((r->caller & KOS_IPC_CALLER_PROVIDER) == 0u ||
+	    (r->word & KOS_IPC_BUF_FORWARD) == 0u ||
+	    KOS_REQ_DIR(r) != KOS_IPC_DIR_OUT ||
+	    r->hl < 0xA000u || r->hl > 0xC000u - (KIOC_COMMAND_READ_BUFFER + 2u)) {
+		return (int16_t)-KOS_EINVAL;
+	}
+	block = (const uint8_t *)r->hl;
+	length = (uint16_t)block[KIOC_COMMAND_READ_CAPACITY] |
+		((uint16_t)block[KIOC_COMMAND_READ_CAPACITY + 1u] << 8);
+	if (length != KOS_REQ_LENGTH(r)) {
+		return (int16_t)-KOS_EINVAL;
+	}
+	destination = (uint16_t)kos_borrow(r->token, 0u, length, KOS_IPC_DIR_OUT, &lent);
+	if (destination == 0u) {
+		return (int16_t)-KOS_EAGAIN;
+	}
+	result = lent == length ? ioc_driver_command_read(r->de, block, destination)
+		: (int16_t)-KOS_EAGAIN;
+	kos_borrow_release();
+	return result;
+}
 
 /*
  * The RT clock's three operations (KIOC_OP_RT_CLOCK, KOS_OP_ACQUIRE,
@@ -280,16 +332,7 @@ int16_t ioc_driver_dispatch(struct kos_request *r)
 		result = ioc_driver_command_request(r);
 		break;
 	case KIOC_OP_COMMAND_READ:
-		{
-			const uint8_t *block =
-				ioc_direct(r, r->hl, KIOC_COMMAND_READ_BUFFER + 2u);
-
-			if (block == (const uint8_t *)0 ||
-			    (uint8_t)(r->de >> 8) > KIOC_COMMAND_READ_CAPACITY) {
-				return (int16_t)-KOS_EINVAL;
-			}
-			result = ioc_driver_command_read(r->de, block);
-		}
+		result = ioc_command_read(r);
 		break;
 	case KIOC_OP_REPLY:
 		return ioc_driver_reply(r);

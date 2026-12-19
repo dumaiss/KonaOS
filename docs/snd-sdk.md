@@ -121,7 +121,7 @@ PCM has a third streaming unit: a fully decoded sample page. It benefits from re
 
 ### PCM common region
 
-Default compressed staging is 1 KiB at `F800h`; the decoded ring is eight pages at `F000h–F7FFh`. External writable staging allows a twelve-page decoded ring through `FBFFh`. Producer keeps one page empty. State is in the `FC00h` page and the installed NMI image begins at `FC10h`, below the IM2 table. Borrowed external staging/reader contexts remain live through DONE until close, because information queries can reread metadata.
+Default compressed staging is 1 KiB at `F800h`; the decoded ring is eight pages at `F000h–F7FFh`. For this mode the PCM library requests up to 512 bytes at a time into a process-local buffer and copies the completed bytes into the RT staging area. The reader can use a normal channel transfer buffer throughout. External writable staging allows a twelve-page decoded ring through `FBFFh`. Producer keeps one page empty. State is in the `FC00h` page and the installed NMI image begins at `FC10h`, below the IM2 table. Borrowed external staging/reader contexts remain live through DONE until close, because information queries can reread metadata.
 
 The real-time region is shared by system and working contexts. That makes it possible to keep the sample bytes and handler available throughout DAT transitions, unlike a normal process-owned DATA zone. The design must still preserve the stack and registers of whichever computation is interrupted.
 

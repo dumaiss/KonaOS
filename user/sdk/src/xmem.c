@@ -15,7 +15,7 @@ int xalloc(unsigned int size, unsigned int flags)
 {
 	kos_scratch.xmem_alloc.size = size;
 	kos_scratch.xmem_alloc.flags = flags;
-	return kos_ipc_raw(KOS_SYSCALL_XMEM_ALLOC,
+	return kos_syscall(KOS_SYSCALL_XMEM_ALLOC,
 			   &kos_scratch.xmem_alloc);
 }
 
@@ -27,7 +27,7 @@ int xalloc(unsigned int size, unsigned int flags)
 int xfree(unsigned int handle)
 {
 	kos_scratch.xmem_free.handle = handle;
-	return kos_ipc_raw(KOS_SYSCALL_XMEM_FREE, &kos_scratch.xmem_free);
+	return kos_syscall(KOS_SYSCALL_XMEM_FREE, &kos_scratch.xmem_free);
 }
 
 /**
@@ -50,7 +50,7 @@ static int zxmem_io(unsigned char number, unsigned int handle,
 	kos_scratch.xmem_io.length = length;
 	kos_scratch.xmem_io.offset_high = (unsigned char)(offset >> 16);
 	kos_scratch.xmem_io.reserved = 0u;
-	return kos_ipc_raw(number, &kos_scratch.xmem_io);
+	return kos_syscall(number, &kos_scratch.xmem_io);
 }
 
 /**
@@ -89,5 +89,5 @@ int xinfo(unsigned int handle, struct kos_xmem_info *out)
 	}
 	kos_scratch.xmem_info.handle = handle;
 	kos_scratch.xmem_info.buffer = (unsigned int)out;
-	return kos_ipc_raw(KOS_SYSCALL_XMEM_INFO, &kos_scratch.xmem_info);
+	return kos_syscall(KOS_SYSCALL_XMEM_INFO, &kos_scratch.xmem_info);
 }

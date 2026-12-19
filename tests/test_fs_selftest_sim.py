@@ -12,8 +12,8 @@ outcome program the image boots (`/system/fs_selftest.exe`):
   filesystem provider can read stays covered;
 - with no card, the program takes its card-absent branch, `/system` stays
   usable and the verdict carries the reduced count;
-- the handles the child leaked are gone once it exits: the driver's card
-  slots and the kernel's handle table are read straight out of the
+- the channels the child leaked are gone once it exits: the driver's card
+  slots and the kernel's channel table are read straight out of the
   machine at the moment the parent proves the slots are reusable.
 
 Production is not touched by this image: it only adds a boot configuration,
@@ -48,8 +48,8 @@ EXEC_STATUS = "fs-selftest: exec-status OK\r\n"
 CARD_CHECKS = 37
 ABSENT_CHECKS = 8
 
-# kernel/vfs/vfs.h: 24 handles, `owner` is 0xFF when the slot is free,
-# and the kernel pins sizeof(struct vfs_handle_entry) at 21 bytes.
+# kernel/ipc/ipc_layout.h: 24 channel rows of 4 bytes (tag, owner,
+# endpoint, object) in fixed data; `owner` is 0xFF when the row is free.
 # The driver's instance (drivers/iocfat/iocfat.c, `struct iocfat_instance`)
 # opens its DRIVER_IO data: four `struct iocfat_file` slots (used, flags,
 # token, generation, offset, size, the cache key and the read-ahead cue:
@@ -57,9 +57,10 @@ ABSENT_CHECKS = 8
 # byte.
 FILE_SLOT_SIZE = 21
 
-VFS_HANDLE_MAX = 24
-VFS_DESC_FREE = 0xFF
-VFS_DESC_STRIDE = 21
+IPC_CH_ROWS = 24
+IPC_CH_SIZE = 4
+IPC_CH_OWNER = 1
+IPC_CH_FREE = 0xFF
 
 # One outcome line per completed check on a writable card.
 CARD_OUTCOMES = (
@@ -169,18 +170,14 @@ class TestFsSelftestWritableCard(FsSelftestSimBase):
         self.assertEqual(bank(base + 4 * FILE_SLOT_SIZE), 0,
                          "the driver's directory slot is still in use")
 
-        # The kernel's handle table: only the two standard handles the
-        # running parent owns may be live.
-        table = self.syms["_vfs_handles"] & 0xFFFF
-        vfs = self.report(os.path.join(self.subdir, "placement.json"))["zones"]["vfs"]
-        live = []
-        for index in range(VFS_HANDLE_MAX):
-            slot, offset = divmod(table + VFS_DESC_STRIDE * index, 8192)
-            at = (vfs["pages"][vfs["slots"].index(slot)] << 13) + offset
-            if z.phys[at] != VFS_DESC_FREE:
-                live.append(index)
+        # The kernel's channel table: only the two standard channels the
+        # running parent owns may be live (the monitor is not started yet).
+        rows = self.nucleus_bytes(z, self.syms["_ipc_chan"],
+                                  IPC_CH_ROWS * IPC_CH_SIZE)
+        live = [row for row in range(IPC_CH_ROWS)
+                if rows[IPC_CH_SIZE * row + IPC_CH_OWNER] != IPC_CH_FREE]
         self.assertEqual(len(live), 2,
-                         "handle table holds %r live entries" % live)
+                         "channel table holds %r live rows" % live)
 
 
 class TestFsSelftestAbsentCard(FsSelftestSimBase):
@@ -198,7 +195,7 @@ class TestFsSelftestAbsentCard(FsSelftestSimBase):
 
         # The child still ran, still reported through its own stdout and
         # still handed back its exit status; only the card file was
-        # refused (the `/fs` namespace bind needs no card).
+        # refused (the two store files need no card).
         self.assertIn(CHILD_PASS, sio)
         self.assertIn(CHILD_ABSENT, sio)
         self.assertIn("fs-child: leaked 2 handles\r\n", sio)

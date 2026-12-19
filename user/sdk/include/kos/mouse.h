@@ -63,8 +63,8 @@ struct mouse {
 int mouse_open(void);
 
 /**
- * Require nonnull writable nine-byte report; issue descriptor-free MOUSE READ
- * and copy payload only on nonnegative result. Return0 or negative error;
+ * Require nonnull writable nine-byte report; issue MOUSE READ with the report
+ * as the request's OUT buffer, which the driver fills. Return0 or negative error;
  * controller motion/edges are consumed by reading. Zero report can represent
  * absent/unavailable/backoff state, not proof of successful hardware exchange.
  */

@@ -693,16 +693,15 @@ _MODULE_PROBE_SOURCE = """\
 #include "ioc_protocol.h"
 #include "hardware.h"
 
-/* A representative driver image: it answers a protocol frame and its
- * init takes the boot bundle the loader passes in HL. */
+/* A representative driver image: a C channel-call body (the generated
+ * shim builds the request) and an init that takes the boot bundle the
+ * loader passes in HL. */
 static const struct driver_api *probe_api;
 
-int16_t probe_dispatch(uint8_t handle, uint8_t op,
-		       struct kos_ipc_frame *frame)
+int16_t probe_body(struct kos_request *r)
 {
-	(void)handle;
-	frame->status = 0;
-	return (int16_t)(frame->op + (uint8_t)op);
+	r->reply_de = KOS_REQ_LENGTH(r);
+	return (int16_t)(r->op + KOS_REQ_DIR(r));
 }
 
 void probe_init(const struct driver_boot *boot)
@@ -1014,14 +1013,14 @@ class TestDriverFacingHeaderBoundary(unittest.TestCase):
         headers = _header_closure(DRIVER_FACING_HEADERS)
         text = "".join(_read(os.path.join(ROOT, rel)) for rel in headers)
         # A resident driver builds against the driver ABI (abi/kos +
-        # drivers/include + formats/include): the flat plan, the call
-        # frame, the boot bundle and the client-visible namespace
+        # drivers/include + formats/include): the flat plan, the
+        # channel-call request and buffer word, the boot bundle and the client-visible namespace
         # vocabulary.
         for needle in ("struct mod_header",
                        "struct mod_endpoint", "struct mod_dependency",
                        "struct mod_publication", "struct driver_api",
-                       "struct driver_boot", "struct kos_ipc_frame",
-                       "struct kos_ipc_call_args", "struct kos_ns_entry",
+                       "struct driver_boot", "struct kos_request",
+                       "KOS_IPC_BUF_WORD", "struct kos_ns_entry",
                        "KOS_TYPE_FILE", "KOS_TYPE_FS", "KOS_CLASS_FILE",
                        "struct kfs_stat", "KFILE_OP_READ", "KFS_OP_MKDIR",
                        "struct kioc_frame", "irq_source_t",

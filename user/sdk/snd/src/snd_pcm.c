@@ -32,6 +32,8 @@
 #define PCM_RING_END     snd_pcm_ring_end
 
 #define PCM_HEADER_SIZE  512u
+/** Reader destination while staging in common RT memory, outside IPC buffers. */
+static uint8_t pcm_transfer[PCM_HEADER_SIZE];
 #define PCM_NAME_OFFSET  32u
 #define PCM_BLOCK_MAX    257u         /* a codec 1 raw block       */
 #define PCM_BLOCK_RAW    0u
@@ -331,25 +333,39 @@ static void pcm_rewind(void)
  * nothing to read, or the reader's error. */
 /**
  * @brief Request at most the compacted staging capacity from the borrowed reader. Propagate
- * negative errors with partial callback bytes retained; zero marks unread exhausted. Positive
- * counts are trusted to fit the request before snd_pcm_got advances state.
+ * a reader error; zero marks unread exhausted. For RT staging, read up to one
+ * block into process memory and copy the completed bytes into the RT region.
+ * Reject an oversized callback result before publishing staged bytes.
  */
 static int pcm_read(void)
 {
 	uint16_t want = snd_pcm_want();
+	uint8_t *stage = snd_pcm_stage + snd_pcm_tail;
+	uint8_t *dst = stage;
 	int got;
 
 	if (want == 0u) {
 		return 0;
 	}
-	got = pcm_reader.read_at(pcm_reader.context, snd_pcm_cursor,
-				 snd_pcm_stage + snd_pcm_tail, want);
+	if ((uint16_t)stage >= KOS_RT_REGION_BASE) {
+		dst = pcm_transfer;
+		if (want > sizeof(pcm_transfer)) {
+			want = sizeof(pcm_transfer);
+		}
+	}
+	got = pcm_reader.read_at(pcm_reader.context, snd_pcm_cursor, dst, want);
 	if (got < 0) {
 		return got;
 	}
 	if (got == 0) {
 		snd_pcm_unread = 0u;    /* the source ended early */
 		return 0;
+	}
+	if ((uint16_t)got > want) {
+		return -KOS_EIO;
+	}
+	if (dst != stage) {
+		memcpy(stage, dst, (uint16_t)got);
 	}
 	snd_pcm_got((uint16_t)got);
 	return 1;
@@ -570,7 +586,7 @@ int snd_pcm_open(const kos_reader_t *source, void *buffer, uint16_t size)
 	}
 	/* The header goes through the staging buffer. */
 	/* Phase 3: Read and validate header using borrowed staging. */
-	raw = (uint8_t *)buffer;
+	raw = (uint16_t)buffer >= KOS_RT_REGION_BASE ? pcm_transfer : (uint8_t *)buffer;
 	result = -KOS_EINVAL;
 	if (source->size < PCM_HEADER_SIZE) {
 		goto refuse;
@@ -617,7 +633,7 @@ int snd_pcm_open(const kos_reader_t *source, void *buffer, uint16_t size)
 
 	/* Phase 4: Publish successful stream state after all header checks. */
 	pcm_reader = *source;
-	snd_pcm_stage = raw;
+	snd_pcm_stage = buffer;
 	snd_pcm_stage_size = size;
 	pcm_dac = card.dac_port;
 	pcm_flags = 0u;

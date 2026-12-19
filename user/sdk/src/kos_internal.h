@@ -29,6 +29,7 @@ union kos_syscall_block {
 	struct kfs_readdir_args readdir;
 	struct kfs_getcwd_args  getcwd;
 	struct kfs_rename_args  rename;
+	struct kos_ns_op_args   ns_op;
 	struct kfs_fd_args      fd;
 	struct kos_exec_args    exec;
 	struct kos_notify_args  notify;
@@ -52,21 +53,21 @@ union kos_syscall_block {
 extern union kos_syscall_block kos_scratch;
 
 /**
- * Require accessible four-byte request {number,block,error}; gate block must
- * be low0100h..1FFFh. Clear error, preserve its address on stack, RST30 and
- * return signed primary DE with error0. On carry set store error1 and tail-map
- * A errno to negativeDE. Distinguishes carried structural errors from signed
- * carry-clear provider status.
+ * One RST 30h system call (gate.asm): A = number, HL = block, which must lie
+ * wholly in 0100h..1FFFh (kos_scratch or the namespace blocks).  Returns the
+ * primary result, or -errno when the gate refused with carry; no selector
+ * returns a negative result with carry clear, so a negative return is
+ * always the refusal.  Serialized: the blocks are shared.
  */
-int kos_ipc_raw_call(struct kos_ipc_call_req *req);
+int kos_syscall(unsigned char number, void *block);
 
 /**
- * Stage syscall number/block in shared raw request, clear error then invoke
- * raw gate. Return signed primary result or negative carried errno; inspect
- * raw_req.error to distinguish structural rejection from carry-clear negative
- * provider status. Serialized wrapper use required.
+ * The process's standard output and input channels: the handles the
+ * launcher wrote into the startup block (0 when absent, which every call
+ * refuses with -KOS_EINVAL).  Constant for the process's lifetime.
  */
-int kos_ipc_raw(unsigned char number, void *block);
+#define kos_stdout_channel() (*(const unsigned char *)KOS_STARTUP_STDOUT)
+#define kos_stdin_channel()  (*(const unsigned char *)KOS_STARTUP_STDIN)
 
 /**
  * Optional process-lifetime stream-exit hook kos_stream_flush:NULL until

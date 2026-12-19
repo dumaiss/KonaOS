@@ -83,6 +83,7 @@ sr_dynamic_data_retire::
 sr_cont_view::
 _panic::
 _early_console_init::
+_ipc_bulk_unmap::	; the fixture never opens a font span
 ct_trap::
 	halt
 	jr	ct_trap
@@ -100,8 +101,7 @@ ct_nucleus_done::
 	.area	_DATA
 _process_running_pid::	.ds	1
 _ipc_irq_active::	.ds	1
-_ipc_borrow_window::	.ds	1	; ipc.c's borrow record (ipc_retire clears it)
-_ipc_borrow_index::	.ds	1
+_ipc_bulk_owner::	.ds	1	; no live font span in this fixture
 _irq_handler_entry::	.ds	2 * 8
 _irq_handler_context::	.ds	2 * 8
 _irq_handler_pages::	.ds	4 * 8

@@ -23,24 +23,20 @@ static unsigned char rt_gap_us;
 
 /**
  * Send IOC RT_CLOCK with configured gap, rate and guard6us using
- * descriptor-free IPC; return result. Caller owns live exclusive rtclock
+ * a register-only channel call; return result. Caller owns live exclusive rtclock
  * handle; gap is shared per-program state, no local timing measurement.
  */
 static int rt_clock_rate(unsigned char handle, unsigned int rate_hz)
 {
-	struct kos_ipc_request req;
+	struct kos_msg msg;
 
-	req.frame.op = KIOC_OP_RT_CLOCK;
-	req.frame.flags = 0u;
-	req.frame.desc = KOS_IPC_DESC_NONE;
-	req.frame.arg0 = rt_gap_us;
-	req.frame.arg1 = (uint16_t)rate_hz;
-	/* The inline command loop feeds a paced slot within 6 us. */
-	req.frame.payload[0] = 6u;
-	req.buffer = (void *)0;
-	req.length = 0u;
-	req.direction = KOS_IPC_DESC_IN;
-	return call(handle, &req);
+	msg.op = KIOC_OP_RT_CLOCK;
+	msg.de = (uint16_t)rate_hz;
+	/* L = the lane gap; H = the guard: the inline command loop feeds a
+	 * paced slot within 6 us. */
+	msg.hl = (uint16_t)(0x0600u | rt_gap_us);
+	msg.word = 0u;
+	return kos_call(handle, &msg);
 }
 
 /**
@@ -49,7 +45,7 @@ static int rt_clock_rate(unsigned char handle, unsigned int rate_hz)
  */
 static void rt_release(void)
 {
-	(void)kos_ipc_raw(KOS_SYSCALL_RT_RELEASE, &kos_scratch.rt_register);
+	(void)kos_syscall(KOS_SYSCALL_RT_RELEASE, &kos_scratch.rt_register);
 }
 
 /**
@@ -82,7 +78,7 @@ int rt_open(const void *handler, unsigned int rate_hz)
 	/* Phase 2 — Install route before any clock can start; registration
 	 * refusal acquires nothing. */
 	kos_scratch.rt_register.handler = (uint16_t)handler;
-	result = kos_ipc_raw(KOS_SYSCALL_RT_REGISTER,
+	result = kos_syscall(KOS_SYSCALL_RT_REGISTER,
 			     &kos_scratch.rt_register);
 	if (result < 0) {
 		return result;
@@ -183,5 +179,5 @@ int rt_info(struct kos_rt_info *out)
 		return -KOS_EINVAL;
 	}
 	kos_scratch.rt_info.buffer = (uint16_t)out;
-	return kos_ipc_raw(KOS_SYSCALL_RT_INFO, &kos_scratch.rt_info);
+	return kos_syscall(KOS_SYSCALL_RT_INFO, &kos_scratch.rt_info);
 }

@@ -654,6 +654,93 @@ class TestIpcChannel(unittest.TestCase):
     def test_interrupt_interleavings(self):
         self.assertEqual(self.failed("irq.") + self.failed("nmi."), [])
 
+    def test_token_borrow_window_and_lifetime(self):
+        m = Machine()
+        z = m.z
+        layout = layout_constants()
+        sp = m.sym16("kos_driver_stack_top")
+        run = sp - 32
+        endpoint = m.syms["ipc_ep"] + 2 * layout["IPC_EP_SIZE"]
+        m.wr8("ipc_depth", 1)
+        m.write(m.syms["ipc_owner"], (2, 3))
+        # A captured span straddles caller pages 90h and 91h at 1FF0h.
+        m.write(m.syms["ipc_desc"], (0xF0, 0x1F, 64, 0, 3, 0x90, 0x91))
+        z.phys[0x90 * PAGE + 0x1FF0] = 0x81
+        z.phys[0x91 * PAGE] = 0x42
+
+        def borrow(expected, *, token=0, offset=0, length=64, direction=3, hook=None):
+            z.hl, z.de = token, offset
+            z.ix, z.iy = 0x1357, 0x2468
+            z.wr16(sp - 5, length)
+            z.wr(sp - 3, direction)
+            z.wr16(sp - 2, run)
+            z.wr16(run, 0xFFFF)
+            iff = (z.iff1, z.iff2)
+            m.run_to("_kos_borrow", "ct_stop", sp - 5, hook)
+            self.assertEqual((z.de, z.rd16(run)), expected)
+            self.assertEqual((z.sp, z.ix, z.iy, (z.iff1, z.iff2)),
+                             (sp, 0x1357, 0x2468, iff))
+
+        def mapping(window, page, recorded):
+            expected = SYSTEM + WORKING
+            expected[window] = page
+            self.assertEqual(list(z.mapper.entries), expected)
+            self.assertEqual([z.rd(DAT_STATE + i) for i in range(16)], expected)
+            self.assertEqual(m.rd8("_ipc_borrow_window"), recorded)
+
+        refused = (0, 0xFFFF)
+        for args in (dict(token=0x2000), dict(offset=64), dict(offset=0xFFFF),
+                     dict(length=0), dict(direction=0), dict(direction=4)):
+            with self.subTest(args=args):
+                borrow(refused, **args)
+                mapping(6, SYSTEM[6], 0)
+        for guard in ("_ipc_irq_active", "_ipc_bulk_owner"):
+            m.wr8(guard, 1)
+            borrow(refused)
+            m.wr8(guard, 0)
+            mapping(6, SYSTEM[6], 0)
+        m.wr8("ipc_depth", 2)
+        borrow(refused)                  # slot zero belongs to endpoint 2
+        mapping(6, SYSTEM[6], 0)
+        m.wr8("ipc_depth", 1)
+        m.write(m.syms["ipc_owner"], (2, 2))
+
+        z.iff1 = z.iff2 = True
+        hook, state = m.inject("sr_map_data6_out", "nmi")
+        borrow((0xDFF0, 16), hook=hook)
+        self.assertTrue(state.get("resumed"))
+        self.assertEqual(m.rd16("ct_nmi_count"), 1)
+        mapping(6, 0x90, 6)
+        self.assertEqual(z.rd(0xDFF0), 0x81)
+
+        m.wr8("ipc_depth", 2)
+        borrow(refused)
+        m.run_to("_kos_borrow_release", "ct_stop", sp)
+        mapping(6, 0x90, 6)
+        m.wr8("ipc_depth", 1)
+        borrow(refused, direction=4)
+        mapping(6, 0x90, 6)
+
+        # Replacement retains the displaced page across both caller pages.
+        borrow((0xC000, 48), offset=16)
+        mapping(6, 0x91, 6)
+        self.assertEqual(z.rd(0xC000), 0x42)
+        hook, state = m.inject("sr_map_data6_out", "irq")
+        m.run_to("_kos_borrow_release", "ct_stop", sp, hook)
+        self.assertTrue(state.get("fired"))
+        self.assertEqual(m.rd16("ct_irq_count"), 1)
+        self.assertEqual((z.sp, z.iff1, z.iff2), (sp, True, True))
+        mapping(6, SYSTEM[6], 0)
+
+        m.write(endpoint + layout["IPC_EP_DATA6"], (DATA6,))
+        borrow(refused)
+        m.write(endpoint + layout["IPC_EP_DATA5"], (0,))
+        z.iff1 = z.iff2 = False
+        borrow((0xBFF0, 8), length=8, direction=1)
+        mapping(5, 0x90, 5)
+        m.run_to("_kos_borrow_release", "ct_stop", sp)
+        mapping(5, SYSTEM[5], 0)
+
     def test_placement(self):
         p = self.place
         self.assertTrue(all(t["one_page"] for t in p["tables"].values()), p["tables"])

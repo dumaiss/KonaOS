@@ -516,7 +516,7 @@ class TuiSimBase(unittest.TestCase):
             vram = len(z.vdp.vram_writes)
             z.step()
             if z.pc == console:
-                if not replay.driver_here(z, z.pc, "driver_ui") or z.rd(z.hl) != 6:
+                if not replay.driver_here(z, z.pc, "driver_ui") or z.b != 6:
                     continue
                 seen += 1
                 if seen == index:
@@ -552,9 +552,9 @@ class TuiSimBase(unittest.TestCase):
             return None
         if not self.replay.driver_here(z, z.pc, "driver_ui"):
             return None
-        if z.rd(z.hl) != 0:  # KCONSOLE_OP_WRITE
+        if z.b != 0:  # KCONSOLE_OP_WRITE (B at the handler entry)
             return None
-        return z.rd16((z.hl + 4) & 0xFFFF)
+        return z.iy & 0x1FFF  # the IN buffer's length (buffer word)
 
     def _render_length(self, z):
         """The length of a console RENDER dispatch at the current PC."""
@@ -562,9 +562,9 @@ class TuiSimBase(unittest.TestCase):
             return None
         if not self.replay.driver_here(z, z.pc, "driver_ui"):
             return None
-        if z.rd(z.hl) != 6:  # KCONSOLE_OP_RENDER
+        if z.b != 6:  # KCONSOLE_OP_RENDER
             return None
-        return z.rd16((z.hl + 4) & 0xFFFF)
+        return z.iy & 0x1FFF
 
     def _boot(self):
         replay = _Replay(self.image, self.SUBDIR)
@@ -586,23 +586,36 @@ class TuiSimBase(unittest.TestCase):
 
     def _grid_hook(self, z, grid):
         """With `grid` = (cols, rows), make the console's INFO answer that
-        grid: at a console dispatch of KCONSOLE_OP_INFO the frame and the
-        return address are noted, and at the return the reply's first two
-        payload bytes (frame + 6) are overwritten.  A test console that
+        grid: a console dispatch of KCONSOLE_OP_INFO arms the hook, and at
+        the instruction after the program's RST 20h (in `_kos_call`, where
+        IX is again the buffer the client passed: the gate preserves it)
+        the record's first two bytes are overwritten.  A test console that
         reports another grid, built from the real one."""
-        pending = self._grid_pending
-        if pending is None:
+        if self._grid_pending is None:
             if z.pc != self.dispatch:
                 return
-            if not self.replay.driver_here(z, z.pc, "driver_ui") or z.rd(z.hl) != 7:
+            if not self.replay.driver_here(z, z.pc, "driver_ui") or z.b != 7:
                 return
-            target = z.rd16(z.sp)
-            self._grid_pending = (z.hl, target, z.mapper.physical(target))
-        elif (z.pc == pending[1] and z.mapper.dat_bank == 0 and
-              z.mapper.physical(z.pc) == pending[2]):
-            z.wr((pending[0] + 6) & 0xFFFF, grid[0])
-            z.wr((pending[0] + 7) & 0xFFFF, grid[1])
+            self._grid_pending = True
+        elif (z.pc == self._grid_return[0] and z.mapper.dat_bank != 0 and
+              bytes(z.rd((z.pc + i) & 0xFFFF)
+                    for i in range(len(self._grid_return[1]))) ==
+              self._grid_return[1]):
+            z.wr(z.ix & 0xFFFF, grid[0])
+            z.wr((z.ix + 1) & 0xFFFF, grid[1])
             self._grid_pending = None
+
+    @staticmethod
+    def _call_return(program):
+        """The address after `_kos_call`'s RST 20h in the program and the
+        code bytes there."""
+        name = os.path.join(ROOT, "build", "sys", "user", program)
+        entry = read_symbols(os.path.join(name, program + ".map"))[
+            "_kos_call"]
+        image = Path(name + ".exe").read_bytes()
+        offset = exepack.HEADER_SIZE + entry - 0x0100
+        at = image.index(b"\xE7", offset, offset + 48) + 1
+        return entry + at - offset, image[at:at + 8]
 
     @staticmethod
     def _stream_entry(program):
@@ -626,6 +639,8 @@ class TuiSimBase(unittest.TestCase):
         if streams:
             stream_at, signature = self._stream_entry(program)
         self._grid_pending = None
+        if grid is not None:
+            self._grid_return = self._call_return(program)
         if not self.SERIAL:
             z.vdp.snapshot_codes = snapshot_codes
         glyph_start = len(z.glyphs)
@@ -667,7 +682,7 @@ class TuiSimBase(unittest.TestCase):
                 if state["render_return"] is not None:
                     pcs.add(state["render_return"])
             if grid is not None and self._grid_pending is not None:
-                pcs.add(self._grid_pending[1])
+                pcs.add(self._grid_return[0])
             return pcs
 
         def hook(_step):

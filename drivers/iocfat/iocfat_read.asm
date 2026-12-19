@@ -71,6 +71,8 @@ RING_STATE     = 12		; first 4, address 2, valid 2 * RING_HALF.., count, key
 MSG_OP         = 0
 MSG_DE         = 2
 MSG_HL         = 4
+MSG_BUFFER     = 6
+MSG_WORD       = 8
 MSG_REPLY_DE   = 10
 MSG_BYTES      = 14
 READ_CAPACITY  = 20		; KIOC_COMMAND_READ_CAPACITY
@@ -110,6 +112,8 @@ RD_TOKEN       = 2		; the read's token above its return address
 KFILE_PHASE_COPY = 7
 KFILE_PHASE_CALLER = 8
 
+FORWARD_OUT_BLOCK = 0xa200	; OUT | forward | 512
+E_AGAIN        = 0xfff7		; -KOS_EAGAIN before wire activity
 E_INVAL        = 0xfffe		; -KOS_EINVAL
 E_NOTSUP       = 0xfff9		; -KOS_ENOTSUP
 E_IO           = 0xfff6		; -KOS_EIO
@@ -202,7 +206,7 @@ xo_go:
 	pop	bc			; B = the type
 	pop	af			; A = the operation
 	bit	7,d
-	jr	nz,xo_eio
+	jr	nz,xo_transport
 	or	a
 	jr	nz,xo_reply		; a read's value is its bulk length
 	ld	a,d
@@ -246,6 +250,16 @@ xo_type:
 	jr	z,xo_notsup
 	cp	b
 	ret	z
+xo_transport:
+	ld	a,(_iocfat_msg + MSG_WORD + 1)
+	or	a
+	jr	z,xo_eio
+	ld	a,d
+	inc	a
+	jr	nz,xo_eio
+	ld	a,e
+	cp	#<E_AGAIN
+	ret	z			; no borrowed page: fall back before a receive
 xo_eio:
 	ld	de,#E_IO
 	ret
@@ -267,8 +281,8 @@ xo_inval:
 ;   One peer call to the IOC dependency in the direct form.
 ; Entry:
 ;   A = the IOC operation, DE and HL the request's DE and HL words;
-;   iocfat_msg's object, buffer and word stay 0 (zeroed state, never
-;   written).
+;   iocfat_msg's object stays zero. A direct read publishes a
+;   forwarded slice in buffer/word until its exchange completes.
 ; Exit:
 ;   DE = the IOC result or a structural refusal; iocfat_msg holds the reply
 ;   words.
@@ -1262,6 +1276,32 @@ fr_ahead_done:
 	ld	a,#1
 	ld	(fr_count),a
 fr_go:
+	; A cold aligned single-block receive can use the IOC's unoccupied
+	; window. Keep the ring path for partial blocks and READ_RUN, and
+	; for a caller span that does not fit in one borrowed page.
+	ld	a,(_iocfat_run)
+	or	a
+	jr	nz,fr_fill_ring
+	ld	hl,(fr_within)
+	ld	a,h
+	or	l
+	jr	nz,fr_fill_ring
+	ld	a,(rd_left + 1)
+	cp	#2
+	jr	c,fr_fill_ring
+	call	rf_key
+	bit	KEY_UNCACHED,a
+	jr	z,fr_fill_ring
+	call	fr_forward_read
+	bit	7,d
+	jp	z,fr_forward_done
+	ld	a,d
+	inc	a
+	jp	nz,fr_error
+	ld	a,e
+	cp	#<E_AGAIN
+	jp	nz,fr_error
+fr_fill_ring:
 	call	rf_fill
 	ld	a,d
 	or	e
@@ -1407,6 +1447,17 @@ fr_ret:
 	pop	hl
 	pop	bc			; the token: the callee's
 	jp	(hl)
+fr_forward_done:
+	ld	(fr_n),de
+	ld	(fr_run),de
+	ld	(fr_last),de
+.if ioc_phase_build
+	; Direct receive made the caller's bytes visible as it completed.
+	ld	a,#KFILE_PHASE_CALLER
+	call	_iocfat_phase_mark
+.endif
+	jp	fr_count_up
+
 fr_copy_failed:
 	ld	de,#E_INVAL
 	; Phase 4 — Return first error or completed count, retaining earlier
@@ -1419,6 +1470,41 @@ fr_error:
 	jr	z,fr_ret
 	ex	de,hl
 	jr	fr_ret
+
+; ----------------------------------------------------------------------
+; Routine: fr_forward_read
+;
+; Purpose:
+;   Forward one whole uncached block to the IOC's existing bulk receiver.
+; Entry:
+;   fr_blk is the aligned card offset, fr_token owns at least 512 bytes
+;   after _iocfat_read_done, rd_file names a live FILE instance.
+; Exit:
+;   DE delivered count, EAGAIN before wire activity, or transfer error.
+;   Clear MSG_WORD after both the initial attempt and any transport retry.
+; Clobbers:
+;   AF, BC, HL. The ordinary transfer preserves SP and the provider map.
+; Stack / Mapping / Interrupts:
+;   Four temporary argument words are consumed by iocfat_transfer.
+;   The peer restores the borrowed window and entry IFF before returning.
+; ----------------------------------------------------------------------
+fr_forward_read:
+	ld	hl,(fr_token)
+	ld	de,(_iocfat_read_done)
+	add	hl,de
+	ld	(_iocfat_msg + MSG_BUFFER),hl
+	ld	hl,#FORWARD_OUT_BLOCK
+	ld	(_iocfat_msg + MSG_WORD),hl
+	ld	hl,#0
+	push	hl			; the forwarded form supplies its own destination
+	ld	hl,#0x0200
+	push	hl			; capacity
+	call	rf_transfer_at
+	ld	a,#FS2_CMD_READ
+	call	_iocfat_transfer
+	ld	hl,#0
+	ld	(_iocfat_msg + MSG_WORD),hl
+	ret
 
 ; ----------------------------------------------------------------------
 ; Routine: fr_is_block

@@ -73,7 +73,7 @@ Page zero solves a different problem. The Z80 enters RST and NMI handlers at fix
 
 | System entry | Logical extent | Role |
 |---|---|---|
-| 0 | `0000h–1FFFh` | System page zero `80h`, lent to caller/driver page zero for crossings |
+| 0 | `0000h–1FFFh` | System page zero `80h`, lent to the caller's page zero for an `RST 30h` crossing; a channel call lends nothing |
 | 1–2 | `2000h–5FFFh` | Fixed nucleus pages `81h–82h`; never remapped |
 | 3–4 | `6000h–9FFFh` | Prepared nucleus or driver CODE pair |
 | 5 | `A000h–BFFFh` | Primary driver DATA or source copy window |
@@ -111,11 +111,11 @@ The system entries are best understood as windows with distinct responsibilities
 | `6000h–7FFFh` | Prepared CODE, lower | Driver hot page | Primary / zone |
 | `4000h–5FFFh` | Fixed nucleus and stacks | Fixed nucleus and stacks | Primary / zone |
 | `2000h–3FFFh` | Fixed nucleus | Fixed nucleus | Primary / zone |
-| `0000h–1FFFh` | System or lent page zero | System or lent page zero | Process page zero |
+| `0000h–1FFFh` | System or lent page zero | System page zero | Process page zero |
 
 The fixed nucleus is fixed **within the system context**. It is not automatically visible in a process context. The common page is the only high region guaranteed to retain its physical identity across both contexts. The distinction matters when designing a gate: common code can initiate a context switch, after which fixed system code can manipulate the other system entries safely.
 
-Driver dispatch enters its prepared CODE view at entries 3–4 and acquires the required canonical DATA at entries 5–6. The state objects retain their backing between calls. Nested dispatch can replace CODE while keeping the same visible DATA. Driver callbacks that act during the transition require fixed or common reachability. The [IPC and service model](architecture.md#8-synchronous-ipc-and-the-service-model) describes the corresponding execution boundary.
+Driver dispatch enters its prepared CODE view at entries 3–4 and acquires the required canonical DATA at entries 5–6. The writers compare each entry's mirror first, so a provider already mapped by the previous call costs no entry write; after a program's channel call the entries keep the provider's pages until the next activation needs others. The state objects retain their backing between calls. A nested call maps its callee the same way and restores the caller's entries 3–6 on return. Driver callbacks that act during the transition require fixed or common reachability. The [IPC and service model](architecture.md#8-synchronous-ipc-and-the-service-model) describes the corresponding execution boundary.
 
 ### Ownership and reachability are independent
 
@@ -129,7 +129,7 @@ The reserved nucleus pages cannot be allocated to a process. A process holds sev
 
 A DATA descriptor is prepared over an object/zone range without changing DAT entries. Open/close/replace acts through RST 28h. A loader CODE descriptor is pinned metadata; each ENTER creates a separate activation cookie, and LEAVE restores predecessor/home mapping. View ids, object handles and cookies use wrapping generations and are not indefinitely unique.
 
-The syscall gate preserves the caller's exact map, including open views. Descriptor-based I/O resolves buffers against this captured map. Pointers into hidden zone pages are valid only during their activation; stored pointers do not pin a mapping.
+The syscall and channel gates preserve the caller's exact map, including open views. A channel call's buffer is resolved against the working entries when the call is captured. Pointers into hidden zone pages are valid only during their activation; stored pointers do not pin a mapping.
 
 ### Allocating storage versus displaying storage
 
@@ -325,6 +325,8 @@ For a transfer of N bytes at offsets s and d inside their respective pages, the 
 
 A driver-facing copy uses the fixed copy stack before entries 5–6 are replaced. It restores both entries before it restores the caller SP and returns. Raw copy primitives borrow the same windows and rely on their caller to supply the preserving boundary.
 
+The channel copy services (`kos_copy_in`, `kos_copy_out`) borrow one window instead of two: entry 6, or entry 5 when the provider's range lies at `C000h` and above. For each caller page the buffer touches they save the window's mirror, map the captured caller page, move the bytes and map the saved page back, two entry writes per page. Copy refuses a provider range that crosses the borrowed window or a stack whose next pushed byte lies in that window. The separate borrow service requires the caller to keep its stack outside the borrowed window.
+
 ### Example: streaming a range that starts mid-page
 
 Suppose a two-page DATA zone begins at 8000h and an object range begins at offset 2100h. The first zone entry takes object page 1 and the returned address is 8100h. If enough object bytes remain, a requested 4000h bytes still clips to 3F00h at the end of the zone. The caller advances by the returned span, closes the view, and prepares the next range. Where a zone extends past the object's final page, the remaining entries use home backing. That padding supplies no additional object capacity.
@@ -333,7 +335,7 @@ Byte-counted runtime allocation admits up to 56 KiB. Page-unit allocation admits
 
 ## Reachability during interruptions
 
-Every remap must preserve execution, referenced data and SP. The CPU has already pushed the RST return PC; syscall gate code saves caller SP without further pushes, selects its common stack before system context, and restores caller mapping before foreground SP. View entry saves IFF on the permanent stack; its fixed mapping body performs no stack operations. A pointer into a movable group stays valid only while that group remains mapped. The ROMFS gate captures writable page backing for destinations in displaced windows before selecting reader CODE. Directory metadata and names use stable stack buffers and return to the caller's original mapping before publication. Foreground IPC validates and captures a buffer in service CODE, then closes that view before endpoint dispatch. The descriptor lives in fixed memory for the synchronous call.
+Every remap must preserve execution, referenced data and SP. The CPU has already pushed the RST return PC; syscall gate code saves caller SP without further pushes, selects its common stack before system context, and restores caller mapping before foreground SP. View entry saves IFF on the permanent stack; its fixed mapping body performs no stack operations. A pointer into a movable group stays valid only while that group remains mapped. The ROMFS gate captures writable page backing for destinations in displaced windows before selecting reader CODE. Directory metadata and names use stable stack buffers and return to the caller's original mapping before publication. A channel call validates and captures its buffer in fixed nucleus code, reading only the working mirror, before endpoint dispatch. The request slot lives in fixed memory for the synchronous call.
 
 The IRQ executive saves foreground and alternate register state, runs nonnested dispatch on the fixed ISR stack, restores mapping/SP, and ends the ordinary enabled path with adjacent EI/RETI. NMI at `0066h` forwards to common `EF08h`; its CPU-pushed PC uses the interrupted stack. The fixed NMI forwarding path does not remap; registered owner handlers must not remap and must meet their register/RETN contract. Address-only admission does not enforce those instructions.
 

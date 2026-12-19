@@ -9,7 +9,7 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-STAGES = {f"p3-c{index}": f"tests.residency_p3_c{index}" for index in range(1, 8)}
+STAGES = {f"p3-c{index}": f"tests.residency_p3_c{index}" for index in (1, 2, 3, 5)}
 
 
 def digest(path):

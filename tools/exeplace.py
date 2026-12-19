@@ -459,7 +459,7 @@ VENEER_BYTES = 6       # CALL kos_vcall, the zone byte, the target word
 # of the zone are not filled with optional code, so a change of a few
 # bytes in the SDK or the program does not push the link over.
 HEADROOM = 64
-SDK_LOW = 0x005D       # _KOS_SDK_DATA before _CODE
+SDK_LOW = 0x002D       # _KOS_SDK_DATA before _CODE
 
 
 def unit_of(module, area):
@@ -615,7 +615,7 @@ class Plan(object):
         self.run = {}
         self.bcall = False
         # Bytes between the SDK low area and the program's CODEBASE= (a
-        # program that reserves 015Dh-CODEBASE for itself).
+        # program that reserves 012Dh-CODEBASE for itself).
         self.code_gap = _code_gap[0]
 
     def used(self, where, kind=None):

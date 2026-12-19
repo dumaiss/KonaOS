@@ -20,9 +20,9 @@
  * dropped and read-ahead off. Pass 1 reads 512 bytes into static storage;
  * pass 2 reads 512 bytes into logical 8000h; pass 3 reads 128 bytes into
  * static storage, giving one miss and three cache hits per block.
- * descriptor copies resolve the caller's DAT image for all three buffers.
- * The report labels that path D; the provider's ABI path field remains
- * UNKNOWN because it cannot inspect the caller's mapping.
+ * Caller pages are captured for all three buffers. The report labels
+ * that path D. Direct receive has no provider COPY stamp, so the
+ * CALLER interval starts at LAST when those are the adjacent stamps.
  *
  * The `sum` line is the arithmetic's own check: the consecutive phase
  * differences of one block telescope, so the stamped ones must add up to
@@ -182,41 +182,32 @@ static unsigned int phase_counts(unsigned char a1, unsigned char a2,
 
 /* --- the fetch --------------------------------------------------------- */
 
-/* One KFILE_OP_PHASES call: no descriptor, the packed table back in the
- * reply payload.  The payload is zeroed first so an image that does not
+/* One KFILE_OP_PHASES call: DE = the control bits, the packed table back
+ * in an OUT buffer.  The table is zeroed first so an image that does not
  * serve the operation cannot be mistaken for a provider that answered: a
- * dispatched call leaves the untouched zeroes behind, and the shipped
- * kernel's own refusal (it does not forward the operation) arrives as a
- * carried negative result, while a served call always has the table's
- * ENTERED bit set.  Returns -KOS_ENOTSUP for either no-table answer. */
+ * provider built without the instrument refuses with KOS_EINVAL, and a
+ * served call always has the table's ENTERED bit set.  Returns
+ * -KOS_ENOTSUP for either no-table answer. */
 static int fetch_phases(unsigned int handle, struct kfile_phases *out,
 			unsigned char control)
 {
-	struct kos_ipc_request req;
+	struct kos_msg msg;
 	unsigned char *dst = (unsigned char *)out;
-	unsigned char *src = (unsigned char *)&req.frame.payload[0];
 	unsigned int i;
 	int result;
 
-	req.frame.op = KFILE_OP_PHASES;
-	req.frame.flags = 0u;
-	req.frame.desc = KOS_IPC_DESC_NONE;
-	req.frame.arg0 = control;
-	req.frame.arg1 = 0u;
-	req.buffer = (void *)0;
-	req.length = 0u;
-	req.direction = KOS_IPC_DESC_IN;
 	for (i = 0u; i < (unsigned int)sizeof(struct kfile_phases); ++i) {
-		src[i] = 0u;
+		dst[i] = 0u;
 	}
-	result = call((unsigned char)handle, &req);
+	msg.op = KFILE_OP_PHASES;
+	msg.de = control;
+	msg.hl = 0u;
+	msg.buffer = out;
+	msg.word = KOS_IPC_BUF_WORD(KOS_IPC_DIR_OUT,
+				    sizeof(struct kfile_phases));
+	result = kos_call((unsigned char)handle, &msg);
 	if (result < 0) {
-		/* The shipped kernel does not forward the operation, and
-		 * its refusal now travels in the result. */
 		return -KOS_ENOTSUP;
-	}
-	for (i = 0u; i < (unsigned int)sizeof(struct kfile_phases); ++i) {
-		dst[i] = src[i];
 	}
 	if (out->valid == 0u && out->flags == 0u && out->path == 0u) {
 		return -KOS_ENOTSUP;
@@ -226,8 +217,9 @@ static int fetch_phases(unsigned int handle, struct kfile_phases *out,
 
 /* --- accumulation ------------------------------------------------------ */
 
-/* Fold one read's table into its pass.  A difference the two channels
- * cannot agree on (a torn pair, see phase_counts) is left out of its
+/* Fold one read's table into its pass. For a direct receive, bridge the
+ * optional COPY stamp on the way from LAST to CALLER. A difference the two
+ * channels cannot agree on (a torn pair, see phase_counts) is left out of its
  * row's samples and marks the read as unverifiable: its own time is
  * unknown, but the other steps' are still good. */
 static void note_read(unsigned int pass, const struct kfile_phases *table)
@@ -235,6 +227,11 @@ static void note_read(unsigned int pass, const struct kfile_phases *table)
 	unsigned int i;
 	unsigned char full = 1u;
 	unsigned char torn = 0u;
+	const unsigned int copy_mark = 1u << KFILE_PHASE_COPY;
+	const unsigned int direct_marks = (1u << KFILE_PHASE_LAST) |
+					  (1u << KFILE_PHASE_CALLER);
+	const unsigned char direct = (table->valid & copy_mark) == 0u &&
+				     (table->valid & direct_marks) == direct_marks;
 	unsigned long total = 0ul;
 
 	++pass_reads[pass];
@@ -245,18 +242,25 @@ static void note_read(unsigned int pass, const struct kfile_phases *table)
 	}
 	for (i = 0u; i < PHASE_COUNT; ++i) {
 		unsigned int counts;
+		unsigned int previous;
 
 		if ((table->valid & (unsigned int)(1u << i)) == 0u) {
-			full = 0u;
+			if (i != KFILE_PHASE_COPY || direct == 0u) {
+				full = 0u;
+			}
 			continue;
 		}
-		if (i == 0u ||
-		    (table->valid & (unsigned int)(1u << (i - 1u))) == 0u) {
-			continue; /* no previous stamp to difference from */
+		if (i == 0u) {
+			continue;
 		}
-		counts = phase_counts(table->elapsed_1[i - 1u],
+		previous = i == KFILE_PHASE_CALLER && direct != 0u ?
+			KFILE_PHASE_LAST : i - 1u;
+		if ((table->valid & (unsigned int)(1u << previous)) == 0u) {
+			continue;
+		}
+		counts = phase_counts(table->elapsed_1[previous],
 				      table->elapsed_1[i],
-				      table->elapsed_2[i - 1u],
+				      table->elapsed_2[previous],
 				      table->elapsed_2[i]);
 		if (counts == PHASE_COUNTS_TORN) {
 			torn = 1u;

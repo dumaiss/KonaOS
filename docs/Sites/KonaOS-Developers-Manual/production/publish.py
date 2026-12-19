@@ -30,12 +30,11 @@ def ident(line):
 
 
 captions = {
-    "call-frame": "Offsets are decimal and start at zero in each band. The signed status at frame +30 occupies CALL bytes 40–41. The enclosing status occupies bytes 42–43. An early refusal can leave either word unchanged.",
     "code-crossing": "A calls the permanent veneer. ENTER maps B into A’s zone and returns a cookie. B returns to permanent code, where LEAVE uses that cookie to restore A before the return into A.",
     "timing-tiers": "A poll samples the clock when the loop reaches it. A posted event waits for a delivery boundary and consumes permanent stack space. The IOC’s NMI can interrupt a DI interval, so its handler and state must remain accessible across map changes.",
     "chroma": "At pixel 1, set A to 1 and put the palette index in bits 7–4. Preserve bits 2–0. They supply the upper half of K for the three neighbouring YJK pixels. With A clear, the upper nibble encodes half the luminance value.",
     "kres-layout": "Each division is a 512-byte record. Sealing copies the live extents to a new file, then writes its sorted catalog. The abandoned records stay behind.",
-    "refill-cost": "At 10 MHz the two simulated SDK reads delivered the same 4 KiB in 15.8 and 70.7 ms. The vertical line is an example application deadline.",
+    "refill-cost": "At 10 MHz the two simulated SDK reads delivered the same 4 KiB in 14.8 and 68.8 ms. The vertical line is an example application deadline.",
     "displays": "Zephyr-80 emulator captures of the kit’s tui_dialog and gfx_mouse examples. A list row stays selected across a text redraw. The bitmap program tracks a position and shows the pointer in its current mode.",
     "lifetime": "A synchronous launch keeps the parent’s storage and handles alive while the child owns the foreground.",
     "map": "One possible assignment. A pointer retains its thirteen low address bits when the mapper selects a different backing page.",
@@ -44,7 +43,6 @@ captions = {
     "audio": "Page numbers illustrate capacity. The reserved slot moves with the ring indices. An underrun can repeat an already finished page."
 }
 plate_descriptions = {
-    "call-frame": "Two aligned byte bands. CALL arguments occupy bytes 0–9, the embedded frame 10–41 and the outer status 42–43. Within the frame the prefix occupies 0–5, the payload 6–29 and the signed status 30–31.",
     "code-crossing": "Control alternates between two lanes. Segment A calls permanent code to ENTER B. B executes in the same CODE zone and returns to permanent code, which performs LEAVE B using its activation cookie. Execution resumes in A.",
     "timing-tiers": "Three lanes. Foreground polling reads timer_now in the loop. At an eligible boundary, deferred delivery pushes a 22-byte frame on the permanent process stack. An IOC NMI reaches its common handler at F000h–FCFFh even under DI and returns with RETN.",
     "chroma": "YJK+YAE byte fields are 7–4 Y or palette index, 3 attribute, 2–0 shared chroma. In an aligned four-pixel group the low fields store K bits 2–0, K bits 5–3, J bits 2–0 and J bits 5–3. Pixel 1 displays a palette colour but still contributes K bits 5–3.",
@@ -57,7 +55,7 @@ def plate(name):
 def section_content(content):
     content=re.sub(r"^@plate (.+)$",lambda m:plate(m[1]),content,flags=re.M)
     if "@errors" in content:
-        rows=(ROOT/"sources/abi.md").read_text().split("### errno values")[1].split("###")[0].strip()
+        rows=(args.checkout/"docs/abi.md").read_text().split("### errno values")[1].split("###")[0].strip()
         content=content.replace("@errors",rows)
     return md.render(content)
 fonts=""

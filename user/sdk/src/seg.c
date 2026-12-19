@@ -19,7 +19,7 @@ int seginfo(unsigned int segment, struct kos_seg_info *out)
 	kos_scratch.seg_info.segment = (unsigned char)segment;
 	kos_scratch.seg_info.reserved = 0u;
 	kos_scratch.seg_info.buffer = (unsigned int)out;
-	return kos_ipc_raw(KOS_SYSCALL_SEG_INFO, &kos_scratch.seg_info);
+	return kos_syscall(KOS_SYSCALL_SEG_INFO, &kos_scratch.seg_info);
 }
 
 /**

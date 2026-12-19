@@ -137,17 +137,13 @@ static void build_render(char fill)
 
 static int video_reset(void)
 {
-	struct kos_ipc_request req;
+	struct kos_msg msg;
 
-	req.frame.op = KVIDEO_OP_RESET;
-	req.frame.flags = 0u;
-	req.frame.desc = KOS_IPC_DESC_NONE;
-	req.frame.arg0 = 0u;
-	req.frame.arg1 = 0u;
-	req.buffer = (void *)0;
-	req.length = 0u;
-	req.direction = KOS_IPC_DESC_IN;
-	return call((unsigned char)video, &req);
+	msg.op = KVIDEO_OP_RESET;
+	msg.de = 0u;
+	msg.hl = 0u;
+	msg.word = 0u;
+	return kos_call((unsigned char)video, &msg);
 }
 
 /* The pointer checks after the reads; the pointer starts where the

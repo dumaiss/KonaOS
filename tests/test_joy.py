@@ -138,8 +138,6 @@ class TestJoyContract(unittest.TestCase):
         self.assertEqual(value(PROTOCOL_H, "KJOY_OP_READ"), 0)
         self.assertEqual(value(PROTOCOL_H, "KJOY_OP_INFO"), 1)
         self.assertEqual(value(PROTOCOL_H, "KJOY_PAD_MAX"), 2)
-        self.assertEqual(value(PROTOCOL_H, "KJOY_INFO_COUNT"), 0)
-        self.assertEqual(value(PROTOCOL_H, "KJOY_INFO_PORTS"), 1)
         self.assertEqual(modpack.TYPES["JOY"], 12)
         # The nucleus installs rows up to the last type.
         self.assertIn("type > KOS_TYPE_JOY",

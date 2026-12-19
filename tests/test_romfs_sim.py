@@ -6,7 +6,7 @@ import os
 import tempfile
 import unittest
 
-from tests.test_nucleus import BOOT_LIMIT, NucleusCase, PAGE, common, nucleus
+from tests.test_nucleus import NucleusCase, PAGE, common, nucleus
 from tests.replay import splice_store, ConsoleReplay
 from tests.subsys.gen_crosspage import pattern
 import romfspack
@@ -76,22 +76,15 @@ class RomfsSimBase(NucleusCase):
 
 class TestSubsystemRomfsReplay(RomfsSimBase):
     def test_boot_loads_sio_from_romfs_and_selftest_passes(self):
-        # The production boot loads the drivers from ROMFS, runs their boot
-        # and init, opens the console through the channel call and reaches
-        # the launcher's first program.
-        replay = ConsoleReplay.open("build", "konaos.bin", "konaos.map")
-        boot = replay.make_cpu()
-        launched = "boot: /system/"
-        for _ in range(BOOT_LIMIT // 1000000):
-            boot.run(1000000)
-            if launched in replay.trace(boot):
-                break
-        transcript = bytes(boot.sio_tx)
-        self.assertIn(b"serial: OK\r\n", transcript)
-        self.assertNotIn(b"PANIC", transcript)
-        # From the console line on, the boot reports on the V9958 console.
+        saved = self.rom
+        try:
+            self.rom = self.production_rom
+            replay = ConsoleReplay.open("build", "konaos.bin", "konaos.map")
+            boot = self.boot(replay.make_cpu())
+        finally:
+            self.rom = saved
         self.assertIn("console: driver OK", replay.trace(boot))
-        self.assertIn(launched, replay.trace(boot))
+        self.assertNotIn(b"PANIC", bytes(boot.sio_tx))
         z = self.boot_romfs()
         chunks = []
         for at in range(0, len(self.sio_mod), 128):

@@ -53,7 +53,7 @@ static const char format_row_xy[] = "0012|ok|!|-7";
 static char big_row[90];
 
 /* Raw render-transaction checks and the two-row split/boundary cases. */
-static uint8_t render_stream[KOS_IPC_DESC_MAX];
+static uint8_t render_stream[KOS_IPC_BUF_MAX];
 static char render_row[86];
 
 /* The scroll-shift mode's one-row buffers and its expected row map: the
@@ -513,7 +513,7 @@ static int rendermax_mode(void)
 	render_stream[at++] = 0u;
 	render_stream[at++] = 0u;
 	render_stream[at++] = 1u;
-	if (at != KOS_IPC_DESC_MAX) {
+	if (at != KOS_IPC_BUF_MAX) {
 		return fail("rendermax length", at);
 	}
 	result = console_render(render_stream, at);

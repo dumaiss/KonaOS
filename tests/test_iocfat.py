@@ -82,7 +82,7 @@ class TestIocFatSourceLayout(IocFatStaticBase):
         for name, text in self.module_sources():
             for pattern, what in forbidden:
                 self.assertIsNone(
-                    re.search(pattern, text),
+                    re.search(pattern, re.sub(r"/\*.*?\*/|//[^\n]*", "", text, flags=re.S)),
                     "%s reaches %s; only the IOC class interface is allowed"
                     % (name, what))
 
@@ -411,7 +411,7 @@ class TestHandleRings(shell.FileCallHarness):
         self.writer_reads(writer)
         self.assertEqual(self.raw_call(
             writer, self.KFILE_OP_TRUNCATE,
-            payload=b"\0" + (600).to_bytes(4, "little")), (0, 0))
+            de=600), (0, 0))
         # The reader's ring held 4096-5119: past the new end, nothing.
         self.assertEqual(self.read(reader, 4096 + self.STEP, 0x2000,
                                    self.STEP)[0], 0)

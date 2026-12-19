@@ -119,7 +119,8 @@
 
 static char hw_line[LINE_MAX];
 static unsigned char hw_lane;
-static struct kos_ipc_request req;
+static struct kos_msg msg;
+static unsigned char hw_timer_info[KTIMER_INFO_SIZE];
 static struct kos_ns_entry entries[ENUM_PAGE];
 static struct kfs_stat st;
 
@@ -139,14 +140,12 @@ static char ns_fail_detail[NS_DETAIL_MAX];
 
 static void hw_lane_write(const char *text, unsigned int length)
 {
-	req.frame.op = KSIO_OP_WRITE;
-	req.frame.flags = 0u;
-	req.frame.arg0 = 0u;
-	req.frame.arg1 = length;
-	req.buffer = (void *)text;
-	req.length = length;
-	req.direction = KOS_IPC_DESC_IN;
-	if (call(hw_lane, &req) < 0) {
+	msg.op = KSIO_OP_WRITE;
+	msg.de = 0u;
+	msg.hl = 0u;
+	msg.buffer = (void *)text;
+	msg.word = KOS_IPC_BUF_WORD(KOS_IPC_DIR_IN, length);
+	if (kos_call(hw_lane, &msg) < 0) {
 		hw_lane = 0u; /* the lane failed: the console remains */
 	}
 }
@@ -406,27 +405,24 @@ static int hw_stage_timer(void)
 		return 0;
 	}
 
-	req.frame.op = KTIMER_OP_INFO;
-	req.frame.flags = 0u;
-	req.frame.desc = KOS_IPC_DESC_NONE;
-	req.frame.arg0 = 0u;
-	req.frame.arg1 = 0u;
-	req.buffer = (void *)0;
-	req.length = 0u;
-	req.direction = KOS_IPC_DESC_IN;
-	if (call((unsigned char)handle, &req) < 0) {
+	msg.op = KTIMER_OP_INFO;
+	msg.de = 0u;
+	msg.hl = 0u;
+	msg.buffer = hw_timer_info;
+	msg.word = KOS_IPC_BUF_WORD(KOS_IPC_DIR_OUT, KTIMER_INFO_SIZE);
+	if (kos_call((unsigned char)handle, &msg) < 0) {
 		hw_stage_verdict("timer", "FAIL", "info-call");
 		(void)unbind((unsigned char)handle);
 		return 0;
 	}
-	per_10s = (uint32_t)req.frame.payload[0] |
-		  ((uint32_t)req.frame.payload[1] << 8) |
-		  ((uint32_t)req.frame.payload[2] << 16) |
-		  ((uint32_t)req.frame.payload[3] << 24);
-	per_tick = (uint32_t)req.frame.payload[4] |
-		   ((uint32_t)req.frame.payload[5] << 8) |
-		   ((uint32_t)req.frame.payload[6] << 16) |
-		   ((uint32_t)req.frame.payload[7] << 24);
+	per_10s = (uint32_t)hw_timer_info[0] |
+		  ((uint32_t)hw_timer_info[1] << 8) |
+		  ((uint32_t)hw_timer_info[2] << 16) |
+		  ((uint32_t)hw_timer_info[3] << 24);
+	per_tick = (uint32_t)hw_timer_info[4] |
+		   ((uint32_t)hw_timer_info[5] << 8) |
+		   ((uint32_t)hw_timer_info[6] << 16) |
+		   ((uint32_t)hw_timer_info[7] << 24);
 	if (per_10s != KOS_TIMER_COUNTS_PER_10S ||
 	    per_tick != KOS_TIMER_COUNTS_PER_TICK) {
 		char detail[32];
@@ -799,14 +795,11 @@ static void hw_stage_namespace(int card)
 
 	/* Bad handles: a value no process owns is refused by both the call
 	 * and the release path. */
-	req.frame.op = KCONSOLE_OP_POLL;
-	req.frame.flags = 0u;
-	req.frame.arg0 = 0u;
-	req.frame.arg1 = 0u;
-	req.buffer = (void *)0;
-	req.length = 0u;
-	req.direction = KOS_IPC_DESC_IN;
-	hw_check_status("call-bad-handle", call(BAD_HANDLE, &req),
+	msg.op = KCONSOLE_OP_POLL;
+	msg.de = 0u;
+	msg.hl = 0u;
+	msg.word = 0u;
+	hw_check_status("call-bad-handle", kos_call(BAD_HANDLE, &msg),
 			-KOS_EINVAL);
 	hw_check_status("unbind-bad-handle", unbind(BAD_HANDLE),
 			-KOS_EINVAL);

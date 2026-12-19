@@ -5,8 +5,6 @@
 	.globl _exe_runtime_error
 	.globl _kos_scratch
 	.globl kos_scratch
-	.globl _kos_ipc_raw_req
-	.globl _kos_ipc_call_block
 
 	.area _CODE
 
@@ -50,21 +48,18 @@ _exe_runtime_error::
 	.area _RCONST
 	.area _DATA
 
-; Program-owned gate-visible singleton state:16byte typed overlay,4byte raw
-; request,44byte CALL block. Namespace blocks complete linked93byte section.
-; Foreground wrappers serialize staging/reply lifetime; event trampoline saves
-; this nonzero section only, with fixed93byte capacity checked by linked layout.
+; Program-owned gate-visible singleton state: the 16-byte typed overlay of
+; the RST 30h argument blocks (kos_internal.h, union kos_syscall_block).
+; The namespace blocks in nsgate.asm complete the linked 45-byte section.
+; Foreground wrappers serialize staging/reply lifetime; the event trampoline
+; saves this section, with a fixed 45-byte capacity the linked layout
+; checks.  The channel call (RST 20h) stages nothing here: its message
+; lives in the caller's registers (ipcgate.asm).
 	.area _KOS_SDK_DATA
 
-; Gate-visible state.  The sizes are pinned by the public ABI and by
-; tests/test_ipc_selftest.py: scratch 16, raw request 4, call block 44.
-; The object and namespace blocks live beside these in nsgate.asm; the
-; two areas together are the 93 bytes exe.mk places before executable
-; code and are loaded as writable zeroes.
+; Gate-visible state: scratch 16.  The object and namespace blocks live
+; beside it in nsgate.asm; the two areas together are the 45 bytes kos.mk
+; places before executable code, loaded as writable zeroes.
 _kos_scratch::
 kos_scratch::
 	.ds	16
-_kos_ipc_raw_req::
-	.ds	4
-_kos_ipc_call_block::
-	.ds	44

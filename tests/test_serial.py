@@ -132,9 +132,10 @@ class TestSerialHoldReplay(HwtestReplay):
         def hook(_step):
             if not mine(z.pc):
                 return None
-            frame = z.hl
-            op = z.rd(frame)
-            arg1 = z.rd16((frame + 4) & 0xFFFF)
+            # The handler shim's entry: B = op, DE = the first argument
+            # word (RELEASE's DE = 1 ends a hold).
+            op = z.b
+            arg1 = (z.d << 8) | z.e
             events.append((op, flags["held"], len(log)))
             if op == ACQUIRE:
                 flags["held"] = True

@@ -34,7 +34,7 @@
 #define JOY_KEY_NONE  0x0Fu
 
 /**
- * Accept one-digit pad0..9, bind its namespace name, validate JOY type/table
+ * Accept one-digit pad0..9, bind its namespace name, validate JOY type
  * range and INFO pad count, then cache port/pad and return owned handle. On
  * any post-bind refusal attempt unbind, ignoring cleanup result. No cache
  * publication before validated INFO.
@@ -42,21 +42,21 @@
 int joy_open(uint8_t pad);
 
 /**
- * Clear cached port at joy&15 BEFORE unbind and return unbind result. Caller
+ * Clear cached port at joy&31 BEFORE unbind and return unbind result. Caller
  * must use the actual joy_open handle; arbitrary aliases can clear another
  * cached slot.
  */
 int joy_close(int joy);
 
 /**
- * Use handle low4bits to select cached port; port0 returns JOY_IDLE, else one
+ * Use the handle's row (low five bits) to select cached port; port0 returns JOY_IDLE, else one
  * IN. Caller must use a live joy_open handle; other integers can alias a
  * cached pad. No provider call or presence proof.
  */
 uint8_t joy_read(int joy);
 
 /**
- * Reject null raw, otherwise send cached joy_pad[joy&15] to READ and write raw
+ * Reject null raw, otherwise send cached joy_pad[joy&31] to READ and write raw
  * only after nonnegative result. Return0 or negative error. Actual live handle
  * required; masking is not handle validation.
  */

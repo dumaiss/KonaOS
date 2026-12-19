@@ -40,7 +40,8 @@ static int serial_handle;
  */
 int serial_hold(void)
 {
-	struct kos_ipc_request req;
+	struct kos_msg msg;
+	unsigned char info[KSIO_INFO_SIZE];
 	unsigned char type = 0u;
 	int handle;
 	int result;
@@ -57,26 +58,20 @@ int serial_hold(void)
 	}
 	result = -KOS_EINVAL;
 	if (type == KOS_TYPE_SERIAL) {
-		req.frame.op = KSIO_OP_INFO;
-		req.frame.flags = 0u;
-		req.frame.desc = KOS_IPC_DESC_NONE;
-		req.frame.arg0 = 0u;
-		req.frame.arg1 = 0u;
-		req.buffer = (void *)0;
-		req.length = 0u;
-		req.direction = KOS_IPC_DESC_IN;
-		result = call((unsigned char)handle, &req);
+		msg.op = KSIO_OP_INFO;
+		msg.de = 0u;
+		msg.hl = 0u;
+		msg.buffer = info;
+		msg.word = KOS_IPC_BUF_WORD(KOS_IPC_DIR_OUT, sizeof(info));
+		result = kos_call((unsigned char)handle, &msg);
 		if (result >= 0) {
 			result = -KOS_ENOTSUP;
-			if ((req.frame.payload[KSIO_INFO_FLAGS] &
-			     KSIO_CAP_DIRECT_IO) != 0u) {
+			if ((info[KSIO_INFO_FLAGS] & KSIO_CAP_DIRECT_IO) != 0u) {
 				/* Phase 3 — Publish ports/handle only after
 				 * DIRECT_IO capability; refused paths attempt
 				 * unbind. */
-				serial_data_port =
-				    req.frame.payload[KSIO_INFO_DATA];
-				serial_ctrl_port =
-				    req.frame.payload[KSIO_INFO_CTRL];
+				serial_data_port = info[KSIO_INFO_DATA];
+				serial_ctrl_port = info[KSIO_INFO_CTRL];
 				serial_handle = handle;
 				return 0;
 			}

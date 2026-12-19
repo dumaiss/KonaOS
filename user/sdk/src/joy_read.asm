@@ -11,7 +11,7 @@ JOY_IDLE = 0x7F
 ; ----------------------------------------------------------------------
 ; Routine: _joy_read
 ; Purpose:
-;   Read cached JOY port selected by actual handle low nibble.
+;   Read cached JOY port selected by the handle's row (low five bits).
 ; Entry:
 ;   HL=actual live joy_open handle; singleton cache valid.
 ; Exit:
@@ -28,16 +28,16 @@ JOY_IDLE = 0x7F
 ;   No local DI/EI or IM instruction; called target/service may have its own
 ;   interrupt contract. Alternate registers are not locally touched.
 ; Invariants:
-;   Indexes ONLY low4bits: unrelated integers can alias live cache. BC high
+;   Indexes ONLY the low five bits: unrelated integers can alias the cache. BC high
 ;   byte survives; no syscall, mapping or IRQ change.
 ; ----------------------------------------------------------------------
 _joy_read::
 	ld	a,l
-	and	#0x0F
+	and	#0x1F
 	ld	e,a
 	ld	d,#0
 	ld	hl,#_joy_port
-	add	hl,de			; HL = &joy_port[handle & 15]
+	add	hl,de			; HL = &joy_port[handle & 31]
 	ld	c,(hl)
 	ld	a,#JOY_IDLE
 	inc	c

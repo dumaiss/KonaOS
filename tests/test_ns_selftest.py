@@ -76,20 +76,25 @@ TYPES = {"KOS_TYPE_SERIAL": "1u", "KOS_TYPE_VIDEO": "2u",
 HANDLES = {"KOS_HANDLE_STDOUT": "1u", "KOS_HANDLE_STDIN": "2u",
            "KOS_HANDLE_FIRST_BOUND": "3u"}
 
-# The publication table the three packed containers must carry: name below
+# The publication table the five packed containers must carry: name below
 # the DEVICE root, protocol type, serving endpoint (the host assigns them
-# in load order: sio, console-serial, nsdev) and the provider's object identity.
+# in load order: sio, console-serial, ioc, iocfat, then nsdev's register
+# endpoint and its C endpoint) and the provider's object identity.  IOC and
+# IOC-FAT give the client the `/fs` provider (IPCS-P4).
 PUBLICATIONS = {
     "sio": [("/serial/0", 1, 1, 0)],
     "console-serial": [("/console", 6, 2, 0)],
-    "nsdev": [("/input/keyboard", 4, 3, 1), ("/video", 2, 3, 2)],
+    "ioc": [("/ioc", 5, 3, 0), ("/rtclock", 5, 3, 1)],
+    "iocfat": [("/fs", 8, 4, 0)],
+    "nsdev": [("/input/keyboard", 4, 5, 1), ("/video", 2, 5, 2),
+              ("/nsc", 4, 6, 1)],
 }
-DRIVER_ORDER = ["sio", "console-serial", "nsdev"]
+DRIVER_ORDER = ["sio", "console-serial", "ioc", "iocfat", "nsdev"]
 
 # The store the image boots from, in manifest order; `drivers.man` is the
 # loader's own boot manifest, one 24-byte record per loaded image.
-STORE = ["sio.mod", "console-serial.mod", "nsdev.mod", "drivers.man",
-         "monitor.exe", "ns.exe", "nschild.exe"]
+STORE = ["sio.mod", "console-serial.mod", "ioc.mod", "iocfat.mod",
+         "nsdev.mod", "drivers.man", "monitor.exe", "ns.exe", "nschild.exe"]
 MAN_RECORD = 24
 
 
@@ -118,12 +123,13 @@ class TestNsBuildWiring(unittest.TestCase):
 
     def test_makefile_selects_the_image_configuration(self):
         system = json.loads(read(SYSTEM_JSON))
-        self.assertEqual(system['drivers'], ['sio', 'console-serial', 'tests/ns/manifests/nsdev'])
+        self.assertEqual(system['drivers'], ['sio', 'console-serial', 'ioc', 'iocfat',
+                                             'tests/ns/manifests/nsdev'])
         self.assertEqual(system['boot'], '/system/ns.exe')
         self.assertIn('-Itests/target/include', system['cflags'])
         plan = json.loads(read(os.path.join(IMAGE_SUBDIR, "placement.json")))
         self.assertEqual(plan["system"], "ns")
-        self.assertEqual(plan["driver_order"], system["drivers"][:2] + ["nsdev"])
+        self.assertEqual(plan["driver_order"], system["drivers"][:4] + ["nsdev"])
 
     def test_client_programs_exist_and_are_wired(self):
         for path in (CLIENT, CHILD, NSDEV, SYSTEM_JSON):
@@ -170,7 +176,7 @@ class TestNsAbi(unittest.TestCase):
         self.assertRegex(text, r"#define KOS_SYSCALL_CHDIR\s+0x0Au")
         self.assertRegex(text, r"#define KOS_SYSCALL_GETCWD\s+0x0Bu")
         # The channel call is RST 20h: the object family has no CALL.
-        self.assertNotIn("KOS_SYSCALL_CALL", text)
+        self.assertNotRegex(text, r"#define KOS_SYSCALL_\w+\s+0x07u")
         self.assertIn("ns_op argument block must be 10 packed bytes", text)
 
 
@@ -213,12 +219,12 @@ class TestNsContainers(unittest.TestCase):
             self.assertEqual(first["endpoint"]["class"], cls)
             self.assertEqual(first["object"], obj)
 
-    def test_the_system_file_lists_the_six_images(self):
+    def test_the_system_file_lists_the_images(self):
         data = json.loads(read(SYSTEM_JSON))
         self.assertEqual(data["drivers"],
-                         ["sio", "console-serial",
+                         ["sio", "console-serial", "ioc", "iocfat",
                           "tests/ns/manifests/nsdev"])
-        self.assertEqual(data["store"], STORE[4:])
+        self.assertEqual(data["store"], STORE[len(DRIVER_ORDER) + 1:])
 
     def test_packed_containers_carry_the_table(self):
         """Compare packed publication rows with endpoint order and linked generation."""
@@ -333,7 +339,7 @@ class TestNsClient(unittest.TestCase):
         for token in ('chdir("/system")', 'chdir("..")',
                       'chdir("/dev/input")',
                       'chdir("/dev/console") == -KOS_ENOTDIR',
-                      'chdir("/fs") == -KOS_ENODEV',
+                      'chdir("/fs/NOSUCH") == -KOS_ENOENT',
                       'getcwd(', 'check("cwd-after-child"'):
             self.assertIn(token, text, token)
         # A refused chdir leaves the stored CWD untouched.
@@ -397,11 +403,12 @@ class TestNsImageLayout(unittest.TestCase):
         self.assertNotIn("_ipc_lookup", self.syms)
 
     def test_the_acceptance_image_routes_the_family(self):
-        """06h-09h reach the object dispatcher: the client's binds work
-        only if the guarded family is the one the dispatcher calls."""
+        """The cached syscall selector reaches the linked object
+        dispatcher for the assigned namespace family."""
         source = read(os.path.join(ROOT, "kernel", "syscall.c"))
         self.assertNotIn("KOS_NS_HANDLES", source)
-        self.assertIn("kos_vfs_invoke(kos_syscall_number", source)
+        self.assertIn("uint8_t selector = kos_syscall_number;", source)
+        self.assertIn("kos_vfs_invoke(selector, kos_syscall_args)", source)
         policy = read(os.path.join(ROOT, "kernel", "vfs", "nucleus_policy.c"))
         self.assertIn("kos_object_dispatch(selector, argument)", policy)
         self.assertIn("_kos_object_dispatch", self.syms)

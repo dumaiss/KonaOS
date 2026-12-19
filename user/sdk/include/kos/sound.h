@@ -24,15 +24,15 @@ int sound_open(unsigned char exclusive);
 int sound_close(int handle);
 
 /**
- * Reject null info; send descriptor-free INFO, copy full packed payload only
- * on nonnegative reply, return0 or negative result. Caller owns writable info
+ * Reject null info; send INFO with info as the request's 24-byte OUT buffer,
+ * which the driver fills; return0 or negative result. Caller owns writable info
  * record.
  */
 int sound_info(int handle, struct ksound_info *info);
 
 /**
  * Require readable count write-pairs (NULL accepted when count0); split into
- * descriptors<=4096bytes. Count whole requested chunks after nonnegative call.
+ * requests of at most 4096 bytes (the IN buffer limit). Count whole requested chunks after nonnegative call.
  * On failure return earlier pair count when nonzero, else negative status;
  * failed chunk may already have hardware effects from late recopy failure. No
  * retry or rollback; source stable across validation/output.
@@ -41,7 +41,7 @@ int sound_write(int handle, const struct ksound_write *writes,
 		unsigned int count);
 
 /**
- * Send descriptor-free SOUND RESET and return provider result. Card reset
+ * Send buffer-free SOUND RESET and return provider result. Card reset
  * effects are provider/hardware behavior, no additional local state.
  */
 int sound_reset(int handle);

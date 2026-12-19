@@ -86,19 +86,17 @@ static unsigned char dev_lane;
 
 static void dev_lane_write(const char *text, unsigned int length)
 {
-	struct kos_ipc_request req;
+	struct kos_msg msg;
 
 	if (dev_lane == 0u) {
 		return;
 	}
-	req.frame.op = KSIO_OP_WRITE;
-	req.frame.flags = 0u;
-	req.frame.arg0 = 0u;
-	req.frame.arg1 = length;
-	req.buffer = (void *)text;
-	req.length = length;
-	req.direction = KOS_IPC_DESC_IN;
-	if (call(dev_lane, &req) < 0) {
+	msg.op = KSIO_OP_WRITE;
+	msg.de = 0u;
+	msg.hl = 0u;
+	msg.buffer = (void *)text;
+	msg.word = KOS_IPC_BUF_WORD(KOS_IPC_DIR_IN, length);
+	if (kos_call(dev_lane, &msg) < 0) {
 		dev_lane = 0u;
 	}
 }
@@ -288,7 +286,7 @@ static int dev_poke(void)
  * KCONSOLE_OP_RESET on the console object and report what it answered. */
 static int dev_creset(void)
 {
-	struct kos_ipc_request req;
+	struct kos_msg msg;
 	unsigned char type = 0u;
 	int handle = bind(CONSOLE_NAME, 0u, &type);
 	int result;
@@ -301,15 +299,11 @@ static int dev_creset(void)
 	}
 	vdp_takeover();
 	dev_send(POKED_LINE);
-	req.frame.op = KCONSOLE_OP_RESET;
-	req.frame.flags = 0u;
-	req.frame.desc = KOS_IPC_DESC_NONE;
-	req.frame.arg0 = 0u;
-	req.frame.arg1 = 0u;
-	req.buffer = (void *)0;
-	req.length = 0u;
-	req.direction = KOS_IPC_DESC_NONE;
-	result = call((unsigned char)handle, &req);
+	msg.op = KCONSOLE_OP_RESET;
+	msg.de = 0u;
+	msg.hl = 0u;
+	msg.word = 0u;
+	result = kos_call((unsigned char)handle, &msg);
 	(void)snprintf(dev_line, sizeof(dev_line), "dev: creset %d\r\n",
 		       result);
 	dev_send(dev_line);

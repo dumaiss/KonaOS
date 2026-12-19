@@ -133,8 +133,10 @@ through the request token, with the direct fixed calls declared in
 - `kos_borrow(token, offset, length, dir, &len)` maps the caller page holding
   `offset` into the DATA window the endpoint does not declare. It returns
   that window's address and the run length clamped to the page.
-  `kos_borrow_release()` gives the window back; the endpoint's return also
-  ends the borrow. An endpoint that declares both DATA windows cannot borrow.
+  `kos_borrow_release()` gives the window back in foreground provider
+  context. A valid new borrow replaces the current request's loan. An outer
+  request's loan refuses replacement, and returning ends the current loan.
+  An endpoint that declares both DATA windows cannot borrow.
 - `kos_ipc_call(endpoint, msg)` is a peer call with a `struct kos_ipc_msg`.
   To pass the caller's buffer on, forward it: use buffer = the token plus an
   offset and `word | KOS_IPC_BUF_FORWARD`. The rule is the immediate caller's
@@ -142,17 +144,18 @@ through the request token, with the direct fixed calls declared in
   the video or serial driver this way
   ([console_proto.c](../drivers/console/console_proto.c)).
 
-A token is valid only while its request is live. Do not keep it, or an
-address from a borrow, after the handler returns. Check every result and
+A token is valid only while its request is live. Another request at the same
+depth can reuse the token value. Discard the token and borrowed address before
+returning. Check every result and
 account for short progress before returning.
 
 A copy or a borrow shows the caller's page in a DATA window, so the
 handler's stack must not lie in that window. Run on the driver stack, in
 fixed memory, or in the same window as the driver memory the copy names
 (the copy then borrows the other one). The copies refuse with `-EINVAL`
-when the stack is inside the window they would borrow; a borrow does not
-check, so a driver with a private stack in a DATA window must not borrow
-into it.
+when the stack is inside the window they would borrow. For a borrow, keep
+the private stack and the run-length output pointer outside the requested
+window.
 
 The init entry receives the `driver_api` table for the services that do not
 name a request: the bulk callbacks, the console hooks, IRQ claim and release,
@@ -161,8 +164,9 @@ For endpoint-owned bulk storage, use the bulk callbacks and pass driver-side
 extents that do not wrap; the helper predicates alone do not prove the
 arithmetic safe. For a mapped page-zero span (`bulk_map`), keep code and stack
 in surviving CODE, fixed or common storage, and close the span before
-returning. No return path closes a leaked span. While the span is open the
-bulk callbacks, `kos_bulk_copy_out` and `kos_borrow` refuse. See
+returning. The dispatcher restores entry zero if the retiring request left
+its span open. While the span is open the bulk callbacks, `kos_bulk_copy_out`
+and `kos_borrow` refuse. See
 [driver state and cache](devices.md#driver-state-and-cache-storage).
 
 For exclusive access, identify the process owner, reject competing acquisitions,
@@ -177,8 +181,10 @@ it has a handle.
 ## Interrupt and mapping review
 
 Use a short, resident handler/context with no blocking I/O, bulk-span work or
-nested peer call. Inside an IRQ handler the token services, the bulk callbacks
-and `kos_ipc_call` refuse with `-KOS_EBUSY`. Post events through `event_post` rather than
+nested peer call. In an IRQ handler the copy services, bulk callbacks and
+`kos_ipc_call` refuse with `-KOS_EBUSY`. `kos_borrow` returns NULL and
+`kos_borrow_release` requires foreground context. Post events through
+`event_post` rather than
 calling application handlers directly. IRQ and NMI are different entry paths;
 a driver IRQ handler does not acquire permission to implement a general NMI
 routine. RT ownership and common-resident restrictions are described by

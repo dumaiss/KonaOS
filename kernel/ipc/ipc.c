@@ -1,8 +1,8 @@
 /*
  * Fixed driver services (drivers/include/driver.h): endpoint metadata, the
  * owner-scoped bulk, IRQ and font-span services, the token-taking bulk copy
- * and borrow, the callback table and driver init.  The channel call, the
- * copy and the peer call themselves are kernel/ipc/ipc_call.asm.
+ * adapter, the callback table and driver init. The channel call, copies
+ * through DATA windows, token borrow and peer call are in ipc_call.asm.
  *
  * The owner of a service call is the endpoint whose request runs now
  * (ipc_owner[ipc_depth - 1]), or at depth 0 the image being initialized:
@@ -47,10 +47,9 @@ uint8_t kos_driver_deps[KOS_IPC_DRIVER_MAX_DEPS];
 /** The endpoint number of the image being initialized at depth 0, else 0. */
 static uint8_t ipc_initializing;
 
-/**
- * The font span: 0 closed, 1 open; the page-0 entry it replaced.
- */
-static uint8_t ipc_bulk_open;
+/** Font span owner (ipc_depth + 1), or 0 when closed. */
+uint8_t ipc_bulk_owner;
+/** System page-zero entry displaced by the live font span. */
 static uint8_t ipc_bulk_saved;
 int16_t ipc_bulk_map(void);
 void ipc_bulk_unmap(void);
@@ -74,16 +73,6 @@ uint8_t irq_handler_pages[IRQ_SOURCE_COUNT][4];
  * while it is set.
  */
 uint8_t ipc_irq_active;
-
-/**
- * The one borrow (kos_borrow): the window it took (0 = none, 5 or 6), the
- * page that window held, and the index of the request that took it.
- * ipc_retire (ipc_call.asm) clears ipc_borrow_window when that request
- * returns, so a recorded borrow always belongs to a live request.
- */
-uint8_t ipc_borrow_window;
-static uint8_t borrow_saved;
-uint8_t ipc_borrow_index;
 
 /**
  * Return the metadata of the endpoint the services act for (the running
@@ -153,7 +142,7 @@ int16_t api_bulk_read(uint16_t offset, uint16_t dst, uint16_t length)
 {
 	const uint8_t *map;
 
-	if (ipc_irq_active | ipc_bulk_open) {
+	if (ipc_irq_active | ipc_bulk_owner) {
 		return -KOS_EBUSY;
 	}
 	map = ipc_hot(dst, length);
@@ -172,7 +161,7 @@ int16_t api_bulk_write(uint16_t offset, uint16_t src, uint16_t length)
 {
 	const uint8_t *map;
 
-	if (ipc_irq_active | ipc_bulk_open) {
+	if (ipc_irq_active | ipc_bulk_owner) {
 		return -KOS_EBUSY;
 	}
 	map = ipc_hot(src, length);
@@ -197,7 +186,7 @@ int16_t kos_bulk_copy_out(uint16_t token, uint16_t offset, uint16_t bulk,
 	uint8_t map[9];
 	uint8_t page;
 
-	if (ipc_irq_active | ipc_bulk_open) {
+	if (ipc_irq_active | ipc_bulk_owner) {
 		return -KOS_EBUSY;
 	}
 	slot = ipc_request_slot(token);
@@ -212,101 +201,6 @@ int16_t kos_bulk_copy_out(uint16_t token, uint16_t offset, uint16_t bulk,
 	kos_driver_copy(ipc_cache_pages, bulk, map, (uint16_t)(slot->addr + offset),
 			length);
 	return (int16_t)length;
-}
-
-/* --- borrow (DESIGN §4.3) ------------------------------------------------ */
-
-/**
- * Drop the borrow of the request running now and map its saved page back;
- * an ancestor's borrow stays recorded. A borrow whose request already
- * returned was cleared by ipc_retire (a peer return restored the caller's
- * windows, and a user return leaves the undeclared window to the next
- * mapper).
- */
-static void ipc_borrow_drop(void)
-{
-	if (ipc_borrow_window != 0u &&
-	    (uint8_t)(ipc_borrow_index + 1u) == ipc_depth) {
-		if (ipc_borrow_window == 6u) {
-			kos_map_data6(borrow_saved);
-		} else {
-			kos_map_data5(borrow_saved);
-		}
-		ipc_borrow_window = 0u;
-	}
-}
-
-/**
- * Map the caller page holding offset of the request's buffer into the DATA
- * window the running endpoint does not declare (6, else 5) and return the
- * window address, the run clamped to the buffer and that page in *len.
- * NULL in an IRQ handler or font span, for a bad token, a direction the
- * request does not grant, an empty run, an endpoint with both DATA windows,
- * or while an ancestor request holds the borrow. A borrow of the running
- * request is replaced.
- *
- * Implementation walkthrough:
- * 1. Refuse the contexts and requests that cannot borrow.
- * 2. Choose the window the endpoint leaves free.
- * 3. Clamp, record the borrow, map the page and return its window address.
- */
-uint8_t *kos_borrow(uint16_t token, uint16_t offset, uint16_t length,
-		    uint8_t dir, uint16_t *len)
-{
-	const struct ipc_slot_image *slot;
-	const struct ipc_ep_row *row;
-	uint16_t at;
-	uint16_t room;
-	uint8_t page;
-
-	/* Phase 1: context, ancestor borrow, token, direction, extent. */
-	if (ipc_irq_active | ipc_bulk_open) {
-		return (uint8_t *)0;
-	}
-	if (ipc_borrow_window != 0u &&
-	    (uint8_t)(ipc_borrow_index + 1u) < ipc_depth) {
-		return (uint8_t *)0;
-	}
-	slot = ipc_request_slot(token);
-	if (slot == (const struct ipc_slot_image *)0 || dir == 0u ||
-	    (slot->dir & dir) != dir || length == 0u || offset >= slot->length) {
-		return (uint8_t *)0;
-	}
-	/* Phase 2: the undeclared window. */
-	row = &ipc_ep[ipc_owner[ipc_depth - 1u]];
-	if (row->data5 != 0u && row->data6 != 0u) {
-		return (uint8_t *)0;
-	}
-	ipc_borrow_drop();
-	/* Phase 3: clamp to the buffer and to the caller page. */
-	if (length > (uint16_t)(slot->length - offset)) {
-		length = (uint16_t)(slot->length - offset);
-	}
-	at = (uint16_t)(slot->addr + offset);
-	room = (uint16_t)(KOS_DAT_PAGE_SIZE - (at & (KOS_DAT_PAGE_SIZE - 1u)));
-	if (length > room) {
-		length = room;
-	}
-	page = ((at ^ slot->addr) & 0xE000u) == 0u ? slot->page0 : slot->page1;
-	ipc_borrow_index = (uint8_t)(ipc_depth - 1u);
-	*len = length;
-	at &= (uint16_t)(KOS_DAT_PAGE_SIZE - 1u);
-	if (row->data6 == 0u) {
-		ipc_borrow_window = 6u;
-		borrow_saved = ((volatile const uint8_t *)KOS_DAT_SYSTEM)[6];
-		kos_map_data6(page);
-		return (uint8_t *)(0xC000u + at);
-	}
-	ipc_borrow_window = 5u;
-	borrow_saved = ((volatile const uint8_t *)KOS_DAT_SYSTEM)[5];
-	kos_map_data5(page);
-	return (uint8_t *)(0xA000u + at);
-}
-
-/** End the borrow and give its window back; a no-op without one. */
-void kos_borrow_release(void)
-{
-	ipc_borrow_drop();
 }
 
 /* --- console, IRQ and event callbacks ------------------------------------ */
@@ -424,7 +318,7 @@ void api_event_post(uint16_t sub)
 {
 	uint8_t bank;
 
-	if (ipc_bulk_open != 0u && ipc_irq_active == 0u) {
+	if (ipc_bulk_owner != 0u && ipc_irq_active == 0u) {
 		return;
 	}
 	bank = kos_event_post_context((uint8_t)(ipc_irq_active ? 1u : 0u));
@@ -435,34 +329,35 @@ void api_event_post(uint16_t sub)
 /* --- font span ------------------------------------------------------------ */
 
 /**
- * Open the font span: map the owner's font extent at system entry 0 and save
- * the prior page. EBUSY in an IRQ handler, for an open span or an owner
- * without a font extent. Fixed execution stays visible throughout.
+ * Open a font span owned by the current request or driver initializer.
+ * EBUSY in an IRQ handler, for an open span or without a font extent.
+ * Save system entry 0 before replacing it. Fixed execution stays visible.
  */
 int16_t api_bulk_map(void)
 {
 	const struct ipc_ep_meta *owner = ipc_owner_meta();
 
-	if (ipc_irq_active | ipc_bulk_open ||
+	if (ipc_irq_active | ipc_bulk_owner ||
 	    owner == (const struct ipc_ep_meta *)0 || owner->bulk != IPC_BULK_FONT) {
 		return -KOS_EBUSY;
 	}
-	ipc_bulk_open = 1u;
+	ipc_bulk_owner = (uint8_t)(ipc_depth + 1u);
 	ipc_bulk_saved = kos_system_page_zero_swap(ipc_font_pages[0]);
 	return 0;
 }
 
 /**
- * If a span is open, restore saved entry 0 before clearing the open flag; a
- * closed span is a no-op. No IRQ state change or failure result.
+ * Restore the current owner's saved system entry 0, then clear ownership.
+ * A closed span, a span at a different request depth and calls from IRQ
+ * handlers are no-ops. No IFF change or failure result.
  */
 void ipc_bulk_unmap(void)
 {
-	if (ipc_bulk_open == 0u) {
+	if (ipc_irq_active != 0u || ipc_bulk_owner != (uint8_t)(ipc_depth + 1u)) {
 		return;
 	}
 	(void)kos_system_page_zero_swap(ipc_bulk_saved);
-	ipc_bulk_open = 0u;
+	ipc_bulk_owner = 0u;
 }
 
 /**

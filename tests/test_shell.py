@@ -298,11 +298,11 @@ class TestShellSplitterRoundTrip(ShellImage):
 
     def test_a_tail_over_the_limit_is_refused(self):
         z, bank = self.load()
-        # 62 + 1 + 62 = 125 bytes fit; one more byte does not.
-        argv = self.stage_argv(bank, ["cmd", "a" * 62, "a" * 62])
-        self.assertEqual(self.serialize(z, bank, argv, 3), 125)
-        self.assertEqual(self.cstring(bank, OUT), "a" * 62 + " " + "a" * 62)
-        argv = self.stage_argv(bank, ["cmd", "a" * 63, "a" * 62])
+        # 61 + 1 + 61 = 123 bytes fit before the two startup channels.
+        argv = self.stage_argv(bank, ["cmd", "a" * 61, "a" * 61])
+        self.assertEqual(self.serialize(z, bank, argv, 3), 123)
+        self.assertEqual(self.cstring(bank, OUT), "a" * 61 + " " + "a" * 61)
+        argv = self.stage_argv(bank, ["cmd", "a" * 62, "a" * 61])
         self.assertEqual(self.serialize(z, bank, argv, 3), -0x02)
 
 

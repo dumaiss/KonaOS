@@ -33,7 +33,7 @@ A successful bind gives an application a cursor or namespace object, not the con
 
 ## Access layers
 
-Raw SDK handles expose FILE/DIR protocol operations. Buffered stdio adds a process-local FILE pool. Readers adapt memory, handles, stdio or resources to seek/read/size callbacks. KRES adds named resource containers above files and can supply readers without changing VFS.
+Raw SDK handles expose FILE protocol operations; path operations and enumeration are syscalls. Buffered stdio adds a process-local FILE pool. Readers adapt memory, handles, stdio or resources to seek/read/size callbacks. KRES adds named resource containers above files and can supply readers without changing VFS.
 
 ### Choosing raw handles, streams and readers
 
@@ -46,7 +46,7 @@ flowchart LR
     Application["Application"] --> Stdio["Buffered stdio"]
     Stdio --> Handle["Raw FILE handle"]
     Application --> Handle
-    Handle --> Call["CALL"]
+    Handle --> Call["Channel call (RST 20h)"]
 ```
 
 A reader is not itself an open file. Copying its callback descriptor copies references, not the underlying cursor or ownership. This lets media and resource libraries share one I/O vocabulary without allocating a separate file context for every asset. It also requires the backing object to remain alive for every reader that uses it.
@@ -59,49 +59,44 @@ StdIO accepts r/w/a byte-stream modes with optional b suffixes; update `+` modes
 
 ### The FILE protocol (type `FILE`)
 
-On a bound file. `payload[0]` of every operation is the instance identity,
-which the nucleus stamps from the handle, so a driver finds its per-file
-state without a table of handles.
+On a bound file, by channel call. The provider is entered with C = the
+instance identity, which the nucleus takes from the handle's channel row,
+so a driver finds its per-file state without a table of handles. A buffer
+is the request's whole buffer: its length is the transfer length.
 
-| op | number | frame | result |
+| op | number | registers and buffer | result |
 |---|---|---|---|
-| `KFILE_OP_READ` | 0 | desc out, offset, length | bytes read (0 at end of file); advances the position |
-| `KFILE_OP_WRITE` | 1 | desc in, offset, length | bytes written; `KOS_EROFS` on a read-only provider |
-| `KFILE_OP_SEEK` | 2 | `arg0` = origin, `payload[1..4]` = signed 32-bit offset | 0; the reply's `payload[1..4]` is the new position |
-| `KFILE_OP_META` | 3 | — | 0; the reply payload is a `struct kfs_stat` |
+| `KFILE_OP_READ` | 0 | OUT buffer | bytes read (0 at end of file); advances the position |
+| `KFILE_OP_WRITE` | 1 | IN buffer | bytes written; `KOS_EROFS` on a read-only provider |
+| `KFILE_OP_SEEK` | 2 | IN buffer of five bytes: the origin (`KFS_SEEK_SET`, `CUR` or `END`), then a signed 32-bit offset, little-endian | 0; reply DE (low) and BC (high) hold the new position |
+| `KFILE_OP_META` | 3 | OUT buffer of 16 bytes | 0; the buffer holds a `struct kfs_stat` |
 | `KFILE_OP_SYNC` | 4 | — | 0 after the flush |
-| `KFILE_OP_TRUNCATE` | 6 | `payload[1..4]` = the new length, little-endian unsigned 32-bit | 0; a length at or past the size is a no-op, a shorter one shrinks the file, drops the driver's cached blocks and clamps a position past the new end to it. `KOS_EROFS` on a read-only provider |
+| `KFILE_OP_PHASES` | 5 | DE = control bits; OUT buffer | measurement builds only (`KOS_IOC_PHASES=1`): a `struct kfile_phases`; otherwise `KOS_EINVAL` |
+| `KFILE_OP_TRUNCATE` | 6 | DE = the new length's low word, HL its high word (unsigned 32-bit) | 0; a length at or past the size is a no-op, a shorter one shrinks the file, drops the driver's cached blocks and clamps a position past the new end to it. `KOS_EROFS` on a read-only provider |
 
-### The filesystem-namespace protocol (type `FS`)
+### Namespace operations
 
-`bind("/fs", 0)` or `bind("/system", 0)` returns a namespace handle for name
-operations. The path below the root (`/GAMES` for `/fs/GAMES`) goes in the
-descriptor. The numbers start at 8 so one dispatch can serve both
-protocols.
+Name operations act on paths, not on an open file, so an application has no handle for them. `mkdir`, `rmdir`, `unlink`, `rename` and `stat` issue the NS_OP syscall (`RST 30h` selector `13h`, [record](abi.md#rst-30h-selector-inventory)) with the operation, the path and, for RENAME, the new path or, for STAT, the `struct kfs_stat` destination. Binding a provider root such as `/fs` is refused with `EISDIR`. The nucleus resolves the path against the current directory and passes the remainder below the provider root (`/GAMES` for `/fs/GAMES`) to the provider. The numbers start at 8 so one provider dispatch can serve both protocols.
 
-| op | number | descriptor | result |
+Between the nucleus and a filesystem provider the operations are nucleus calls (caller A = 80h) with the path in HL, NUL-terminated and starting with `/`, in the [fixed-core workspace](vfs.md#why-the-router-needs-fixed-workspace), which the driver reads in place. A provider serves them only to the nucleus.
+
+| op | number | registers and buffer | result |
 |---|---|---|---|
-| `KFS_OP_MKDIR` | 8 | in: the path | 0 |
-| `KFS_OP_RMDIR` | 9 | in: the path (must be empty) | 0 |
-| `KFS_OP_UNLINK` | 10 | in: the file | 0 |
-| `KFS_OP_RENAME` | 11 | in: the source path, NUL, the target path | 0 |
-| `KFS_OP_STAT` | 12 | in: the path | 0; the reply payload is a `struct kfs_stat` |
+| `KFS_OP_MKDIR` | 8 | HL = the path | 0 |
+| `KFS_OP_RMDIR` | 9 | HL = the path (must be empty) | 0 |
+| `KFS_OP_UNLINK` | 10 | HL = the file | 0 |
+| `KFS_OP_RENAME` | 11 | HL = the source path, DE = the target path | 0 |
+| `KFS_OP_STAT` | 12 | HL = the path; OUT buffer of 16 bytes | 0; the buffer holds a `struct kfs_stat` |
+| `KFS_OP_OPEN` | 13 | HL = the path, DE = `KFS_O_*` flags | the provider instance identity: the provider's `bind` |
+| `KFS_OP_ENUM` | 15 | HL = the path, DE = the cookie; OUT buffer: the caller's entry array | the entry count, with the next cookie in reply DE; `ns_enum` below `/fs` |
 
-Three additional operations belong to the internal nucleus–provider interface.
-OPEN and ENUM pass their paths through the [fixed-core workspace](vfs.md#why-the-router-needs-fixed-workspace)
-instead of a descriptor; CLOSE takes only the provider instance identity:
-
-| op | number | frame | role |
-|---|---|---|---|
-| `KFS_OP_OPEN` | 13 | `payload[0..1]` path address, `payload[2..3]` flags; reply `payload[0]` = instance | the provider's `bind` |
-| `KFS_OP_CLOSE` | 14 | `payload[0]` = instance | the provider's `unbind` |
-| `KFS_OP_ENUM` | 15 | desc out: the caller's entries; `payload[0..1]` path, `payload[2..3]` cookie, `payload[4..5]` byte count | `ns_enum` below `/fs`; replies the next cookie |
+An instance closes on the provider's `KOS_OP_RELEASE` with DE = 0, sent when the last channel naming it goes. Operation 14 is unassigned.
 
 ### A complete read through the external provider
 
 Consider a program displaying an image from `/fs/ART/FRAME.KIM`. The SDK resolves the open through the VFS. IOC-FAT opens the corresponding external object and retains the provider state, while the nucleus records the handle binding. Subsequent reads refer to that binding rather than repeating path traversal.
 
-Suppose the viewer asks for a chunk to be placed in an active DATA zone. The SDK supplies the buffer and byte count to the CALL wrapper. The nucleus captures the current map and creates an OUT descriptor. IOC-FAT determines which file offsets and cached blocks correspond to the request. On a cache hit it can transfer bytes already retained in the canonical IOCFAT cache. On a miss it asks the IOC to issue a controller command and receive the admitted data through the bulk lane. The IOC's FatFs implementation obtains the requested file data from the card.
+Suppose the viewer asks for a chunk to be placed in an active DATA zone. The SDK loads the file's handle, READ, the buffer and an OUT buffer word and makes the channel call. The nucleus checks the handle and captures the buffer's length and physical pages from the working map. IOC-FAT determines which file offsets and cached blocks correspond to the request. On a cache hit it can transfer bytes already retained in the canonical IOCFAT cache. On a miss it asks the IOC to issue a controller command and receive the admitted data through the bulk lane. The IOC's FatFs implementation obtains the requested file data from the card.
 
 ```mermaid
 sequenceDiagram
@@ -111,9 +106,9 @@ sequenceDiagram
     participant FAT as IOC-FAT
     participant IOC as IOC
     App->>SDK: Read into caller buffer
-    SDK->>Kernel: CALL with OUT buffer
-    Kernel->>Kernel: Look up handle and capture caller map
-    Kernel->>FAT: Dispatch read with OUT descriptor
+    SDK->>Kernel: RST 20h: handle, READ, OUT buffer
+    Kernel->>Kernel: Check handle, capture the buffer's pages
+    Kernel->>FAT: Enter handler: READ, instance, request token
     FAT->>FAT: Look up cached blocks
     alt Cache hit
         FAT->>FAT: Use retained bytes
@@ -121,14 +116,14 @@ sequenceDiagram
         FAT->>IOC: Request controller command and data
         IOC-->>FAT: READY and admitted data
     end
-    Note over Kernel,IOC: Transfer through descriptor copy or eligible borrow, as described below
+    Note over Kernel,IOC: Transfer through the token copy or the bulk copy, as described below
     FAT-->>Kernel: Return result count
-    Kernel->>Kernel: Restore caller mapping
+    Kernel->>Kernel: Select the working bank
     Kernel-->>SDK: Result count
     SDK-->>App: Bytes visible in original caller buffer
 ```
 
-The transfer path depends on the actual buffer. Descriptor copies use the caller's captured physical page list and split at page boundaries. A suitable low-memory destination can instead be lent to the driver, avoiding an intermediate copy. A bulk cache hit can use the driver's bulk-copy facility. None of these changes the FILE contract: the caller receives the number of bytes transferred and the provider advances its cursor according to that progress.
+The transfer path depends on where the bytes are. A cache hit is copied from the IOCFAT cache extent to the caller with the bulk copy service; a miss is received into the driver's block and copied out with `kos_copy_out`. Both name the buffer by the request token, use the captured physical pages and split at page boundaries. None of these changes the FILE contract: the caller receives the number of bytes transferred and the provider advances its cursor according to that progress.
 
 This illustrates why both the file layer and the transport layer have separate caches and state. The IOC knows about the in-flight exchange, not the file's semantic position. IOC-FAT knows about file blocks, path records and media identity; it can decide whether an existing block is still usable. The VFS holds the binding and routes the call, but is not a second filesystem cache. A stdio buffer in the application is yet another layer, intended to coalesce the application's own small reads and writes.
 
@@ -191,12 +186,12 @@ A different filesystem driver could satisfy the same FILE/FS contracts with its 
 
 ## Pool and request sizes
 
-Descriptor requests are bounded at 4096 bytes; buffered stdio uses 512-byte blocks. These configured pools can exhaust independently:
+A channel call's buffer is bounded at 4096 bytes; buffered stdio uses 512-byte blocks. These configured pools can exhaust independently:
 
 | Resource | Capacity and scope | Source |
 |---|---|---|
 | Stdio streams | Four FILE slots per process, each with a 512-byte buffer; `fopen` returns `NULL` when all are occupied | [Stdio implementation](../user/sdk/src/stdio.c) |
-| VFS handles | 24 rows system-wide, shared by all processes, including standard handles and suspended parents; handle numbers are process-local | [Process handles and CWD](vfs.md#process-handles-and-cwd) |
+| Channel handles | 24 rows system-wide, shared by all processes, including standard channels and suspended parents; a handle names one row and its generation and is refused to every process but its owner | [Process handles and CWD](vfs.md#process-handles-and-cwd) |
 | IOC-FAT file instances | Four slots shared by clients of the provider (`IOCFAT_FILE_HANDLES`); exhaustion returns `EMFILE` | [IOC-FAT implementation](../drivers/iocfat/iocfat.c) |
 | IOC-FAT directory instances | One provider slot (`IOCFAT_DIR_HANDLES`), used for internal traversal and enumeration, including a parked continuation; this is not a per-process directory allowance | [IOC-FAT implementation](../drivers/iocfat/iocfat.c) |
 

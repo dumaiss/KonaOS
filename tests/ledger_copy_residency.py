@@ -222,9 +222,9 @@ class TraceSpan(BaseSpan):
             self.close_stage(before)
             self.stage = stage
         reads = writes = ()
-        if who[2] in ('_api_call', '_api_bulk_map', '_api_bulk_read', '_api_bulk_write') and pa == self.identity.entry(who, pa):
+        if who[2] in ('_kos_ipc_call', '_api_bulk_map', '_api_bulk_read', '_api_bulk_write') and pa == self.identity.entry(who, pa):
             self.api_entries[who[2]] += 1
-            if who[2] == '_api_call' and self.last_driver is not None and not (interrupt or self.irq_depth):
+            if who[2] == '_kos_ipc_call' and self.last_driver is not None and not (interrupt or self.irq_depth):
                 self.pending_call_from = self.last_driver
         regs = (z.hl, z.de, z.bc)
         if in_driver and not interrupt:
@@ -1444,8 +1444,8 @@ def build_output(board, runner, perf_json=None):
     resid['irq_context_functions_observed'] = dict(irq_seen.most_common(40))
     resid['api_bulk_map_entries'] = sum(r['api_entries'].get('_api_bulk_map', 0) for r in rows)
     resid['api_bulk_entries'] = {k: sum(r['counts'].get(k, 0) for r in rows) for k in
-                                 ('entry:_api_bulk_read', 'entry:_api_bulk_write', 'entry:_api_bulk_copy_out',
-                                  'entry:_api_borrow', 'entry:_api_borrowed')}
+                                 ('entry:_api_bulk_read', 'entry:_api_bulk_write', 'entry:_kos_bulk_copy_out',
+                                  'entry:_kos_borrow', 'entry:_kos_borrow_release')}
     out = dict(format='kos-ledger/2', board=board, perf_check=perf_check,
                identity=dict(revision=perf.command('git', 'rev-parse', 'HEAD'),
                              dirty_status=perf.command('git', 'status', '--short'),

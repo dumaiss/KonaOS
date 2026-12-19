@@ -27,7 +27,9 @@
  * and kos_borrow below, or a forward of a sub-range to a peer
  * (KOS_IPC_BUF_FORWARD).  These and kos_ipc_call are direct calls into the
  * fixed nucleus; the remaining services travel in the driver_api table the
- * init entry receives.
+ * init entry receives. A token is valid only during its request; a later
+ * request at the same depth can reuse the token value. Do not retain it
+ * after return.
  */
 
 #ifndef KONAOS_IPC_H
@@ -166,19 +168,22 @@ int16_t kos_bulk_copy_out(uint16_t token, uint16_t offset, uint16_t bulk,
  * Borrow (DESIGN §4.3): map the caller page that holds offset of the
  * request's buffer into the DATA window the running endpoint does not
  * declare (6, else 5) and return the window address of the range, clamped
- * to that page, with the clamped length in *len.  Returns NULL for a bad
- * token or direction, offset beyond the buffer, inside an IRQ handler, a
- * borrow already live, or an endpoint that declares both DATA windows
- * (which cannot borrow).  The window holds the page until
- * kos_borrow_release or the endpoint's return (the dispatcher forgets the
- * borrow when its request retires); the caller must stop using the address
- * before either.  As for the copies, the caller's stack must not lie in the
- * borrowed window: nothing checks that here.
+ * to that page, with the clamped length in *len. Returns NULL for a bad
+ * token or direction, an empty or out-of-range request, an IRQ handler or
+ * active font span, an outer request's loan, or an endpoint that declares
+ * both DATA windows. A successful new borrow replaces this request's own
+ * loan. A refusal leaves that loan and *len intact.
+ *
+ * The caller owns the borrowed address until replacement, release, or
+ * return. Keep the caller's stack and *len outside the borrowed window.
  */
 uint8_t *kos_borrow(uint16_t token, uint16_t offset, uint16_t length,
 		    uint8_t dir, uint16_t *len);
 
-/** End the live borrow and restore the window it took; no-op without one. */
+/**
+ * In foreground provider context, restore this request's lent DATA window
+ * if it holds a loan. IRQ handlers must leave the foreground loan intact.
+ */
 void kos_borrow_release(void);
 
 /**
@@ -221,8 +226,9 @@ struct driver_api {
 	 * window-6 page (else the manager page).  Invalid source/entry or no
 	 * running endpoint returns EINVAL, occupied source or executive
 	 * refusal EBUSY.  Caller keeps code/context resident; no per-process
-	 * cleanup.  The handler runs in IRQ context: kos_copy_*, kos_borrow,
-	 * kos_bulk_copy_out, the bulk callbacks and kos_ipc_call refuse EBUSY.
+	 * cleanup. In IRQ context kos_copy_*, kos_bulk_copy_out, the bulk
+	 * callbacks and kos_ipc_call refuse EBUSY. kos_borrow returns NULL.
+	 * Do not call the foreground-only kos_borrow_release from the handler.
 	 */
 	int8_t (*irq_claim)(uint8_t source, uint16_t handler,
 			    uint16_t context);
@@ -249,14 +255,16 @@ struct driver_api {
 	 * without a font extent or an already-open span. Caller code and stack
 	 * stay in the driver windows or fixed memory. While the span is open
 	 * the bulk callbacks, kos_bulk_copy_out and kos_borrow refuse, and a
-	 * foreground event_post is ignored. Close it before returning: no
-	 * return path closes a leaked span.
+	 * foreground event_post is ignored. Release the span when finished.
+	 * The dispatcher restores entry 0 if the owning request returns with
+	 * the span still open. Nested returns leave the outer span mapped.
 	 */
 	int16_t (*bulk_map)(void);
 
 	/**
-	 * If a span is open, restore saved entry 0 before clearing the open
-	 * flag; a closed span is a no-op. No IRQ state change or result.
+	 * Restore saved entry 0 and clear the current request or initializer's
+	 * span. Closed spans, spans owned by another request, and IRQ calls are
+	 * no-ops. No IFF change or result.
 	 */
 	void (*bulk_unmap)(void);
 };

@@ -109,8 +109,8 @@ static int load_bios_tail(const char *path)
 	}
 	while (done < BIOS_SIZE) {
 		unsigned int chunk = (unsigned int)(BIOS_SIZE - done);
-		if (chunk > KOS_IPC_DESC_MAX)
-			chunk = KOS_IPC_DESC_MAX;
+		if (chunk > KOS_IPC_BUF_MAX)
+			chunk = KOS_IPC_BUF_MAX;
 		count = read((unsigned int)handle, dst, chunk);
 		if (count <= 0) {
 			(void)close((unsigned int)handle);

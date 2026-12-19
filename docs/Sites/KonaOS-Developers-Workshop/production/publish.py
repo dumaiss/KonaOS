@@ -48,7 +48,7 @@ def section_content(content):
     content = re.sub(r"^@listing (.+)$", listing, content, flags=re.M)
     content = re.sub(r"^@plate (.+)$", lambda m:plate(m[1]), content, flags=re.M)
     if "@errors" in content:
-        rows=(ROOT/"sources/abi.md").read_text().split("### errno values")[1].split("###")[0].strip()
+        rows=(args.checkout/"docs/abi.md").read_text().split("### errno values")[1].split("###")[0].strip()
         content=content.replace("@errors",rows)
     return md.render(content)
 

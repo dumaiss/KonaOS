@@ -82,9 +82,12 @@ KERNEL_INCLUDE_ROOTS = ("kernel", "drivers", "formats", "platform", "boot",
 # What `hello` links: crt0, the shared runtime, the program, the console
 # protocol client with its IPC gate, the argv members, and the
 # printf/string helpers it actually calls.
+# The console wrappers call kos_call directly, so a program that binds
+# nothing links neither the namespace wrappers (ipc) nor their blocks
+# (nsgate).
 HELLO_LIBRARY_MODULES = {
-    "kos_crt0", "kos_runtime", "hello", "args", "console_proto", "ipc",
-    "kos_gate", "kos_ipcgate", "nsgate", "kos_segstart", "printf",
+    "kos_crt0", "kos_runtime", "hello", "args", "console_proto",
+    "kos_gate", "kos_ipcgate", "kos_segstart", "printf",
     "kos_strlen", "utoa", "ultoa", "itoa", "ltoa", "kos_divmod",
 }
 
@@ -323,17 +326,19 @@ class TestHelloExe(unittest.TestCase):
                          self.symbols["s__DATA"][0] - LOAD_BASE)
         self.assertEqual(self.manifest["bss_size"],
                          self.symbols["l__DATA"][0])
-        # The image is the low data, the code and the program's
-        # constants (_RCONST, after the code).
+        # The image is the reserved low data area (up to the code base:
+        # the linked SDK blocks fit inside it), the code and the
+        # program's constants (_RCONST, after the code).
+        low = self.symbols["s__CODE"][0] - LOAD_BASE
+        self.assertLessEqual(self.symbols["l__KOS_SDK_DATA"][0], low)
         self.assertEqual(self.manifest["image_size"],
-                         self.symbols["l__KOS_SDK_DATA"][0] +
-                         self.symbols["l__CODE"][0] +
+                         low + self.symbols["l__CODE"][0] +
                          self.symbols.get("l__RCONST", (0,))[0])
 
     def test_container_validates_and_enters_after_low_data(self):
         fields, geometry = exepack.validate_image(self.image)
-        self.assertEqual(fields["entry_offset"], 0x5D)
-        self.assertEqual(geometry["entry"], LOAD_BASE + 0x5D)
+        self.assertEqual(fields["entry_offset"], 0x2D)
+        self.assertEqual(geometry["entry"], LOAD_BASE + 0x2D)
         self.assertEqual(geometry["image_size"], self.manifest["image_size"])
         self.assertEqual(geometry["stack_base"], STACK_TOP - 256)
         self.assertEqual(self.manifest["stack_size"], 256)
@@ -341,7 +346,7 @@ class TestHelloExe(unittest.TestCase):
     def test_entry_symbol_is_crt0_not_entry_assembly(self):
         self.assertEqual(self.manifest["entry"], "kos_entry")
         self.assertEqual(self.symbols["kos_entry"],
-                         (LOAD_BASE + 0x5D, "kos_crt0"))
+                         (LOAD_BASE + 0x2D, "kos_crt0"))
         # A program never writes entry assembly: no .asm beside the demo.
         for name in os.listdir(os.path.join(ROOT, "user", "helloworld")):
             self.assertFalse(name.endswith(".asm"),
@@ -378,31 +383,27 @@ class TestHelloExe(unittest.TestCase):
                             os.path.join(dirpath, filename)
                             .replace(ROOT + os.sep, "").replace(os.sep, "/"))
         from tests import (residency_p3_c1, residency_p3_c2, residency_p3_c3,
-                           residency_p3_c4, residency_p3_c5)
+                           residency_p3_c5)
         from tools import systemgen
 
         root = Path(ROOT)
+        # Stage 4 (the frame-dispatch composition runner) was retired with
+        # the frame path (IPCS-P5); the remaining stages keep their numbers.
         fixture_specs = {
             module.SPEC.relative_to(root).as_posix(): index
-            for index, module in enumerate((residency_p3_c1, residency_p3_c2, residency_p3_c3,
-                                            residency_p3_c4, residency_p3_c5), 1)
+            for index, module in ((1, residency_p3_c1), (2, residency_p3_c2),
+                                  (3, residency_p3_c3), (5, residency_p3_c5))
         }
         # The native runners expose their named dispatch tables. C3 also
-        # records production paths, and C4's result names come from its replay.
+        # records production paths.
         case_names = (
             residency_p3_c1.CASES, residency_p3_c2.CASES,
             (*residency_p3_c3.CASES, "reset-to-pre-service", "diagnostic-and-rt",
              "nucleus-service-routes", "ipc-ingress-capture", "romfs-exe-launch",
              "production-link-refusals"),
-            ("boot-preparation", "fixed-handler-range", "recovery-binding-and-install",
-             "mixed-recovery-refusal", "wrong-runtime-dependency", "driver-dispatch",
-             "canonical-nested-ioc", "second-data-refusal", "private-copy-and-stack",
-             "private-nested-activation", "live-stack-overlap-refusal",
-             "abandoned-token-unwind", "irq-nmi-restoration",
-             "equivalent-code-timing", "equivalent-combined-timing", "linked-admission"),
         )
         driver_manifests = {}
-        for name in ("ipc", "residency-growth"):
+        for name in ("residency-growth",):
             selection, _ = systemgen.load_system(root / "systems" / (name + ".json"))
             for entry in selection["drivers"]:
                 file = Path(systemgen.find_manifest(str(root), entry))
@@ -414,7 +415,7 @@ class TestHelloExe(unittest.TestCase):
                 systemgen.load_driver(root / path, driver_manifests[path])
             elif path in fixture_specs:
                 index = fixture_specs[path]
-                cases = case_names[index - 1] if index < 5 else ()
+                cases = case_names[index - 1] if index < 4 else ()
                 self._check_residency_fixture(path, json.loads(_read(path)), index, cases)
             else:
                 unexpected.append(path)
@@ -498,11 +499,9 @@ class TestSdkBoundary(unittest.TestCase):
 
     def test_every_program_is_declared_once_by_the_generic_rule(self):
         programs = _declared_programs()
-        # `ipc` and `ipccopy` are the resident-driver acceptance client
-        # and its caller-buffer probe: declared by the same generic rule,
-        # but only the KOS_IPC_SELFTEST configuration builds them.  `ns`
-        # and `nschild` are the namespace acceptance client and the child
-        # it execs (KOS_NS_SELFTEST); `fs_selftest` and `fs_child` are the
+        # `ns` and `nschild` are the namespace acceptance client and the
+        # child it execs (KOS_NS_SELFTEST), `drv` the raw channel client of
+        # every converted driver (systems/drv.json); `fs_selftest` and `fs_child` are the
         # filesystem outcome programs (KOS_FS_SELFTEST); `xmem_selftest`
         # and `xmem_child` are the extended-memory outcome programs
         # (KOS_XMEM_SELFTEST);
@@ -553,14 +552,14 @@ class TestSdkBoundary(unittest.TestCase):
         # `ezlow` are the executable-zone acceptance programs
         # (`tests/test_exec_zones.py`).
         self.assertEqual(sorted(set(name for name, _d, _s, _o in programs)),
-                         ["beat", "devtest", "events",
+                         ["beat", "devtest", "drv", "events",
                           "exe2big", "exe2probe", "exe2seg", "exetest",
                           "ezaccept", "ezdyn", "ezlow", "far_data",
                           "fardemo", "fs_child", "fs_selftest",
                           "gfx_mouse", "gfxtest",
                           "hello",
                           "hwtest", "iobench", "iomix", "iomix_child",
-                          "iostream", "ipc", "ipccopy", "joy",
+                          "iostream", "joy",
                           "kresload", "kresread", "krestest", "monitor",
                           "mouse", "ns",
                           "nschild", "perf_printf", "perf_probe", "persona", "readermap", "readertest",
@@ -588,10 +587,16 @@ class TestSdkBoundary(unittest.TestCase):
         for name, directory, sources, options in _declared_programs():
             if _program_options(options, "NO_CRT0"):
                 continue  # the raw-return child has no C startup at all
-            path = os.path.join(ROOT, directory, sources[0])
+            # The program's own C file: the first source, except that a
+            # raw channel client (ns, drv) lists its RST 20h assembly and
+            # output helper first and its program file last.
+            first = sources[0]
+            if not first.endswith(".c"):
+                first = [source for source in sources
+                         if source.endswith(".c")][-1]
+            path = os.path.join(ROOT, directory, first)
             self.assertIn("kos.h", _quoted_includes(path),
-                          "%s (%s) does not include kos.h"
-                          % (name, sources[0]))
+                          "%s (%s) does not include kos.h" % (name, first))
 
     def test_every_quoted_include_resolves_inside_the_sdk_boundary(self):
         # ZONES= puts the generated zones.h on the program's path (on the
@@ -644,13 +649,14 @@ class TestSdkBoundary(unittest.TestCase):
         # ASM sources see the ABI only (the SDK's asm uses no C header).
         self.assertIn("EXE_ASFLAGS := -I$(EXE_ABI_ROOT)", rule)
 
-    def test_the_one_no_crt0_program_is_the_caller_buffer_probe(self):
+    def test_no_declared_program_drops_the_c_startup(self):
         no_crt0 = [name for name, _d, _s, options in _declared_programs()
                    if _program_options(options, "NO_CRT0")]
-        # `ipccopy` is the caller-buffer probe, which links without the C
-        # startup so that CODEBASE= can lift its code above the
-        # 0100h-02FFh buffer it names as a caller buffer.
-        self.assertEqual(sorted(no_crt0), ["ipccopy"])
+        # The caller-buffer probe `ipccopy` was the one program linked
+        # without the C startup; it was retired with the frame path's
+        # acceptance image (IPCS-P4), so no declared program uses NO_CRT0
+        # now (the option stays in mk/kos.mk).
+        self.assertEqual(sorted(no_crt0), [])
         for name, _d, _s, options in _declared_programs():
             if _program_options(options, "NO_CRT0"):
                 self.assertTrue(_program_options(options, "ENTRY"),

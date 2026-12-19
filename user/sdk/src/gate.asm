@@ -4,6 +4,7 @@
 
 	.globl _exit
 	.globl _getinfo
+	.globl _kos_syscall
 	.globl _reboot
 	.globl _exe_runtime_error
 	.globl _kos_exit_flush
@@ -149,4 +150,31 @@ _getinfo::
 	ld	bc,#6
 	ldir
 	ld	de,#6
+	ret
+
+; ----------------------------------------------------------------------
+; Routine: _kos_syscall
+; Purpose:
+;   int kos_syscall(unsigned char number, void *block): one RST 30h system
+;   call for the SDK's C wrappers (bind, exec, xmem, ...).
+; Entry:
+;   A = selector, DE = argument block, wholly inside 0100h..1FFFh
+;   (sdcccall(1)).
+; Exit:
+;   DE = the primary result (carry clear; never negative for any selector
+;   this ABI defines), or -errno when the gate refused with carry.
+; Clobbers:
+;   AF, HL (DE is the result).  The gate preserves BC, IX and IY.
+; Stack:
+;   Caller stack; the gate switches stacks itself and returns on this one.
+; Mapping:
+;   The block lies in the process's low window; no DAT write here.
+; Interrupts:
+;   No DI/EI here; the gate restores the caller's IFF.
+; ----------------------------------------------------------------------
+_kos_syscall::
+	ex	de,hl
+	rst	0x30
+	jp	c,_exe_runtime_error
+	ex	de,hl
 	ret

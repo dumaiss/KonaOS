@@ -104,7 +104,7 @@ class TestSoundContract(unittest.TestCase):
         self.assertIn("KOS_SOUND_PSG2_PORT", source)
         self.assertIn("KOS_SOUND_PSG3_PORT", source)
         self.assertIn("KOS_SOUND_PSG_CLOCK_HZ", source)
-        self.assertIn("KOS_IPC_PAYLOAD_SIZE", source)
+        self.assertIn("sizeof(struct ksound_info)", source)
 
     def test_every_port_access_is_in_the_one_assembly_file(self):
         source = read(SOUND_IO)
@@ -113,7 +113,7 @@ class TestSoundContract(unittest.TestCase):
         self.assertIn("KOS_SOUND_PSG0_PORT", source)
         self.assertIn("KOS_SOUND_DAC_PORT", source)
         self.assertIn("sound_io_write_sequence", source)
-        self.assertIn("sound_io_call_hl", source)
+        self.assertIn("sound_batch", source)
         # The C half never names a port.
         for text in (read(SOUND_PROTO),):
             self.assertNotIn("0xE0", text)
@@ -131,9 +131,9 @@ class TestSoundContract(unittest.TestCase):
         self.assertIn("KOS_SOUND_TARGET_MAX = KOS_SOUND_DAC_PORT - "
                       "KOS_SOUND_PSG0_PORT", source)
 
-    def test_the_sdk_splits_a_long_sequence_at_the_descriptor_limit(self):
+    def test_the_sdk_splits_a_long_sequence_at_the_buffer_limit(self):
         source = read(SOUND_SDK)
-        self.assertIn("KOS_IPC_DESC_MAX / sizeof(struct ksound_write)",
+        self.assertIn("KOS_IPC_BUF_MAX / sizeof(struct ksound_write)",
                       source)
 
     def test_production_loads_it_before_the_filesystem_provider(self):
@@ -157,7 +157,10 @@ class TestSoundContract(unittest.TestCase):
             low, high = plan["zones"][zone]["range"]
             self.assertLessEqual(low, start)
             self.assertLessEqual(start + size, high)
-        self.assertLessEqual(sum(size for _start, size, _zone in contributions), 513)
+        # 513 B through IPCS-P0; the channel handler (IPCS-P4: the C body
+        # copies the write pairs in through the request token and
+        # batches them) is 611 B.
+        self.assertLessEqual(sum(size for _start, size, _zone in contributions), 611)
 
 
 @require(os.path.exists(SOUND_EXE), "run make")

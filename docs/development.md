@@ -97,7 +97,7 @@ failure, and stops on required-driver failure.
 |---|---|---|
 | Serial console | `console-serial-image` | `build-console-serial-selftest/konaos-console-serial-selftest.bin` |
 | Filesystem scenario | `fs-image` | `build-fs-selftest/konaos-fs-selftest.bin` |
-| IPC scenario | `ipc-image` | `build-ipc-selftest/konaos-ipc-selftest.bin` |
+| Channel-call scenario | `ipc-channel-image` | `build-ipc-channel-test/ipc_channel_test.ihx`, the channel-call core linked alone with two test providers |
 | Namespace scenario | `ns-image` | `build-ns-selftest/konaos-ns-selftest.bin` |
 | XMEM scenario | `xmem-image` | `build-xmem-selftest/konaos-xmem-selftest.bin` |
 | SDK demo | `hello-image` | `build-helloworld/konaos-helloworld.bin` |
@@ -155,7 +155,7 @@ acceptance images. Copy required artifacts/evidence before authorized cleaning.
 
 When measuring, compare an uninstrumented image with a deliberately instrumented
 one and state which path is timed. `phase-image` builds IOC phase instrumentation;
-it does not establish zero observer effect. Include syscall staging, descriptor
+it does not establish zero observer effect. Include syscall staging, buffer
 capture, provider work, return copies, SDK buffering and completion waits in a
 full-path comparison. Compare counters with wall time and real device completion;
 submission/queue acceptance is not completion. Maintain stream refill slack for
@@ -210,7 +210,7 @@ one boundary and follow its callers before editing:
 | Task | Starting points and related contracts |
 |---|---|
 | Reset or launcher | [bootstrap](../boot/start.asm), [main](../kernel/main.c), [boot](boot.md) |
-| Syscall or driver crossing | [gate](../kernel/syscall/entry.asm), [dispatcher](../kernel/syscall.c), [IPC](../kernel/ipc/ipc.c), [ABI](abi.md) |
+| Syscall or driver crossing | [syscall gate](../kernel/syscall/entry.asm), [dispatcher](../kernel/syscall.c), [channel call](../kernel/ipc/ipc_call.asm), [ABI](abi.md) |
 | Process/EXE | [exec](../kernel/process/exec.c), [launch](../kernel/process/launch.asm), [format header](../formats/include/exe.h), [EXE](exe-format.md) |
 | Objects, views and stacks | [XMEM syscalls](../kernel/syscall/xmem.c), [views](../kernel/memory/view.c), [view operations](../kernel/memory/view_ops.asm) |
 | Namespace/files | [router](../kernel/vfs/router.c), [handles](../kernel/vfs/handles.c), [VFS](vfs.md), [files](filesystem.md) |
@@ -221,7 +221,7 @@ one boundary and follow its callers before editing:
 For a syscall change, trace public declaration/record, SDK staging, assembly gate,
 dispatch, kernel service and callers; keep error representation and ownership
 consistent across them. For a handle limit, inspect tag/generation encoding,
-invalid sentinels, narrowing, descriptor tables and every producer/consumer;
+invalid sentinels, narrowing, the channel table and every producer/consumer;
 raising one array bound is insufficient. For VFS changes, exercise routing,
 provider dispatch, short I/O and close/failed-open cleanup. For EXE changes,
 review the format header, host manifest/placer/packer and target loader together,

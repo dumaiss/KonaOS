@@ -14,7 +14,7 @@
 
 ### A packed example, decoded
 
-In the edition build of WINDOW, the header is 40 bytes and the primary payload is 5,707 bytes. A 16-byte segment record follows at file offset 5747. One alignment byte follows the record. Its 38-byte CODE payload starts at file offset 5764 and ends at the 5802-byte file boundary. In memory that CODE starts at 8000h. Seeking to file offset 8000h would take you past the end of the EXE. Its entry offset is 93 decimal, which becomes logical 015Dh after adding the 0100h load base.
+In WINDOW, the 40-byte header records the primary payload length. One 16-byte segment record follows the primary payload. The segment record supplies the CODE payload's file offset and length. The linker places that CODE at logical 8000h. Use the packed offset to read its bytes from a file, and the logical base to interpret its instructions after loading. The default entry offset is 002Dh, which becomes logical 012Dh after adding the 0100h load base.
 
 The first two encoded zone bytes are 4Ah and 8Ch. For 4Ah the low three bits give first page 2, the next three bits give count 1, and use 1 denotes DATA. For 8Ch these fields are 4, 1 and 2, giving a CODE zone at page 4. The other two bytes are zero. The packer checks these intervals against the permanent stack, entry and one another. The recorded page budget for segments is separate from the seven primary pages supplied to the process.
 
@@ -30,13 +30,13 @@ The first two encoded zone bytes are 4Ah and 8Ch. For 4Ah the low three bits giv
 
 | Resource | Edition limit | Consequence |
 | --- | --- | --- |
-| Startup tail | 125 raw bytes | Keep help text in the program. Pass paths to larger inputs. |
+| Startup tail | 123 raw bytes | Keep help text in the program. Pass paths to larger inputs. |
 | Canonical path | 127 bytes excluding terminator | Budget the CWD prefix when accepting a relative name. |
-| One IPC descriptor | 4096 bytes | Split larger requests and advance by actual progress. |
+| One channel-call buffer | 4096 bytes | Split larger requests and advance by actual progress. |
 | Prepared views / activations | 16 / 16 | A closed prepared view still uses a slot until released. |
 | Runtime XMEM | Up to 56 KiB in byte mode or 16 pages in page-unit mode | Check free SRAM, object slots and your own logical extent. |
 | EXE segments | 8 rows, 128 rounded segment pages in the format | Available runtime backing can be smaller. |
-| Open stdio / IOC-FAT files | 4 per process / 2 across the provider | One pack can carry multiple logical resources. |
+| Open stdio / IOC-FAT files | 4 per process / 4 across the provider | One pack can carry multiple logical resources. |
 | Low syscall argument area | 0100h–1FFFh inclusive | The complete record has to fit. |
 | Ordinary caller buffer area | 0100h–DFFFh inclusive | Check the full mathematical extent before narrowing. |
 | KRES records | 512 bytes, 8 catalog entries per record | Used length and reserved capacity are separate. |

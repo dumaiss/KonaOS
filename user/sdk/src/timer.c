@@ -31,40 +31,30 @@ int timer_open(void)
 }
 
 /**
- *  Reject null now; descriptor-free NOW then copy four little-endian payload
- * bytes only after nonnegative result.
+ *  Reject null now; send a buffer-free NOW and store the reply words (low
+ * DE, high BC) only after a nonnegative result.
  * @see user/sdk/include/kos/timer.h for caller contract.
  */
 int timer_now(int handle, uint32_t *now)
 {
-	struct kos_ipc_request req;
+	struct kos_msg msg;
 	int result;
 
 	if (now == (uint32_t *)0) {
 		return -KOS_EINVAL;
 	}
-	req.frame.op = KTIMER_OP_NOW;
-	req.frame.flags = 0u;
-	req.frame.desc = KOS_IPC_DESC_NONE;
-	req.frame.arg0 = 0u;
-	req.frame.arg1 = 0u;
-	req.buffer = (void *)0;
-	req.length = 0u;
-	req.direction = KOS_IPC_DESC_IN;
-	result = call((unsigned char)handle, &req);
+	msg.op = KTIMER_OP_NOW;
+	msg.de = 0u;
+	msg.hl = 0u;
+	msg.word = 0u;
+	result = kos_call((unsigned char)handle, &msg);
 	if (result < 0) {
 		return result;
 	}
-	/* The count is little-endian, the Z80's own order: the four bytes
-	 * are the value (shifting each into place costs SDCC far more). */
-	{
-		uint8_t *out = (uint8_t *)now;
-
-		out[0] = req.frame.payload[0];
-		out[1] = req.frame.payload[1];
-		out[2] = req.frame.payload[2];
-		out[3] = req.frame.payload[3];
-	}
+	/* The count is little-endian, the Z80's own order: the reply's low
+	 * word then its high word are the value. */
+	((uint16_t *)now)[0] = msg.reply_de;
+	((uint16_t *)now)[1] = msg.reply_bc;
 	return 0;
 }
 

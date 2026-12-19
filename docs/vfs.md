@@ -32,9 +32,9 @@ The routing decision consumes the provider prefix. A path below `/fs` is interpr
 
 ## Provider responsibilities
 
-The router selects a provider from the path's root. Device publications associate names with typed endpoints, while grouping nodes make those names discoverable. `/system` files are served by the ROMFS FILE endpoint, an ordinary provider in the loader CODE group whose open records live in that group's DATA. The external filesystem provider owns its own open files and directories. In every case the router opens the object with a nucleus call (`KFS_OP_OPEN`) and records the returned object id in a channel row.
+The router selects a provider from the path's root. Device publications associate names with typed endpoints, while grouping nodes make those names discoverable. `/system` files are served by the ROMFS FILE endpoint, an ordinary provider in the loader CODE group whose open records live in that group's DATA. The external filesystem provider owns its own open files and directories. For files the router sends `KFS_OP_OPEN` and records the returned object id in a channel row. Device leaves supply the endpoint and object from their publication record.
 
-The channel table connects each handle to an owner, an endpoint and an object. After bind, the nucleus is not on the data path: a client's call goes from `RST 20h` straight to the endpoint. The nucleus also keeps each process's CWD, so relative names can be resolved before entering a provider. The sections below follow these bindings from creation to release and explain why routing uses fixed scratch memory across mapped-code calls.
+The channel table connects each handle to an owner, an endpoint and an object. After bind, the fixed channel dispatcher takes calls from `RST 20h` to the endpoint without entering the VFS. The nucleus also keeps each process's CWD, so relative names can be resolved before entering a provider. The sections below follow these bindings from creation to release and explain why routing uses fixed scratch memory across mapped-code calls.
 
 ## Paths and bindings
 
@@ -75,7 +75,7 @@ A namespace operation such as STAT or RENAME, by contrast, operates on a name. I
 | below `/dev` | `ENOTSUP` | `ENOTSUP` |
 | `/` | `ENOENT` | a directory record |
 
-A RENAME from `/fs` to a name outside `/fs` is `EXDEV` before any provider runs. STAT writes its record only on success; the other operations return provider status. Without a filesystem endpoint, `/fs` names are `ENODEV`. The routing is `vfs_ns_op` in the [router](../kernel/vfs/router.c).
+A RENAME from `/fs` to a name outside `/fs` is `EXDEV` before any provider runs. STAT writes its record only on success; the other operations return provider status. Without a filesystem endpoint, `/fs` names are `ENODEV`. Changing the CWD to `/fs` also requires the provider to confirm readable media with STAT on its root. The routing is `vfs_ns_op` in the [router](../kernel/vfs/router.c).
 
 ## Process handles and CWD
 

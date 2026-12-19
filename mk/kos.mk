@@ -31,7 +31,7 @@
 #   NO_CRT0=1           do not link crt0; ENTRY names the program's own
 #                       entry object (used by the raw-return test child)
 #   LOWBASE=ADDR        SDK gate-visible data base (0x0100)
-#   CODEBASE=ADDR       program code base (0x015D)
+#   CODEBASE=ADDR       program code base (0x012D)
 #   SEGMENTS=FILE       JSON list of EXE v2 auxiliary segment
 #                       declarations (id/kind/input or area/bss_size); FILE
 #                       is a prerequisite and its payload `input` names
@@ -183,10 +183,10 @@ EXE_HEADERS := $(wildcard $(EXE_ABI_ROOT)/kos/*.h) $(wildcard $(KOS_INCLUDE)/*.h
 EXE_ASFLAGS := -I$(EXE_ABI_ROOT)
 
 # The program code base the ordinary layout uses: the SDK's gate-visible
-# data area (93 bytes at LOWBASE) plus the low window base.  A program
+# data area (45 bytes at LOWBASE) plus the low window base.  A program
 # that reserves a caller buffer or links a larger SDK data area passes
 # CODEBASE explicitly.
-EXE_DEFAULT_CODEBASE := 0x015D
+EXE_DEFAULT_CODEBASE := 0x012D
 
 # $(call exe_program,NAME,DIR,SOURCES,[OPT=VALUE ...]): at most ten options
 define exe_program
@@ -226,9 +226,9 @@ $(1)_SEGARGSRC := $$($(1)_SEGMENTS)
 $(1)_SEGMENTSARG := $$(if $$($(1)_SEGARGSRC), --segments $$($(1)_SEGARGSRC),)
 $(1)_SEGMENTSDEP := $$(if $$($(1)_SEGARGSRC), $$($(1)_SEGARGSRC),)
 $(1)_ENTRY  := $$(if $$(filter ENTRY=%,$$($(1)_OPTS)),$$(patsubst ENTRY=%,%,$$(filter ENTRY=%,$$($(1)_OPTS))),kos_entry)
-# The fixed SDK area is 93 bytes (_KOS_SDK_DATA in runtime.asm and the
-# gate blocks), so the ordinary layout reserves 0100h-015Ch and starts
-# code at 015Dh.  A program that reserves a caller buffer supplies both
+# The fixed SDK area is 45 bytes (_KOS_SDK_DATA in runtime.asm and the
+# gate blocks), so the ordinary layout reserves 0100h-012Ch and starts
+# code at 012Dh.  A program that reserves a caller buffer supplies both
 # bases explicitly.
 $(1)_LOWBASE := $$(if $$(filter LOWBASE=%,$$($(1)_OPTS)),$$(patsubst LOWBASE=%,%,$$(filter LOWBASE=%,$$($(1)_OPTS))),0x0100)
 $(1)_CODEBASE := $$(if $$(filter CODEBASE=%,$$($(1)_OPTS)),$$(patsubst CODEBASE=%,%,$$(filter CODEBASE=%,$$($(1)_OPTS))),$$(EXE_DEFAULT_CODEBASE))

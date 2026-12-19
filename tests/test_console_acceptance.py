@@ -49,9 +49,9 @@ import romfspack  # noqa: E402
 # The packed monitor artifact (pinned by user/monitor/ and the tooling
 # tests; the store must deliver these exact bytes).  The identity moves
 # with every relink of the monitor or of the libkos members it links.
-MONITOR_SIZE = 5811
+MONITOR_SIZE = 5636
 MONITOR_SHA256 = (
-    "06a1fe7602e791b2a18ec736f3f101bc21fc68865d684953c309b8862cfe3d10")
+    "369e127cd085463534cf7c3c9ebbfea715acbcb673ab0bac763bf03bf4b90dbe")
 
 # The monitor's visible rows, decoded from the V9958 trace.
 PROMPT = "Z80> "

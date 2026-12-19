@@ -1,6 +1,6 @@
 ; -----------------------------------------------------------------------------
 ; KonaOS channel call: the RST 20h user gate, the fixed dispatcher, nested
-; (peer) calls and the provider's buffer copy.
+; (peer) calls, and the provider's buffer copy and borrow.
 ;
 ; A program calls a bound channel with RST 20h and a register message:
 ;
@@ -43,6 +43,8 @@
 	.module ipc_call
 	.include "hardware.inc"
 	.include "memory.inc"
+	.include "map_ops.inc"
+	.include "kernel/runtime/fastcopy.inc"
 	.include "kernel/ipc/ipc_call.inc"
 
 	.globl kos_call_entry, kos_call_selected, kos_call_exit
@@ -54,7 +56,7 @@
 	.globl ipc_call_begin, ipc_call_end
 	.globl ipc_ep, ipc_chan, ipc_desc, ipc_owner, ipc_tables_end
 	.globl _ipc_ep, _ipc_chan, _ipc_core_init
-	.globl _kos_ipc_call, _kos_ipc_call_pages, _kos_copy, _kos_map_code
+	.globl _kos_ipc_call, _kos_ipc_call_pages, _kos_map_code
 	.globl _kos_copy_in, _kos_copy_out, _ipc_request_slot
 	.globl _kos_map_data5, _kos_map_data6, kos_c_enter, kos_c_leave
 	.globl _ipc_owner, _ipc_depth
@@ -64,7 +66,8 @@
 	.globl kos_gate_result_hl, kos_gate_result_a, kos_gate_result_c
 	.globl kos_driver_stack_top, __kos_mode_fault
 	.globl _process_running_pid, _ipc_irq_active
-	.globl _ipc_borrow_window, _ipc_borrow_index
+	.globl _kos_borrow, _kos_borrow_release
+	.globl _ipc_bulk_owner, _ipc_bulk_unmap
 	.globl sr_map_code, sr_map_data5, sr_map_data6
 
 ; ---- page zero: the RST 20h vector --------------------------------------------
@@ -156,9 +159,7 @@ kos_call_entry::
 	ld	sp,#kos_gate_stack_top
 	exx
 	ld	a,#KOS_DAT_CTL_SYSTEM
-	ld	(KOS_DAT_CONTROL),a
-	ld	bc,#KOS_DAT_CONTROL_PORT
-	out	(c),a
+	KOS_DAT_SELECT			; mirror first, then the OUT
 kos_call_selected::			; marker: the system bank is selected
 	jp	ipc_user_call
 
@@ -186,9 +187,7 @@ kos_call_selected::			; marker: the system bank is selected
 kos_call_exit::
 	exx
 	ld	a,#KOS_DAT_CTL_WORKING
-	ld	(KOS_DAT_CONTROL),a
-	ld	bc,#KOS_DAT_CONTROL_PORT
-	out	(c),a
+	KOS_DAT_SELECT
 	exx
 	jp	kos_gate_exit_tail
 
@@ -523,20 +522,32 @@ ad_full:
 ;   IRQs masked, depth >= 1.
 ; Exit:
 ;   Depth - 1; the busy count of the endpoint that owned the request - 1;
-;   a borrow the request still records (kos_borrow, ipc.c) is forgotten:
-;   ipc_borrow_window = 0 when the new depth is the borrow's index.
+;   the returning request's font span is closed and any borrow still
+;   recorded for that request is forgotten. Outer spans and borrows survive.
 ; Clobbers:
-;   AF.  BC, DE, HL preserved.
+;   AF. BC, DE, HL, IX and IY preserved.
 ; Stack:
-;   Two bytes.
+;   Two bytes. Closing a span adds eight bytes plus the unmap call.
 ; Mapping:
-;   None; the caller restores or keeps windows 3-6.
+;   Restore system entry 0 if the retiring request held a font span.
+;   The caller restores or keeps windows 3-6.
 ; Interrupts:
-;   Masked; no change.
+;   Masked throughout.
+; Implementation walkthrough:
+;   1. Close the font span while the request still owns its live depth.
+;   2. Retire the depth, forget its data borrow and decrement its owner's
+;      busy count. The outer request keeps its ownership and mapping.
 ; ----------------------------------------------------------------------
 ipc_retire::
+	; Phase 1: a span can only be closed by its owning live request.
 	push	hl
 	ld	hl,#ipc_depth
+	ld	a,(_ipc_bulk_owner)
+	dec	a
+	cp	(hl)
+	jr	z,rt_close_span
+rt_depth:
+	; Phase 2: retire the request and forget only its own borrow.
 	dec	(hl)
 	ld	a,(_ipc_borrow_window)
 	or	a
@@ -563,6 +574,18 @@ rt_borrow:
 	xor	a
 	ld	(_ipc_borrow_window),a	; the request that borrowed returned
 	jr	rt_kept
+rt_close_span:
+	push	bc
+	push	de
+	push	ix
+	push	iy
+	call	_ipc_bulk_unmap
+	pop	iy
+	pop	ix
+	pop	de
+	pop	bc
+	ld	hl,#ipc_depth
+	jr	rt_depth
 
 ; ----------------------------------------------------------------------
 ; Routine: ipc_dispatch_user
@@ -1210,7 +1233,7 @@ tk_bad:
 ;   3. Choose the borrowed window so the provider range lies outside it;
 ;      refuse when the caller's stack lies inside it.
 ;   4. Per chunk (to the end of the caller's logical page): pick page0 or
-;      page1 by the chunk's logical page, borrow the window, LDIR, give
+;      page1 by the chunk's logical page, borrow the window, move and give
 ;      the window back.
 ; ----------------------------------------------------------------------
 kos_copy_in::
@@ -1354,7 +1377,18 @@ cy_mapped:
 	jr	z,ipc_copy_move
 	ex	de,hl			; OUT: provider to caller
 ipc_copy_move::				; marker: the move with the window borrowed
+	ld	a,b
+	or	a
+	jr	nz,cy_fast
+	ld	a,c
+	cp	#64
+	jr	c,cy_short
+cy_fast:
+	KOS_FASTCOPY
+	jr	cy_moved
+cy_short:
 	ldir
+cy_moved:
 	ld	a,(cp_dir)
 	cp	#IPC_DIR_IN
 	jr	z,cy_prov_in
@@ -1393,6 +1427,236 @@ cy_busy:
 	pop	af
 	ld	a,#IPC_EBUSY
 	scf
+	ret
+
+; ----------------------------------------------------------------------
+; Routine: _kos_borrow
+; Purpose:
+;   Lend a caller page through an undeclared provider DATA window. Bound
+;   the run by both the captured descriptor and the page.
+; Entry:
+;   SDCC call(1): HL token, DE offset, then length (word), direction
+;   (byte) and run-length output pointer (word) on the stack. System bank,
+;   provider stack and output pointer outside the lent DATA window. Any IFF.
+; Exit:
+;   DE = borrowed address and *len = run. DE = 0 on refusal, with *len and
+;   any existing loan untouched. The callee removes the five stack bytes.
+; Clobbers:
+;   AF, BC, HL. IX, IY and alternate registers preserved.
+; Stack:
+;   Saves IX, IY and up to four words, plus called routines' return words.
+; Mapping / Interrupts:
+;   DATA6 if undeclared, else undeclared DATA5. Registered comparing writers
+;   change DAT with IFF unchanged. IRQ context refuses. The IRQ trampoline
+;   restores the interrupted map or completes its pending writer.
+; Implementation walkthrough:
+;   1. Check context, owner, token, direction and extent.
+;   2. Choose the undeclared window and resolve the page and run within it.
+;      Only after validation release this request's previous loan.
+;   3. Write the run, save the displaced page and owner, map the page and
+;      return its window address.
+; ----------------------------------------------------------------------
+BORROW_LENGTH = 6
+BORROW_DIR    = 8
+BORROW_RUN    = 9
+_kos_borrow::
+	push	ix
+	push	iy
+	ld	iy,#0
+	add	iy,sp
+	push	hl
+	pop	ix			; token for ipc_token
+
+	; Phase 1: context, owner, direction and extent.
+	ld	hl,#_ipc_bulk_owner
+	ld	a,(_ipc_irq_active)
+	or	(hl)
+	jp	nz,br_bad
+	ld	a,(_ipc_borrow_window)
+	or	a
+	jr	z,br_token
+	ld	a,(_ipc_borrow_index)
+	inc	a
+	ld	hl,#ipc_depth
+	cp	(hl)
+	jp	c,br_bad		; an outer request holds the window
+br_token:
+	call	ipc_token
+	jp	c,br_bad
+	push	hl
+	pop	ix			; validated descriptor
+	ld	a,BORROW_DIR(iy)
+	or	a
+	jp	z,br_bad
+	ld	c,a
+	and	IPC_SLOT_DIR(ix)
+	cp	c
+	jp	nz,br_bad
+	ld	c,BORROW_LENGTH(iy)
+	ld	b,BORROW_LENGTH + 1(iy)
+	ld	a,b
+	or	c
+	jp	z,br_bad
+	ld	l,IPC_SLOT_LENGTH(ix)
+	ld	h,IPC_SLOT_LENGTH + 1(ix)
+	sbc	hl,de			; extent - offset, carry clear from OR
+	jp	c,br_bad
+	jp	z,br_bad
+	sbc	hl,bc
+	jr	nc,br_extent_fit
+	add	hl,bc
+	ld	b,h
+	ld	c,l
+br_extent_fit:
+	; Phase 2: choose the provider's undeclared DATA window.
+	ld	a,(ipc_depth)
+	dec	a
+	add	a,#<ipc_owner
+	ld	l,a
+	ld	h,#>ipc_owner
+	ld	a,(hl)
+	add	a,a
+	add	a,a
+	add	a,a
+	add	a,#<ipc_ep + IPC_EP_DATA6
+	ld	l,a
+	ld	h,#>ipc_ep
+	ld	a,(hl)
+	or	a
+	ld	a,#6
+	jr	z,br_window
+	dec	l			; IPC_EP_DATA5
+	ld	a,(hl)
+	or	a
+	jp	nz,br_bad
+	ld	a,#5
+br_window:
+	push	af			; selected window
+
+	ld	l,IPC_SLOT_ADDR(ix)
+	ld	h,IPC_SLOT_ADDR + 1(ix)
+	add	hl,de
+	ld	a,h
+	xor	IPC_SLOT_ADDR + 1(ix)
+	and	#0xE0
+	ld	d,IPC_SLOT_PAGE0(ix)
+	jr	z,br_page
+	ld	d,IPC_SLOT_PAGE1(ix)
+br_page:
+	ld	a,h
+	and	#0x1F
+	ld	h,a
+	ld	a,d			; caller physical page
+	ex	de,hl			; DE = in-page offset
+	ld	hl,#KOS_DAT_PAGE_SIZE
+	or	a
+	sbc	hl,de			; room in the caller page
+	sbc	hl,bc
+	jr	nc,br_page_fit
+	add	hl,bc
+	ld	b,h
+	ld	c,l
+br_page_fit:
+	push	af			; caller page
+	ld	a,(_ipc_borrow_window)
+	or	a
+	jr	z,br_restored
+	push	bc
+	push	de
+	call	_kos_borrow_release
+	pop	de
+	pop	bc
+br_restored:
+	pop	af
+	pop	hl			; H = selected window
+	ld	l,a			; L = caller physical page
+	push	hl
+
+	; Phase 3: output the run length and save the exact displaced page.
+	ld	l,BORROW_RUN(iy)
+	ld	h,BORROW_RUN + 1(iy)
+	ld	(hl),c
+	inc	hl
+	ld	(hl),b
+	pop	bc			; B = window, C = caller page
+	ld	a,(ipc_depth)
+	dec	a
+	ld	(_ipc_borrow_index),a
+	ld	a,b
+	add	a,#<KOS_DAT_SYSTEM
+	ld	l,a
+	ld	h,#>KOS_DAT_SYSTEM
+	ld	a,(hl)
+	ld	(borrow_saved),a
+	ld	a,b
+	ld	(_ipc_borrow_window),a
+	rrca
+	rrca
+	rrca
+	or	d
+	ld	d,a			; DE = window address of the run
+	push	de
+	ld	e,c
+	ld	a,b
+	cp	#6
+	jr	z,br_map6
+	call	sr_map_data5
+	jr	br_mapped
+br_map6:
+	call	sr_map_data6
+br_mapped:
+	pop	de
+	jr	br_return
+br_bad:
+	ld	de,#0
+br_return:
+	pop	iy
+	pop	ix
+	pop	hl			; return address
+	pop	bc
+	pop	bc
+	inc	sp			; remove length, direction, output pointer
+	jp	(hl)
+
+; ----------------------------------------------------------------------
+; Routine: _kos_borrow_release
+; Purpose:
+;   Restore the displaced DATA page and end the current request's loan.
+; Entry:
+;   System bank, provider stack outside the borrowed window, any IFF.
+; Exit:
+;   Restores and clears an owned loan. Leaves an outer loan live. No result.
+; Clobbers:
+;   AF, BC, HL, E.
+; Stack / Mapping / Interrupts:
+;   Writer return word only. The registered writers restore the mirror
+;   and DAT entry with IFF unchanged.
+; Implementation walkthrough:
+;   1. Confirm ownership of the live loan.
+;   2. Restore the saved page and then clear the loan record.
+; ----------------------------------------------------------------------
+_kos_borrow_release::
+	ld	a,(_ipc_borrow_window)
+	or	a
+	ret	z
+	ld	b,a
+	ld	a,(_ipc_borrow_index)
+	inc	a
+	ld	hl,#ipc_depth
+	cp	(hl)
+	ret	nz
+	ld	hl,#borrow_saved
+	ld	e,(hl)
+	ld	a,b
+	cp	#6
+	jr	z,br_restore6
+	call	sr_map_data5
+	jr	br_released
+br_restore6:
+	call	sr_map_data6
+br_released:
+	xor	a
+	ld	(_ipc_borrow_window),a
 	ret
 
 ipc_call_end::
@@ -1486,58 +1750,6 @@ ic_load:
 	pop	iy
 	pop	hl
 	ret
-
-; ----------------------------------------------------------------------
-; Routine: _kos_copy
-; Purpose:
-;   SDCC adapter for ipc_copy: int16_t kos_copy(uint8_t dir, uint16_t
-;   provider, uint16_t offset, uint16_t length, uint16_t token).
-; Entry:
-;   A = IPC_DIR_IN (caller buffer to provider) or IPC_DIR_OUT, DE =
-;   provider address, then offset, length and the request token on the
-;   stack (sdcccall(1); the callee removes them).  A provider running for
-;   that request.
-; Exit:
-;   DE = bytes copied, or -errno (ipc_copy's refusals).
-; Clobbers:
-;   AF, BC, HL.  IX and IY preserved.
-; Stack:
-;   Removes its six argument bytes.
-; Mapping / Interrupts:
-;   As ipc_copy: one borrowed data window, restored.
-; ----------------------------------------------------------------------
-_kos_copy::
-	push	ix			; IX, return, offset, length, token
-	ld	ix,#0
-	add	ix,sp
-	ld	l,6(ix)
-	ld	h,7(ix)
-	push	hl			; length
-	ld	l,4(ix)
-	ld	h,5(ix)
-	push	hl			; offset
-	ld	l,8(ix)
-	ld	h,9(ix)
-	push	hl			; token
-	ex	de,hl			; HL = provider address
-	pop	ix			; IX = token
-	pop	de			; DE = offset
-	pop	bc			; BC = length; A = direction throughout
-	call	ipc_copy
-	pop	ix
-	jr	c,kc_refused
-	ex	de,hl
-	jr	kc_drop
-kc_refused:
-	neg
-	ld	e,a
-	ld	d,#0xFF
-kc_drop:
-	pop	hl			; return address
-	pop	bc			; offset, length, token: the callee's
-	pop	bc
-	pop	bc
-	jp	(hl)
 
 ; ----------------------------------------------------------------------
 ; Routine: _kos_map_code
@@ -1844,3 +2056,8 @@ cp_total:	.ds	2
 cp_chunk:	.ds	2
 cp_caller:	.ds	2
 cp_slot:	.ds	2
+; The single DATA-window loan. A retiring owner clears the window; on
+; peer return the activation frame restores the caller's exact windows.
+_ipc_borrow_window::	.ds	1	; 0 = no loan, otherwise 5 or 6
+_ipc_borrow_index::	.ds	1	; owning request index
+borrow_saved:		.ds	1	; displaced system DATA page

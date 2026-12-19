@@ -11,8 +11,8 @@ Two families:
   is refused without the exclusive hold and answered with it; each mode
   leaves the peer's registers, the clear's HMMV and its VRAM result as
   the backend promises; no VIDEO dispatch happens between gfx_open and
-  gfx_close (the endpoint's dispatch entry is watched and the frame op
-  read from HL); and the console is restored after the key - also when
+  gfx_close (the endpoint's dispatch entry is watched and the op read
+  from B); and the console is restored after the key - also when
   the program exits without gfx_close (the kernel's handle release).
 
 The image package adds: the streaming upload (four rectangles in chunk
@@ -519,12 +519,12 @@ class GfxReplay(HwtestReplay):
                    if start <= before and after <= end)
 
     def run_recording(self, z, ops, until, limit=EXEC_BUDGET):
-        """Step with the video dispatch entry watched (HL = the frame,
-        the sdcccall(0) argument), recording the op of every hit, until
+        """Step with the video dispatch entry watched (the endpoint's shim,
+        entered with B = the op), recording the op of every hit, until
         `until(z)` is true."""
         for step in range(limit):
             if z.pc == self.dispatch and self.driver_here(z, self.dispatch, "driver_ui"):
-                ops.append(z.rd(z.hl))
+                ops.append(z.b)
             self.feed(z)
             self.step(z)
             if step % 0x1FF == 0:

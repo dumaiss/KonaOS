@@ -68,5 +68,5 @@ int run(const char *path, const char *args)
 	kos_scratch.exec.length = n;
 	kos_scratch.exec.args = (unsigned int)args;
 	kos_scratch.exec.args_length = an;
-	return kos_ipc_raw(KOS_SYSCALL_EXEC, &kos_scratch.exec);
+	return kos_syscall(KOS_SYSCALL_EXEC, &kos_scratch.exec);
 }

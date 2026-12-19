@@ -18,6 +18,6 @@ int personality(const struct kos_personality_page *pages, unsigned char count,
 	kos_scratch.personality.count = count;
 	kos_scratch.personality.reserved = 0u;
 	kos_scratch.personality.entry = entry;
-	return kos_ipc_raw(KOS_SYSCALL_PERSONALITY,
+	return kos_syscall(KOS_SYSCALL_PERSONALITY,
 			   &kos_scratch.personality);
 }

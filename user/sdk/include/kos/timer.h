@@ -16,8 +16,8 @@
 int timer_open(void);
 
 /**
- * Reject null now; descriptor-free NOW then copy four little-endian payload
- * bytes only after nonnegative result. Return0 or negative error. Borrowed
+ * Reject null now; send a buffer-free NOW and store the 32-bit count from the
+ * reply words only after a nonnegative result. Return0 or negative error. Borrowed
  * writable output and live timer handle required; driver snapshot can lag a
  * pending IRQ.
  */

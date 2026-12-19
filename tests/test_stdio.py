@@ -139,7 +139,7 @@ class SdkProbe:
         self.write("probe.lk", "\n".join([
             "-n", "-m", "-w",
             "-i " + self.path("probe.ihx"),
-            "-b _CODE = 0x015D",
+            "-b _CODE = 0x012D",
         ] + objects + ["-e", ""]))
         _run([SDLDZ80, "-f", "probe.lk"], cwd=self.tmp)
         with open(self.path("probe.map")) as handle:
@@ -251,39 +251,41 @@ static void reset_traffic(void)
 	fail_write = 0u;
 }
 
-int call(unsigned char handle, struct kos_ipc_request *req)
+int kos_call(unsigned char handle, struct kos_msg *msg)
 {
 	unsigned int i;
+	unsigned int length = msg->word & KOS_IPC_BUF_LENGTH_MASK;
 
 	(void)handle;
-	if (req->frame.op == KCONSOLE_OP_WRITE) {
+	msg->refused = 0u;
+	if (msg->op == KCONSOLE_OP_WRITE) {
 		ops[op_count].op = 'W';
-		ops[op_count].len = req->length;
+		ops[op_count].len = length;
 		++op_count;
 		if (fail_write) {
 			fail_write = 0u;
 			return -KOS_EIO;
 		}
-		for (i = 0u; i < req->length; ++i) {
-			probe_text[text_len++] = ((const char *)req->buffer)[i];
+		for (i = 0u; i < length; ++i) {
+			probe_text[text_len++] = ((const char *)msg->buffer)[i];
 		}
-		return (int)req->length;
+		return (int)length;
 	}
-	if (req->frame.op == KCONSOLE_OP_READ) {
+	if (msg->op == KCONSOLE_OP_READ) {
 		ops[op_count].op = 'R';
-		ops[op_count].len = req->length;
+		ops[op_count].len = length;
 		++op_count;
 		if (read_queued == 0u) {
 			return 0;
 		}
-		((char *)req->buffer)[0] = (char)read_queue[0];
+		((char *)msg->buffer)[0] = (char)read_queue[0];
 		for (i = 1u; i < read_queued; ++i) {
 			read_queue[i - 1u] = read_queue[i];
 		}
 		--read_queued;
 		return 1;
 	}
-	if (req->frame.op == KCONSOLE_OP_POLL) {
+	if (msg->op == KCONSOLE_OP_POLL) {
 		ops[op_count].op = 'P';
 		ops[op_count].len = 0u;
 		++op_count;

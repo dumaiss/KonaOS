@@ -32,7 +32,7 @@
 ;   ioc_io_wait_ready     0 = COMMAND_READY seen, 1 = bounded timeout
 ;   ioc_io_tx             0 = packet + trailers sent, RTS released, RX
 ;                            armed; 1 = byte timeout (RTS released)
-;   ioc_io_rx             0 = raw frame captured; 1 = no first byte;
+;   ioc_io_rx             0 = raw frame captured; 1 = offer/ack timeout;
 ;                         2 = marker-scan byte timeout; 3 = scan budget
 ;                            exhausted; 4 = body byte timeout;
 ;                         5 = declared length out of range
@@ -489,7 +489,7 @@ ioc_tx_fail:
 ; Entry:
 ;   HL io block with writable raw-frame capacity/resume token.
 ; Exit:
-;   A0 captured,1 no first byte,2 scan-byte timeout,3 scan exhaustion,4
+;   A0 captured,1 offer/ACK timeout,2 scan-byte timeout,3 scan exhaustion,4
 ;   body timeout,5 declared length invalid; partial frame remains.
 ; Clobbers:
 ;   AF/BC/DE/HL and callback caller-saved registers may change; no
@@ -510,15 +510,15 @@ ioc_tx_fail:
 ;     wire frame LEN_LO LEN_HI TYPE SEQ STATUS DATA... CRC_HI CRC_LO.
 ;     Entered with interrupts masked; uses io->resume to restore them (when
 ;     the transaction entered enabled) for the long MCU wait, masks again
-;     at the first receive-ready indication, and always returns masked.
+;     before granting reply clocks, and always returns masked.
 ;     The receiver stays enabled throughout; no channel reset, no disable.
-;     Out: A = 0 captured, 1/2/4 byte-wait timeouts, 3 scan exhausted,
+;     Out: A = 0 captured, 1/2/4 handshake or byte timeouts, 3 scan exhausted,
 ;     5 declared length out of range.  Clobbers AF, BC, DE.
 ;
 ;   Implementation walkthrough:
 ;     1. Discard stale receive bytes before waiting for new command reply.
-;     2. Permit long wait only under saved entry resume policy, then DI
-;     before consuming.
+;     2. Wait for the offer under the entry IRQ policy, then DI before
+;     asserting the reply grant.
 ;     3. Bound marker search before trusting declared length.
 ;     4. Capture bounded header/body/trailer; return distinct timeout/shape
 ;     outcomes.
@@ -555,33 +555,47 @@ ioc_rx_drained:
 	ld	a,#KOS_IOC_WR0_RESET_ERROR
 	out	(KOS_SIO1B_CTRL),a
 
-	; Restore interrupts for the potentially long MCU reply wait when
-	; the transaction entered with them enabled.
+	; Phase 2: processing can take seconds. No clocks until our grant.
+	; Preserve the caller's IFF policy during the bounded /DCDB wait.
 	pop	af
+	push	hl
 	or	a
-	jr	z,ioc_rx_wait_first
+	jr	z,ioc_rx_offer
 	ei
-	; Phase 2 — Permit long wait only under saved entry resume policy, then DI
-	; before consuming.
-ioc_rx_wait_first:
-	ld	b,#KOS_IOC_CMD_BYTE_OUTER
-ioc_rx_wait_outer:
-	ld	de,#KOS_IOC_CMD_BYTE_TIMEOUT
-ioc_rx_wait:
-	in	a,(KOS_SIO1B_CTRL)
-	and	#KOS_SIO_RR0_RX_AVAILABLE
-	jr	nz,ioc_rx_streaming
-	dec	de
-	ld	a,d
-	or	e
-	jr	nz,ioc_rx_wait
-	djnz	ioc_rx_wait_outer
+ioc_rx_offer:
+	call	_ioc_io_wait_ready
 	di
-	ld	a,#1
+	pop	hl
+	or	a
+	ret	nz
+
+	; A second /RTSB assertion with TX disabled grants this reply.
+	; Wait for /DCDB to drop, then release even on failure. The PIC
+	; starts its reply guard only after seeing that release. NMI stays
+	; live. Never use the long controller timeout with IRQs masked here.
+	ld	a,#5
+	out	(KOS_SIO1B_CTRL),a
+	ld	a,#2
+	out	(KOS_SIO1B_CTRL),a
+	ld	b,#IOC_BYTE_POLLS
+ioc_rx_ack:
+	ld	a,#KOS_IOC_WR0_RESET_EXT_STATUS
+	out	(KOS_SIO1B_CTRL),a
+	in	a,(KOS_SIO1B_CTRL)
+	and	#KOS_IOC_CMD_READY_MASK
+	jr	z,ioc_rx_release
+	djnz	ioc_rx_ack
+ioc_rx_release:
+	ld	a,#5
+	out	(KOS_SIO1B_CTRL),a
+	xor	a
+	out	(KOS_SIO1B_CTRL),a
+	ld	a,b
+	or	a
+	jr	nz,ioc_rx_streaming
+	inc	a
 	ret
 ioc_rx_streaming:
-	di
-
 	; Bounded search for the complete A5 5A marker.  The previous
 	; reply's trailing FFh can become FIFO-visible only under these
 	; clocks, so the marker - not byte zero - defines the frame start.
@@ -824,7 +838,7 @@ ioc_crc_byte:
 ;     guard, the sequence, the bulk admission and the DONE interlock.
 ;     struct ioc_exchange {
 ;         uint8_t  type;     0     request TYPE
-;         uint8_t  status;   1     request STATUS
+;         uint8_t  status;   1     reserved, wire STATUS set here
 ;         uint8_t  length;   2     request DATA length,
 ;   0..KOS_IOC_CMD_MAX_DATA
 ;         const uint8_t *data; 3..4 request DATA
@@ -881,7 +895,7 @@ _ioc_io_exchange::
 	inc	de
 	ld	hl,(_ioc_x_block)
 	inc	hl
-	ld	a,(hl)			; status
+	ld	a,#0x80			; request STATUS: explicit reply grant
 	ld	(de),a
 	inc	de
 	inc	hl

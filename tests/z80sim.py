@@ -28,7 +28,9 @@ class IocCommandPeer:
       - RR0 status: RX-available, TX-empty, /DCDB COMMAND_READY and the
         /CTSB HID doorbell;
       - /RTSB as the held "unacknowledged request" level (WR5 bit 1),
-        with preload-vs-underrun detection on the capture window;
+        with preload-vs-underrun detection on the capture window. For STATUS
+        80h, /DCDB offers the reply and TX-disabled RTS grants it. The
+        command FIFO is still untimed after release. MAME covers pacing;
       - request parsing and CRC-16-CCITT replies for LINK_SYNC, PING and
         the HID input fetch (the deployed MCU also emits one trailing
         FFh pipeline byte);
@@ -187,6 +189,8 @@ class IocCommandPeer:
         self.rt_last_k = 0
         self.rt_requests = []
         self.reply_countdown = 0
+        self.reply_grant = False
+        self.grant_active = False
         self.reply_pending = None
         self.reply_queued = False
         self.stall = stall
@@ -369,6 +373,7 @@ class IocCommandPeer:
             self.rts = False
             self.tx_enabled = False
             self.reply_pending = None
+            self.reply_grant = self.grant_active = False
         # WR0 10h (ext/status reset), 30h (error reset), C0h (EOM reset)
         # and 00h carry no additional state here.
 
@@ -376,6 +381,8 @@ class IocCommandPeer:
     def _ready(self):
         if self.never_ready:
             return False
+        if self.reply_grant and self.reply_pending is not None:
+            return self.reply_countdown == 0 and not self.grant_active
         if self.rts or self.reply_pending is not None:
             return False
         if self.ready_delay > 0:
@@ -387,7 +394,7 @@ class IocCommandPeer:
         if self.reply_pending is not None:
             if self.reply_countdown > 0:
                 self.reply_countdown -= 1
-            if self.reply_countdown == 0:
+            if self.reply_countdown == 0 and not self.reply_grant:
                 self.rx.extend(self.reply_pending)
                 self.replies.append(bytes(self.reply_pending))
                 self.reply_pending = None
@@ -402,6 +409,15 @@ class IocCommandPeer:
         elif reg == 5:
             rts = (value & 0x02) != 0
             self.tx_enabled = (value & 0x08) != 0
+            # TX-disabled /RTSB is the second, reply-only handshake.
+            # Hold all bytes until the host observes ACK and releases.
+            if rts and not self.tx_enabled:
+                self.grant_active = self.reply_grant and self._ready()
+                return
+            if self.grant_active and not rts:
+                self.grant_active = self.reply_grant = False
+                self._tick()
+                return
             if rts and not self.rts:
                 self._rts_assert()
             elif self.rts and not rts:
@@ -439,7 +455,10 @@ class IocCommandPeer:
             return
         rtype = capture[start + 4]
         seq = capture[start + 5]
-        status = capture[start + 6]
+        if capture[start + 6] not in (0, 0x80):
+            return
+        self.reply_grant = capture[start + 6] == 0x80
+        status = 0  # transport flag stripped before dispatch
         data = capture[start + 7:start + 7 + (length - 3)]
         self.requests.append((rtype, seq, status, bytes(data)))
         if self.stall:

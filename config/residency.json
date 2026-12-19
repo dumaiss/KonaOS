@@ -98,8 +98,8 @@
         "drv_ioc_driver:_DRIVER_FILE:0x57c": {"kind": "jump-table", "identity": "eb9e4fbd2e94d4d5ea687e6672934d72da008cdebfbb54aa7e14570f5a271b7f", "dispatch": 1391, "selector": "low"}
       },
       "writers": {
-        "drv_ioc_io:_DRIVER_FILE:0x6e": {"identity": "2e9f4fec72eef5c22d73113bd19c59bf64a9daaca96055774a71fd951ce6d3a2", "form": "peripheral-c", "operand": -9, "peripheral": 50, "slots": [], "contract": "Paced output loop preserves C from its named SIO data port setup."},
-        "drv_ioc_io:_DRIVER_FILE:0x601": {"identity": "2e9f4fec72eef5c22d73113bd19c59bf64a9daaca96055774a71fd951ce6d3a2", "form": "peripheral-c", "operand": -43, "peripheral": 48, "slots": [], "contract": "Paced output loop preserves C from its named SIO data port setup."}
+        "drv_ioc_io:_DRIVER_FILE:0x6e": {"identity": "f033e5f1666c60db47ab8e4246d2a61f5d7ff9b864729b49b9ba8bb60f055969", "form": "peripheral-c", "operand": -9, "peripheral": 50, "slots": [], "contract": "Paced output loop preserves C from its named SIO data port setup."},
+        "drv_ioc_io:_DRIVER_FILE:0x616": {"identity": "f033e5f1666c60db47ab8e4246d2a61f5d7ff9b864729b49b9ba8bb60f055969", "form": "peripheral-c", "operand": -43, "peripheral": 48, "slots": [], "contract": "Paced output loop preserves C from its named SIO data port setup."}
       },
       "driver_callbacks": {
       }
@@ -804,8 +804,8 @@
           "ipc_asm:_CODE:0x8c": {"identity": "fd8b0dd4a11bbb4f88adf10da2288f3a64fdd9050ac3c575001c887e719d60ac", "port": 5, "operand": -2, "slots": [5], "contract": "IRQ forces the claimed prepared backing and restores interrupted hardware under the stable ISR stack."},
           "ipc_asm:_CODE:0x95": {"identity": "fd8b0dd4a11bbb4f88adf10da2288f3a64fdd9050ac3c575001c887e719d60ac", "port": 6, "operand": -2, "slots": [6], "contract": "IRQ forces the claimed prepared backing and restores interrupted hardware under the stable ISR stack."},
           "drv_sio_io:_DRIVER_SMALL:0x14": {"identity": "a2209b33b62058c521806407e60ddff61af9d3c8adfc0e18ea7e9e0548f655b7", "port": 2083, "operand": -2, "slots": [], "contract": "Send the bounded statically sized setup table to a peripheral control port."},
-          "drv_ioc_io:_DRIVER_FILE:0x6e": {"identity": "01abb2664f1bbeb07092c03f281aa392755ae014b7da292e44b7a967ef89326e", "form": "peripheral-c", "operand": -9, "peripheral": 50, "slots": [], "contract": "Paced output loop preserves C from its named SIO data port setup."},
-          "drv_ioc_io:_DRIVER_FILE:0x5cb": {"identity": "01abb2664f1bbeb07092c03f281aa392755ae014b7da292e44b7a967ef89326e", "form": "peripheral-c", "operand": -43, "peripheral": 48, "slots": [], "contract": "Paced output loop preserves C from its named SIO data port setup."},
+          "drv_ioc_io:_DRIVER_FILE:0x6e": {"identity": "32423fdded80eb60302f0be4adf80e1d9d8b77a455327fc8752b1daa66d2305e", "form": "peripheral-c", "operand": -9, "peripheral": 50, "slots": [], "contract": "Paced output loop preserves C from its named SIO data port setup."},
+          "drv_ioc_io:_DRIVER_FILE:0x5e0": {"identity": "32423fdded80eb60302f0be4adf80e1d9d8b77a455327fc8752b1daa66d2305e", "form": "peripheral-c", "operand": -43, "peripheral": 48, "slots": [], "contract": "Paced output loop preserves C from its named SIO data port setup."},
           "drv_sound_io:_DRIVER_SMALL:0x7": {"identity": "3dfeba40d7b41fef84cdff8e7362fa069adeee20e42cbd9f0436901ed3c042cf", "form": "sound-reset-loop", "slots": [], "contract": "Send four static initialization bytes to each PSG channel and stop before the DAC port."},
           "drv_sound_io:_DRIVER_SMALL:0x72": {"identity": "3dfeba40d7b41fef84cdff8e7362fa069adeee20e42cbd9f0436901ed3c042cf", "form": "indexed-sound-port", "peripheral": 224, "slots": [], "contract": "Descriptor pairs were bounded to PSG/DAC selector 0–4 before port byte construction."}
         },

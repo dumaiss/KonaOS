@@ -656,6 +656,48 @@ def read_fault_proof(fault, transient, enabled):
 @require(os.path.isfile(os.path.join(ROOT, 'build', 'konaos.bin')),
                      'make builds the image')
 class TestIocReadRecovery(unittest.TestCase):
+    def test_command_offer_wait_and_ack_unwind(self):
+        from perf_os_sdk import Runner, PATTERN, get
+        for enabled in (False, True):
+            for fault in (None, "no_offer", "no_ack"):
+                with self.subTest(enabled=enabled, fault=fault):
+                    r = Runner('zephyr80', profile=False)
+                    z = r.boot()
+                    r.fresh_cache()
+                    r.open_large()
+                    r.seek(r.large, 0)
+                    peer = z.hid
+                    peer.reply_delay = 512
+                    ctrl_read = peer.ctrl_read
+                    wait_iff, ack_iff = set(), set()
+
+                    def poll():
+                        value = ctrl_read()
+                        if peer.grant_active:
+                            ack_iff.add(bool(z.iff1))
+                            if fault == "no_ack":
+                                return value | 8
+                        elif peer.reply_grant and 0 < peer.reply_countdown < 400:
+                            wait_iff.add(bool(z.iff1))
+                        if fault == "no_offer" and peer.reply_pending is not None:
+                            return value & ~8
+                        return value
+
+                    peer.ctrl_read = poll
+                    home = (z.mapper.dat_bank, list(z.mapper.entries[8:16]), z.sp)
+                    result = r.call(r.large, 0, 512, 0xA000, 1, enabled=enabled)
+                    self.assertEqual(wait_iff, {enabled})
+                    self.assertEqual(ack_iff, set() if fault == "no_offer" else {False})
+                    self.assertFalse(peer.grant_active)
+                    self.assertEqual(peer.wr[5], 0)
+                    self.assertEqual((bool(z.iff1), bool(z.iff2)), (enabled, enabled))
+                    self.assertEqual((z.mapper.dat_bank, list(z.mapper.entries[8:16]), z.sp), home)
+                    if fault:
+                        self.assertLess(result['status'], 0)
+                    else:
+                        self.assertEqual(result['status'], 512)
+                        self.assertEqual(get(z, 0xA000, 512), PATTERN[:512])
+
     FAULTS = ('stall', 'no_dcd', 'header_type', 'header_seq', 'header_len', 'header_status')
 
     def test_one_transient_fault_recovers_and_retries_once(self):

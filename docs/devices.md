@@ -161,6 +161,15 @@ The receiving buffer must be admitted before the first bulk byte is stored. COMM
 
 Sending all the bytes of a write is not the same as having the controller accept them. A matching successful DONE is required. This distinction propagates upward to IOC-FAT's write result and cache policy. When a transfer fails, a stale READY or mismatched DONE must not be reused by the next call. Recovery restores transport state; it does not roll back a provider operation or prove that bytes already received had no effect.
 
+KonaOS requires the reply-grant IOC firmware or matching MAME build.
+Command request STATUS `80h` asks the controller to hold reply clocks
+until the host is ready. The driver waits for a `/DCDB` offer with the
+caller's interrupt policy, then masks IRQs, asserts `/RTSB` with TX off,
+waits for `/DCDB` to drop and releases RTS. This prevents a timer ISR
+from filling the three-byte FIFO before the marker is read. The short ACK
+and byte waits are bounded. Older hosts can still send STATUS zero to
+the updated controller. There is no automatic retry in legacy mode.
+
 The command and bulk loops also coexist with asynchronous hardware activity. Some port sequences must be protected from maskable IRQ interference, but NMI is not disabled by DI. The real-time clock and transport therefore have an explicit coexistence requirement; timing-sensitive data movement must respect the real-time path rather than assume that disabling maskable interrupts makes every interval uninterrupted. See the [audio chapter](snd-sdk.md) for the foreground and NMI split.
 
 ### Keyboard

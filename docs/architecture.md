@@ -328,7 +328,7 @@ The ordinary entry is `RST 30h`, with A selecting the operation and HL naming it
 | Objects and namespace | `06h`, `08h–0Bh`, `13h` | BIND, UNBIND, enumeration, current-directory and path operations (NS_OP). Calls on a bound handle use `RST 20h`. |
 | Events and takeover | `0Dh–0Fh` | NOTIFY, EVENT_RETURN and PERSONALITY. |
 | Real-time owner | `10h–12h` | Register, release and inspect the RT route. |
-| Extended memory | `20h–24h`, `26h` | Allocate, free, read, write and inspect objects; inspect loader segments. |
+| Extended memory | `20h–26h` | Allocate, free, read, write and inspect objects; publish and acquire a page by name; inspect loader segments. |
 | Diagnostics | `28h–2Dh` | Supported memory, I/O and system inspection. |
 | Prepared views | `2Eh–2Fh` | Prepare and release descriptors. OPEN, CLOSE, REPLACE, ENTER and LEAVE use the separate `RST 28h` gate. |
 
@@ -340,7 +340,9 @@ Tools such as the monitor use diagnostic calls to inspect memory and I/O. The nu
 
 ## 7. Objects, views and CODE activations
 
-An 8 KiB asset is easy to address when there is a spare logical page. Ten such assets cannot all be permanently visible alongside program code and stack. KonaOS separates **ownership of bytes** from **the address used to reach them now**. An XMEM object owns a process-accounted list of physical pages. The application holds an opaque handle. Allocation rounds capacity to pages and supplies no initial contents guarantee. A logical zone reserves addresses in which some of those pages can be displayed.
+An 8 KiB asset is easy to address when there is a spare logical page. Ten such assets cannot all be permanently visible alongside program code and stack. KonaOS separates **ownership of bytes** from **the address used to reach them now**. A private XMEM object owns a process-accounted list of physical pages. The application holds an opaque handle. Allocation rounds capacity to pages and supplies no initial contents guarantee. A logical zone reserves addresses in which some of those pages can be displayed.
+
+Processes can share one page through [whole-page publication](memory.md#whole-page-publication). A source and its counted alias refer to one page. The manager keeps that page alive across withdrawal and process exit while any acquisition survives. Each caller still controls its own DATA view. Publication has no effect on channel routing.
 
 An EXE may declare up to four disjoint zones in logical pages 1–6. Each has a DATA or CODE use and ordinary primary backing. The address exists even before the first view. Preparing a DATA descriptor records the object range and destination zone. OPEN changes visibility through the `RST 28h` mapping gate. That separation lets a loader do allocation and range checking ahead of a time-sensitive operation.
 

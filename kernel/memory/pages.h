@@ -1,7 +1,7 @@
 /* KonaOS page ownership on the Zephyr-80 board (kernel-private).
  *
  * Architecture 2.7.6: the nucleus owns the 8 KiB SRAM pages one by one.
- * Every page has one owner - free, the nucleus, or a process - and a
+ * Every page has one owner - free, the nucleus, a process or a retained alias - and a
  * process's memory is a set of pages: its primary pages (one DAT image,
  * _kos_dat_images[pid]) and the pages of its extended-memory objects.
  * ROM pages are never allocated; the nucleus's pages (the common page, the
@@ -23,8 +23,8 @@
 
 /* --- the allocator (pages.c) --------------------------------------------- */
 
-/* One owner byte per SRAM page: KOS_PAGE_OWNER_FREE, KOS_PAGE_OWNER_NUCLEUS
- * or pid + 1. */
+/* One owner byte per SRAM page: KOS_PAGE_OWNER_FREE, KOS_PAGE_OWNER_NUCLEUS,
+ * pid + 1 or a retained row tag 20h..3Fh. */
 #define KOS_PAGE_OWNER_FREE    0x00u
 #define KOS_PAGE_OWNER_NUCLEUS 0x80u
 
@@ -36,7 +36,7 @@
 
 /**
  * Allocator-owned byte per SRAM physical page, indexed by page-
- * KOS_DAT_SRAM_FIRST. FREE=0, NUCLEUS=80h, otherwise pid+1. Readable for
+ * KOS_DAT_SRAM_FIRST. FREE=0, NUCLEUS=80h, otherwise pid+1 or a retained row tag. Readable for
  * accounting; only allocator mutations keep its private free count coherent.
  * Kernel lifetime, system context, serialized non-IRQ access.
  */
@@ -61,6 +61,15 @@ void kos_pages_init(const uint8_t *nucleus);
  * free/release; neither maps nor zeroes pages.
  */
 int kos_pages_alloc(uint8_t pid, uint8_t count, uint8_t *pages);
+
+/**
+ * Check one live SRAM page and exchange its encoded owner. The serialized
+ * manager supplies a validated process or retained tag as expected and
+ * the same tag, a new live tag or FREE as next. Only retained backing may
+ * be freed by this route. Return one on commit, zero without any changes
+ * on invalid page or tag mismatch. No IRQ use or mapping changes.
+ */
+uint8_t kos_pages_exchange(uint8_t page, uint8_t expected, uint8_t next);
 
 /**
  * Release count entries of borrowed pages only when valid SRAM pages owned by

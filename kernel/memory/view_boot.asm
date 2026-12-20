@@ -12,7 +12,7 @@
 	.globl sr_manager_bindings_size
 	.globl sr_home, sr_code_frames
 	.globl sr_runtime_state, sr_dynamic_state, sr_runtime_size, sr_dynamic_size
-	.globl _xmem_table
+	.globl _xmem_table, _shm_names
 
 	.area _VIEW_BOOT
 
@@ -56,6 +56,9 @@ boot_initialized:
 	push	hl
 	ld	hl,#_xmem_table
 	ld	bc,#SR_OBJECT_MAX * SR_OBJECT_SIZE
+	call	boot_clear
+	ld	hl,#_shm_names
+	ld	bc,#SR_SHM_SLOTS * SR_SHM_STRIDE
 	call	boot_clear
 	pop	hl
 	ld	de,#_xmem_table + SR_APPLICATION_OBJECTS * SR_OBJECT_SIZE

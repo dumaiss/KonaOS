@@ -18,6 +18,11 @@
 #define XMEM_MAX_OBJECTS 32u
 #define XMEM_MAX_PAGES KOS_XMEM_MAX_UNITS
 
+/** Body of KOS_SYSCALL_XMEM_NAME: validate the low block and its borrowed
+ * string, then publish, acquire or withdraw inside the serialized manager.
+ * Results use normal syscall success/error storage. */
+void kos_shm_named(uint16_t block);
+
 /* The boot initializer and the serialized manager use the same row. */
 struct xmem_object {
 	uint8_t used;
@@ -152,8 +157,8 @@ void kos_personality_enter(uint16_t block);
  * Drop every live object owned by pid, leaving other pids untouched. Teardown
  * must first invalidate that pid views/activations and arrange that its
  * mapping is abandoned. No live-map restoration or provider/device close is
- * performed.
+ * performed. A negative result requires terminal containment before PID sweep.
  */
-void kos_xmem_release_process(uint8_t pid);
+int kos_xmem_release_process(uint8_t pid);
 
 #endif /* KONAOS_KERNEL_SYSCALL_XMEM_H */

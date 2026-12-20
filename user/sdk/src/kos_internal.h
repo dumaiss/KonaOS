@@ -37,6 +37,7 @@ union kos_syscall_block {
 	struct kos_xmem_free_args  xmem_free;
 	struct kos_xmem_io_args    xmem_io;
 	struct kos_xmem_info_args  xmem_info;
+	struct kos_xmem_name_args  xmem_name;
 	struct kos_view_prepare_args view_prepare;
 	struct kos_view_release_args view_release;
 	struct kos_personality_args personality;

@@ -201,6 +201,89 @@ A synchronous child is prepared before the parent is suspended. It receives its 
 
 Within a process, the application should still explicitly close resources in a useful order. A reader borrows its backing file or resource; a view depends on its object; a player may retain a reader and callback closure; an exclusive graphics or sound session controls a shared peripheral. Close dependents before owners and stop asynchronous delivery before retiring its state. Process teardown is a final ownership boundary, not a replacement for checking errors at the point that the application can still report or recover from them.
 
+### Sharing one page between programs
+
+[kos/xmem.h](../user/sdk/include/kos/xmem.h) declares `xpublish`, `xopen` and `xwithdraw` (backed by [XMEM_NAME](abi.md#publication-request) in [abi/kos/xmem.h](../abi/kos/xmem.h)). One program allocates an 8,192-byte runtime object, initializes **every byte** of the page, and names it. Another acquires the same physical page by that name and maps it in a DATA zone of its own. Neither needs the other's handle or logical address.
+
+Track ownership, mapping and publication as separate states, invalidate any cached pointer before teardown begins, and clear each state only after its kernel call returns `0` so a failed teardown can resume without repeating a completed step:
+
+```c
+/* Publisher: initialize all 8,192 bytes before discovery, and track
+ * owned / mapped / published states independently for safe teardown. */
+struct shared_pub {
+	int handle;
+	struct kview view;
+	volatile unsigned char *ptr;
+	unsigned char owned, mapped, published;
+};
+
+static int pub_teardown(struct shared_pub *p)
+{
+	p->ptr = (volatile unsigned char *)0;  /* invalidate before teardown */
+	if (p->published) {
+		if (xwithdraw("mixer", (unsigned int)p->handle) != 0)
+			return -1;
+		p->published = 0u;
+	}
+	if (p->mapped) {
+		if (vclose(&p->view) != 0)
+			return -1;
+		p->mapped = 0u;
+	}
+	if (p->owned) {
+		if (xfree((unsigned int)p->handle) != 0)
+			return -1;
+		p->handle = 0;
+		p->owned = 0u;
+	}
+	return 0;
+}
+
+static int pub_start(struct shared_pub *p)
+{
+	unsigned int i;
+
+	if (p->owned || p->mapped || p->published)
+		return -1;
+	p->handle = xalloc(8192u, 0u);
+	if (p->handle <= 0)
+		return -1;
+	p->owned = 1u;
+	if (xview((unsigned int)p->handle, 0ul, 8192u, ZONE_WIN, &p->view) != 0 ||
+	    vopen(&p->view) != 0) {
+		(void)pub_teardown(p);
+		return -1;
+	}
+	p->mapped = 1u;
+	p->ptr = (volatile unsigned char *)p->view.ptr;
+	for (i = 0u; i < 8192u; ++i)
+		p->ptr[i] = 0u;        /* initialize all 8,192 accessible bytes */
+	if (xpublish("mixer", (unsigned int)p->handle) != 0) {
+		(void)pub_teardown(p);
+		return -1;
+	}
+	p->published = 1u;
+	return 0;
+}
+
+/* Client, in its own process */
+shared = xopen("mixer");
+if (shared > 0) {
+	if (xview((unsigned int)shared, 0ul, 8192u, ZONE_WIN, &view) == 0 &&
+	    vopen(&view) == 0) {
+		volatile unsigned char *p = (volatile unsigned char *)view.ptr;
+		/* ... validate record version/length/sequence/completion ... */
+		p = (volatile unsigned char *)0;
+		if (vclose(&view) == 0)
+			(void)xfree((unsigned int)shared);
+	} else {
+		(void)xfree((unsigned int)shared);
+	}
+}
+```
+
+While the views are open, loads and stores go straight to the page without a kernel call, IPC or mapper update. The programs must agree on the record layout, validate version/length/sequence/completion, and commit completion last. Call `xfree` once for each successful `xopen`, and do not pass the handle to a child. A missing name gives `ENOENT` both before publication and after the publisher has gone, so a client needs its own retry or exit rule. Publication has no effect on standard channels or redirection. The [memory manual](memory.md#whole-page-publication) describes withdrawal, reuse and limits. Programs that do not call these functions link none of their code.
+
 ## Placement and callbacks
 
 ### Declaring zones

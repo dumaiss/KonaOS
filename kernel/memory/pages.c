@@ -53,6 +53,28 @@ int kos_pages_alloc(uint8_t pid, uint8_t count, uint8_t *pages)
 }
 
 /**
+ * Complete the manager's final custody check before any irreversible store.
+ * The manager derives tags from checked PID and row identities. Only a
+ * successful release credits capacity, so replay cannot credit twice.
+ */
+uint8_t kos_pages_exchange(uint8_t page, uint8_t expected, uint8_t next)
+{
+	uint8_t i = (uint8_t)(page - KOS_DAT_SRAM_FIRST);
+
+	/* Reject an invalid source before indexing or changing ownership. */
+	if (i >= KOS_DAT_SRAM_PAGES || !expected || expected >= KOS_PAGE_OWNER_NUCLEUS ||
+	    next >= KOS_PAGE_OWNER_NUCLEUS || kos_page_owner[i] != expected) {
+		return 0u;
+	}
+	/* No fallible step remains between the owner write and its credit. */
+	kos_page_owner[i] = next;
+	if (!next) {
+		++kos_page_free;
+	}
+	return 1u;
+}
+
+/**
  * Walk the borrowed list, release only in-range pages whose owner matches
  * pid+1, and credit capacity per actual release. Duplicate entries cannot be
  * credited twice because the first release clears the owner. No map or view

@@ -26,7 +26,7 @@ class TestDiagnostics(ProductionShellCase):
             self.assertEqual(self.invoke(z, selector, struct.pack("<HB", address, 0x55)), (0, 1, 2))
         for selector, block in ((0x28, 0x1FFF), (0x29, 0x1FFE), (0x2D, 0x1FF8), (0x28, 0x00FF)):
             self.assertEqual(self.invoke(z, selector, block=block), (0, 1, 2))
-        for selector in (0x25, 0x27, 0x2C):
+        for selector in (0x27, 0x2C):
             self.assertEqual(self.invoke(z, selector), (0, 1, 1))
         self.put(z, self.BLOCK - 1, bytes([0xA5]) * 11)
         self.assertEqual(self.invoke(z, 0x2D)[:2], (9, 0))

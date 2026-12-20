@@ -20,6 +20,8 @@
 #define SR_LIFECYCLE_TAG_LAST 63u
 #define SR_REQUEST_SIZE 29u
 #define SR_OBJECT_SIZE 26u
+#define SR_SHM_SLOTS 8u
+#define SR_SHM_STRIDE 18u
 #define SR_VIEW_MAX 13u
 #define SR_OBJECT_MAX 47u
 

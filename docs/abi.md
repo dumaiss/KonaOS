@@ -123,16 +123,43 @@ Fields are listed in increasing address order. The widths are in bits. A field o
 | `12h` | `RT_INFO` | `{buffer:u16}` | Carry clear: `HL` = 0 and an 8-byte record at `buffer`. Carry set: A = `EINVAL` for an invalid block/output range, or `EFAULT` if the copy fails. | [Returned record](#returned-records), [PCM region](snd-sdk.md#pcm-common-region) |
 | `13h` | `NS_OP` | `{op:u8, reserved:u8, path:u16, length:u16, path2:u16, length2:u16}` | `HL` = 0. RENAME names the new path in `path2`/`length2`; STAT writes a 16-byte `struct kfs_stat` at `path2`. | [Namespace operations](vfs.md#namespace-operations) |
 | `20h` | `XMEM_ALLOC` | `{size:u16, flags:u16}` | `HL` = object handle | [Objects and allocation](memory.md#object-and-view-admission) |
-| `21h` | `XMEM_FREE` | `{handle:u16}` | `HL` = 0 | [Object and view lifetimes](memory.md#changing-visibility) |
+| `21h` | `XMEM_FREE` | `{handle:u16}` | `HL` = 0 | [Object and view lifetimes](memory.md#changing-visibility), [acquired pages](memory.md#whole-page-publication) |
 | `22h` | `XMEM_READ` | `{handle:u16, offset:u16, buffer:u16, length:u16, offset_high:u8, reserved:u8}` | HL = bytes moved | [Copying object data](memory.md#allocating-storage-versus-displaying-storage), [copy windows](memory.md#copy-windows-accessing-two-physical-pages-without-moving-the-cpu) |
 | `23h` | `XMEM_WRITE` | as `XMEM_READ` | `HL` = bytes moved | [Copying object data](memory.md#allocating-storage-versus-displaying-storage), [copy windows](memory.md#copy-windows-accessing-two-physical-pages-without-moving-the-cpu) |
 | `24h` | `XMEM_INFO` | `{handle:u16, buffer:u16}` | 8-byte record at `buffer` | [Returned record](#returned-records), [object sizes](memory.md#object-and-view-admission) |
-| `25h` | Reserved | — | `ENOSYS` | Unassigned; returns `ENOSYS`. |
+| `25h` | `XMEM_NAME` | `{op:u8, reserved:u8, name:u16, source:u16}` | PUBLISH and WITHDRAW: `HL` = 0. OPEN: `HL` = object handle | [Publication request](#publication-request), [whole-page publication](memory.md#whole-page-publication) |
 | `26h` | `SEG_INFO` | `{segment:u8, reserved:u8, buffer:u16}` | 12-byte segment record at buffer | [Returned record](#returned-records), [segment records](exe-format.md#header-and-segment-records) |
 | `27h` | Reserved | — | `ENOSYS` | Unassigned; returns `ENOSYS`. |
 | `28h–2Dh` | Diagnostics | See diagnostic records below | Selector-specific | [Diagnostic calls](#diagnostic-records), [monitor](monitor.md#command-reference) |
 | `2Eh` | `VIEW_PREPARE` | `{handle:u16, offset:u16, offset_high:u8, zone:u8, length:u16, address:u16 out, span:u16 out}` | `HL` = view id | [Preparing views](memory.md#allocating-storage-versus-displaying-storage), [offset and span example](memory.md#example-streaming-a-range-that-starts-mid-page) |
 | `2Fh` | `VIEW_RELEASE` | `{view:u8, reserved:u8}` | `HL` = 0 | [View lifetimes](memory.md#changing-visibility) |
+
+### Publication request
+
+`XMEM_NAME` (`KOS_SYSCALL_XMEM_NAME`, packed layout `struct kos_xmem_name_args` in [abi/kos/xmem.h](../abi/kos/xmem.h)) selects its operation in the block. `name` is the address of a NUL-terminated string of one to eight ASCII letters, digits, underscores or dots. Letters compare without case. The string must lie in `0100h–DFFFh` and may be in an open view. The kernel reads at most nine bytes and never truncates. The reserved byte is zero.
+
+| `op` | `source` | Success in HL | Effect |
+|---|---|---|---|
+| 1 PUBLISH | Caller's runtime object of exactly 8,192 bytes, not UNITS | 0 | Names the object's page |
+| 2 OPEN | 0 | Positive handle | Adds one acquisition for the caller |
+| 3 WITHDRAW | Object published under this name | 0 | Removes the name |
+
+Release an acquisition with `XMEM_FREE`, once per successful OPEN. Errors are tested in this order, after the checks common to the XMEM calls. A refusal changes nothing.
+
+| Error | Condition |
+|---|---|
+| `EINVAL` | Block not wholly in `0100h–1FFFh` |
+| `EBUSY` | Called from an event handler |
+| `EINVAL` | Unknown operation, nonzero reserved byte or invalid name |
+| `EINVAL` | Source is unknown, foreign or not eligible, or nonzero for OPEN |
+| `EEXIST` | PUBLISH: the name is in use |
+| `ENOSPC` | OPEN: the caller already holds 255 acquisitions of this page |
+| `EINVAL` | WITHDRAW: the name belongs to another object |
+| `ENOENT` | OPEN, WITHDRAW: no such name |
+| `EBUSY` | PUBLISH: the source has a publication, or a withdrawn one still has acquisitions |
+| `ENOSPC` | PUBLISH: no free name or object row |
+
+Inconsistent kernel records also give `EINVAL`.
 
 ### Diagnostic records
 
@@ -164,7 +191,7 @@ Records are packed, in the field order shown, with little-endian multibyte value
 
 GETINFO's `page0` field holds the physical low-page identity; flag bit zero identifies the kernel launcher as parent. RT_INFO's `held` is 0 when free, 1 for the caller and 2 for another owner; its reserved bytes are zero.
 
-XMEM_INFO reports sizes in pages for UNITS allocations. In SEG_INFO, an unbound DATA blob has zero zone and base, while a CODE row identifies the loader-prepared view. SYSTEM_INFO's fields are described under [diagnostic records](#diagnostic-records).
+XMEM_INFO reports sizes in pages for UNITS allocations. Its type is 1 for a runtime object, published or not, 2 for a loader segment and 3 for a handle acquired by XMEM_NAME OPEN. In SEG_INFO, an unbound DATA blob has zero zone and base, while a CODE row identifies the loader-prepared view. SYSTEM_INFO's fields are described under [diagnostic records](#diagnostic-records).
 
 ### RST 28h view and activation gate
 
@@ -180,7 +207,7 @@ Success clears carry. Refusal sets carry and A gives errno. IX, IY, the alternat
 
 ## Address windows and startup data
 
-A complete ordinary syscall block lies in `0100h–1FFFh`; normal caller buffers, including a channel call's buffer, lie in `0100h–DFFFh` without wrap. Specific zero-length paths can bypass buffer validation; a generic zero-length predicate still requires a valid start. Strings use counted non-NUL path bytes (1–127), with a terminator appended only after a successful copy.
+A complete ordinary syscall block lies in `0100h–1FFFh`; normal caller buffers, including a channel call's buffer, lie in `0100h–DFFFh` without wrap. Specific zero-length paths can bypass buffer validation; a generic zero-length predicate still requires a valid start. Strings use counted non-NUL path bytes (1–127), with a terminator appended only after a successful copy. `XMEM_NAME` takes a NUL-terminated name instead.
 
 Startup at `0080h` is [process ABI data](../abi/kos/process.h). Program low stubs occupy `0000h–00FFh`; executable load base is `0100h`. Multibyte records are little-endian and follow the target's packed SDCC layout assertions; host consumers decode wire bytes rather than assuming host structure padding.
 

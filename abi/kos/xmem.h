@@ -8,8 +8,9 @@
  * views, then invalidates closed descriptors before pages. Id generations
  * wrap. Personality validates eight object-page rows then performs one-way
  * takeover; controller release/reset requests are attempted with ignored
- * results, not confirmed universal quiesce. Packed requests and register
- * operations below define exact values.
+ * results, not confirmed universal quiesce. Publication names one whole page
+ * for other processes to acquire under handles of their own. Packed requests
+ * and register operations below define exact values.
  */
 
 #ifndef KOS_XMEM_H
@@ -43,6 +44,13 @@
  * carry/primary-result rules are documented in this header. This is the current selector; it allocates no storage.
  */
 #define KOS_SYSCALL_XMEM_INFO  0x24u
+/**
+ * RST30 selector for whole-page publication. HL addresses one
+ * kos_xmem_name_args block and its operation selects publish, open or
+ * withdraw. Carry set returns an errno in A, with every name, acquisition,
+ * object and view unchanged.
+ */
+#define KOS_SYSCALL_XMEM_NAME  0x25u
 
 /* --- allocation flags --------------------------------------------------- */
 
@@ -112,8 +120,9 @@ struct kos_xmem_info {
 	uint8_t  reserved;
 };
 
-#define KOS_XMEM_TYPE_RUNTIME 1u /* SYS_XMEM_ALLOC object           */
+#define KOS_XMEM_TYPE_RUNTIME 1u /* SYS_XMEM_ALLOC object, published or not */
 #define KOS_XMEM_TYPE_SEGMENT 2u /* loader-created EXE data segment */
+#define KOS_XMEM_TYPE_SHARED  3u /* page acquired through XMEM_NAME OPEN */
 
 /**
  * Four-byte handle/output-pointer INFO request borrowing writable
@@ -125,6 +134,49 @@ struct kos_xmem_info {
 struct kos_xmem_info_args {
 	uint16_t handle;
 	uint16_t buffer;
+};
+
+/* XMEM_NAME operations. All three refuse with KOS_EBUSY inside an event
+ * handler. Any other operation is KOS_EINVAL.
+ *
+ * PUBLISH names the caller's object `source` and returns 0. The object must
+ * be a runtime object of exactly 8192 bytes allocated without
+ * KOS_XMEM_FLAG_UNITS (KOS_EINVAL). The caller initializes all 8192 bytes
+ * first, because every byte becomes visible to every process that opens the
+ * name. KOS_EEXIST: the name is in use. KOS_EBUSY: the object already has a
+ * publication, or a withdrawn one still has acquisitions. KOS_ENOSPC: all
+ * eight name slots or all 32 object rows are in use. A publication occupies
+ * one slot and one row beside the source's own.
+ *
+ * OPEN acquires the named page and returns a positive handle of type
+ * KOS_XMEM_TYPE_SHARED. It belongs to the calling process, which repeats
+ * OPEN for further counted acquisitions (KOS_ENOSPC after 255) and calls
+ * XMEM_FREE once for each. The holder can read and write the page. There is
+ * no permission or concurrency control. KOS_ENOENT: no such name.
+ *
+ * WITHDRAW removes the name from `source` and returns 0. KOS_ENOENT: no
+ * such name. KOS_EINVAL: the name belongs to another object.
+ *
+ * Freeing the source and the publisher's exit also remove the name.
+ * Acquisitions survive all three until their own processes release them or
+ * exit. Contents after a publisher that fails during an update are
+ * unspecified. Names and handles can be reused. */
+#define KOS_XMEM_NAME_PUBLISH  1u
+#define KOS_XMEM_NAME_OPEN     2u
+#define KOS_XMEM_NAME_WITHDRAW 3u
+
+/**
+ * Six-byte publication request, packed and little-endian, wholly in
+ * 0100h-1FFFh. `name` borrows a NUL-terminated string of one to eight ASCII
+ * letters, digits, underscores or dots below E000h in the caller's current
+ * map. Letters compare without case. The kernel reads at most nine bytes and
+ * refuses a longer name with KOS_EINVAL. This record owns no storage.
+ */
+struct kos_xmem_name_args {
+	uint8_t  op;       /* KOS_XMEM_NAME_*                           */
+	uint8_t  reserved; /* 0                                         */
+	uint16_t name;     /* address of the string                     */
+	uint16_t source;   /* PUBLISH, WITHDRAW: caller's object; OPEN: 0 */
 };
 
 /**
@@ -257,6 +309,12 @@ _Static_assert(sizeof(struct kos_xmem_info) == 8,
 	       "xmem info record must be 8 packed bytes");
 _Static_assert(sizeof(struct kos_xmem_info_args) == 4,
 	       "xmem info block must be 4 packed bytes");
+_Static_assert(sizeof(struct kos_xmem_name_args) == 6,
+	       "xmem name block must be 6 packed bytes");
+_Static_assert(__builtin_offsetof(struct kos_xmem_name_args, name) == 2,
+	       "xmem name address follows the reserved byte");
+_Static_assert(__builtin_offsetof(struct kos_xmem_name_args, source) == 4,
+	       "xmem name source is the last word");
 _Static_assert(__builtin_offsetof(struct kos_xmem_io_args, offset) == 2,
 	       "xmem io offset follows the handle");
 _Static_assert(__builtin_offsetof(struct kos_xmem_io_args, buffer) == 4,

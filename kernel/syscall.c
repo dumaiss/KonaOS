@@ -420,9 +420,8 @@ void kernel_syscall_dispatch(void)
 	}
 
 	/*
-	 * Extended-memory family: alloc, free, read, write, info, map,
-	 * segment info and segment map (20h-27h, architecture 4.8-6.7); on
-	 * 20h-26h, where 25h is KOS_ENOSYS and 27h unassigned.
+	 * Extended-memory family: alloc, free, read, write, info,
+	 * publication and segment info (20h-26h). 27h is unassigned.
 	 */
 	if (selector >= KOS_SYSCALL_XMEM_ALLOC &&
 	    selector <= KOS_SYSCALL_SEG_INFO) {

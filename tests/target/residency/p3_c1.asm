@@ -175,3 +175,5 @@ _kos_syscall_number::
 	.ds	1
 _kos_syscall_result_hl::
 	.ds	2
+_kos_user_copy_staging::
+	.ds	64

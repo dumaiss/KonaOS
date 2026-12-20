@@ -23,6 +23,9 @@ int xalloc(unsigned int size, unsigned int flags);
  * stale/foreign/segment handle, EBUSY while any referring view is open. EBUSY
  * preserves object/descriptors. Success invalidates closed prepared views
  * before freeing pages; generations wrap, no permanent uniqueness guarantee.
+ * On a handle from xopen, release one acquisition. EBUSY then applies only to
+ * the caller's last one. Freeing a published source removes its name, while
+ * acquisitions by xopen keep the page.
  */
 int xfree(unsigned int handle);
 
@@ -51,8 +54,49 @@ int xwrite(unsigned int handle, unsigned long offset,
  * Require nonnull writable info record, else EINVAL; invoke INFO using
  * shared scratch. Return0 or negative syscall result. Reports
  * requested/rounded capacity in bytes or UNITS, no object ownership transfer.
+ * Type is KOS_XMEM_TYPE_SHARED for a handle from xopen, and stays RUNTIME for
+ * a published source.
  */
 int xinfo(unsigned int handle, struct kos_xmem_info *out);
+
+/**
+ * Publish the caller's object under a name so that other processes can xopen
+ * the same physical page. No bytes are copied. Source must come from
+ * xalloc(8192, 0). Write all 8192 bytes first: every byte becomes visible to
+ * every process that opens the name, and each can also write it. The kernel
+ * provides no permission or concurrency control and promises nothing about
+ * the contents if a publisher fails partway through an update.
+ *
+ * A name is one to eight ASCII letters, digits, underscores or dots. Letters
+ * compare without case. The string is borrowed for the call.
+ *
+ * The name goes when the publisher withdraws it, frees the source or exits.
+ * Acquisitions survive, so a later publication under the same name can be a
+ * different page. Names and handles can be reused.
+ *
+ * Return 0 or a negative errno: EINVAL for a bad name or source, EEXIST when
+ * the name is in use, EBUSY when the source already has a publication or a
+ * withdrawn one has not drained, ENOSPC when no room is left. There are eight
+ * names, and each publication uses two of the 32 object rows, counting the
+ * source. This call, xopen and xwithdraw give EBUSY in an event handler.
+ */
+int xpublish(const char *name, unsigned int source);
+/**
+ * Acquire the page published under a name. Return a positive handle or a
+ * negative errno: ENOENT for no such name, EINVAL for a bad one, ENOSPC after
+ * 255 acquisitions, EBUSY in an event handler. The handle works with xread,
+ * xwrite, xinfo and xview. It cannot be published or used by personality.
+ * It belongs to this process and is not inherited by a child, which opens the
+ * name itself. Every xopen of one publication returns the same handle and
+ * needs its own xfree. Exit releases what remains.
+ */
+int xopen(const char *name);
+/**
+ * Remove the name published for source. Acquisitions stay valid. Return 0 or
+ * a negative errno: ENOENT for no such name, EINVAL for a bad name or source
+ * or when the name belongs to another object, EBUSY in an event handler.
+ */
+int xwithdraw(const char *name, unsigned int source);
 
 /**
  * Stage borrowed8page list/count/entry through shared scratch for one-way

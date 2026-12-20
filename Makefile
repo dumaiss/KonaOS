@@ -1141,8 +1141,8 @@ PROCESS_TEST_REL = $(PROCESS_TEST_DIR)/$(subst /,_,$(basename $(1))).rel
 PROCESS_TEST_RELS := $(foreach src,$(PROCESS_TEST_ASM) $(PROCESS_TEST_C) \
 	kernel/irq/code_end.asm,$(call PROCESS_TEST_REL,$(src)))
 PROCESS_TEST_XMEM_SEG := --codeseg PROC_TEST_XMEM
-PROCESS_TEST_LINK := -b _CODE=0x2000 -b _IRQ_BOOT=0x7F00 -b _DATA=0x6000 -b _PROG=0x0100 \
-	-b _PROC_TEST_XMEM=0x8000 -b _BOOT=0x1000 -b _COMMON=0xE000
+PROCESS_TEST_LINK := -b _CODE=0x2000 -b _IRQ_BOOT=0x6D00 -b _DATA=0x6000 -b _PROG=0x0100 \
+	-b _PROC_TEST_XMEM=0x7000 -b _BOOT=0x1000 -b _COMMON=0xE000
 
 process_test: $(PROCESS_TEST_DIR)/process_test.bin $(SIM_CORE_LIB)
 	@echo "process_test image: $(PROCESS_TEST_DIR)/process_test.bin"

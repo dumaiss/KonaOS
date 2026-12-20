@@ -318,14 +318,14 @@ int process_exec(const char *path, uint16_t *status)
 
 /**
  * End the current process and resume its suspended parent; never return to
- * the child caller. Publish status and FREE/no-current state before closing
- * VFS, views/activations, objects, RT and pages. Drop cached image identity
- * before selecting parent home state. Panic if no current pid; teardown
- * helper return statuses are not propagated. Caller execution stack is
+ * the child caller. Detach the current identity but keep its slot reserved
+ * until VFS, views, objects, RT and pages have been released. A manager
+ * failure reaches panic before the PID sweep. Drop cached image identity
+ * before selecting parent home state. Caller execution stack is
  * abandoned by the resume gate.
  *
  * Implementation walkthrough:
- * 1. Publish status, validate current pid, then detach child from RUNNING state.
+ * 1. Publish status, validate the current PID and clear the running identity.
  * 2. Close VFS before invalidating view references and freeing objects/RT/pages.
  * 3. Invalidate child image cache before selecting parent home image.
  * 4. Compute continuation index after child removal and republish parent RUNNING
@@ -340,15 +340,15 @@ void process_exit(uint16_t status)
 	uint8_t parent;
 
 	process_require_system_home();
-	/* Phase 1: Publish status, validate current pid, then detach child from RUNNING
-	 * state.
+	/* Phase 1: Publish status, validate current pid, then clear the running
+	 * identity.
 	 */
 	process_last_status = status;
 	if (pid >= PROCESS_TABLE_SIZE) {
 		panic("process exit without a running process");
 	}
 	parent = process_table[pid].parent;
-	process_table[pid].state = PROCESS_FREE;
+	/* Keep the slot reserved until managed cleanup and the PID sweep succeed. */
 	process_running_pid = PROCESS_NO_PROCESS;
 	/*
 	 * Close every descriptor the pid owned (with close semantics) and
@@ -373,6 +373,7 @@ void process_exit(uint16_t status)
 	 * one again.
 	 */
 	(void)kos_pages_release(pid);
+	process_table[pid].state = PROCESS_FREE;
 	/* Phase 3: Invalidate child image cache before selecting parent home image. */
 	kos_dat_cache_drop();
 	kos_dat_running = (parent < PROCESS_TABLE_SIZE)

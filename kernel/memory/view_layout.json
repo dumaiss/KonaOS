@@ -17,7 +17,9 @@
     "SR_LIFECYCLE_TAG_FIRST": 32,
     "SR_LIFECYCLE_TAG_LAST": 63,
     "SR_REQUEST_SIZE": 29,
-    "SR_OBJECT_SIZE": 26
+    "SR_OBJECT_SIZE": 26,
+    "SR_SHM_SLOTS": 8,
+    "SR_SHM_STRIDE": 18
   },
   "views": {
     "prefix": "KOS_VIEW",

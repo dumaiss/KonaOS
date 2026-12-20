@@ -1,14 +1,15 @@
 /*
  * KonaOS extended-memory, segment and view syscalls.
  *
- * Objects are process-owned lists of 8 KiB pages. Allocation counts bytes
- * or KOS_XMEM_FLAG_UNITS; I/O uses 24-bit offsets and copies directly
+ * Objects are process-owned lists of 8 KiB pages or counted whole-page
+ * aliases. Allocation counts bytes or KOS_XMEM_FLAG_UNITS. I/O uses
+ * 24-bit offsets and copies directly
  * between object pages and the caller's current mapping, including zones.
  * Contents are undefined until written. Handles encode a table index and
  * generation and reject stale or foreign owners before changing state.
  * Loader segments retain their id, kind and zone; each CODE segment has
  * a pinned view. DATA views are prepared against a declared zone and
- * opened/closed through RST 28h. Reserved operations 25h/27h return ENOSYS.
+ * opened/closed through RST 28h. Unassigned operation 27h returns ENOSYS.
  */
 
 
@@ -91,18 +92,127 @@ static struct xmem_object *xmem_lookup_live(uint16_t handle)
 	return obj;
 }
 
-static struct xmem_object *xmem_lookup(uint16_t handle, uint8_t pid)
-{
-	struct xmem_object *obj;
+/* A live slot links two application rows by compact index:5/gen:3.
+ * Zero links are absent. A withdrawn alias remains allocated until every
+ * PID count drains. The key has no lifetime interest of its own. */
+#define SHM_ALIAS KOS_XMEM_TYPE_SHARED
+#define SHM_BOUND 2u
+#define SHM_PID 0x80u
+#define SHM_LINK(i, g) ((uint8_t)(((i) << 3) | (g)))
+#define SHM_TAG(i) ((uint8_t)(SR_LIFECYCLE_TAG_FIRST + (i)))
+struct shm_entry {
+	uint8_t key[8], refs[PROCESS_TABLE_SIZE];
+	uint8_t alias, source, page;
+};
+struct shm_entry shm_names[SR_SHM_SLOTS];
 
-	if (handle == 0u || handle > XMEM_HANDLE_MAX) {
-		return (struct xmem_object *)0;
+_Static_assert(sizeof(struct shm_entry) == SR_SHM_STRIDE &&
+	       __builtin_offsetof(struct shm_entry, refs) == 8u &&
+	       __builtin_offsetof(struct shm_entry, alias) == 15u &&
+	       __builtin_offsetof(struct shm_entry, source) == 16u &&
+	       __builtin_offsetof(struct shm_entry, page) == 17u &&
+	       SR_SHM_SLOTS == 8u && PROCESS_TABLE_SIZE == 7u &&
+	       SHM_TAG(XMEM_MAX_OBJECTS - 1u) == SR_LIFECYCLE_TAG_LAST,
+	       "registry clear length, compact links and allocator tag range");
+
+/** Only the matching live alias and an actual local count authorize use. */
+static uint8_t shm_member(struct xmem_object *o, uint8_t index, uint8_t pid)
+{
+	uint8_t slot = (uint8_t)(o->pid - SHM_PID);
+	struct shm_entry *s;
+
+	if (o->type != SHM_ALIAS || slot >= SR_SHM_SLOTS || pid >= PROCESS_TABLE_SIZE) {
+		return 0u;
 	}
-	obj = xmem_lookup_live(handle);
-	if (obj == (struct xmem_object *)0 || obj->pid != pid) {
-		return (struct xmem_object *)0;
-	}
-	return obj;
+	s = &shm_names[slot];
+	return s->alias == SHM_LINK(index, o->gen) && s->refs[pid] != 0u;
+}
+
+/**
+ * Resolve the complete application handle before inspecting local ownership.
+ * Fast-paths private handles (`obj->pid == pid`) in registers without frame
+ * setup, delegating only foreign or shared-alias handles to `shm_member`.
+ */
+static struct xmem_object *xmem_lookup(uint16_t handle, uint8_t pid) __naked
+{
+	(void)handle;
+	(void)pid;
+	(void)shm_member;
+	__asm
+	; Routine: xmem_lookup
+	; Entry: HL=16-bit handle, stacked byte=pid (sdcccall 1).
+	;        Manager CODE and DATA visible.
+	; Exit: DE=&xmem_table[index] or 0. Pops stacked pid byte.
+	; Clobbers: AF/BC/DE/HL. IX, IY, alternates, IFF and mapping unchanged.
+	; Stack: consumes 1-byte argument; 0 extra bytes on private fast path,
+	;        4 extra bytes plus shm_member on alias slow path; no IRQ callers.
+	; Phase 1: pop stacked pid into B and reject handle == 0 or > 0x01FF.
+	pop	de
+	dec	sp
+	pop	af
+	push	de
+	ld	b,a
+	ld	a,h
+	cp	#2
+	jr	nc,00161$
+	or	l
+	jr	z,00161$
+	; Phase 2: extract gen (C) and index 0..31 (E), compute HL=&xmem_table[index].
+	ld	a,l
+	and	#0x0f
+	ld	c,a
+	srl	h
+	ld	a,l
+	rra
+	rrca
+	rrca
+	rrca
+	and	#0x1f
+	ld	e,a
+	ld	d,#0
+	ld	l,a
+	ld	h,d
+	add	hl,hl
+	add	hl,de
+	add	hl,hl
+	add	hl,hl
+	add	hl,de
+	add	hl,hl
+	ld	a,l
+	add	a,#<_xmem_table
+	ld	l,a
+	ld	a,h
+	adc	a,#>_xmem_table
+	ld	h,a
+	; Phase 3: verify liveness, generation and private ownership before falling
+	; back to shm_member(obj, index, pid).
+	ld	a,(hl)
+	or	a
+	jr	z,00161$
+	inc	hl
+	inc	hl
+	ld	a,(hl)
+	cp	c
+	jr	nz,00161$
+	dec	hl
+	ld	a,(hl)
+	dec	hl
+	cp	b
+	jr	nz,00162$
+	ex	de,hl
+	ret
+00162$:
+	push	hl
+	ld	c,e
+	push	bc
+	call	_shm_member
+	pop	de
+	or	a
+	ret	nz
+00161$:
+	ld	de,#0x0000
+	ret
+	__endasm;
 }
 
 /**
@@ -251,6 +361,7 @@ void kos_xmem_alloc(uint16_t block)
 	obj = &xmem_table[index];
 	obj->flags = (uint8_t)flags;
 	obj->type = KOS_XMEM_TYPE_RUNTIME;
+	obj->zone = 0u;
 	kos_syscall_success((uint16_t)(((uint16_t)index << 4) | obj->gen));
 }
 
@@ -463,20 +574,605 @@ static uint8_t xmem_views_drop(struct kos_view *view, uint8_t count, uint8_t ind
 	return 0u;
 }
 
+/* Release causes continue the public operation numbers for shm_change. */
+enum { SHM_DETACH = KOS_XMEM_NAME_WITHDRAW + 1, SHM_DROP, SHM_EXIT };
+
+/** Only an exact single byte-mode page can enter the registry. */
+static uint8_t shm_whole(const struct xmem_object *o)
+{
+	return o->requested == KOS_DAT_PAGE_SIZE && o->count == 1u &&
+	       !o->flags && !o->seg && o->gen && o->gen < XMEM_GENERATIONS;
+}
+
+/* The native readers share these checked field positions with C.
+ * Generation occupies the low three bits in both compact links and views. */
+_Static_assert(sizeof(struct kos_view) == 13u && KOS_VIEW_MAX == 16u &&
+	       __builtin_offsetof(struct kos_view, gen) == 0u &&
+	       __builtin_offsetof(struct kos_view, pid) == 1u &&
+	       __builtin_offsetof(struct kos_view, object) == 4u &&
+	       KOS_VIEW_OPEN == 128u && KOS_VIEW_LAST_SHIFT == 3u &&
+	       KOS_VIEW_GEN_MASK == 7u && KOS_EBUSY == 4, "local alias pins");
+_Static_assert(SR_SHM_STRIDE == 18u && SR_OBJECT_SIZE == 26u &&
+	       XMEM_MAX_OBJECTS == 32u && XMEM_GENERATIONS == 8u &&
+	       XMEM_HANDLE_MAX == 0x01FFu &&
+	       __builtin_offsetof(struct shm_entry, key) == 0u &&
+	       SHM_PID == 128u && SHM_ALIAS == 3u && SHM_BOUND == 2u &&
+	       KOS_XMEM_TYPE_RUNTIME == 1u && KOS_DAT_PAGE_SIZE == 8192u &&
+	       __builtin_offsetof(struct xmem_object, used) == 0u &&
+	       __builtin_offsetof(struct xmem_object, pid) == 1u &&
+	       __builtin_offsetof(struct xmem_object, gen) == 2u &&
+	       __builtin_offsetof(struct xmem_object, count) == 3u &&
+	       __builtin_offsetof(struct xmem_object, flags) == 4u &&
+	       __builtin_offsetof(struct xmem_object, type) == 5u &&
+	       __builtin_offsetof(struct xmem_object, requested) == 6u &&
+	       __builtin_offsetof(struct xmem_object, pages) == 8u &&
+	       __builtin_offsetof(struct xmem_object, seg) == 24u &&
+	       __builtin_offsetof(struct xmem_object, zone) == 25u,
+	       "whole-page row checks");
+
+/** Scan only the releasing PID's descriptors. A pin below another top
+ * still counts. The commit pass follows a successful probe and exchange. */
+static uint8_t shm_views(uint8_t index, uint8_t pid, uint8_t commit) __naked
+{
+	(void)index;
+	(void)pid;
+	(void)commit;
+	__asm
+	; Routine: shm_views
+	; Entry: A=row, L=PID, stacked byte=0 probe or 1 commit (sdcccall 1).
+	; Exit: A=EBUSY for a local pin on probe, otherwise zero. Pops byte.
+	; Clobbers: AF/BC/DE/HL/IY. IX, alternates, IFF and mapping unchanged.
+	; Stack: consumes argument, 2 bytes beyond the return word.
+	; Phase 1: B counts descriptors. Keep row in C, PID in E, mode in D.
+	ld	c,a
+	ld	e,l
+	pop	hl
+	dec	sp
+	pop	af
+	push	hl
+	ld	d,a
+	ld	b,#16
+	ld	hl,#_kos_views
+	; Phase 2: reject dead or foreign descriptors before looking at pins.
+00181$:
+	ld	a,(hl)
+	and	#7
+	jr	z,00183$
+	push	hl
+	pop	iy
+	ld	a,1 (iy)
+	cp	e
+	jr	nz,00183$
+	ld	a,4 (iy)
+	cp	c
+	jr	nz,00183$
+	ld	a,d
+	or	a
+	jr	nz,00182$
+	bit	7,(hl)
+	jr	z,00183$
+	ld	a,#4
+	ret
+	; Phase 3: commit keeps the last generation for finite reuse.
+00182$:
+	ld	a,(hl)
+	and	#7
+	add	a,a
+	add	a,a
+	add	a,a
+	ld	(hl),a
+00183$:
+	ld	a,l
+	add	a,#13
+	ld	l,a
+	jr	nc,00184$
+	inc	h
+00184$:
+	djnz	00181$
+	xor	a
+	ret
+	__endasm;
+}
+
+/** Preflight the compact slot and its two row roles without any mutation.
+ * The caller separately checks allocator custody before commit. */
+static uint8_t shm_valid(uint8_t slot) __naked
+{
+	(void)slot;
+	__asm
+	; Routine: shm_valid
+	; Entry: A=bounded slot 0..7. Manager CODE and DATA visible.
+	; Exit: A=1 for a reciprocal binding, zero for any inconsistency.
+	; Clobbers: AF/BC/DE/HL/IY. IX, alternates, IFF and mapping unchanged.
+	; Stack: 8 extra bytes at the nested row probe, no IRQ callers.
+	; Phase 1: IX addresses the slot, C holds its index. Resolve A first.
+	push	ix
+	ld	c,a
+	add	a,a
+	add	a,a
+	add	a,a
+	add	a,c
+	add	a,a
+	ld	e,a
+	ld	d,#0
+	ld	ix,#_shm_names
+	add	ix,de
+	ld	a,15 (ix)
+	call	00194$
+	jr	nz,00193$
+	ld	a,0 (iy)
+	dec	a
+	jr	nz,00193$
+	ld	a,5 (iy)
+	cp	#3
+	jr	nz,00193$
+	ld	a,c
+	or	#128
+	cp	1 (iy)
+	jr	nz,00193$
+	ld	a,16 (ix)
+	cp	25 (iy)
+	jr	nz,00193$
+	ld	b,9 (iy)
+	or	a
+	jr	nz,00191$
+	; Phase 2: an orphan has no return tag or discoverable key.
+	ld	a,0 (ix)
+	or	b
+	jr	nz,00193$
+	jr	00192$
+00191$:
+	; A surviving source must point back to this slot and its PID must
+	; agree with the return tag saved independently in the alias row.
+	push	bc
+	call	00194$
+	pop	bc
+	jr	nz,00193$
+	ld	a,0 (iy)
+	cp	#2
+	jr	nz,00193$
+	ld	a,5 (iy)
+	dec	a
+	jr	nz,00193$
+	ld	a,1 (iy)
+	cp	#7
+	jr	nc,00193$
+	inc	a
+	cp	b
+	jr	nz,00193$
+	inc	c
+	ld	a,25 (iy)
+	cp	c
+	jr	nz,00193$
+00192$:
+	ld	a,#1
+	pop	ix
+	ret
+00193$:
+	xor	a
+	pop	ix
+	ret
+	; Shared row probe. A=compact cookie, IY=table + 26 * index on exit.
+	; Return Z only for the exact generation and whole-page shape.
+00194$:
+	ld	b,a
+	and	#7
+	jr	nz,00195$
+	inc	a
+	ret
+00195$:
+	ld	e,a
+	ld	a,b
+	ld	b,e
+	rrca
+	rrca
+	rrca
+	and	#31
+	ld	e,a
+	ld	d,#0
+	ld	l,e
+	ld	h,d
+	add	hl,hl
+	add	hl,de
+	add	hl,hl
+	add	hl,hl
+	add	hl,de
+	add	hl,hl
+	ld	de,#_xmem_table
+	add	hl,de
+	push	hl
+	pop	iy
+	ld	a,2 (iy)
+	cp	b
+	ret	nz
+	ld	a,3 (iy)
+	dec	a
+	ret	nz
+	ld	a,4 (iy)
+	or	6 (iy)
+	or	24 (iy)
+	ret	nz
+	ld	a,7 (iy)
+	cp	#32
+	ret	nz
+	ld	a,8 (iy)
+	cp	17 (ix)
+	ret
+	__endasm;
+}
+
+/** Find the canonical key held in staging, or the first reusable slot.
+ * Discovery wins over capacity, so every occupied slot is considered. A
+ * vacant slot with a residual link, page or name refuses a scan reaching it. */
+static uint8_t shm_find(void) __naked
+{
+	__asm
+	; Routine: shm_find
+	; Entry: staging holds eight canonical key bytes, the first nonzero.
+	;        Manager CODE and DATA visible.
+	; Exit: A=0..7 matching slot, 8..15 first vacant slot + 8 without a
+	;       match, 16 no match and no vacancy, 255 damaged vacant slot.
+	; Clobbers: AF/BC/DE/HL/IY. IX, alternates, IFF and mapping unchanged.
+	; Stack: 2 bytes beyond the return word, no IRQ callers.
+	; Phase 1: IY walks the slots, B counts them down, C holds the result
+	; when no name matches.
+	ld	iy,#_shm_names
+	ld	bc,#0x0810
+00171$:
+	ld	a,15 (iy)
+	or	a
+	jr	nz,00172$
+	; Phase 2: a vacant slot must be clean. Keep only the first one.
+	or	16 (iy)
+	or	17 (iy)
+	or	0 (iy)
+	ld	a,#255
+	ret	nz
+	bit	4,c
+	jr	z,00173$
+	ld	a,#16
+	sub	b
+	ld	c,a
+	jr	00173$
+00172$:
+	; Phase 3: leave at the first different byte. Names may share a long
+	; prefix in every slot, so the eight steps are expanded in line.
+	push	iy
+	pop	hl
+	ld	de,#_kos_user_copy_staging
+	.rept	8
+	ld	a,(de)
+	cp	(hl)
+	jr	nz,00173$
+	inc	hl
+	inc	de
+	.endm
+	ld	a,#8
+	sub	b
+	ret
+00173$:
+	ld	de,#18
+	add	iy,de
+	djnz	00171$
+	ld	a,c
+	ret
+	__endasm;
+}
+
 /**
- * Validate current-owner RUNTIME handle; SEGMENT objects are exit-only.
- * Refuse EBUSY if any referring view is OPEN (including pinned CODE
- * semantics), otherwise invalidate prepared views before freeing pages and
- * publish zero. EINVAL covers invalid block/handle/type; caller map is not
- * altered here.
+ * Change a count when a reference will remain. The caller already checked
+ * membership for decrement. Validate reciprocal custody, check saturation
+ * and confirm the allocator tag before the single count store.
+ */
+static uint8_t shm_count(uint8_t slot, uint8_t pid, uint8_t acquire)
+{
+	struct shm_entry *s = &shm_names[slot];
+	uint8_t tag = SHM_TAG(s->alias >> 3);
+	uint8_t n = s->refs[pid];
+
+	if (acquire && n == 255u) {
+		return KOS_ENOSPC;
+	}
+	if (!shm_valid(slot) || !kos_pages_exchange(s->page, tag, tag)) {
+		return KOS_EINVAL;
+	}
+	s->refs[pid] = acquire ? n + 1u : n - 1u;
+	return 0u;
+}
+
+/**
+ * Apply one operation to an existing slot under the manager gate. Return
+ * positive errno on refusal. Caller validates full handles before packing,
+ * probes local pins for DROP or DETACH, and abandons views for EXIT.
+ *
+ * Walkthrough:
+ * 1. Verify both row generations, direction of every link and page identity.
+ * 2. Compute the prospective local count, discovery and source lifetime.
+ * 3. Check or exchange custody before publishing any of those changes.
+ */
+static uint8_t shm_change(uint8_t slot, uint8_t pid, uint8_t op, uint8_t link)
+{
+	struct shm_entry *s;
+	struct xmem_object *a, *src;
+	uint8_t i, index, local, keep, owner, named, tag, drop;
+
+	/* Phase 1. Packed links have exactly five row bits and three generation
+	 * bits. An orphan has neither a source backlink nor a return tag. */
+	if (slot >= SR_SHM_SLOTS) {
+		return KOS_EINVAL;
+	}
+	s = &shm_names[slot];
+	index = s->alias >> 3;
+	if (!shm_valid(slot)) {
+		return KOS_EINVAL;
+	}
+	local = s->refs[pid];
+	tag = SHM_TAG(index);
+	a = &xmem_table[index];
+	src = &xmem_table[s->source >> 3];
+	owner = a->pages[1];
+	named = s->key[0];
+
+	/* Phase 2. An exit can drop the source and its owner's acquisitions
+	 * together. A local pin matters only on the last explicit detach. */
+	drop = 0u;
+	if (op == SHM_EXIT) {
+		drop = owner == pid + 1u;
+		local = 0u;
+	} else if (op == SHM_DETACH) {
+		if (!local || link != s->alias) {
+			return KOS_EINVAL;
+		}
+		local = 0u;
+	} else {
+		if (owner != pid + 1u || link != s->source) {
+			return KOS_EINVAL;
+		}
+		drop = op == SHM_DROP;
+		named = 0u;
+	}
+	if (drop) {
+		named = owner = 0u;
+	}
+	keep = named | local;
+	for (i = 0u; !keep && i < PROCESS_TABLE_SIZE; ++i) {
+		if (i != pid) {
+			keep |= s->refs[i];
+		}
+	}
+	if (!s->key[0] && !keep && !s->refs[pid]) {
+		return KOS_EINVAL;
+	}
+
+	/* Phase 3. The checked exchange is the final fallible step. Releasing
+	 * an orphan credits one page. A surviving source gets back its tag. */
+	if (!kos_pages_exchange(s->page, tag, keep ? tag : owner)) {
+		return KOS_EINVAL;
+	}
+	if (op == SHM_DETACH) {
+		(void)shm_views(index, pid, 1u);
+	}
+	s->refs[pid] = local;
+	if (!named && s->key[0]) {
+		__builtin_memset(s->key, 0, sizeof(s->key));
+	}
+	if (drop) {
+		src->used = 0u;
+		a->zone = a->pages[1] = s->source = 0u;
+	}
+	if (!keep) {
+		if (owner) {
+			src->used = 1u;
+			src->zone = 0u;
+		}
+		a->used = s->alias = s->source = s->page = 0u;
+	}
+	return 0u;
+}
+
+/** Snapshot and canonicalize a borrowed string in fixed staging. Return zero
+ * for a bad address, character or length, or no terminator below common.
+ * Caller holds the serialized gate and manager. Both maps survive DATA6
+ * displacement. */
+static uint8_t shm_key(uint16_t name)
+{
+	uint8_t *p = kos_user_copy_staging;
+	uint8_t i, n = 9u;
+
+	/* Admit the address before using the gate's saved caller image. The
+	 * ninth byte can only be a terminator. */
+	if (name < KOS_USER_BUFFER_BASE || name >= KOS_USER_BUFFER_END) {
+		return 0u;
+	}
+	if (name > KOS_USER_BUFFER_END - 9u) {
+		n = (uint8_t)(KOS_USER_BUFFER_END - name);
+	}
+	kos_driver_copy(kos_caller_map(), name, (const uint8_t *)0, (uint16_t)p, n);
+	for (i = 0u; i < n; ++i) {
+		uint8_t c = p[i];
+		if (!c) {
+			break;
+		}
+		if (c >= 'a' && c <= 'z') {
+			c -= 32u;
+		}
+		if (!(c >= 'A' && c <= 'Z') && !(c >= '0' && c <= '9') && c != '_' && c != '.') {
+			return 0u;
+		}
+		p[i] = c;
+	}
+	if (!i || i == n) {
+		return 0u;
+	}
+	while (i < 8u) {
+		p[i++] = 0u;
+	}
+	return 1u;
+}
+
+/**
+ * Walkthrough:
+ * 1. Validate the borrowed key and source against the current process.
+ * 2. Resolve discovery before testing capacity. A blank key never matches.
+ * 3. Claim a vacant alias row by changing custody, then fill both links.
+ * No payload bytes are read, initialized or copied by publication.
+ */
+void kos_shm_named(uint16_t block)
+{
+	const struct kos_xmem_name_args *args = (const struct kos_xmem_name_args *)block;
+	struct xmem_object *src = (struct xmem_object *)0, *a;
+	struct shm_entry *s;
+	uint8_t pid = process_current_pid();
+	uint8_t i, index, op, err, link = 0u, slot;
+
+	/* Phase 1. Complete validation before narrowing the source handle. */
+	if (pid >= PROCESS_TABLE_SIZE || !kos_syscall_block_ok(block, sizeof(*args))) {
+		goto invalid;
+	}
+	if (*kos_view_handler) {
+		goto busy;
+	}
+	op = args->op;
+	if (op < KOS_XMEM_NAME_PUBLISH || op > KOS_XMEM_NAME_WITHDRAW ||
+	    args->reserved || !shm_key(args->name)) {
+		goto invalid;
+	}
+	if (op != KOS_XMEM_NAME_OPEN) {
+		src = xmem_lookup(args->source, pid);
+		if (!src || src->type != KOS_XMEM_TYPE_RUNTIME || !shm_whole(src)) {
+			goto invalid;
+		}
+		link = SHM_LINK(args->source >> 4, src->gen);
+	} else if (args->source) {
+		goto invalid;
+	}
+
+	/* Phase 2. An unnamed draining entry is occupied. */
+	slot = shm_find();
+	if (slot == 255u) {
+		goto invalid;
+	}
+	if (slot < SR_SHM_SLOTS) {
+		if (op == KOS_XMEM_NAME_PUBLISH) {
+			kos_syscall_error(KOS_EEXIST);
+			return;
+		}
+		err = op == KOS_XMEM_NAME_OPEN ? shm_count(slot, pid, 1u) :
+			shm_change(slot, pid, op, link);
+		if (err) {
+			kos_syscall_error(err);
+			return;
+		}
+		if (op == KOS_XMEM_NAME_OPEN) {
+			link = shm_names[slot].alias;
+			kos_syscall_success(((uint16_t)(link >> 3) << 4) | (link & 7u));
+			return;
+		}
+		goto done;
+	}
+	if (op != KOS_XMEM_NAME_PUBLISH) {
+		kos_syscall_error(KOS_ENOENT);
+		return;
+	}
+	/* Phase 3. A second key cannot race a still-draining publication. */
+	if (src->zone || src->used != 1u) {
+		goto busy;
+	}
+	index = xmem_free_index(0u, XMEM_MAX_OBJECTS);
+	if (slot == 2u * SR_SHM_SLOTS || index == 255u) {
+		kos_syscall_error(KOS_ENOSPC);
+		return;
+	}
+	/* Never grant a stale acquisition when reusing an empty slot. */
+	slot -= SR_SHM_SLOTS;
+	s = &shm_names[slot];
+	for (i = 0u; i < PROCESS_TABLE_SIZE; ++i) {
+		if (s->refs[i]) {
+			goto invalid;
+		}
+	}
+	if (!kos_pages_exchange(src->pages[0], pid + 1u, SHM_TAG(index))) {
+		goto invalid;
+	}
+	a = &xmem_table[index];
+	a->gen = a->gen >= 7u ? 1u : a->gen + 1u;
+	a->pid = SHM_PID + slot;
+	a->count = a->used = 1u;
+	a->requested = KOS_DAT_PAGE_SIZE;
+	a->seg = a->flags = 0u;
+	a->zone = link;
+	a->type = SHM_ALIAS;
+	a->pages[0] = src->pages[0];
+	a->pages[1] = pid + 1u;
+	src->zone = slot + 1u;
+	src->used = SHM_BOUND;
+	s->source = link;
+	s->page = a->pages[0];
+	for (i = 0u; i < 8u; ++i) {
+		s->key[i] = kos_user_copy_staging[i];
+	}
+	s->alias = SHM_LINK(index, a->gen);
+done:
+	kos_syscall_success(0);
+	return;
+busy:
+	kos_syscall_error(KOS_EBUSY);
+	return;
+invalid:
+	kos_syscall_error(KOS_EINVAL);
+}
+
+/**
+ * Release shared rows after complete handle admission. An alias owns
+ * counted local views. A bound source must pass its own busy check before
+ * custody can change. On success only infallible invalidation remains.
+ */
+static uint8_t shm_release(struct xmem_object *obj, uint8_t index)
+{
+	uint8_t link = SHM_LINK(index, obj->gen);
+
+	/* Phase 1. Alias ownership is local to the caller. */
+	if (obj->type == SHM_ALIAS) {
+		uint8_t pid = process_current_pid();
+		uint8_t slot = obj->pid - SHM_PID;
+
+		/* A damaged marker must never index the registry as a process. */
+		if (slot >= SR_SHM_SLOTS || pid >= PROCESS_TABLE_SIZE) {
+			return KOS_EINVAL;
+		}
+		/* xmem_lookup verified the link and positive count. */
+		if (shm_names[slot].refs[pid] > 1u) {
+			return shm_count(slot, pid, 0u);
+		}
+		if (shm_views(index, pid, 0u)) {
+			return KOS_EBUSY;
+		}
+		return shm_change(slot, pid, SHM_DETACH, link);
+	}
+	/* Phase 2. A source may have its own view of the retained page. */
+	if (obj->type != KOS_XMEM_TYPE_RUNTIME) {
+		return KOS_EINVAL;
+	}
+	if (xmem_views_drop(kos_views, KOS_VIEW_MAX, index, 0u)) {
+		return KOS_EBUSY;
+	}
+	/* Phase 3. Preserve every descriptor if custody validation fails. */
+	if (shm_change(obj->zone - 1u, obj->pid, SHM_DROP, link)) {
+		return KOS_EINVAL;
+	}
+	(void)xmem_views_drop(kos_views, KOS_VIEW_MAX, index, 1u);
+	return 0u;
+}
+
+/**
+ * Validate local ownership and route shared releases through checked
+ * custody. Refuse a final release while a local view is open. Segment
+ * objects are exit-only. No live mappings change.
  *
  * Implementation walkthrough:
- * 1. Validate block and current-owner runtime object; loader segment lifetime is
- * exit-only.
- * 2. Probe every referring view first; EBUSY preserves all descriptors and object
- * pages.
- * 3. Invalidate prepared descriptors only after probe succeeds, then free
- * pages/row.
+ * 1. Resolve a full handle, then distinguish private and shared ownership.
+ * 2. Probe private views without mutation.
+ * 3. Invalidate prepared private descriptors before freeing the row.
  */
 void kos_xmem_free(uint16_t block)
 {
@@ -493,12 +1189,21 @@ void kos_xmem_free(uint16_t block)
 	}
 	/* A loader segment is released at exit only. */
 	obj = xmem_lookup(args->handle, process_current_pid());
-	if (obj == (struct xmem_object *)0 ||
-	    obj->type != KOS_XMEM_TYPE_RUNTIME) {
+	if (!obj) {
 		kos_syscall_error(KOS_EINVAL);
 		return;
 	}
 	index = (uint8_t)(args->handle >> 4);
+	if (obj->type != KOS_XMEM_TYPE_RUNTIME || obj->zone || obj->used != 1u) {
+		uint8_t err = shm_release(obj, index);
+
+		if (err) {
+			kos_syscall_error(err);
+		} else {
+			kos_syscall_success(0);
+		}
+		return;
+	}
 	/*
 	 * An open view of the object keeps it: closing a view below the top
 	 * of its zone would break the zone's order and live pointers.
@@ -931,6 +1636,9 @@ void kos_xmem_dispatch(uint8_t number, uint16_t block)
 	case KOS_SYSCALL_XMEM_INFO:
 		kos_xmem_info(block);
 		return;
+	case KOS_SYSCALL_XMEM_NAME:
+		kos_shm_named(block);
+		return;
 	case KOS_SYSCALL_SEG_INFO:
 		kos_seg_info(block);
 		return;
@@ -943,21 +1651,36 @@ void kos_xmem_dispatch(uint8_t number, uint16_t block)
 }
 
 /**
- * Drop every live object owned by pid, leaving other pids untouched. Teardown
+ * Drain departing acquisitions and retire owned rows. Teardown
  * must first invalidate that pid views/activations and arrange that its
  * mapping is abandoned. No live-map restoration or provider/device close is
- * performed.
+ * performed. First check shared custody, then discard private rows.
+ * A refusal must reach panic before the PID sweep or slot reuse.
  */
-void kos_xmem_release_process(uint8_t pid)
+int kos_xmem_release_process(uint8_t pid)
 {
 	uint8_t index;
+	struct shm_entry *s = shm_names;
 
+	/* Check every retained tag, even when this PID has no membership.
+	 * A damaged tag could otherwise be mistaken for a home page below. */
+	for (index = 0u; index < SR_SHM_SLOTS; ++index, ++s) {
+		if ((s->alias || s->page) && shm_change(index, pid, SHM_EXIT, 0u)) {
+			return -KOS_EINVAL;
+		}
+	}
+	/* Any remaining bound owner indicates a broken registry link. */
 	for (index = 0u; index < XMEM_MAX_OBJECTS; ++index) {
 		if (xmem_table[index].used != 0u &&
 		    xmem_table[index].pid == pid) {
+			struct xmem_object *o = &xmem_table[index];
+			if (o->used != 1u || (o->type == KOS_XMEM_TYPE_RUNTIME && o->zone)) {
+				return -KOS_EINVAL;
+			}
 			xmem_drop(index);
 		}
 	}
+	return 0;
 }
 
 /**
@@ -1055,7 +1778,8 @@ void kos_view_handler_close(uint8_t pid)
 
 /**
  * Return physical SRAM page for live owned handle and in-range object page;
- * otherwise zero sentinel. Borrowed value remains valid only while object
+ * otherwise zero sentinel. Bound sources and aliases are never eligible
+ * for takeover. Borrowed value remains valid only while object
  * survives. Used to validate personality list before abandoning object
  * ownership; no DAT write.
  */
@@ -1063,7 +1787,9 @@ uint8_t kos_xmem_page(uint16_t handle, uint8_t page, uint8_t pid)
 {
 	struct xmem_object *obj = xmem_lookup(handle, pid);
 
-	if (obj == (struct xmem_object *)0 || page >= obj->count) {
+	if (obj == (struct xmem_object *)0 || obj->type == SHM_ALIAS ||
+	    (obj->type == KOS_XMEM_TYPE_RUNTIME && (obj->zone || obj->used != 1u)) ||
+	    page >= obj->count) {
 		return 0u;
 	}
 	return obj->pages[page];
@@ -1292,8 +2018,7 @@ static int system_manage(struct kos_xmem_system_request *req)
 			return -KOS_EINVAL;
 		}
 		kos_view_release_process(req->view);
-		kos_xmem_release_process(req->view);
-		return 0;
+		return kos_xmem_release_process(req->view);
 	}
 	if (req->op == KOS_XMEM_MANAGER_SEGMENT_ALLOC) {
 		return kos_xmem_segment_alloc(req->view, (uint8_t)req->expected,

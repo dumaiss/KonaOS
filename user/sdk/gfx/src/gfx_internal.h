@@ -423,14 +423,16 @@ void gfx_font_transpose4(uint8_t page, const uint8_t *src);
 
 /* --- the pointer (gfx_pointer.c sets up, gfx_pointer.asm moves) ------
  *
- * A 16x16 sprite-mode-2 sprite: slot 0 the pointer (pattern 0), slot 1
- * the D8h terminator.  The tables sit where the console keeps its own,
+ * One or two 16x16 sprite-mode-2 entries: patterns 0 and 4, followed
+ * by a D8h terminator.  The tables sit where the console keeps its own,
  * in page 1's lines 496-511, which the program gives up while the
  * pointer is in use: colours 1F000h, SAT 1F200h, patterns 1F800h.  The
  * state bytes live in the port layer (v9958_io.asm), so the mode set
  * clears them without linking the pointer. */
 #define GFX_POINTER_INSTALLED 0x01u
 #define GFX_POINTER_SHOWN     0x02u
+#define GFX_POINTER_PAIR      0x04u /* installed SAT layout */
+#define GFX_POINTER_DIRTY     0x08u /* pending RAM selection */
 /**
  * Installed/shown sprite flags; mode set clears installation and returns
  * its VRAM band.
@@ -452,8 +454,8 @@ extern uint8_t gfx_pointer_sat[2];  /* Y, X as last written */
 #define GFX_SAT_TERMINATOR      0xD8u
 
 /**
- * Install sprite bases, pattern/colour tables and hidden SAT terminators,
- * then mark installed. The caller owns the pointer VRAM band and serializes
+ * Install the hidden pointer or synchronize a changed shape and SAT layout
+ * while preserving the installed position and visibility. The caller owns the pointer VRAM band and serializes
  * this direct-I/O sequence against uploads.
  */
 void gfx_pointer_install(void);

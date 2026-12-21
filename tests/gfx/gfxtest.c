@@ -1417,6 +1417,99 @@ static const uint8_t gfxtest_pointer_box[32] = {
 	0x01u, 0x01u, 0x01u, 0x01u, 0x01u, 0x01u, 0x01u, 0xFFu
 };
 
+/* Split an already addressed full-width upload around each pointer call.
+ * A mark after each operation exposes any immediate display side effect. */
+static int gfxtest_stream_pointer(void)
+{
+    unsigned int i;
+    int result = gfx_open();
+    result |= gfx_set_mode(GFX_MODE_512x212_16);
+    result |= gfx_display_enable(1);
+    for (i = 0; i < 256; ++i) gfxtest_upload_buffer[i] = i;
+    for (i = 0; i < 3; ++i) {
+        if (i == 1) result |= gfx_pointer_hide();
+        result |= gfx_upload_begin(0, 300 + i, 512, 1);
+        if (gfx_upload_write(gfxtest_upload_buffer, 128) != 128) result = -1;
+        gfxtest_mark();
+        if (i == 2) result |= gfx_pointer_shape(gfxtest_pointer_box, 10);
+        result |= gfx_pointer_show(16, 25);
+        gfxtest_mark();
+        if (gfx_upload_write(gfxtest_upload_buffer + 128, 128) != 128) result = -1;
+        result |= gfx_upload_end();
+        result |= gfx_pointer_show(16, 25);
+        gfxtest_mark();
+    }
+    (void)getchar();
+    gfx_close();
+    printf("gfxtest: stream %d\r\n", result);
+    return result;
+}
+
+/* Compare installed assets after lifetime and stream transitions. */
+static int gfxtest_pair(void)
+{
+    uint8_t *a = gfxtest_upload_buffer;
+    uint8_t *b = a + 32;
+    int rc = gfx_open();
+    if (gfx_pointer_shape2(a, 1, b, 2) != -KOS_EINVAL) rc = -1;
+    rc |= gfx_set_mode(GFX_MODE_512x212_16);
+    rc |= gfx_display_enable(1);
+    memset(a, 0xaa, 32);
+    memset(b, 0x55, 32);
+    rc |= gfx_pointer_shape2(a, 15, b, 3);
+    if (a[0] != 0xaa || b[31] != 0x55) rc = -1;
+    memset(a, 0, 64);
+    rc |= gfx_pointer_show(0, 0);
+    gfxtest_mark();
+    rc |= gfx_pointer_show(511, 211);
+    gfxtest_mark();
+    rc |= gfx_pointer_show(510, 211);
+    if (gfx_pointer_shape2(0, 1, b, 2) != -KOS_EINVAL ||
+        gfx_pointer_shape2(a, 1, 0, 2) != -KOS_EINVAL ||
+        gfx_pointer_shape2(a, 1, b, 1) != -KOS_EINVAL ||
+        gfx_pointer_shape2(a, 0, b, 1) != -KOS_EINVAL ||
+        gfx_pointer_shape2(a, 1, b, 0) != -KOS_EINVAL ||
+        gfx_pointer_shape2(a, 16, b, 1) != -KOS_EINVAL ||
+        gfx_pointer_shape2(a, 1, b, 16) != -KOS_EINVAL) rc = -1;
+    gfxtest_mark();
+    rc |= gfx_pointer_hide();
+    rc |= gfx_pointer_shape(0, 0);
+    gfxtest_mark();
+    rc |= gfx_pointer_show(510, 211);
+    rc |= gfx_pointer_shape2(gfxtest_pointer_box, 4, gfxtest_pointer_box, 8);
+    gfxtest_mark();
+    rc |= gfx_upload_begin(0, 300, 512, 1);
+    if (gfx_upload_write(a, 64) != 64) rc = -1;
+    gfxtest_mark();
+    rc |= gfx_pointer_shape(0, 15);
+    memset(a, 0x33, 32);
+    memset(b, 0xcc, 32);
+    rc |= gfx_pointer_shape2(a, 5, b, 6);
+    memset(a, 0, 64);
+    if (gfx_pointer_shape2(a, 0, b, 4) != -KOS_EINVAL) rc = -1;
+    rc |= gfx_pointer_show(100, 34);
+    gfxtest_mark();
+    if (gfx_upload_write(a, 64) != 64 ||
+        gfx_upload_end() != -KOS_EINVAL) rc = -1;
+    rc |= gfx_pointer_show(511, 211);
+    gfxtest_mark();
+    rc |= gfx_set_mode(GFX_MODE_256x212_256);
+    rc |= gfx_pointer_show(127, 20);
+    gfxtest_mark();
+    gfx_close();
+    rc |= gfx_open();
+    if (gfx_pointer_show(10, 20) != -KOS_EINVAL) rc = -1;
+    rc |= gfx_set_mode(GFX_MODE_512x212_16);
+    rc |= gfx_pointer_show(254, 20);
+    gfxtest_mark();
+    rc |= gfx_pointer_shape(0, 15);
+    gfxtest_mark();
+    (void)getchar();
+    gfx_close();
+    printf("gfxtest: pair %d\r\n", rc);
+    return rc;
+}
+
 static int gfxtest_pointer(void)
 {
 	unsigned long fails = 0ul;
@@ -1616,6 +1709,8 @@ int main(int argc, char **argv)
 	if (strcmp(argv[0], "yae") == 0) {
 		return gfxtest_yae();
 	}
+	if (strcmp(argv[0], "pair") == 0) return gfxtest_pair();
+	if (strcmp(argv[0], "stream") == 0) return gfxtest_stream_pointer();
 	if (strcmp(argv[0], "pointer") == 0) {
 		return gfxtest_pointer();
 	}

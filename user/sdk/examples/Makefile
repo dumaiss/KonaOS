@@ -3,9 +3,8 @@
 # Build with `make` where this directory sits next to the unpacked SDK
 # (KOS_SDK_ROOT names the SDK): every example is one exe_program line
 # from the SDK's mk/kos.mk, and the packed programs land in
-# build/user/<name>.exe.  The same sources are built into the OS tree's
-# helloworld demo image (user/helloworld/Makefile), so an example that
-# breaks fails the normal `make check` run too.
+# build/user/<name>.exe. The SDK package tests build these examples
+# outside the OS tree.
 
 KOS_SDK_ROOT ?= ..
 include $(KOS_SDK_ROOT)/mk/kos.mk
@@ -32,6 +31,9 @@ $(eval $(call exe_program,tui_mouse,.,tui_mouse.c,STACK=512,\
 # The graphics example: libgfx's pointer following the mouse.
 $(eval $(call exe_program,gfx_mouse,.,gfx_mouse.c,STACK=256,LIBS=gfx))
 
+# Keyboard-only graphical menus using the same tracker as mouse clients.
+$(eval $(call exe_program,ui_menu,.,ui_menu.c,STACK=512,LIBS=ui:gfx))
+
 # The far-data example: levels.c is the bound DATA segment in the data
 # zone `lv`, shown by a view. fardata_far.c is a separate CODE segment
 # in the CODE zone `exec`.
@@ -43,7 +45,7 @@ $(eval $(call exe_program,fardata,.,fardata.c levels.c fardata_far.c,\
 # its own name too (`make fardemo`).
 .DEFAULT_GOAL := all
 all: hello fardemo files fardata tui_demo tui_keys tui_dialog tui_mouse \
-	gfx_mouse
+	gfx_mouse ui_menu
 
 # Sound examples retain caller buffers/readers while timer callbacks tick.
 SND_TERM := $(foreach m,terminal session,libcon.lib($(m).rel)) \

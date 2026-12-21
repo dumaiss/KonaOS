@@ -33,7 +33,7 @@ Applications use typed handles and ordinary files, with optional exclusive graph
 
 #### Feature libraries
 
-These libraries are selected according to the application’s needs and turn system mechanisms into application functionality. [libgfx](gfx-sdk.md) draws through the negotiated VIDEO direct-access path. [libsnd](snd-sdk.md) interprets songs and manual voices through SOUND and, for sample playback, the RT path. [libtui](tui-sdk.md) maintains a logical text surface and flushes it through libcon. [libkres](kres-sdk.md) manages named resources in a backing container and supplies readers over them. Each library's chapter describes its lifecycle, ownership and residency requirements.
+These libraries are selected according to the application’s needs and turn system mechanisms into application functionality. [libgfx](gfx-sdk.md) draws through the negotiated VIDEO direct-access path. [libui](ui-sdk.md) supplies clipped drawing, graphical input, menus, default-button tracking, proportional scrollbars and two-window geometry. [libsnd](snd-sdk.md) interprets songs and manual voices through SOUND and, for sample playback, the RT path. [libtui](tui-sdk.md) maintains a logical text surface and flushes it through libcon. [libkres](kres-sdk.md) manages named resources in a backing container and supplies readers over them. Each library's chapter describes its lifecycle, ownership and residency requirements.
 
 The graphics and sound libraries can perform direct device operations during exclusive ownership without a syscall for every pixel or register update. Library policy and buffers remain in the application's process.
 
@@ -67,6 +67,7 @@ For a portable application, the meaningful dependency is on the public protocol 
 | libkos | syscall/protocol wrappers, process and object APIs, readers and stream support |
 | [klibc](../user/sdk/include/klibc/stdio.h) | Compact C support, memory/string operations, formatting and buffered stdio; supplied with libkos |
 | [libcon](../user/sdk/include/kos/console.h) | Foreground terminal state, session transactions and presentation through libgfx |
+| [libui](ui-sdk.md) | Drawing and interaction for a 512×212 graphics session, linked with `LIBS=ui:gfx` |
 | [libgfx](gfx-sdk.md) | Graphics sessions, drawing, fonts, uploads and presentation through a negotiated backend |
 | [libsnd](snd-sdk.md) | Song decoding, voice/playback state, buffering and timed sound output |
 | [libtui / widgets](tui-sdk.md) | Logical text surfaces, layout, controls and console updates |
@@ -169,6 +170,19 @@ The permanent output front keeps a 128-byte pending batch and an independent 128
 Rebuild applications, test fixtures and card copies using the matching SDK. The executable format remains KEX2 format 4. Device class and type 6 are reserved. Replace direct console binding and operation messages with the public SDK above. Standard input and output are independent inherited channels. A keyboard-only program can read logical keys without activating the renderer. Serial and redirected output need no display lease. The recovery monitor alone opts into secondary serial command bytes with `console_aux_read`.
 
 Use `console_run` for foreground text children. An ordinary `run` does not invite another renderer. One root publication occupies one XMEM page, one name and two object records. Each cooperating child opens the existing alias. A private graphics client opens the display before starting text presentation. After its own successful destructive close it can show final diagnostics on a fresh local screen until exit. The parent starts a fresh display when it returns, so that local report is transient. A configured serial copy remains on the serial lane. Epoch loss or a quarantined provider cannot authorize stale display import.
+
+### Synchronous launch without a terminal invitation
+
+Use [kos_exec_status](../user/sdk/include/kos/process.h) when a foreground caller needs to distinguish a refusal from every possible child status. Finish output and give up drawing and input custody first. The call does no flush and sends no invitation. A terminal participant that wants to transfer presentation state should use `console_run`.
+
+```c
+uint16_t status;
+int error = kos_exec_status("/fs/BIN/hello.exe", "", &status);
+```
+
+Zero in `error` means the child ran. All 16 bits of `status` then belong to the child, even FFFBh. On refusal the call returns a negative error and leaves the output unchanged. Resume your own display and input on either path. Never retry merely because a completed status resembles an error.
+
+Keep the NUL-terminated path (1–127 bytes), optional raw tail (up to 123 bytes) and required writable status word in private mapped memory for the duration of the call. A null tail means empty. A null path or output, an empty path or excessive length returns `-KOS_EINVAL`. Use only in serialized foreground code. The signed results of `run` and `kos_exec_launch` retain their existing ambiguity.
 
 ### Cooperative launch
 

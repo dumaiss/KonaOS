@@ -233,6 +233,12 @@ Keep the display on the existing page until the image has arrived. If drawing co
 
 For interactive drawing, track the mouse in logical screen coordinates and convert to mode coordinates before clipping the brush rectangle. In a switch from 512 to 256 columns, a point halfway across the screen moves from x=256 to x=128. Mode setup also changes offscreen allocations. Reestablish the pointer before displaying it in the new mode.
 
+### A pointer over light and dark surfaces
+
+Use `gfx_pointer_shape` for a single mask or `gfx_pointer_shape2` for separate outline and fill masks. See [the pointer contracts](../user/sdk/include/kos/gfx.h) for the byte layout and validation. Use distinct nonzero sprite colours for two planes. In the 512-wide mode the two planes can use palette indices 15 and 3 with [the UI palette](ui-sdk.md). The pointer itself never establishes a palette.
+
+Keep the last 16 rows of page one free from the first successful installation through mode reset or release. A shape change copies its bytes, so a caller may reuse its buffer immediately. A streaming upload defers both installation and motion. Finish or cancel the stream and call `gfx_pointer_show` again with the latest position, even if the coordinates did not change. Hide keeps the reservation. After a mode change, show reinstalls the retained shape. A terminal uses its own sprite layout under its separate drawing lease.
+
 ## Port and buffer ownership
 
 Keep the exclusive VIDEO handle open, select a mode, and keep the graphics code, data and stack mapped while using the library. Its shared state supports one operation at a time. During an upload, avoid drawing or other CPU VRAM accesses that would change the upload address. The ownership mechanism relies on programs cooperating; it cannot stop unrelated code from writing the same ports.

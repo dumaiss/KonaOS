@@ -486,8 +486,9 @@ int gfx_set_palette(uint8_t first, uint8_t count,
 
 /**
  * Validate ready state and visible coordinates, install sprite tables on
- * first use and show the sprite. A changed SAT position is deferred while
- * upload_active owns VRAM addressing; a later show is needed. Return zero
+ * first use and show the sprite. During a streaming upload a valid show
+ * returns zero without installing, moving or enabling sprites. Reissue
+ * show after upload end or cancellation with the latest position. Return zero
  * or EINVAL; caller reserves page-one lines 496..511 from first install
  * until mode set.
  * @param[in] x Horizontal pixel coordinate in the current mode.
@@ -507,7 +508,9 @@ int gfx_pointer_hide(void);
 /**
  * Require drawing-ready state and colour <=15, copy 32 caller bytes (or the
  * default arrow for NULL), and retain them across mode sets. If installed,
- * upload immediately; custom pattern storage is library-owned.
+ * update immediately unless an upload is active. In that case the next
+ * show after end or cancellation applies the latest shape. Selecting
+ * one colour terminates any second plane.
  * @param[in] pattern Readable32-byte sprite pattern, or NULL for the
  * default arrow.
  * @param[in] color Mode colour byte; palette modes require 0..15 for
@@ -515,6 +518,24 @@ int gfx_pointer_hide(void);
  * @return Zero on success, or a negated error as described above.
  */
 int gfx_pointer_shape(const uint8_t *pattern, uint8_t color);
+
+/**
+ * Select two superimposed 16×16 pointer planes for the current drawing
+ * session. The front plane wins on overlap. Clear bits are transparent.
+ * Both planes share the top-left origin of gfx_pointer_show, occupying
+ * 32×16 pixels in the 512-wide mode. No palette entries are changed.
+ * Copies both patterns synchronously. The selection survives mode resets
+ * and follows gfx_pointer_shape's deferred upload and installation rules.
+ * @param[in] front Readable 32 bytes, left eight columns top to bottom,
+ * then right eight, most significant bit leftmost.
+ * @param[in] front_color Nonzero sprite colour code 1..15.
+ * @param[in] back Readable 32 bytes in the same format. May alias front.
+ * @param[in] back_color Distinct nonzero sprite colour code 1..15.
+ * @return Zero on success or -KOS_EINVAL for unavailable drawing state,
+ * null patterns or invalid colours, leaving the previous selection intact.
+ */
+int gfx_pointer_shape2(const uint8_t *front, uint8_t front_color,
+                       const uint8_t *back, uint8_t back_color);
 
 /**
  * Validate a nonempty mode-aligned rectangle in the 512-line VRAM space,

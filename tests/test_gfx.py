@@ -375,7 +375,7 @@ class GfxHostTests(unittest.TestCase):
         if not os.path.isdir(build):
             self.fail("%s missing; run make" % build)
         entries = ("_gfx_pointer_show", "_gfx_pointer_hide",
-                   "_gfx_pointer_shape", "_gfx_pointer_install")
+                   "_gfx_pointer_shape", "_gfx_pointer_shape2", "_gfx_pointer_install")
         members = {}
         for directory, _dirs, names in os.walk(build):
             for name in names:
@@ -2751,6 +2751,76 @@ class TestGfxPointer(GfxReplay):
     set on hide, no SAT write while the engine runs or inside an upload,
     the mode set returning the band, and the console's own pointer
     hidden after the release."""
+
+    def pointer_marks(self, command, count):
+        z = self.start()
+        peer = z.vdp
+        ops, marks = [], []
+        since = len(z.glyphs)
+        z.hid.hid_queue.extend(("/fs/gfxtest.exe " + command + "\r").encode())
+        self.run_recording(z, ops, lambda z: OPS_DIRECT_INFO in ops)
+        peer.frame_period = FRAME_TSTATES
+        peer.duration_model = True
+        at = len(peer.reg_writes)
+
+        def sample(z):
+            nonlocal at
+            for value, reg, _ in peer.reg_writes[at:]:
+                # VIDEO release also programs entry 15 while restoring its palette.
+                if reg == 16 and value == 15 and ops.count(OPS_ACQUIRE) > ops.count(OPS_RELEASE):
+                    marks.append((bytes(peer.vram[PTR_SAT:PTR_SAT+9]),
+                                  bytes(peer.vram[PTR_PATTERN:PTR_PATTERN+64]),
+                                  bytes(peer.vram[PTR_COLORS:PTR_COLORS+32]),
+                                  peer.regs[1], peer.regs[8],
+                                  len(peer.vram_writes), len(peer.addr_writes)))
+            at = len(peer.reg_writes)
+            return len(marks) == count
+
+        self.run_recording(z, ops, sample)
+        rows = bytes(peer.vram[300*256:303*256])
+        z.hid.hid_queue.extend(b"x")
+        self.run_recording(z, ops, lambda z: "gfxtest: " + command + " 0"
+                           in "".join(z.glyphs[since:]))
+        self.run_to(z, SHELL_PROMPT, since=since)
+        return marks, rows
+
+    def test_stream_pointer(self):
+        marks, rows = self.pointer_marks("stream", 9)
+        for i, kind in enumerate(("install", "hidden", "shape")):
+            before, during, after = marks[3*i:3*i+3]
+            with self.subTest(kind=kind):
+                self.assertEqual(rows[256*i:256*(i+1)], bytes(range(256)))
+                self.assertEqual(before, during)
+                self.assertEqual(after[0][:5], bytes((24, 8, 0, 0, 216)))
+                self.assertEqual(after[3:5], (0x42, 8))
+                self.assertEqual(after[1][:32], PTR_BOX if i == 2 else PTR_ARROW)
+                self.assertEqual(after[2][:16], bytes([10 if i == 2 else 15])*16)
+
+    def test_paired_pointer(self):
+        marks, _ = self.pointer_marks("pair", 11)
+
+        def pair(i, y, x, a, b, c, d):
+            sat, patterns, colors, r1, r8, *_ = marks[i]
+            self.assertEqual(sat, bytes((y, x, 0, 0, y, x, 4, 0, 216)))
+            self.assertEqual(patterns, a + b)
+            self.assertEqual(colors, bytes([c])*16 + bytes([d])*16)
+            self.assertEqual((r1 & 2, r8), (2, 8))
+
+        pair(0, 255, 0, b"\xaa"*32, b"\x55"*32, 15, 3)
+        pair(1, 210, 255, b"\xaa"*32, b"\x55"*32, 15, 3)
+        self.assertEqual(marks[1], marks[2])
+        self.assertEqual(marks[3][0][:5], bytes((210, 255, 0, 0, 216)))
+        self.assertEqual(marks[3][1][:32], PTR_ARROW)
+        self.assertEqual(marks[3][2][:16], bytes(16))
+        self.assertEqual(marks[3][3:5], (64, 10))
+        pair(4, 210, 255, PTR_BOX, PTR_BOX, 4, 8)
+        self.assertEqual(marks[5], marks[6])
+        pair(7, 210, 255, b"\x33"*32, b"\xcc"*32, 5, 6)
+        for i in (8, 9):
+            pair(i, 19, 127, b"\x33"*32, b"\xcc"*32, 5, 6)
+        self.assertEqual(marks[10][0][:5], bytes((19, 127, 0, 0, 216)))
+        self.assertEqual(marks[10][1][:32], PTR_ARROW)
+        self.assertEqual(marks[10][3:5], (2, 8))
 
     def test_pointer_tables_placement_and_band(self):
         z = self.start()

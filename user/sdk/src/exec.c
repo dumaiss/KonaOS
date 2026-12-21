@@ -99,6 +99,18 @@ int kos_exec_launch(const char *path, const char *args,
 	return exec_launch(path, args, invitation, 0u);
 }
 
+/** The EXEC gate records carry independently of the returned word.
+ * Read its discriminator before any other SDK operation. */
+int kos_exec_status(const char *path, const char *args, uint16_t *status)
+{
+    int result;
+    if (!status) return -KOS_EINVAL;
+    result = kos_exec_launch(path, args, 0);
+    if (!kos_exec_ran) return result;
+    *status = (uint16_t)result;
+    return 0;
+}
+
 /** Ordinary launches flush only a registered writer. */
 int run(const char *path, const char *args)
 {

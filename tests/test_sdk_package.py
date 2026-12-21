@@ -130,6 +130,7 @@ SDK_FILES = {
     "lib/libtui.lib",
     "lib/libtui_128x35.lib",
     "lib/libtui_widgets.lib",
+    "include/kos/ui.h", "lib/libui.lib", "docs/ui-sdk.md",
     "lib/libgfx.lib",
     "lib/libkres.lib",
     "lib/libsnd.lib",
@@ -158,7 +159,7 @@ SDK_FILES = {
     "examples/tui_keys.c",
     "examples/tui_dialog.c",
     "examples/tui_mouse.c",
-    "examples/gfx_mouse.c",
+    "examples/gfx_mouse.c", "examples/ui_menu.c",
     "docs/sdk.md", "docs/tui-sdk.md", "docs/gfx-sdk.md",
     "docs/kres-sdk.md", "docs/kres-format.md",
 
@@ -350,7 +351,7 @@ class TestSdkPackage(unittest.TestCase):
                                                       "tui_demo", "tui_keys",
                                                       "tui_dialog",
                                                       "tui_mouse",
-                                                      "gfx_mouse", "snd-notes", "snd-ztr-file",
+                                                      "gfx_mouse", "ui_menu", "snd-notes", "snd-ztr-file",
                                                       "snd-ztr-kres", "snd-zvg"]),
                                         ("tui", ["tui_sdkprobe",
                                                  "widget_sdkprobe"])):
@@ -434,7 +435,7 @@ class TestSdkPackage(unittest.TestCase):
         every member's date and ids are zero, so the shipped libraries do
         not record when they were built."""
         for library in ("libcon.lib", "libkos.lib", "libtui.lib", "libtui_128x35.lib",
-                        "libtui_widgets.lib", "libgfx.lib",
+                        "libtui_widgets.lib", "libui.lib", "libgfx.lib",
                         "libkres.lib", "libsnd.lib"):
             members = list(_ar_members(os.path.join(self.tree, "lib",
                                                     library)))
@@ -461,6 +462,7 @@ class TestSdkPackage(unittest.TestCase):
             os.path.join(self.tree, "lib", "libtui.lib"),
             os.path.join(self.tree, "lib", "libtui_128x35.lib"),
             os.path.join(self.tree, "lib", "libtui_widgets.lib"),
+            os.path.join(self.tree, "lib", "libui.lib"),
             os.path.join(self.tree, "lib", "libgfx.lib"),
             os.path.join(self.tree, "lib", "libkres.lib"),
             os.path.join(self.tree, "lib", "libsnd.lib"),
@@ -571,7 +573,7 @@ class TestSdkPackage(unittest.TestCase):
                          ["fardata", "fardemo", "files", "gfx_mouse",
                           "hello", "snd-notes", "snd-ztr-file", "snd-ztr-kres", "snd-zvg",
                           "tui_demo", "tui_dialog", "tui_keys",
-                          "tui_mouse", "tui_sdkprobe", "widget_sdkprobe"])
+                          "tui_mouse", "tui_sdkprobe", "ui_menu", "widget_sdkprobe"])
 
     def test_the_run_target_alone_needs_the_emulator(self):
         """`make run` is the one target that looks for the emulator: in the

@@ -755,10 +755,10 @@ SDK_INPUTS := $(wildcard abi/kos/*.h) \
 	$(wildcard user/sdk/include/klibc/*.h) \
 	$(wildcard user/sdk/tui/src/*) \
 	$(wildcard user/sdk/widgets/src/*) \
-	$(wildcard user/sdk/gfx/src/*) \
+	$(wildcard user/sdk/ui/src/*) $(wildcard user/sdk/gfx/src/*) \
 	$(wildcard user/sdk/gfx/src/backends/v9958/*) \
 	$(wildcard user/sdk/template/*) $(wildcard user/sdk/examples/*) \
-	docs/sdk.md docs/tui-sdk.md docs/gfx-sdk.md docs/kres-sdk.md docs/kres-format.md docs/exe-format.md docs/snd-sdk.md docs/csm-language.md docs/ZTR-Format.md mk/kos.mk \
+	docs/sdk.md docs/tui-sdk.md docs/ui-sdk.md docs/gfx-sdk.md docs/kres-sdk.md docs/kres-format.md docs/exe-format.md docs/snd-sdk.md docs/csm-language.md docs/ZTR-Format.md mk/kos.mk \
 	formats/include/exe.h \
 	tools/exepack.py tools/exemanifest.py tools/exeplace.py tools/ihx.py tools/kimg.py tools/kimglz.py \
 	tools/exerun.py tools/pcmconv.py tools/sdkpack.py \
@@ -770,14 +770,14 @@ sdk: $(KOS_SDK_TARBALL)
 	@echo "sdk: $(KOS_SDK_TARBALL)"
 
 $(KOS_SDK_TARBALL): $(EXE_LIBCON) $(EXE_SDK_RELEASE_LIB) $(EXE_LIBTUI) $(EXE_LIBTUI_WIDE) \
-		$(EXE_LIBTUI_WIDGETS) $(EXE_LIBGFX) $(EXE_LIBKRES) \
+		$(EXE_LIBTUI_WIDGETS) $(EXE_LIBUI) $(EXE_LIBGFX) $(EXE_LIBKRES) \
 		$(EXE_LIBSND) \
 		$(EXE_CRT0) $(BUILD)/host/kres $(SDK_INPUTS)
 	$(PYTHON) tools/sdkpack.py --version $(KOS_SDK_VERSION) \
 		--libcon $(EXE_LIBCON) --libkos $(EXE_SDK_RELEASE_LIB) --libtui $(EXE_LIBTUI) \
 		--libtui-wide $(EXE_LIBTUI_WIDE) \
 		--libtui-widgets $(EXE_LIBTUI_WIDGETS) \
-		--libgfx $(EXE_LIBGFX) \
+		--libui $(EXE_LIBUI) --libgfx $(EXE_LIBGFX) \
 		--libkres $(EXE_LIBKRES) \
 		--libsnd $(EXE_LIBSND) \
 		--crt0 $(EXE_CRT0) \

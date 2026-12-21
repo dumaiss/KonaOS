@@ -184,6 +184,26 @@ $(EXE_LIBTUI_WIDGETS): $(EXE_WIDGET_OBJS) $(KOS_RULES)
 	rm -f $@
 	sdar -rcD $@ $(EXE_WIDGET_OBJS)
 
+# The UI library uses only public SDK declarations.
+EXE_LIBUI := $(EXE_SDK_BUILD)/libui.lib
+EXE_UI_OBJS := $(addprefix $(EXE_SDK_BUILD)/ui/,ui_draw.rel ui_menu.rel ui_key.rel ui_input.rel ui_window.rel ui_scroll.rel)
+
+# A second byte source for the same parser, isolated from standard input.
+$(EXE_SDK_BUILD)/ui/ui_key.rel: $(KOS_SDK_SRC)/key.c $(KOS_SDK_SRC)/key_internal.h $(EXE_HEADERS)
+	mkdir -p $(@D)
+	$(SDCC) $(EXE_CFLAGS) -DKOS_UI_DIRECT -c $< -o $@
+
+# The menu and geometry routines share the card application code budget.
+$(addprefix $(EXE_SDK_BUILD)/ui/,ui_menu.rel ui_draw.rel ui_scroll.rel ui_window.rel): EXE_CFLAGS += --opt-code-size --max-allocs-per-node 50000
+$(EXE_SDK_BUILD)/ui/%.rel: $(KOS_SDK_ROOT)/ui/src/%.c $(EXE_HEADERS)
+	@mkdir -p $(@D)
+	$(SDCC) $(EXE_CFLAGS) -c $< -o $@
+
+$(EXE_LIBUI): $(EXE_UI_OBJS) $(KOS_RULES)
+	@mkdir -p $(@D)
+	rm -f $@
+	sdar -rcD $@ $(EXE_UI_OBJS)
+
 # --- libgfx -------------------------------------------------------------
 # The graphics SDK is a separately linked archive: one member per
 # function group, so a program that calls only part of the library does

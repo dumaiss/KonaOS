@@ -1,10 +1,10 @@
 ; -----------------------------------------------------------------------------
-; libgfx: the pointer's show, move and hide (docs/gfx-sdk.md section 15.2).
+; libgfx: the pointer's show, move and hide (docs/gfx-sdk.md).
 ;
 ; int gfx_pointer_show(int x, int y);   HL = x, DE = y
 ; int gfx_pointer_hide(void);
 ;
-; Slot 0 of a 16x16 sprite-mode-2 table in page 1's lines 496-511
+; Slots 0 and optionally 1 of a 16x16 sprite-mode-2 table in page 1's lines 496-511
 ; (gfx_pointer.c installs it at the first show after a mode set).  The
 ; V9958 draws a sprite one line below its SAT Y, so Y is y - 1, and a Y
 ; of D8h would end the table's evaluation: it is drawn one line higher
@@ -41,6 +41,8 @@ GFX_HEIGHT              = 212
 GFX_SAT_TERMINATOR      = 0xD8
 GFX_POINTER_INSTALLED   = 0
 GFX_POINTER_SHOWN       = 1
+GFX_POINTER_PAIR        = 2
+GFX_POINTER_DIRTY       = 3
 GFX_R1_SI               = 0x02
 GFX_R8_SPRITES_ON       = 0x08	; 64Kx4 DRAM, SPD clear
 GFX_R8_SPRITES_OFF      = 0x0A	; 64Kx4 DRAM, SPD set
@@ -67,33 +69,24 @@ gfx_pointer_einval:
 ; ---------------------------------------------------------------------------
 ; Routine: _gfx_pointer_show
 ; Purpose:
-;   HL=x,DE=y in visible bounds. Validate, convert SAT coordinates, lazily
-; install tables, defer changed SAT while upload owns addressing, then
-; enable sprite bits. DE=0 orEINVAL. Deferred motion requires a later show;
-; no position queue is retained.
+;   Place one or two slots. During upload defer all installation and
+;   placement until the caller supplies the current position again.
 ; Entry:
-;   HL=signed x,DE=signed y; both must be in visible bounds.
+;   HL=signed x and DE=signed y, in the current visible mode.
 ; Exit:
-;   DE/status and state effects follow the Purpose contract; void begin has
-; no result.
+;   DE=0 on success or -KOS_EINVAL on invalid input or unavailable mode.
 ; Clobbers:
-;   AF, BC, DE, HL; text paths also use alternate BC/DE/HL. IX/IY have no
-; local assignments; any C callee follows its compiler ABI.
+;   AF, BC, DE, HL. Setup calls may use IY under the C ABI. IX preserved.
 ; Stack:
-;   Compiler stack arguments are consumed according to the entry layout;
-; caller return is retained. Temporary saves/calls stay on the caller stack,
-; except the separately documented CELL48-byte frame.
+;   Caller stack. Saves DE across setup. No switch or stack arguments.
 ; Interrupts:
-;   No local DI/EI; preserve entry IFF unless a command-submission path
-; below is reached. Caller serializes VDP latches and shared scratch.
+;   No DI/EI. Preserve IFF. Caller serializes VDP latches and state.
 ; Mapping:
-;   Live code, shared data, arguments and stack remain mapped across every
-; direct access; no DAT mapping transition occurs in these assembly bodies.
+;   Code, data and caller stack remain visible. No DAT changes.
 ; Implementation walkthrough:
 ; 1. Validate mode and visible coordinates before touching sprite state.
-; 2. Convert mode coordinate and install tables if needed.
-; 3. Defer SAT changes while upload owns the address, otherwise wait and
-; write.
+; 2. Defer during upload, then install or synchronize the retained shape.
+; 3. Wait for the engine and move one or both slots together.
 ; 4. Enable SI/sprites only after the placement path.
 _gfx_pointer_show::
 	; Phase 1 — Validate mode and visible coordinates before touching sprite state.
@@ -130,9 +123,15 @@ gfx_pointer_y:
 	; Phase 2 — Convert mode coordinate and install tables if needed.
 gfx_pointer_x:
 	ld	e,l
+	ld	a,(_gfx_upload_active)
+	or	a
+	jp	nz,gfx_pointer_zero
 	ld	a,(_gfx_pointer_flags)
+	bit	GFX_POINTER_DIRTY,a
+	jr	nz,gfx_pointer_sync
 	bit	GFX_POINTER_INSTALLED,a
 	jr	nz,gfx_pointer_place
+gfx_pointer_sync:
 	push	de
 	call	_gfx_pointer_install
 	pop	de
@@ -144,11 +143,8 @@ gfx_pointer_place:
 	ld	a,h
 	cp	e
 	jr	z,gfx_pointer_on
-	; Phase 3 — Defer SAT changes while upload owns the address, otherwise wait and write.
+	; Phase 3 — Wait and publish a changed position for all installed planes.
 gfx_pointer_write:
-	ld	a,(_gfx_upload_active)
-	or	a
-	jr	nz,gfx_pointer_on	; the stream owns the address
 	ld	l,d
 	ld	h,e
 	ld	(_gfx_pointer_sat),hl
@@ -164,6 +160,14 @@ gfx_pointer_write:
 	ld	a,(_gfx_v9958_port_data)
 	ld	c,a
 	out	(c),d
+	out	(c),e
+	ld	a,(_gfx_pointer_flags)
+	bit	GFX_POINTER_PAIR,a
+	jr	z,gfx_pointer_on
+	xor	a			; pattern 0 and unused byte
+	out	(c),a
+	out	(c),a
+	out	(c),d			; slot 1 retains pattern 4
 	out	(c),e
 	; Phase 4 — Enable SI/sprites only after the placement path.
 gfx_pointer_on:
@@ -187,26 +191,20 @@ gfx_pointer_zero:
 ; ---------------------------------------------------------------------------
 ; Routine: _gfx_pointer_hide
 ; Purpose:
-;   Require ready state; disable sprites before clearing SI when shown. DE=0
-; orEINVAL; installed table ownership remains until mode set.
+;   Disable sprite display before clearing SI. Keep the installed layout
+;   and the position cache, including any deferred shape change.
 ; Entry:
-;   No register argument; initialized process-local graphics state required.
+;   No arguments. Requires a drawing-ready mode.
 ; Exit:
-;   DE/status and state effects follow the Purpose contract; void begin has
-; no result.
+;   DE=0 on success or -KOS_EINVAL on invalid input or unavailable mode.
 ; Clobbers:
-;   AF, BC, DE, HL; text paths also use alternate BC/DE/HL. IX/IY have no
-; local assignments; any C callee follows its compiler ABI.
+;   AF, C, DE, HL. IX, IY and alternate registers preserved.
 ; Stack:
-;   Compiler stack arguments are consumed according to the entry layout;
-; caller return is retained. Temporary saves/calls stay on the caller stack,
-; except the separately documented CELL48-byte frame.
+;   Caller stack, register writes only. No switch or stack arguments.
 ; Interrupts:
-;   No local DI/EI; preserve entry IFF unless a command-submission path
-; below is reached. Caller serializes VDP latches and shared scratch.
+;   No DI/EI. Preserve IFF. Caller serializes VDP latches and state.
 ; Mapping:
-;   Live code, shared data, arguments and stack remain mapped across every
-; direct access; no DAT mapping transition occurs in these assembly bodies.
+;   Code, data and caller stack remain visible. No DAT changes.
 _gfx_pointer_hide::
 	ld	a,(_gfx_draw_ready)
 	or	a

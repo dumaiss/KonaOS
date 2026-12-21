@@ -86,6 +86,20 @@ int kos_exec_launch(const char *path, const char *args,
 		    const struct kos_invitation *invitation);
 
 /**
+ * Launch synchronously after the caller finishes output and yields custody.
+ * No flush, terminal handoff or invitation. Foreground only, no reentry or
+ * event handler. Borrow readable, NUL-terminated inputs and writable private
+ * output in the caller's mapping for this call only.
+ * @param[in] path Required executable path of 1..127 bytes.
+ * @param[in] args Optional raw tail of at most 123 bytes. NULL means empty.
+ * @param[out] status Required. Written only if the child ran, with all
+ * 16 bits of its exit value, including values that resemble errors.
+ * @return Zero on completion. On refusal, a negative error with output
+ * unchanged. NULL path or output, empty path or bad length give -KOS_EINVAL.
+ */
+int kos_exec_status(const char *path, const char *args, uint16_t *status);
+
+/**
  * Consume the received invitation once into writable private storage.
  * Returns zero for an empty inbox or the received version. The client must
  * validate all fields and the actual live routes before using shared state.

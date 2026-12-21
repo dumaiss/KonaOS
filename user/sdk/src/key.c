@@ -7,10 +7,22 @@
 #include "kos/console.h"
 #include "key_internal.h"
 
+#ifdef KOS_UI_DIRECT
+#include "kos/keyboard.h"
+#include "kos/ui.h"
+
+/* One private foreground reader. Never stage keys in the inherited
+ * decoder transferred by the console, even if both archives are linked. */
+static struct key_decoder ui_decoder;
+#define decoder ui_decoder
+static int ui_keyboard;
+static uint8_t reads_left;
+#endif
+
 
 /**
- * Read one byte from local replay queue before console_read. Require writable
- * out; advance replay index only for replay, return1/0/negative console
+ * Read one replay byte before consulting the selected route. Require writable
+ * out; advance replay index only for replay, return 1/0/negative input
  * result. Parser state is shared.
  */
 static int key_read(uint8_t *out)
@@ -20,7 +32,21 @@ static int key_read(uint8_t *out)
 		++decoder.replay_at;
 		return 1;
 	}
+#ifdef KOS_UI_DIRECT
+	/* Stop a NUL stream. Even the last allowed ESC gets its immediate
+	 * lookahead, otherwise an available CSI would become a bare Escape. */
+	int ch;
+	if (!reads_left) return 0;
+	--reads_left;
+	ch = keyboard_getc(ui_keyboard);
+	if (ch == -KOS_EAGAIN) return 0;
+	if (ch < 0) return ch;
+	*out = ch;
+	if (!reads_left && ch == KEY_ESC) ++reads_left;
+	return 1;
+#else
 	return console_read((char *)out, 1u);
+#endif
 }
 
 /**
@@ -44,8 +70,14 @@ static void key_replay(const uint8_t *bytes, uint8_t length)
  * array bytes are outside lengths.
  * @see user/sdk/include/kos/key.h for caller contract.
  */
+#ifdef KOS_UI_DIRECT
+void ui_keys_begin(int handle)
+{
+	ui_keyboard = handle;
+#else
 void key_reset(void)
 {
+#endif
 	decoder.state = KEY_STATE_NORMAL;
 	decoder.length = 0u;
 	decoder.replay_length = 0u;
@@ -206,14 +238,14 @@ static key_code_t key_csi_number_complete(void)
 }
 
 /**
- * Consume replay/console until ready key, no input or negative error. NORMAL
+ * Consume replay and route bytes until ready key, no input or negative error. NORMAL
  * ignores NUL; ESC uses immediate lookahead; CSI/SS3 retain partial state
  * across no-input/error. Negative ESC lookahead can lose the consumed ESC.
  * Unknown sequences publish ESC then replay through decoder. Singleton parser
  * and ready slot require serialized use.
  *
  * Implementation walkthrough:
- * 1. First preserve an already staged key, else consume replay before console
+ * 1. First preserve an already staged key, else consume replay before device
  * input.
  * 2. Handle ordinary byte/NUL or immediate ESC lookahead; lookahead error can
  * drop ESC.
@@ -340,6 +372,19 @@ static int key_decode(void)
 	}
 }
 
+#ifdef KOS_UI_DIRECT
+int ui_key_poll(void)
+{
+	int result;
+	reads_left = KEY_SEQUENCE_MAX + 1;
+	result = key_decode();
+	if (result <= 0) return result;
+	result = decoder.ready;
+	decoder.ready = KEY_NONE;
+	decoder.ready_valid = 0;
+	return result;
+}
+#else
 /**
  *  Drive shared decoder and return1 if key staged,0 if no complete key, or
  * negative console error.
@@ -369,3 +414,4 @@ key_code_t key_poll(void)
 	decoder.ready_valid = 0u;
 	return key;
 }
+#endif

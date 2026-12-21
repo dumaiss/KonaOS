@@ -134,7 +134,13 @@ int vfs_ns_bind(uint8_t pid, const char *norm, uint16_t flags, uint8_t *type)
 	}
 	exclusive = (uint8_t)((open.type != KOS_TYPE_FILE &&
 			       (flags & KOS_BIND_EXCLUSIVE) != 0u) ? IPC_CH_EXCLUSIVE : 0u);
-	/* Phase 2: exclusivity against the live rows. */
+	/* Phase 2: the provider receives this same private object from
+	 * the checked row on CALL, NOTIFY, and release. Only the public
+	 * VIDEO leaf can introduce a drawing row. */
+	if (open.type == KOS_TYPE_VIDEO && exclusive) {
+		if (open.object != 0u) return -KOS_EINVAL;
+		open.object = KVIDEO_DRAW_OBJECT;
+	}
 	result = vfs_channel_conflict(open.endpoint, open.object, exclusive);
 	/* Phase 3: the channel. */
 	handle = result;
@@ -168,6 +174,47 @@ int vfs_ns_bind(uint8_t pid, const char *norm, uint16_t flags, uint8_t *type)
 	return handle;
 }
 
+/**
+ * Validate before changing either ownership domain. No provider is
+ * contacted for a type query, refusal or guard allocation.
+ *
+ * Implementation walkthrough:
+ * 1. Resolve the tag against the caller and the actual provider object.
+ * 2. Count membership from authoritative rows, without a shadow counter.
+ * 3. Mint an ordinary lifetime row or consume a guarded drawing row.
+ *    After consumption return a distinct result even on cleanup failure.
+ */
+int vfs_channel_control(uint8_t pid, uint16_t flags)
+{
+	struct ipc_chan_row *row = vfs_channel_find(pid, (uint8_t)flags);
+	const struct ipc_chan_row *other = ipc_chan;
+	uint8_t op = (uint8_t)(flags >> 8);
+	uint8_t endpoint, type, i;
+
+	/* Phase 1: a guard has no public protocol. */
+	if (!row) return -KOS_EINVAL;
+	endpoint = row->endpoint & IPC_CH_ENDPOINT_MASK;
+	type = vfs_channel_type(endpoint, row->object);
+	if (!type) return -KOS_EINVAL;
+	if (op == KOS_CHANNEL_TYPE) return type;
+	if (type != KOS_TYPE_VIDEO) return -KOS_EINVAL;
+
+	/* Phase 2: the exact endpoint byte also excludes exclusive rows. */
+	for (i = 0; i < IPC_CH_ROWS; ++i, ++other) {
+		if (other->owner == pid && other->endpoint == endpoint &&
+		    other->object == KVIDEO_GUARD_OBJECT) break;
+	}
+
+	/* Phase 3: only an owned ordinary row can introduce a guard. */
+	if (op == KOS_VIDEO_GUARD && row->endpoint == endpoint && !row->object) {
+		if (i != IPC_CH_ROWS) return -KOS_EBUSY;
+		return vfs_channel_bind(pid, endpoint, KVIDEO_GUARD_OBJECT, 0u);
+	}
+	if (op != KOS_VIDEO_YIELD || row->endpoint == endpoint ||
+	    row->object != KVIDEO_DRAW_OBJECT || i == IPC_CH_ROWS) return -KOS_EINVAL;
+	return vfs_channel_release(row, 1u) ? KOS_YIELD_LOST : 0;
+}
+
 int vfs_ns_unbind(uint8_t pid, uint8_t handle)
 {
 	struct ipc_chan_row *row = vfs_channel_find(pid, handle);
@@ -175,7 +222,7 @@ int vfs_ns_unbind(uint8_t pid, uint8_t handle)
 	if (row == (struct ipc_chan_row *)0) {
 		return -KOS_EINVAL;
 	}
-	vfs_channel_release(row);
+	(void)vfs_channel_release(row, 0u);
 	return 0;
 }
 

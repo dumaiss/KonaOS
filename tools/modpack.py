@@ -60,7 +60,7 @@ FS_ROOT = "/fs"
 # The 8-bit protocol types a publication may name (abi/kos/object.h).
 TYPES = {
     "SERIAL": 1, "VIDEO": 2, "BLOCK": 3, "INPUT": 4, "IOC": 5,
-    "CONSOLE": 6, "FILE": 7, "FS": 8, "SOUND": 9, "TIMER": 10,
+    "FILE": 7, "FS": 8, "SOUND": 9, "TIMER": 10,
     "MOUSE": 11, "JOY": 12,
 }
 # The boot manifest entry is the ROMFS name field exactly (romfs-format.md,
@@ -385,8 +385,8 @@ def parse_bound(data, source="<driver binding>"):
         raise ModError(f"{source}: short driver binding header")
     magic, count, deps, pubs, bulk, boot, init, binding, extent = struct.unpack_from("<4sBBBBHHHH", data)
     if (magic != BOUND_MAGIC or not 0 < count <= MAX_ENDPOINTS or deps > MAX_DEPENDENCIES or
-            pubs > MAX_PUBLICATIONS or bulk > 2 or (bulk == 0) != (extent == 0) or
-            (bulk and extent > (24576 if bulk == 1 else 8192)) or binding & 0xFC80 or not binding & 7):
+            pubs > MAX_PUBLICATIONS or bulk > 1 or (bulk == 0) != (extent == 0) or
+            (bulk and extent > 24576) or binding & 0xFC80 or not binding & 7):
         raise ModError(f"{source}: invalid driver binding header")
     endpoint_end = HEADER_SIZE + count * ENDPOINT_SIZE
     dependency_end = endpoint_end + deps * DEPENDENCY_SIZE

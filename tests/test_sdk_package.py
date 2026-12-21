@@ -74,7 +74,7 @@ BAD_ABI_NAME = "abi-probe.exe"
 SDK_FILES = {
     "tools/snd/csmc.py", "tools/snd/csm_language.py", "tools/snd/fur2ztr.py",
     "docs/snd-sdk.md", "docs/csm-language.md", "docs/CSM-Language.md", "docs/ZTR-Format.md",
-    "examples/snd-example.h", "examples/snd-notes.c", "examples/snd-ztr-file.c",
+    "examples/snd-example.h", "examples/snd-example.c", "examples/snd-notes.c", "examples/snd-ztr-file.c",
     "examples/snd-ztr-kres.c", "examples/snd-zvg.c", "examples/snd-notes.README.md",
     "examples/snd-ztr-file.README.md", "examples/snd-ztr-kres.README.md",
     "examples/snd-zvg.README.md", "examples/snd-assets/RunawayCircuit.csm",
@@ -97,6 +97,7 @@ SDK_FILES = {
     "include/kos/reader.h",
     "include/kos/kimg.h",
     "include/kos/key.h",
+    "include/kos/keyboard.h",
     "include/kos/kres.h",
     "include/kos/kres_konaos.h",
     "include/kos/timer.h",
@@ -118,12 +119,14 @@ SDK_FILES = {
     "include/abi/kos/kvideo.h",
     "include/abi/kos/object.h",
     "include/abi/kos/process.h",
+    "include/abi/kos/protocol.h",
     "include/abi/kos/seg.h",
     "include/abi/kos/syscall.h",
     "include/abi/kos/types.h",
     "include/abi/kos/xmem.h",
     "include/abi/kos/rt.h",
     "lib/libkos.lib",
+    "lib/libcon.lib",
     "lib/libtui.lib",
     "lib/libtui_128x35.lib",
     "lib/libtui_widgets.lib",
@@ -156,7 +159,8 @@ SDK_FILES = {
     "examples/tui_dialog.c",
     "examples/tui_mouse.c",
     "examples/gfx_mouse.c",
-    "docs/sdk.md",
+    "docs/sdk.md", "docs/tui-sdk.md", "docs/gfx-sdk.md",
+    "docs/kres-sdk.md", "docs/kres-format.md",
 
     "docs/exe-format.md",
 }
@@ -294,7 +298,7 @@ class TestSdkPackage(unittest.TestCase):
         cls.version = _sdk_version()
         cls.tarball = os.path.join(BUILD, "kos-sdk-%s.tar.gz" % cls.version)
         result = subprocess.run(
-            ["make", "--no-print-directory", "KOS_JOBS=1", "", "sdk"], cwd=ROOT,
+            ["make", "--no-print-directory", "KOS_JOBS=1", "all", "sdk"], cwd=ROOT,
             env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
                  "HOME": os.environ.get("HOME", "/tmp")},
             text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -378,9 +382,12 @@ class TestSdkPackage(unittest.TestCase):
                 self.fail("%s is missing; run make" % path)
 
     def _pack_test_store(self, extra):
-        """The production store plus the out-of-tree programs, packed to
+        """Production boot assets plus the out-of-tree programs, packed to
         a test ROMFS stream by the real packer."""
         manifest = json.loads(_read(STORE_JSON))
+        manifest["files"] = [entry for entry in manifest["files"]
+                             if entry["type"] == "MOD" or entry["name"].lower() in
+                             ("drivers.man", "shell.exe", "monitor.exe")]
         for name, path in extra:
             manifest["files"] = [entry for entry in manifest["files"]
                                  if entry["name"].lower() != name.lower()]
@@ -408,11 +415,25 @@ class TestSdkPackage(unittest.TestCase):
         self.assertEqual(self.members, expected)
         self.assertEqual(_tree_files(self.tree), SDK_FILES)
 
+    def test_standalone_guides_resolve_installed_links(self):
+        """Exercise the extracted paths independently of the source tree."""
+        tree = Path(self.tree).resolve()
+        guides = tree / "docs"
+        self.assertIn("](../include/kos/console.h)", (guides / "sdk.md").read_text())
+        self.assertIn("](gfx-sdk.md)", (guides / "tui-sdk.md").read_text())
+        for guide in guides.glob("*.md"):
+            for href in re.findall(r"\]\(([^)\s]+)\)", guide.read_text()):
+                path = href.split("#")[0]
+                if path and ":" not in path:
+                    target = (guides / path).resolve()
+                    self.assertIn(tree, target.parents, (guide, href))
+                    self.assertTrue(target.exists(), (guide, href))
+
     def test_the_shipped_library_carries_no_build_dates(self):
         """lib/libkos.lib and lib/libtui.lib are packed with `sdar -rcD`:
         every member's date and ids are zero, so the shipped libraries do
         not record when they were built."""
-        for library in ("libkos.lib", "libtui.lib", "libtui_128x35.lib",
+        for library in ("libcon.lib", "libkos.lib", "libtui.lib", "libtui_128x35.lib",
                         "libtui_widgets.lib", "libgfx.lib",
                         "libkres.lib", "libsnd.lib"):
             members = list(_ar_members(os.path.join(self.tree, "lib",
@@ -436,6 +457,7 @@ class TestSdkPackage(unittest.TestCase):
         sdkpack.build_tree(
             ROOT, tree, self.version,
             os.path.join(self.tree, "lib", "libkos.lib"),
+            os.path.join(self.tree, "lib", "libcon.lib"),
             os.path.join(self.tree, "lib", "libtui.lib"),
             os.path.join(self.tree, "lib", "libtui_128x35.lib"),
             os.path.join(self.tree, "lib", "libtui_widgets.lib"),
@@ -702,9 +724,10 @@ class TestSdkPackage(unittest.TestCase):
             self.assertLessEqual(report['image']['size']+report['bss']['size'],56192,name)
         manual=(Path(ROOT)/'build/sys/user/sndmanual/sndmanual.map').read_text()
         for member in ['snd_phrase_parse','snd_phrase_compile','snd_phrase_play']:
-            self.assertNotIn('[ '+member+'.rel ]',manual)
+            self.assertNotRegex(manual, r"\[ "+member+r"(?:\.rel)? \]")
         for member in ['snd_phrase_parse','snd_phrase_compile']:
-            self.assertIn('[ '+member+'.rel ]',(evidence/'snd-notes.map').read_text())
+            self.assertRegex((evidence/'snd-notes.map').read_text(),
+                             r"/[0-9]+_"+member+r"\.rel\s+\[ "+member+r" \]")
 
 
 if __name__ == "__main__":

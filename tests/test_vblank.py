@@ -10,6 +10,7 @@ a status-register-0 read and holds /INT while the flag and IE0 are set.
 """
 
 import os
+import re
 import sys
 import unittest
 from tests.required import require
@@ -43,7 +44,12 @@ class TestVblankEvent(HwtestReplay):
         self.run_to_pattern(z, r"vblank: (PASS|FAIL)", since=since)
         fresh = self.trace(z, since)
         self.assertIn("vblank: PASS", fresh, fresh[-300:])
-        self.assertRegex(fresh, r"vblank: \d+ frames in \d+ calls")
+        report = re.search(r"vblank: (\d+) frames in (\d+) calls", fresh)
+        self.assertIsNotNone(report, fresh[-300:])
+        frames, calls = map(int, report.groups())
+        self.assertEqual(frames, z.vdp.frame_irqs)
+        self.assertGreaterEqual(calls, 1)
+        self.assertLessEqual(calls, frames)
         # Every frame interrupt was acknowledged once: no storm (an
         # unacknowledged level interrupt would be offered again and again).
         self.assertGreaterEqual(z.vdp.frame_irqs, 5)

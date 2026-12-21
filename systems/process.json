@@ -2,8 +2,7 @@
   "schema": "kos-system-1",
   "name": "process",
   "drivers": [
-    "sio",
-    "console-serial"
+    "sio"
   ],
   "boot": "/system/monitor.exe",
   "after_exit": "monitor",
@@ -40,6 +39,7 @@
     "exe-invalid-format.exe"
   ],
   "cflags": [
-    "-DKOS_PROCESS_SELFTEST=1"
+    "-DKOS_PROCESS_SELFTEST=1",
+    "-DKOS_SERIAL_STDIO=1"
   ]
 }

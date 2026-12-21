@@ -15,6 +15,7 @@
  */
 
 #include "kos.h"
+#include "../foreground.h"
 #include "kos/timer.h"
 
 #define RT_HANDLER ((void *)KOS_RT_REGION_BASE)
@@ -78,7 +79,7 @@ static int run_main(void)
 	count = (uint16_t)(ticks() - count);
 	printf("rt: ticked %u\r\n", (unsigned int)count);
 	printf("rt: system %d\r\n", open("/system/shell.exe", KFS_O_READ));
-	printf("rt: child %d\r\n", run("/fs/rt.exe", "child"));
+	printf("rt: child %d\r\n", foreground("/fs/rt.exe", "child"));
 	/* Still running after the child's refusal. */
 	count = ticks();
 	(void)timer_wait_us(timer, 10000u);

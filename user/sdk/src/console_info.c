@@ -1,30 +1,22 @@
-/**
- * console_info.c: SDK implementation/contracts. Public declarations own
- * caller-facing behavior; definitions document local state and ordering.
- */
+/** Capability discovery follows output only, without opening VIDEO. */
+#include "con_internal.h"
+#include "../con/terminal.h"
 
-#include "kos.h"
-#include "kos/protocol.h"
-#include "kos_internal.h"
-
-/**
- *  Require nonnull writable out; send INFO on the standard output channel
- * with out as the request's OUT buffer, which the console fills.
- * @see user/sdk/include/kos/console.h for caller contract.
- */
+/** Report the inherited grid and withdraw semantic rendering after tee. */
 int console_info(struct kconsole_info *out)
 {
-	struct kos_msg msg;
-	int result;
-
-	if (out == (struct kconsole_info *)0) {
-		return -KOS_EINVAL;
-	}
-	msg.op = KCONSOLE_OP_INFO;
-	msg.de = 0u;
-	msg.hl = 0u;
-	msg.buffer = out;
-	msg.word = KOS_IPC_BUF_WORD(KOS_IPC_DIR_OUT, sizeof(struct kconsole_info));
-	result = kos_call(kos_stdout_channel(), &msg);
-	return result < 0 ? result : 0;
+    int type = con_type(kos_stdout_channel());
+    int state = 0;
+    if (!out || !CON_RANGE(out, sizeof *out)) return -KOS_EINVAL;
+    if (type == KOS_TYPE_VIDEO) {
+        state = con_rescue();
+        if (state < 0) return state;
+    } else if (type != KOS_TYPE_SERIAL) return -KOS_ENOTSUP;
+    memset(out, 0, sizeof *out);
+    out->cols = TERM_COLUMNS;
+    out->rows = TERM_ROWS;
+    out->attr_bits = KCONSOLE_ATTR_REVERSE;
+    if (type == KOS_TYPE_VIDEO && !(state & KSIO_RESCUE_TEE))
+        out->flags = KCONSOLE_INFO_RENDER;
+    return 0;
 }

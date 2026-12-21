@@ -17,6 +17,7 @@
  * set_mode per session.
  */
 struct gfx_state gfx_state;
+uint8_t gfx_released;
 
 /**
  * Issue DIRECT_INFO through the live VIDEO handle with info as the request's
@@ -51,7 +52,9 @@ static int gfx_call_direct_info(struct kvideo_direct_info *info)
  */
 int gfx_open(void)
 {
-	struct kvideo_direct_info info;
+    /* The serialized opener owns this reply until it either rejects it or
+     * copies it to gfx_state. A failed request never reads stale bytes. */
+    static struct kvideo_direct_info info;
 	unsigned char type = 0u;
 	int handle;
 	int result;
@@ -100,7 +103,7 @@ int gfx_open(void)
  * Wait for an already running engine command when mode_set is nonzero,
  * attempt unbind, and clear local ownership/drawing/batch flags. Pending
  * queued records are discarded; mode metadata is retained. The unbind
- * result is ignored, so local closure does not certify provider release.
+ * result is retained privately and does not certify provider health.
  *
  * Implementation walkthrough:
  * 1. Skip absent ownership; otherwise wait only for submitted hardware
@@ -121,7 +124,7 @@ void gfx_close(void)
 		gfx_v9958_io_wait_command();
 	}
 	/* Phase 2 — Attempt provider release before clearing the local handle. */
-	(void)unbind((unsigned char)gfx_state.video_handle);
+	gfx_released = unbind((unsigned char)gfx_state.video_handle) == 0;
 	gfx_state.video_handle = 0;
 	gfx_draw_open = 0u;
 	gfx_draw_ready = 0u;

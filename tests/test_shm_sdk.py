@@ -71,13 +71,16 @@ class TestPublicationSdk(unittest.TestCase):
 
     def reach(self, r, z, name, symbol):
         """Stop at a client's marker in that client's own page zero."""
-        at = self.syms[name][symbol]
-        exe = (self.user / (name + '.exe')).read_bytes()
-        start = int.from_bytes(exe[24:28], 'little') + at - 0x100
+        from linked_entry import LinkedProgram
+        from replay import process_here
+
+        program = LinkedProgram(self.user / (name + '.exe'))
+        at = program.address(symbol)
+        self.assertEqual(at, self.syms[name][symbol])
 
         def here(_):
-            return (z.mapper.dat_bank == 1 and
-                    bytes(z.rd(at + i) for i in range(8)) == exe[start:start + 8])
+            if program.here(z, symbol) and process_here(r, z) == (1 if name == 'shmpub' else 2):
+                return True
         self.assertIsNotNone(r.drive(z, 20_000_000, watch={at}, hook=here),
                              (name, symbol, r.trace(z)[-200:]))
 
@@ -108,7 +111,9 @@ class TestPublicationSdk(unittest.TestCase):
     def test_two_packaged_clients_share_one_page(self):
         r, z = self.start(('shmpub', 'shmuse'))
         before = self.ledger(r, z)
-        self.assertFalse(any(before[2]))
+        self.assertEqual(before[2][:8], b'KOS.TERM')
+        self.assertEqual(before[2][18:], bytes(126))
+        self.assertEqual(len(before[1]), 2)
         since = len(z.glyphs)
         z.hid.hid_queue.extend(b'/fs/shmpub.exe\r')
         self.reach(r, z, 'shmpub', '_pub_ready')
@@ -121,7 +126,9 @@ class TestPublicationSdk(unittest.TestCase):
         # Publication takes one more row and no page, and leaves the bytes.
         self.assertEqual(named[0].count(0), ready[0].count(0))
         self.assertEqual(len(named[1]), len(ready[1]) + 1)
-        self.assertEqual(named[2][:8], b'A_B.1234')
+        self.assertEqual(named[2][:18], ready[2][:18])
+        self.assertEqual(named[2][18:26], b'A_B.1234')
+        self.assertEqual(named[2][36:], bytes(108))
         self.assertEqual(bytes(z.phys[page * PAGE:(page + 1) * PAGE]), payload)
 
         self.reach(r, z, 'shmuse', '_use_native')
@@ -152,16 +159,24 @@ class TestPublicationSdk(unittest.TestCase):
         self.assertEqual(defined & WRAPPERS, WRAPPERS)
         for name in ('shmpub', 'shmuse'):
             self.assertLessEqual(WRAPPERS, set(self.syms[name]))
-            self.assertEqual(self.syms[name]['l__KOS_SDK_DATA'], 16)  # kos_scratch
+            # 16 scratch bytes, plus the five namespace blocks if linked.
+            self.assertEqual(self.syms[name]['l__KOS_SDK_DATA'],
+                             45 if name == 'shmpub' else 16)
 
     def test_a_private_client_links_no_publication_code(self):
         trees = [self.user / 'shmnone/shmnone.map']
         trees += sorted((ROOT / 'build/sys/user').glob('*/*.map'))
         self.assertGreater(len(trees), 1)
+        self.assertNotIn('_con_start', self.syms['shmnone'])
+        self.assertFalse(WRAPPERS & set(self.syms['shmnone']))
         for path in trees:
             text = path.read_text()
             with self.subTest(path=path.parent.name):
-                self.assertFalse(WRAPPERS & set(read_symbols(path)))
+                symbols = set(read_symbols(path))
+                if '_con_start' in symbols:
+                    self.assertLessEqual(WRAPPERS, symbols)
+                    continue
+                self.assertFalse(WRAPPERS & symbols)
                 self.assertIsNone(re.search(r'\bshm(\.rel)?\b', text))
         self.assertEqual(self.syms['shmnone']['l__KOS_SDK_DATA'], 16)  # kos_scratch
         r, z = self.start(('shmnone',))
@@ -169,7 +184,7 @@ class TestPublicationSdk(unittest.TestCase):
         since = len(z.glyphs)
         z.hid.hid_queue.extend(b'/fs/shmnone.exe\r')
         r.run_to_pattern(z, r'\n/> $', since=since)
-        self.assertIn('shm: private ok', r.trace(z, since))
+        self.assertIn('[exit 83]', r.trace(z, since))
         r.idle(z)
         after = self.ledger(r, z)
         self.assertEqual((after[0], after[1], after[2]), before)

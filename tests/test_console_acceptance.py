@@ -1,34 +1,6 @@
-"""Console acceptance tests: replay the real production bytes in the Z80
-simulator.
-
-The image boots the resident-driver model: the recovery store lists the
-SIO, IOC, HID, V9958 and CONSOLE drivers in the manifest order, the
-nucleus driver loader installs their checked bindings and runs their boot
-and init entries. The build-selected console driver forwards the console protocol to the
-input/output drivers its manifest names.  The production image is the
-same source and store the physical acceptance image is built from.
-
-Coverage, all against those linked bytes:
-
-* production boot: the early console prints its banner and nothing else
-  (the driver transcript and the boot line `console: driver OK` travel
-  over the console driver, i.e. on the V9958 lane), the store's manifest
-  lists the drivers in load order and binds each selected protocol
-  endpoint at version 1;
-* the shell boot and the scripted visible monitor session: the nucleus
-  writes its boot line through the console driver, the shell is the boot
-  program and prompts on the V9958, `monitor` starts the store's monitor
-  as the shell's child, a typed `r` returns the system/process/IRQ rows
-  through the HID-input path the build selected, and `q` returns to the
-  shell - the launcher is not involved, so no `boot:` line is written;
-* the IOC lane the store's filesystem driver (IOC-FAT) drives through the
-  IOC endpoint: link bring-up plus the FS2 command exchange, seen from
-  the emulated MCU peer;
-* ROMFS payload identity: the packed monitor artifact is stored
-  byte-for-byte and the store's directory matches the image's manifest.
-
-The production image and its store are required prerequisites.
-"""
+"""Mapped production boot, installed bindings and a real shell/monitor
+round trip. The launcher reports startup on its own serial lane. The root
+pairs keyboard input with VIDEO output through the linked SDK."""
 
 import hashlib
 import json
@@ -49,9 +21,9 @@ import romfspack  # noqa: E402
 # The packed monitor artifact (pinned by user/monitor/ and the tooling
 # tests; the store must deliver these exact bytes).  The identity moves
 # with every relink of the monitor or of the libkos members it links.
-MONITOR_SIZE = 5636
+MONITOR_SIZE = 20544
 MONITOR_SHA256 = (
-    "369e127cd085463534cf7c3c9ebbfea715acbcb673ab0bac763bf03bf4b90dbe")
+    "2b633511effc684fcc616fe0328a975c64ec53ba4aaaa244341553ccb9305aa6")
 
 # The monitor's visible rows, decoded from the V9958 trace.
 PROMPT = "Z80> "
@@ -69,18 +41,13 @@ PRODUCTION_DIR = "build"
 PRODUCTION_IMAGE = "konaos.bin"
 
 # The driver images the production store carries, in manifest order, with
-# the endpoint class each registers.  The production CONSOLE driver is
-# `console-v9958-hid`; the serial variant selects `console-serial` from
-# the same shared source.
+# the endpoint classes each registers.
 DRIVER_SET = (("sio.mod", (1,)), ("ioc.mod", (5,)), ("hid.mod", (4, 11)),
-               ("v9958.mod", (2,)), ("console-v9958-hid.mod", (6,)),
+               ("v9958.mod", (2,)),
                ("timer.mod", (10,)), ("sound.mod", (9,)),
                ("joy.mod", (12,)), ("iocfat.mod", (7,)))
 
-# The console image's required dependencies (class, instance), in
-# manifest order: HID input, VIDEO output, SERIAL as the rescue path.
-# `console-serial` is exercised by test_console_serial.
-CONSOLE_DEPS = {"console-v9958-hid.mod": ((4, 0), (2, 0), (1, 0))}
+DRIVER_DEPS = {"hid.mod": ((5, 0),), "iocfat.mod": ((5, 0),)}
 
 # IOC peer traffic: the lane's one bounded bring-up, then the IOC-FAT
 # driver's FS2 exchange through its resolved IOC endpoint.
@@ -129,22 +96,14 @@ class TestProductionImage(ConsoleReplayBase):
         sio = self.read_sio(z)
         trace = self.read_trace(z)
 
-        # The early console prints its banner and nothing else: every
-        # later line is produced through the console driver, so it
-        # reaches the V9958 lane instead of the serial link.
         for line in (b"KonaOS 0.0\r\n", b"platform: Zephyr-80\r\n",
-                     b"kernel entry: OK\r\n", b"serial: OK\r\n"):
+                     b"kernel entry: OK\r\n", b"serial: OK\r\n", b"drivers: ready\r\n"):
             self.assertIn(line, sio)
-        self.assertEqual(sio.count(b"\n"), 4, sio)
+        self.assertEqual(sio.count(b"\n"), 5, sio)
         self.assertNotIn(b": unavailable 0x", sio)
         self.assertNotIn(b"FAIL", sio)
 
-        # The boot line the nucleus prints through the console driver,
-        # and the shell it starts: the monitor is in the store but the
-        # launcher has not run it.
-        self.assertIn("console: driver OK", trace)
-        self.assertNotIn("console: driver OK", sio.decode("ascii",
-                                                            "replace"))
+        self.assertNotIn("drivers: ready", trace)
         self.assertIn(SHELL_PROMPT, trace)
         self.assertNotIn(BANNER, trace)
         self.assertNotIn(PROMPT, trace)
@@ -224,30 +183,23 @@ class TestProductionImage(ConsoleReplayBase):
                              [(klass, 0, 1) for klass in classes], name)
             self.assertEqual({number for _name, _type, number, _object in info["publications"]},
                              {endpoint[4] for endpoint in info["endpoints"]}, name)
-            if name in CONSOLE_DEPS:
+            if name in DRIVER_DEPS:
                 self.assertEqual([(klass, instance) for klass, instance, _ in info["dependencies"]],
-                                 list(CONSOLE_DEPS[name]), name)
+                                 list(DRIVER_DEPS[name]), name)
                 for _, _, number in info["dependencies"]:
                     self.assertGreater(number, 0, name)
 
-    def test_console_manifests_select_the_build(self):
-        """The two CONSOLE manifests differ only in what the build
-        selects, both require it, and the dependency
-        is named symbolically: tools/systemgen.py resolves it against the
-        selected set (tests/test_systemgen.py)."""
-        expected = {
-            "console-v9958-hid": ["INPUT", "VIDEO", "SERIAL"],
-            "console-serial": ["SERIAL"],
-        }
-        for name, deps in expected.items():
-            path = os.path.join(ROOT, "drivers", "console",
-                                "%s.json" % name)
-            with open(path) as handle:
-                document = json.load(handle)
-            self.assertEqual(document["name"], name)
-            self.assertEqual(document["depends"], deps, name)
-            for dep in document["depends"]:
-                self.assertFalse(dep.endswith("?"), name)
+    def test_routes_use_separate_live_endpoints(self):
+        files = self.romfs_entries()
+        published = {}
+        for name, _ in DRIVER_SET:
+            info = modpack.parse_bound(files[name]["payload"], name)
+            for path, kind, _, _ in info["publications"]:
+                self.assertNotEqual(kind, 6)
+                published[path] = kind
+        self.assertNotIn("/console", published)
+        for path, kind in (("/input/keyboard", 4), ("/video", 2), ("/serial/0", 1)):
+            self.assertEqual(published[path], kind)
 
     @staticmethod
     def manifest_names(path):

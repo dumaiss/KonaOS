@@ -83,7 +83,7 @@ A single table of **24 channel rows serves the whole system** (`IPC_CH_ROWS` in 
 
 There is no per-process quota: one process can occupy all 24 rows, but standard channels and suspended parents' channels draw from the same pool. With one process holding its two standard channels, 22 rows remain for ordinary binds. BIND reports `EMFILE` when the pool is exhausted.
 
-The standard channels are created at launch and reported in the startup block (`KOS_STARTUP_STDOUT` and `KOS_STARTUP_STDIN` in [process.h](../abi/kos/process.h)); a zero byte means the channel is absent. The kernel's first process gets rows naming the `/console` publication's endpoint and object. A child gets new rows of its own naming its parent's standard objects: the same console service, not a newly created console and not the parent's handles, which the child cannot call. Standard rows do not acquire the device. If the publication is missing or the pool fills, startup continues with absent standard channels.
+The standard channels are created at launch and reported in the startup block (`KOS_STARTUP_STDOUT` and `KOS_STARTUP_STDIN` in [process.h](../abi/kos/process.h)); a zero byte means the channel is absent. The kernel's first process gets rows naming the `/console` publication's endpoint and object. Each child gets independent ordinary rows for its parent's live standard objects. Unbinding a standard row clears both the current startup slot and its inheritance reference. A closed slot stays absent in descendants even if another binding reuses the same tag. Applications must discard their own saved handles on close because generations repeat. Standard rows do not acquire the device. If the publication is missing or the pool fills, startup continues with absent standard channels.
 
 CWD has one canonical-path slot for each execution-depth owner, with four slots under `KOS_EXEC_MAX_DEPTH` in [process.h](../abi/kos/process.h). A child receives a copied CWD and its standard channels, not inherited FILE cursors or arbitrary parent handles. See [channel startup](../kernel/vfs/handles.c) and [From shell to child and back](architecture.md#5-from-shell-to-child-and-back).
 
@@ -122,6 +122,8 @@ Boot validates ROMFS, clears namespace state and installs the ROMFS FILE endpoin
 A failure after step 1 releases the opened object, so nothing is left held, and a refused bind sends no ACQUIRE or RELEASE.
 
 **Exclusivity rule.** At most one channel holds an object exclusively. An exclusive bind is refused only by another exclusive holder. Ordinary binds coexist with the holder in both directions: an ordinary bind succeeds while the object is held exclusively, and an exclusive bind succeeds while ordinary channels name the object. The device, not the namespace, gates the operations only the holder may perform.
+
+A pathless [BIND control](../abi/kos/object.h) validates the live tag, owner and protocol without opening a name or probing a device. Type queries match FILE providers or the actual endpoint and object of a published device. Each process can mint one ordinary VIDEO guard from a public VIDEO row. This unpublished object supports only lifetime management. The exclusive drawing object is also private and reaches the provider through the same channel table. Ordinary rows cannot subscribe on its behalf. Only a guarded owner can consume the drawing row with a preserving yield. See [drawing and preservation](devices.md#drawing-and-preservation).
 
 Unbind and process exit release rows the same way:
 

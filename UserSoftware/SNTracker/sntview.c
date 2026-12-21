@@ -6,6 +6,10 @@
  * says how far it did. */
 
 #include "kos.h"
+#include "kos/key.h"
+#include "zones.h"
+
+const uint16_t console_window[2] = {ZONE_EXEC_BASE, ZONE_EXEC_BASE + ZONE_EXEC_SIZE};
 #include "kos/errno.h"
 #include "kos/event.h"
 #include "kos/gfx.h"
@@ -411,11 +415,7 @@ int main(int argc, char **argv)
 	    gfx_display_enable(1u) < 0) goto cleanup;
 
 	while (quit == 0u) {
-		char key = 0;
-		/* While scrolling, the console waits for a cursor move or an
-		 * idle moment: a poll costs as much as a page piece. */
-		if (poll != 0u && console_poll() > 0 &&
-		    console_read(&key, 1u) <= 0) key = 0;
+		key_code_t key = poll ? key_poll() : KEY_NONE;
 		poll = 1u;
 		if (key == 'q' || key == 'Q' || key == 27) { quit = 1u; continue; }
 		if (key == 'p' || key == 'P') {

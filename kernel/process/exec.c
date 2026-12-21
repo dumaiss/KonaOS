@@ -126,7 +126,7 @@ static uint8_t exe_clash(const struct exe_header *header, const uint32_t *at,
 }
 
 /**
- * Validate format-4/ABI-3 metadata before any child allocation. Return
+ * Validate format-4/ABI-4 metadata before any child allocation. Return
  * the first EXE_EXEC_ERR_* refusal; null header yields ARG, out may be null.
  * On success optionally publish geometry, without changing the header. Input
  * and pending segment scratch belong to the serialized loader; no mapping or
@@ -606,6 +606,12 @@ static int exec_child_pages(uint8_t parent_pid, uint16_t args,
 	if (with_cwd != 0u) {
 		kos_driver_copy((const uint8_t *)0, (uint16_t)std, image,
 				KOS_STARTUP_STDOUT, 2u);
+	}
+	/* The cleared OUT span cannot forward an invitation on another
+	 * launch. A kernel launch has no caller map or inherited bytes. */
+	if (parent_pid != PROCESS_KERNEL_PARENT) {
+		kos_driver_copy(kos_caller_map(), KOS_EXEC_OUT, image,
+				KOS_EXEC_IN, KOS_EXEC_BYTES);
 	}
 	head[0] = KOS_STARTUP_VERSION;
 	head[1] = (uint8_t)args_length;

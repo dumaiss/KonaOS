@@ -122,7 +122,7 @@ static int16_t romfs_ep_read(struct romfs_open *open, struct romfs_msg *m)
 	uint32_t left;
 	int16_t copied;
 
-	if (ipc_irq_active | ipc_bulk_owner) {
+	if (ipc_irq_active) {
 		return -KOS_EBUSY;
 	}
 	slot = ipc_request_slot(m->token);

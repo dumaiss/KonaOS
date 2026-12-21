@@ -10,7 +10,7 @@
                        paths: "kos/…" and "klibc/…" resolve inside the
                        tree, the ABI copies under include/abi/kos/*.h)
       lib/             libkos.lib (the runtime object folded in), libtui.lib,
-                       libtui_128x35.lib, libtui_widgets.lib, libgfx.lib,
+                       libtui_128x35.lib, libtui_widgets.lib, libgfx.lib, libcon.lib,
                        crt0.rel
       tools/           exepack.py, exemanifest.py, exeplace.py, ihx.py,
                        kimg.py, kimglz.py (LZ scene payloads), exerun.py (make run), pcmconv.py (KonaOS
@@ -50,7 +50,8 @@ from pathlib import Path
 
 TOOL_FILES = ("exepack.py", "exemanifest.py", "exeplace.py", "ihx.py", "kimg.py", "kimglz.py",
               "exerun.py", "pcmconv.py")
-DOC_FILES = ("sdk.md", "exe-format.md", "snd-sdk.md", "csm-language.md", "ZTR-Format.md")
+DOC_FILES = ("sdk.md", "tui-sdk.md", "gfx-sdk.md", "kres-sdk.md", "kres-format.md",
+             "exe-format.md", "snd-sdk.md", "csm-language.md", "ZTR-Format.md")
 SDK_INCLUDE = "user/sdk/include"
 SDK_TEMPLATE = "user/sdk/template"
 SDK_EXAMPLES = "user/sdk/examples"
@@ -162,7 +163,7 @@ def abi_headers(root, headers):
 EXECUTABLES = ("tools/kres",)
 
 
-def tree_files(root, headers, abi, libkos, libtui, libtui_wide,
+def tree_files(root, headers, abi, libkos, libcon, libtui, libtui_wide,
                libtui_widgets, libgfx, libkres, libsnd, crt0, kres):
     """Return ordered SDK (destination,source) pairs without copying files.
 
@@ -176,6 +177,7 @@ def tree_files(root, headers, abi, libkos, libtui, libtui_wide,
     files += sorted(abi.items())
     files += [
         ("lib/libkos.lib", Path(libkos)),
+        ("lib/libcon.lib", Path(libcon)),
         ("lib/libtui.lib", Path(libtui)),
         ("lib/libtui_128x35.lib", Path(libtui_wide)),
         ("lib/libtui_widgets.lib", Path(libtui_widgets)),
@@ -199,7 +201,7 @@ def tree_files(root, headers, abi, libkos, libtui, libtui_wide,
     files += [("tools/snd/" + name, root / "UserSoftware" / "SNTracker" / "tools" / name)
               for name in ("csmc.py", "csm_language.py", "fur2ztr.py")]
     files += [("examples/" + name, root / SDK_EXAMPLES / name)
-              for name in ("snd-example.h", "snd-notes.c", "snd-ztr-file.c",
+              for name in ("snd-example.h", "snd-example.c", "snd-notes.c", "snd-ztr-file.c",
                            "snd-ztr-kres.c", "snd-zvg.c", "snd-notes.README.md",
                            "snd-ztr-file.README.md", "snd-ztr-kres.README.md",
                            "snd-zvg.README.md", "snd-assets/RunawayCircuit.csm",
@@ -211,7 +213,32 @@ def tree_files(root, headers, abi, libkos, libtui, libtui_wide,
     return files
 
 
-def build_tree(root, out, version, libkos, libtui, libtui_wide,
+def installed_guide(source, dest, files):
+    """Rebase local Markdown links using the actual distribution inventory.
+
+    Read the source guide as text and return its standalone edition. Keep
+    fragments and external links. Show unbundled sources as checkout paths
+    so a reader can still locate them in a corresponding source tree.
+    """
+    shipped = {Path(path).resolve(): name for name, path in files}
+
+    def replace(match):
+        """Translate one inline link from its source to installed location."""
+        label, href = match.groups()
+        path, _, fragment = href.partition("#")
+        if not path or ":" in path:
+            return match.group(0)
+        target = (source.parent / path).resolve()
+        if target in shipped:
+            relative = posixpath.relpath(shipped[target], posixpath.dirname(dest))
+            return "[%s](%s%s)" % (label, relative, "#" + fragment if fragment else "")
+        checkout = posixpath.normpath(posixpath.join("docs", path))
+        return "%s (source checkout `%s`)" % (label, checkout)
+
+    return re.sub(r"\[([^]\n]+)\]\(([^)\s]+)\)", replace, source.read_text())
+
+
+def build_tree(root, out, version, libkos, libcon, libtui, libtui_wide,
                libtui_widgets, libgfx, libkres, libsnd, crt0, kres):
     """Validate inputs, replace out and populate a standalone SDK tree.
 
@@ -220,6 +247,7 @@ def build_tree(root, out, version, libkos, libtui, libtui_wide,
         out: Destination tree; an existing tree is recursively deleted.
         version: Text written to VERSION with parsed ABI number.
         libkos: Built base SDK archive path.
+        libcon: Foreground terminal archive path.
         libtui: Default-grid TUI archive path.
         libtui_wide: Wide-grid TUI archive path.
         libtui_widgets: Widgets archive path.
@@ -245,19 +273,19 @@ def build_tree(root, out, version, libkos, libtui, libtui_wide,
         forbidden paths. Failure after deletion leaves a partial/rejected tree;
         there is no staging directory, transactional publication or rollback.
 
-    Documentation copies are exempt from forbidden-token checks and can link
-    checkout-only references; this routine does not bundle all practical guides."""
+    Documentation copies refer to checkout-only files by source path.
+    Relative links point to the installed files."""
     # Phase 1: Validate built files and transitive quoted-header closure.
     root = Path(root)
     out = Path(out)
-    for path in (root / "formats/include/exe.h", Path(libkos), Path(libtui),
+    for path in (root / "formats/include/exe.h", Path(libkos), Path(libcon), Path(libtui),
                  Path(libtui_wide), Path(libtui_widgets), Path(libgfx),
                  Path(libkres), Path(libsnd), Path(crt0), Path(kres)):
         if not path.is_file():
             raise PackError("%s is missing" % path)
     abi = abi_version((root / "formats/include/exe.h").read_text())
     headers = sdk_headers(root)
-    files = tree_files(root, headers, abi_headers(root, headers), libkos,
+    files = tree_files(root, headers, abi_headers(root, headers), libkos, libcon,
                        libtui, libtui_wide, libtui_widgets, libgfx, libkres,
                        libsnd, crt0, kres)
     for _dest, source in files:
@@ -274,7 +302,10 @@ def build_tree(root, out, version, libkos, libtui, libtui_wide,
     for dest, source in files:
         target = out / dest
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, target)
+        if dest.startswith("docs/"):
+            target.write_text(installed_guide(source, dest, files))
+        else:
+            shutil.copyfile(source, target)
         target.chmod(0o755 if dest in EXECUTABLES else 0o644)
 
     # Phase 4: Reject external dependencies after copying; no rollback is provided.
@@ -345,6 +376,7 @@ def main(argv):
     parser = argparse.ArgumentParser(prog="sdkpack.py")
     parser.add_argument("--version", required=True)
     parser.add_argument("--libkos", required=True)
+    parser.add_argument("--libcon", required=True)
     parser.add_argument("--libtui", required=True)
     parser.add_argument("--libtui-wide", required=True,
                         help="libtui built for 128 x 35 (TUI_GRID=128x35)")
@@ -368,7 +400,7 @@ def main(argv):
     out = Path(args.out) if args.out else \
         root / "build" / ("kos-sdk-%s" % args.version)
     try:
-        dests = build_tree(root, out, args.version, args.libkos,
+        dests = build_tree(root, out, args.version, args.libkos, args.libcon,
                            args.libtui, args.libtui_wide,
                            args.libtui_widgets, args.libgfx, args.libkres,
                            args.libsnd, args.crt0, args.kres)

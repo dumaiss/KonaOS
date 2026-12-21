@@ -142,13 +142,17 @@ static void object_bind(uint16_t block)
 		kos_syscall_error(KOS_EINVAL);
 		return;
 	}
-	vfs_ws_enter(VFS_WS_VIEW_PATH);
-	result = object_normalize_path(args->path, args->length);
-	if (result == 0) {
-		result = vfs_ns_bind(process_current_pid(), VFS_WS_NORM_A,
-				     args->flags, &type);
+	if (args->path == 0u && args->length == 0u) {
+		result = vfs_channel_control(process_current_pid(), args->flags);
+	} else {
+		vfs_ws_enter(VFS_WS_VIEW_PATH);
+		result = object_normalize_path(args->path, args->length);
+		if (result == 0) {
+			result = vfs_ns_bind(process_current_pid(), VFS_WS_NORM_A,
+					     args->flags, &type);
+		}
+		vfs_ws_leave(VFS_WS_VIEW_PATH);
 	}
-	vfs_ws_leave(VFS_WS_VIEW_PATH);
 	if (result < 0) {
 		object_fail(result);
 		return;
@@ -177,6 +181,12 @@ static void object_unbind(uint16_t block)
 		object_fail(result);
 		return;
 	}
+	/* The gate lends this caller's low page. Clear the SDK's live
+	 * standard slots as well as the kernel's inheritance references. */
+	if (*(uint8_t *)KOS_STARTUP_STDOUT == args->handle)
+		*(uint8_t *)KOS_STARTUP_STDOUT = 0u;
+	if (*(uint8_t *)KOS_STARTUP_STDIN == args->handle)
+		*(uint8_t *)KOS_STARTUP_STDIN = 0u;
 	kos_syscall_success(0);
 }
 

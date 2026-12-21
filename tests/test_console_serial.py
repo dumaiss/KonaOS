@@ -26,10 +26,10 @@ from test_console_acceptance import (  # noqa: E402
 SHELL_EXIT = b"boot: /system/shell.exe exit 0\r\n"
 
 # Driver names in the serial production manifest order.
-DRIVER_SET = ("sio", "ioc", "hid", "v9958", "console-serial", "timer",
+DRIVER_SET = ("sio", "ioc", "hid", "v9958", "timer",
               "joy", "iocfat")
 
-CONSOLE_DRIVER_OK = b"console: driver OK\r\n"
+DRIVERS_READY = b"drivers: ready\r\n"
 SERIAL_SYSINFO = \
     b"system: abi 02 common E000\r\n"
 # The executive's dispatch counters, one line below the platform rows:
@@ -41,9 +41,9 @@ SERIAL_IRQ_LINE = \
 
 # The required driver's failure: the loader names the image it could not
 # find, the nucleus reports the manifest failure and stops.
-LOADER_NO_IMAGE = b"driver loader: console-serial.mod: no image\r\n"
+LOADER_NO_IMAGE = b"driver loader: sio.mod: no image\r\n"
 MANIFEST_UNAVAILABLE = b"drivers: unavailable 0x05\r\n"
-CONSOLE_DRIVER_FAILED = b"console: driver failed\r\n"
+DRIVERS_FAILED = b"drivers: startup failed\r\n"
 
 # The init-status refusal: the image loaded, its init
 # returned non-zero, and the loader's failure line names it.
@@ -135,7 +135,7 @@ class SerialBase(ConsoleReplayBase):
                                 bytes(z.sio_tx[start:])[-160:]))
 
 class TestSerialVariant(SerialBase):
-    """`build-console-serial-selftest`: the other CONSOLE driver."""
+    """`build-console-serial-selftest`: serial standard routes."""
 
     IMAGE_SUBDIR = "build-console-serial-selftest"
     IMAGE_NAME = "konaos-console-serial-selftest.bin"
@@ -152,10 +152,10 @@ class TestSerialVariant(SerialBase):
         # The whole dynamic console is this lane: the boot line and the
         # boot program's prompt.  The launcher writes nothing until the
         # run ends.
-        self.assertIn(CONSOLE_DRIVER_OK, sio)
+        self.assertIn(DRIVERS_READY, sio)
         self.assertIn(SHELL_PROMPT.encode("ascii"), sio)
         self.assertNotIn(b"console: unbound", sio)
-        self.assertNotIn(CONSOLE_DRIVER_FAILED, sio)
+        self.assertNotIn(DRIVERS_FAILED, sio)
         self.assertNotIn(b"boot: ", sio)
 
         # The V9958 driver is loaded but the console never routes to it:
@@ -186,10 +186,11 @@ class TestSerialVariant(SerialBase):
         after_exit = bytes(z.sio_tx).index(SHELL_EXIT, start) + len(SHELL_EXIT)
         self.run_until(z, [SHELL_PROMPT], since=after_exit, limit=STEP_LIMIT)
 
-    def test_store_carries_the_serial_console(self):
+    def test_store_carries_the_serial_provider(self):
         entries = self.store_entries()
         self.assertEqual(sorted(entries), sorted(self.manifest_names()))
-        self.assertIn("console-serial.mod", entries)
+        self.assertIn("sio.mod", entries)
+        self.assertFalse(any(name.startswith("console-") for name in entries))
         self.assertIn("shell.exe", entries)
         self.assertIn("monitor.exe", entries)
 
@@ -208,7 +209,7 @@ class TestSerialVariant(SerialBase):
         self.assertIn(b"PANIC: romfs: corrupt recovery image\r\n", sio)
         self.assert_driver_set(z, DRIVER_SET, ())
         self.assertNotIn(b"driver loader:", sio)
-        self.assertNotIn(CONSOLE_DRIVER_OK, sio)
+        self.assertNotIn(DRIVERS_READY, sio)
         self.assertNotIn(b"boot: ", sio)
         self.assertNotIn(PROMPT.encode("ascii"), sio)
 
@@ -220,17 +221,17 @@ class TestRequiredConsoleFailure(SerialBase):
     IMAGE_SUBDIR = "build-console-serial-fail-selftest"
     IMAGE_NAME = "konaos-console-serial-fail-selftest.bin"
 
-    def test_boot_fails_explicitly_on_the_missing_console(self):
+    def test_boot_fails_explicitly_on_the_missing_sio(self):
         z = self.start()
         self.run_to_halt(z)
         sio = bytes(z.sio_tx)
 
-        # Every image before the console loaded; the console image the
+        # The first required SIO image the
         # manifest names is not in the store.
-        self.assert_driver_set(z, DRIVER_SET, DRIVER_SET[:4])
+        self.assert_driver_set(z, DRIVER_SET, ())
         self.assertIn(LOADER_NO_IMAGE, sio)
         self.assertIn(MANIFEST_UNAVAILABLE, sio)
-        self.assertIn(CONSOLE_DRIVER_FAILED, sio)
+        self.assertIn(DRIVERS_FAILED, sio)
 
         # No fallback and no launcher: the console is not up, the monitor
         self.assertNotIn(BANNER.encode("ascii"), sio)
@@ -242,12 +243,12 @@ class TestRequiredConsoleFailure(SerialBase):
             z.step()
         self.assertEqual(len(bytes(z.sio_tx)), after)
 
-    def test_store_omits_only_the_console_image(self):
+    def test_store_omits_only_the_sio_image(self):
         entries = self.store_entries()
         self.assertEqual(sorted(entries), sorted(self.manifest_names()))
-        self.assertNotIn("console-serial.mod", entries)
+        self.assertNotIn("sio.mod", entries)
 
-        # The boot manifest still lists the console: the store is what is
+        # The boot manifest still lists SIO: the store is what is
         # incomplete, which is the failure this image exercises.
         with open(os.path.join(ROOT, self.IMAGE_SUBDIR, "sys", "modules",
                                "drivers.man"), "rb") as handle:
@@ -289,13 +290,13 @@ class TestRequiredConsoleInitFailure(SerialBase):
         # refused: the loader's failure line names it and the nucleus
         # stops the boot before the launcher (5.3).
         self.assertIn(LOADER_INVALID, sio)
-        self.assertIn(CONSOLE_DRIVER_FAILED, sio)
+        self.assertIn(DRIVERS_FAILED, sio)
         selected = DRIVER_SET + ("init_fail",)
         self.assert_driver_set(z, selected, selected)
 
         # Installed endpoints remain, but no console-ready or launcher output
         # follows the terminal initialization failure.
-        self.assertNotIn(CONSOLE_DRIVER_OK, sio)
+        self.assertNotIn(DRIVERS_READY, sio)
         self.assertNotIn(b"console: unbound", sio)
         self.assertNotIn(BANNER.encode("ascii"), sio)
         self.assertNotIn(b"boot: ", sio)

@@ -76,8 +76,8 @@
 #define CALLER_HIGH_BASE 0x8000u
 
 /* The read buffers.  The high pass names address 8000h of this program's
- * own bank: free memory between the image and the stack, reached only
- * while the program runs with the whole bank mapped, and named by a
+ * page 4. The CODE overlay occupies page 5, leaving this buffer in
+ * place during the measurement. The buffer is named by a
  * pointer constant because the language places no object absolutely.  The
  * validation replay checks the link map keeps the program's own data well
  * below it. */

@@ -88,7 +88,7 @@ BOOT_LINES = [
     "platform: Zephyr-80\r\n",
     "kernel entry: OK\r\n",
     "serial: OK\r\n",
-    "console: driver OK\r\n",
+    "drivers: ready\r\n",
     "xmem-selftest: begin\r\n",
 ]
 
@@ -161,6 +161,17 @@ class TestXmemSelftest(XmemSelftestReplay):
                 self.assertTrue(all(after[p-0x80] for p in free))
                 self.assertTrue(all(after[i] == owner for i, owner in enumerate(before) if owner))
                 rows = application_rows(z)
+                # The foreground page has one publisher and one alias.
+                # Only the alias holds the lifecycle tag, with the source
+                # retaining its original reference to the same page.
+                aliases = [(i, r) for i, r in enumerate(rows) if r[0] and r[5] == 3]
+                sources = [r for r in rows if r[0] == 2]
+                self.assertEqual((len(aliases), len(sources)), (1, 1))
+                alias, shared = aliases[0]
+                self.assertEqual((shared[3], shared[8]), (1, sources[0][8]))
+                self.assertNotIn(shared[8], free)
+                self.assertEqual(after[shared[8]-0x80],
+                                 constants["SR_LIFECYCLE_TAG_FIRST"] + alias)
                 owned = []
                 scattered = False
                 for row in rows:
@@ -170,7 +181,10 @@ class TestXmemSelftest(XmemSelftestReplay):
                         selected = row[8:8+row[3]]
                         for page in selected:
                             self.assertTrue(0x80 <= page <= 0xFF)
-                            self.assertEqual(after[page-0x80], row[1]+1)
+                            if row[0] == 2 or row[5] == 3:
+                                self.assertEqual(page, shared[8])
+                            else:
+                                self.assertEqual(after[page-0x80], row[1]+1)
                         scattered |= any(b != a+1 for a,b in zip(selected, selected[1:]))
                         owned.extend(p for p in selected if p in free)
                 if marker == "fragmented":

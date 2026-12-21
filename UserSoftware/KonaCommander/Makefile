@@ -39,27 +39,19 @@ include $(KOS_SDK_ROOT)/mk/kos.mk
 # leaving the fixed application window room for libtui's render transaction.
 EXE_CFLAGS += --opt-code-size --max-allocs-per-node 50000
 
-# The program is larger than its bank, so the SDK places it (sdk.md 3);
-# a PLACE= option makes it placed.  libtui's mouse member is resident in
-# every placed program (the SDK declares it reached through a function
-# pointer); the pin only states it.  The keyboard path (tui_key and the
-# key decoder under it) is resident too, so a key reaches the UI in the
-# home zone with no crossing.  The PC-protocol client (kc_remote.c) and the
-# frame codec (kc_protocol.c) are cold code (a few calls per file
-# operation, each a serial round trip of milliseconds) and so is the number
-# formatting only printf reaches: they take the far segment.  The serial
-# link (kc_serial.c) stays resident: it polls the port while the PC is
-# sending.  The pins leave the resident zone room for a one-line change.
-# On Zephyr-80 resident is permanent and the far segment is the CODE
-# segment `cold` of a CODE zone over pages 4-5, beside `ui`, which takes
-# what the placer moves out of permanent code.
+# Keep the logical input path permanently visible.
+# UI, remote protocol and private presentation share a CODE window.
 KC_PIN_RESIDENT := libtui.lib(tui_mouse.rel)=permanent:libtui.lib(tui_key.rel)=permanent:libkos.lib(key.rel)=permanent
-KC_PIN_FAR := kc_remote.c=cold:kc_protocol.c=cold:libkos.lib(itoa.rel)=cold:libkos.lib(ltoa.rel)=cold:libkos.lib(ultoa.rel)=cold
-KC_ZONES := ZONES=exec=4+2/code
-KC_OVERLAYS := OVERLAYS=ui@exec:cold@exec
+KC_PIN_FAR := kc_ui.c=ui:kc_remote.c=cold:kc_protocol.c=cold:libkos.lib(itoa.rel)=cold:libkos.lib(ltoa.rel)=cold:libkos.lib(ultoa.rel)=cold
+KC_ZONES := ZONES=exec=3+3/code
+KC_OVERLAYS := OVERLAYS=ui@exec:cold@exec:term@exec
 KC_PLACE := PLACE=$(KC_PIN_RESIDENT):$(KC_PIN_FAR)
 
-$(eval $(call exe_program,kc,src,main.c kc_protocol.c kc_serial.c kc_remote.c kc_ui.c,STACK=896,LIBS=tui_widgets:tui,$(KC_PLACE),$(KC_ZONES),$(KC_OVERLAYS)))
+$(eval $(call exe_program,kc,src,main.c kc_protocol.c kc_serial.c kc_remote.c kc_ui.c,HEADROOM=768,STACK=896,LIBS=tui_widgets:tui,$(KC_PLACE),$(KC_ZONES),$(KC_OVERLAYS)))
+
+KC_TERM := $(foreach m,terminal session,libcon.lib($(m).rel)) $(foreach m,gfx_console gfx gfx_mode gfx_font v9958_gfx v9958_io gfx_cmd gfx_emit,libgfx.lib($(m).rel))
+kc_PRIVATE += $(KC_TERM)
+kc_PINS += $(addsuffix =term,$(KC_TERM))
 
 .PHONY: all clean test
 .DEFAULT_GOAL := all

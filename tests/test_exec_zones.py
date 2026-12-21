@@ -77,10 +77,19 @@ class TestExecZones(ProgramCase):
         self.assertEqual(syms["s__XSEG1"], 0x8000)
         self.assertEqual(syms["s__XSEG2"], 0x8000)
         self.assertEqual(syms["s__XSEG3"], 0x6000)
+        # These two routines inspect and overwrite both empty CODE zones.
+        for name in ("_main", "_ez_zone_sum"):
+            self.assertFalse(0x2000 <= syms[name] < 0xC000, name)
         for area in ("_CODE", "_DATA"):
             lo = syms["s_" + area]
             hi = lo + syms["l_" + area]
             self.assertFalse(lo < 0xC000 and hi > 0x2000, (area, lo, hi))
+
+    def run_accept(self, z, suffix=""):
+        """Observe both the local launcher status and the fixture's SERIAL output."""
+        at = len(z.sio_tx)
+        fresh = self.run_line(z, "/fs/ezaccept.exe" + suffix, limit=BUDGET)
+        return fresh + bytes(z.sio_tx[at:]).decode("ascii")
 
     def test_ezaccept_every_case(self):
         z = self.boot({"EZACCEPT.EXE": program("ezaccept"),
@@ -88,7 +97,7 @@ class TestExecZones(ProgramCase):
         self.idle(z)
         free = self.free_pages(z)
         before = self.pools(z)
-        fresh = self.run_line(z, "/fs/ezaccept.exe", limit=BUDGET)
+        fresh = self.run_accept(z)
         self.assertNotIn("FAIL", fresh)
         for row in EZACCEPT_ROWS:
             self.assertIn("ezaccept: %s OK" % row, fresh, row)
@@ -104,14 +113,14 @@ class TestExecZones(ProgramCase):
         self.idle(z)
         free = self.free_pages(z)
         before = self.pools(z)
-        fresh = self.run_line(z, "/fs/ezaccept.exe deep", limit=BUDGET)
+        fresh = self.run_accept(z, " deep")
         self.assertNotIn("deep returned", fresh)
         self.assertEqual(self.status(fresh), 12, fresh)   # KOS_EFAULT
         self.assertEqual(self.free_pages(z), free)
         self.assertEqual(self.pools(z), before)
         # The shell runs on.
         self.assertIn("ezaccept: PASS",
-                      self.run_line(z, "/fs/ezaccept.exe", limit=BUDGET))
+                      self.run_accept(z))
 
     @require(built("ezdyn"), "make builds ezdyn")
     def test_a_data_only_segment_is_entered_by_permanent_code(self):
@@ -139,6 +148,8 @@ class TestExecZones(ProgramCase):
                          exepack.zone_byte(2, 5, exepack.ZONE_USE_DATA))
         z = self.boot({"EZLOW.EXE": data, "EZ.BIN": EZ_BIN})
         self.idle(z)
+        serial_start = len(z.sio_tx)
+        free, pools = self.free_pages(z), self.pools(z)
         shell = z.mapper.entries[8]
         low = [0x4000]
         ran = [False]
@@ -156,7 +167,11 @@ class TestExecZones(ProgramCase):
         self.drive(z, BUDGET, tick=tick, every=1,
                    watch={0x0000}, hook=lambda _s: None)
         self.run_to_pattern(z, r"\n/> $", limit=BUDGET, since=since)
-        fresh = self.trace(z, since)
+        self.assertEqual(self.status(self.trace(z, since)), 0)
+        self.idle(z)
+        self.assertEqual(self.free_pages(z), free)
+        self.assertEqual(self.pools(z), pools)
+        fresh = bytes(z.sio_tx[serial_start:]).decode("ascii")
         self.assertNotIn("FAIL", fresh)
         for row in EZLOW_ROWS:
             self.assertIn("ezlow: %s OK" % row, fresh, row)

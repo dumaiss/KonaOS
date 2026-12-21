@@ -132,7 +132,7 @@ class TestRtReplay(HwtestReplay):
         self.assertIn("rt: reboot open 0", self.trace(z, since))
         since = len(z.glyphs)
         self.run_to_pattern(z, re.escape(SHELL_PROMPT), since=since, limit=BUDGET)
-        self.assertIn("console: driver OK", self.trace(z, since))
+        self.assertEqual(bytes(z.sio_tx).count(b"drivers: ready"), 2)
         self.assertEqual(self.vector(z)[:3], JP_VECTOR[:1] + bytes(
             [RT_IDLE & 0xFF, RT_IDLE >> 8]))
         self.assertEqual(z.rt_hz, 0)

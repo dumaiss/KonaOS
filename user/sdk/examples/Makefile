@@ -46,10 +46,19 @@ all: hello fardemo files fardata tui_demo tui_keys tui_dialog tui_mouse \
 	gfx_mouse
 
 # Sound examples retain caller buffers/readers while timer callbacks tick.
-$(eval $(call exe_program,snd-notes,.,snd-notes.c,STACK=512,LIBS=snd))
-$(eval $(call exe_program,snd-ztr-file,.,snd-ztr-file.c,STACK=512,LIBS=snd))
-$(eval $(call exe_program,snd-ztr-kres,.,snd-ztr-kres.c,STACK=512,LIBS=snd:kres))
-$(eval $(call exe_program,snd-zvg,.,snd-zvg.c,STACK=512,LIBS=snd))
+SND_TERM := $(foreach m,terminal session,libcon.lib($(m).rel)) \
+	$(foreach m,gfx_console gfx gfx_mode gfx_font gfx_emit,libgfx.lib($(m).rel))
+define snd_program
+$(call exe_program,$(1),.,$(1).c snd-example.c,STACK=512,LIBS=$(2),\
+	PERMANENT=snd-example.c,ZONES=exec=4+2/code,OVERLAYS=work@exec:term@exec)
+$(1)_PRIVATE += $$(SND_TERM)
+$(1)_PINS += $$(addsuffix =term,$$(SND_TERM)) libgfx.lib(gfx_cmd.rel)=term \
+	libgfx.lib(v9958_io.rel)=permanent libgfx.lib(v9958_gfx.rel)=permanent
+endef
+$(eval $(call snd_program,snd-notes,snd))
+$(eval $(call snd_program,snd-ztr-file,snd))
+$(eval $(call snd_program,snd-ztr-kres,snd:kres))
+$(eval $(call snd_program,snd-zvg,snd))
 all: snd-notes snd-ztr-file snd-ztr-kres snd-zvg
 
 .PHONY: snd-assets

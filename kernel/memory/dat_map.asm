@@ -1,10 +1,9 @@
-; One-way working-bank transfer and the serialized system page-zero exchange.
+; One-way working-bank transfer.
 	.module dat_map
 	.include "hardware.inc"
 	.include "memory.inc"
 	.include "map_ops.inc"
 
-	.globl _kos_system_page_zero_swap
 	.globl _kos_personality_switch
 	.globl _kos_personality_switch_end
 	.globl _kos_dat_running
@@ -66,18 +65,3 @@ _kos_personality_switch::
 	ld	a,#KOS_DAT_CTL_WORKING
 	KOS_DAT_SELECT_VIA
 _kos_personality_switch_end::
-
-; Routine: _kos_system_page_zero_swap
-; A = new system slot-0 page, A returns the former mirror page. Caller owns
-; the page-zero span and a stable code/stack outside page zero. Exchange one
-; mirror before the matching DAT OUT. IRQ prepares and restores slots 3–6;
-; NMI never remaps and both the old and new page zero have compatible vectors.
-; AF/BC/D/HL volatile. No IFF or SP change.
-_kos_system_page_zero_swap::
-	ld hl,#KOS_DAT_SYSTEM
-	ld d,(hl)
-	ld (hl),a
-	ld bc,#0
-	out (c),a
-	ld a,d
-	ret

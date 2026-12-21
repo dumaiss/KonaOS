@@ -491,6 +491,7 @@ static int tui_flush_render(void)
 					 * byte is eight cells on. */
 					col = (uint8_t)(col + 8u);
 					index = (uint16_t)(index + 8u);
+					if (col >= tui_state.screen.cols) break;
 					bits = map[(uint16_t)(index >> 3)];
 					continue;
 				}
@@ -498,7 +499,7 @@ static int tui_flush_render(void)
 					++col;
 					index = (uint16_t)(index + 1u);
 					mask = (uint8_t)(mask << 1);
-					if (mask == 0u) {
+					if (mask == 0u && col < tui_state.screen.cols) {
 						mask = 1u;
 						bits = map[(uint16_t)(
 							index >> 3)];
@@ -511,7 +512,7 @@ static int tui_flush_render(void)
 					++col;
 					index = (uint16_t)(index + 1u);
 					mask = (uint8_t)(mask << 1);
-					if (mask == 0u) {
+					if (mask == 0u && col < tui_state.screen.cols) {
 						mask = 1u;
 						bits = map[(uint16_t)(
 							index >> 3)];

@@ -101,8 +101,7 @@ int main(void)
 
 	r_poll = console_poll();
 	r_read = console_read(data, 4u);
-	r_putc = lane_call(*(const unsigned char *)KOS_STARTUP_STDOUT,
-			   KCONSOLE_OP_PUTC, 'q', data, 0u, 0u);
+	r_putc = console_write("q", 1u);
 	printf("serial: console %d %d %d\r\n", r_poll, r_read, r_putc);
 
 	result = serial_write("held", 4u);

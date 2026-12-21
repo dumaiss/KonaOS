@@ -719,26 +719,25 @@ class TestKresCacheNative(ProductionShellReplay, unittest.TestCase, CacheChecks)
         """Run the time mode to the prompt with each call of `names`
         (the program's own) timed entry to return: [(name, T-states)]
         in call order, interrupt services included."""
-        syms = read_symbols(KRESLOAD_SYSTEM_MAP)
-        entries = {syms["_" + name]: name for name in names}
-        shell_page0 = z.mapper.entries[8]
+        from linked_entry import LinkedProgram, ChildCalls
+        program = LinkedProgram(KRESLOAD_SYSTEM_EXE)
+        entries = {program.address("_" + name): name for name in names}
+        child = ChildCalls(self, z, program)
         pending = {}
         calls = []
 
-        def mine():
-            return (z.mapper.dat_bank == 1 and
-                    z.mapper.entries[8] != shell_page0)
-
         def hook(_step):
-            if mine():
+            if child.active(z):
                 # The callee pops its stack arguments: past the return
                 # address, SP is above the entry's.
-                if z.pc in pending and z.sp > pending[z.pc][2]:
-                    name, start, _sp = pending.pop(z.pc)
+                if (z.pc in pending and z.sp > pending[z.pc][2] and
+                        z.mapper.physical(z.pc) == pending[z.pc][3]):
+                    name, start, _sp, _physical = pending.pop(z.pc)
                     calls.append((name, z.tstates - start))
-                elif z.pc in entries:
-                    back = z.rd(z.sp) | (z.rd(z.sp + 1) << 8)
-                    pending[back] = (entries[z.pc], z.tstates, z.sp)
+                elif z.pc in entries and program.here(z, "_" + entries[z.pc]):
+                    back = z.rd16(z.sp)
+                    pending.setdefault(back, (entries[z.pc], z.tstates, z.sp,
+                                              z.mapper.physical(back)))
             return set(entries) | set(pending)
 
         def tick(_step):

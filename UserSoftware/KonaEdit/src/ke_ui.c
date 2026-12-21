@@ -89,10 +89,13 @@ static struct ke_store document;
 static struct ke_history history;
 static struct tui_size screen;
 /* Modal surfaces never nest: a menu is restored before its action opens a
- * dialog, and dialogs close before an error/confirmation box is shown. */
+ * dialog, and dialogs close before an error/confirmation box is shown.
+ * Replacement starts after the file dialog restores its cells. Its candidate
+ * store is transferred or disposed before another modal surface is saved. */
 static union {
 	struct tui_cell popup[KE_POPUP_WIDTH * KE_POPUP_ROWS];
 	struct tui_cell dialog[KE_DIALOG_WIDTH * KE_DIALOG_HEIGHT];
+	struct ke_store fresh;
 } modal_saved;
 #define popup_saved modal_saved.popup
 #define dialog_saved modal_saved.dialog
@@ -278,7 +281,8 @@ static void render_status(uint32_t cursor_line, uint32_t column)
 		      (const char *)current_path : "Untitled", STATUS_NAME_MAX);
 	if (at > status_text + STATUS_NAME_MAX - 1u)
 		at = status_text + STATUS_NAME_MAX - 1u;
-	if (modified != 0u) at = put_text(at, " *");
+	/* Reserve the marker so the first edit does not shift every field. */
+	at = put_text(at, modified != 0u ? " *" : "  ");
 	at = put_number(put_text(at, "  Ln "), cursor_line + 1ul);
 	at = put_number(put_text(at, " Col "), column + 1ul);
 	at = put_text(at, insert_mode != 0u ? "  INS" : "  OVR");
@@ -1056,21 +1060,20 @@ static void reset_position(void)
 
 static int replace_document(const char *path)
 {
-	struct ke_store fresh;
 	int result;
 
 	ke_history_dispose(&history);
-	result = ke_store_init(&fresh);
-	if (result == KE_STORE_OK) result = ke_file_load(&fresh, path);
+	result = ke_store_init(&modal_saved.fresh);
+	if (result == KE_STORE_OK) result = ke_file_load(&modal_saved.fresh, path);
 	if (result != KE_FILE_OK) {
-		ke_store_dispose(&fresh);
+		ke_store_dispose(&modal_saved.fresh);
 		if (ke_history_init(&history) != KE_HISTORY_OK) return -1;
 		(void)message_box("Open failed", "The document was not replaced.",
 				      TUI_BUTTON(TUI_ID_OK));
 		return 0;
 	}
 	ke_store_dispose(&document);
-	document = fresh;
+	document = modal_saved.fresh;
 	if (ke_history_init(&history) != KE_HISTORY_OK) return -1;
 	set_text(current_path, path, sizeof(current_path));
 	modified = 0u;

@@ -6,7 +6,6 @@
     "ioc",
     "hid",
     "v9958",
-    "console-serial",
     "timer",
     "sound",
     "joy"
@@ -18,6 +17,7 @@
     "drv.exe"
   ],
   "cflags": [
-    "-Itests/target/include"
+    "-Itests/target/include",
+    "-DKOS_SERIAL_STDIO=1"
   ]
 }

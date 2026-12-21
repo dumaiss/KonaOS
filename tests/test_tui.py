@@ -285,12 +285,7 @@ class TestTuiHeader(unittest.TestCase):
             self.assertIsNotNone(match, name)
             return int(match.group(1).rstrip("u"), 0)
 
-        self.assertEqual(
-            int(re.search(r"(?m)^#define\s+KCONSOLE_OP_RENDER\s+(\S+)",
-                          protocol).group(1).rstrip("u"), 0), 6)
-        self.assertEqual(
-            int(re.search(r"(?m)^#define\s+KVIDEO_OP_RENDER\s+(\S+)",
-                          protocol).group(1).rstrip("u"), 0), 4)
+        self.assertNotRegex(protocol, r"#define K(?:CONSOLE|VIDEO)_OP_RENDER\b")
         self.assertEqual(value("KCONSOLE_RENDER_VERSION"), 1)
         self.assertEqual(value("KCONSOLE_RENDER_TEXT"), 1)
         self.assertEqual(value("KCONSOLE_RENDER_INVERT"), 2)
@@ -308,12 +303,7 @@ class TestTuiHeader(unittest.TestCase):
         self.assertIn("console_render(const void *stream", console)
         # The grid is reported, not fixed: the info operations and their
         # reply record, and no grid constant in the render ABI.
-        self.assertEqual(
-            int(re.search(r"(?m)^#define\s+KCONSOLE_OP_INFO\s+(\S+)",
-                          protocol).group(1).rstrip("u"), 0), 7)
-        self.assertEqual(
-            int(re.search(r"(?m)^#define\s+KVIDEO_OP_INFO\s+(\S+)",
-                          protocol).group(1).rstrip("u"), 0), 5)
+        self.assertNotRegex(protocol, r"#define K(?:CONSOLE|VIDEO)_OP_INFO\b")
         self.assertEqual(value("KCONSOLE_INFO_SIZE"), 8)
         self.assertEqual(value("KCONSOLE_ATTR_REVERSE"), 1)
         self.assertEqual(value("KCONSOLE_INFO_RENDER"), 1)
@@ -637,28 +627,33 @@ class TestTuiProbeLinks(unittest.TestCase):
 
     def test_a_program_without_the_mouse_links_no_mouse_code(self):
         """tui_dialog uses the runners but never enables the mouse: it
-        links neither mouse member nor any of their symbols, only the
-        null hook in the storage member.  The mouse probe links both."""
+        links only the null hook in the storage member. The mouse probe
+        links TUI handling, report acquisition and VIDEO pointer drawing."""
         for path in (DIALOG_MAP, MPROBE_MAP):
             if not os.path.isfile(os.path.join(ROOT, path)):
                 self.fail("%s has not been built" % path)
         probe = _symbols(MPROBE_MAP)
         mouse_symbols = {name for name, (_address, module) in probe.items()
-                         if module in ("tui_mouse", "mouse")}
+                         if module in ("tui_mouse", "mouse", "pointer")}
         for name in TUI_MOUSE_FUNCTIONS:
             self.assertEqual(probe["_" + name][1], "tui_mouse")
-        for name in ("_mouse_open", "_mouse_track", "_pointer_open",
-                     "_pointer_move", "_pointer_hide"):
+        for name in ("_mouse_open", "_mouse_read", "_mouse_init", "_mouse_track"):
             self.assertEqual(probe[name][1], "mouse")
+        self.assertEqual(probe["_console_pointer"][1], "con_draw")
+        self.assertEqual(probe["_screen_pointer"][1], "gfx_console")
         dialog = _symbols(DIALOG_MAP)
         modules = _linked_modules(dialog)
         self.assertNotIn("tui_mouse", modules)
         self.assertNotIn("mouse", modules)
+        self.assertNotIn("pointer", modules)
         self.assertEqual(mouse_symbols & set(dialog), set())
         self.assertEqual(sorted(name for name in dialog
                                 if "mouse" in name.lower() or
                                 "pointer" in name.lower()),
-                         ["_tui_mouse_hook"])
+                         ["_gfx_pointer_flags", "_gfx_pointer_sat",
+                          "_screen_pointer", "_tui_mouse_hook"])
+        self.assertNotIn("_console_pointer", dialog)
+        self.assertEqual(dialog["_screen_pointer"][1], "gfx_console")
         self.assertEqual(dialog["_tui_mouse_hook"][1], "tui_core")
 
     def test_modal_member_has_a_measurable_data_cost(self):
@@ -672,7 +667,20 @@ class TestTuiProbeLinks(unittest.TestCase):
 
         core = data_size(CORE_PROBE_MAP)
         render = data_size(WIDGET_PROBE_MAP)
-        with_modal = data_size(TUI_TEST_MAP)
+        # Compare like layouts. The placed test keeps font data in its
+        # own segment, so the flat dialog is the matched linked control.
+        with_modal = data_size(DIALOG_MAP)
+        placement = _read(os.path.join(ROOT, os.path.dirname(TUI_TEST_MAP),
+                                       "place", "placement.txt"))
+        member = re.search(r"(?m)^\s*(\d+)\s+data\s+libtui_widgets\.lib"
+                           r"\(widget_modal\.rel\)", placement)
+        self.assertIsNotNone(member)
+        self.assertEqual(int(member[1]), 1929)
+        listing = _read(os.path.join(ROOT, "build", "sys", "user", "sdk",
+                                     "widgets", "widget_modal.lst"))
+        offsets = {name: int(value, 16) for value, name in re.findall(
+            r"(?m)^\s*([0-9A-Fa-f]{8})\s+\d+\s+_w_modal_(cells|active):", listing)}
+        self.assertEqual(offsets["active"] - offsets["cells"], 60 * 16 * 2)
         self.assertEqual(core, render,
                          "render-only widgets add static data")
         self.assertGreaterEqual(with_modal - render, 60 * 16 * 2,

@@ -6,7 +6,8 @@
 #include "kos.h"
 
 #include "kos/protocol.h"
-#include "kos_internal.h"
+#include "con_internal.h"
+#include "../con/terminal.h"
 
 /* One output buffer per program: a screen line's worth, and a descriptor
  * well inside the 4,096 bytes the protocol allows. */
@@ -25,31 +26,58 @@ static char console_buf[KOS_CONSOLE_BUF_SIZE];
  */
 static unsigned int console_len;
 
-/* The stream layer's exit hook: `fopen` sets it, so a program that never
- * opens a stream links none of the stream code while exit still flushes
- * whatever a program did open. */
-/** Optional program-lifetime stream exit hook, NULL until fopen installs kos_stdio_flush_all. Exit calls it after console flush and ignores failures; it is shared mutable SDK state. */
-void (*kos_stream_flush)(void);
+/** Private permanent staging, independent of pending output. */
+uint8_t con_stage[128];
+
+/** Raw spans stop at visibility edges. A single packed bitmap row or
+ * semantic record can straddle an edge and is staged as a unit. */
+const uint8_t *con_visible(const uint8_t *p, uint16_t n)
+{
+    if ((uint16_t)p < console_window[1] && (uint16_t)p + n > console_window[0]) {
+        memcpy(con_stage, p, n);
+        return con_stage;
+    }
+    return p;
+}
 
 /**
- * Send len bytes (1..4096) as one console WRITE on the standard output
- * channel, the bytes as the request's IN buffer. Caller owns the bytes until
- * the synchronous reply; return the bytes written or a negative error. No
- * retry of a short provider write.
+ * Submit files and serial bytes in the caller map. For a local display
+ * return through the permanent veneer before touching each next span.
+ * A late failure returns the byte count already consumed.
  */
 static int console_send(const char *buf, unsigned int len)
 {
-	struct kos_msg msg;
-
-	if (len > KOS_IPC_BUF_MAX) {
-		return -KOS_EINVAL;
-	}
-	msg.op = KCONSOLE_OP_WRITE;
-	msg.de = 0u;
-	msg.hl = 0u;
-	msg.buffer = (void *)buf;
-	msg.word = KOS_IPC_BUF_WORD(KOS_IPC_DIR_IN, len);
-	return kos_call(kos_stdout_channel(), &msg);
+    /* Foreground submission is serialized. Keep the span cursor in
+     * permanent storage while the private terminal owns the CODE window.
+     * Reinitialize every field on entry, including after partial errors. */
+    static const char *source;
+    static uint16_t size, done;
+    uint8_t tag = kos_stdout_channel();
+    int type = con_type(tag);
+    source = buf;
+    size = len;
+    done = 0;
+    if (type == KOS_TYPE_VIDEO || *(const uint8_t *)KOS_EXEC_IN) {
+        int rc = console_start();
+        if (rc < 0) return rc;
+    }
+    if (type == KOS_TYPE_SERIAL || type == KOS_TYPE_FILE)
+        return con_call(tag, type == KOS_TYPE_SERIAL ? KSIO_OP_WRITE : KFILE_OP_WRITE,
+                        0, (void *)source, KOS_IPC_BUF_WORD(KOS_IPC_DIR_IN, size));
+    if (type != KOS_TYPE_VIDEO) return -KOS_EINVAL;
+    while (done < size) {
+        uint16_t n = size - done;
+        int rc;
+        uint16_t at = (uint16_t)source + done;
+        uint16_t edge = at < console_window[0] ? console_window[0] : console_window[1];
+        if (edge > at && n > edge - at) n = edge - at;
+        if (n > sizeof con_stage) n = sizeof con_stage;
+        rc = con_send(con_visible((const uint8_t *)source + done, n), n);
+        if (rc < 0) return done ? (int)done : rc;
+        done += rc;
+        if (rc != n) break;
+    }
+    return done;
 }
 
 /**
@@ -59,19 +87,13 @@ static int console_send(const char *buf, unsigned int len)
  */
 int console_flush(void)
 {
-	int result = 0;
-
-	if (console_len != 0u) {
-		unsigned int len = console_len;
-		int sent;
-
-		/* The bytes are consumed whether the write succeeds or
-		 * not: the buffer never replays them. */
-		console_len = 0u;
-		sent = console_send(console_buf, len);
-		result = sent < 0 ? sent : 0;
-	}
-	return result;
+    static uint16_t len;
+    int sent;
+    if (!console_len) return 0;
+    len = console_len;
+    console_len = 0;
+    sent = console_send(console_buf, len);
+    return sent < 0 ? sent : 0;
 }
 
 /**
@@ -83,6 +105,11 @@ static int console_append(char c)
 {
 	int result = 0;
 
+	/* Install once per empty-to-nonempty transition. Direct writes have
+	 * no pending batch and need no exit hook. */
+	if (console_len == 0u) {
+		kos_output_flush = console_flush;
+	}
 	console_buf[console_len] = c;
 	++console_len;
 	if (console_len == KOS_CONSOLE_BUF_SIZE || c == '\n') {
@@ -104,7 +131,7 @@ int console_write(const char *buf, unsigned int len)
 	if (len == 0u) {
 		return 0;
 	}
-	if (buf == (const char *)0) {
+	if (!buf || len > KOS_IPC_BUF_MAX || !CON_RANGE(buf, len)) {
 		return -KOS_EINVAL;
 	}
 	if (len > KOS_CONSOLE_BUF_SIZE - console_len) {
@@ -125,46 +152,6 @@ int console_write(const char *buf, unsigned int len)
 }
 
 /**
- *  Return0 for length0; reject NULL nonempty buffer with EINVAL.
- * @see user/sdk/include/kos/console.h for caller contract.
- */
-int console_read(char *buf, unsigned int len)
-{
-	struct kos_msg msg;
-
-	if (len == 0) {
-		return 0;
-	}
-	if (buf == (char *)0 || len > KOS_IPC_BUF_MAX) {
-		return -KOS_EINVAL;
-	}
-	(void)console_flush();
-	msg.op = KCONSOLE_OP_READ;
-	msg.de = 0u;
-	msg.hl = 0u;
-	msg.buffer = buf;
-	msg.word = KOS_IPC_BUF_WORD(KOS_IPC_DIR_OUT, len);
-	return kos_call(kos_stdin_channel(), &msg);
-}
-
-/**
- *  Ignore pending-output flush errors and issue a buffer-free POLL on the
- * standard input channel; return provider readiness or negative call result.
- * @see user/sdk/include/kos/console.h for caller contract.
- */
-int console_poll(void)
-{
-	struct kos_msg msg;
-
-	(void)console_flush();
-	msg.op = KCONSOLE_OP_POLL;
-	msg.de = 0u;
-	msg.hl = 0u;
-	msg.word = 0u;
-	return kos_call(kos_stdin_channel(), &msg);
-}
-
-/**
  *  Append the low byte to shared console output and ignore any flush error;
  * return that byte as0..255.
  * @see user/sdk/include/kos/console.h for caller contract.
@@ -173,17 +160,4 @@ int putchar(int ch)
 {
 	(void)console_append((char)(unsigned char)ch);
 	return (int)(unsigned char)ch;
-}
-
-/**
- * Attempt console flush, then invoke the stream hook when installed; ignore
- * all results. The hook is installed by fopen; exit flushing does not prove
- * delivery.
- */
-void kos_exit_flush(void)
-{
-	(void)console_flush();
-	if (kos_stream_flush != (void (*)(void))0) {
-		kos_stream_flush();
-	}
 }

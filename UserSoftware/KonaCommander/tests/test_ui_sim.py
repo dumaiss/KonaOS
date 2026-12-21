@@ -1,7 +1,6 @@
 """Focused KonaCommander TUI replay on the production image."""
 
 import importlib.util
-import json
 import os
 import shutil
 import sys
@@ -15,7 +14,7 @@ OS_ROOT = ROOT.parents[1]
 sys.path.insert(0, str(OS_ROOT / "tests"))
 sys.path.insert(0, str(OS_ROOT / "tools"))
 
-from replay import (IMAGE_PATHS, board_replay, in_driver,  # noqa: E402
+from replay import (IMAGE_PATHS, board_replay,  # noqa: E402
                     process_here, shell_process, v9958_screen)
 from z80sim import Ctc, SerialLink, read_symbols  # noqa: E402
 
@@ -117,7 +116,7 @@ class CommanderTuiSmoke(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def make_replay(self, clock=False):
-        replay = board_replay({"kc.exe": str(PROGRAM)}, str(self.tmp))
+        replay = board_replay({"kc.exe": str(PROGRAM)}, str(self.tmp), boot_only=True)
         z = replay.make_cpu()
         if clock:
             Ctc().attach(z)
@@ -134,29 +133,10 @@ class CommanderTuiSmoke(unittest.TestCase):
         here = process_here(replay, z)
         return here is not None and here != self.shell
 
-    @staticmethod
-    def console_dispatch():
-        plan = json.loads((MODULES / "drivers.plan.json").read_text())
-        for driver in plan["drivers"]:
-            if driver["name"].startswith("console"):
-                return driver["endpoints"][0]["dispatch"]
-        raise AssertionError("production plan carries no console driver")
-
-    @staticmethod
-    def write_length(replay, z, dispatch):
-        if z.pc != dispatch or not in_driver(z, replay.syms, dispatch) or z.rd(z.hl) != 0:
-            return None
-        return z.rd16((z.hl + 4) & 0xFFFF)
-
-    @staticmethod
-    def render_length(replay, z, dispatch):
-        if z.pc != dispatch or not in_driver(z, replay.syms, dispatch) or z.rd(z.hl) != 6:
-            return None
-        return z.rd16((z.hl + 4) & 0xFFFF)
-
     def press_and_measure(self, replay, z, key):
-        dispatch = self.console_dispatch()
+        render = read_symbols(str(PROGRAM_MAP))["_console_render"]
         getkey = read_symbols(str(PROGRAM_MAP))["_tui_getkey"]
+        write = read_symbols(str(PROGRAM_MAP))["_console_write"]
         writes = []
         renders = []
         command_start = len(z.vdp.commands)
@@ -168,29 +148,33 @@ class CommanderTuiSmoke(unittest.TestCase):
         hits = {"n": 0}
 
         def hook(step):
-            length = self.write_length(replay, z, dispatch)
-            if length is not None:
-                writes.append(length)
-            length = self.render_length(replay, z, dispatch)
-            if length is not None:
-                renders.append(length)
+            if self.in_program(replay, z):
+                if z.pc == write:
+                    writes.append(z.de)
+                elif z.pc == render:
+                    renders.append(z.de)
             if z.pc == getkey and step >= 1 and self.in_program(replay, z):
                 if step - 1 > hits["n"]:
                     return True
                 hits["n"] += 1
             return None
 
-        if replay.drive(z, 8_000_000, {dispatch, getkey}, hook) \
+        if replay.drive(z, 8_000_000, {render, write, getkey}, hook) \
                 is not None:
             commands = z.vdp.commands[command_start:]
-            glyphs = sum(
+            # A direct 6x8 G6 glyph writes three bytes on each scanline.
+            writes_to_page = sum(address < 0x10000 for address, _ in
+                                 z.vdp.vram_writes[vram_write_start:])
+            self.assertEqual(writes_to_page % 24, 0)
+            direct = writes_to_page // 24
+            glyphs = direct + sum(
                 1 for command in commands
                 if command.get("code") == 0xD0 and command.get("block")
                 and (command["block"][8] |
                      (command["block"][9] << 8)) == 6
                 and (command["block"][10] |
                      (command["block"][11] << 8)) == 8)
-            cells = sum(
+            cells = direct + sum(
                 (command["block"][8] |
                  (command["block"][9] << 8)) // 6
                 for command in commands
@@ -211,7 +195,7 @@ class CommanderTuiSmoke(unittest.TestCase):
                 "sat_writes": sum(
                     1 for address, _value
                     in z.vdp.vram_writes[vram_write_start:]
-                    if 0xF200 <= address < 0xF208),
+                    if 0x1F200 <= address < 0x1F208),
                 "cycles": z.cycles - cycle_start,
             }
         self.fail("Commander did not return to its input loop")

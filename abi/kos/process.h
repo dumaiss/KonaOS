@@ -14,6 +14,14 @@
 
 #include "kos/types.h"
 
+/* Opaque EXEC data in process page zero. Startup initializes both spans
+ * to zero, then copies a non-kernel parent's OUT into the child's IN.
+ * The kernel never interprets or forwards IN. Each process owns its bytes.
+ * Callers must retire OUT on every launch result, including refusal. */
+#define KOS_EXEC_IN       0x0040u
+#define KOS_EXEC_OUT      0x0050u
+#define KOS_EXEC_BYTES    12u
+
 #define KOS_STARTUP_BASE     0x0080u /* startup block address            */
 #define KOS_STARTUP_VERSION  1u      /* block version byte               */
 #define KOS_STARTUP_TAIL_MAX 123u    /* largest accepted args_length     */

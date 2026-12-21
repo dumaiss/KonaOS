@@ -1,6 +1,6 @@
 /* libtui opt-in mouse.
  *
- * tui_mouse_enable() binds the mouse and the pointer and installs the
+ * tui_mouse_enable() binds the mouse and uses the current pointer and installs the
  * hook through which the key decoder reads the mouse (see tui_key.c for
  * the pacing), tui_shutdown() disables it and the widget runners take events.  Only
  * this member refers to the mouse client, so a program that never calls
@@ -14,7 +14,7 @@
  *
  * The pointer is drawn over the video console, so the mouse needs that
  * console's render path: a console whose INFO (read by tui_init) does not
- * offer KCONSOLE_OP_RENDER - the serial console, or the video console
+ * offer semantic rendering - the serial console, or the video console
  * while its serial rescue tee is armed - refuses the enable before
  * anything is bound.
  */
@@ -33,13 +33,6 @@
  * consuming, relative to current window.
  */
 static struct mouse tui_mouse_track;
-/**
- * Optional mouse member singleton handles/tracking/immutable hook/event. Enable publishes hook
- * after acquisition; disable clears it before ignored cleanup. Poll prioritizes one event and
- * can update cell coordinates without updating prior kind/payload. Get copies event without
- * consuming, relative to current window.
- */
-static int tui_mouse_video;
 /**
  * Optional mouse member singleton handles/tracking/immutable hook/event. Enable publishes hook
  * after acquisition; disable clears it before ignored cleanup. Poll prioritizes one event and
@@ -102,7 +95,7 @@ static uint8_t tui_mouse_cell(int pixel, uint8_t size, uint8_t limit)
 /* One read: 1 when it made an event, else 0 (a read error is no event). */
 /**
  * @brief Read tracked mouse, attempt pointer movement, prioritize press/release/wheel/motion and
- * retain wheel for a later event. Read failures collapse to no event; pointer_move status is
+ * retain wheel for a later event. Read failures collapse to no event; console_pointer status is
  * ignored. Updates screen cell even when no event is returned.
  * Implementation walkthrough:
  * 1. Collapse read refusal/no activity to no event.
@@ -130,7 +123,7 @@ static int tui_mouse_poll(void)
 	if (m->x != tui_mouse_x || m->y != tui_mouse_y) {
 		tui_mouse_x = m->x;
 		tui_mouse_y = m->y;
-		(void)pointer_move(tui_mouse_video, m->x, m->y);
+		(void)console_pointer(m->x, m->y);
 	}
 	col = tui_mouse_cell(m->x, TUI_CELL_PIXELS_X, tui_state.screen.cols);
 	row = tui_mouse_cell(m->y, TUI_CELL_PIXELS_Y, tui_state.screen.rows);
@@ -188,7 +181,6 @@ static int tui_mouse_poll(void)
 int tui_mouse_enable(uint8_t flags)
 {
 	int mouse;
-	int video;
 	int result;
 
 	/* Phase 1: Admit cached console capability and update flags. */
@@ -207,22 +199,15 @@ int tui_mouse_enable(uint8_t flags)
 	if (mouse < 0) {
 		return mouse;
 	}
-	video = pointer_open();
-	if (video < 0) {
-		(void)unbind((unsigned char)mouse);
-		return video;
-	}
 	mouse_init(&tui_mouse_track, mouse, POINTER_WIDTH, POINTER_HEIGHT);
 	tui_mouse_x = tui_mouse_track.x;
 	tui_mouse_y = tui_mouse_track.y;
-	result = pointer_move(video, tui_mouse_x, tui_mouse_y);
+	result = console_pointer(tui_mouse_x, tui_mouse_y);
 	if (result < 0) {
-		(void)unbind((unsigned char)video);
 		(void)unbind((unsigned char)mouse);
 		return result;
 	}
 	/* Phase 3: Initialize cached event before publishing optional hook. */
-	tui_mouse_video = video;
 	tui_mouse_buttons = 0u;
 	tui_mouse_event.kind = TUI_MOUSE_NONE;
 	tui_mouse_event.col = tui_mouse_cell(tui_mouse_x, TUI_CELL_PIXELS_X,
@@ -238,7 +223,7 @@ int tui_mouse_enable(uint8_t flags)
 }
 
 /**
- * @brief Clear the installed hook before best-effort pointer hide and both unbinds. Disabled is
+ * @brief Clear the installed hook before best-effort pointer hide and mouse unbind. Disabled is
  * a no-op; no provider cleanup acknowledgment is returned.
  */
 void tui_mouse_disable(void)
@@ -247,8 +232,7 @@ void tui_mouse_disable(void)
 		return;
 	}
 	tui_mouse_hook = (const struct tui_mouse_hook *)0;
-	(void)pointer_hide(tui_mouse_video);
-	(void)unbind((unsigned char)tui_mouse_video);
+	(void)console_pointer(-1, 0);
 	(void)unbind((unsigned char)tui_mouse_track.handle);
 }
 

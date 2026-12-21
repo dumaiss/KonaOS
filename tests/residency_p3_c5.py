@@ -5,7 +5,7 @@ import uuid
 
 from tests import system_residency as sr
 from tests.test_console_serial import (
-    CONSOLE_DRIVER_OK, DRIVER_SET, PROMPT, SHELL_EXIT, SHELL_PROMPT,
+    DRIVERS_READY, DRIVER_SET, PROMPT, SHELL_EXIT, SHELL_PROMPT,
     SERIAL_IRQ_LINE, TestRequiredConsoleFailure, TestRequiredConsoleInitFailure,
     TestSerialVariant,
 )
@@ -40,6 +40,7 @@ def build(output):
         paths.extend(f"{directory}/{part}" for part in (image, *PARTS))
         if role == "serial":
             paths.extend(f"{directory}/sys/user/{app}/{app}.map" for app in APPS)
+            paths.extend(f"{directory}/sys/modules/{app}.exe" for app in APPS)
     for name in paths:
         source_path = sr.ROOT / name
         sr.require(source_path.is_file(), "build required image artifact first: " + name)
@@ -99,7 +100,7 @@ def pack(directory, link, *, missing=False, recovery=None):
         recovery = (directory / "sys/recovery.romfs").read_bytes()
     return pack_image.pack((directory / "konaos.ihx").read_text(),
                            (directory / "konaos.map").read_text(), recovery, MEMORY,
-                           placement=link, test_omit_console_serial=missing)
+                           placement=link, test_omit_sio=missing)
 
 
 def refuse(fn, expected):
@@ -154,6 +155,8 @@ class BootTrace:
         self.constants = self.plan["constants"]
         self.z = self.replay.start()
         self.phases = {}
+        self.programs = {name: (out / directory / "sys/modules" / (name + ".exe")).read_bytes()
+                         for name in APPS}
         self.applinks = {name: read_symbols(out / directory / "sys/user" / name / (name + ".map"))
                          for name in APPS}
 
@@ -221,16 +224,36 @@ class BootTrace:
                  if tag == 1]
         sr.require(owner, "shell owns no physical backing: " + label)
 
+        exe = self.programs["shell"]
+        offset = int.from_bytes(exe[24:28], "little") + pc - 0x100
+        code = exe[offset:offset + 12]
+        sr.require(len(code) == 12, "truncated shell wait")
+        serial = self.replay.checked_link["drivers"]["sio"]["binding"] & 0xff
+        zone, = [name for name, binding in self.replay.checked_link["providers"].items()
+                 if binding.get("code", {}).get("id") == serial]
+        pages = self.plan["zones"][zone]["pages"]
+        homes = self.plan["contexts"]["system"]["pages"][3:5]
+
         def in_app(_):
-            return self.in_process(0, owner)
+            if (self.in_process(0, owner) and
+                    bytes(z.rd(pc + i) for i in range(12)) == code):
+                return True
+
+        def settled(phase):
+            # The outer IPC call can leave its last provider mapped in
+            # unowned system CODE slots. The home pair itself must not
+            # change, and no prepared CODE or DATA view may remain live.
+            row = self.sample(label + phase)
+            sr.require(row["views"] == [0] * 7 and row["homes"][:2] == homes
+                       and row["entries"][3:5] == pages,
+                       "unexpected serial wait mapping: " + label + phase)
+            return row
 
         # A serial prompt can be observed between a mirror store and its OUT.
         # Check the settled mapping at the owned SDK input entry instead.
         sr.require(self.replay.drive(z, 3_000_000, {pc}, in_app) is not None,
                    "SDK input wait was not entered: " + label)
-        row = self.sample(label + "-input-entry")
-        sr.require(row["views"] == [0] * 7 and row["entries"][3:5] == row["homes"][:2],
-                   "system views did not return home at input entry: " + label)
+        entry = settled("-input-entry")
         resume = z.rd16(z.sp)
         for _ in range(200_000):
             z.step()
@@ -238,22 +261,28 @@ class BootTrace:
                 break
         else:
             raise ValueError("SDK input wait did not halt: " + label)
-        self.sample(label + "-halt")
+        settled("-halt")
         sr.require(self.replay.drive(z, 3_000_000, {resume}, in_app) is not None,
                    "SDK input wait did not wake: " + label)
-        row = self.sample(label + "-wake")
-        # Unowned raw copy windows can retain their last pages. No prepared
-        # DATA top remains live, and the CODE window must be back at home.
-        sr.require(not z.halted and row["views"] == [0] * 7 and row["entries"][3:5] == row["homes"][:2],
-                   "system views did not return home at input wait: " + label)
+        row = settled("-wake")
+        sr.require(not z.halted and row["entries"][8:] == entry["entries"][8:],
+                   "working map changed through wait: " + label)
 
     def monitor_poll(self):
         """The monitor polls both input routes, using its own process backing."""
         owner = self.sample("monitor-prompt")["pages"][2]
-        pc = self.applinks["monitor"]["_console_read"]
+        pc = self.applinks["monitor"]["_key_pending"]
         z = self.z
-        sr.require(self.replay.drive(z, 3_000_000, {pc},
-                                     lambda _: self.in_process(1, owner)) is not None,
+        exe = self.programs["monitor"]
+        offset = int.from_bytes(exe[24:28], "little") + pc - 0x100
+        expected = exe[offset:offset + 12]
+
+        def polling(_):
+            if (self.in_process(1, owner) and len(expected) == 12 and
+                    bytes(z.rd(pc + i) for i in range(12)) == expected):
+                return True
+
+        sr.require(self.replay.drive(z, 3_000_000, {pc}, polling) is not None,
                    "monitor is not polling in the child process")
         self.sample("monitor-input-poll")
 
@@ -302,7 +331,7 @@ class BootTrace:
         self.at("launcher", "_kernel_boot_launcher", "loader", expected_ready=1)
         r.run_until(z, [SHELL_PROMPT], limit=5_000_000)
         r.assert_driver_set(z, DRIVER_SET, DRIVER_SET)
-        sr.require(CONSOLE_DRIVER_OK in bytes(z.sio_tx), "console did not start")
+        sr.require(DRIVERS_READY in bytes(z.sio_tx), "drivers did not start")
         self.wait_exit("shell")
         for command, expected in ((b"pwd\r", b"/\r\n"),
                                   (b"/system/absent.exe\r", b"not found"),
@@ -378,7 +407,7 @@ def verify(output):
         "corrupt_recovery": failure(out, TestSerialVariant,
                                     "test_corrupt_recovery_header_stops_before_driver_loading"),
         "missing_driver": failure(out, TestRequiredConsoleFailure,
-                                  "test_boot_fails_explicitly_on_the_missing_console"),
+                                  "test_boot_fails_explicitly_on_the_missing_sio"),
         "failed_init": failure(out, TestRequiredConsoleInitFailure,
                                "test_boot_fails_on_the_refusing_driver"),
     }

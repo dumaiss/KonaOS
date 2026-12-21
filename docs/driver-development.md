@@ -12,10 +12,10 @@ not nucleus symbols or application syscall wrappers.
 For a timer-style provider inspect [timer.json](../drivers/timer/timer.json),
 [timer_proto.c](../drivers/timer/timer_proto.c),
 [timer_boot.c](../drivers/timer/timer_boot.c) and its assembly hardware paths.
-For a composite provider compare
-[console-v9958-hid.json](../drivers/console/console-v9958-hid.json) and
-[console_proto.c](../drivers/console/console_proto.c). This comparison separates
-one endpoint published at several objects from several distinct endpoints.
+For a provider with separate keyboard and mouse endpoints compare
+[hid.json](../drivers/hid/hid.json) and [hid.c](../drivers/hid/hid.c).
+The [IOC manifest](../drivers/ioc/ioc.json) shows multiple objects
+served by one endpoint.
 Choose an unused class/instance only after reviewing the
 [protocol class declarations](../abi/kos/protocol.h) and all users. Do not invent
 a numeric class in a client to bypass a missing provider contract.
@@ -44,7 +44,7 @@ them.
 4. Select the driver in an ordered `systems/NAME.json` alongside its dependencies,
    boot path, store files and after-exit policy. Add object/link rules to the
    repository's [top-level Makefile](../Makefile), following its rules for
-   `drivers/timer/` or the console variants in `drivers/console/`. These drivers
+   `drivers/timer/` or `drivers/hid/`. These drivers
    do not have separate Makefiles; a manifest by itself does not build new source. Review
    [the manifest catalogue](../drivers/manifests.md) and
    [system generator](../tools/systemgen.py) for current selection behavior.
@@ -140,9 +140,7 @@ through the request token, with the direct fixed calls declared in
 - `kos_ipc_call(endpoint, msg)` is a peer call with a `struct kos_ipc_msg`.
   To pass the caller's buffer on, forward it: use buffer = the token plus an
   offset and `word | KOS_IPC_BUF_FORWARD`. The rule is the immediate caller's
-  buffer only, by explicit grant. The console forwards each whole request to
-  the video or serial driver this way
-  ([console_proto.c](../drivers/console/console_proto.c)).
+  buffer only, by explicit grant.
 
 A token is valid only while its request is live. Another request at the same
 depth can reuse the token value. Discard the token and borrowed address before
@@ -158,15 +156,10 @@ the private stack and the run-length output pointer outside the requested
 window.
 
 The init entry receives the `driver_api` table for the services that do not
-name a request: the bulk callbacks, the console hooks, IRQ claim and release,
-`event_post`, and the font span. Choose ordinary copies for modest transfers.
-For endpoint-owned bulk storage, use the bulk callbacks and pass driver-side
-extents that do not wrap; the helper predicates alone do not prove the
-arithmetic safe. For a mapped page-zero span (`bulk_map`), keep code and stack
-in surviving CODE, fixed or common storage, and close the span before
-returning. The dispatcher restores entry zero if the retiring request left
-its span open. While the span is open the bulk callbacks, `kos_bulk_copy_out`
-and `kos_borrow` refuse. See
+name a request, including cache copies, IRQ claim and release, and event
+posting. For endpoint-owned bulk storage, use the bulk callbacks and pass
+driver-side extents that cannot wrap. Keep the driver stack outside both
+windows during a remap. See
 [driver state and cache](devices.md#driver-state-and-cache-storage).
 
 For exclusive access, identify the process owner, reject competing acquisitions,

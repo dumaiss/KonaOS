@@ -78,13 +78,17 @@ const char *shell_strerror(int code)
 	}
 }
 
-/* Print what a run result means and return the positive status. */
-static int lookup_report(const char *name, int status)
+/* Report the child status once. Only a publisher with uncertain custody
+ * has to replace the session. History belongs to the shell process. */
+static int lookup_report(const char *name, int launch, int status)
 {
-	if (status < 0) {
-		printf("%s: %s\r\n", name, shell_strerror(-status));
-		return -status;
+	if (launch < 0) {
+		printf("%s: %s\r\n", name, shell_strerror(-launch));
+		return -launch;
 	}
+	if (launch == CONSOLE_RESTART &&
+	    (console_close() < 0 || console_start() < 0)) launch = CONSOLE_LOST;
+	if (launch == CONSOLE_LOST) exit(status);
 	if (status != 0) {
 		printf("[exit %u]\r\n", (unsigned int)status);
 	}
@@ -132,6 +136,7 @@ int shell_run_command(int argc, char **argv)
 	char candidate[KOS_PATH_MAX];
 	char target[KOS_PATH_MAX];
 	unsigned char path;
+	int status = 0, launch;
 
 	if (argc > 1) {
 		if (shell_serialize(argv, argc, lookup_tail,
@@ -149,29 +154,29 @@ int shell_run_command(int argc, char **argv)
 			       shell_strerror(KOS_EINVAL));
 			return KOS_EINVAL;
 		}
-		return lookup_report(name, run(target, lookup_tail));
+		launch = console_run(target, lookup_tail, &status);
+		return lookup_report(name, launch, status);
 	}
 
 	for (path = 0; path < shell_path_count; ++path) {
 		int length;
-		int status;
 
 		length = lookup_join(shell_path[path], name, candidate,
 				     sizeof candidate);
 		if (length < 0) {
 			continue;
 		}
-		status = run(candidate, lookup_tail);
-		if (status == -KOS_ENOENT || status == -KOS_ENODEV) {
+		launch = console_run(candidate, lookup_tail, &status);
+		if (launch == -KOS_ENOENT || launch == -KOS_ENODEV) {
 			if (lookup_is_exe(name) ||
 			    (unsigned int)length + 4u >= sizeof candidate) {
 				continue;
 			}
 			(void)strlcat(candidate, ".exe", sizeof candidate);
-			status = run(candidate, lookup_tail);
+			launch = console_run(candidate, lookup_tail, &status);
 		}
-		if (status != -KOS_ENOENT && status != -KOS_ENODEV) {
-			return lookup_report(name, status);
+		if (launch != -KOS_ENOENT && launch != -KOS_ENODEV) {
+			return lookup_report(name, launch, status);
 		}
 	}
 	printf("%s: command not found\r\n", name);

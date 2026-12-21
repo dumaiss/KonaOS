@@ -57,16 +57,17 @@ struct mouse {
 /**
  * Bind /dev/input/mouse, validate MOUSE type and return owned
  * handle. Wrong type attempts unbind ignoring result and returns EINVAL;
- * caller releases live handle. No tracker allocation or direct hardware
- * ownership.
+ * caller releases the live handle with unbind or process exit. Report
+ * acquisition and tracking require no VIDEO channel or visible pointer.
  */
 int mouse_open(void);
 
 /**
- * Require nonnull writable nine-byte report; issue MOUSE READ with the report
- * as the request's OUT buffer, which the driver fills. Return0 or negative error;
- * controller motion/edges are consumed by reading. Zero report can represent
- * absent/unavailable/backoff state, not proof of successful hardware exchange.
+ * Require a live mouse handle and a writable nine-byte report. A null
+ * report or handle outside 1..255 gives -KOS_EINVAL. Issue MOUSE READ once
+ * into that report. Return 0 or a negative error. Reading consumes motion
+ * and press edges. An all-zero report can mean absence, a down link or
+ * backoff. Do not assume that the controller answered.
  */
 int mouse_read(int handle, struct mouse_report *r);
 
@@ -86,35 +87,9 @@ void mouse_init(struct mouse *m, int handle, int width, int height);
  */
 int mouse_track(struct mouse *m);
 
-/* The pointer: an arrow sprite over the text console (KVIDEO_OP_POINTER),
- * its hot spot at a pixel of the 510 x 208 text area.  It stays at its
- * screen pixel when the console scrolls and stays visible while the
- * console draws; a display reset (the console reset before each start of
- * the boot program, the end of an exclusive hold on `/dev/video`) hides
- * it.  A program hides it before it exits. */
+/* Logical pixel bounds for console_pointer. Raw mouse tracking works
+ * independently of display ownership and may use other bounds. */
 #define POINTER_WIDTH  510
 #define POINTER_HEIGHT 208
-
-/**
- * Bind /dev/video, validate VIDEO type and return owned
- * handle. Wrong type attempts unbind ignoring result and returns EINVAL;
- * caller releases live handle. No tracker allocation or direct hardware
- * ownership.
- */
-int pointer_open(void);
-
-/**
- * Require x in0..509,y in0..207 and a live VIDEO handle. Negative x/y returns
- * EINVAL locally; nonnegative y narrows to uint8 before provider validation,
- * so values>=256 can wrap into an accepted coordinate. Return provider status
- * (including EBUSY during exclusive hold). Caller hides pointer before exit.
- */
-int pointer_move(int video, int x, int y);
-
-/**
- * Send x=FFFFh sentinel to VIDEO POINTER; return provider result, EBUSY while
- * exclusive hold prevents update. Does not close handle.
- */
-int pointer_hide(int video);
 
 #endif /* KOS_SDK_MOUSE_H */

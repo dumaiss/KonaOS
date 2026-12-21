@@ -6,7 +6,6 @@
     "ioc",
     "hid",
     "v9958",
-    "console-serial",
     "timer",
     "joy",
     "iocfat"
@@ -25,5 +24,7 @@
     "iomix_child.exe",
     "iostream.exe"
   ],
-  "cflags": []
+  "cflags": [
+    "-DKOS_SERIAL_STDIO=1"
+  ]
 }

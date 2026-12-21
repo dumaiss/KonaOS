@@ -56,19 +56,20 @@ extern union kos_syscall_block kos_scratch;
 /**
  * One RST 30h system call (gate.asm): A = number, HL = block, which must lie
  * wholly in 0100h..1FFFh (kos_scratch or the namespace blocks).  Returns the
- * primary result, or -errno when the gate refused with carry; no selector
- * returns a negative result with carry clear, so a negative return is
- * always the refusal.  Serialized: the blocks are shared.
+ * primary result, or -errno when the gate refused with carry; EXEC uses its own gate because its status may have bit 15 set.  Serialized: the blocks are shared.
  */
 int kos_syscall(unsigned char number, void *block);
 
 /**
  * The process's standard output and input channels: the handles the
  * launcher wrote into the startup block (0 when absent, which every call
- * refuses with -KOS_EINVAL).  Constant for the process's lifetime.
+ * refuses with -KOS_EINVAL).  Unbind clears the matching slot.
  */
 #define kos_stdout_channel() (*(const unsigned char *)KOS_STARTUP_STDOUT)
 #define kos_stdin_channel()  (*(const unsigned char *)KOS_STARTUP_STDIN)
+
+/** Optional permanent console callback installed when a batch starts. */
+extern int (*kos_output_flush)(void);
 
 /**
  * Optional process-lifetime stream-exit hook kos_stream_flush:NULL until
@@ -77,5 +78,11 @@ int kos_syscall(unsigned char number, void *block);
  * void routine.
  */
 extern void (*kos_stream_flush)(void);
+
+/** Permanent exit hook for a participating foreground terminal. */
+extern int (*kos_session_finish)(void);
+/** Set by the EXEC-specific gate only on carry-clear completion. */
+extern uint8_t kos_exec_ran;
+int kos_exec_gate(void);
 
 #endif /* KOS_SRC_INTERNAL_H */

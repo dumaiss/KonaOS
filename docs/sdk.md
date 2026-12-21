@@ -19,7 +19,7 @@ There are two useful levels of knowledge for an application developer. The first
 
 The nucleus owns routing, mapping, process lifetime and crossings into services. Drawing, song playback, text layout, file buffering and named-resource lookup belong to libraries running in the application's process. These libraries provide much of what a program experiences as the system's functionality; they are more than convenient spellings of syscalls.
 
-For example, the VIDEO driver negotiates ownership, reports direct-access capabilities and restores the console on release. During an exclusive graphics session, libgfx handles drawing, mode setup, VRAM layout, glyph preparation and presentation through its backend. The driver still implements its console and hardware responsibilities, but it does not need a new IPC operation for every application drawing feature.
+For example, the VIDEO driver negotiates ownership, reports direct-access capabilities and restores a blank hardware baseline on destructive release. During an exclusive graphics session, libgfx handles drawing, mode setup, VRAM layout, glyph preparation and presentation through its backend. The foreground terminal in libcon uses that same graphics backend.
 
 This follows the [architecture's division of responsibilities](architecture.md#12-design-principles): the nucleus and providers supply shared mechanisms and ownership, while SDK/application code supplies application behavior. It also keeps that behavior outside the limited [system execution windows](memory.md#the-system-context-is-a-working-environment-not-a-permanent-flat-kernel). When adding a feature, put hardware ownership, transport and shared device-state rules in the provider; consider a library for rendering, decoding, layout or application-specific policy. Static linking lets each program pay only for the functionality it uses: a utility that never draws need not carry the graphics renderer, and a program that never plays tracker music need not carry the tracker decoder. These features consume application memory when selected rather than permanent driver space in every system.
 
@@ -33,7 +33,7 @@ Applications use typed handles and ordinary files, with optional exclusive graph
 
 #### Feature libraries
 
-These libraries are selected according to the application’s needs and turn system mechanisms into application functionality. [libgfx](gfx-sdk.md) draws through the negotiated VIDEO direct-access path. [libsnd](snd-sdk.md) interprets songs and manual voices through SOUND and, for sample playback, the RT path. [libtui](tui-sdk.md) maintains a logical text surface and flushes it through CONSOLE. [libkres](kres-sdk.md) manages named resources in a backing container and supplies readers over them. Each library's chapter describes its lifecycle, ownership and residency requirements.
+These libraries are selected according to the application’s needs and turn system mechanisms into application functionality. [libgfx](gfx-sdk.md) draws through the negotiated VIDEO direct-access path. [libsnd](snd-sdk.md) interprets songs and manual voices through SOUND and, for sample playback, the RT path. [libtui](tui-sdk.md) maintains a logical text surface and flushes it through libcon. [libkres](kres-sdk.md) manages named resources in a backing container and supplies readers over them. Each library's chapter describes its lifecycle, ownership and residency requirements.
 
 The graphics and sound libraries can perform direct device operations during exclusive ownership without a syscall for every pixel or register update. Library policy and buffers remain in the application's process.
 
@@ -66,6 +66,7 @@ For a portable application, the meaningful dependency is on the public protocol 
 | [CODE veneers](../user/sdk/src/vcall.asm) | Cross into mapped CODE segments and restore the preceding mapping on return |
 | libkos | syscall/protocol wrappers, process and object APIs, readers and stream support |
 | [klibc](../user/sdk/include/klibc/stdio.h) | Compact C support, memory/string operations, formatting and buffered stdio; supplied with libkos |
+| [libcon](../user/sdk/include/kos/console.h) | Foreground terminal state, session transactions and presentation through libgfx |
 | [libgfx](gfx-sdk.md) | Graphics sessions, drawing, fonts, uploads and presentation through a negotiated backend |
 | [libsnd](snd-sdk.md) | Song decoding, voice/playback state, buffering and timed sound output |
 | [libtui / widgets](tui-sdk.md) | Logical text surfaces, layout, controls and console updates |
@@ -130,7 +131,7 @@ Include [kos.h](../user/sdk/include/kos.h) and appropriate public SDK headers. T
 
 | API family | Public contract |
 |---|---|
-| Console, key, mouse, joy | [console](../user/sdk/include/kos/console.h), [key](../user/sdk/include/kos/key.h), [mouse](../user/sdk/include/kos/mouse.h), [joy](../user/sdk/include/kos/joy.h) |
+| Console, keys, keyboard, mouse, joy | [console](../user/sdk/include/kos/console.h), [key](../user/sdk/include/kos/key.h), [keyboard](../user/sdk/include/kos/keyboard.h), [mouse](../user/sdk/include/kos/mouse.h), [joy](../user/sdk/include/kos/joy.h) |
 | Files/objects/processes | [fs](../user/sdk/include/kos/fs.h), [ipc](../user/sdk/include/kos/ipc.h), [process](../user/sdk/include/kos/process.h) |
 | Objects/views/segments | [xmem](../user/sdk/include/kos/xmem.h), [seg](../user/sdk/include/kos/seg.h) |
 | Events/timers/RT/serial | [event](../user/sdk/include/kos/event.h), [timer](../user/sdk/include/kos/timer.h), [rt](../user/sdk/include/kos/rt.h), [serial](../user/sdk/include/kos/serial.h) |
@@ -138,7 +139,42 @@ Include [kos.h](../user/sdk/include/kos.h) and appropriate public SDK headers. T
 | Drawing/audio/resources/TUI | [gfx](../user/sdk/include/kos/gfx.h), [snd](../user/sdk/include/kos/snd.h), [kres](../user/sdk/include/kos/kres.h), [tui](../user/sdk/include/tui.h) |
 | Compact C support | [stdio](../user/sdk/include/klibc/stdio.h), [string](../user/sdk/include/klibc/string.h), [formatting](../user/sdk/include/klibc/fmt.h) |
 
-The SDK converts carried errors where specified. Every operation on a bound handle goes through one entry, `kos_call(handle, &msg)` in [ipc](../user/sdk/include/kos/ipc.h): it loads the `RST 20h` registers from a `struct kos_msg` (op, DE, HL, buffer, buffer word), returns the provider's signed result in HL and stores the DE and BC reply words in the message. A structural refusal returns `-errno` and sets the message's `refused` flag, so a wrapper can tell a stale handle or inadmissible buffer from a provider that ran and failed. The typed wrappers (file, console, timer, sound, joystick, mouse, serial, graphics) are thin functions over it and keep their documented C results. C `int`/pointers/counts and arithmetic representation follow the supported SDCC Z80 target, not a host compiler's defaults.
+The SDK converts carried errors where specified. Provider messages on bound handles go through one entry, `kos_call(handle, &msg)` in [ipc](../user/sdk/include/kos/ipc.h): it loads the `RST 20h` registers from a `struct kos_msg` (op, DE, HL, buffer, buffer word), returns the provider's signed result in HL and stores the DE and BC reply words in the message. A structural refusal returns `-errno` and sets the message's `refused` flag, so a wrapper can tell a stale handle or inadmissible buffer from a provider that ran and failed. The typed wrappers (file, console, timer, sound, joystick, keyboard, mouse, serial, graphics) are thin functions over it and keep their documented C results. C `int`/pointers/counts and arithmetic representation follow the supported SDCC Z80 target, not a host compiler's defaults.
+
+### Foreground presentation
+
+The standard link searches libcon and libgfx automatically. A program that only reads logical keys can omit the renderer. An interactive child calls `console_start()` before its first input. Ordinary local display writes and invited output-only programs attach on first delivery. A silent or exclusively graphical child can skip attachment. Never start a terminal from a callback.
+
+Input and output have independent routes. Local input uses HID and a bounded serial rescue scan. Three consecutive ESC bytes switch the selected input and enable a sticky serial copy of local output. Polling retains the selected byte until read. A kernel-launched root discards up to 160 incoming bytes per selected source on reset. A serial-only root uses no VIDEO or HID operations. Files keep their own read and write semantics. A missing route does not authorize a substitute. Check `console_info` before submitting semantic records, especially after a switch to mirrored output.
+
+A publisher owns one 8192-byte XMEM allocation named `KOS.TERM`. Participating processes use bounded transfers and their own acquisitions. The record contains terminal, cursor and decoder state, a generation, identities and sequence numbers. A matching committed request is consumed before drawing. Ordinary launches cannot import it. A matching reply transfers staged keys, replay and partial sequences exactly once. A failed launch retains the original input. Only an untouched request permits retention of private decoder state after a nonparticipant runs. On uncertain custody, discard the suspended input and retire the transaction chain. Preserve history separately in the application.
+
+```c
+int status, result;
+if (console_start() < 0) return 1;
+result = console_run("/fs/BIN/hello.exe", "", &status);
+if (result < 0) return 2;
+if (result == CONSOLE_LOST) return status;
+if (result == CONSOLE_RESTART &&
+    (console_close() < 0 || console_start() < 0)) return status;
+return status;
+```
+
+Every nonnegative result means the child ran, even when its 16-bit status is FFFEh. Never retry that launch. A healthy return preserves arbitrary pixels. A destructive graphics return gives a fresh display. A lost committed reply can require a publisher restart, including after a destructive grandchild. A nested participant cannot republish its parent's name. It finishes without a valid reply if its continuity is uncertain. The publisher must retire before sequence exhaustion. Ordinary display close releases the drawing row before the guard. An uncertain IRQ cleanup requires reboot.
+
+The permanent output front keeps a 128-byte pending batch and an independent 128-byte transfer stage. It validates the complete semantic stream in the caller's map and borrows visible spans directly. Raw spans stop at either edge of the terminal CODE zone. A single straddling semantic record or packed bitmap row is copied whole. Each synchronous call restores the caller map before reading another header. For a private three-page CODE placement as in [KonaEdit](../UserSoftware/KonaEdit/Makefile), define `const uint16_t console_window[2] = {0x6000, 0xc000}` permanently, using the actual zone bounds. Keep the front, its helpers, exit target, decoder and all callback closures permanently visible. The terminal, its graphics state and fonts may occupy private storage together. Verify the final placement report.
+
+### Migrating to EXE ABI 4
+
+Rebuild applications, test fixtures and card copies using the matching SDK. The executable format remains KEX2 format 4. Device class and type 6 are reserved. Replace direct console binding and operation messages with the public SDK above. Standard input and output are independent inherited channels. A keyboard-only program can read logical keys without activating the renderer. Serial and redirected output need no display lease. The recovery monitor alone opts into secondary serial command bytes with `console_aux_read`.
+
+Use `console_run` for foreground text children. An ordinary `run` does not invite another renderer. One root publication occupies one XMEM page, one name and two object records. Each cooperating child opens the existing alias. A private graphics client opens the display before starting text presentation. After its own successful destructive close it can show final diagnostics on a fresh local screen until exit. The parent starts a fresh display when it returns, so that local report is transient. A configured serial copy remains on the serial lane. Epoch loss or a quarantined provider cannot authorize stale display import.
+
+### Cooperative launch
+
+Use [channel_control](../user/sdk/include/kos/ipc.h) with `KOS_CHANNEL_TYPE` on each nonzero standard channel separately before choosing input or output. Route selection never opens a device. A guard has no public protocol. A checked VIDEO yield consumes the drawing channel on either zero or `KOS_YIELD_LOST`. On negative refusal the live holder must still close or yield.
+
+The low-level [process calls](../user/sdk/include/kos/process.h) support a serialized cooperative launch. Retain private expectations, finish output and release drawing rights before `kos_exec_launch`. An ordinary `run` sends no invitation. A cooperating recipient calls `kos_exec_take` once and checks the version, publisher identity, session, transaction, generation and actual channel types before accepting published state. A nested caller keeps its incoming transaction for its own reply and offers a distinct transaction to the next child. No grant, pointer, alias or device handle travels in the invitation. The process must acquire its own resources. A launch refusal leaves the caller responsible for its suspended state.
 
 ### Reading the public interface families
 
@@ -147,6 +183,49 @@ An application usually begins with process and console facilities, then chooses 
 The relevant header is the precise reference for the function's parameters, returned counts and supported flags. This chapter describes how to choose the interface, while [filesystem](filesystem.md) explains I/O semantics and the focused [graphics](gfx-sdk.md), [audio](snd-sdk.md), [text UI](tui-sdk.md) and [KRES](kres-sdk.md) manuals explain their application-specific lifecycle.
 
 Timing facilities also have different purposes. Polling the monotonic timer lets foreground code measure elapsed time; a subscribed event lets a permanent handler advance bounded work when the system delivers notifications; RT registration and the IOC clock provide the much narrower NMI execution path used by sample playback. A callback is not a concurrent process, and an RT handler is not an unrestricted C interrupt routine. Pick the mechanism that matches the deadline and residency requirements.
+
+### Choosing an input source
+
+Use `kos/key.h` for logical keys on inherited standard input. A serial user
+can therefore control the program. `key_pending()` can read several bytes
+and stage one complete key. Call `key_poll()` to consume it. A lone ESC
+completes immediately if no second byte is available. A recognized CSI or
+SS3 prefix can wait for more input across polls.
+
+Use `kos/keyboard.h` to read the physical keyboard explicitly, even when
+standard input is serial. These are translated bytes, including control
+characters and pieces of escape sequences. They are not USB scan codes.
+Use one consumer per queue. Polling both APIs for the same logical input
+can take a byte that the other decoder needs.
+
+```c
+#include "kos.h"
+#include "kos/keyboard.h"
+
+int read_keyboard_once(uint8_t *bytes, unsigned int capacity)
+{
+    int handle = keyboard_open();
+    int count;
+    if (handle < 0)
+        return handle;
+    count = keyboard_read(handle, bytes, capacity);
+    (void)keyboard_close(handle);
+    return count;
+}
+```
+
+Process exactly the returned byte count. For one byte, `keyboard_getc()`
+returns NUL as 0 and reports empty input as `-KOS_EAGAIN`. A poll leaves
+fetched bytes in the driver queue. An unavailable link can look empty.
+The OS handles transport and backoff. Never repeat a consuming request
+on the assumption that a failed transfer left the original data intact.
+
+Use `kos/mouse.h` for independent input. Open with `mouse_open()`, then
+choose either `mouse_read()` for a report or `mouse_track()` for a tracker
+initialized with `mouse_init()`. Each reads once. Clear accumulated press
+edges and wheel motion after handling them. Release the channel with
+`unbind()`. Mouse and explicit keyboard reads need no console setup,
+graphics lease or visible pointer. Pointer drawing links separately.
 
 ## Permanent and segmented storage
 
@@ -179,6 +258,12 @@ An ordinary call to a CODE segment uses a generated permanent veneer and an acti
 
 ## Startup, execution and standalone builds
 
+On exit, the SDK saves the status on the application stack while it attempts
+buffered console output, open stream flushes and session retirement in that order. It ignores flush
+errors. Flush explicitly when the program needs to check delivery. The
+permanent exit code holds three optional callback slots. An input-only
+program can return from `main` without linking the console output buffer.
+
 The nucleus supplies a startup block at `0080h`, entry and permanent stack. The loader zeros declared BSS; startup initializes SDK runtime state, splits the counted raw tail and calls `main`. The argument vector contains supplied arguments without a synthetic program-name element. On return, SDK exit attempts buffered output then requests nonreturning teardown; ignored output errors do not change the requested status.
 
 `exec/run` synchronously suspends a parent after the child is fully prepared and source resources close. Child exit restores the parent's exact context. A personality takeover uses a different, one-way lifecycle.
@@ -197,7 +282,7 @@ Use a raw FILE handle for a bounded, unbuffered transfer and check its returned 
 
 ### Resource ownership across process execution
 
-A synchronous child is prepared before the parent is suspended. It receives its own process resources and a copy of the CWD, with fresh standard console bindings when available. The parent's file cursors and objects remain its own. On exit the kernel reclaims the child's resources and restores the saved parent continuation. A program using the SDK should not rely on a child having inherited a parent handle simply because the numerical values in the two programs look alike.
+A synchronous child is prepared before the parent is suspended. It receives its own process resources and a copy of the CWD, with input and output inherited independently when available. The parent's file cursors and objects remain its own. On exit the kernel reclaims the child's resources and restores the saved parent continuation. A program using the SDK should not rely on a child having inherited a parent handle simply because the numerical values in the two programs look alike.
 
 Within a process, the application should still explicitly close resources in a useful order. A reader borrows its backing file or resource; a view depends on its object; a player may retain a reader and callback closure; an exclusive graphics or sound session controls a shared peripheral. Close dependents before owners and stop asynchronous delivery before retiring its state. Process teardown is a final ownership boundary, not a replacement for checking errors at the point that the application can still report or recover from them.
 

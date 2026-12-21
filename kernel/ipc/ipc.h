@@ -41,8 +41,7 @@ struct ipc_endpoint_record {
 /**
  * What the nucleus keeps per installed driver endpoint besides its channel-
  * call row: the dependency key (class, instance) and the image's binding
- * and bulk extent, which the owner-scoped services (bulk, IRQ claim, font
- * span) read.  Indexed by endpoint number (1..MOD_MAX_IMAGES).
+ * and bulk extent, which the owner-scoped services (bulk, IRQ claim) read.  Indexed by endpoint number (1..MOD_MAX_IMAGES).
  */
 struct ipc_ep_meta {
 	uint8_t class;
@@ -73,10 +72,9 @@ uint8_t ipc_endpoint_flags(uint8_t number);
 /** Boot-owned resolved dependency numbers. Drivers copy retained numbers. */
 extern uint8_t kos_driver_deps[KOS_IPC_DRIVER_MAX_DEPS];
 
-/* The cache is copy-only. The font is eligible for a page-zero span. */
+/* The cache is copy-only. Bulk kind 2 is reserved. */
 #define IPC_BULK_NONE  0u
 #define IPC_BULK_CACHE 1u
-#define IPC_BULK_FONT  2u
 #define IPC_DATA_PRIMARY   0x0100u
 #define IPC_DATA_EXTENSION 0x0200u
 
@@ -87,7 +85,7 @@ uint8_t ipc_driver_binding_valid(uint16_t entry, uint16_t binding);
  * Run an image's optional boot and init entries with its CODE pair and
  * declared DATA pages mapped at windows 3-6 (through the comparing writers)
  * on the caller's stable boot stack; number is one of the image's installed
- * endpoints, which owns the bulk, IRQ and font services meanwhile.  The boot
+ * endpoints, which owns the bulk and IRQ services meanwhile.  The boot
  * entry runs with IRQs masked; init receives the fixed API/dependency
  * bundle.  Windows 3-6 and IFF are restored on return.  FFFFh denotes an
  * absent entry.  Returns 0, -EIO for an init that refused.

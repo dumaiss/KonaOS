@@ -1,8 +1,7 @@
 /* KonaOS console render transaction and grid ABI.
  *
- * One descriptor contains one validated stream.  Records use absolute
- * 0-based cells inside the grid the console reports (KCONSOLE_OP_INFO,
- * kos/protocol.h) and never expose a display controller command.  INVERT keeps
+ * Each console_render call borrows one validated stream.  Records use absolute
+ * 0-based cells inside the grid returned by console_info and never expose a display controller command.  INVERT keeps
  * fallback text so a non-bitmap backend can repaint the same result.
  */
 
@@ -21,13 +20,11 @@
 #define KCONSOLE_SCROLL_UP   0u
 #define KCONSOLE_SCROLL_DOWN 1u
 
-/* The console's grid (KCONSOLE_OP_INFO and KVIDEO_OP_INFO,
- * kos/protocol.h): struct kconsole_info's attr_bits and flags. */
+/* The SDK grid from console_info, struct kconsole_info's attr_bits and flags. */
 #define KCONSOLE_ATTR_REVERSE 0x01u /* attr bit 0: reverse video         */
-#define KCONSOLE_INFO_RENDER  0x01u /* KCONSOLE_OP_RENDER is served      */
+#define KCONSOLE_INFO_RENDER  0x01u /* semantic rendering available      */
 
-/* KCONSOLE_OP_INFO's (and KVIDEO_OP_INFO's) reply payload, the first
- * KCONSOLE_INFO_SIZE bytes of the frame payload. */
+/* Size of the caller-owned console_info result. */
 #define KCONSOLE_INFO_SIZE 8u
 /**
  * Eight-byte INFO reply copy: column/row grid, allowed attribute bits,

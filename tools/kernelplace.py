@@ -1548,9 +1548,9 @@ def driver_exports(plan, providers, definitions, extents, symbols, starts):
                                  "type": systemgen.modpack.TYPES[row["type"]],
                                  "number": owned[key], "object": row["object"]})
         bulk_extents = [extent for (owner, _), extent in extents.items()
-                        if owner in owners and extent.zone in ("driver_cache", "driver_font")]
+                        if owner in owners and extent.zone == "driver_cache"]
         bulk_size = sum(extent.size for extent in bulk_extents)
-        bulk = {"driver_cache": 1, "driver_font": 2}[bulk_extents[0].zone] if bulk_extents else 0
+        bulk = 1 if bulk_extents else 0
         require(not bulk_extents or len({r.zone for r in bulk_extents}) == 1,
                 f"{name}: one driver cannot own unrelated bulk extents")
         result[name] = {"boot": entry(manifest.get("boot")), "init": entry(manifest.get("init")), "binding": binding,
@@ -1582,10 +1582,9 @@ def check_handler_shims(drivers, symbols, image):
 
 
 def check_driver_api(plan, definitions, extents, symbols, image, starts):
-    """Bind the immutable driver callback table and private VDP stack."""
+    """Bind the immutable driver callback table to fixed executable entries."""
     exports = ("_api_bulk_read", "_api_bulk_write", "_api_console_putc", "_api_console_poll",
-               "_api_console_getc", "_api_irq_claim", "_api_irq_release", "_api_event_post",
-               "_api_bulk_map", "_ipc_bulk_unmap")
+               "_api_console_getc", "_api_irq_claim", "_api_irq_release", "_api_event_post")
     table = symbols["_ipc_api"]
     owner = extents[definitions["_ipc_api"][:2]]
     require(owner.role == "const" and owner.zone == "nucleus" and
@@ -1598,14 +1597,7 @@ def check_driver_api(plan, definitions, extents, symbols, image, starts):
         require(code and code.zone in ("nucleus", "common") and
                 image.get(at) == address & 255 and image.get(at + 1) == address >> 8,
                 f"driver API slot {index} lacks its fixed callback {name}")
-    stack = []
-    if "v9958" in plan["driver_owners"]:
-        low, high = (symbols[name] for name in ("_v9958_alt_stack", "_v9958_alt_stack_top"))
-        state = extents[definitions["_v9958_alt_stack"][:2]]
-        require(state.zone == "driver_state" and state.contains(low) and state.contains(high - 1) and
-                low < high, "VDP private stack is not wholly in primary canonical DATA")
-        stack = [low, high]
-    return {"table": table, "entries": len(exports), "vdp_stack": stack,
+    return {"table": table, "entries": len(exports), "vdp_stack": [],
             "callbacks": {name: symbols[name] for name in exports}}
 
 
@@ -1705,7 +1697,7 @@ def driver_code_operands(plan, symbols, image, starts, pointers):
          "_timer_irq_handler", "driver_small", 2, "c5 01 00 00 c5 3e 02 e5 fd e1 cd", "iy"),
         ("_timer_driver_init", 0x3c, "drv_timer_driver:_DRIVER_SMALL:0x15b",
          "_timer_event_irq_handler", "driver_small", 2, "21 00 00 e5 3e 03 69 60 cd", "hl"),
-        ("_v9958_vblank_claim", 0xb, "drv_v9958_driver:_DRIVER_UI:0x674",
+        ("_v9958_vblank_claim", 0xb, "drv_v9958_driver:_DRIVER_UI:0x19e",
          "_v9958_vblank_irq", "driver_ui", 0, "21 00 00 e5 3e 06 69 60 cd", "hl"),
     ):
         if key.partition(":")[0] not in plan["objects"]:
@@ -1718,15 +1710,8 @@ def driver_code_operands(plan, symbols, image, starts, pointers):
                 read(site - 1, len(body)) == body,
                 f"{key}: IRQ claim does not match the linked consumer, provider or selector")
 
-    if "v9958" in plan["driver_owners"]:
-        patches = [row["site"] for row in pointers if row["operand"].startswith("drv_v9958_io:")]
-        require(len(patches) == 1, "VDP CODE patch needs one exact linked operand")
-        site = patches[0]
-        patched = image[site] + 256 * image[site + 1] + (site & ~65535)
-        operand(site, patched, 0)
-        require(image[site - 1] == 0x32 and read(patched - 1, 4) == bytes.fromhex("26 00 7e d3") and
-                starts.get(site - 1) == starts.get(patched - 1),
-                "VDP CODE write does not name its own expansion-page immediate")
+    require(not any(row["operand"].startswith("drv_v9958_io:") for row in pointers),
+            "VIDEO hardware access must not patch CODE")
 
     if "_romfs_endpoint_entry" in symbols:
         # The ROMFS endpoint row's register entry: stored only into endpoint
@@ -1821,7 +1806,7 @@ def binding_constants(plan, *, c=False):
                               f"{prefix}_ROW = {binding['view']} * KOS_VIEW_SIZE"))
     if c and "driver_owners" in plan:
         bulk_objects = {zone for _, zone in plan["bootstrap"]["objects"]}
-        for name in ("font", "cache"):
+        for name in ("cache",):
             zone = "driver_" + name
             pages = plan["zones"][zone]["pages"]
             values = ", ".join(f"0x{page:02x}u" for page in pages)
@@ -1984,38 +1969,7 @@ def register_returns(modules, extents, lengths, sites, guarded):
 
 
 def driver_stack_returns(plan, extents, listings, image, symbols, starts, sites, guarded):
-    """Verify the VDP private-stack switches and their saved stack returns.
-
-    All three render entries save the actual continuation before changing SP.
-    The restoring sequence must reload that same SP and PC before jumping.
-    The caller has primary DATA throughout, as checked for the object and its
-    direct entries by the DATA-edge validator.
-    """
-    resumes = set()
-    switches = set()
-    names = (("_v9958_char_putc", "_v9958_char_write", "_v9958_render_transaction")
-             if "v9958" in plan["driver_owners"] else ())
-    word = lambda name: list((symbols[name] & 65535).to_bytes(2, "little"))
-    for name in names:
-        save_pc = bytes([0xC1, 0xED, 0x43, *word("_v9958_alt_ret")])
-        save_and_select = bytes([0xED, 0x73, *word("_v9958_alt_saved_sp"),
-                                 0x31, *word("_v9958_alt_stack_top")])
-        restore = bytes([0xED, 0x7B, *word("_v9958_alt_saved_sp"), 0x2A, *word("_v9958_alt_ret"),
-                         0xED, 0x5B, *word("_v9958_alt_result"), 0xE9])
-        entry = symbols[name]
-        source = starts[entry]
-        final = next((row["site"] for row in sites
-                      if entry < row["site"] and starts.get(row["site"]) == source), None)
-        require(final is not None, f"{name}: missing private-stack return")
-        emitted = bytes(image.get(at, 0) for at in range(entry, final + 1))
-        pivot = entry + emitted.find(save_and_select)
-        undo = final - len(restore) + 1
-        require(emitted.startswith(save_pc) and emitted.count(save_and_select) == 1 and
-                emitted.endswith(restore) and all(starts.get(at) == source for at in (pivot, undo, final)),
-                f"{name}: driver stack switch does not restore its exact saved continuation")
-        guarded.update({at: name for at in range(undo + 1, final + 1)})
-        resumes.add(final)
-        switches.update((pivot + 4, undo))
+    """Reject every private driver stack switch. No private returns are admitted."""
     observed = set()
     for name, declared in plan["objects"].items():
         if not declared.get("driver"):
@@ -2025,8 +1979,8 @@ def driver_stack_returns(plan, extents, listings, image, symbols, starts, sites,
             if mnemonic == "ld" and (image.get(at) == 0x31 or
                                       (image.get(at), image.get(at + 1)) == (0xED, 0x7B)):
                 observed.add(at)
-    require(observed == switches, "driver CODE has an undeclared private stack switch")
-    return resumes
+    require(not observed, "driver CODE has an undeclared private stack switch")
+    return set()
 
 
 def driver_callback_sites(plan, modules, extents, symbols, image, edges, sites, api, drivers):
@@ -2240,7 +2194,7 @@ def _verify_resolved(plan, paths, map_path, hex_path, *, production_image=False,
             "indirect_open": plan["indirect"],
             "driver_order": list(plan.get("driver_order", ())), "driver_blobs": driver_blobs,
             "driver_generation": generation,
-            "boot_zero_zones": [name for name in ("driver_state", "driver_extension", "driver_font", "driver_cache")
+            "boot_zero_zones": [name for name in ("driver_state", "driver_extension", "driver_cache")
                                 if name in rom],
             "indirect_sites": indirect, "indirect_candidates": pointers,
             "stack_return_sites": sorted(returns),

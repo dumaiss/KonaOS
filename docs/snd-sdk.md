@@ -318,7 +318,14 @@ The unpacked SDK's `examples/Makefile` builds `snd-notes`, `snd-ztr-file`,
 `snd-ztr-kres` and `snd-zvg`. Each has a same-name README with build/run commands.
 The note example plays a chord followed by a timer phrase. Reader examples play
 120 timer ticks and then stop, so their sources remain alive for the complete
-demonstration. Timer setup unwinds partial subscriptions on failure.
+demonstration. File-backed ZTR and ZVG readers borrow an open file handle.
+The KRES reader borrows the resource. Keep each source open until the decoder
+closes. Timer setup unwinds partial subscriptions on failure.
+
+The examples use a 16 KiB CODE window at 8000h for foreground work and
+terminal output. The timer handler in `snd-example.c`, tick routines and
+their shared state stay mapped across both overlays. Keep playback service
+and presentation calls in the foreground.
 
 `make snd-assets` converts shipped `RunawayCircuit.csm` and `night-market.txt`
 using `tools/snd/csmc.py`, `csm_language.py` and `fur2ztr.py`. The SDK includes
@@ -371,16 +378,19 @@ behavior.
 
 The ordinary address space starts at 0100h and has stack top E000h. These
 current linked examples retain at least 512 bytes below the allocated stack;
-image bytes include constants, SDK runtime bytes and linker padding. Raw maps
-also distinguish CODE, constants and writable areas.
+image bytes include constants, SDK runtime bytes and linker padding across
+the placed layout. The gap is the stack base less 0100h, image and BSS.
+Use the placement report for individual overlay sizes. The packed executable
+also carries the separate overlay payloads.
 
 | Consumer | Image bytes | BSS bytes | Stack bytes | Gap below stack |
 |---|---:|---:|---:|---:|
-| Manual-only fixture | 20,270 | 19,996 | 384 | 16,438 |
-| Phrase (`snd-notes`) | 27,579 | 20,670 | 512 | 8,327 |
-| ZVG (`snd-zvg`) | 30,210 | 22,510 | 512 | 3,856 |
-| Memory ZTR fixture | 21,700 | 19,419 | 384 | 15,585 |
-| KRES ZTR (`snd-ztr-kres`) | 33,935 | 21,465 | 512 | 1,176 |
+| Manual-only fixture | 50,110 | 2,101 | 384 | 4,493 |
+| Phrase (`snd-notes`) | 53,696 | 2,002 | 512 | 878 |
+| ZVG (`snd-zvg`) | 53,694 | 2,174 | 512 | 708 |
+| Memory ZTR fixture | 50,640 | 1,646 | 384 | 4,418 |
+| File ZTR (`snd-ztr-file`) | 53,674 | 2,204 | 512 | 698 |
+| KRES ZTR (`snd-ztr-kres`) | 52,850 | 3,085 | 512 | 641 |
 
 Factored manual code grows 527 bytes and BSS 16 bytes against the measured
 source baseline using the same linked consumer and every changed extracted

@@ -20,17 +20,17 @@ SYS_REBOOT  = 0x0C
 ; Routine: _exit
 ; Purpose:
 ;   Attempt buffered output then terminate the current process with its
-;   staged status.
+;   saved status.
 ; Entry:
 ;   HL=status; shared low scratch and permanent exit code/stack.
 ; Exit:
 ;   No return; flush failures ignored, raw EXIT; unexpected return traps
 ;   DI/HALT.
 ; Clobbers:
-;   AF, BC, DE, HL via flush/syscall
+;   AF, BC, DE, HL and IY via flush callbacks and syscall
 ; Stack:
-;   Uses permanent caller stack until nonreturning kernel transition; no
-;   local SP switch.
+;   Retains two bytes of status on the permanent caller stack across
+;   both flush callbacks. No local SP switch.
 ; Mapping:
 ;   Code, referenced data and stack must be visible in current process
 ;   mapping; no local DAT writes.
@@ -38,24 +38,21 @@ SYS_REBOOT  = 0x0C
 ;   RST30 gate owns normal mapping/IFF restoration. Unexpected carry-clear
 ;   nonreturning operation traps DI/HALT.
 ; Invariants:
-;   Status staged BEFORE flush; low-data backup protects it from
-;   event-handler marshaling. No local stack switch, accepted process
-;   teardown abandons caller context.
+;   The flushes can issue syscalls using the same scratch as EXIT.
+;   Only publish status in scratch after the final callback returns.
 ; Implementation walkthrough:
-;   1. Stage status before callbacks; event backup preserves low-data
-;   section.
-;   2. Attempt console/stream output, ignoring all failures.
-;   3. Transfer to process teardown; no ordinary return, DI/HALT traps broken
-;   contract.
+;   1. Keep the caller's status on the permanent stack.
+;   2. Attempt console and stream output, ignoring all failures.
+;   3. Restage status and transfer to teardown. Trap an unexpected return.
 ; ----------------------------------------------------------------------
 _exit::
-	; Phase 1 — Stage status before callbacks; event backup preserves low-data
-	; section.
-	ld	(_kos_scratch),hl
-	; Phase 2 — Attempt console/stream output, ignoring all failures.
+	; Phase 1 — Keep the status independent of shared syscall scratch.
+	push	hl
+	; Phase 2 — Both callbacks may use scratch.
 	call	_kos_exit_flush
-	; Phase 3 — Transfer to process teardown; no ordinary return, DI/HALT traps
-	; broken contract.
+	; Phase 3 — The event trampoline preserves scratch across delivery.
+	pop	hl
+	ld	(_kos_scratch),hl
 	ld	a,#SYS_EXIT
 	ld	hl,#_kos_scratch
 	rst	0x30
@@ -161,8 +158,8 @@ _getinfo::
 ;   A = selector, DE = argument block, wholly inside 0100h..1FFFh
 ;   (sdcccall(1)).
 ; Exit:
-;   DE = the primary result (carry clear; never negative for any selector
-;   this ABI defines), or -errno when the gate refused with carry.
+;   DE = the primary result, or -errno on carry. EXEC can also return
+;   a high-bit child status. Use _kos_exec_gate to retain its outcome.
 ; Clobbers:
 ;   AF, HL (DE is the result).  The gate preserves BC, IX and IY.
 ; Stack:
@@ -176,5 +173,35 @@ _kos_syscall::
 	ex	de,hl
 	rst	0x30
 	jp	c,_exe_runtime_error
+	ex	de,hl
+	ret
+
+	.area _DATA
+_kos_exec_ran::
+	.ds 1
+
+	.area _CODE
+; Routine: _kos_exec_gate
+; Purpose: Keep launch success separate from every bit of the child result.
+; Entry: Low kos_scratch contains a checked EXEC request. Caller cleared ran.
+; Exit: DE=status and ran=1, or DE=-errno and ran=0.
+; Clobbers: AF, DE, HL.
+; Stack: Ordinary caller return word. RST owns the kernel stack switch.
+; Mapping: Permanent caller and flag. EXEC restores the suspended mapping.
+; Interrupts: No local IFF changes. Foreground only, no recursive requests.
+; Implementation walkthrough:
+; 1. Enter EXEC with the permanent argument block.
+; 2. Test carry before modifying flags. Refusals use the runtime errno path.
+; 3. Save success independently and deliver the unmodified word.
+_kos_exec_gate::
+	; Phase 1. Suspend only after staging the complete invitation.
+	ld	hl,#_kos_scratch
+	ld	a,#0x05
+	rst	0x30
+	; Phase 2. A set sign bit in HL has no bearing on launch.
+	jp	c,_exe_runtime_error
+	; Phase 3. No further syscall intervenes.
+	ld	a,#1
+	ld	(_kos_exec_ran),a
 	ex	de,hl
 	ret

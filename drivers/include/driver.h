@@ -143,11 +143,10 @@ int16_t kos_copy_out(uint16_t token, uint16_t offset, const void *src,
 
 /**
  * The bulk callbacks: each driver image may own one bulk extent (manifest
- * placement in driver_cache or driver_font), sized at link time.  The owner
+ * placement in driver_cache), sized at link time.  The owner
  * of a call is the endpoint whose request is running (the innermost live
  * request), or the image being initialized; a driver reaches only its own
- * extent.  All three refuse -EBUSY inside an IRQ handler or while a font
- * span (bulk_map) is open, and -EINVAL for a driver without a cache extent,
+ * extent.  All three refuse -EBUSY inside an IRQ handler, and -EINVAL for a driver without a cache extent,
  * offset + length beyond the extent, or a hot address range outside
  * 6000h-DFFFh (or wrapping).  They return length.
  *
@@ -170,7 +169,7 @@ int16_t kos_bulk_copy_out(uint16_t token, uint16_t offset, uint16_t bulk,
  * declare (6, else 5) and return the window address of the range, clamped
  * to that page, with the clamped length in *len. Returns NULL for a bad
  * token or direction, an empty or out-of-range request, an IRQ handler or
- * active font span, an outer request's loan, or an endpoint that declares
+ * an outer request's loan, or an endpoint that declares
  * both DATA windows. A successful new borrow replaces this request's own
  * loan. A refusal leaves that loan and *len intact.
  *
@@ -243,30 +242,10 @@ struct driver_api {
 
 	/**
 	 * Post sub through event engine using interrupted/foreground identity.
-	 * Ignore foreground posts inside a font span; IRQ posts may proceed
-	 * because that span belongs to interrupted code. Invalid subscription
+	 * Invalid subscription
 	 * handling belongs to event engine; no queue delivery occurs here.
 	 */
 	void (*event_post)(uint16_t sub);
-
-	/**
-	 * Map the running endpoint's font extent at system entry 0 and save the
-	 * prior page. Return 0, or EBUSY inside an IRQ handler, for an endpoint
-	 * without a font extent or an already-open span. Caller code and stack
-	 * stay in the driver windows or fixed memory. While the span is open
-	 * the bulk callbacks, kos_bulk_copy_out and kos_borrow refuse, and a
-	 * foreground event_post is ignored. Release the span when finished.
-	 * The dispatcher restores entry 0 if the owning request returns with
-	 * the span still open. Nested returns leave the outer span mapped.
-	 */
-	int16_t (*bulk_map)(void);
-
-	/**
-	 * Restore saved entry 0 and clear the current request or initializer's
-	 * span. Closed spans, spans owned by another request, and IRQ calls are
-	 * no-ops. No IFF change or result.
-	 */
-	void (*bulk_unmap)(void);
 };
 
 /**

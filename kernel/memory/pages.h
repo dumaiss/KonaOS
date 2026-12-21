@@ -163,9 +163,6 @@ void kos_driver_copy(const uint8_t *src_map, uint16_t src,
 /* The same preservation boundary for zero fill. */
 void kos_driver_zero(const uint8_t *dst_map, uint16_t dst, uint16_t length);
 
-/** Exchange one owned system page-zero span, returning its previous page. */
-uint8_t kos_system_page_zero_swap(uint8_t next);
-
 /**
  * One-way SYS_PERSONALITY takeover with borrowed eight-page list and entry.
  * Requires IRQ/NMI sources stopped and IRQs masked, validated mapping and

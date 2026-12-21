@@ -2,7 +2,7 @@
 
 ## Image identity
 
-The supported container is KEX2 format 4, ABI 3, board 1. [exe.h](../formats/include/exe.h) owns exact packed fields, constants and offsets. The loader interprets file offsets, logical addresses and page counts separately.
+The supported container is KEX2 format 4, ABI 4, board 1. [exe.h](../formats/include/exe.h) owns exact packed fields, constants and offsets. The loader interprets file offsets, logical addresses and page counts separately.
 
 ## Placement and load plan
 
@@ -120,6 +120,8 @@ Header flags and reserved fields are zero. Segment kind 2 denotes DATA and kind 
 Permanent handlers and their call/data closure, veneer state and stack cannot be hidden by CODE activation. The loader copies metadata needed across a CODE selection to a stable stack or common state before the crossing.
 
 ## Rejection and rollback
+
+The loader rejects an incompatible ABI field before allocation or execution. For example an ABI 3 image returns EXE_EXEC_ERR_ABI internally, exposed as EINVAL at SYS_EXEC. Rebuild that program with the matching SDK. Changing only the header byte cannot migrate its standard channels or terminal protocol.
 
 Header/table rejection precedes child allocation. Later failures can leave partial destination bytes or resources for outer slot rollback, which releases handles/views/objects/pages in ownership order. Source unbind status is ignored. A missing handle immediately after a successful bind returns `EINVAL` without explicit unbind; ordinary reachability of that branch is not established.
 

@@ -27,9 +27,9 @@ import kernelplace  # noqa: E402
 SYSTEMS = os.path.join(ROOT, "systems")
 
 # The load order the store packs the driver images in, and the boot
-# manifest that follows from it for the production image: nine 24-byte
+# manifest that follows from it for the production image: eight 24-byte
 # ROMFS name records, the field formats/include/mod.h defines.
-PRODUCTION_DRIVERS = ["sio", "ioc", "hid", "v9958", "console-v9958-hid",
+PRODUCTION_DRIVERS = ["sio", "ioc", "hid", "v9958",
                       "timer", "sound", "joy", "iocfat"]
 PRODUCTION_MAN = b"".join(
     name.encode("ascii") + bytes(24 - len(name))
@@ -412,24 +412,27 @@ class TestTheRealSystems(unittest.TestCase):
                           "xmem_far.exe", "fs_selftest.exe",
                           "fs_child.exe"])
 
-    def test_production_resolves_the_console_dependencies(self):
+    def test_production_routes_are_independent_publications(self):
         self.assertEqual(self.generate("production"), 0)
-        selected = kernelplace.load_plan(kernelplace.CONFIG, "production", system="production")
-        console = selected["driver_manifests"]["console-v9958-hid"]
-        self.assertEqual(console["resolved_depends"],
-                         [{"class": 4, "instance": 0},
-                          {"class": 2, "instance": 0},
-                          {"class": 1, "instance": 0}])
+        plan = kernelplace.load_plan(kernelplace.CONFIG, "production", system="production")
+        pubs = {p["path"]: p["type"] for m in plan["driver_manifests"].values()
+                for p in m["publishes"]}
+        self.assertNotIn("/dev/console", pubs)
+        self.assertEqual(pubs["/dev/video"], "VIDEO")
+        self.assertEqual(pubs["/dev/serial/0"], "SERIAL")
+        self.assertEqual(pubs["/dev/input/keyboard"], "INPUT")
+        self.assertEqual(plan["driver_manifests"]["hid"]["resolved_depends"],
+                         [{"class": 5, "instance": 0}])
 
     def test_the_missing_image_store_leaves_the_driver_out(self):
         self.assertEqual(self.generate("console-serial-missing",
-                                       omit=["console-serial"]), 0)
+                                       omit=["sio"]), 0)
         names = [entry["name"] for entry in self.store()["files"]]
-        self.assertNotIn("console-serial.mod", names)
+        self.assertNotIn("sio.mod", names)
         with open(os.path.join(self.tmp, "modules", "drivers.man"),
                   "rb") as handle:
             manifest = handle.read()
-        self.assertIn(b"console-serial.mod", manifest)
+        self.assertIn(b"sio.mod", manifest)
 
     def test_every_system_file_generates(self):
         for name in sorted(os.listdir(SYSTEMS)):
@@ -437,7 +440,7 @@ class TestTheRealSystems(unittest.TestCase):
             with self.subTest(system=system):
                 shutil.rmtree(self.tmp)
                 os.makedirs(self.tmp)
-                extra = {"omit": ["console-serial"]} \
+                extra = {"omit": ["sio"]} \
                     if system == "console-serial-missing" else {}
                 self.assertEqual(self.generate(system, **extra), 0, system)
 

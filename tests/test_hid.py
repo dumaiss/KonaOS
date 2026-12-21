@@ -147,7 +147,7 @@ class TestHidDriverArtifact(unittest.TestCase):
         # tests/test_systemgen.py's business.
         system = _load_json(PRODUCTION_SYSTEM)
         self.assertEqual(system["drivers"],
-                         ["sio", "ioc", "hid", "v9958", "console-v9958-hid",
+                         ["sio", "ioc", "hid", "v9958",
                           "timer", "sound", "joy", "iocfat"])
         self.assertEqual(system["store"],
                          ["shell.exe", "monitor.exe",
@@ -165,7 +165,7 @@ class TestHidDriverArtifact(unittest.TestCase):
         main = _read(MAIN_C)
         self.assertIn("driver_load_all(KOS_DRIVER_MANIFEST_NAME)",
                       _read(os.path.join(ROOT, "kernel", "main_policy.c")))
-        self.assertIn("console: unbound", main)
+        self.assertIn("drivers: startup failed", main)
 
     def test_makefile_targets_and_module_rule(self):
         makefile = _read(MAKEFILE)

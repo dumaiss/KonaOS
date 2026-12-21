@@ -15,7 +15,52 @@
 #define KOS_LINE_MAX 80
 
 /**
- * Attempt buffered console/stream flushes, ignoring errors, then terminate
+ * Enter foreground presentation before interactive input. A kernel-launched
+ * root drains at most 160 bytes per selected source. A cooperating child
+ * consumes its invitation once. Serial and file output do not claim VIDEO.
+ * Returns zero or a negative error. Serialized use outside callbacks only.
+ * First ordinary display output enters automatically. Exit retires custody.
+ */
+int console_start(void);
+
+/** Enable secondary serial input for a recovery monitor. Take one byte
+ * saved by the local input scanner while the keyboard owns input or return
+ * -KOS_EAGAIN. No hardware read. Call before polling the first key and
+ * after each empty poll. Serial-only and rescue-owner input stay on stdin. */
+int console_aux_read(void);
+
+/** Flush output and retire this process's session rights, returning zero
+ * or a negative error. A child attempts to commit its reply before release. */
+int console_close(void);
+
+/* Nonnegative console_run results always mean a child completed. */
+#define CONSOLE_PRESERVED 0
+#define CONSOLE_FRESH     1
+#define CONSOLE_RESTART   2
+#define CONSOLE_LOST      3
+
+/**
+ * Run a synchronous foreground program. Path and tail obey run's bounds.
+ * Negative results mean no child ran and leave status unchanged. Otherwise
+ * status receives all 16 child bits, including a possible negative value.
+ * PRESERVED retains pixels. FRESH starts a new display after displacement.
+ * RESTART asks the publisher to close and start before further launches
+ * because a committed reply was lost. LOST means restoration failed and
+ * the session was retired. Never retry the child after any of these four.
+ */
+int console_run(const char *path, const char *args, int *status);
+
+/** Flush text then place the local arrow at x=0..509, y=0..207. Negative x
+ * hides it. Returns zero or a negative error, including ENOTSUP remotely. */
+int console_pointer(int x, int y);
+
+/** Submit one packed 4-bit row on the local 512-pixel bitmap, after pending
+ * text. x is even, y is 0..207, pixels supplies 1..128 bytes, high nibble
+ * first. Return zero or a negative error. The caller retains the row. */
+int console_bitmap(uint16_t x, uint8_t y, const uint8_t *pixels, uint8_t bytes);
+
+/**
+ * Attempt buffered console and stream flushes, retire the session and exit
  * with status low16bits. Does not return under accepted kernel contract;
  * cleanup/flush effects are attempts. Shared low-data staging and permanent
  * exit code required.
@@ -23,25 +68,21 @@
 void exit(int status);
 
 /**
- * Return0 for length0 before pointer validation; NULL with nonzero length is
- * EINVAL. Above available buffer space, flush then return direct WRITE result.
- * Otherwise append every byte and retain the first flush error while
- * continuing. Accepted buffered bytes are not a durability guarantee; shared
- * output state requires serialized use.
+ * Append to the 128-byte output batch or flush and send directly if it
+ * would overflow. Borrow up to 4096 readable bytes in the user range.
+ * Return accepted length, short count or negative error. Empty calls
+ * return zero. Buffered acceptance does not guarantee delivery.
  */
 int console_write(const char *buf, unsigned int len);
 /**
- * Return0 for length0; reject NULL nonempty buffer with EINVAL. Ignore
- * pre-read flush errors, then issue a nonblocking READ on the standard input
- * channel into caller-owned writable bytes (the request's OUT buffer, up to
- * 4096 bytes). Return count or negative call result; no input
- * allocation or ownership transfer.
+ * Borrow up to 4096 writable user bytes. Return zero for an empty call,
+ * otherwise attempt pending output, then read the current input route.
+ * Return byte count or a negative error. A refused range consumes nothing.
  */
 int console_read(char *buf, unsigned int len);
 /**
- * Ignore pending-output flush errors and issue a buffer-free POLL on the
- * standard input channel; return provider readiness or negative call result. Does not consume
- * input, but may consume buffered output.
+ * Attempt pending output then report input readiness or a negative error.
+ * A selected rescue byte remains held until read. Files lack POLL.
  */
 int console_poll(void);
 /**
@@ -59,20 +100,23 @@ int putchar(int ch);
 int console_flush(void);
 
 /**
- * Require nonnull stream and header-size..4096 length, else EINVAL. Flush
- * pending text and stop on its error before a single IN RENDER transaction.
- * Return provider status; caller retains immutable stream bytes until reply.
- * Backend may return ENOTSUP.
+ * Flush pending output, then validate the entire immutable user stream
+ * (up to 4096 bytes) before executing any record. Return length on success
+ * or a negative error. ENOTSUP requests ANSI fallback. A late route error
+ * can follow completed records. Never replay a partially applied stream.
  */
 int console_render(const void *stream, unsigned int length);
 
 /**
- * Require nonnull writable out; send INFO on the standard output channel with
- * out as the request's OUT buffer, which the console fills with the grid and
- * its capabilities. Return 0 or a negative error (local EINVAL for NULL);
- * out must remain writable for the synchronous call.
+ * Fill a writable user record with the standard output grid and current
+ * capabilities. Return zero or a negative error. Tee disables RENDER.
  */
 int console_info(struct kconsole_info *out);
+
+/** Applications placing the terminal in replaceable CODE must define
+ * its inclusive base and exclusive end in permanent storage. Flat links
+ * use the archive default {0,0}. */
+extern const uint16_t console_window[2];
 
 /**
  * Require writable nonnull six-byte record (SDK performs direct copy).

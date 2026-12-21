@@ -352,6 +352,15 @@ int16_t ioc_driver_dispatch(struct kos_request *r)
 	 * Phase 3 — Delegate RT lifecycle and unsupported-op refusal to RT decoder.
 	 */
 	default:
+		if (r->op == KIOC_OP_FIRMWARE) {
+			/* PING echoes sixteen data bytes before its firmware byte.
+			 * Validate the reply in the same serialized exchange. */
+			result = ioc_driver_command(1u, ioc_bulk_buffer);
+			if (result < 0) return result;
+			if (ioc_reply_frame[0] != 0x81u || ioc_reply_frame[1] ||
+			    ioc_reply_frame[2] <= 16u) return -KOS_EIO;
+			return ioc_reply_frame[3u + 16u];
+		}
 		return ioc_driver_rt(r);
 	}
 	r->reply_de = ioc_reply_address;

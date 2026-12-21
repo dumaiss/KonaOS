@@ -6,7 +6,7 @@
  * two-page object is opened on zone 1, and file reads and writes on the
  * card (driver IPC, the caller's buffer resolved through its map) use
  * buffers in the view, across its edges and on zone 2's default backing.
- * Prints one `xzone: <label> OK` or `xzone: FAIL <label>` line per
+ * Reports on SERIAL to keep both DATA windows free. Prints one `xzone: <label> OK` or `xzone: FAIL <label>` line per
  * check, then `xzone: PASS` and exits 0 when none failed.  The card
  * holds ZDATA.BIN, 0800h bytes of data_at() (tests/test_programs.py).
  */
@@ -28,13 +28,19 @@ extern unsigned char kos_scratch[];
 static unsigned char buf[0x200];
 static int failures;
 
+#include "ez_report.h"
+
 static void check(const char *label, int ok)
 {
 	if (ok) {
-		printf("xzone: %s OK\r\n", label);
+		report("xzone: ");
+		report(label);
+		report(" OK\r\n");
 	} else {
 		++failures;
-		printf("xzone: FAIL %s\r\n", label);
+		report("xzone: FAIL ");
+		report(label);
+		report("\r\n");
 	}
 }
 
@@ -99,6 +105,7 @@ int main(void)
 	int view;
 	int fd;
 
+	if (!report_start()) return 1;
 	handle = xalloc(OBJECT, 0u);
 	h = (unsigned int)handle;
 	memset(buf, 0xEE, sizeof(buf));
@@ -165,7 +172,8 @@ int main(void)
 	(void)close((unsigned int)fd);
 
 	if (failures == 0) {
-		printf("xzone: PASS\r\n");
+		report("xzone: PASS\r\n");
 	}
+	(void)unbind((unsigned char)serial);
 	return failures;
 }

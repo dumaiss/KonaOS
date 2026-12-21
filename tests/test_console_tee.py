@@ -41,7 +41,7 @@ import romfspack  # noqa: E402
 from replay import ConsoleReplay, SHELL_PROMPT, STEP_LIMIT  # noqa: E402
 from test_console_acceptance import ConsoleReplayBase  # noqa: E402
 from replay import splice_store  # noqa: E402
-from z80sim import IocCommandPeer, read_symbols  # noqa: E402
+from z80sim import IocCommandPeer, SerialLink, read_symbols  # noqa: E402
 
 # `pwd` output at the boot CWD (the IOC peer models a card, so the
 # shell starts in `/`).
@@ -76,6 +76,34 @@ class TestConsoleTee(ConsoleReplayBase):
         z.sio_rx.extend(b"\x1b\x1b\x1bpwd\r")
         self.serial_until(z, PWD_LINE, since=sio_at)
         return sio_at
+
+    def test_monitor_auxiliary_echo_failure_keeps_rescue_available(self):
+        z = self.start()
+        self.boot_to_shell(z)
+        self.type_line(z, b"monitor\r", "Z80> ")
+        mark = len(z.sio_tx)
+        link = z.serial_link = SerialLink()
+        link.tx_empty_at = 1 << 60
+        link.send(b"r\r", z.tstates)
+        at = len(z.glyphs)
+        self.run_to(z, "system: abi", since=at)
+        self.assertEqual(len(z.sio_tx), mark)
+        self.run_to(z, "Z80> ", since=at)
+        z.serial_link = None
+        z.sio_rx.extend(b"r\r")
+        self.serial_until(z, b"r\r\n", since=mark)
+        self.assertEqual(bytes(z.sio_tx[mark:]), b"r\r\n")
+        mark = len(z.sio_tx)
+        z.sio_rx.extend(b"\x1b\x1b\x1br\r")
+        self.serial_until(z, b"system: abi", since=mark)
+        self.assertEqual(bytes(z.sio_tx[mark:]).count(b"r\r\n"), 1)
+        self.serial_until(z, b"Z80> ", since=mark)
+        mark = len(z.sio_tx)
+        z.sio_rx.extend(b"\x1b\x1b\x1b")
+        self.assertIsNotNone(self.drive(z, STEP_LIMIT, tick=lambda _: not z.sio_rx))
+        z.hid.hid_queue.extend(b"r\r")
+        self.serial_until(z, b"system: abi", since=mark)
+        self.assertEqual(bytes(z.sio_tx[mark:]).count(b"r\r\n"), 1)
 
     def test_three_escs_arm_the_tee(self):
         z = self.start()
@@ -155,6 +183,7 @@ class _TuiTeeBase(ConsoleReplay, unittest.TestCase):
         cls.tmp = tempfile.mkdtemp(prefix="tee-tui-")
         manifest = json.loads(
             Path(os.path.join(ROOT, "build", "sys", "store.json")).read_text())
+        manifest["files"] = [e for e in manifest["files"] if e["type"] != "EXE" or e["name"] in ("shell.exe", "monitor.exe")]
         extras = (("tui_test.exe", TUI_TEST_EXE),
                   ("tui_keys.exe", TUI_KEYS_EXE))
         for name, path in extras:
@@ -210,7 +239,7 @@ class TestConsoleTeeTui(_TuiTeeBase):
         self.assertIn(BATCH_PASS, self.read_trace(z)[trace_at:])
 
     def test_info_withdraws_render_while_armed(self):
-        """KCONSOLE_OP_INFO reports RENDER unarmed and withdraws it while
+        """console_info reports RENDER unarmed and withdraws it while
         the tee is armed (the RENDER refusal above), with the same grid."""
         z = self.start()
         self.boot_to_shell(z)

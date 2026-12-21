@@ -221,7 +221,7 @@ The receiver is enabled and RR0 bit 0 (`01h`) reports available input, but the e
 
 The [bootstrap](../boot/start.asm) initializes this console after establishing common SRAM, the DAT maps and a writable stack. The console code and diagnostic literals are placed in common memory, so the path remains reachable in both DAT contexts without a resident driver or namespace binding. Callers must still retain a usable stack, keep any supplied string mapped and serialize access to SIO register selection. It needs this setup before it can run; a personality that replaces the mappings must provide its own console path.
 
-The early console remains the [panic output path](../kernel/panic.c) when the normal CONSOLE service exists. It provides a way to report driver and boot failures without depending on the services that failed; a stalled transmitter can still lose characters.
+The early console remains the [panic output path](../kernel/panic.c) during ordinary operation. It provides a way to report driver and boot failures without depending on the services that failed; a stalled transmitter can still lose characters.
 
 ## 3. From reset to the shell
 
@@ -522,7 +522,7 @@ A driver MOD contains linked entry bindings, endpoints, dependencies and publica
 | SIO | Provides serial I/O and exclusive direct-port ownership. Polled early serial supplies diagnostics before the full console exists. An application that owns the serial device can run a timing-sensitive port loop. |
 | IOC | Owns the controller link, its command/reply lane and bulk data lane. The driver waits for command readiness. A matching READY lets the driver transfer the requested chunk. Completion is checked against the expected operation, including DONE where required. Recovery clears stale transfer state before a new command uses the link. |
 | HID and JOY | HID interprets IOC keyboard and mouse reports for typed input clients. JOY samples controller ports and publishes separate controller objects. The console can consume keyboard input while a graphical application can use the device interfaces directly. |
-| V9958 and CONSOLE | VIDEO owns display setup and exposes the negotiated graphics backend. CONSOLE combines video, keyboard and serial services according to the build, with a serial configuration also available. It translates byte or semantic rendering requests into terminal behavior. Release of exclusive VIDEO lets display/console restoration run. |
+| V9958 and foreground presentation | VIDEO controls display access, reset, interrupt release and display generation. The SDK combines keyboard, display and serial channels. A healthy foreground handoff preserves pixels. Destructive graphics use requires fresh presentation. |
 | TIMER | A CTC-backed service exposes counters, rates and event subscriptions. Several elapsed ticks can accumulate before foreground code receives an event. |
 | SOUND | Afternoon Blend provides PSG and DAC output. SOUND reports capabilities and direct information, accepts batches and handles release/reset. The application chooses an appropriate output path under exclusive ownership. |
 | IOC-FAT | Uses IOC transport for external storage, retains provider-side FILE/DIR state and caches blocks and paths. It supplies the operations exposed by the namespace at `/fs`. |
@@ -539,7 +539,7 @@ Driver boot runs with its prepared mapping, IRQs masked and the common boot stac
 
 The [bootstrap API](../drivers/include/driver.h) supplies peer calls, descriptor copies, bulk access, early-console access, IRQ claims and event support. It is a function-pointer table with a fixed field order and no version field, so drivers and nucleus need matching definitions. Drivers import this interface rather than nucleus-private symbols. Check each callback before using it from an IRQ or while a page-zero span is open: some need mappings or scratch space that are unavailable there.
 
-Composition follows service dependencies. CONSOLE combines INPUT, VIDEO and SERIAL; IOC-FAT uses IOC transport. A provider can implement several endpoints or publications without creating separate schedulable tasks. Initialization may claim hardware or publish state before a later step fails. If a required driver fails, boot stops. Drivers initialized earlier stay in place, and their hardware settings are not automatically undone.
+Composition follows service dependencies. HID and IOC-FAT use IOC transport. Applications combine INPUT, VIDEO and SERIAL through the SDK. A provider can implement several endpoints or publications without creating separate schedulable tasks. Initialization may claim hardware or publish state before a later step fails. If a required driver fails, boot stops. Drivers initialized earlier stay in place, and their hardware settings are not automatically undone.
 
 ## 12. Programming with the SDK
 
@@ -631,7 +631,7 @@ flowchart TB
 
 The assembler and compiler produce relocatable objects. Archive selection determines which library members participate. For applications the host examines references, assigns permanent and segmented code and data, and generates veneers for crossings. Link results determine entry, stack, zone geometry, payload and zero-fill sizes. Packing turns these into an EXE that the target loader can check and copy without solving placement again. Indirect callbacks matter because ordinary direct-call analysis can miss a dependency that must remain permanent.
 
-For the system, configuration selects the console and other drivers, dependencies and boot program. Kernel placement binds the selected drivers’ CODE and DATA, resolves endpoint numbers and dependencies, and checks the linked ownership. ROMFS contains the derived driver records, manifest and selected files. Final packing places reset, linked nucleus regions and the recovery store into the 512 KiB ROM. Kernel object declarations select the link windows. The placement checker checks exact linked operands, DATA visibility, gate transitions and remap writers. ROM packing depends on the checked result. The native profile exercises the shared runtime and manager bindings. The production profile requires the complete verified binding graph before it admits image packing.
+For the system, configuration selects standard channel routes, drivers, dependencies and the boot program. Kernel placement binds the selected drivers’ CODE and DATA, resolves endpoint numbers and dependencies, and checks the linked ownership. ROMFS contains the derived driver records, manifest and selected files. Final packing places reset, linked nucleus regions and the recovery store into the 512 KiB ROM. Kernel object declarations select the link windows. The placement checker checks exact linked operands, DATA visibility, gate transitions and remap writers. ROM packing depends on the checked result. The native profile exercises the shared runtime and manager bindings. The production profile requires the complete verified binding graph before it admits image packing.
 
 Standalone SDK packaging gathers matching headers, libraries, tools and rules so another project can reproduce the application build against the same interfaces. The packager traverses files in a stable order and normalizes archive metadata, including timestamps and ownership, so host directory order and account names do not change the release archive. Debugging uses the ROM, executable and matching map. Record the selected DAT context and physical page with a logical breakpoint, since several routines can execute at one address. A simulator can exercise mapping and failure paths. MAME with the matching machine and debugging plugin can run complete programs and inspect device traffic. Physical interrupt timing, wiring, controller behavior and analog sound require observations on the board.
 
@@ -647,7 +647,7 @@ For the practical commands and tools, start with [development](development.md). 
 
 ### System selection and build checks
 
-`systems/<name>.json` describes one image; `make SYSTEM=<name>` selects it. The production selection combines the serial, controller, input, video, console, timer, sound, joystick and filesystem drivers with the shell and recovery programs.
+`systems/<name>.json` describes one image; `make SYSTEM=<name>` selects it. The production selection combines the serial, controller, input, video, timer, sound, joystick and filesystem drivers with the shell and recovery programs.
 
 | System field | Meaning |
 |---|---|

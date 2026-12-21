@@ -37,7 +37,7 @@
  *
  * Implementation walkthrough:
  * 1. Initialize events and RT before irq_init enables IRQs.
- * 2. Initialize VFS/manifest drivers before claiming console availability; fatal
+ * 2. Initialize VFS/manifest drivers before launching user code; fatal
  * failure halts.
  * 3. Transfer to nonreturning synchronous program policy after initialization.
  */
@@ -80,43 +80,16 @@ void kernel_main(void)
 	early_console_puts("kernel entry: OK\r\n");
 	early_console_puts("serial: OK\r\n");
 
-	/*
-	 * The early console above stays authoritative: it, and the panic
-	 * path, work with no driver at all.  The resident driver set loads
-	 * from the recovery store, and the console driver - if the store
-	 * booted one - becomes what the boot path prints through.  Load
-	 * diagnostics go to the early console before any driver output.
-	 */
-	{
-		/* Phase 2: Initialize VFS/manifest drivers before claiming console availability;
-		 * fatal failure halts.
-		 */
-		uint8_t driver_failures = kernel_boot_drivers();
-
-		if (driver_failures != 0) {
-			/*
-			 * A required driver failed to initialize: the loader
-			 * named it on the early console.  The boot fails
-			 * here, before the launcher (5.3).
-			 */
-			early_console_puts("console: driver failed\r\n");
-			__asm__("di");
-			for (;;) {
-				__asm__("halt");
-			}
-		} else if (kernel_console_handle() == 0u) {
-			early_console_puts("console: unbound\r\n");
-		} else {
-			static const char console_ok[] =
-				"console: driver OK\r\n";
-
-			if (kernel_console_write(console_ok,
-						 (uint16_t)(sizeof(console_ok) -
-							    1u)) != 0) {
-				early_console_puts("console: unavailable\r\n");
-			}
+	/* Phase 2. The loader identifies a refused required provider over
+	 * polled serial. Halt before publishing any application handles. */
+	if (kernel_boot_drivers() != 0) {
+		early_console_puts("drivers: startup failed\r\n");
+		__asm__("di");
+		for (;;) {
+			__asm__("halt");
 		}
 	}
+	early_console_puts("drivers: ready\r\n");
 
 	/*
 	 * boot launcher: exec the configured program through the

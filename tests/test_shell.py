@@ -35,7 +35,7 @@ import ihx  # noqa: E402
 from cpu_fixture import flat_machine, flat_memory
 from z80sim import Z80, read_symbols  # noqa: E402
 
-RET = 0x1234
+RET = 0xF001
 STACK = 0xFFFE
 
 
@@ -49,28 +49,28 @@ SHELL_MAP = os.path.join(SHELL_OBJDIR, "shell.map")
 SHELL_REPORT = os.path.join(SHELL_OBJDIR, "shell.report.json")
 SHELL_STAGED = os.path.join("build", "sys", "modules", "shell.exe")
 
-# The shell's own members (one file per part) and the SDK members it has
-# no business in: the segment and extended-memory calls, and the
-# diagnostic gate belong to later packages.  The file built-ins pull in
-# the SDK's FILE wrapper and the namespace wrapper's `list`.
+# The local session brings XMEM, publication and rendering into the shell.
+# It does not require dynamic CODE loading or explicit user segmentation.
 SHELL_MODULES = {"main", "parse", "path", "lookup", "builtin", "fscmd",
-                 "banner", "logo", "fs"}
-UNUSED_MODULES = ("fsgate", "diaggate", "seg", "xmem", "xload",
+                 "banner", "logo", "fs", "xmem", "shm", "session",
+                 "terminal", "gfx_console", "kos_diaggate", "con_launch"}
+UNUSED_MODULES = ("fsgate", "diaggate", "seg", "xload",
                   "xmemgate")
 
 # Staging buffers inside the program's bank: above the image and BSS of
 # the linked shell, below its stack (the artifact test proves the gap).
-LINE = 0x6800
-ARGV = 0x6900
-TAIL = 0x6A00
-OUT = 0x6C00
-WORDS = 0x6E00
-RECORDS = 0x7800
+LINE = 0xB800
+ARGV = 0xB900
+TAIL = 0xBA00
+OUT = 0xBC00
+WORDS = 0xBE00
+RECORDS = 0xC800
 # The buffered console's capture: `putchar` appends its byte here (the
 # console flushes a line at a time, so a host test cannot read the
 # messages out of a call).
-STREAM = 0x7000
-STREAM_LEN = 0x7200
+STREAM = 0xC000
+STREAM_LEN = 0xC200
+CAPTURE = 0xC400
 
 
 def _symbols(rel_map):
@@ -128,7 +128,7 @@ class ShellImage(unittest.TestCase):
         z.pc = self.symbols[name]
         for _ in range(400000):
             z.step()
-            if z.pc == RET:
+            if z.pc == RET and z.sp == STACK:
                 return z.de
         raise AssertionError("%s did not return" % name)
 
@@ -159,8 +159,12 @@ class ShellImage(unittest.TestCase):
         capture buffer, the flush returns success, and nothing reaches a
         gate.  `_console_write` is stubbed by the caller where its
         "one call" shape matters."""
+        # putchar is shorter than the recording routine. Keep the
+        # adjacent formatter intact and jump to the staged capture.
+        bank[CAPTURE:CAPTURE + len(self.PUTCHAR_STUB)] = self.PUTCHAR_STUB
+        jump = bytes((0xC3, CAPTURE & 255, CAPTURE >> 8))
         for name, code in (("_console_flush", self.FLUSH_STUB),
-                           ("_putchar", self.PUTCHAR_STUB)):
+                           ("_putchar", jump)):
             address = self.symbols[name]
             bank[address:address + len(code)] = code
         bank[STREAM_LEN:STREAM_LEN + 2] = b"\x00" * 2
@@ -429,8 +433,8 @@ class TestShellStartupCwd(ShellImage):
     program's bank, exactly the way the process would see them, and
     `main` runs its startup.  The stubs fail `chdir("/fs")` with
     `KOS_ENODEV` (no card), record every `chdir` path and the long
-    console write, refuse the banner's `/dev/video` bind, then fail
-    the console so the loop leaves.
+    console write, refuse the banner's bitmap submission, then fail
+    the key poll so the loop leaves.
     """
 
     # Staged state at the shared record base: the last chdir path (2),
@@ -438,10 +442,10 @@ class TestShellStartupCwd(ShellImage):
     # ld (RECORDS+2),hl : the previous record moves to slot 2.
     CHDIR_STUB = bytes((
         0xE5,                    # push hl       ; the incoming path
-        0x2A, 0x02, 0x78,        # ld hl,(7802h) ; the previous record
-        0x22, 0x04, 0x78,        # ld (7804h),hl ; -> slot 2
+        0x2A, 0x02, 0xC8,        # ld hl,(C802h) ; the previous record
+        0x22, 0x04, 0xC8,        # ld (C804h),hl ; -> slot 2
         0xE1,                    # pop hl
-        0x22, 0x02, 0x78,        # ld (7802h),hl ; this call's path
+        0x22, 0x02, 0xC8,        # ld (C802h),hl ; this call's path
         0x11, 0xFD, 0xFF,        # ld de,#FFF Dh ; -KOS_ENODEV: no card
         0xC9,                    # ret
     ))
@@ -456,7 +460,7 @@ class TestShellStartupCwd(ShellImage):
         0x7B,                    # ld a,e        ; the write length
         0xFE, 0x28,              # cp #40
         0x38, 0x03,              # jr c,+3       ; too short: skip
-        0x22, 0x06, 0x78,        # ld (7806h),hl ; record the buffer
+        0x22, 0x06, 0xC8,        # ld (C806h),hl ; record the buffer
         0x11, 0x00, 0x00,        # ld de,#0      ; the write succeeded
         0xC9,                    # ret
     ))
@@ -465,9 +469,12 @@ class TestShellStartupCwd(ShellImage):
         z, bank = self.load()
         for name, code in (("_chdir", self.CHDIR_STUB),
                            ("_getcwd", self.FAIL_STUB),
-                           ("_console_read", self.FAIL_STUB),
+                           ("_console_start", self.FLUSH_STUB),
+                           ("_key_pending", self.FAIL_STUB),
                            ("_console_write", self.WRITE_STUB),
-                           ("_bind", self.FAIL_STUB),
+                           # Pop return, two stack words, push return.
+                           ("_console_bitmap", bytes((0xE1, 0xC1, 0xC1, 0xE5)) + self.FAIL_STUB),
+                           ("_diag_ioc_firmware", self.FAIL_STUB),
                            ("_diag_system_info", self.FAIL_STUB)):
             address = self.symbols[name]
             bank[address:address + len(code)] = code
@@ -558,8 +565,8 @@ class TestShellFileErrors(ShellImage):
     # successful write (a formatted message shorter than printf's 32-byte
     # flush buffer arrives as one call).
     CAPTURE_STUB = bytes((
-        0x22, 0x00, 0x70,         # ld (7000h),hl ; the buffer
-        0xED, 0x53, 0x02, 0x70,   # ld (7002h),de ; its length
+        0x22, 0x00, 0xC0,         # ld (C000h),hl ; the buffer
+        0xED, 0x53, 0x02, 0xC0,   # ld (C002h),de ; its length
         0x11, 0x00, 0x00,         # ld de,#0      ; the write succeeded
         0xC9,                     # ret
     ))

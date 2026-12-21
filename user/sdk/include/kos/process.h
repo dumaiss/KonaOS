@@ -53,7 +53,48 @@ void idle_input(void);
 void idle_input_ready(void);
 
 /**
- * Validate path1..127 and optional raw tail<=125, else EINVAL. Attempt console
+ * Private expectation supplied by the synchronous launcher. Copy these
+ * fields by value. Never populate them by reading the publication being
+ * checked. Sequence identifies a request, including its matching reply.
+ * Epoch identifies the VIDEO generation when VIDEO is in use. The input
+ * and output fields carry KOS_TYPE_* values, zero for absent channels.
+ * Version zero means no invitation. No field conveys access rights.
+ */
+struct kos_invitation {
+	uint8_t version;
+	uint8_t publisher_pid;
+	uint8_t publisher_page;
+	uint8_t reserved; /* zero */
+	uint16_t session;
+	uint16_t sequence;
+	uint16_t epoch;
+	uint8_t input;
+	uint8_t output;
+};
+#define KOS_INVITATION_VERSION 1u
+#if defined(__SDCC)
+_Static_assert(sizeof(struct kos_invitation) == KOS_EXEC_BYTES, "invitation extent");
+#endif
+
+/**
+ * Low-level EXEC after the caller has finished output and yielded custody.
+ * Same path, tail and status rules as run. No flush or policy. Borrow the
+ * invitation for this call, or pass NULL for no invitation. The outbox is
+ * cleared before returning even on refusal. Foreground only, no reentry.
+ */
+int kos_exec_launch(const char *path, const char *args,
+		    const struct kos_invitation *invitation);
+
+/**
+ * Consume the received invitation once into writable private storage.
+ * Returns zero for an empty inbox or the received version. The client must
+ * validate all fields and the actual live routes before using shared state.
+ * Never call concurrently or from an event handler.
+ */
+unsigned char kos_exec_take(struct kos_invitation *invitation);
+
+/**
+ * Validate path1..127 and optional raw tail<=123, else EINVAL. Attempt console
  * flush ignoring failure, then stage EXEC through shared low scratch. Return
  * signed16 representation of child exit status or negative error. Child runs
  * synchronously; do not infer console delivery from the ignored flush.

@@ -9,8 +9,7 @@
  * The checks cover:
  *
  *   * the standard handles: two channels in the startup block, valid and
- *     distinct; a call on one reaches the console driver, whose serial
- *     build answers RENDER with ENOTSUP;
+ *     distinct, both reaching the selected serial provider;
  *   * `bind` on the host-built table reports the protocol type the table
  *     declares, grouping entries refuse with KOS_EISDIR, and a call
  *     reaches the publishing endpoint with the bound object and the
@@ -68,9 +67,9 @@
 #define NS_ENUM_PAGE 4u
 
 /* /system/drivers.man holds one 24-byte record per resident driver: SIO,
- * the serial console, IOC, IOC-FAT and the synthetic publisher. */
+ * IOC, IOC-FAT and the synthetic publisher. */
 #define NS_MAN_RECORD 24u
-#define NS_DRIVERS    5u
+#define NS_DRIVERS    4u
 
 static struct ns_msg msg;
 static struct kos_ns_entry entries[NS_ENUM_PAGE];
@@ -138,10 +137,8 @@ static void test_standard(void)
 	check("std-stdout-valid", NS_HANDLE_OK(out));
 	check("std-stdin-valid", NS_HANDLE_OK(in));
 	check("std-distinct", out != in);
-	/* A live channel of this process reaches the console driver: the
-	 * serial build refuses RENDER. */
-	check("std-stdout-console", ns_simple(out, KCONSOLE_OP_RENDER, 0u) == -KOS_ENOTSUP);
-	check("std-stdin-console", ns_simple(in, KCONSOLE_OP_RENDER, 0u) == -KOS_ENOTSUP);
+	check("std-stdout-serial", ns_simple(out, KSIO_OP_RESCUE_GET, 0u) == 0);
+	check("std-stdin-serial", ns_simple(in, KSIO_OP_RESCUE_GET, 0u) == 0);
 	ns_puts("ns: standard handles ");
 	ns_hex(out);
 	ns_puts(" ");
@@ -154,16 +151,12 @@ static void test_standard(void)
 static void test_devices(void)
 {
 	unsigned char type = 0u;
-	int console;
 	int keyboard;
 	int video;
 	int serial;
 	int result;
 
-	console = bind("/dev/console", 0u, &type);
-	check("bind-dev-console", NS_HANDLE_OK(console) && type == KOS_TYPE_CONSOLE);
-	ns_line("ns: /dev/console -> ", type);
-
+	check("no-console", bind("/dev/console", 0u, &type) == -KOS_ENOENT);
 	keyboard = bind("/dev/input/keyboard", 0u, &type);
 	check("bind-dev-input", NS_HANDLE_OK(keyboard) && type == KOS_TYPE_INPUT);
 	ns_line("ns: /dev/input/keyboard -> ", type);
@@ -216,7 +209,6 @@ static void test_devices(void)
 	check("bind-fs-absent", ns_bind("/fs/NOSUCH.DAT", KFS_O_READ) == -KOS_ENOENT);
 	check("bind-root-name", ns_bind("/drivers.man", KFS_O_READ) == -KOS_ENOENT);
 
-	check("unbind-console", unbind((unsigned char)console) == 0);
 	check("unbind-keyboard", unbind((unsigned char)keyboard) == 0);
 	check("unbind-video", unbind((unsigned char)video) == 0);
 	check("unbind-serial", unbind((unsigned char)serial) == 0);
@@ -336,7 +328,8 @@ static void test_lifecycle(void)
 	check("exclusive-blocks-exclusive", ns_bind("/dev/video", KOS_BIND_EXCLUSIVE) == -KOS_EBUSY);
 	second = ns_bind("/dev/video", 0u);
 	check("exclusive-allows-shared", NS_HANDLE_OK(second));
-	check("exclusive-call", ns_simple((unsigned char)exclusive, NS_OP_WHOAMI, 0u) == (int)NS_MAGIC);
+	check("exclusive-call", ns_simple((unsigned char)exclusive, NS_OP_WHOAMI, 0u) == (int)NS_MAGIC &&
+	      (ns_last.reply_de >> 8) == KVIDEO_DRAW_OBJECT);
 	/* The holder goes: its hold is released though a shared row remains. */
 	check("exclusive-unbind", unbind((unsigned char)exclusive) == 0);
 	ns_state((unsigned char)probe, &after);
@@ -561,7 +554,7 @@ static void test_enum(void)
 	check("enum-root-end", result == 0 && cookie == 3u);
 
 	enum_page("/dev", &pages);
-	check("enum-dev-pages", pages == 7u);
+	check("enum-dev-pages", pages == 6u);
 
 	cookie = 0u;
 	result = list("/dev/input", &cookie, entries, NS_ENUM_PAGE);
@@ -581,7 +574,7 @@ static void test_enum(void)
 		}
 		count += (unsigned int)result;
 	}
-	check("enum-system-count", count == 9u);
+	check("enum-system-count", count == 8u);
 	ns_line("ns: /system entries ", (int)count);
 	check("enum-unknown", list("/dev/nosuch", &cookie, entries, NS_ENUM_PAGE) == -KOS_ENOENT);
 	check("enum-bad-page", list("/", &cookie, entries, 0u) == -KOS_EINVAL);
@@ -617,7 +610,7 @@ static void test_cwd(void)
 	check("chdir-dev-input", chdir("/dev/input") == 0);
 	result = getcwd(cwd, sizeof(cwd));
 	check("cwd-dev-input", result == 10 && strcmp(cwd, "/dev/input") == 0);
-	check("chdir-object-refused", chdir("/dev/console") == -KOS_ENOTDIR);
+	check("chdir-object-refused", chdir("/dev/video") == -KOS_ENOTDIR);
 	check("chdir-absent", chdir("/dev/nosuch") == -KOS_ENOENT);
 	check("chdir-fs-absent", chdir("/fs/NOSUCH") == -KOS_ENOENT);
 	result = getcwd(cwd, sizeof(cwd));

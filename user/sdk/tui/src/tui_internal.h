@@ -62,7 +62,7 @@ _Static_assert((TUI_STRIDE & 1u) == 0u, "TUI_STRIDE must be even");
 
 /**
  * Library-owned singleton private layout shared with tui_text/tui_scroll assembly
- * offsets. Lifecycle owns initialized/geometry/generation; model calls own window/cursor/style;
+ * offsets. Lifecycle owns initialized/geometry; model calls own window/cursor/style;
  * flush owns physical tracking/render_support. Four rectangle-only saved windows and saturating
  * transaction depth do not snapshot style/cursor. Shared buffers/state prohibit reentrant/event-
  * handler mutation.
@@ -79,7 +79,6 @@ struct tui_state {
 	uint8_t transaction_depth;
 	struct tui_rect window_stack[TUI_WINDOW_STACK_MAX];
 	uint8_t window_depth;
-	uint16_t key_generation;
 
 	/* What the terminal currently shows, for suppressing redundant
 	 * cursor, SGR and visibility sequences. */
@@ -95,12 +94,21 @@ struct tui_state {
 
 /**
  * Library-owned singleton private layout shared with tui_text/tui_scroll assembly
- * offsets. Lifecycle owns initialized/geometry/generation; model calls own window/cursor/style;
+ * offsets. Lifecycle owns initialized/geometry; model calls own window/cursor/style;
  * flush owns physical tracking/render_support. Four rectangle-only saved windows and saturating
  * transaction depth do not snapshot style/cursor. Shared buffers/state prohibit reentrant/event-
  * handler mutation.
  */
 extern struct tui_state tui_state;
+
+_Static_assert(__builtin_offsetof(struct tui_state, initialized) == 0 &&
+               __builtin_offsetof(struct tui_state, screen) == 1 &&
+               __builtin_offsetof(struct tui_state, window) == 3 &&
+               __builtin_offsetof(struct tui_state, attr) == 11 &&
+               __builtin_offsetof(struct tui_state, render_support) == 34 &&
+               __builtin_offsetof(struct tui_state, model_only) == 35 &&
+               __builtin_offsetof(struct tui_state, stride) == 36,
+               "tui_text and tui_scroll state offsets");
 /* The cell map: one byte per character, one 4-bit attribute per cell
  * (the even cell in the low nibble).  Read and write through the
  * accessors; `struct tui_cell` is only the save/restore format. */

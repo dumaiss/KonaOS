@@ -152,9 +152,8 @@ uint8_t kernel_boot_drivers(void)
  * `boot: <path> failed <n>` when the program could not be run at all
  * (missing, refused or faulty).  A failed boot program falls back to the
  * monitor, whose own failure is the controlled halt; a monitor that exits
- * hands the machine back to the boot program.  Both lines go through the
- * console driver when the build has one and on the early console
- * otherwise, like the panic path.
+ * hands the machine back to the boot program.  Both lines use polled serial independently
+ * of any user presentation session.
  */
 
 /**
@@ -206,138 +205,12 @@ static char *kernel_boot_put_dec(char *out, uint16_t value)
 }
 
 /**
- * The console driver endpoint, resolved once from the host-built
- * publication the resident loader installed (0 while the store provided
- * none).  There is no runtime class lookup (architecture 5.3).
- */
-static uint8_t kernel_console_endpoint;
-
-/**
- * Resolve /console lazily and cache only a nonzero publication endpoint. Zero
- * is retried on later calls. Namespace/driver boot serializes lookup; no
- * bound user handle is allocated.
- */
-uint8_t kernel_console_handle(void)
-{
-	if (kernel_console_endpoint == 0u) {
-		char path[] = "/console";
-		int endpoint = kos_vfs_invoke(KOS_VFS_POLICY_ENDPOINT, (uint16_t)path);
-
-		if (endpoint > 0) {
-			kernel_console_endpoint = (uint8_t)endpoint;
-		}
-	}
-	return kernel_console_endpoint;
-}
-
-/**
- * Fill msg for one register-form console request: op, DE = arg, no buffer.
- */
-static void kernel_console_msg(struct kos_ipc_msg *msg, uint8_t op, uint16_t arg)
-{
-	msg->op = op;
-	msg->object = 0u;
-	msg->de = arg;
-	msg->hl = 0u;
-	msg->buffer = 0u;
-	msg->word = 0u;
-}
-
-/**
- * Send one PUTC peer call (DE = ch) to the published console endpoint in
- * handle (an endpoint number, not a process-bound handle). Return the call
- * status unchanged: ENODEV when the endpoint has no channel-call row.
- * Caller serializes nucleus calls. No output acknowledgment beyond the
- * provider result is added.
- */
-static int kernel_console_putc(uint8_t handle, uint8_t ch)
-{
-	struct kos_ipc_msg msg;
-
-	kernel_console_msg(&msg, KCONSOLE_OP_PUTC, ch);
-	return kos_ipc_call(handle, &msg);
-}
-
-/**
- * Resolve the console endpoint and attempt RESET before launching a program.
- * Return -KOS_ENODEV if absent, otherwise the call status unchanged. A successful
- * provider reset requests clean screen/defaults/input discard; this wrapper
- * does not guarantee those effects after an error, and boot policy
- * intentionally ignores its result.
- */
-static int kernel_console_reset(void)
-{
-	struct kos_ipc_msg msg;
-	uint8_t handle = kernel_console_handle();
-
-	if (handle == 0u) {
-		return -KOS_ENODEV;
-	}
-	kernel_console_msg(&msg, KCONSOLE_OP_RESET, 0u);
-	return kos_ipc_call(handle, &msg);
-}
-
-/**
- * Attempt exactly length bytes from borrowed readable line through the
- * published console endpoint; NUL termination is not required. Return
- * -KOS_ENODEV if absent, first negative PUTC result on failure, or zero after
- * all calls return nonnegative. A failed write may already have emitted a
- * prefix; caller owns any fallback and no rollback occurs.
- */
-int kernel_console_write(const char *line, uint16_t length)
-{
-	uint8_t handle = kernel_console_handle();
-
-	if (handle == 0u) {
-		return -KOS_ENODEV;
-	}
-	while (length != 0u) {
-		int result = kernel_console_putc(handle, (uint8_t)*line);
-
-		if (result < 0) {
-			return result;
-		}
-		++line;
-		--length;
-	}
-	return 0;
-}
-
-/**
- * Attempt length bytes of borrowed line through console endpoint. line must
- * also be NUL-terminated and readable through that terminator for
- * early-console fallback. On missing endpoint or first negative PUTC result,
- * retry the entire string via early_console_puts, which may drop bytes on
- * timeout. A console prefix already accepted may therefore be repeated on
- * early serial. No status is returned; caller serializes IPC and retains line
- * for the call.
- */
-static void kernel_boot_emit(const char *line, uint16_t length)
-{
-	uint8_t handle = kernel_console_handle();
-	uint16_t index;
-
-	if (handle != 0u) {
-		for (index = 0u; index < length; ++index) {
-			if (kernel_console_putc(handle,
-						(uint8_t)line[index]) < 0) {
-				break;
-			}
-		}
-		if (index == length) {
-			return;
-		}
-	}
-	early_console_puts(line); /* line is always NUL-terminated */
-}
-
-/**
  * Build boot status text from borrowed NUL-terminated program and event plus
  * unsigned value, CR/LF and NUL. Caller bounds strings so 6 + strlen(program)
  * + strlen(event) + 5 + 2 + 1 fits the KOS_PATH_MAX+24 local buffer; no
  * runtime bound check is performed. Boot policy supplies configured bounded
  * path and fixed event strings. Emit before stack buffer expires; output
- * failure is handled by kernel_boot_emit fallback, not returned.
+ * failure is handled by bounded polled serial, not returned.
  */
 static void kernel_boot_line(const char *program, const char *event,
 			     uint16_t value)
@@ -359,7 +232,7 @@ static void kernel_boot_line(const char *program, const char *event,
 	*out++ = '\r';
 	*out++ = '\n';
 	*out = '\0';
-	kernel_boot_emit(line, (uint16_t)(out - line));
+	early_console_puts(line);
 }
 
 /**
@@ -375,15 +248,14 @@ static void kernel_boot_halt(void)
 }
 
 /**
- * Run configured boot program synchronously forever. Ignore console-reset
- * result, report each exit or prepare failure, and fall back to monitor on
+ * Run configured boot program synchronously forever. Report each exit or prepare failure, and fall back to monitor on
  * boot-program failure. Monitor failure halts; monitor exit returns policy to
  * boot program. KOS_BOOT_AFTER_MONITOR selects monitor after normal boot-
  * program exit. One borrowed program pointer is the policy state;
  * process_exec owns each child lifetime.
  *
  * Implementation walkthrough:
- * 1. Begin each launch cycle with ignored console-reset status and fresh local
+ * 1. Begin each launch cycle with a fresh local
  * child result.
  * 2. Report prepare failure, select monitor fallback, or halt if fallback itself
  * fails.
@@ -398,21 +270,13 @@ void kernel_boot_launcher(void)
 	 */
 	const char *program = kernel_boot_program;
 
-	/* Phase 1: Begin each launch cycle with ignored console-reset status and fresh
+	/* Phase 1: Begin each launch cycle with a fresh
 	 * local child result.
 	 */
 	for (;;) {
 		uint16_t status = 0;
 		int result;
 
-		/*
-		 * Every start begins on a console reset: a program that
-		 * left the display reprogrammed, or input it never read,
-		 * must not shape its successor's start.  A machine with no
-		 * console driver has nothing to reset and boots as
-		 * without a console reset.
-		 */
-		(void)kernel_console_reset();
 		result = process_exec(program, &status);
 		/* Phase 2: Report prepare failure, select monitor fallback, or halt if fallback
 		 * itself fails.

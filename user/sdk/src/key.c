@@ -5,62 +5,8 @@
 
 #include "kos.h"
 #include "kos/console.h"
-#include "kos/key.h"
+#include "key_internal.h"
 
-#define KEY_STATE_NORMAL 0u
-#define KEY_STATE_CSI 1u
-#define KEY_STATE_SS3 2u
-
-#define KEY_SEQUENCE_MAX 8u
-
-/**
- * Per-program nonreentrant key decoder state:bounded8-byte sequence/replay and
- * one staged key. Lengths delimit valid bytes; reset clears lengths/state, not
- * hardware queue. Replayed bytes reenter decoder, so NUL/ESC are interpreted.
- */
-static uint8_t key_state;
-/**
- * Per-program nonreentrant key decoder state:bounded8-byte sequence/replay and
- * one staged key. Lengths delimit valid bytes; reset clears lengths/state, not
- * hardware queue. Replayed bytes reenter decoder, so NUL/ESC are interpreted.
- */
-static uint8_t key_sequence[KEY_SEQUENCE_MAX];
-/**
- * Per-program nonreentrant key decoder state:bounded8-byte sequence/replay and
- * one staged key. Lengths delimit valid bytes; reset clears lengths/state, not
- * hardware queue. Replayed bytes reenter decoder, so NUL/ESC are interpreted.
- */
-static uint8_t key_length;
-/**
- * Per-program nonreentrant key decoder state:bounded8-byte sequence/replay and
- * one staged key. Lengths delimit valid bytes; reset clears lengths/state, not
- * hardware queue. Replayed bytes reenter decoder, so NUL/ESC are interpreted.
- */
-static uint8_t key_replay_buffer[KEY_SEQUENCE_MAX];
-/**
- * Per-program nonreentrant key decoder state:bounded8-byte sequence/replay and
- * one staged key. Lengths delimit valid bytes; reset clears lengths/state, not
- * hardware queue. Replayed bytes reenter decoder, so NUL/ESC are interpreted.
- */
-static uint8_t key_replay_length;
-/**
- * Per-program nonreentrant key decoder state:bounded8-byte sequence/replay and
- * one staged key. Lengths delimit valid bytes; reset clears lengths/state, not
- * hardware queue. Replayed bytes reenter decoder, so NUL/ESC are interpreted.
- */
-static uint8_t key_replay_at;
-/**
- * Per-program nonreentrant key decoder state:bounded8-byte sequence/replay and
- * one staged key. Lengths delimit valid bytes; reset clears lengths/state, not
- * hardware queue. Replayed bytes reenter decoder, so NUL/ESC are interpreted.
- */
-static key_code_t key_ready;
-/**
- * Per-program nonreentrant key decoder state:bounded8-byte sequence/replay and
- * one staged key. Lengths delimit valid bytes; reset clears lengths/state, not
- * hardware queue. Replayed bytes reenter decoder, so NUL/ESC are interpreted.
- */
-static uint8_t key_ready_valid;
 
 /**
  * Read one byte from local replay queue before console_read. Require writable
@@ -69,9 +15,9 @@ static uint8_t key_ready_valid;
  */
 static int key_read(uint8_t *out)
 {
-	if (key_replay_at < key_replay_length) {
-		*out = key_replay_buffer[key_replay_at];
-		++key_replay_at;
+	if (decoder.replay_at < decoder.replay_length) {
+		*out = decoder.replay[decoder.replay_at];
+		++decoder.replay_at;
 		return 1;
 	}
 	return console_read((char *)out, 1u);
@@ -86,10 +32,10 @@ static void key_replay(const uint8_t *bytes, uint8_t length)
 {
 	uint8_t i;
 
-	key_replay_length = length;
-	key_replay_at = 0u;
+	decoder.replay_length = length;
+	decoder.replay_at = 0u;
 	for (i = 0u; i < length; ++i) {
-		key_replay_buffer[i] = bytes[i];
+		decoder.replay[i] = bytes[i];
 	}
 }
 
@@ -100,12 +46,12 @@ static void key_replay(const uint8_t *bytes, uint8_t length)
  */
 void key_reset(void)
 {
-	key_state = KEY_STATE_NORMAL;
-	key_length = 0u;
-	key_replay_length = 0u;
-	key_replay_at = 0u;
-	key_ready = KEY_NONE;
-	key_ready_valid = 0u;
+	decoder.state = KEY_STATE_NORMAL;
+	decoder.length = 0u;
+	decoder.replay_length = 0u;
+	decoder.replay_at = 0u;
+	decoder.ready = KEY_NONE;
+	decoder.ready_valid = 0u;
 }
 
 /**
@@ -115,11 +61,11 @@ void key_reset(void)
  */
 static void key_reject(void)
 {
-	key_state = KEY_STATE_NORMAL;
-	key_ready = KEY_ESC;
-	key_ready_valid = 1u;
-	key_replay(key_sequence, key_length);
-	key_length = 0u;
+	decoder.state = KEY_STATE_NORMAL;
+	decoder.ready = KEY_ESC;
+	decoder.ready_valid = 1u;
+	key_replay(decoder.sequence, decoder.length);
+	decoder.length = 0u;
 }
 
 /**
@@ -128,10 +74,10 @@ static void key_reject(void)
  */
 static void key_deliver(key_code_t key)
 {
-	key_state = KEY_STATE_NORMAL;
-	key_length = 0u;
-	key_ready = key;
-	key_ready_valid = 1u;
+	decoder.state = KEY_STATE_NORMAL;
+	decoder.length = 0u;
+	decoder.ready = key;
+	decoder.ready_valid = 1u;
 }
 
 /**
@@ -213,12 +159,16 @@ static key_code_t key_csi_number(uint16_t value)
 }
 
 /**
- * Translate SS3 P/Q/R/S to F1..F4; return KEY_NONE otherwise. No parser state
+ * Translate SS3 H/F to Home/End and P/Q/R/S to F1..F4; return KEY_NONE otherwise. No parser state
  * changes.
  */
 static key_code_t key_ss3_letter(uint8_t ch)
 {
 	switch (ch) {
+	case 'H':
+		return KEY_HOME;
+	case 'F':
+		return KEY_END;
 	case 'P':
 		return KEY_F1;
 	case 'Q':
@@ -243,13 +193,13 @@ static key_code_t key_csi_number_complete(void)
 	uint16_t value = 0u;
 	uint8_t i;
 
-	for (i = 1u; (uint8_t)(i + 1u) < key_length; ++i) {
-		if (key_sequence[i] < (uint8_t)'0' ||
-		    key_sequence[i] > (uint8_t)'9') {
+	for (i = 1u; (uint8_t)(i + 1u) < decoder.length; ++i) {
+		if (decoder.sequence[i] < (uint8_t)'0' ||
+		    decoder.sequence[i] > (uint8_t)'9') {
 			return KEY_NONE;
 		}
 		value = (uint16_t)((value << 3) + (value << 1) +
-				   (uint16_t)(key_sequence[i] -
+				   (uint16_t)(decoder.sequence[i] -
 					      (uint8_t)'0'));
 	}
 	return key_csi_number(value);
@@ -282,14 +232,14 @@ static int key_decode(void)
 	/* Phase 1 — First preserve an already staged key, else consume replay
 	 * before console input. */
 	for (;;) {
-		if (key_ready_valid != 0u) {
+		if (decoder.ready_valid != 0u) {
 			return 1;
 		}
 		result = key_read(&ch);
 		if (result <= 0) {
 			return result;
 		}
-		switch (key_state) {
+		switch (decoder.state) {
 		/* Phase 2 — Handle ordinary byte/NUL or immediate ESC
 		 * lookahead; lookahead error can drop ESC. */
 		case KEY_STATE_NORMAL:
@@ -308,15 +258,15 @@ static int key_decode(void)
 					return 1;
 				}
 				if (next == (uint8_t)'[') {
-					key_sequence[0] = next;
-					key_length = 1u;
-					key_state = KEY_STATE_CSI;
+					decoder.sequence[0] = next;
+					decoder.length = 1u;
+					decoder.state = KEY_STATE_CSI;
 					continue;
 				}
 				if (next == (uint8_t)'O') {
-					key_sequence[0] = next;
-					key_length = 1u;
-					key_state = KEY_STATE_SS3;
+					decoder.sequence[0] = next;
+					decoder.length = 1u;
+					decoder.state = KEY_STATE_SS3;
 					continue;
 				}
 				/* ESC, then the byte as itself. */
@@ -324,25 +274,25 @@ static int key_decode(void)
 				key_replay(&next, 1u);
 				return 1;
 			}
-			key_ready = (key_code_t)ch;
-			key_ready_valid = 1u;
+			decoder.ready = (key_code_t)ch;
+			decoder.ready_valid = 1u;
 			return 1;
 
 		/* Phase 3 — Append bounded CSI bytes, map short letters or
 		 * accumulate tilde digits; partial state survives
 		 * empty/error. */
 		case KEY_STATE_CSI:
-			if (key_length >= KEY_SEQUENCE_MAX) {
+			if (decoder.length >= KEY_SEQUENCE_MAX) {
 				key_reject();
 				return 1;
 			}
-			key_sequence[key_length] = ch;
-			++key_length;
+			decoder.sequence[decoder.length] = ch;
+			++decoder.length;
 			if (ch == 0u) {
 				key_reject();
 				return 1;
 			}
-			if (key_length == 2u) {
+			if (decoder.length == 2u) {
 				key = key_csi_letter(ch);
 				if (key != KEY_NONE) {
 					key_deliver(key);
@@ -359,7 +309,7 @@ static int key_decode(void)
 				return 1;
 			}
 			if (ch >= (uint8_t)'0' && ch <= (uint8_t)'9') {
-				if (key_length >= KEY_SEQUENCE_MAX) {
+				if (decoder.length >= KEY_SEQUENCE_MAX) {
 					key_reject();
 					return 1;
 				}
@@ -371,13 +321,13 @@ static int key_decode(void)
 		/* Phase 4 — Resolve SS3 function letter or publish ESC and
 		 * replay unknown bytes through normal decoding. */
 		default: /* KEY_STATE_SS3 */
-			if (key_length >= KEY_SEQUENCE_MAX) {
+			if (decoder.length >= KEY_SEQUENCE_MAX) {
 				key_reject();
 				return 1;
 			}
-			key_sequence[key_length] = ch;
-			++key_length;
-			if (key_length == 2u) {
+			decoder.sequence[decoder.length] = ch;
+			++decoder.length;
+			if (decoder.length == 2u) {
 				key = key_ss3_letter(ch);
 				if (key != KEY_NONE) {
 					key_deliver(key);
@@ -414,8 +364,8 @@ key_code_t key_poll(void)
 	if (key_decode() <= 0) {
 		return KEY_NONE;
 	}
-	key = key_ready;
-	key_ready = KEY_NONE;
-	key_ready_valid = 0u;
+	key = decoder.ready;
+	decoder.ready = KEY_NONE;
+	decoder.ready_valid = 0u;
 	return key;
 }

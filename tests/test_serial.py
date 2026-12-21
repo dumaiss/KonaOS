@@ -50,9 +50,9 @@ ACQUIRE, RELEASE = 0xFE, 0xFF
 # each reaches the driver as a WRITE through the tee and is dropped.
 HELD_LINES = ("serial: hold 0", "serial: busy -4", "serial: none -1",
               "serial: got 41", "serial: ops -9 0 0 0 3",
-              "serial: console 0 0 0", "serial: write 4")
+              "serial: console 0 0 1", "serial: write 4")
 # The other dropped bytes of that hold: the program's PUTC and 3-byte
-# WRITE on its ordinary handle, and the console PUTC the tee mirrors.
+# WRITE on its ordinary handle, and the one-byte console write the tee mirrors.
 HELD_EXTRA = 1 + 3 + 1
 INFO_LINE = "serial: info 0 01 22 23 00 C2 01 00"
 STEP_LIMIT = 60_000_000
@@ -175,6 +175,7 @@ class TestSerialHoldReplay(HwtestReplay):
         for line in (INFO_LINE,) + HELD_LINES + (
                 "serial: release 0", "serial: hold2 0", "serial: PASS"):
             self.assertIn(line, trace)
+        self.assertIn("qserial: console 0 0 1", trace)
         lane = bytes(z.sio_tx)[stage["lane"]:]
         # Before the hold and after its end the tee carries the lines;
         # while the port is held none of them reaches it.

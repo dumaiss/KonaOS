@@ -34,10 +34,21 @@ else
 
 include $(KOS_SDK_ROOT)/mk/kos.mk
 
-$(eval $(call exe_program,sntrack,.,sntracker.c,STACK=1024,LIBS=snd))
+# Keep the event closure permanent. Drawing and terminal state share
+# one activation. The low-level port operations remain permanently visible.
+TERM_UNITS := $(foreach m,terminal session,libcon.lib($(m).rel)) \
+	$(foreach m,gfx_console gfx gfx_mode gfx_font gfx_emit,libgfx.lib($(m).rel))
+$(eval $(call exe_program,sntrack,.,sntracker.c tick.c,PERMANENT=tick.c,HEADROOM=768,ZONES=exec=4+2/code,OVERLAYS=ui@exec:term@exec,STACK=1024,LIBS=snd))
+sntrack_PRIVATE += $(TERM_UNITS)
+sntrack_PINS += $(addsuffix =term,$(TERM_UNITS)) libgfx.lib(gfx_cmd.rel)=term libgfx.lib(v9958_io.rel)=permanent libgfx.lib(v9958_gfx.rel)=permanent
 # sntview's tick handler and libgfx's mode member stay in the program's
 # bank (Zephyr-80 RESIDENT=, resident; Zephyr-80 PERMANENT=, permanent).
-$(eval $(call exe_program,sntview,.,sntview.c sntview_tick.c ztrdoc.c view.c,STACK=1024,LIBS=snd:gfx,PERMANENT=sntview_tick.c,PLACE=libgfx.lib(gfx_mode.rel)=permanent))
+$(eval $(call exe_program,sntview,.,sntview.c sntview_tick.c ztrdoc.c view.c,ZONES=exec=4+2/code,OVERLAYS=display@exec:play@exec:work@exec,STACK=1024,LIBS=snd:gfx,PERMANENT=sntview_tick.c,PLACE=libgfx.lib(gfx_mode.rel)=permanent))
+# Keep the complete span renderer in one segment. Shared atlas and mode
+# operands stay visible to both it and the application drawing routines.
+sntview_PRIVATE += libgfx.lib(gfx_font.rel)
+sntview_PINS += $(addsuffix =display,$(foreach m,terminal session,libcon.lib($(m).rel)) \
+       $(foreach m,gfx_console gfx_font gfx_emit gfx_font4,libgfx.lib($(m).rel)))
 
 .PHONY: all clean test
 .DEFAULT_GOAL := all

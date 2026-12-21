@@ -22,10 +22,10 @@
  *   * HID (/dev/input/keyboard, /dev/input/mouse): READY, READ_TEXT of the
  *     bytes the replay queued at the IOC peer, GETC on an empty ring, and a
  *     mouse READ whose report HID reads from IOC's staged reply frame;
- *   * V9958 (/dev/video): INFO, PUTC, WRITE, POINTER (in and out of range),
+ *   * V9958 (/dev/video): EPOCH, RESET, reserved text and pointer calls,
  *     DIRECT_INFO refused to an ordinary handle, then an exclusive bind:
- *     DIRECT_INFO served, POINTER busy, SUBSCRIBE through NOTIFY, and the
- *     unbind's RELEASE (DE = 1) ending the hold.
+ *     DIRECT_INFO served, RESET busy, SUBSCRIBE through NOTIFY, and the
+ *     unbind's RELEASE ending the hold and advancing the epoch.
  */
 
 #include "kos.h"
@@ -281,7 +281,7 @@ static void test_hid(void)
 
 /* --- V9958 -------------------------------------------------------------- */
 
-/** V9958: INFO, PUTC, WRITE, POINTER, DIRECT_INFO and the exclusive hold. */
+/** VIDEO hardware access, reserved operations and the exclusive hold. */
 static void test_video(void)
 {
 	int video = drv_bind("/dev/video", 0u, KOS_TYPE_VIDEO);
@@ -293,26 +293,14 @@ static void test_video(void)
 		return;
 	}
 	drv_clear();
-	result = drv_call((unsigned char)video, KVIDEO_OP_INFO, 0u, 0u,
-			  NS_WORD(NS_DIR_OUT, KCONSOLE_INFO_SIZE));
-	check("video-info", answered(result, 0) && data[0] == 85u && data[1] == 26u &&
-		  data[2] == KCONSOLE_ATTR_REVERSE && data[3] == KCONSOLE_INFO_RENDER);
-	ns_puts("drv: video info ");
-	ns_dec(data[0]);
-	ns_puts("x");
-	ns_dec(data[1]);
-	ns_puts("\r\n");
-	check("video-putc", answered(drv_call((unsigned char)video, KVIDEO_OP_PUTC, 'V', 0u, 0u), 0));
-	data[0] = 'o';
-	data[1] = 'k';
-	check("video-write", answered(drv_call((unsigned char)video, KVIDEO_OP_WRITE, 0u, 0u,
-						NS_WORD(NS_DIR_IN, 2u)), 2));
-	/* POINTER: HL = x, DE = y. */
-	check("video-pointer", answered(drv_call((unsigned char)video, KVIDEO_OP_POINTER, 20u, 10u, 0u), 0));
-	check("video-pointer-x-range", answered(drv_call((unsigned char)video, KVIDEO_OP_POINTER,
-							  20u, 600u, 0u), -KOS_EINVAL));
-	check("video-pointer-hide", answered(drv_call((unsigned char)video, KVIDEO_OP_POINTER, 0u,
-						       KVIDEO_POINTER_HIDE, 0u), 0));
+	check("video-epoch", answered(drv_call(video, KVIDEO_OP_EPOCH, 0, 0, 0), 0));
+	check("video-reset", answered(drv_call(video, KVIDEO_OP_RESET, 0, 0, 0), 0));
+	check("video-write-reserved", answered(drv_call(video, 1, 0, 0, 0), -KOS_EINVAL));
+	check("video-putc-reserved", answered(drv_call(video, 2, 0, 0, 0), -KOS_EINVAL));
+	check("video-render-reserved", answered(drv_call(video, 4, 0, 0, 0), -KOS_EINVAL));
+	check("video-info-reserved", answered(drv_call(video, 5, 0, 0, 0), -KOS_EINVAL));
+	check("video-pointer-reserved", answered(drv_call(video, 7, 0, 0, 0), -KOS_EINVAL));
+	ns_puts("drv: video hardware only\r\n");
 	check("video-direct-unheld", answered(drv_call((unsigned char)video, KVIDEO_OP_DIRECT_INFO,
 							0u, 0u, NS_WORD(NS_DIR_OUT, sizeof(struct kvideo_direct_info))), -KOS_EBUSY));
 	/* The exclusive hold: ACQUIRE, the holder's record and SUBSCRIBE, then
@@ -326,15 +314,13 @@ static void test_video(void)
 		check("video-direct-held", answered(result, 0) &&
 			  data[0] == KVIDEO_DIRECT_INFO_VERSION && data[4] == 128u &&
 			  data[6] == 0xA0u);
-		check("video-pointer-held", answered(drv_call((unsigned char)video, KVIDEO_OP_POINTER,
-							       20u, 10u, 0u), -KOS_EBUSY));
+		check("video-reset-held", answered(drv_call(video, KVIDEO_OP_RESET, 0, 0, 0), -KOS_EBUSY));
 		check("video-notify", notify(held, drv_handler) == 0);
 		check("video-unbind-held", unbind((unsigned char)held) == 0);
 	}
 	check("video-direct-released", answered(drv_call((unsigned char)video, KVIDEO_OP_DIRECT_INFO,
 							  0u, 0u, NS_WORD(NS_DIR_OUT, sizeof(struct kvideo_direct_info))), -KOS_EBUSY));
-	check("video-pointer-released", answered(drv_call((unsigned char)video, KVIDEO_OP_POINTER,
-							   20u, 10u, 0u), 0));
+	check("video-epoch-released", answered(drv_call(video, KVIDEO_OP_EPOCH, 0, 0, 0), 1));
 	ns_puts("drv: video hold released\r\n");
 	check("video-unbind", unbind((unsigned char)video) == 0);
 }

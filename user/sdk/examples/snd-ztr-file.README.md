@@ -2,7 +2,7 @@
 
 Build with `make snd-ztr-file` in the unpacked SDK examples directory.
 
-The stdio FILE and reader remain alive while foreground service refills tracker orders.
+The file handle and reader remain alive while foreground service refills tracker orders.
 
 Run `snd-ztr-file.exe /fs/night-market.ztr` on the card. Sound-source examples demonstrate 120 timer ticks and then stop; they are bounded examples, not full-song players. The note example demonstrates 88 ticks.
 

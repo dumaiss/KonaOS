@@ -2,6 +2,7 @@
  * syscall buffers, nested execution and SDCC banked-call arguments. */
 
 #include "kos.h"
+#include "../foreground.h"
 
 #define CHILD_PATH "/system/xmem_child.exe"
 
@@ -49,7 +50,7 @@ int xmem_far_entry(int handle, int arg)
 		return -1;
 	}
 	/* CODE views preserve the caller mapping across nested calls. */
-	status = run(CHILD_PATH, (const char *)arg);
+	status = foreground(CHILD_PATH, (const char *)arg);
 	return (int)(((unsigned int)checksum << 8) |
 		     (unsigned int)(status & 0xFF));
 }

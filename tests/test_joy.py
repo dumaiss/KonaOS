@@ -38,6 +38,7 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 
 import modpack  # noqa: E402
+from linked_entry import ChildCalls, LinkedProgram  # noqa: E402
 from maptools import evaluate, parse_asm_inc, parse_c_header  # noqa: E402
 from test_hwtest_sim import HwtestReplay, SHELL_PROMPT_NO_CARD  # noqa: E402
 
@@ -60,7 +61,6 @@ MODULES = os.path.join(ROOT, "build", "sys", "modules")
 JOY_MOD = os.path.join(MODULES, "joy.mod")
 PLAN = os.path.join(ROOT, "build", "konaos.checked.json")
 JOY_EXE = os.path.join(ROOT, "build", "sys", "user", "joy.exe")
-JOY_MAP = os.path.join(ROOT, "build", "sys", "user", "joy", "joy.map")
 
 FIRMWARE = os.environ.get("KOS_TEST_IOC_FIRMWARE", os.path.normpath(os.path.join(
     ROOT, "..", "Zephyr-80", "Code", "MCU", "IOController")))
@@ -109,13 +109,6 @@ def value(path, name):
     env = parse_c_header(path)
     return evaluate(env[name], env)
 
-
-def map_symbol(path, name):
-    for line in read(path).splitlines():
-        parts = line.split()
-        if len(parts) >= 2 and parts[1] == name:
-            return int(parts[0], 16)
-    raise AssertionError("%s has no %s" % (path, name))
 
 
 def expected_dirs(raw):
@@ -321,32 +314,15 @@ class TestJoyArtifacts(unittest.TestCase):
                 while "/" in path[1:]:
                     path = path.rsplit("/", 1)[0]
                     rows.add(path)
-        self.assertEqual(endpoints, 10)
+        self.assertEqual(endpoints, 9)
         self.assertLessEqual(endpoints + 1, value(IPC_LAYOUT_H, "IPC_EP_ROWS"))
-        self.assertEqual(len(rows), 14)
+        self.assertEqual(rows, {
+            "/input", "/input/joy", "/input/joy/0", "/input/joy/1",
+            "/input/keyboard", "/input/mouse", "/ioc", "/rtclock", "/serial",
+            "/serial/0", "/sound", "/timer", "/video",
+        })
         self.assertTrue({"/input/joy", "/input/joy/0", "/input/joy/1"} <= rows)
         self.assertLessEqual(len(rows), value(VFS_H, "VFS_NS_PUB_MAX"))
-
-
-class CallProbe:
-    """Every call of one function: T-states from entry to return."""
-
-    def __init__(self, entry):
-        self.entry = entry
-        self.costs = []
-        self.open = None
-
-    def __call__(self, z):
-        if self.open is None:
-            if z.pc == self.entry and (z.mapper.map_enable and z.mapper.dat_bank == 1):
-                self.open = (z.rd16(z.sp), z.sp + 2, z.mapper.entries[8],
-                             z.tstates)
-            return
-        ret, sp, bank, start = self.open
-        if z.pc == ret and z.sp == sp and (z.mapper.map_enable and z.mapper.dat_bank == 1) and \
-                z.mapper.entries[8] == bank:
-            self.costs.append(z.tstates - start)
-            self.open = None
 
 
 class TestJoyReplay(HwtestReplay):
@@ -360,29 +336,38 @@ class TestJoyReplay(HwtestReplay):
     def test_the_stage_reads_the_latches(self):
         z = self.start(card=False)
         latch = z.controller_latch
-        mark = map_symbol(JOY_MAP, "_stage_mark")
-        step = map_symbol(JOY_MAP, "_stage_step")
-        direct = CallProbe(map_symbol(JOY_MAP, "_joy_read"))
-        viacall = CallProbe(map_symbol(JOY_MAP, "_joy_read_call"))
+        program = LinkedProgram(JOY_EXE)
+        calls = ChildCalls(self, z, program)
+        step = program.address("_stage_step")
+        starts = {}
+        costs = {"_joy_read": [], "_joy_read_call": []}
         since = len(z.glyphs)
         z.hid.hid_queue.extend(b"joy stage\r")
         armed = False
         for index in range(BUDGET):
             self.feed(z)
-            if z.pc == mark and (z.mapper.map_enable and z.mapper.dat_bank == 1):
+            if calls.pending and (returned := calls.leave(z)):
+                name = returned[0]
+                if name in costs:
+                    costs[name].append(z.tstates - starts.pop(name))
+            if calls.enter(z, "_stage_mark"):
+                self.assertIn(z.rd(step), range(1, len(STEPS) + 1))
                 latch.latch[:] = STEPS[z.rd(step) - 1][0]
                 if not armed:
                     armed = True
                     latch.reads.clear()
             if armed:
-                direct(z)
-                viacall(z)
+                for name in costs:
+                    if calls.enter(z, name):
+                        starts[name] = z.tstates
             z.step()
             if index % 0x3FF == 0:
                 self.pump(z)
                 if "joy: stage done" in "".join(z.glyphs[since:]):
                     break
         trace = self.trace(z, since)
+        self.assertFalse(calls.pending)
+        self.assertFalse(starts)
         self.assertIn("joy: stage done", trace)
         self.assertNotIn("failed", trace)
         for line in STAGE_LINES:
@@ -396,13 +381,13 @@ class TestJoyReplay(HwtestReplay):
         # Each step read each pad twice (directly, then through the
         # driver): pad 0 at FCh, pad 1 at FFh, and no other port.
         self.assertEqual(latch.reads, [0xFC, 0xFC, 0xFF, 0xFF] * len(STEPS))
-        self.assertEqual(len(direct.costs), 2 * len(STEPS))
-        self.assertEqual(len(viacall.costs), 2 * len(STEPS))
+        self.assertEqual(len(costs["_joy_read"]), 2 * len(STEPS))
+        self.assertEqual(len(costs["_joy_read_call"]), 2 * len(STEPS))
         print("joy: joy_read %d T-states, joy_read_call %d T-states "
               "(means of %d)"
-              % (sum(direct.costs) // len(direct.costs),
-                 sum(viacall.costs) // len(viacall.costs),
-                 len(direct.costs)))
+              % (sum(costs["_joy_read"]) // len(costs["_joy_read"]),
+                 sum(costs["_joy_read_call"]) // len(costs["_joy_read_call"]),
+                 len(costs["_joy_read"])))
 
         # Back at the prompt, and the keyboard still types.
         self.run_to(z, SHELL_PROMPT_NO_CARD, since=since)

@@ -489,6 +489,13 @@ def unit_edges(modules, exact=False):
     for module in modules:
         for kind in ("code", "data", "const"):
             edges[(module.origin, kind)] = OrderedDict()
+        # An area-relative instruction operand can name local DATA
+        # without any symbol relocation. Treat the defining code as a
+        # user in both automatic private-data placement passes.
+        if (module.origin.startswith(PRIVATE_DATA_LIBS) and
+                module.code_size() and module.data_size()):
+            edges[(module.origin, "code")][(module.origin, "data")] = [
+                ("own DATA", "addr")]
         for symbol, kind, from_area in (module.exact_refs if exact
                                         else module.refs):
             target = owner.get(symbol)

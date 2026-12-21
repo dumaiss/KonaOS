@@ -2,7 +2,7 @@
 """Driver handler acceptance replay.
 
 Boots build-drv-selftest/konaos-drv-selftest.bin (systems/drv.json: SIO,
-IOC, HID, V9958, the serial console, timer, sound and JOY) with the
+IOC, HID, V9958, timer, sound and JOY, with SERIAL standard I/O) with the
 client tests/ns/drv.c as /system/drv.exe.  The client calls each converted
 driver handler with raw RST 20h channel calls and checks the result, the
 reply words and that carry is clear; this replay supplies the peers its
@@ -57,7 +57,7 @@ TRANSCRIPT = [
     "drv: sound released\r\n",
     "drv: hid text 3\r\n",
     "drv: hid mouse FD05\r\n",
-    "drv: video info 85x26\r\n",
+    "drv: video hardware only\r\n",
     "drv: video hold released\r\n",
 ]
 

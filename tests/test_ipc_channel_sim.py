@@ -694,7 +694,7 @@ class TestIpcChannel(unittest.TestCase):
             with self.subTest(args=args):
                 borrow(refused, **args)
                 mapping(6, SYSTEM[6], 0)
-        for guard in ("_ipc_irq_active", "_ipc_bulk_owner"):
+        for guard in ("_ipc_irq_active",):
             m.wr8(guard, 1)
             borrow(refused)
             m.wr8(guard, 0)

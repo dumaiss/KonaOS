@@ -439,7 +439,7 @@ REQUIRED_DIRS = (
     "kernel/romfs", "kernel/process",
     "kernel/vfs", "drivers/iocfat", "config",
     "drivers/sio", "drivers/ioc", "drivers/hid",
-    "drivers/v9958", "drivers/console", "drivers/runtime",
+    "drivers/v9958", "drivers/runtime",
     "drivers/timer", "drivers/sound", "drivers/joy", "drivers/include",
     "kernel/include", "formats/include",
     "abi", "abi/kos",
@@ -802,12 +802,8 @@ class TestProductionTestSeparation(unittest.TestCase):
                          ["hid.c", "hid.json", "hid_driver.h"])
         self.assertEqual(sorted(os.listdir(os.path.join(ROOT, "drivers", "v9958"))),
                          ["assets", "v9958.c", "v9958.json", "v9958_boot.c",
-                          "v9958_driver.h", "v9958_font.asm", "v9958_io.asm",
+                          "v9958_driver.h", "v9958_io.asm",
                           "v9958_proto.c"])
-        self.assertEqual(
-            sorted(os.listdir(os.path.join(ROOT, "drivers", "console"))),
-            ["console-serial.json", "console-v9958-hid.json",
-             "console_proto.c"])
         self.assertEqual(
             sorted(os.listdir(os.path.join(ROOT, "drivers", "timer"))),
             ["timer.c", "timer.json", "timer_boot.c", "timer_io.asm",
@@ -829,14 +825,11 @@ class TestProductionTestSeparation(unittest.TestCase):
 
     def test_driver_manifests_live_with_their_driver(self):
         # A driver owns its manifest in its own directory
-        # (drivers/<name>/<name>.json; the two console drivers share
-        # drivers/console/).
+        # (drivers/<name>/<name>.json).
         shipped = []
         for path in _walk("drivers", (".json",)):
             shipped.append(os.path.relpath(path, ROOT).replace(os.sep, "/"))
         self.assertEqual(sorted(shipped), [
-            "drivers/console/console-serial.json",
-            "drivers/console/console-v9958-hid.json",
             "drivers/hid/hid.json",
             "drivers/ioc/ioc.json",
             "drivers/iocfat/iocfat.json",

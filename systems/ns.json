@@ -3,7 +3,6 @@
   "name": "ns",
   "drivers": [
     "sio",
-    "console-serial",
     "ioc",
     "iocfat",
     "tests/ns/manifests/nsdev"
@@ -16,6 +15,7 @@
     "nschild.exe"
   ],
   "cflags": [
-    "-Itests/target/include"
+    "-Itests/target/include",
+    "-DKOS_SERIAL_STDIO=1"
   ]
 }

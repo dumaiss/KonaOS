@@ -1,16 +1,14 @@
 /* KonaOS versioned driver protocols (public ABI).
  *
  * A resident driver exports endpoints; a client reaches one with the
- * channel call of abi/kos/ipc.h (a bound handle, the operation and two
+ * channel call of kos/ipc.h (a bound handle, the operation and two
  * argument words in registers, and one optional buffer per call).  This
  * header is layer 3 of the ABI (architecture 6.1): the operation numbers,
  * the register and record layouts and the buffer conventions of the
  * device-facing drivers:
  *
- *   console   class 6, instance 0: buffered WRITE, READ, GETC, POLL
  *   HID       class 4, instance 0: translated text input
- *   video     class 2, instance 0: the seven VIDEO operations and
- *                                  the character-output path
+ *   video     class 2, instance 0: hardware access and custody
  *   serial    class 1, instance 0: SIO0/B character input and output
  *   IOC       class 5, instance 0: the command/reply lane, the bulk
  *                                  lanes and the semantic status word
@@ -25,10 +23,9 @@
  * serves `/fs`, and both answer through the same operation numbers.
  *
  * Every driver carries protocol version KOS_PROTOCOL_VERSION (the
- * endpoint's registered version).  Classes 1-5 are the device classes;
- * class 6 is the console driver, which is not a device class.
+ * endpoint's registered version).  Class 6 is reserved.
  *
- * Register conventions (the channel call, abi/kos/ipc.h): a call is
+ * Register conventions (the channel call, kos/ipc.h): a call is
  * B = the operation number below, C = the handle's object, DE and HL two
  * argument words, IY the buffer word (length, direction, forward) with IX
  * the buffer; the reply is HL = the signed result (negative = -errno), DE
@@ -48,8 +45,7 @@
  * (kos_copy_in, kos_copy_out and the other token services in
  * drivers/include/driver.h), so a driver never names a caller address.  A
  * request may be forwarded whole down a call chain (KOS_IPC_BUF_FORWARD):
- * one WRITE moves a whole transfer through the console and its output
- * driver in one call, and the IOC command exchange carries a whole request
+ * the IOC command exchange carries a whole request
  * and returns the whole reply in one call.
  *
  * Driver-to-driver data movement: drivers pass the *driver-domain*
@@ -73,7 +69,6 @@
 #define KOS_CLASS_BLOCK   3u /* reserved: the future block driver */
 #define KOS_CLASS_HID     4u
 #define KOS_CLASS_IOC     5u
-#define KOS_CLASS_CONSOLE 6u
 #define KOS_CLASS_FILE    7u /* the file driver: FILE objects and the
                               * filesystem-namespace provider behind /fs */
 #define KOS_CLASS_SOUND   9u  /* the sound card (type KOS_TYPE_SOUND) */
@@ -90,7 +85,7 @@
 /**
  * Common endpoint lifecycle operations.  The nucleus sends them as nucleus
  * calls in register form (caller A = 80h), never a client: C = the object,
- * no buffer.  A nonzero HL result is ignored for RELEASE.
+ * no buffer.  Only checked VIDEO yield reports a consumed failure to the caller.
  *
  *   SUBSCRIBE  DE = the subscription for NOTIFY on a channel naming the
  *              object; only to an endpoint that declares events.  DE = 0
@@ -99,76 +94,28 @@
  *              not other channels still name the object.  HL = 0 or a
  *              negative errno.
  *   ACQUIRE    DE = 0: the exclusive hold an exclusive bind takes once its
- *              channel row is reserved.  HL = 0 or -KOS_EBUSY.  Only one
+ *              channel row is reserved.  HL = 0 or -KOS_EBUSY, or -KOS_EIO on quarantined VIDEO.  Only one
  *              channel holds an object exclusively; ordinary channels
  *              coexist with the holder, and the device gates what only the
  *              holder may do.
  *   RELEASE    DE = 1 when an exclusive channel goes (the hold ends, other
  *              channels may remain); DE = 0 when the last channel naming
  *              the object goes, and for an object opened and never bound.
+ *              VIDEO uses DE = 2 only for checked drawing yield. A live
+ *              drawing tag is retired before dispatch. Failed cleanup
+ *              returns KOS_YIELD_LOST to the requester. Uncertain IRQ
+ *              cleanup or epoch exhaustion prohibits further acquisition.
+ *              The unpublished guard only accepts final RELEASE DE = 0.
  */
 #define KOS_OP_SUBSCRIBE 0xFDu
 #define KOS_OP_ACQUIRE 0xFEu
 #define KOS_OP_RELEASE 0xFFu
 
-/* --- console driver (class KOS_CLASS_CONSOLE) ---------------------------
- *
- * The console composes the boot's input and output drivers (HID or SIO
- * input, V9958 or SIO output, chosen by the build) behind one endpoint.
- * It is the endpoint the SDK console stubs and the
- * monitor use; the early console and the panic path do not depend on it.
- *
- *   KCONSOLE_OP_WRITE (0)  IN buffer: the bytes to write.  Returns the
- *                          bytes written (0..length).
- *   KCONSOLE_OP_READ  (1)  OUT buffer: up to its length.  Non-blocking
- *                          drain: returns the bytes transferred, 0 when
- *                          nothing is pending.
- *   KCONSOLE_OP_GETC  (2)  returns the driver byte/status; the console
- *                          direct helper narrows high-bit bytes to int8,
- *                          so use READ for unambiguous bytes0..255.
- *   KCONSOLE_OP_POLL  (3)  returns 1 when input is pending, else 0.
- *   KCONSOLE_OP_PUTC  (4)  E = byte: one output byte, no buffer;
- *                          returns the count (1) or a negative error.
- *                          The buffer-free single-byte form; SDK putchar
- *                          instead appends to its buffered WRITE path.
- *   KCONSOLE_OP_RESET (5) attempts output reset and bounded HID flushing.
- *                          Rescue ownership/tee are retained; while SERIAL
- *                          owns input the HID queue remains. Continuous input
- *                          can exceed the bounded flush, so no empty-queue
- *                          guarantee follows. Returns backend result.
- *   KCONSOLE_OP_RENDER (6) IN buffer: one kos/console_render.h command
- *                          stream (the whole buffer), bounded by the
- *                          reported grid; returns its byte length or a
- *                          negative error.
- *   KCONSOLE_OP_INFO  (7)  OUT buffer of at least KCONSOLE_INFO_SIZE
- *                          bytes: receives a struct kconsole_info
- *                          (kos/console_render.h), the text grid and what
- *                          the console supports.  Returns 0.
- *
- * The console forwards each operation whole to the driver its build
- * selected: the registers unchanged and the caller's buffer as a forward
- * (KOS_IPC_BUF_FORWARD) of its own request.
- *
- * The grid is the console's, not an ABI constant: a program asks.  The
- * attribute bits are the `attr` values a render record may use (bit 0
- * reverse); INVERT is the normal/reverse exchange only.
- */
-#define KCONSOLE_OP_WRITE 0u
-#define KCONSOLE_OP_READ  1u
-#define KCONSOLE_OP_GETC  2u
-#define KCONSOLE_OP_POLL  3u
-#define KCONSOLE_OP_PUTC  4u
-#define KCONSOLE_OP_RESET 5u
-#define KCONSOLE_OP_RENDER 6u
-#define KCONSOLE_OP_INFO  7u
-
-/* The INFO record, struct kconsole_info, is kos/console_render.h's. */
-
 /* --- HID input driver (class KOS_CLASS_HID) -----------------------------
  *
  * Translated text input from the IOC-attached keyboard: the fetch-on-
  * doorbell engine and its local ring, with the SIO fallback supplied by
- * the console composition, not by this driver.
+ * the SDK, not by this driver.
  *
  *   KHID_OP_READ_TEXT (0)  OUT buffer: up to its length.  Returns the
  *                          bytes transferred (0 when the ring is
@@ -177,7 +124,7 @@
  *                          delivered one, else 0.
  *   KHID_OP_GETC      (2)  returns one byte (0..255) or -KOS_EAGAIN.
  *   KHID_OP_READY     (3)  returns 1 when the engine's IOC dependency is
- *                          present and its link is up, else 0.  It is a
+ *                          present, else 0. It does not test the link.  It is a
  *                          status report: the console is chosen by the
  *                          build and does not probe it.
  */
@@ -246,7 +193,7 @@
 /* --- video driver (class KOS_CLASS_VIDEO) -------------------------------
  *
  * The V9958 driver: the seven VIDEO operations (KVIDEO_CTRL_WRITE
- * .. KVIDEO_RESET) and the character-output path the console composes.
+ * .. KVIDEO_RESET) and exclusive drawing custody.
  * A directly attached video chip implements "write control/register
  * bytes", "write VRAM data bytes", "write palette bytes", "write
  * indirect-register bytes", "present" and "reset"; it does not implement
@@ -256,17 +203,7 @@
  *                        operations take their payload as an IN buffer
  *                        (the whole buffer, nonempty).  PRESENT and RESET
  *                        take no buffer.  Returns 0 or a negative error.
- *   KVIDEO_OP_WRITE (1)  IN buffer: feeds the bytes to the terminal parser
- *                        and returns the bytes consumed.
- *   KVIDEO_OP_PUTC  (2)  E = byte: one terminal byte; returns 0.
- *   KVIDEO_OP_RESET (3) invokes display reset with retained font/expansion
- *                        mappings; it hides pointer and rebuilds console state.
- *                        No asset reload or transaction rollback is promised.
- *                        Returns0 or negative error.
- *   KVIDEO_OP_RENDER (4) IN buffer: the console render stream, forwarded
- *                        unchanged by the V9958 console composition.
- *   KVIDEO_OP_INFO  (5)  OUT buffer: receives the terminal's struct
- *                        kconsole_info (KCONSOLE_OP_INFO above).
+ *   KVIDEO_OP_RESET (3) selects a safe display and command status source.
  *   KVIDEO_OP_DIRECT_INFO (6) OUT buffer: receives a struct
  *                        kvideo_direct_info (kos/kvideo.h): the
  *                        backend, the capability flags and the ports the
@@ -274,32 +211,24 @@
  *                        drive the hardware directly.  Served only to
  *                        the exclusive holder; any other caller gets
  *                        -KOS_EBUSY.  Returns 0.
- *   KVIDEO_OP_POINTER (7) no buffer: the pointer sprite over the
- *                        terminal.  HL = x (0..509), DE = y (0..207),
- *                        the pixel of the 510 x 208 text area under the
- *                        arrow's top-left hot spot; HL =
- *                        KVIDEO_POINTER_HIDE hides it (DE is then
- *                        ignored).  Out of range is
- *                        -KOS_EINVAL; while a program holds the object
- *                        exclusively, -KOS_EBUSY and no port is touched.
- *                        Served on any handle.  The pointer stays at its
- *                        screen pixel when the terminal scrolls; console
- *                        drawing keeps it visible; KVIDEO_OP_RESET and
- *                        KVIDEO_RESET hide it.  Returns 0.
+ *   KVIDEO_OP_EPOCH (8) returns the nonnegative display generation,
+ *   or -KOS_EIO after uncertain cleanup or exhaustion. Each destructive
+ *   exclusive close or final abandoned yield increments it without wrap.
+ *   A guarded quiescent yield keeps the bitmap and generation. While
+ *   yielded, resets and native sends are busy.
+ *   Direct sends and resets also refuse during an exclusive hold.
  *
- * KVIDEO_RESET and KVIDEO_OP_RESET share the reset chain. Font/expansion
- * mappings are retained; reset does not reload assets from ROMFS.
+ * KVIDEO_RESET and KVIDEO_OP_RESET share the safe hardware reset.
+ * Operations 1, 2, 4, 5 and 7 are reserved and never carry text.
  */
-#define KVIDEO_OP_SEND  0u
-#define KVIDEO_OP_WRITE 1u
-#define KVIDEO_OP_PUTC  2u
+#define KVIDEO_OP_SEND 0u
 #define KVIDEO_OP_RESET 3u
-#define KVIDEO_OP_RENDER 4u
-#define KVIDEO_OP_INFO  5u
 #define KVIDEO_OP_DIRECT_INFO 6u
-#define KVIDEO_OP_POINTER 7u
-
-#define KVIDEO_POINTER_HIDE 0xFFFFu /* KVIDEO_OP_POINTER HL: hide        */
+#define KVIDEO_OP_EPOCH 8u
+#define KVIDEO_EPOCH_MAX 32767
+#define KVIDEO_DRAW_OBJECT  2u /* unpublished exclusive row */
+#define KVIDEO_GUARD_OBJECT 1u /* unpublished lifetime row, no channel ops */
+#define KVIDEO_RELEASE_YIELD 2u /* nucleus RELEASE DE for checked yield */
 
 /* The VIDEO operations (the KVIDEO_OP_SEND argument; exact values,
  * not Virtual Drip packet numbers). */
@@ -345,6 +274,18 @@
 #define KSIO_OP_GETC  3u
 #define KSIO_OP_READ  4u
 #define KSIO_OP_INFO  5u
+
+/* Foreground rescue state, available during exclusive port use. GET returns
+ * the word. SET takes DE and returns zero or -KOS_EINVAL (reserved high
+ * bits or prefix 3) without mutation on refusal. No port or queue access. */
+#define KSIO_OP_RESCUE_GET 8u
+#define KSIO_OP_RESCUE_SET 9u
+#define KSIO_RESCUE_PREFIX 0x0003u /* 0..2 consecutive ESC bytes */
+#define KSIO_RESCUE_OWNER  0x0004u /* serial owns input */
+#define KSIO_RESCUE_TEE    0x0008u /* mirror output */
+#define KSIO_RESCUE_HELD   0x0010u /* held byte valid */
+#define KSIO_RESCUE_SHIFT  5u      /* held byte in bits 5..12 */
+#define KSIO_RESCUE_MASK   0x1fffu
 #define KSIO_INFO_FLAGS 0u /* INFO record offset: KSIO_CAP_* flags       */
 #define KSIO_INFO_DATA  1u /* INFO record offset: the data port          */
 #define KSIO_INFO_CTRL  2u /* INFO record offset: the control port       */
@@ -426,7 +367,7 @@
  *                            a negative KIOC_E*.
  *
  *   KIOC_OP_RT_CLOCK    (7)  DE = rate in Hz (KOS_RT_RATE_MIN..
- *                            KOS_RT_RATE_MAX, abi/kos/rt.h), or 0 to
+ *                            KOS_RT_RATE_MAX, kos/rt.h), or 0 to
  *                            stop; L = the lane gap in microseconds, 0 for
  *                            KIOC_RT_GAP_US; H = guard microseconds, 0 for
  *                            KIOC_RT_GUARD_US.  Starts the
@@ -458,6 +399,8 @@
 #define KIOC_OP_READY      5u
 #define KIOC_OP_COMMAND_READ 6u
 #define KIOC_OP_RT_CLOCK   7u
+/* One PING. Returns the firmware byte or a negative transport/format error. */
+#define KIOC_OP_FIRMWARE   8u
 /* `/dev/rtclock`: the IOC endpoint's object 1, bound exclusively to own
  * the RT clock. */
 #define KIOC_RT_OBJECT     1u
@@ -546,7 +489,7 @@
  *                      with the new position in reply DE (low) and BC
  *                      (high).
  *   KFILE_OP_META (3)  OUT buffer of at least 16 bytes: receives a packed
- *                      `struct kfs_stat` (abi/kos/fs.h).
+ *                      `struct kfs_stat` (kos/fs.h).
  *   KFILE_OP_SYNC (4)  flushes the instance.
  *   KFILE_OP_PHASES (5) measurement-only fetch: DE = the
  *                      KFILE_PHASE_CTL_* bits; an OUT buffer receives a

@@ -9,7 +9,7 @@
 #include "kos_internal.h"
 
 /**
- * Return0 for NULL/empty raw tail, its length up to125, or FFFFh when longer.
+ * Return0 for NULL/empty raw tail, its length up to123, or FFFFh when longer.
  * Readable NUL-terminated input is borrowed; does not parse quoting.
  */
 static unsigned int exeec_tail_len(const char *args)
@@ -51,22 +51,56 @@ static unsigned int exeec_path_len(const char *path)
 	return n;
 }
 
+/** Consume all bytes, including malformed invitations. These disjoint
+ * low spans are private to the process and never double as gate scratch. */
+unsigned char kos_exec_take(struct kos_invitation *invitation)
+{
+	*invitation = *(const struct kos_invitation *)KOS_EXEC_IN;
+	memset((void *)KOS_EXEC_IN, 0, KOS_EXEC_BYTES);
+	return invitation->version;
+}
+
 /**
- *  Validate path1..127 and optional raw tail<=125, else EINVAL.
- * @see user/sdk/include/kos/process.h for caller contract.
+ * Implementation walkthrough:
+ * 1. Clear the outgoing slot before any possible refusal.
+ * 2. Stage an optional private copy for this one synchronous request.
+ * 3. Retire the copy on both return paths before the next launch.
  */
-int run(const char *path, const char *args)
+static int exec_launch(const char *path, const char *args,
+		       const struct kos_invitation *invitation, unsigned char flush)
 {
 	unsigned int n = exeec_path_len(path);
 	unsigned int an = exeec_tail_len(args);
-	if (n == 0xFFFFu || an == 0xFFFFu) {
-		return -KOS_EINVAL;
-	}
+	int result;
 
-	(void)console_flush();
+	/* Phase 1: invalid lengths never leave a live invitation. */
+	kos_exec_ran = 0u;
+	memset((void *)KOS_EXEC_OUT, 0, KOS_EXEC_BYTES);
+	if (n == 0xFFFFu || an == 0xFFFFu) return -KOS_EINVAL;
+
+	/* Phase 2: EXEC copies OUT to a distinct child IN. */
+	if (flush && kos_output_flush) (void)kos_output_flush();
+	if (invitation) *(struct kos_invitation *)KOS_EXEC_OUT = *invitation;
 	kos_scratch.exec.path = (unsigned int)path;
 	kos_scratch.exec.length = n;
 	kos_scratch.exec.args = (unsigned int)args;
 	kos_scratch.exec.args_length = an;
-	return kos_syscall(KOS_SYSCALL_EXEC, &kos_scratch.exec);
+	result = kos_exec_gate();
+
+	/* Phase 3: the suspended caller retains its own expectation. */
+	memset((void *)KOS_EXEC_OUT, 0, KOS_EXEC_BYTES);
+	return result;
+}
+
+/** Send an optional invitation after the caller has quiesced its clients. */
+int kos_exec_launch(const char *path, const char *args,
+		    const struct kos_invitation *invitation)
+{
+	return exec_launch(path, args, invitation, 0u);
+}
+
+/** Ordinary launches flush only a registered writer. */
+int run(const char *path, const char *args)
+{
+	return exec_launch(path, args, (const struct kos_invitation *)0, 1u);
 }

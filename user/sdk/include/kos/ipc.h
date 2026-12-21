@@ -14,6 +14,7 @@
 
 #include "kos/types.h"
 #include "kos/object.h"
+#include "kos/protocol.h"
 /* The buffer word, its directions and the caller-identity values live in
  * the ABI header of the same name (the ABI's kos/ipc.h): this SDK header
  * only adds the client side, so it includes it. */
@@ -89,6 +90,21 @@ int kos_call(unsigned char handle, struct kos_msg *msg);
  * pointer is nonnull. Caller owns resulting handle until unbind/exit.
  */
 int bind(const char *path, unsigned int flags, unsigned char *type);
+
+/**
+ * Operate on an owned live channel without resolving a path. Serialized,
+ * uses the low BIND scratch. Invalid tags, kinds or operations give -EINVAL.
+ * KOS_CHANNEL_TYPE returns a KOS_TYPE_* value without provider traffic.
+ * KOS_VIDEO_GUARD takes an ordinary VIDEO row and returns an unpublished
+ * lifetime tag for unbind or exit. Duplicate gives -EBUSY, full table
+ * -EMFILE. It grants neither drawing nor event rights.
+ * KOS_VIDEO_YIELD requires the exclusive VIDEO tag and a live guard.
+ * Stop drawing and finish all CPU transfers first. Do not subscribe to
+ * frame events. Zero preserves pixels. KOS_YIELD_LOST reports failed
+ * preservation. Both consume the drawing tag. A negative refusal leaves
+ * any live tag untouched. Check the provider epoch after reacquisition.
+ */
+int channel_control(unsigned char handle, unsigned char operation);
 
 /**
  * Stage8-bit handle in shared low-data block and return raw carried error or0.

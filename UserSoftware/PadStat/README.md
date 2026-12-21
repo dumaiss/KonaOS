@@ -54,7 +54,7 @@ Fields, in order: devices, mounts, unmounts, last device address and
 VID:PID, last HID address and protocol, keyboard address and speed, then
 each pad's address and report count.
 
-`/m` reads the mouse the way KonaOS will, through `CMD_HID_MOUSE` every
+`/m` uses mouse_read on /dev/input/mouse every
 100 ms. Each read returns and clears the motion, wheel and button presses
 since the one before, so a line appears only when something happened; it
 shows the flags (bit 0 a second HID interface is mounted, bit 1 its reports

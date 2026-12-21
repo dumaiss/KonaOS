@@ -91,10 +91,17 @@ def apps():
                                          (98 + row) * 256 + 136])
                         for row in range(16)) == g7_payload
 
+    def bars_shown(z, _text):
+        return z.vdp.regs[1] == 0x40 and any(
+            cmd.get("fill") == (20, 40, 40, 8, 0x99)
+            for cmd in z.vdp.commands)
+
     def ke_saved(z):
         assert bytes(z.hid.fs2_files[("ALPHA.TXT",)]) == b"Xalpha\n"
 
     return [
+        App("GfxDemo", "gfxdemo", "/fs/gfxdemo.exe",
+            bars_shown, keys=b" ", after="gfxdemo: done"),
         App("KonaEdit", "kedit", "/fs/kedit.exe /fs/ALPHA.TXT", r"alpha",
             files={"ALPHA.TXT": b"alpha\n"}, keys=b"X", after=r"Xalpha",
             leave=F2 + F10, where="screen", check=ke_saved),
@@ -240,6 +247,11 @@ class Launch(unittest.TestCase):
         self.wait(z, r"/\n?> $", start, "trace", "return to the prompt")
         self.assertNotIn("built for another board",
                          self.seen(z, start, "trace"))
+        if app.exe == "pview":
+            self.assertIn("pview: done", self.seen(z, start, "trace"))
+        if app.exe == "sntview":
+            self.assertRegex(self.seen(z, start, "trace"),
+                             r"sntview: underruns \d+, overruns \d+, missed ticks \d+")
         if app.check:
             app.check(z)
 

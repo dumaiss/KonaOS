@@ -75,6 +75,20 @@ def module(name, areas, symbols, words=()):
 
 
 
+class TestPrivateDataUsers(unittest.TestCase):
+    def test_split_gfx_users_keep_local_area_operands_visible(self):
+        gfx = module("gfx_console", [("_CODE", 4, [0x3a, 0, 0, 0xc9]),
+                                     ("_DATA", 4, [])],
+                     [("_screen_origin", 1)], [(0, 1, 1)])
+        gfx.origin = "libgfx.lib(gfx_console.rel)"
+        client = module("session", [("_CODE", 4, [0x3a, 0, 0, 0xc9])],
+                        [("_screen_origin", None)], [(0, 1, "_screen_origin")])
+        edges = exeplace.unit_edges([gfx, client], exact=True)
+        users = {source for source, targets in edges.items()
+                 if (gfx.origin, "data") in targets}
+        self.assertEqual(users, {(gfx.origin, "code"), (client.origin, "code")})
+
+
 def caller(name, size, targets):
     """A module whose code calls each symbol of `targets` once."""
     code = [0xCD, 0, 0] * len(targets)

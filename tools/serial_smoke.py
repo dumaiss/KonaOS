@@ -1,19 +1,17 @@
 #!/usr/bin/env python3
 """KonaOS physical-hardware serial capture and marker-based smoke checker.
 
-Normal mode accepts an intact early banner after a quiet window with no fatal
+Normal mode accepts the early banner and driver-ready line after a quiet window with no fatal
 marker, or the stronger serial console/monitor markers. Console-serial mode sends
-AA55 host synchronization until banner arrival, then types r and requires the
+AA55 host synchronization until banner arrival, then types monitor and r and requires the
 fixed system row. Filesystem mode requires child/parent PASS and monitor prompt;
 hwtest matches staged verdict/card markers; shell drives its fixed echo-paced
 session and checks row/relaunch markers.
 
-The implemented modes are normal, console-serial, fs, hwtest and shell. Only
-console-serial sends host synchronization. Capture reopens a dropped USB bridge
+The implemented modes are normal, console-serial, fs, hwtest and shell. Both
+console-serial and shell send host synchronization. Capture reopens a dropped USB bridge
 path while retaining transcript and handshake state; operator reset and correct
-image/wiring remain prerequisites. This tool does not flash ROM. Fixed diagnostic
-strings contain additional monitor-era guidance; docs/development.md owns the
-current operator workflow.
+image/wiring remain prerequisites. This tool does not flash ROM. See docs/development.md for the operator workflow.
 
 Use --port or KOS_SERIAL_PORT, default 115200 8N1. Return 0 for the selected
 transcript predicate, 1 for mismatch/incomplete capture, 2 for missing pyserial or
@@ -32,16 +30,12 @@ BANNER = (
     b"kernel entry: OK\r\n"
     b"serial: OK\r\n"
 )
-CONSOLE_DRIVER_OK = b"console: driver OK\r\n"
+DRIVERS_READY = b"drivers: ready\r\n"
 
 MONITOR_PROMPT = b"Z80> "
 MONITOR_BANNER = b"KonaOS monitor"
 
-# A failed console bind/unbound marker is fatal. Normal mode otherwise accepts
-# an intact early banner plus quiet window or stronger serial monitor markers;
-# module-unavailable markers are checked separately below.
-PRODUCTION_CONSOLE_FAIL = (b"console: unbound\r\n",
-                           b"console: driver failed\r\n")
+DRIVER_FAILURES = (b"drivers: startup failed\r\n",)
 # A failed optional boot module prints "<name>: unavailable 0x<code>"; the
 # production boot set must be complete, so this is a failure in the
 # banner-only contract too.
@@ -56,23 +50,24 @@ CONSOLE_SERIAL_SYSINFO = \
 
 
 def _serial_result(data):
-    """Return whether borrowed transcript bytes contain console-serial required markers.
-
-    Reject PANIC/console-failure substrings; require banner, driver, monitor/prompt
-    and exact historical system row. Marker membership is not general ordering
-    validation and no bytes/state are changed."""
-    if b"PANIC" in data or any(marker in data
-                               for marker in PRODUCTION_CONSOLE_FAIL):
+    """Require the serial shell, monitor prompt and fresh system row in order."""
+    if _production_failure(data):
         return False
-    return (BANNER in data and CONSOLE_DRIVER_OK in data and
-            MONITOR_BANNER in data and MONITOR_PROMPT in data and
-            CONSOLE_SERIAL_SYSINFO in data)
+    at = 0
+    for markers in ((BANNER,), (DRIVERS_READY,), SHELL_PROMPTS,
+                    (MONITOR_BANNER,), (MONITOR_PROMPT,), (CONSOLE_SERIAL_SYSINFO,)):
+        ends = [data.index(marker, at) + len(marker) for marker in markers
+                if marker in data[at:]]
+        if not ends:
+            return False
+        at = min(ends)
+    return True
 
 
 def _production_failure(data):
     """Return whether transcript contains PANIC, console-failure or module-unavailable marker."""
     return (b"PANIC" in data
-            or any(marker in data for marker in PRODUCTION_CONSOLE_FAIL)
+            or any(marker in data for marker in DRIVER_FAILURES)
             or MODULE_UNAVAILABLE in data)
 
 
@@ -81,20 +76,20 @@ def _production_strong(data):
 
     No general relative ordering/count validation, mutation or I/O."""
     return all(needle in data for needle in
-               (BANNER, CONSOLE_DRIVER_OK, MONITOR_BANNER, MONITOR_PROMPT))
+               (BANNER, DRIVERS_READY, MONITOR_BANNER, MONITOR_PROMPT))
 
 
 def _production_result(data, quiet_elapsed):
     """Return production transcript acceptance for data and quiet_elapsed boolean.
 
     Reject failure markers first; accept strong console/monitor markers immediately,
-    otherwise require contiguous BANNER and elapsed quiet flag. This proves captured
+    otherwise require BANNER, DRIVERS_READY and elapsed quiet flag. This proves captured
     markers only, not video/HID/whole-system operation. No mutation."""
     if _production_failure(data):
         return False
     if _production_strong(data):
         return True
-    return BANNER in data and quiet_elapsed
+    return BANNER in data and DRIVERS_READY in data and quiet_elapsed
 
 
 # Host sync the smoke image waits for before the banner (bench quirk: the
@@ -103,13 +98,6 @@ def _production_result(data, quiet_elapsed):
 # KOS_SMOKE_HOST_SYNC_FIRST/SECOND in platform/zephyr80/public/
 # hardware.{h,inc}).
 IOC_HOST_SYNC = b"\xaa\x55"
-
-
-
-
-
-
-
 
 
 # The filesystem outcome image: the production
@@ -133,15 +121,17 @@ def _fs_image_result(data):
     if (FS_IMAGE_FAIL in data or b"PANIC" in data or
             b"fs-child: FAIL" in data or FS_CHILD_PASS not in data):
         return False
-    return (BANNER in data and FS_IMAGE_PASS in data and
-            FS_IMAGE_MONITOR in data)
+    return (not _production_failure(data) and BANNER in data and
+            DRIVERS_READY in data and FS_IMAGE_PASS in data and
+            data.index(FS_CHILD_PASS) < data.index(FS_IMAGE_PASS) <
+            data.rfind(FS_IMAGE_MONITOR))
 
 
 # --- the production hardware exerciser -----------------------------------------
 # `hwtest` at the shell on the production image.  The console is the
-# V9958/HID build there, so the typed bytes reach the shell's console
-# through the MCU's input queue and the runner mirrors its lines to this
-# lane - the tool therefore reads the stage lines and the verdict here.
+# local display route. Three ESC bytes transfer input to SERIAL and tee
+# output to it. The command then follows the shell echo on this lane.
+HW_RESCUE = b"\x1b" * 3
 HW_COMMAND = b"hwtest\r"
 HW_TIMEOUT = 120.0
 HW_BEGIN = b"hwtest: begin\r\n"
@@ -162,7 +152,7 @@ HW_CARD_STATES = (
 HW_FAIL = b"hwtest: 4/4 FAIL"
 
 # The quiet window after the boot banner before the command goes in: the
-# monitor's launcher, console driver and poll loop all run behind the
+# shell's launcher, SDK console and poll loop all run behind the
 # banner, which the early console prints first.
 HW_SETTLE = 1.5
 
@@ -212,20 +202,25 @@ SHELL_STEPS = (
 )
 
 
+MONITOR_STEPS = (("monitor", (MONITOR_PROMPT,)),
+                 ("r", (CONSOLE_SERIAL_SYSINFO,)))
+
+
 def _shell_result(data):
     """Return whether captured shell session marker requirements hold.
 
     Reject PANIC/command-not-found, require exit and a later prompt mark, banner/
-    driver and one alternative row for every fixed step. hwtest FAIL is an allowed
-    step alternative in this predicate; no full semantic/verdict validation. No mutation."""
-    if b"PANIC" in data or b"command not found" in data:
+    drivers and a successful exerciser result. FAIL ends the row wait but
+    disqualifies the complete transcript."""
+    if (_production_failure(data) or b"command not found" in data or
+            b" FAIL" in data or HW_SUMMARY not in data):
         return False
     if data.rfind(SHELL_EXIT) < 0:
         return False
     # The restarted shell prints a fresh prompt behind the relaunch line.
-    if data.rfind(SHELL_PROMPT_MARK) < data.rindex(SHELL_EXIT):
+    if not any(prompt in data[data.rindex(SHELL_EXIT):] for prompt in SHELL_PROMPTS):
         return False
-    return (BANNER in data and CONSOLE_DRIVER_OK in data and
+    return (BANNER in data and DRIVERS_READY in data and
             all(any(row in data for row in rows)
                 for _line, rows in SHELL_STEPS))
 
@@ -233,7 +228,7 @@ def _shell_result(data):
 class ShellSession:
     """Mutable echo-paced shell-session driver borrowing links/transcripts per step.
 
-    index selects SHELL_STEPS; state is WAIT_PROMPT/TYPING/WAIT_ROW/DONE. next and
+    index selects self.steps; state is WAIT_PROMPT/TYPING/WAIT_ROW/DONE. next and
     outstanding track byte indices; mark delimits fresh echo/row data. deadline,
     row_at use caller monotonic seconds; restarts limits line retries. Constructor
     owns no link and DONE can mean completion or exhausted retries. No concurrency
@@ -249,10 +244,11 @@ class ShellSession:
     WAIT_ROW = 2
     DONE = 3
 
-    def __init__(self):
+    def __init__(self, steps=SHELL_STEPS):
         """Initialize first-step wait/pacing/retry state; no link/file effects."""
+        self.steps = steps
         self.index = 0
-        self.state = self.WAIT_PROMPT if SHELL_STEPS else self.DONE
+        self.state = self.WAIT_PROMPT if self.steps else self.DONE
         self.next = 0
         self.outstanding = -1
         self.mark = 0
@@ -267,22 +263,24 @@ class ShellSession:
 
     def _line(self):
         """Return current configured command text; invalid index raises IndexError."""
-        return SHELL_STEPS[self.index][0]
+        return self.steps[self.index][0]
 
     def _write(self, link, payload, data, now):
         """Write/flush payload to borrowed link and mark expected echo after success.
 
         data is current transcript for its byte length; now is monotonic seconds. Catch
-        all Exception and return None without updating state (partial writes can occur).
-        Ignore short counts; on success capture next/mark/deadline. No link closure."""
+        all Exception and reject short writes without updating state.
+        Return a success flag; on success capture next/mark/deadline. No link closure."""
         try:
-            link.write(payload)
+            if link.write(payload) != len(payload):
+                return False
             link.flush()
         except Exception:
-            return
+            return False
         self.outstanding = self.next
         self.mark = len(data)
         self.deadline = now + self.ECHO_DEADLINE
+        return True
 
     def _begin(self, now, restarts):
         """Reset current line's typing state using now seconds and restarts count.
@@ -292,6 +290,7 @@ class ShellSession:
         self.outstanding = -1
         self.deadline = now + self.PACE
         self.restarts = restarts
+        self.flushed = False
         self.row_at = now + self.ROW_DEADLINE
         self.state = self.TYPING
 
@@ -319,9 +318,9 @@ class ShellSession:
         # Phase 2: Require a fresh step row or restart under bounded deadlines.
         if self.state == self.WAIT_ROW:
             if any(row in data[self.mark:]
-                   for row in SHELL_STEPS[self.index][1]):
+                   for row in self.steps[self.index][1]):
                 self.index += 1
-                if self.index >= len(SHELL_STEPS):
+                if self.index >= len(self.steps):
                     self.state = self.DONE
                     return "the session completed"
                 self._begin(now, 0)
@@ -342,16 +341,22 @@ class ShellSession:
         if self.outstanding < 0:
             if now < self.deadline:
                 return None
-            if self.next == 0 and self.restarts != 0:
-                self._write(link, b"\r", data, now)
-                self.state = self.WAIT_ROW
-                self.row_at = now + self.ROW_DEADLINE
+            if self.next == 0 and self.restarts != 0 and not self.flushed:
+                if not self._write(link, b"\r", data, now):
+                    return None
+                self.flushed = True
+                self.outstanding = -1
+                self.deadline = now + self.PACE
                 return "flushed a partial line before retyping it"
-            self._write(link, line[self.next:self.next + 1], data, now)
+            if not self._write(link, line[self.next:self.next + 1], data, now):
+                return None
             if self.next == 0:
                 return "typed %r at the shell prompt" % self._line()
             return None
         if line[self.outstanding] in data[self.mark:]:
+            if self.outstanding + 1 == len(line):
+                if not self._write(link, b"\r", data, now):
+                    return None
             self.next = self.outstanding + 1
             self.outstanding = -1
             self.deadline = now + self.PACE
@@ -392,14 +397,17 @@ class HwtestCommand:
         self.restarts = 0
         self.done = False
         self.gave_up = False
+        self.rescued = False
+        self.flushed = False
 
     def _write(self, link, payload, data_len, now):
         """Write/flush payload and capture echo state using data_len/now after success.
 
-        Borrow link; suppress Exception, ignore short count. Partial bytes can precede
+        Borrow link; suppress Exception and reject short writes. Partial bytes can precede
         failure with no state update. Return None; caller retains close ownership."""
         try:
-            link.write(payload)
+            if link.write(payload) != len(payload):
+                return
             link.flush()
         except Exception:
             return
@@ -415,6 +423,7 @@ class HwtestCommand:
         self.deadline = 0.0
         self.ack_at = 0.0
         self.restarts += 1
+        self.flushed = False
 
     def step(self, link, data, now):
         """Return action note or None while advancing HW_COMMAND handshake.
@@ -425,6 +434,16 @@ class HwtestCommand:
         next remains zero, so repeated flushes can occur until other state changes.
         Mutates state/writes link, suppressing _write errors; no hardware stage proof."""
         if self.gave_up:
+            return None
+        if not self.rescued:
+            if DRIVERS_READY not in data:
+                return None
+            self._write(link, HW_RESCUE, len(data), now)
+            if self.outstanding == 0:
+                self.rescued = True
+                self.outstanding = -1
+                self.deadline = now + self.PACE
+                return "requested SERIAL input at the local shell"
             return None
         if self.done:
             if HW_BEGIN in data or now < self.ack_at + self.BEGIN_DEADLINE:
@@ -439,15 +458,18 @@ class HwtestCommand:
         if self.outstanding < 0:
             if now < self.deadline:
                 return None  # pacing (or the flush CR before a restart)
-            if self.next == 0 and self.restarts != 0:
+            if self.next == 0 and self.restarts != 0 and not self.flushed:
                 self._write(link, b"\r", len(data), now)
+                if self.outstanding < 0:
+                    return None
+                self.flushed = True
                 self.outstanding = -1
                 self.deadline = now + self.PACE
                 return "flushed a partial line before restarting"
             self._write(link, HW_COMMAND[self.next:self.next + 1], len(data),
                         now)
             if self.next == 0:
-                return "typed %r at the monitor prompt" % HW_COMMAND
+                return "typed %r at the shell prompt" % HW_COMMAND
             return None
         if HW_COMMAND[self.outstanding] in data[self.mark:]:
             self.next = self.outstanding + 1
@@ -456,7 +478,7 @@ class HwtestCommand:
             if self.next >= len(HW_COMMAND):
                 self.done = True
                 self.ack_at = now
-                return "the monitor acknowledged the command"
+                return "the shell acknowledged the command"
             return None
         if now >= self.deadline:
             self.outstanding = -1
@@ -479,8 +501,8 @@ def main(argv):
     no ROM flashing or standalone hardware certification occurs.
     Algorithm:
         Parse mode/timeouts and open raw 8N1 link. Capture until deadline/mode break,
-        reopening dropped bridge paths while retaining transcript. Send host sync only
-        in console-serial mode; drive monitor query, shell or exerciser handshakes as
+        reopening dropped bridge paths while retaining transcript. Send host sync in shell
+        and console-serial modes; drive monitor query, shell or exerciser handshakes as
         selected. Close current link best effort in finally, print raw transcript,
         then evaluate predicates and report card/mismatch hints. Echo/write failures
         are partly ignored and captured bytes are unbounded for the time window.
@@ -563,7 +585,7 @@ def main(argv):
               "so the boot is captured; the image waits for the host sync "
               "sequence")
         print("serial_smoke: the dynamic console is the serial lane here; "
-              "this tool types 'r' at the monitor prompt and requires the "
+              "this tool types 'monitor', then 'r' and requires the "
               "monitor's system row on the same lane")
     if args.mode == "fs":
         print("serial_smoke: mode fs checks the filesystem outcome image "
@@ -585,8 +607,8 @@ def main(argv):
         print("serial_smoke: mode hwtest checks the production image's "
               "feature exerciser; power-cycle the board or press RESET "
               "now so the boot is captured; the tool then types 'hwtest' "
-              "at the shell over this lane (the typed bytes reach the "
-              "console through the MCU) and reads the stage lines and the "
+              "at the shell after requesting SERIAL input with three "
+              "ESC bytes and reads the stage lines and the "
               "verdict")
         print("serial_smoke: operator step: run this twice - once with a "
               "FAT card inserted and once without it; the files line and "
@@ -597,11 +619,11 @@ def main(argv):
     data = b""
     bridge_drops = 0
     host_sync_at = 0.0
-    rx_byte_sent = False
     normal_banner_at = 0.0
     hwtest_cmd = HwtestCommand()
     hwtest_idle_at = 0.0
-    shell_session = ShellSession()
+    shell_session = ShellSession(MONITOR_STEPS if args.mode == "console-serial"
+                                 else SHELL_STEPS)
     shell_idle_at = 0.0
     try:
         # Phase 3: Capture with mode-specific sync, handshakes and completion markers.
@@ -620,7 +642,7 @@ def main(argv):
                 print("serial_smoke: %s is back (drop %d); still capturing"
                       % (args.port, bridge_drops))
                 host_sync_at = 0.0
-            if (args.mode == "console-serial" and
+            if (args.mode in ("console-serial", "shell") and
                     BANNER not in data and
                     time.monotonic() >= host_sync_at):
                 # The smoke image holds the banner for this sequence; keep
@@ -656,26 +678,16 @@ def main(argv):
                             b"fs-child: FAIL" in data:
                         break
                 elif args.mode == "console-serial":
-                    # The dynamic console is the serial lane: type `r` at
-                    # the prompt and finish on the monitor's system row.
-                    if MONITOR_PROMPT in data and not rx_byte_sent:
-                        try:
-                            link.write(b"r\r")
-                            link.flush()
-                        except (serial.SerialException, OSError):
-                            pass  # the read notices a dropped link
-                        rx_byte_sent = True
-                        print("serial_smoke: sent 'r' at the monitor prompt")
                     if _serial_result(data):
                         break
                 elif args.mode == "hwtest":
                     if _hwtest_complete(data):
                         break
                 elif args.mode == "shell":
-                    if shell_session.done and _shell_result(data):
+                    if shell_session.done and (_shell_result(data) or HW_FAIL in data):
                         break
-            if args.mode == "shell" and link is not None:
-                # The shell starts printing behind the console-driver
+            if args.mode in ("shell", "console-serial") and link is not None:
+                # The shell starts printing behind the driver startup
                 # line; the prompt it prints is the session's gate.
                 if BANNER in data:
                     now = time.monotonic()
@@ -691,7 +703,7 @@ def main(argv):
             if args.mode == "hwtest" and link is not None:
                 # The exerciser's command handshake starts once the boot
                 # banner is complete and the lane has been quiet: the
-                # monitor reaches its command loop right behind the banner.
+                # shell reaches its input loop after driver initialization.
                 if BANNER in data:
                     now = time.monotonic()
                     if hwtest_idle_at == 0.0:
@@ -703,12 +715,8 @@ def main(argv):
                         if note:
                             print("serial_smoke: " + note)
             if args.mode == "normal":
-                # Banner-only contract: the V9958-bound production console
-                # sends only the early banner on serial.  PASS once the
-                # banner is complete and the quiet window elapsed with no
-                # failure marker; the console-serial variant passes early
-                # on the stronger console/monitor evidence.
-                if BANNER in data and normal_banner_at == 0.0:
+                # Startup must finish before the quiet interval begins.
+                if BANNER in data and DRIVERS_READY in data and normal_banner_at == 0.0:
                     normal_banner_at = time.monotonic()
                 if _production_failure(data) or _production_strong(data):
                     break
@@ -733,17 +741,12 @@ def main(argv):
                          time.monotonic() - normal_banner_at >= args.quiet) \
             or _production_strong(data) or _production_failure(data)
         ok = _production_result(data, quiet_elapsed)
-        expected = ("the four banner lines in order and a quiet %gs window "
-                    "with no PANIC, no failed console bind and no "
-                    "'<module>: unavailable' line; or, on the console-serial "
-                    "variant, 'console: driver OK', the monitor "
-                    "banner and the 'Z80> ' prompt" % args.quiet)
+        expected = ("the banner, drivers: ready and a quiet %gs interval "
+                    "without startup errors or a panic" % args.quiet)
         if ok and not _production_strong(data):
-            print("serial_smoke: banner-only PASS - the production console "
-                  "is bound to the V9958, so serial carries only the banner")
-            print("serial_smoke: operator step: confirm on the V9958 the "
-                  "monitor banner, the status line and the 'Z80>' prompt, "
-                  "then type a key")
+            print("serial_smoke: startup PASS")
+            print("serial_smoke: operator step: confirm the V9958 shell "
+                  "prompt and type pwd on the keyboard")
     elif args.mode == "fs":
         ok = _fs_image_result(data)
         expected = ("the banner, one OK line per outcome (the /fs create, "
@@ -756,13 +759,13 @@ def main(argv):
                     "card-absent diagnostic")
     elif args.mode == "console-serial":
         ok = _serial_result(data)
-        expected = ("the banner, 'console: driver OK', the monitor banner "
+        expected = ("the banner, 'drivers: ready', the monitor banner "
                     "and the 'Z80> ' prompt, and the monitor's system row "
                     "for the typed 'r' - all on the serial lane (the "
-                    "console-serial variant routes /dev/console to SERIAL)")
+                    "console-serial variant routes standard input and output to SERIAL)")
     elif args.mode == "shell":
         ok = _shell_result(data)
-        expected = ("the boot banner, 'console: driver OK', the shell's "
+        expected = ("the boot banner, 'drivers: ready', the shell's "
                     "prompt, the 'pwd' row (the root in use), the "
                     "'ls /system' listing, 'hwtest: 4/4 PASS' with the card "
                     "note that matches the drive, 'boot: /system/shell.exe "
@@ -809,7 +812,6 @@ def _root_observation(mode, data):
               % state)
 
 
-
 def _explain_wrong_image(mode, data):
     """Print mode-specific stderr hints from borrowed transcript; return None.
 
@@ -821,18 +823,13 @@ def _explain_wrong_image(mode, data):
     # Phase 1: Choose mode's marker vocabulary before issuing any hint.
     if mode == "normal":
         if b"PANIC" in data or any(marker in data
-                                   for marker in PRODUCTION_CONSOLE_FAIL):
+                                   for marker in DRIVER_FAILURES):
             print("serial_smoke: hint: the production boot reported a "
-                  "panic or a console failure (see the marker in the "
+                  "panic or a driver failure (see the marker in the "
                   "transcript above)", file=sys.stderr)
-        elif BANNER in data and CONSOLE_DRIVER_OK not in data:
-            print("serial_smoke: hint: only the early serial banner was "
-                  "captured.  The production image binds its console to "
-                  "the V9958 output, so 'console: driver OK', the "
-                  "monitor banner and the 'Z80> ' prompt are rendered on "
-                  "the V9958 display and never reach the SIO port; "
-                  "confirm the monitor prompt and HID input on the V9958 "
-                  "display", file=sys.stderr)
+        elif BANNER in data and DRIVERS_READY not in data:
+            print("serial_smoke: hint: missing driver startup confirmation",
+                  file=sys.stderr)
         elif not BANNER in data:
             print("serial_smoke: hint: no boot log was captured.  Start "
                   "this tool first, then power-cycle the board or press "
@@ -866,11 +863,11 @@ def _explain_wrong_image(mode, data):
             print("serial_smoke: hint: the serial-console transcript is "
                   "incomplete; the last marker above shows how far the "
                   "boot got.  The dynamic console must answer on this "
-                  "lane: check the console-driver line and the monitor "
+                  "lane: check the driver startup line and the monitor "
                   "prompt above", file=sys.stderr)
     # Phase 3: Separate boot/command/stage/verdict omissions for the exerciser.
     elif mode == "hwtest":
-        if b"PANIC" in data or b"console: unbound" in data:
+        if b"PANIC" in data or any(m in data for m in DRIVER_FAILURES):
             print("serial_smoke: hint: the production boot reported a "
                   "panic or an unbound console (see the marker above)",
                   file=sys.stderr)
@@ -884,12 +881,9 @@ def _explain_wrong_image(mode, data):
                   "this tool first, then power-cycle the board or press "
                   "RESET while it waits, and rerun", file=sys.stderr)
         elif HW_BEGIN not in data:
-            print("serial_smoke: hint: the monitor did not run the "
-                  "command.  The production console input is the HID "
-                  "build, so the monitor takes it from this lane; confirm "
-                  "the flashed image is the current production image "
-                  "(its monitor polls /dev/serial/0) and that the store "
-                  "carries /system/hwtest.exe", file=sys.stderr)
+            print("serial_smoke: hint: no exerciser stage followed the "
+                  "SERIAL rescue and command. Confirm local shell startup, "
+                  "the three ESC bytes and /system/hwtest.exe", file=sys.stderr)
         else:
             print("serial_smoke: hint: the exerciser started but its "
                   "verdict did not arrive inside the window; raise "

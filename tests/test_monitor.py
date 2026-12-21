@@ -67,8 +67,13 @@ MONITOR_SOURCES = (
 MONITOR_MODULES = {
     "kos_crt0", "kos_runtime", "kos_gate", "kos_diaggate", "kos_segstart",
     "kos_ipcgate", "nsgate", "args", "console_io", "console_proto",
+    "exit_flush", "kos_sdcc_calls", "con_input", "con_launch", "con_lifetime",
+    "con_route", "con_window", "gfx", "gfx_cmd", "gfx_console", "gfx_emit",
+    "gfx_font", "gfx_mode", "gfx_v9958_io", "key", "key_state", "kos_memcmp",
+    "kos_memcpy", "kos_mul", "kos_strlen", "session", "shm", "terminal",
+    "v9958_gfx", "xmem",
     "ipc", "monitor", "monitor_exec", "monitor_mem", "monitor_io",
-    "hexfmt", "hexdump", "status", "exec",
+    "hexfmt", "hexdump", "status", "exec", "kos_memset",
 }
 
 # Private kernel symbols that must never appear in a user EXE.  The
@@ -381,19 +386,14 @@ class _CapturedOutput:
 class TestProductionSmokeMode(unittest.TestCase):
     """--mode normal (make smoke-hardware): the production boot contract.
 
-    The production console binds to the V9958, so the serial link only ever
-    carries the early banner.  The contract is therefore what serial can
-    observe: the four banner lines in order, then a quiet window with no
-    PANIC, no failed console bind and no '<module>: unavailable' line.  A
-    bench running the console-serial variant routes the whole console to
-    serial and therefore gets the stronger check (console line + monitor
-    banner + prompt); with build-selected consoles there is no fallback."""
+    Require complete startup diagnostics before operator verification.
+    """
 
     def transcript(self, diagnostics=b""):
         import serial_smoke
         return (serial_smoke.BANNER
                 + diagnostics
-                + serial_smoke.CONSOLE_DRIVER_OK
+                + serial_smoke.DRIVERS_READY
                 + serial_smoke.MONITOR_BANNER
                 + serial_smoke.MONITOR_PROMPT)
 
@@ -433,16 +433,17 @@ class TestProductionSmokeMode(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertNotIn("V9958", err)
 
-    def test_banner_alone_passes_with_an_operator_step(self):
-        """The V9958-bound production boot is a PASS on serial alone."""
+    def test_banner_alone_fails_and_ready_requires_local_confirmation(self):
         import serial_smoke
 
-        code, out, err = self.run_main(serial_smoke.BANNER)
+        code, _, _ = self.run_main(serial_smoke.BANNER)
+        self.assertEqual(code, 1)
+        code, out, err = self.run_main(serial_smoke.BANNER + serial_smoke.DRIVERS_READY)
         self.assertEqual(code, 0, err)
-        self.assertIn("banner-only PASS", out)
+        self.assertIn("startup PASS", out)
         self.assertIn("operator step", out)
         self.assertIn("V9958", out)
-        self.assertIn("Z80>", out)
+        self.assertIn("shell", out)
 
     def test_optional_module_diagnostics_fail(self):
         """'<module>: unavailable' is a boot failure, never tolerated."""
@@ -487,19 +488,19 @@ class TestProductionSmokeMode(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("was not observed", err)
 
-    def test_unbound_console_fails(self):
+    def test_startup_refusal_fails(self):
         import serial_smoke
 
         code, _out, err = self.run_main(
-            serial_smoke.BANNER + b"console: unbound\r\n")
+            serial_smoke.BANNER + b"drivers: startup failed\r\n")
         self.assertEqual(code, 1)
         self.assertIn("was not observed", err)
 
-    def test_failed_console_bind_fails(self):
+    def test_failure_after_readiness_fails(self):
         import serial_smoke
 
         code, _out, err = self.run_main(
-            serial_smoke.BANNER + b"console: driver failed\r\n")
+            serial_smoke.BANNER + serial_smoke.DRIVERS_READY + b"drivers: startup failed\r\n")
         self.assertEqual(code, 1)
         self.assertIn("was not observed", err)
 

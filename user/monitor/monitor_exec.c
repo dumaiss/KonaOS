@@ -40,6 +40,7 @@ void mon_cmd_exec(char *cursor)
 	char *tail;
 	unsigned int length;
 	int status;
+	int launch;
 
 	zrt_skip_spaces(&cursor);
 	path = cursor;
@@ -62,11 +63,15 @@ void mon_cmd_exec(char *cursor)
 		return;
 	}
 
-	status = run(path, tail);
-	if (status < 0) {
-		zrt_status_err_code(status);
+	launch = console_run(path, tail, &status);
+	if (launch < 0) {
+		zrt_status_err_code(launch);
 		return;
 	}
+	/* A completed command owns all sixteen status bits. Never retry. */
+	if (launch == CONSOLE_RESTART &&
+	    (console_close() < 0 || console_start() < 0)) launch = CONSOLE_LOST;
+	if (launch == CONSOLE_LOST) exit(status);
 	console_puts("exec: exit status 0x");
 	mon_put_hex16((unsigned int)status);
 	console_puts("\r\n");

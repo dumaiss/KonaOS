@@ -3,7 +3,7 @@
  * Initialization makes the terminal and the model agree: normal
  * rendition, clear display, home, auto-wrap disabled (the model never
  * wraps), and a visible cursor; the cell map is blank and clean.  The
- * screen is the grid the console reports (KCONSOLE_OP_INFO, one call at
+ * screen is the grid the console reports (console_info, one call at
  * init), clamped to the compiled capacity: on a larger console the
  * program uses the top-left part.  A zero dimension is refused.  Shutdown
  * disables the mouse through its hook (so it links no mouse code), then
@@ -19,8 +19,7 @@
 #define TUI_SHUTDOWN_OUTPUT "\033[0m\033[?7h\033[?25h"
 
 /**
- * @brief Blank full capacity storage, clear maps/hints, initialize window/style/tracking and
- * advance key generation. Does not publish initialized; lifecycle calls it before terminal
+ * @brief Blank full capacity storage, clear maps/hints, initialize window/style/tracking. Does not publish initialized; lifecycle calls it before terminal
  * setup, so failed setup still changes private model.
  */
 static void tui_reset_model(uint8_t cols, uint8_t rows)
@@ -53,7 +52,6 @@ static void tui_reset_model(uint8_t cols, uint8_t rows)
 	tui_state.attr = 0u;
 	tui_state.transaction_depth = 0u;
 	tui_state.window_depth = 0u;
-	++tui_state.key_generation;
 	tui_state.phys_x = 0u;
 	tui_state.phys_y = 0u;
 	tui_state.phys_attr = 0u;
@@ -84,6 +82,8 @@ int tui_init(void)
 	if (tui_state.initialized != 0u) {
 		return -KOS_EINVAL;
 	}
+	result = console_start();
+	if (result < 0) return result;
 	result = console_info(&info);
 	if (result < 0) {
 		return result;

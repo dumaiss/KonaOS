@@ -32,6 +32,7 @@ int main(void)
 	(void)snd_phrase_stop(0u);
 	snd_example_end();
 	snd_close();
-	printf("snd-notes: %s\r\n", result == 0 ? "PASS" : "FAIL");
+	console_puts(result == 0 ? "snd-notes: PASS\r\n" :
+		     "snd-notes: FAIL\r\n");
 	return result != 0;
 }

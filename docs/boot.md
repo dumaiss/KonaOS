@@ -134,9 +134,13 @@ The driver sequence is determined by the host configuration. A provider that dep
 
 ### Launching the first program
 
-Before each launch cycle, the launcher asks the CONSOLE service to reset. This is a deliberate preparation step, separate from driver initialization: it clears leftover input and restores the display's terminal defaults so the next boot program does not inherit a screen or parser state left by the previous one. It runs for the first launch, each relaunch and each monitor fallback attempt. It needs the drivers to be available first, which is why it appears after their initialization. The launcher continues even if this reset fails or no console is configured.
-
-With the V9958 console, CONSOLE forwards the display reset to VIDEO, which resets the terminal parser, attributes and pointer state and runs the display initialization again. The serial-only console drains input but does not reset a remote terminal's display. Serial-rescue ownership and tee settings survive a console reset.
+Each root process starts with fresh standard channels. A local system opens
+the keyboard and VIDEO independently. A serial-only system binds both
+directions to the configured serial port. The shell and monitor initialize
+their SDK session before issuing display operations. A local root takes
+exclusive ownership of a reset display and initializes its own parser and
+cursor. A serial root writes terminal text without resetting the remote
+display. The rescue input owner and tee setting last for the boot.
 
 The launcher does not simply jump into a shell embedded in the nucleus. It resolves and loads the configured executable through the established execution machinery. The loader gives the program its primary pages, constructs its startup environment, and prepares any segment objects. The program runs in the working context with its own stack and the shared high page. At this point the same ABI that a subsequently launched application uses is available to the shell.
 
@@ -157,8 +161,7 @@ sequenceDiagram
     Drivers->>Drivers: Initialize services
     Drivers-->>Kernel: Return
     loop Each boot-program launch cycle
-        Kernel->>Drivers: Request console reset
-        Drivers-->>Kernel: Return status (launcher continues on error)
+        Kernel->>Drivers: Bind root standard channels
         Kernel->>App: Load selected EXE (initially shell)
         alt Program loads
             Note over App: Shell prompt or selected program
@@ -204,12 +207,16 @@ Several paths can bring the prompt back, but they do different work.
 |---|---|---|
 | Power-on (cold boot) | The CPU starts in pass-mode ROM; bootstrap copies the SRAM images and the nucleus loads its drivers. | Each driver programs its device during initialization. |
 | IOC-requested reboot (warm hardware reset) | The controller resets the CPU into the same ROM bootstrap without a power cycle. The SRAM images and nucleus are initialized again. | Driver initialization sets up the devices again; it must not assume that every peripheral register or VRAM byte has returned to a power-on value. |
-| Application exits to its parent | The nucleus and drivers keep running; the saved parent, usually the shell, resumes. | Process cleanup releases device handles. Releasing exclusive VIDEO runs the display restore path. |
-| Boot program exits and the launcher starts another cycle | A new shell or monitor process starts, while the nucleus and drivers keep running. | Handle cleanup runs on exit, then the launcher requests another console reset before loading the next program. |
+| Application exits to its parent | The nucleus and drivers keep running; the saved parent, usually the shell, resumes. | The parent reattaches to a healthy terminal or prepares a fresh prompt after display displacement. |
+| Boot program exits and the launcher starts another cycle | A new shell or monitor process starts, while the nucleus and drivers keep running. | Handle cleanup runs on exit. The new root opens a fresh SDK session. |
 
-For example, a graphics program can take exclusive ownership of the V9958 VDP and change its mode, registers and VRAM. Simply returning to the shell's saved CPU state would leave the shell trying to print into that graphics setup. When the program releases VIDEO, explicitly or through process-exit cleanup, the video driver clears its exclusive and subscription state, runs the full display reset and drops the temporary IRQ claim. The console can then draw again. This restores the console's working mode and defaults, not a saved copy of the previous screen.
-
-This device-release path normally runs before the parent resumes. It does not require a machine reboot, and an ordinary shell child returning does not pass through the boot launcher's console-reset step. If the shell itself exits, the launcher adds that separate reset before starting its successor. Cleanup invokes the driver restoration path, but a hardware failure can still prevent the display from recovering.
+A cooperating text child yields its drawing handle while a guard preserves
+the display. The parent validates the returned terminal state before it
+resumes drawing. A direct graphics client can instead change the VDP mode,
+registers and VRAM. Releasing that exclusive handle or exiting the process
+resets the provider and invalidates the saved display epoch. The SDK sets
+up the terminal mode and fonts for the fresh prompt. A failed reset can
+leave VIDEO unavailable.
 
 `SYS_REBOOT` takes a different route: it sends the IOC reset request directly. It does not first exit the process, release all handles or run a general console/device restoration sequence. A program that needs to give a device back while the system is still running must release it itself. After a successful hardware reset, bootstrap and driver initialization rebuild the environment. The distinction matters because resetting the CPU is not the same operation as restoring a device for a still-running shell.
 

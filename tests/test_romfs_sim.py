@@ -83,7 +83,7 @@ class TestSubsystemRomfsReplay(RomfsSimBase):
             boot = self.boot(replay.make_cpu())
         finally:
             self.rom = saved
-        self.assertIn("console: driver OK", replay.trace(boot))
+        self.assertIn(b"drivers: ready", bytes(boot.sio_tx))
         self.assertNotIn(b"PANIC", bytes(boot.sio_tx))
         z = self.boot_romfs()
         chunks = []
@@ -136,8 +136,8 @@ class TestCorruptStoreReplay(RomfsSimBase):
         self.boot(z)
         tx = bytes(z.sio_tx)
         self.assertIn(b"PANIC: romfs: corrupt recovery image\r\n", tx)
-        self.assertNotIn(b"console: driver OK", tx)
-        self.assertNotIn(b"console: driver failed", tx)
+        self.assertNotIn(b"drivers: ready", tx)
+        self.assertNotIn(b"drivers: startup failed", tx)
 
 
 class TestRomAccessPrimitive(RomfsSimBase):

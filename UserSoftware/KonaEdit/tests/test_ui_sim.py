@@ -1,6 +1,5 @@
 """Focused KonaEdit TUI replay on the production image."""
 
-import json
 import shutil
 import sys
 import tempfile
@@ -13,7 +12,7 @@ OS_ROOT = ROOT.parents[1]
 sys.path.insert(0, str(OS_ROOT / "tests"))
 sys.path.insert(0, str(OS_ROOT / "tools"))
 
-from replay import (IMAGE_PATHS, board_replay, in_driver,  # noqa: E402
+from replay import (IMAGE_PATHS, board_replay,  # noqa: E402
                     process_here, shell_process, v9958_screen)
 from z80sim import read_symbols  # noqa: E402
 import exepack  # noqa: E402
@@ -85,7 +84,7 @@ class KonaEditTuiSmoke(unittest.TestCase):
 
     def make_replay(self):
         replay = board_replay({"kedit.exe": str(PROGRAM)},
-                              str(self.tmp))
+                              str(self.tmp), boot_only=True)
         z = replay.make_cpu()
         z.hid.fs2_add("ALPHA.TXT", b"alpha\n")
         for index in range(10):
@@ -101,20 +100,6 @@ class KonaEditTuiSmoke(unittest.TestCase):
             b"\x00\x00DIRECTORY-DEBRIS")
         replay.boot_to_shell(z)
         return replay, z
-
-    @staticmethod
-    def console_dispatch():
-        plan = json.loads((MODULES / "drivers.plan.json").read_text())
-        for driver in plan["drivers"]:
-            if driver["name"].startswith("console"):
-                return driver["endpoints"][0]["dispatch"]
-        raise AssertionError("production plan carries no console driver")
-
-    @staticmethod
-    def render_length(replay, z, dispatch):
-        if z.pc != dispatch or not in_driver(z, replay.syms, dispatch) or z.rd(z.hl) != 6:
-            return None
-        return z.rd16((z.hl + 4) & 0xFFFF)
 
     def wait_for_input_loop(self, replay, z, shell):
         symbols = read_symbols(str(PROGRAM_MAP))
@@ -140,10 +125,13 @@ class KonaEditTuiSmoke(unittest.TestCase):
         self.fail("KonaEdit did not enter its input loop")
 
     def press_and_measure(self, replay, z, app, key):
-        dispatch = self.console_dispatch()
+        render = read_symbols(str(PROGRAM_MAP))["_console_render"]
         getkey = read_symbols(str(PROGRAM_MAP))["_tui_getkey"]
+        store_init = read_symbols(str(PROGRAM_MAP))["_ke_store_init"]
+        store_entries = []
         renders = []
         command_start = len(z.vdp.commands)
+        vram_write_start = len(z.vdp.vram_writes)
         cycle_start = z.cycles
         tstate_start = z.tstates
         origin_start = z.vdp.regs[23]
@@ -157,20 +145,31 @@ class KonaEditTuiSmoke(unittest.TestCase):
         returned = {"done": False}
 
         def hook(_step):
-            length = self.render_length(replay, z, dispatch)
-            if length is not None:
-                renders.append(length)
             if process_here(replay, z) == app:
+                if z.pc == store_init:
+                    # The replacement document must fit while its caller is
+                    # live. Keep IRQ, NMI and exit-status room in reserve.
+                    fields, _ = exepack.validate_image(PROGRAM.read_bytes())
+                    floor = fields["stack_top"] - fields["stack_size"]
+                    self.assertGreaterEqual(z.sp, floor + 10)
+                    store_entries.append(z.sp)
+                if z.pc == render:
+                    renders.append(z.de)
                 if z.pc == caller and z.sp == caller_sp:
                     returned["done"] = True
                 elif z.pc == getkey and returned["done"]:
                     return True
             return None
 
-        if replay.drive(z, 10_000_000, {dispatch, caller, getkey}, hook) \
+        if replay.drive(z, 10_000_000, {render, caller, getkey, store_init}, hook) \
                 is not None:
             commands = z.vdp.commands[command_start:]
-            cells = sum(
+            # A direct 6x8 G6 glyph writes three bytes on each scanline.
+            writes_to_page = sum(address < 0x10000 for address, _ in
+                                 z.vdp.vram_writes[vram_write_start:])
+            self.assertEqual(writes_to_page % 24, 0)
+            direct = writes_to_page // 24
+            cells = direct + sum(
                 (command["block"][8] |
                  (command["block"][9] << 8)) // 6
                 for command in commands
@@ -182,6 +181,7 @@ class KonaEditTuiSmoke(unittest.TestCase):
                      (command["block"][11] << 8)) == 8)
             return {
                 "renders": renders,
+                "store_entries": store_entries,
                 "inversions": sum(
                     command.get("code") == 0x83 for command in commands
                 ),
@@ -274,6 +274,7 @@ class KonaEditTuiSmoke(unittest.TestCase):
             self.press_and_measure(replay, z, app, bytes([byte]))
         self.press_and_measure(replay, z, app, b"\t")
         opened = self.press_and_measure(replay, z, app, b"\r")
+        self.assertTrue(opened["store_entries"])
         self.assertEqual(self.screen_text(z)[1].rstrip(), "line00")
 
         print("KonaEdit traffic: insert=%r newline=%r unnewline=%r "

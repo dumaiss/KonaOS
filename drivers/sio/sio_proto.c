@@ -39,6 +39,10 @@
  */
 static uint8_t sio_batch[SIO_DRIVER_BATCH];
 
+/** Shared rescue word retained across port takeover. Only the foreground
+ * client interprets bytes and commits scanner state. */
+static uint16_t rescue;
+
 /**
  * KSIO_OP_INFO's record: the direct-I/O flag, the data and control ports, and
  * the baud rate little-endian.
@@ -173,6 +177,16 @@ int16_t sio_driver_dispatch(struct kos_request *r)
 	uint8_t op = r->op;
 	uint16_t length = KOS_REQ_LENGTH(r);
 
+	if (op >= KOS_OP_SUBSCRIBE && r->caller != KOS_IPC_CALLER_PROVIDER)
+		return -KOS_EINVAL;
+	if (op == KSIO_OP_RESCUE_GET) return (int16_t)rescue;
+	if (op == KSIO_OP_RESCUE_SET) {
+		if (r->de > KSIO_RESCUE_MASK ||
+		    (r->de & KSIO_RESCUE_PREFIX) == KSIO_RESCUE_PREFIX)
+			return -KOS_EINVAL;
+		rescue = r->de;
+		return 0;
+	}
 	if (op <= KSIO_OP_READ) {
 		if (sio0b_state.exclusive == 0u) {
 			return sio_serve(r, length);

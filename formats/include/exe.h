@@ -1,4 +1,4 @@
-/* KonaOS EXE v2 container: format 4, ABI 3, board 1.
+/* KonaOS EXE v2 container: format 4, ABI 4, board 1.
  *
  * Packed little-endian 40-byte header, primary payload, segment table,
  * then segment payloads. Header offsets:
@@ -42,7 +42,7 @@
 
 /* container version and header size. */
 #define EXE_FORMAT_VERSION 4u
-#define EXE_ABI_VERSION    3u
+#define EXE_ABI_VERSION    4u
 #define EXE_HEADER_SIZE    40u
 
 #define EXE_LOAD_BASE   0x0100u /* logical load address           */

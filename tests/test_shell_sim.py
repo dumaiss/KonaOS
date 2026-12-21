@@ -62,7 +62,7 @@ from test_hwtest_sim import (CHUNK, KEEP_CONTENT, KEEP_NAME,  # noqa: E402
 STORE_ROMFS = os.path.join(ROOT, "build", "sys", "recovery.romfs")
 
 # The launcher's line when the boot program exits with a status.
-SHELL_EXIT = "boot: /system/shell.exe exit %d\n"
+SHELL_EXIT = b"boot: /system/shell.exe exit %d\r\n"
 
 # The banner the shell prints at every start (the build date follows
 # SDCC's __DATE__, so it is pinned by the compile, not the replay).  The
@@ -134,7 +134,7 @@ SESSION = (
      "fs-child: PASS\n[exit 42]\n/> ", "/> ", False),
     ("path . /BIN /system", "/> ", "/> ", False),
     ("path", ".\n/BIN\n/system\n/> ", "/> ", False),
-    ("exit 3", "boot: /system/shell.exe exit 3\n", "/> ", False),
+    ("exit 3", "KonaOS v1.0 (build date: ", "/> ", False),
 )
 
 # The file built-ins' session: one row per line.  Every write is under
@@ -144,7 +144,7 @@ def file_session():
         ("ls //", "fs/\nsystem/\ndev/\n/> ", "/> ", False),
         ("ls /", "KEEP.TXT  19\nSUB/\n/> ", "/> ", False),
         ("ls /system", store_listing() + "/> ", "/> ", False),
-        ("ls /dev", "serial/\nioc\nrtclock\ninput/\nvideo\nconsole\ntimer\n"
+        ("ls /dev", "serial/\nioc\nrtclock\ninput/\nvideo\ntimer\n"
          "sound\n/> ",
          "/> ", False),
         ("ls /dev/input", "keyboard\nmouse\njoy/\n/> ", "/> ", False),
@@ -174,7 +174,7 @@ def file_session():
         ("rmdir /SHTEST", "/> ", "/> ", False),
         ("cp /SUB/ORIG.TXT /system/X.TXT",
          "cp: /system/X.TXT: read-only\n/> ", "/> ", False),
-        ("exit 0", "boot: /system/shell.exe exit 0\n", "/> ", False),
+        ("exit 0", "KonaOS v1.0 (build date: ", "/> ", False),
     )
 
 
@@ -255,13 +255,13 @@ class ShellSession(HwtestReplay):
         # The launcher reported the boot program's status and started it
         # again (the production policy).
         trace = self.trace(z)
-        self.assertIn(SHELL_EXIT % 3, trace)
-        self.assertEqual(trace.count("boot: "), 1)
-        # The relaunch starts on the banner, then the prompt.
-        self.assertRegex(trace,
-                         re.escape(SHELL_EXIT % 3) + SHELL_BANNER_RE +
-                         r"/> ")
-        # One LMMC logo per shell start: the boot and the relaunch.
+        self.assertIn(SHELL_EXIT % 3, bytes(z.sio_tx))
+        self.assertEqual(bytes(z.sio_tx).count(b"boot: "), 1)
+        self.assertNotIn("boot: ", trace)
+        # Launcher records use SERIAL. The fresh local shell must paint
+        # its banner and prompt after the command that ended the last one.
+        self.assertRegex(trace, r"exit 3\n" + SHELL_BANNER_RE + r"/> ")
+        # One bitmap logo per shell start: the boot and the relaunch.
         self.assert_logo(z, 2)
         # The exerciser reached its own verdict: every nested stage ran.
         self.assertIn("hwtest: 4/4 PASS", trace)
@@ -421,13 +421,13 @@ class ShellSession(HwtestReplay):
         # The launcher reported the boot program's status and started it
         # again (the production policy).
         trace = self.trace(z)
-        self.assertIn(SHELL_EXIT % 0, trace)
-        self.assertEqual(trace.count("boot: "), 1)
-        # The relaunch starts on the banner, then the prompt.
-        self.assertRegex(trace,
-                         re.escape(SHELL_EXIT % 0) + SHELL_BANNER_RE +
-                         r"/> ")
-        # One LMMC logo per shell start: the boot and the relaunch.
+        self.assertIn(SHELL_EXIT % 0, bytes(z.sio_tx))
+        self.assertEqual(bytes(z.sio_tx).count(b"boot: "), 1)
+        self.assertNotIn("boot: ", trace)
+        # Launcher records use SERIAL. The fresh local shell must paint
+        # its banner and prompt after the command that ended the last one.
+        self.assertRegex(trace, r"exit 0\n" + SHELL_BANNER_RE + r"/> ")
+        # One bitmap logo per shell start: the boot and the relaunch.
         self.assert_logo(z, 2)
 
         # `cat` read the copy of the card's text file back, byte for

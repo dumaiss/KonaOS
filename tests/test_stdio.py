@@ -4,7 +4,7 @@
 The SDK's console buffering and its stream layer are *executed*, not
 inspected.  Each probe compiles the real `user/sdk/src` members with
 SDCC exactly as the SDK rule does, links them against the SDK calls they
-make - stubbed by the probe: a small record-and-answer console driver, a
+make - stubbed by the probe: a recording SERIAL provider, a
 small file provider, a clock - and runs the linked bytes in the host
 Z80.  The probe reports one line per case (`<label>+` pass, `<label>-`
 fail) and the tests assert the labels and the recorded traffic:
@@ -205,7 +205,7 @@ CONSOLE_PROBE = r"""
 #include "kos.h"
 #include "kos/protocol.h"
 
-/* The probe's console driver: every request is recorded, writes append
+/* The probe's SERIAL provider: every request is recorded, writes append
  * their bytes to the transcript, reads answer from a small queue. */
 struct probe_op {
 	unsigned char op;
@@ -251,6 +251,24 @@ static void reset_traffic(void)
 	fail_write = 0u;
 }
 
+/* Directly installed standard tags. Unexpected VIDEO or rescue calls fail. */
+int channel_control(unsigned char handle, unsigned char operation)
+{
+	return (handle == 32 || handle == 33) && operation == KOS_CHANNEL_TYPE
+		? (int)KOS_TYPE_SERIAL : -KOS_EINVAL;
+}
+int bind(const char *path, unsigned int flags, unsigned char *type)
+{
+	(void)path; (void)flags; (void)type;
+	return -KOS_ENODEV;
+}
+int unbind(unsigned char handle) { (void)handle; return -KOS_EINVAL; }
+int console_start(void) { return -KOS_ENODEV; }
+int con_send(const uint8_t *p, uint16_t n)
+{
+	(void)p; (void)n; return -KOS_ENODEV;
+}
+
 int kos_call(unsigned char handle, struct kos_msg *msg)
 {
 	unsigned int i;
@@ -258,7 +276,8 @@ int kos_call(unsigned char handle, struct kos_msg *msg)
 
 	(void)handle;
 	msg->refused = 0u;
-	if (msg->op == KCONSOLE_OP_WRITE) {
+	if (handle == 32 && msg->op == KSIO_OP_WRITE &&
+	    msg->word == KOS_IPC_BUF_WORD(KOS_IPC_DIR_IN, length)) {
 		ops[op_count].op = 'W';
 		ops[op_count].len = length;
 		++op_count;
@@ -271,7 +290,8 @@ int kos_call(unsigned char handle, struct kos_msg *msg)
 		}
 		return (int)length;
 	}
-	if (msg->op == KCONSOLE_OP_READ) {
+	if (handle == 33 && msg->op == KSIO_OP_READ &&
+	    msg->word == KOS_IPC_BUF_WORD(KOS_IPC_DIR_OUT, length)) {
 		ops[op_count].op = 'R';
 		ops[op_count].len = length;
 		++op_count;
@@ -285,7 +305,7 @@ int kos_call(unsigned char handle, struct kos_msg *msg)
 		--read_queued;
 		return 1;
 	}
-	if (msg->op == KCONSOLE_OP_POLL) {
+	if (handle == 33 && msg->op == KSIO_OP_POLL && !msg->word) {
 		ops[op_count].op = 'P';
 		ops[op_count].len = 0u;
 		++op_count;
@@ -304,6 +324,8 @@ void probe_main(void)
 	char line[16];
 	int result;
 
+	*(unsigned char *)KOS_STARTUP_STDOUT = 32;
+	*(unsigned char *)KOS_STARTUP_STDIN = 33;
 	/* A '\n' flushes the line and nothing else does. */
 	reset_traffic();
 	(void)putchar('a');
@@ -1183,8 +1205,9 @@ class TestConsoleBufferProbe(ProbeTestBase):
         super().setUp()
         self.probe = SdkProbe(
             self.tmp,
-            ["console_proto.c", "console_io.c", "console_line.c"],
-            CONSOLE_PROBE).build().run()
+            ["exit_flush.c", "console_proto.c", "console_io.c", "console_line.c",
+             "con_route.c", "con_input.c", "con_window.c"],
+            CONSOLE_PROBE, probe_asm=[_source("sdcc_calls.asm"), STRING_ASM[1]]).build().run()
 
     def test_every_case_passes(self):
         self.assert_cases(

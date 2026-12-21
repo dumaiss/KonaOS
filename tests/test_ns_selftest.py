@@ -10,7 +10,7 @@ its replay depend on, without booting anything:
     standard handle numbers;
   - the object syscall numbers;
   - the container publication table: the section's reserved-byte
-    rule, the 20-byte record, the packer's parse/plan/emit and the three
+    rule, the 20-byte record, the packer's parse/plan/emit and the four
     packed containers of the image (ABI byte, names, protocol types and
     host-resolved endpoint numbers);
   - the image's driver manifests and store, and `drivers.man` holding
@@ -50,12 +50,12 @@ RULE_MK = os.path.join(ROOT, "mk", "kos.mk")
 CLIENT = os.path.join(ROOT, "tests", "ns", "ns.c")
 CHILD = os.path.join(ROOT, "tests", "ns", "nschild.c")
 SYSTEM_JSON = os.path.join(ROOT, "systems", "ns.json")
-# The selected drivers' manifests: the production SIO and serial console
+# The selected drivers' manifests: the production SIO, IOC and IOC-FAT
 # drivers plus the image's own synthetic publisher.
 DRIVER_MANIFESTS = {
     "sio": os.path.join(ROOT, "drivers", "sio", "sio.json"),
-    "console-serial": os.path.join(ROOT, "drivers", "console",
-                                   "console-serial.json"),
+    "ioc": os.path.join(ROOT, "drivers", "ioc", "ioc.json"),
+    "iocfat": os.path.join(ROOT, "drivers", "iocfat", "iocfat.json"),
     "nsdev": os.path.join(ROOT, "tests", "ns", "manifests", "nsdev.json"),
 }
 NSDEV = os.path.join(ROOT, "tests", "target", "ns", "nsdev.asm")
@@ -69,31 +69,30 @@ SYSCALLS = {"KOS_SYSCALL_BIND": "0x06u", "KOS_SYSCALL_UNBIND": "0x08u",
             "KOS_SYSCALL_NS_ENUM": "0x09u", "KOS_SYSCALL_NS_OP": "0x13u"}
 TYPES = {"KOS_TYPE_SERIAL": "1u", "KOS_TYPE_VIDEO": "2u",
          "KOS_TYPE_BLOCK": "3u", "KOS_TYPE_INPUT": "4u",
-         "KOS_TYPE_IOC": "5u", "KOS_TYPE_CONSOLE": "6u",
+         "KOS_TYPE_IOC": "5u",
          "KOS_TYPE_FILE": "7u", "KOS_TYPE_FS": "8u",
          "KOS_TYPE_SOUND": "9u", "KOS_TYPE_TIMER": "10u",
          "KOS_TYPE_MOUSE": "11u"}
 HANDLES = {"KOS_HANDLE_STDOUT": "1u", "KOS_HANDLE_STDIN": "2u",
            "KOS_HANDLE_FIRST_BOUND": "3u"}
 
-# The publication table the five packed containers must carry: name below
+# The publication table the four packed containers must carry: name below
 # the DEVICE root, protocol type, serving endpoint (the host assigns them
-# in load order: sio, console-serial, ioc, iocfat, then nsdev's register
+# in load order: sio, ioc, iocfat, then nsdev's register
 # endpoint and its C endpoint) and the provider's object identity.  IOC and
 # IOC-FAT give the client the `/fs` provider (IPCS-P4).
 PUBLICATIONS = {
     "sio": [("/serial/0", 1, 1, 0)],
-    "console-serial": [("/console", 6, 2, 0)],
-    "ioc": [("/ioc", 5, 3, 0), ("/rtclock", 5, 3, 1)],
-    "iocfat": [("/fs", 8, 4, 0)],
-    "nsdev": [("/input/keyboard", 4, 5, 1), ("/video", 2, 5, 2),
-              ("/nsc", 4, 6, 1)],
+    "ioc": [("/ioc", 5, 2, 0), ("/rtclock", 5, 2, 1)],
+    "iocfat": [("/fs", 8, 3, 0)],
+    "nsdev": [("/input/keyboard", 4, 4, 1), ("/video", 2, 4, 0),
+              ("/nsc", 4, 5, 1)],
 }
-DRIVER_ORDER = ["sio", "console-serial", "ioc", "iocfat", "nsdev"]
+DRIVER_ORDER = ["sio", "ioc", "iocfat", "nsdev"]
 
 # The store the image boots from, in manifest order; `drivers.man` is the
 # loader's own boot manifest, one 24-byte record per loaded image.
-STORE = ["sio.mod", "console-serial.mod", "ioc.mod", "iocfat.mod",
+STORE = ["sio.mod", "ioc.mod", "iocfat.mod",
          "nsdev.mod", "drivers.man", "monitor.exe", "ns.exe", "nschild.exe"]
 MAN_RECORD = 24
 
@@ -123,13 +122,13 @@ class TestNsBuildWiring(unittest.TestCase):
 
     def test_makefile_selects_the_image_configuration(self):
         system = json.loads(read(SYSTEM_JSON))
-        self.assertEqual(system['drivers'], ['sio', 'console-serial', 'ioc', 'iocfat',
+        self.assertEqual(system['drivers'], ['sio', 'ioc', 'iocfat',
                                              'tests/ns/manifests/nsdev'])
         self.assertEqual(system['boot'], '/system/ns.exe')
         self.assertIn('-Itests/target/include', system['cflags'])
         plan = json.loads(read(os.path.join(IMAGE_SUBDIR, "placement.json")))
         self.assertEqual(plan["system"], "ns")
-        self.assertEqual(plan["driver_order"], system["drivers"][:4] + ["nsdev"])
+        self.assertEqual(plan["driver_order"], system["drivers"][:3] + ["nsdev"])
 
     def test_client_programs_exist_and_are_wired(self):
         for path in (CLIENT, CHILD, NSDEV, SYSTEM_JSON):
@@ -145,6 +144,7 @@ class TestNsAbi(unittest.TestCase):
         text = read(OBJECT_ABI)
         for name, value in SYSCALLS.items():
             self.assertRegex(text, r"#define %s\s+%s" % (name, value))
+        self.assertNotRegex(text, r"#define KOS_TYPE_\w+\s+6u\b")
         for name, value in TYPES.items():
             self.assertRegex(text, r"#define %s\s+%s" % (name, value))
         for name, value in HANDLES.items():
@@ -206,7 +206,8 @@ class TestNsContainers(unittest.TestCase):
     def test_manifests_declare_the_publications(self):
         expected = {
             "sio": ("/dev/serial/0", "SERIAL", 1, 0),
-            "console-serial": ("/dev/console", "CONSOLE", 6, 0),
+            "ioc": ("/dev/ioc", "IOC", 5, 0),
+            "iocfat": ("/fs", "FS", 7, 0),
             "nsdev": ("/dev/input/keyboard", "INPUT", 30, 1),
         }
         for name, (path, kind, cls, obj) in expected.items():
@@ -222,7 +223,7 @@ class TestNsContainers(unittest.TestCase):
     def test_the_system_file_lists_the_images(self):
         data = json.loads(read(SYSTEM_JSON))
         self.assertEqual(data["drivers"],
-                         ["sio", "console-serial", "ioc", "iocfat",
+                         ["sio", "ioc", "iocfat",
                           "tests/ns/manifests/nsdev"])
         self.assertEqual(data["store"], STORE[len(DRIVER_ORDER) + 1:])
 
@@ -312,7 +313,7 @@ class TestNsClient(unittest.TestCase):
     def test_client_checks_the_documented_paths(self):
         text = read(CLIENT)
         for token in ('bind("/system/drivers.man"',
-                      'bind("/dev/console"',
+                      'bind("/dev/console", 0u, &type) == -KOS_ENOENT',
                       'bind("/dev/input/keyboard"',
                       'list("/system"',
                       "ns selftest: OK"):
@@ -338,7 +339,7 @@ class TestNsClient(unittest.TestCase):
         # including the root itself.
         for token in ('chdir("/system")', 'chdir("..")',
                       'chdir("/dev/input")',
-                      'chdir("/dev/console") == -KOS_ENOTDIR',
+                      'chdir("/dev/video") == -KOS_ENOTDIR',
                       'chdir("/fs/NOSUCH") == -KOS_ENOENT',
                       'getcwd(', 'check("cwd-after-child"'):
             self.assertIn(token, text, token)

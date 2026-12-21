@@ -25,6 +25,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path[:0] = [str(ROOT), str(HERE), str(ROOT / 'tools')]
 import modpack
+from linked_entry import LinkedProgram, ChildCalls
 from test_production_shell import (ProductionShellReplay, CARD_PROMPT)
 from z80sim import Ctc, IocCommandPeer, SoundPeer, StopSet, read_symbols
 
@@ -530,8 +531,11 @@ class Runner:
             self.ps = read_symbols(program_dir / (program + '.map'))
             z.hid.hid_queue.extend(b'/fs/PERF.EXE\r')
             ready = self.ps['_perf_ready']
+            probe = LinkedProgram(program_dir.with_suffix(".exe"))
+            calls = ChildCalls(r, z, probe)
             def at_ready(_):
-                return (z.mapper.dat_bank == 1)
+                if probe.here(z, "_perf_ready") and calls.active(z):
+                    return True
             assert r.drive(z, LIMIT, watch={ready}, hook=at_ready) is not None
         else:
             r.idle(z)
@@ -684,10 +688,10 @@ class Runner:
         if self.profile:
             assert result['counts'].get('dat_writes', 0) == 0, result
         self.add('raw.null_ipc.mapped', result, interrupt_mode='masked')
-        # INFO leaves the production console's different CODE pair in the
-        # provider windows without drawing to the display.
-        result = self.call(z.rd(0x00FE), 7, 16, BLOCK, 1)
-        assert not result['carry'] and result['status'] == 0, result
+        # EPOCH reads the VIDEO provider without changing the display.
+        # Its checked CODE pair differs from JOY's prepared mapping.
+        result = self.call(z.rd(0x00FE), 8)
+        assert not result['carry'] and result['status'] >= 0, result
         result = self.call(joy, 0)
         assert result['status'] == 0 and not result['carry'], result
         if self.profile:
@@ -700,7 +704,11 @@ class Runner:
         unmapped = self.raw(0x20, struct.pack('<HH', 16384, 0))
         assert not unmapped['carry']
         xmem_object = unmapped['status']
-        cases = [('page0', 0x200, 0x200), ('high', 0xA000, 0xA000), ('high_odd', 0xA001, 0xA001),
+        # This raw harness has replaced the shell's code at CODE. The
+        # caller now executes only that trap, never returns to the shell,
+        # and may use its former image for the page-0 and crossing cases.
+        # Keep the high cases above the linked shell's initialized DATA.
+        cases = [('page0', 0x200, 0x200), ('high', 0xC000, 0xC000), ('high_odd', 0xC001, 0xC001),
                  ('page_boundary', 0x7FC0, 0x7FF0)]
         stream_at = [32768, 49152]
         for location, address, sound_address in cases:
@@ -761,8 +769,8 @@ class Runner:
         # state continues normally and is never charged to masked rows.
         for length in (512, 4096):
             self.seek(self.large, 16384)
-            result = self.call(self.large, 0, length, 0xA000, 1, enabled=True)
-            assert result['status'] == length and get(z, 0xA000, length) == PATTERN[16384:16384 + length]
+            result = self.call(self.large, 0, length, 0xC000, 1, enabled=True)
+            assert result['status'] == length and get(z, 0xC000, length) == PATTERN[16384:16384 + length]
             self.add('service.file.%d' % length, result, buffer='high', length=length,
                      alignment=0, interrupt_mode='enabled')
         self.raw_identity = self.identity

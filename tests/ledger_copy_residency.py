@@ -222,7 +222,9 @@ class TraceSpan(BaseSpan):
             self.close_stage(before)
             self.stage = stage
         reads = writes = ()
-        if who[2] in ('_kos_ipc_call', '_api_bulk_map', '_api_bulk_read', '_api_bulk_write') and pa == self.identity.entry(who, pa):
+        if (not interrupt and who[2] in ('_kos_ipc_call', '_kos_bulk_copy_out', '_kos_borrow',
+                                            '_kos_borrow_release', '_api_bulk_read', '_api_bulk_write')
+                and pa == self.identity.entry(who, pa)):
             self.api_entries[who[2]] += 1
             if who[2] == '_kos_ipc_call' and self.last_driver is not None and not (interrupt or self.irq_depth):
                 self.pending_call_from = self.last_driver
@@ -639,7 +641,7 @@ class Roles:
 
 
 CONTROL_FUNCTIONS = ('_call', '_fread_span', '_fwrite_span', 'dat_span_', '_ipc_nucleus_call', '_kos_block_copy',
-                     '_ioc_io_exchange', '_ioc_driver_command_read', '_iocfat_file_generation', '_console_forward',
+                     '_ioc_io_exchange', '_ioc_driver_command_read', '_iocfat_file_generation', '_kos_bulk_copy_out',
                      '_iocfat_ring_fill_frame')
 
 
@@ -779,7 +781,7 @@ def entry_category(entry, page, identity, roles):
         if page == roles.page0:
             return 'caller-page0'
         if page in roles.cache:
-            return 'bulk-map'
+            return 'unexpected-cache-alias'
         if page in roles.caller:
             return 'caller'
         return 'other'
@@ -1436,13 +1438,15 @@ def build_output(board, runner, perf_json=None):
         for k, v in row.get('irq_functions', {}).items():
             irq_seen[k] += v
         for ev in row.get('dat_events', ()):
-            if ev['entry'] == 0 and not ev['same'] and ev['page'] in identity.cache_pages:
-                bulk_users[ev['site']] += 1
+            if not ev['same'] and ev['page'] in identity.cache_pages:
+                bulk_users["%d:%s" % (ev['entry'], ev['site'])] += 1
     resid['observed_call_edges'] = dict(edges)
     resid['observed_cross_driver_data_bytes'] = dict(cross)
-    resid['bulk_map_entry0_writers'] = dict(bulk_users)
+    resid['cache_mapping_writers_by_slot'] = dict(bulk_users)
     resid['irq_context_functions_observed'] = dict(irq_seen.most_common(40))
-    resid['api_bulk_map_entries'] = sum(r['api_entries'].get('_api_bulk_map', 0) for r in rows)
+    resid['copy_api_visits'] = {name: sum(r['api_entries'].get(name, 0) for r in rows)
+                                for name in ('_kos_bulk_copy_out', '_kos_borrow', '_kos_borrow_release',
+                                             '_api_bulk_read', '_api_bulk_write')}
     resid['api_bulk_entries'] = {k: sum(r['counts'].get(k, 0) for r in rows) for k in
                                  ('entry:_api_bulk_read', 'entry:_api_bulk_write', 'entry:_kos_bulk_copy_out',
                                   'entry:_kos_borrow', 'entry:_kos_borrow_release')}
@@ -1499,7 +1503,7 @@ def coresidency(out):
 
 
 FIXED_ENTRIES = {
-    0: 'caller page 0 alias during a syscall (call block and descriptors; the 144 lent-read target); bulk-map span target',
+    0: 'caller page 0 alias during a syscall, call block and descriptors',
     1: 'fixed nucleus (2000h-3FFFh): transition, IPC and syscall code; cannot be displaced',
     2: 'fixed nucleus (4000h-5FFFh): driver stack at 5D00h, IRQ stack at 5F00h; cannot be displaced',
     7: 'common page (E000h-FFFFh): IM2 and NMI entry, gate stack, RT region; cannot be displaced',

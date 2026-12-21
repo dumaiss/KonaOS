@@ -56,10 +56,9 @@ static int driver_read_header(const romfs_file_t *file, struct mod_header *heade
 	    header->endpoint_count == 0u || header->endpoint_count > MOD_MAX_ENDPOINTS ||
 	    header->dependency_count > MOD_MAX_DEPENDENCIES ||
 	    header->publication_count > MOD_MAX_PUBLICATIONS ||
-	    header->bulk > IPC_BULK_FONT ||
+	    header->bulk > IPC_BULK_CACHE ||
 	    (header->bulk == IPC_BULK_NONE) != (header->bulk_size == 0u) ||
-	    (header->bulk == IPC_BULK_CACHE && header->bulk_size > 3u * KOS_DAT_PAGE_SIZE) ||
-	    (header->bulk == IPC_BULK_FONT && header->bulk_size > KOS_DAT_PAGE_SIZE)) {
+	    (header->bulk == IPC_BULK_CACHE && header->bulk_size > 3u * KOS_DAT_PAGE_SIZE)) {
 		return MOD_EFORMAT;
 	}
 	publication_bytes = (uint16_t)((header->publication_count << 4) +

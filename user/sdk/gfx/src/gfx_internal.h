@@ -50,6 +50,9 @@ struct gfx_state {
  * set_mode per session.
  */
 extern struct gfx_state gfx_state;
+/** Most recent close surrendered a drawing row. Check the live provider
+ * separately before initializing a displaced display. */
+extern uint8_t gfx_released;
 
 /* --- the drawing state (gfx_cmd.asm) --------------------------------- */
 

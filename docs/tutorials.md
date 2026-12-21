@@ -48,7 +48,7 @@ python3 /absolute/path/to/kos-sdk-0.2.0/tools/exepack.py validate build/user/hel
 python3 /absolute/path/to/kos-sdk-0.2.0/tools/exepack.py dump build/user/hello.exe
 ```
 
-The rule compiles, links, places and packs a format-4, ABI-3, board-1
+The rule compiles, links, places and packs a format-4, ABI-4, board-1
 EXE. Verify those fields in the dump, inspect `build/user/hello/` for its map,
 manifest and placement diagnostics, and retain the file hash. A malformed file
 must fail validation; validation is admission checking, not execution.

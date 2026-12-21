@@ -55,6 +55,7 @@
  */
 
 #include "kos.h"
+#include "../foreground.h"
 #include "klibc/fmt.h"
 #include "klibc/string.h"
 #include "kos/protocol.h"
@@ -221,7 +222,7 @@ static int hw_run(const char *path, const char *tail)
 	int status;
 
 	hw_lane_close();
-	status = run(path, tail);
+	status = foreground(path, tail);
 	hw_lane_open();
 	return status;
 }
@@ -639,7 +640,7 @@ static unsigned int hw_fill_table(unsigned char *handles, int *last)
 
 	*last = 0;
 	while (count < FD_MAX) {
-		int result = bind("/dev/console", 0u, &type);
+		int result = bind("/dev/serial/0", 0u, &type);
 
 		if (result < 0) {
 			*last = result;
@@ -684,7 +685,7 @@ static void hw_check_table(void)
 	hw_check("table-restored-count", second == count);
 	hw_release_table(handles, second);
 
-	result = bind("/dev/console", 0u, &type);
+	result = bind("/dev/serial/0", 0u, &type);
 	hw_check_accepted("table-reuse", result);
 	if (result >= (int)KOS_HANDLE_FIRST_BOUND) {
 		hw_check_status("table-reuse-unbind",
@@ -705,7 +706,7 @@ static void hw_stage_namespace(int card)
 	hw_lane_close();
 
 	/* The real production publications and the type each carries. */
-	hw_check_bind("bind-dev-console", "/dev/console", KOS_TYPE_CONSOLE);
+	hw_check_status("no-console-device", bind("/dev/console", 0u, &type), -KOS_ENOENT);
 	hw_check_bind("bind-dev-video", "/dev/video", KOS_TYPE_VIDEO);
 	hw_check_bind("bind-dev-input", "/dev/input/keyboard",
 		      KOS_TYPE_INPUT);
@@ -744,7 +745,7 @@ static void hw_stage_namespace(int card)
 	 * a card answers below /fs. */
 	hw_check_enum("enum-root-system", hw_enum_has("/", "system", 1));
 	hw_check_enum("enum-root-fs", hw_enum_has("/", "fs", 1));
-	hw_check_enum("enum-dev-console", hw_enum_has("/dev", "console", 0));
+	hw_check("no-console-entry", hw_enum_has("/dev", "console", 0) == 0);
 	hw_check_enum("enum-dev-video", hw_enum_has("/dev", "video", 0));
 	hw_check_enum("enum-dev-ioc", hw_enum_has("/dev", "ioc", 0));
 	hw_check_enum("enum-dev-input", hw_enum_has("/dev", "input", 1));
@@ -783,7 +784,7 @@ static void hw_stage_namespace(int card)
 	}
 	/* The two refusals must leave the CWD where it was: `/system` without
 	 * a card, the card root with one. */
-	hw_check_status("chdir-object-refused", chdir("/dev/console"),
+	hw_check_status("chdir-object-refused", chdir("/dev/video"),
 			-KOS_ENOTDIR);
 	hw_check_status("chdir-absent", chdir("/dev/nosuch"),
 			-KOS_ENOENT);
@@ -795,7 +796,7 @@ static void hw_stage_namespace(int card)
 
 	/* Bad handles: a value no process owns is refused by both the call
 	 * and the release path. */
-	msg.op = KCONSOLE_OP_POLL;
+	msg.op = KSIO_OP_POLL;
 	msg.de = 0u;
 	msg.hl = 0u;
 	msg.word = 0u;

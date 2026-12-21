@@ -1453,7 +1453,7 @@ static int flushsame_mode(void)
 	return flush_form(1);
 }
 
-/* grid: the screen is the grid the console reports (KCONSOLE_OP_INFO),
+/* grid: the screen is the grid the console reports (console_info),
  * clamped to libtui's capacity.  Prints the console's answer, adopts it
  * through tui_init and fills the whole screen; a refused grid (a zero
  * dimension) prints the error instead.  The lines after the shutdown land on rows 0
@@ -1954,7 +1954,7 @@ static int keyreset_mode(void)
 		return 1;
 	}
 	key = tui_getkey();
-	if (key != (tui_key_t)'A') {
+	if (key != TUI_KEY_UP) {
 		printf("tui: keyreset FAIL key %04x\r\n", (unsigned int)key);
 		tui_shutdown();
 		return 1;

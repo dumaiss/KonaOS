@@ -47,9 +47,13 @@ enum {
 };
 
 /**
- * Drive shared decoder and return1 if key staged,0 if no complete key, or
- * negative console error. Consumes input into parser/ready storage but leaves
- * staged key unconsumed.
+ * Decode the inherited standard input in serialized foreground calls.
+ * Return 1 if a key is staged, 0 if incomplete or empty, or a negative
+ * read error. Repeated checks preserve the staged key and read no more
+ * bytes. NUL is ignored. Immediate empty lookahead completes bare ESC.
+ * An error on that lookahead can consume ESC. CSI and SS3 prefixes survive
+ * empty reads and errors. Rejected sequences yield ESC, then up to eight
+ * replay bytes through the same decoder before more input is read.
  */
 int key_pending(void);
 

@@ -5,10 +5,8 @@
  * This member adds what the TUI owns:
  *
  * - the gate: the calls answer only between tui_init() and tui_shutdown();
- * - the reset: tui_init() advances a generation counter in the shared TUI
- *   state, and the next key call resets the decoder (so the lifecycle
- *   references neither this member nor the decoder, and a screen-only
- *   program links neither);
+ * - decoder ownership stays with the foreground session, even across
+ *   a shutdown and reinitialization or an interactive child return;
  * - the mouse: with the mouse enabled, a poll that finds no key reads the
  *   mouse once through the hook tui_mouse_enable() installs; a read that
  *   made an event returns TUI_KEY_MOUSE, keys already pending first.  A
@@ -25,42 +23,16 @@
 /* Mouse pacing in idle wakes; no wall-time polling rate is guaranteed. */
 #define TUI_KEY_MOUSE_WAKES 3u
 
-/**
- * Keyboard member singleton generation cache and temporary mouse-pacing suppression. Lifecycle
- * reset is lazy on next key call; blocking getkey restores suppression after every poll. No
- * wall-time cadence guarantee.
- */
-static uint16_t tui_key_generation;
-/* Set by tui_getkey() around a poll that must not read the mouse. */
-/**
- * Keyboard member singleton generation cache and temporary mouse-pacing suppression. Lifecycle
- * reset is lazy on next key call; blocking getkey restores suppression after every poll. No
- * wall-time cadence guarantee.
- */
+/** A blocking wait skips mouse traffic on intervening keyboard polls. */
 static uint8_t tui_key_mouse_idle;
 
-/**
- * @brief Reset the shared SDK key decoder lazily when lifecycle generation changes, then
- * remember the generation. Foreground use only; generation wraps at uint16.
- */
-static void tui_key_sync(void)
-{
-	if (tui_key_generation != tui_state.key_generation) {
-		tui_key_generation = tui_state.key_generation;
-		key_reset();
-	}
-}
-
-/**
- * @brief Require initialized TUI then synchronize generation and return SDK key_pending. This
- * probes keyboard decoding only, not pending mouse events; EINVAL rejects uninitialized state.
- */
+/** Only a live TUI may stage keys. Never clear the shared decoder on
+ * first use, since it can already own a key or an incomplete sequence. */
 int tui_key_pending(void)
 {
 	if (tui_state.initialized == 0u) {
 		return -KOS_EINVAL;
 	}
-	tui_key_sync();
 	return key_pending();
 }
 
@@ -76,7 +48,6 @@ tui_key_t tui_pollkey(void)
 	if (tui_state.initialized == 0u) {
 		return TUI_KEY_NONE;
 	}
-	tui_key_sync();
 	key = key_poll();
 	if (key == TUI_KEY_NONE && tui_key_mouse_idle == 0u &&
 	    tui_mouse_hook != (const struct tui_mouse_hook *)0 &&

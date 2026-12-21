@@ -103,8 +103,8 @@ failure, and stops on required-driver failure.
 | SDK demo | `hello-image` | `build-helloworld/konaos-helloworld.bin` |
 | Missing/corrupt boot file | `boot-missing-image`, `boot-corrupt-image` | Corresponding `build-boot-*-selftest/` images |
 
-The missing-console target builds a boot-refusal fixture. Its checked link
-and `drivers.man` still include the required serial console. Only its
+The `console-missing-image` target builds a boot-refusal fixture. Its checked link
+and `drivers.man` still include the required SIO driver. Only its
 recovery record is omitted, so boot exercises the loader's missing-driver
 diagnostic. Ordinary packing requires all linked driver records.
 
@@ -192,9 +192,13 @@ tested. This is a shared-machine workflow, not a memory requirement of the OS.
    after the image exists. The Make target prints the expected image and hash,
    then starts serial capture. Wait for `serial_smoke: listening on ...` before
    pressing RESET on the board; the tool captures the boot transcript while it
-   waits. It does not flash ROM. `smoke-hardware-hwtest` uses production;
-   `smoke-hardware-shell` uses the serial-console image and checks a whole shell
-   session. Read [the smoke implementation](../tools/serial_smoke.py) for wiring,
+   waits. It does not flash ROM. `smoke-hardware-hwtest` requests SERIAL input
+   at the local shell with three ESC bytes and then runs the exerciser.
+   `smoke-hardware-shell` and `smoke-hardware-console-serial` both synchronize
+   the serial image with AA55. The former checks an echo-paced session through
+   shell relaunch. The latter launches the monitor from the shell, runs `r`
+   and requires the system row. The filesystem image hands off to the monitor
+   after the child and parent verdicts. Read [the smoke implementation](../tools/serial_smoke.py) for wiring,
    host synchronization and each mode's prerequisites.
 5. Save card-present and card-absent observations, failed stages, device setup and
    reset method with the image hash. Hardware validation requires these observations. Simulator/MAME results do not establish wiring, interrupt

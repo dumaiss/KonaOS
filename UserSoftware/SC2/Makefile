@@ -37,7 +37,7 @@ else
 
 include $(KOS_SDK_ROOT)/mk/kos.mk
 
-$(eval $(call exe_program,sc2kos,.,sc2kos.c sheet.c storage.c,STACK=1024))
+$(eval $(call exe_program,sc2kos,.,sc2kos.c sheet.c storage.c,ZONES=exec=4+2/code,OVERLAYS=app@exec:term@exec:work@exec,PLACE=libgfx.lib(gfx_cmd.rel)=permanent,STACK=1024))
 
 .PHONY: all clean test demo
 .DEFAULT_GOAL := all

@@ -56,22 +56,21 @@ A nested invocation (`kos_ipc_call`) is still a distinct request with its own sl
 | SIO `/dev/serial/0` | Serial protocol, bounded I/O and exclusive direct-port ownership | — |
 | IOC `/dev/ioc`, `/dev/rtclock` | Controller command/reply transport, bulk transfers and RT-clock ownership | — |
 | HID `/dev/input/keyboard`, `/dev/input/mouse` | IOC-backed keyboard/mouse reports | IOC |
-| V9958 `/dev/video` | VIDEO protocol, direct-info/exclusive graphics and console restoration | — |
-| CONSOLE `/dev/console` | Configured video+HID+serial composition or serial variant; semantic RENDER/byte stream | VIDEO (V9958), INPUT (HID), SERIAL (SIO); serial variant: SERIAL only |
+| V9958 `/dev/video` | VIDEO protocol, exclusive graphics and guarded display preservation | — |
 | IOC-FAT `/fs` | FILE/DIR/metadata and block/path caches over IOC | IOC |
 | TIMER `/dev/timer` | Counter/rate/event subscriptions over CTC | — |
 | SOUND `/dev/sound` | SN76489/AY/DAC capabilities, direct information, batches and release/reset | — |
 | JOY `/dev/input/joy/0`, `/1` | Controller port sampling | — |
 
-Production selects the video/HID console in [its system description](../systems/production.json). The dependencies above are endpoint classes resolved from the selected [driver manifests](../drivers/manifests.md); “—” means no dependency on another driver, not no hardware requirement. Dependency selection is a build choice; required-driver failure is not runtime fallback.
+Production selects separate keyboard, display and serial providers in [its system description](../systems/production.json). The dependencies above are endpoint classes resolved from the selected [driver manifests](../drivers/manifests.md); “—” means no dependency on another driver, not no hardware requirement. Dependency selection is a build choice; required-driver failure is not runtime fallback.
 
 ## Request tokens, copies and borrowing
 
 The [channel-call ABI](../abi/kos/ipc.h) owns the buffer word, directions and the two result channels; the [driver interface](../drivers/include/driver.h) owns the handler registers and the services below. A call captures at most one bounded caller buffer for one synchronous request. The handler names it only by the request token in IX, and every service checks the token, direction, offset and length against the capture before it touches a byte.
 
-`kos_copy_in` and `kos_copy_out` move bytes between the buffer and provider memory through one borrowed data window per caller page. `kos_bulk_copy_out` delivers bytes from the driver's cache extent straight into an OUT buffer. `kos_borrow` maps the caller page holding part of the buffer into the DATA window the endpoint does not declare and returns its window address, clamped to that page. An address remains usable until this request replaces or releases its loan, or returns. The bulk callbacks in the `driver_api` table move bytes between the driver's own cache extent and its hot memory, and `bulk_map` maps its font extent at system entry 0 until `bulk_unmap`, which the driver must call before it returns.
+`kos_copy_in` and `kos_copy_out` move bytes between the buffer and provider memory through one borrowed data window per caller page. `kos_bulk_copy_out` delivers bytes from the driver's cache extent straight into an OUT buffer. `kos_borrow` maps the caller page holding part of the buffer into the DATA window the endpoint does not declare and returns its window address, clamped to that page. An address remains usable until this request replaces or releases its loan, or returns. The bulk callbacks in the `driver_api` table move bytes between the driver's own cache extent and its hot memory.
 
-Nonreentrant active endpoints refuse recursion unless declared reentrant. Nested calls have a four-level limit. The copy services and `kos_ipc_call` return `EBUSY` in an IRQ handler. `kos_borrow` returns NULL there, and `kos_borrow_release` is a foreground-only operation. An active font span also prevents bulk copies and new loans. Token values may be reused when another request enters the same slot. Retain a token only while its request is live.
+Nonreentrant active endpoints refuse recursion unless declared reentrant. Nested calls have a four-level limit. The copy services and `kos_ipc_call` return `EBUSY` in an IRQ handler. `kos_borrow` returns NULL there, and `kos_borrow_release` is a foreground-only operation. Token values may be reused when another request enters the same slot. Retain a token only while its request is live.
 
 ### Why the token is not a pointer
 
@@ -91,7 +90,7 @@ Drivers have three related but different ways to move larger data:
 
 The protocol operation defines the accepted transfer forms; a driver chooses copy, bulk access or borrowing internally. The operation's length, direction and ownership requirements still apply, with additional checks for each mechanism. Between drivers, a provider caller may instead name a block in the shared driver state by its driver-domain address (the IOC direct form); application buffers are never named this way.
 
-Borrowing changes the mapping, not ownership. The caller still owns the physical page; the driver holds only a temporary right to access a bounded span during dispatch. Mapping a driver's font extent at entry 0 is a related mechanism for the driver's own storage. End a loan or font span before an incompatible remap. A valid new loan can replace this request’s existing loan. An inner request cannot replace an outer loan. Retirement clears the retiring request's loan and restores entry 0 if it left a font span open. A nested return preserves an outer request's span.
+Borrowing changes the mapping, not ownership. The caller still owns the physical page; the driver holds only a temporary right to access a bounded span during dispatch. End the loan before an incompatible remap. A valid new loan can replace this request’s existing loan. An inner request cannot replace an outer loan. Returning retires only the current request’s loan.
 
 The benefit of a borrow depends on the geometry of the original buffer: it covers one page at a time. It is not a general DMA mechanism and cannot make an arbitrary application pointer valid in the driver map. The copy path is necessary even where the common case can avoid it.
 
@@ -111,6 +110,10 @@ SIO bounds its waits. A timeout after a prefix can produce a short count. INFO s
 | `KSIO_OP_GETC` | 3 | — | byte 0-255, or `-KOS_EAGAIN` |
 | `KSIO_OP_READ` | 4 | OUT buffer | bytes drained |
 | `KSIO_OP_INFO` | 5 | OUT buffer of at least `KSIO_INFO_SIZE` bytes | 0; the buffer holds the flags (`KSIO_CAP_DIRECT_IO`), the data port, the control port and the baud rate, little-endian |
+| `KSIO_OP_RESCUE_GET` | 8 | — | foreground rescue word |
+| `KSIO_OP_RESCUE_SET` | 9 | DE = rescue word | 0 or `-KOS_EINVAL` |
+
+The [rescue word](../abi/kos/protocol.h) retains the input owner, mirror flag, partial escape count and one optional byte across clients. Its operations remain available to the foreground client during direct serial use and never touch a port. Only the client decides whether a byte changes ownership. A direct hold still suppresses polled data traffic and counts dropped output.
 
 ### IOC command and bulk lanes
 
@@ -181,7 +184,7 @@ The keyboard ring buffers bytes, including control and VT100 sequences. The driv
 | `KHID_OP_READ_TEXT` | 0 | OUT buffer, its length the maximum | bytes transferred (0 when empty) |
 | `KHID_OP_POLL` | 1 | — | 1 when a byte is buffered |
 | `KHID_OP_GETC` | 2 | — | byte, or `-KOS_EAGAIN` |
-| `KHID_OP_READY` | 3 | — | 1 when the IOC link is up |
+| `KHID_OP_READY` | 3 | — | 1 when the initialization probe retained the IOC dependency |
 
 #### Input buffering and polling policy
 
@@ -199,18 +202,21 @@ Motion is relative. Each successful report consumes accumulated controller motio
 
 ### V9958 terminal and direct graphics
 
-Terminal clients can send bytes or validated semantic rendering records. Direct graphics clients acquire exclusive VIDEO, read backend information and select their own mode. Terminal, VRAM and sprite state can all have changed when the holder releases the display. The provider owns restoration.
+The foreground [terminal](sdk.md#foreground-presentation) draws through libgfx. VIDEO owns hardware initialization, exclusive rights, IRQ release and the display generation. The old terminal byte, character, record, information and pointer operation numbers remain unavailable.
 
 | op | number | registers and buffer | result |
 |---|---|---|---|
 | `KVIDEO_OP_SEND` | 0 | E = the VIDEO operation; IN buffer for the five streaming ones | 0 or negative |
-| `KVIDEO_OP_WRITE` | 1 | IN buffer: bytes for the terminal | bytes consumed |
-| `KVIDEO_OP_PUTC` | 2 | E = byte | 0 |
 | `KVIDEO_OP_RESET` | 3 | — | 0, or `-KOS_ENODEV` |
-| `KVIDEO_OP_RENDER` | 4 | IN buffer: one validated console render stream | bytes consumed |
-| `KVIDEO_OP_INFO` | 5 | OUT buffer: the terminal's `struct kconsole_info` | 0 |
 | `KVIDEO_OP_DIRECT_INFO` | 6 | OUT buffer: a `struct kvideo_direct_info`; only to the exclusive holder | 0, or `-KOS_EBUSY` |
-| `KVIDEO_OP_POINTER` | 7 | HL = x (0-509), DE = y (0-207); HL = `KVIDEO_POINTER_HIDE` hides | 0 |
+| `KVIDEO_OP_EPOCH` | 8 | — | display generation or `-KOS_EIO` |
+
+#### Drawing and preservation
+
+Only the exclusive drawing channel can obtain direct graphics information or register for frame interrupts. Clients must finish all CPU transfers, hide transient sprites and stop asynchronous drawing before a guarded yield. Use the supported bitmap mode with hardware WAIT enabled. A program enabling frame interrupts must select status 0 for acknowledgment and mask changes to the two-byte control latch. The provider turns off frame interrupts under a protected register pair before dropping the claim. It waits for command completion on a healthy yield. A stalled engine can block indefinitely.
+
+A [lifetime guard](vfs.md#from-bind-to-exit) keeps a quiescent bitmap intact across a gap in drawing ownership. While preserved, VIDEO rejects ordinary mutations. After reacquiring drawing rights a client checks the generation and its independent session identity before trusting any pixels. A current or former subscription in the same hold forces destructive cleanup on yield. Ordinary drawing close, exit with live drawing rights, and abandonment of the final guard while yielded restore a clean display and advance the generation. An uncertain IRQ release or generation overflow prevents new acquisitions until reboot.
+
 
 #### A terminal implemented on graphics hardware
 
@@ -218,24 +224,11 @@ The terminal is not a hardware character generator exposed directly to applicati
 
 Scrolling is a particularly important example of hardware-aware policy. Instead of copying every visible row upward whenever a line is added, a circular bitmap can change the display origin. The renderer clears newly exposed rows and uses the VDP for the areas that must retain their position. Logical terminal coordinates and the physical scanline at which a cell resides are consequently distinct. Cursor and pointer placement must account for the origin; sprites allow those indicators to be moved without reconstructing all the pixels beneath them.
 
-The semantic rendering protocol is designed for applications that already have a logical cell surface. Such a client can express changed text, inversion or scrolling rather than reconstructing the operation as a long series of escape sequences and characters. The driver validates the rendering description before consuming it and can synchronize the physical update at a transaction boundary. A client should still test capabilities before using these operations: an ANSI serial stream and a V9958 cell renderer have different execution costs and abilities.
-
-Exclusive graphics changes who may configure the hardware. During a direct graphics session, normal terminal output must not reprogram the VDP behind the holder's back. Release is more than clearing a handle bit: the driver may have to reestablish the console's display mode, terminal, palette and sprite state. The application-facing rendering model and its own VRAM layout are described in [libgfx](gfx-sdk.md).
+The SDK validates an entire semantic stream before changing cells. It renders TEXT, INVERT, SCROLL and final STATE records locally. Serial output and mirrored sessions require ANSI instead. A fresh root resets the ordinary device before its first direct command wait, then acquires separate guard and drawing rights. A healthy invited child skips reset and restores local mode metadata only after independently validating the preserved session.
 
 ### Console composition
 
-The configured console combines its output and input dependencies. It forwards each operation whole to the selected driver: the registers unchanged and the caller's buffer as a forward of its own request. INFO reports the grid and supported rendering capabilities. Test these capabilities before choosing a rendering path. A serial client can receive ANSI bytes even though it cannot execute a semantic cell-render stream.
-
-| op | number | registers and buffer | result |
-|---|---|---|---|
-| `KCONSOLE_OP_WRITE` | 0 | IN buffer | bytes written |
-| `KCONSOLE_OP_READ` | 1 | OUT buffer | bytes pending, without waiting |
-| `KCONSOLE_OP_GETC` | 2 | — | byte, or `-KOS_EAGAIN` |
-| `KCONSOLE_OP_POLL` | 3 | — | 1 when input is pending |
-| `KCONSOLE_OP_PUTC` | 4 | E = byte | 1, or negative |
-| `KCONSOLE_OP_RESET` | 5 | — | 0 |
-| `KCONSOLE_OP_RENDER` | 6 | IN buffer: one `kos/console_render.h` stream | bytes consumed, or `-KOS_ENOTSUP` |
-| `KCONSOLE_OP_INFO` | 7 | OUT buffer of at least `KCONSOLE_INFO_SIZE` bytes | 0; the buffer holds `struct kconsole_info` |
+The SDK selects standard input and output separately. A local console uses INPUT for typed keyboard service and VIDEO for display. SERIAL retains the rescue gesture prefix, held byte, owner and sticky tee across processes. The foreground scanner and renderer implement policy. Serial-only presentation needs just SERIAL. See [foreground presentation](sdk.md#foreground-presentation) for launch and retirement.
 
 ### Controller ports, timers and sound
 
@@ -257,9 +250,9 @@ IOC-FAT translates FILE cursor operations and FS namespace requests into control
 
 ## Driver state and cache storage
 
-Each driver has a prepared CODE view and a declared set of canonical DATA dependencies. The primary object holds persistent driver state, including the display renderer's private stack and console state. The IOCFAT listing memo lives in the extension object and requires the second DATA view. Both objects can remain active while a nested call selects another CODE group. The transport can return a pointer into its canonical DATA object. Its bytes remain usable while that object is visible and the transport has not reused the reply buffer.
+Each driver has a prepared CODE view and a declared set of canonical DATA dependencies. The primary object holds persistent driver state, including the display provider's ownership and interrupt state. The IOCFAT listing memo lives in the extension object and requires the second DATA view. Both objects can remain active while a nested call selects another CODE group. The transport can return a pointer into its canonical DATA object. Its bytes remain usable while that object is visible and the transport has not reused the reply buffer.
 
-IOCFAT owns a cache extent of 32 × 512-byte blocks and 8 × 128-byte path records, reached through preserving block copies. The display owns a distinct low extent containing the font and expansion tables. The page-zero span maps this object only during the operation that owns it. The low image includes the common NMI jump. [Memory](memory.md) describes DAT apertures and the private copy stack.
+IOCFAT owns a cache extent of 32 × 512-byte blocks and 8 × 128-byte path records, reached through preserving block copies. The foreground application owns glyph and expansion storage. [Memory](memory.md) describes DAT apertures and the private copy stack.
 
 ## Initialization, dispatch and release
 
@@ -271,17 +264,17 @@ An IRQ forces its own prepared handler mapping on the ISR stack. It restores the
 
 Exclusive binding is useful when a sequence of operations must be performed without a second client changing the device state. VIDEO, SOUND and SERIAL are examples. The normal provider interface remains the place to acquire ownership and negotiate the direct access information; a raw port address alone does not establish a session.
 
-For example, a picture viewer acquires VIDEO, selects its mode and uploads pixels directly. The console no longer controls the display while the viewer is using it. On exit the handle release gives the VIDEO driver an opportunity to restore the console. A sound player similarly acquires SOUND, sets up the output state and releases it when finished, allowing the provider to reset the hardware. A direct serial holder needs exclusive access because a rescue polling path consuming input concurrently could destroy its receive protocol.
+For example, a picture viewer acquires VIDEO, selects its mode and uploads pixels directly. The console no longer controls the display while the viewer is using it. On exit the handle release gives the VIDEO driver an opportunity to restore a blank hardware baseline. A sound player similarly acquires SOUND, sets up the output state and releases it when finished, allowing the provider to reset the hardware. A direct serial holder needs exclusive access because a rescue polling path consuming input concurrently could destroy its receive protocol.
 
 Process-owned handles make these operations part of ordinary process teardown. This is useful when a child exits with an outstanding device claim, but release is not a transaction that undoes every byte sent to hardware. Clients should finish their own pending operations, stop any active producer or clock that depends on them, and handle errors before relinquishing ownership.
 
 ## Restrictions during dispatch
 
-Driver-reachable nucleus code/data stays fixed/common. Driver private stacks obey the residency policy's remap checks. A borrow and a font span are each singletons and must be retired before unrelated remaps. NMI code does not remap or depend on these foreground windows.
+Driver-reachable nucleus code/data stays fixed/common. Driver private stacks obey the residency policy's remap checks. A single active borrow must be retired before unrelated remaps. NMI code does not remap or depend on these foreground windows.
 
 These constraints have different checks and consequences. [`mapcheck.py`](../tools/mapcheck.py) checks driver-reachable nucleus residency and declared private-stack placement against the [residency policy](../config/residency.json). It does not prove every runtime pointer or stack use safe: replacing the page that holds live code, data or a stack can make execution use unrelated bytes rather than return an error.
 
-The [bulk and font-span services](../kernel/ipc/ipc.c) refuse a second font span with `EBUSY` and hold bulk copies until the font span closes. The [native borrow service](../kernel/ipc/ipc_call.asm) refuses an active font span or an outer request's loan. Only the owning request may replace or release its loan, and release runs in foreground provider context. Stop using the address as soon as the loan ends. NMI handlers must preserve the foreground mapping throughout a transition.
+The [native borrow service](../kernel/ipc/ipc_call.asm) refuses to replace an outer request's loan. Only the owning request may replace or release its loan, and release runs in foreground provider context. Stop using the address as soon as the loan ends. NMI handlers must preserve the foreground mapping throughout a transition.
 
 Direct port users retain a live exclusive handle and obey the reported backend/port capabilities. VDP command completion and two-byte port sequences have distinct wait/IFF contracts; a submitted command is not necessarily complete. Sound batches can partially OUT before refusal. Timer deadline comparisons rely on half-range arithmetic and sufficiently frequent observations.
 
@@ -293,11 +286,11 @@ Limits that callers must account for include 16-bit driver-span addition wrap, I
 
 ## Driver budgets
 
-Prepared CODE groups, canonical state and dedicated font and cache pages have [linked capacity limits](memory.md#linked-budgets). Request slots, nesting, staging and provider caches have their own limits. Accepted timing evidence applies only to its named path/configuration. MAME and source review do not prove peripheral wiring, real IRQ/NMI timing or analog output.
+Prepared CODE groups, canonical state and dedicated cache pages have [linked capacity limits](memory.md#linked-budgets). Request slots, nesting, staging and provider caches have their own limits. Accepted timing evidence applies only to its named path/configuration. MAME and source review do not prove peripheral wiring, real IRQ/NMI timing or analog output.
 
 ## Implementation locator
 
-[Channel call and copies](../kernel/ipc/ipc_call.asm) · [Bulk, borrow and setup](../kernel/ipc/ipc.c) · [IRQ shim](../kernel/ipc/ipc_asm.asm) · [Loader](../kernel/driver/driver_loader.c) · [Driver API](../drivers/include/driver.h) · [IOC](../drivers/ioc/ioc_proto.c) · [HID](../drivers/hid/hid.c) · [VIDEO](../drivers/v9958/v9958_proto.c) · [CONSOLE](../drivers/console/console_proto.c) · [IOCFAT](../drivers/iocfat/iocfat.c) · [TIMER](../drivers/timer/timer_proto.c) · [SOUND](../drivers/sound/sound_proto.c) · [SIO](../drivers/sio/sio_proto.c) · [JOY](../drivers/joy/joy_io.asm)
+[Channel call and copies](../kernel/ipc/ipc_call.asm) · [Bulk, borrow and setup](../kernel/ipc/ipc.c) · [IRQ shim](../kernel/ipc/ipc_asm.asm) · [Loader](../kernel/driver/driver_loader.c) · [Driver API](../drivers/include/driver.h) · [IOC](../drivers/ioc/ioc_proto.c) · [HID](../drivers/hid/hid.c) · [VIDEO](../drivers/v9958/v9958_proto.c) · [Foreground terminal](../user/sdk/con/terminal.c) · [IOCFAT](../drivers/iocfat/iocfat.c) · [TIMER](../drivers/timer/timer_proto.c) · [SOUND](../drivers/sound/sound_proto.c) · [SIO](../drivers/sio/sio_proto.c) · [JOY](../drivers/joy/joy_io.asm)
 
 ## Further reading
 

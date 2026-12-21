@@ -149,12 +149,12 @@ struct ipc_chan_row *vfs_channel_find(uint8_t pid, uint8_t handle)
  * Send one KOS_OP_RELEASE when the endpoint declares release. DE carries the
  * exclusive flag so a device restores what an exclusive holder changed.
  */
-static void vfs_release_call(uint8_t endpoint, uint8_t object, uint8_t exclusive)
+static int vfs_release_call(uint8_t endpoint, uint8_t object, uint8_t exclusive)
 {
 	struct kos_ipc_msg msg;
 
 	if ((ipc_endpoint_flags(endpoint) & MOD_EP_RELEASE) == 0u) {
-		return;
+		return 0;
 	}
 	msg.op = KOS_OP_RELEASE;
 	msg.object = object;
@@ -162,7 +162,7 @@ static void vfs_release_call(uint8_t endpoint, uint8_t object, uint8_t exclusive
 	msg.hl = 0u;
 	msg.buffer = 0u;
 	msg.word = 0u;
-	(void)kos_ipc_call(endpoint, &msg);
+	return kos_ipc_call(endpoint, &msg);
 }
 
 void vfs_object_release(uint8_t endpoint, uint8_t object)
@@ -185,7 +185,7 @@ void vfs_channel_withdraw(uint8_t handle)
  *    device restores what the holder changed) or when no other live row
  *    names the object (DE = 0, the last user is gone).
  */
-void vfs_channel_release(struct ipc_chan_row *row)
+int vfs_channel_release(struct ipc_chan_row *row, uint8_t preserve)
 {
 	uint8_t owner = row->owner;
 	uint8_t endpoint = (uint8_t)(row->endpoint & IPC_CH_ENDPOINT_MASK);
@@ -195,6 +195,11 @@ void vfs_channel_release(struct ipc_chan_row *row)
 
 	/* Phase 1: the row goes; its tag stays for the next generation. */
 	row->owner = IPC_CH_FREE;
+	/* A recycled generation must never revive a closed standard slot. */
+	if (owner < PROCESS_TABLE_SIZE) {
+		if (vfs_std[owner][0] == row->tag) vfs_std[owner][0] = 0u;
+		if (vfs_std[owner][1] == row->tag) vfs_std[owner][1] = 0u;
+	}
 	/* Phase 2: subscriptions made through this handle. */
 	if (kos_event_handle_release(owner, row->tag) != 0u &&
 	    (ipc_endpoint_flags(endpoint) & MOD_EP_EVENTS) != 0u) {
@@ -214,11 +219,11 @@ void vfs_channel_release(struct ipc_chan_row *row)
 			if (other->owner != IPC_CH_FREE &&
 			    (other->endpoint & IPC_CH_ENDPOINT_MASK) == endpoint &&
 			    other->object == row->object) {
-				return;
+				return 0;
 			}
 		}
 	}
-	vfs_release_call(endpoint, row->object, exclusive);
+	return vfs_release_call(endpoint, row->object, preserve ? KVIDEO_RELEASE_YIELD : exclusive);
 }
 
 const char *vfs_cwd_for(uint8_t pid)
@@ -237,8 +242,8 @@ const char *vfs_cwd_for(uint8_t pid)
 
 /**
  * Bind pid's standard channel slot (0 output, 1 input) to the parent's
- * standard object, or to the console publication when the parent is the
- * kernel launcher or has none. No console: the slot stays 0.
+ * standard object, or to the selected root publication at kernel launch.
+ * Closed inherited slots and absent root publications stay zero.
  */
 static void vfs_standard_handle(uint8_t pid, uint8_t parent_pid, uint8_t slot)
 {
@@ -253,11 +258,18 @@ static void vfs_standard_handle(uint8_t pid, uint8_t parent_pid, uint8_t slot)
 	if (from != (const struct ipc_chan_row *)0) {
 		endpoint = (uint8_t)(from->endpoint & IPC_CH_ENDPOINT_MASK);
 		object = from->object;
+	} else if (parent_pid < PROCESS_TABLE_SIZE) {
+		return; /* Each closed standard slot stays absent. */
 	} else {
-		const struct vfs_ns_publication *pub = vfs_pub_find("/console");
+#if defined(KOS_SERIAL_STDIO) && KOS_SERIAL_STDIO
+		const struct vfs_ns_publication *pub = vfs_pub_find("/serial/0");
+#else
+		const struct vfs_ns_publication *pub =
+			vfs_pub_find(slot ? "/input/keyboard" : "/video");
+#endif
 
 		if (pub == (const struct vfs_ns_publication *)0) {
-			return; /* no console driver in this build */
+			return;
 		}
 		endpoint = pub->number;
 		object = pub->object;
@@ -323,7 +335,7 @@ void vfs_process_exit(uint8_t pid)
 	/* Phase 1: the pid's channels. */
 	for (i = 0; i < IPC_CH_ROWS; ++i, ++row) {
 		if (row->owner == pid) {
-			vfs_channel_release(row);
+			(void)vfs_channel_release(row, 0u);
 		}
 	}
 	/* Phase 2: events left by handle-less paths. */

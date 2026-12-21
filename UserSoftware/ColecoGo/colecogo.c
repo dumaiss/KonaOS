@@ -6,6 +6,9 @@
  */
 
 #include "kos.h"
+#include "zones.h"
+
+const uint16_t console_window[2] = {ZONE_EXEC_BASE, ZONE_EXEC_BASE + ZONE_EXEC_SIZE};
 
 #define BIOS_BYTES              0x2000u
 #define CART_BYTES              0x8000u
@@ -57,7 +60,36 @@ union work_area {
 	uint8_t manifest[PAT_MAX_BYTES];
 };
 
-static uint8_t cart[CART_BYTES];
+extern uint8_t cart[CART_BYTES];
+static unsigned int cart_cookie;
+
+/* ENTER CODE view `view`: the activation cookie, or 0 when refused. */
+static unsigned int cart_enter(unsigned char view) __naked
+{
+	(void)view;
+	__asm
+	ld	l,a
+	ld	h,#0x03
+	rst	0x28
+	ex	de,hl
+	ret	nc
+	ld	de,#0
+	ret
+	__endasm;
+}
+
+/* LEAVE the activation `cookie`: 0, or the error. */
+static unsigned char cart_leave(unsigned int cookie) __naked
+{
+	(void)cookie;
+	__asm
+	ld	h,#0x04
+	rst	0x28
+	ret	c
+	xor	a
+	ret
+	__endasm;
+}
 static union work_area work_area;
 static uint16_t scan_work_count;
 
@@ -88,6 +120,7 @@ static uint16_t get_le16(const uint8_t *p)
 
 static int fail(const char *message, int detail)
 {
+	if (cart_cookie && cart_leave(cart_cookie)) return 1;
 	if (detail < 0) {
 		printf("ColecoGo: %s (%d)\r\n", message, detail);
 	} else {
@@ -501,6 +534,7 @@ static int build_target(void)
 int main(int argc, char **argv)
 {
 	const char *cart_path;
+	struct kos_seg_info segment;
 	struct scan_report report;
 	uint32_t size32;
 	uint16_t cart_size;
@@ -524,6 +558,11 @@ int main(int argc, char **argv)
 	}
 	cart_size = (uint16_t)size32;
 	rounded_size = (uint16_t)((cart_size + 127u) & 0xFF80u);
+	if (seginfo(SEG_CART, &segment) < 0 || segment.base != ZONE_EXEC_BASE ||
+	    segment.size != CART_BYTES ||
+	    !(cart_cookie = cart_enter(segment.view))) {
+		return fail("cannot map cartridge", 0);
+	}
 	memset(cart, 0xFF, CART_BYTES);
 	result = load_file(cart_path, cart, cart_size);
 	if (result < 0) {
@@ -556,6 +595,8 @@ int main(int argc, char **argv)
 		return fail("cannot build the ColecoVision memory", result);
 	}
 
+	if (cart_leave(cart_cookie)) return 1;
+	cart_cookie = 0u;
 	if (!report.scanned) {
 		console_puts("Cartridge has no AA55h header; I/O scan skipped.\r\n");
 	} else {
@@ -570,6 +611,7 @@ int main(int argc, char **argv)
 		printf("Patch manifest: %u entry(s) applied.\r\n", manifest_count);
 	}
 	console_puts("Images validated; starting ColecoVision (no return).\r\n");
+	if (console_close() < 0) return 1;
 	coleco_video();
 	(void)personality(target_pages, KOS_PERSONALITY_PAGES, TARGET_ENTRY);
 	/* Refused: the V9958 is set up for the ColecoVision, so restart. */

@@ -5,14 +5,9 @@
 #include "kos/snd.h"
 #include "kos/timer.h"
 #include "kos/event.h"
-static volatile uint16_t snd_example_ticks;
+extern volatile uint16_t snd_example_ticks;
+void snd_example_event(unsigned int count, unsigned int missed);
 static int snd_example_timer;
-static void snd_example_event(unsigned int count, unsigned int missed)
-{
-	(void)missed;
-	(void)snd_tick(count);
-	snd_example_ticks += count;
-}
 static int snd_example_begin(void)
 {
 	uint32_t period;

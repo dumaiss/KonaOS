@@ -106,6 +106,29 @@ class TestShmIntegratedApps(unittest.TestCase):
                  for i in range(24) if z.phys[chan_addr + 4 * i + 1] != 255}
         return owners, free_count, rows, views, reg, chans
 
+    def assert_restored(self, r, z, prior):
+        """Drawing reacquisition can renew the tag, slot or both."""
+        live = self.ledger(r, z)
+        self.assertEqual(live[:5], prior[:5])
+        for table in (prior[5], live[5]):
+            for slot, row in table.items():
+                self.assertEqual(row[0] & 31, slot)
+                self.assertGreater(row[0] >> 5, 0)
+        drivers = json.loads((ROOT / "build/konaos.checked.json").read_text())["drivers"]
+        video, = [ep["number"] for ep in drivers["v9958"]["endpoints"] if ep["class"] == 2]
+
+        def partition(rows):
+            """Only KVIDEO_DRAW_OBJECT may move or renew on a new session."""
+            stable, drawing = {}, []
+            for slot, row in rows.items():
+                if row[2:] == bytes((video | 0x80, 2)):
+                    drawing.append(row[1:])
+                else:
+                    stable[slot] = row
+            return stable, sorted(drawing)
+
+        self.assertEqual(partition(live[5]), partition(prior[5]))
+
     def _marker_addr(self, app, symbol):
         at = self.syms[app][symbol]
         exe = self.exes[app]
@@ -216,7 +239,9 @@ class TestShmIntegratedApps(unittest.TestCase):
     def test_normal_sequence_native_spans_and_ledger(self):
         r, z = self.start()
         base = self.ledger(r, z)
-        self.assertFalse(any(base[4]))
+        self.assertEqual(base[4][:8], b'KOS.TERM')
+        self.assertEqual(base[4][18:], bytes(126))
+        self.assertEqual(len(base[2]), 2)
         self.enter_adapter_shell(r, z)
         shell_base = self.ledger(r, z)
 
@@ -235,7 +260,7 @@ class TestShmIntegratedApps(unittest.TestCase):
         # Publication allocates no second payload page and adds one alias row.
         self.assertEqual(live[1], pre_pub[1])
         self.assertEqual(len(live[2]), len(pre_pub[2]) + 1)
-        self.assertEqual(live[4][:8], b'SD.TEST\0')
+        self.assertEqual(live[4][18:26], b'SD.TEST\0')
         r.run_to_pattern(z, r'\n/> $', since=since)
         r.idle(z)
 
@@ -253,9 +278,13 @@ class TestShmIntegratedApps(unittest.TestCase):
         self.assertTrue(all(h != 0 for h in child_std))
         self.assertNotEqual(child_std, shell_std)
         child_chans = self.ledger(r, z)[5]
-        for h in child_std:
-            # Each standard channel handle binds the process to the console endpoint (6).
-            self.assertTrue(any(row[0] == h and row[2] == 6 for row in child_chans.values()))
+        drivers = json.loads((ROOT / "build/konaos.checked.json").read_text())["drivers"]
+        for h, owner, protocol in zip(child_std, ("v9958", "hid"), (2, 4)):
+            endpoint, = [ep["number"] for ep in drivers[owner]["endpoints"]
+                         if ep["class"] == protocol]
+            row = child_chans[h & 31]
+            self.assertEqual((row[0], row[1], row[2]),
+                             (h, z.phys[r.nucleus(r.syms["_process_running_pid"])], endpoint))
         self.reach(r, z, 'shmsdb', '_c_native')
         self.assertEqual(z.mapper.entries[8 + 5], page)
         self.assertNotEqual(z.mapper.entries[8 + 4], page)
@@ -273,14 +302,14 @@ class TestShmIntegratedApps(unittest.TestCase):
         txt = r.trace(z, since)
         self.assertIn('Timer: disabled', txt)
         self.assertIn('Checksum: E000:6000  PASS', txt)
-        self.assertEqual(self.ledger(r, z), live)
+        self.assert_restored(r, z, live)
 
         # 2. Built-in continuity: payload and live ledger untouched.
         payload_before = bytes(z.phys[page * PAGE:(page + 1) * PAGE])
         txt = self.send_cmd(r, z, 'echo continuity')
         self.assertIn('continuity\n', txt)
         self.assertEqual(bytes(z.phys[page * PAGE:(page + 1) * PAGE]), payload_before)
-        self.assertEqual(self.ledger(r, z), live)
+        self.assert_restored(r, z, live)
 
         # 3. Timed run: timer enabled, native spans, saved view intact.
         since = len(z.glyphs)
@@ -297,14 +326,14 @@ class TestShmIntegratedApps(unittest.TestCase):
         self.assertEqual(hit, ('shmshell', '_p_accept'))
         r.run_to_pattern(z, r'\n/> $', since=since)
         r.idle(z)
-        self.assertEqual(self.ledger(r, z), live)
+        self.assert_restored(r, z, live)
 
         # 4. Second built-in, clean teardown and exit to shipping shell.
         self.assertIn('continuity\n', self.send_cmd(r, z, 'echo continuity'))
         self.send_cmd(r, z, 'sdstop')
-        self.assertEqual(self.ledger(r, z), shell_base)
+        self.assert_restored(r, z, shell_base)
         self.send_cmd(r, z, 'exit')
-        self.assertEqual(self.ledger(r, z), base)
+        self.assert_restored(r, z, base)
 
     def test_recovery_partial_write_leak_and_failed_launch(self):
         r, z = self.start({'BAD.EXE': b'NOT_A_VALID_KONAOS_EXE_HEADER' + bytes(64)})
@@ -319,12 +348,12 @@ class TestShmIntegratedApps(unittest.TestCase):
         r.run_to_pattern(z, r'\n/> $', since=since)
         r.idle(z)
         self.assertIn('Checksum: E000:6000  PASS', r.trace(z, since))
-        self.assertEqual(self.ledger(r, z), shell_base)
+        self.assert_restored(r, z, shell_base)
 
         # 2. Start publication and verify incompatible version is rejected.
         self.send_cmd(r, z, 'sdstart')
         live = self.ledger(r, z)
-        page = live[4][17]
+        page = live[4][35]
         self.send_cmd(r, z, 'sdbad')
         since = len(z.glyphs)
         z.hid.hid_queue.extend(b'/fs/sdbench.exe -n /fs/BENCH.BIN\r')
@@ -366,7 +395,7 @@ class TestShmIntegratedApps(unittest.TestCase):
         rec = struct.unpack('<BBBBHBBHIHHBB', bytes(z.phys[page * PAGE:page * PAGE + 20]))
         seq, echo, size, first, second, complete = rec[4], rec[7], rec[8], rec[9], rec[10], rec[11]
         self.assertEqual((echo, size, first, second, complete), (seq, 16384, 0xE000, 0x6000, 0))
-        self.assertEqual(self.ledger(r, z), live)
+        self.assert_restored(r, z, live)
         # Fresh sequence after interrupted partial write succeeds.
         self.send_cmd(r, z, 'sdreset')
         since = len(z.glyphs)
@@ -385,7 +414,7 @@ class TestShmIntegratedApps(unittest.TestCase):
         self.assertEqual(hit, ('shmshell', '_p_accept'))
         r.run_to_pattern(z, r'\n/> $', since=since)
         r.idle(z)
-        self.assertEqual(self.ledger(r, z), live)
+        self.assert_restored(r, z, live)
         self.send_cmd(r, z, 'sdreset')
         since = len(z.glyphs)
         z.hid.hid_queue.extend(b'/fs/sdbench.exe -n /fs/BENCH.BIN\r')
@@ -398,11 +427,11 @@ class TestShmIntegratedApps(unittest.TestCase):
         payload_before = bytes(z.phys[page * PAGE:(page + 1) * PAGE])
         txt_missing = self.send_cmd(r, z, '/fs/NOEXIST.EXE')
         self.assertIn('not found', txt_missing)
-        self.assertEqual(self.ledger(r, z), live)
+        self.assert_restored(r, z, live)
         self.assertEqual(bytes(z.phys[page * PAGE:(page + 1) * PAGE]), payload_before)
         txt_bad = self.send_cmd(r, z, '/fs/BAD.EXE')
         self.assertIn('invalid argument', txt_bad)
-        self.assertEqual(self.ledger(r, z), live)
+        self.assert_restored(r, z, live)
         self.assertEqual(bytes(z.phys[page * PAGE:(page + 1) * PAGE]), payload_before)
         # Subsequent launch still succeeds.
         since = len(z.glyphs)
@@ -413,9 +442,9 @@ class TestShmIntegratedApps(unittest.TestCase):
         r.idle(z)
 
         self.send_cmd(r, z, 'sdstop')
-        self.assertEqual(self.ledger(r, z), shell_base)
+        self.assert_restored(r, z, shell_base)
         self.send_cmd(r, z, 'exit')
-        self.assertEqual(self.ledger(r, z), base)
+        self.assert_restored(r, z, base)
 
     def test_client_safety_injected_teardown_failures(self):
         r, z = self.start()
@@ -436,7 +465,7 @@ class TestShmIntegratedApps(unittest.TestCase):
                 self.assertEqual(hit, ('shmshell', '_p_accept'))
                 r.run_to_pattern(z, r'\n/> $', since=since)
                 r.idle(z)
-                self.assertEqual(self.ledger(r, z), live)
+                self.assert_restored(r, z, live)
 
         # Publisher APP F-02: inject failures at all 3 teardown stages (bitmask 7).
         self.send_cmd(r, z, 'sdinj 7')
@@ -453,7 +482,7 @@ class TestShmIntegratedApps(unittest.TestCase):
         self.send_cmd(r, z, 'sdstop')
         self.assertIn('sd: owned=1 mapped=1 pub=0 ptr=0 w=2 c=1 f=0',
                       self.send_cmd(r, z, 'sdprobe'))
-        self.assertEqual(self.ledger(r, z)[4][:8], bytes(8))  # name withdrawn
+        self.assertEqual(self.ledger(r, z)[4][18:26], bytes(8))  # name withdrawn
 
         # Attempt 3: xwithdraw NOT repeated (w stays 2), vclose succeeds, xfree fails -> w=2 c=2 f=1.
         self.send_cmd(r, z, 'sdstop')
@@ -464,22 +493,22 @@ class TestShmIntegratedApps(unittest.TestCase):
         self.send_cmd(r, z, 'sdstop')
         self.assertIn('sd: owned=0 mapped=0 pub=0 ptr=0 w=2 c=2 f=2',
                       self.send_cmd(r, z, 'sdprobe'))
-        self.assertEqual(self.ledger(r, z), shell_base)
+        self.assert_restored(r, z, shell_base)
         self.send_cmd(r, z, 'exit')
-        self.assertEqual(self.ledger(r, z), base)
+        self.assert_restored(r, z, base)
 
     def test_redirection_standard_channels_preserved(self):
         # Part A: production image standard channel handles and IPC rows unchanged.
         r, z = self.start()
-        base_chans = self.ledger(r, z)[5]
+        base_chans = self.ledger(r, z)
         self.enter_adapter_shell(r, z)
-        shell_chans = self.ledger(r, z)[5]
+        shell_chans = self.ledger(r, z)
         self.send_cmd(r, z, 'sdstart')
-        self.assertEqual(self.ledger(r, z)[5], shell_chans)
+        self.assertEqual(self.ledger(r, z)[5], shell_chans[5])
         self.send_cmd(r, z, 'sdstop')
-        self.assertEqual(self.ledger(r, z)[5], shell_chans)
+        self.assert_restored(r, z, shell_chans)
         self.send_cmd(r, z, 'exit')
-        self.assertEqual(self.ledger(r, z)[5], base_chans)
+        self.assert_restored(r, z, base_chans)
 
         # Part B: redirected standard console (console-serial image on SIO0/B).
         serial_img = ROOT / 'build-console-serial-selftest/konaos-console-serial-selftest.bin'

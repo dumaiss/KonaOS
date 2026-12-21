@@ -45,8 +45,8 @@
  *                            and hidden, a move inside an upload), the
  *                            refusals, one key
  *
- * While /dev/video is held the console's output to the VDP is dropped,
- * so every line is printed outside the hold.
+ * Keep local terminal output after gfx_close. Raw INFO probes report
+ * through an independently bound SERIAL handle.
  */
 
 #include "kos.h"
@@ -94,15 +94,16 @@ static int gfxtest_info(void)
 	struct kvideo_direct_info info;
 	unsigned char type = 0u;
 	int video;
-	int result;
+	int result, refused, lane;
+	struct kos_msg msg;
+	char report[100];
 
 	video = bind("/dev/video", 0u, &type);
 	if (video < 0) {
 		printf("gfxtest: FAIL bind %d\r\n", video);
 		return 1;
 	}
-	result = gfxtest_direct_info(video, &info);
-	printf("gfxtest: refused %d\r\n", result);
+	refused = gfxtest_direct_info(video, &info);
 	(void)unbind((unsigned char)video);
 
 	video = bind("/dev/video", KOS_BIND_EXCLUSIVE, &type);
@@ -116,11 +117,19 @@ static int gfxtest_info(void)
 		printf("gfxtest: FAIL info %d\r\n", result);
 		return 1;
 	}
-	printf("gfxtest: v%u b%u f%x r%u p%x %x %x %x %x c%x\r\n",
-	       info.version, info.backend, info.flags, info.vram_kib,
+	lane = bind("/dev/serial/0", 0u, &type);
+	if (lane < 0 || type != KOS_TYPE_SERIAL) return 1;
+	result = snprintf(report, sizeof report, "gfxtest: refused %d\r\n"
+	       "gfxtest: v%u b%u f%x r%u p%x %x %x %x %x c%x\r\n",
+	       refused, info.version, info.backend, info.flags, info.vram_kib,
 	       info.data_port, info.command_port, info.palette_port,
 	       info.indirect_port, info.config_port, info.config_initial);
-	return 0;
+	if (result <= 0 || result >= (int)sizeof report) return 1;
+	msg.op = KSIO_OP_WRITE;
+	msg.de = msg.hl = 0;
+	msg.buffer = report;
+	msg.word = KOS_IPC_BUF_WORD(KOS_IPC_DIR_IN, result);
+	return kos_call((unsigned char)lane, &msg) == result ? 0 : 1;
 }
 
 static int gfxtest_run(const char *name, enum gfx_mode mode,
@@ -129,7 +138,6 @@ static int gfxtest_run(const char *name, enum gfx_mode mode,
 	struct gfx_info info;
 	int result;
 
-	printf("gfxtest: %s\r\n", name);
 	result = gfx_open();
 	if (result < 0) {
 		printf("gfxtest: FAIL open %d\r\n", result);
@@ -165,6 +173,7 @@ static int gfxtest_run(const char *name, enum gfx_mode mode,
 	(void)getchar(); /* the key: the only blocking point */
 	if (leak == 0) {
 		gfx_close();
+		printf("gfxtest: %s\r\n", name);
 		printf("gfxtest: done\r\n");
 	}
 	return 0;
@@ -1090,7 +1099,6 @@ static int gfxtest_yae(void)
 	int n = 0;
 	int result;
 
-	printf("gfxtest: yae\r\n");
 	result = gfx_open();
 	if (result < 0) {
 		printf("gfxtest: FAIL open %d\r\n", result);

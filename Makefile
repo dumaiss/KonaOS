@@ -155,11 +155,7 @@ $(SYSTEM_DIR)/ipc_asm.rel $(SYSTEM_DIR)/ipc_asm.lst: $(SYSTEM_DIR)/bindings.inc
 $(SYSTEM_DIR)/ipc.rel $(SYSTEM_DIR)/ipc.lst $(SYSTEM_DIR)/ipc_install.rel $(SYSTEM_DIR)/ipc_install.lst: $(SYSTEM_DIR)/driver_bindings.h
 $(SYSTEM_DIR)/romfs_endpoint.rel $(SYSTEM_DIR)/romfs_endpoint.lst: $(SYSTEM_DIR)/driver_bindings.h
 $(SYSTEM_DIR)/ipc_call.rel $(SYSTEM_DIR)/ipc_call.lst: $(SYSTEM_DIR)/kos_abi.inc
-$(SYSTEM_DIR)/drv_v9958_font.rel $(SYSTEM_DIR)/drv_v9958_font.lst: $(SYSTEM_DIR)/v9958_font_pages.inc
 $(SYSTEM_DIR)/drv_ioc_io.rel $(SYSTEM_DIR)/drv_ioc_io.lst: $(SYSTEM_DIR)/ioc_phase_build.inc
-
-$(SYSTEM_DIR)/v9958_font_pages.inc: drivers/v9958/assets/font_cp850_6x8.inc tools/fontpack.py
-	$(PYTHON) tools/fontpack.py paged $< $@
 
 $(SYSTEM_DIR)/ioc_phase_build.inc:
 	@mkdir -p $(dir $@)
@@ -204,12 +200,12 @@ SYSTEM_SUFFIX.boot-corrupt := -boot-corrupt-selftest
 # cannot see the rows that follow it.
 PK_SUFFIX := $(SYSTEM_SUFFIX.$(SYSTEM))
 
-# The required-console failure store: the serial
-# variant's set and boot manifest, with the console image left out of the
+# The required-SERIAL failure store: the serial
+# variant's set and boot manifest, with the SIO image left out of the
 # store.  The name stays in drivers.man, so the loader's lookup fails and
 # the boot must stop explicitly on the early console (5.3) instead of
 # falling back.
-SYSTEM_OMIT.console-serial-missing := --omit-image console-serial
+SYSTEM_OMIT.console-serial-missing := --omit-image sio
 # The missing-boot-program store: the boot setting names shell.exe and the
 # packed store does not carry it, so the launcher's failure path falls back
 # to the monitor.
@@ -247,13 +243,6 @@ DRV_SET_MODS := $(addprefix $(MODULES)/,$(addsuffix .mod,$(KOS_DRIVERS)))
 
 $(DRV_SET_MODS) &: $(SYSTEM_DIR)/konaos.checked.json tools/modpack.py | $(MODULES)
 	$(PYTHON) tools/modpack.py compose $(SYSTEM_DIR)/konaos.checked.json $(MODULES)
-
-# ROMFS font asset (DATA): the reviewable .inc source is the pinned
-# reference font; fontpack.py verifies the exact 2048 bytes and the
-# pinned SHA-256 before emitting the deterministic binary.
-$(MODULES)/v9958-6x8.font: drivers/v9958/assets/font_cp850_6x8.inc \
-		tools/fontpack.py | $(MODULES)
-	$(PYTHON) tools/fontpack.py $< $@
 
 # libgfx's built-in font: the same pinned asset as a C byte list the
 # const table (user/sdk/gfx/src/gfx_font.c) includes.  The path is
@@ -348,6 +337,9 @@ $(eval $(call exe_program,xobject,tests/target/process,\
 $(eval $(call exe_program,xzone,tests/target/process,\
 	xzone.c,STACK=384))
 
+# A placement-only edit need not change the generated zones.h.
+$(foreach name,ezaccept sndtest ztrtest kresload,$(EXE_USER_ROOT)/$(name)/$(name).link): Makefile
+
 # The placed data-zone probe: ZONES= is a Zephyr-80 option.  Its
 # helpers run in a CODE segment at 8000h, beside the data zone.
 $(eval $(call exe_program,zview,tests/target/process,\
@@ -426,7 +418,8 @@ all: $(EXE_USER_ROOT)/iobench.exe
 # `readph BIG.BIN`).  It fetches the phase table the instrumented
 # provider keeps and prints min/mean/max per phase; see its own header.
 $(eval $(call exe_program,readphase,tests/perf,\
-	readphase.c,STACK=384))
+	readphase.c,STACK=384,ZONES=exec=5+1/code,OVERLAYS=measure@exec,\
+	PLACE=readphase.c=measure))
 
 all: $(EXE_USER_ROOT)/readphase.exe
 
@@ -434,6 +427,7 @@ all: $(EXE_USER_ROOT)/readphase.exe
 # replay runs from the shell (tests/test_vblank.py), in no store.
 $(eval $(call exe_program,vblank,tests/vblank,\
 	vblank.c,STACK=256,STAGE=1))
+$(vblank_OBJDIR)/vblank.rel: user/sdk/gfx/src/gfx_internal.h
 
 all: $(EXE_USER_ROOT)/vblank.exe
 
@@ -469,12 +463,21 @@ all: $(EXE_USER_ROOT)/sndprobe.exe
 # run from the shell (tests/test_snd.py).  `LIBS=snd` links libsnd
 # after the program objects, before libkos; the private header names the
 # engine counters the catchup mode reports.
+# The timed callbacks stay visible across terminal activations.
+AUDIO_TERM := $(foreach m,terminal session,libcon.lib($(m).rel)) \
+	$(foreach m,gfx_console gfx gfx_mode gfx_font gfx_emit,libgfx.lib($(m).rel))
 $(eval $(call exe_program,sndtest,tests/snd,\
-	sndtest.c sndtest_put.asm,STACK=384,LIBS=snd,INCLUDES=user/sdk/snd/src))
+	sndtest.c playback.c sndtest_put.asm,STACK=384,LIBS=snd,INCLUDES=user/sdk/snd/src,\
+	PERMANENT=playback.c,ZONES=exec=4+2/code,OVERLAYS=work@exec:term@exec:extra@exec))
 
 all: $(EXE_USER_ROOT)/sndtest.exe
 $(eval $(call exe_program,ztrtest,tests/snd,\
-	ztrtest.c sndtest_put.asm,STACK=384,LIBS=snd,INCLUDES=user/sdk/snd/src))
+	ztrtest.c playback.c sndtest_put.asm,STACK=384,LIBS=snd,INCLUDES=user/sdk/snd/src,\
+	PERMANENT=playback.c,ZONES=exec=4+2/code,OVERLAYS=work@exec:term@exec))
+sndtest_PRIVATE += $(AUDIO_TERM)
+sndtest_PINS += $(addsuffix =term,$(AUDIO_TERM)) libgfx.lib(gfx_cmd.rel)=term libgfx.lib(v9958_io.rel)=permanent libgfx.lib(v9958_gfx.rel)=permanent
+ztrtest_PRIVATE += $(AUDIO_TERM)
+ztrtest_PINS += $(addsuffix =term,$(AUDIO_TERM)) libgfx.lib(gfx_cmd.rel)=term libgfx.lib(v9958_io.rel)=permanent libgfx.lib(v9958_gfx.rel)=permanent
 all: $(EXE_USER_ROOT)/ztrtest.exe
 
 $(eval $(call exe_program,sndstress,tests/snd,\
@@ -541,7 +544,8 @@ $(eval $(call exe_program,kresread,tests/kres,\
 # kresload: the catalog cache and the stepwise loader, a reader; on
 # Zephyr-80 its XMEM loader views an object in the zone `view`.
 $(eval $(call exe_program,kresload,tests/kres,\
-	kresload.c,STACK=384,LIBS=kres,ZONES=view=4+1))
+	kresload.c kresload_io.c,STACK=384,LIBS=kres,PERMANENT=kresload_io.c,\
+	ZONES=view=2+1:exec=4+2/code,OVERLAYS=code@exec:term@exec))
 
 all: $(EXE_USER_ROOT)/krestest.exe $(EXE_USER_ROOT)/kresread.exe \
 	$(EXE_USER_ROOT)/kresload.exe
@@ -663,7 +667,7 @@ $(eval $(call exe_program,beat,tests/beat,\
 # XMEM allocation/view checks, nested child, and CODE-segment call fixtures.
 # xmem_far declares two CODE segments in exec; DATA views use win.
 $(eval $(call exe_program,xmem_selftest,tests/xmem,\
-	xmem_selftest.c,STACK=512,STAGE=1,ZONES=win=4+2))
+	xmem_selftest.c,STACK=512,STACK_TOP=0xA000,STAGE=1,ZONES=win=5+2))
 
 $(eval $(call exe_program,xmem_child,tests/xmem,\
 	xmem_child.c,STACK=256,STAGE=1))
@@ -707,6 +711,14 @@ $(eval $(call exe_program,nschild,tests/ns,\
 	nscall.asm nsout.c nschild.c,STACK=192,STAGE=1,\
 	INCLUDES=tests/target/include))
 
+# Both clients compare the public VIDEO object reported by the test publisher.
+# These fixtures include a shared header outside their source directories.
+$(fs_selftest_OBJDIR)/fs_selftest.rel $(rt_OBJDIR)/rt.rel \
+$(hwtest_OBJDIR)/hwtest.rel $(xmem_selftest_OBJDIR)/xmem_selftest.rel \
+$(xmem_far_OBJDIR)/xmem_far_code.rel: tests/foreground.h
+
+$(ns_OBJDIR)/ns.rel $(nschild_OBJDIR)/nschild.rel: tests/target/include/ns_test.h
+
 # Driver handler acceptance client: the program the drv image boots
 # (KOS_BOOT_PROGRAM=/system/drv.exe), a raw RST 20h client of the converted
 # JOY, timer, sound, HID and V9958 handlers (tests/test_drv_selftest_sim.py).
@@ -746,7 +758,7 @@ SDK_INPUTS := $(wildcard abi/kos/*.h) \
 	$(wildcard user/sdk/gfx/src/*) \
 	$(wildcard user/sdk/gfx/src/backends/v9958/*) \
 	$(wildcard user/sdk/template/*) $(wildcard user/sdk/examples/*) \
-	docs/sdk.md docs/exe-format.md docs/snd-sdk.md docs/csm-language.md docs/ZTR-Format.md mk/kos.mk \
+	docs/sdk.md docs/tui-sdk.md docs/gfx-sdk.md docs/kres-sdk.md docs/kres-format.md docs/exe-format.md docs/snd-sdk.md docs/csm-language.md docs/ZTR-Format.md mk/kos.mk \
 	formats/include/exe.h \
 	tools/exepack.py tools/exemanifest.py tools/exeplace.py tools/ihx.py tools/kimg.py tools/kimglz.py \
 	tools/exerun.py tools/pcmconv.py tools/sdkpack.py \
@@ -757,12 +769,12 @@ sdk: $(KOS_SDK_TARBALL)
 	@echo "sdk: $(KOS_SDK_DIR)"
 	@echo "sdk: $(KOS_SDK_TARBALL)"
 
-$(KOS_SDK_TARBALL): $(EXE_SDK_RELEASE_LIB) $(EXE_LIBTUI) $(EXE_LIBTUI_WIDE) \
+$(KOS_SDK_TARBALL): $(EXE_LIBCON) $(EXE_SDK_RELEASE_LIB) $(EXE_LIBTUI) $(EXE_LIBTUI_WIDE) \
 		$(EXE_LIBTUI_WIDGETS) $(EXE_LIBGFX) $(EXE_LIBKRES) \
 		$(EXE_LIBSND) \
 		$(EXE_CRT0) $(BUILD)/host/kres $(SDK_INPUTS)
 	$(PYTHON) tools/sdkpack.py --version $(KOS_SDK_VERSION) \
-		--libkos $(EXE_SDK_RELEASE_LIB) --libtui $(EXE_LIBTUI) \
+		--libcon $(EXE_LIBCON) --libkos $(EXE_SDK_RELEASE_LIB) --libtui $(EXE_LIBTUI) \
 		--libtui-wide $(EXE_LIBTUI_WIDE) \
 		--libtui-widgets $(EXE_LIBTUI_WIDGETS) \
 		--libgfx $(EXE_LIBGFX) \
@@ -883,8 +895,7 @@ check:
 
 .PHONY: test-fixtures
 test-fixtures: all kres-host \
-		$(addprefix $(EXE_USER_ROOT)/,$(addsuffix .exe,$(KOS_PROGRAMS))) \
-		$(MODULES)/v9958-6x8.font
+		$(addprefix $(EXE_USER_ROOT)/,$(addsuffix .exe,$(KOS_PROGRAMS)))
 
 check-fast: test-fixtures sdk boot_test transitions_test process_test acceptance-images apps
 	$(PYTHON) -m unittest discover -s tests -v
@@ -941,7 +952,7 @@ hid-test: $(MODULES)/hid.mod
 
 # --- video tooling --------------------------------------------------------
 
-v9958-test: $(MODULES)/v9958.mod $(MODULES)/v9958-6x8.font
+v9958-test: $(MODULES)/v9958.mod $(EXE_SDK_BUILD)/gfx/font_builtin.inc
 	$(PYTHON) tools/modpack.py validate $(MODULES)/v9958.mod
 	$(PYTHON) tools/modpack.py dump $(MODULES)/v9958.mod
 	$(PYTHON) tools/fontpack.py verify drivers/v9958/assets/font_cp850_6x8.inc
@@ -1271,7 +1282,7 @@ $(SYSTEM_IMAGE): $(SYSTEM_DIR)/konaos.checked.json $(BUILD)/recovery.romfs \
 		tools/pack_image.py tools/romfspack.py platform/zephyr80/private/memory.inc
 	$(PYTHON) tools/pack_image.py $(SYSTEM_DIR)/konaos.ihx $(SYSTEM_DIR)/konaos.map \
 		$(BUILD)/recovery.romfs $@ platform/zephyr80/private/memory.inc $(SYSTEM_DIR)/konaos.checked.json \
-		$(if $(filter console-serial-missing,$(SYSTEM)),--test-omit-console-serial)
+		$(if $(filter console-serial-missing,$(SYSTEM)),--test-omit-sio)
 
 # --- physical-hardware serial smoke checks ----------------------------------
 # Requires the board connected at 115200 8N1 on SIO0/B and the matching image

@@ -79,7 +79,9 @@ int gfx_open(void);
  * Wait for an already running engine command when mode_set is nonzero,
  * attempt unbind, and clear local ownership/drawing/batch flags. Pending
  * queued records are discarded; mode metadata is retained. The unbind
- * result is ignored, so local closure does not certify provider release.
+ * result alone does not certify provider health. After destructive graphics,
+ * a first local console write can initialize a fresh reporting display on
+ * healthy reacquisition. The parent clears it at return.
  */
 void gfx_close(void);
 
@@ -234,13 +236,13 @@ int gfx_rect(uint16_t x, uint16_t y, uint16_t width, uint16_t height,
  * Draw both endpoints of a validated line, submitting or queuing one
  * logical command (masked commands in YAE). Invalid
  * geometry/colour/op/state is EINVAL; raw YJK is ENOTSUP.
- * @param[in] x 0 Horizontal source/destination/end-point coordinate in mode
+ * @param[in] x0 Horizontal source/destination/end-point coordinate in mode
  * pixels.
- * @param[in] y 0 Vertical source/destination/end-point coordinate in the
+ * @param[in] y0 Vertical source/destination/end-point coordinate in the
  * 512-row VRAM space.
- * @param[in] x 1 Horizontal source/destination/end-point coordinate in mode
+ * @param[in] x1 Horizontal source/destination/end-point coordinate in mode
  * pixels.
- * @param[in] y 1 Vertical source/destination/end-point coordinate in the
+ * @param[in] y1 Vertical source/destination/end-point coordinate in the
  * 512-row VRAM space.
  * @param[in] color Mode colour byte; palette modes require 0..15 for
  * drawing.

@@ -48,13 +48,19 @@ static unsigned char ez_tc;
 static unsigned int failures;
 static unsigned char buf[0x200];
 
+#include "ez_report.h"
+
 static void check(const char *label, int ok)
 {
 	if (ok) {
-		printf("ezaccept: %s OK\r\n", label);
+		report("ezaccept: ");
+		report(label);
+		report(" OK\r\n");
 	} else {
 		++failures;
-		printf("ezaccept: FAIL %s\r\n", label);
+		report("ezaccept: FAIL ");
+		report(label);
+		report("\r\n");
 	}
 }
 
@@ -105,9 +111,10 @@ int main(int argc, char **argv)
 	int handle, big, fd, timer;
 	unsigned long sum;
 
+	if (!report_start()) return 1;
 	if (argc == 1 && strcmp(argv[0], "child") == 0) {
-		console_puts("ezaccept: child\r\n");
-		return 7;
+		report("ezaccept: child\r\n");
+		return unbind((unsigned char)serial) == 0 && !failures ? 7 : 1;
 	}
 	memset((void *)ZONE_EXA_BASE, 0, 64u);
 	memset((void *)ZONE_EXB_BASE, 0, 64u);
@@ -123,7 +130,7 @@ int main(int argc, char **argv)
 	if (argc == 1 && strcmp(argv[0], "deep") == 0) {
 		/* 17 frames: the 17th veneer call is the fatal exit. */
 		(void)deep(17u);
-		console_puts("ezaccept: FAIL deep returned\r\n");
+		report("ezaccept: FAIL deep returned\r\n");
 		return 1;
 	}
 
@@ -237,9 +244,9 @@ int main(int argc, char **argv)
 	(void)vfree(&v);
 	(void)vfree(&handler_view);
 	if (failures == 0u) {
-		console_puts("ezaccept: PASS\r\n");
-		return 0;
+		report("ezaccept: PASS\r\n");
+		return unbind((unsigned char)serial) == 0 && !failures ? 0 : 1;
 	}
-	console_puts("ezaccept: FAIL\r\n");
+	report("ezaccept: FAIL\r\n");
 	return 1;
 }

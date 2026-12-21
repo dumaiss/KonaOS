@@ -380,8 +380,15 @@ class TestReadphaseProgram(unittest.TestCase):
         areas = re.findall(r"^(\S+)\s+([0-9A-F]{8})\s+([0-9A-F]{8}) =",
                            read(PROGRAM_MAP), re.M)
         self.assertTrue(areas, "the map has no areas")
+        self.assertIn("_XSEG1", {name for name, _, _ in areas})
         for name, base, size in areas:
             end = int(base, 16) + int(size, 16)
+            if name == "_XSEG1":
+                # The caller executes on page five. The measured 8000h
+                # buffer stays on page four, with the same 1 KiB guard.
+                self.assertEqual(int(base, 16), 0xA000)
+                self.assertLessEqual(end, 0xC000)
+                continue
             self.assertLessEqual(end, 0x7C00,
                                  "%s ends at %04X, inside the high-buffer "
                                  "range the second pass reads into"

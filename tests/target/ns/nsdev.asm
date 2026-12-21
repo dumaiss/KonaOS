@@ -101,7 +101,7 @@ _nsdev_dispatch::
 	ret
 103$:					; SUBSCRIBE: C = object, DE = subscription
 	ld	a,c
-	and	#1			; objects 1 and 2: one holder byte each
+	and	#1			; objects 1 and 0: one holder byte each
 	ld	hl,#nsdev_holder
 	add	a,l
 	ld	l,a
@@ -189,5 +189,5 @@ nsdev_releases:		.ds	1
 nsdev_subscribes:	.ds	1
 nsdev_last:		.ds	1	; object of the last SUBSCRIBE
 nsdev_unsubscribes:	.ds	1
-nsdev_holder:		.ds	2	; subscription held: object 2, object 1
+nsdev_holder:		.ds	2	; subscription held: object 0, object 1
 nsdev_end:

@@ -32,15 +32,14 @@
 	.globl _tui_invert
 	.globl _tui_row_pending
 
-; Stable private tui_state offsets.  stride is last so existing offsets
-; stay unchanged.
+; Checked against the private layout in tui_internal.h.
 TUI_INITIALIZED       = 0
 TUI_WINDOW_X          = 3
 TUI_WINDOW_Y          = 4
 TUI_WINDOW_W          = 5
 TUI_WINDOW_H          = 6
-TUI_MODEL_ONLY        = 37
-TUI_STRIDE            = 38
+TUI_MODEL_ONLY        = 35
+TUI_STRIDE            = 36
 
 	.area _DATA
 tui_text_x:      .ds 1 ; window-relative x

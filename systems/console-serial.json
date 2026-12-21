@@ -6,7 +6,6 @@
     "ioc",
     "hid",
     "v9958",
-    "console-serial",
     "timer",
     "joy",
     "iocfat"
@@ -28,6 +27,7 @@
   ],
   "cflags": [
     "-DKOS_DRIVER_TEST_EVIDENCE=1",
-    "-DKOS_SMOKE_HOST_SYNC=1"
+    "-DKOS_SMOKE_HOST_SYNC=1",
+    "-DKOS_SERIAL_STDIO=1"
   ]
 }

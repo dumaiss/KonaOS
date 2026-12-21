@@ -242,7 +242,7 @@ class TestProductionBootPolicy(ProductionBootBase):
     def test_boot_lands_on_the_shell_prompt_without_a_boot_line(self):
         z = self.start()
         trace = self.trace(z)
-        self.assertIn("console: driver OK", trace)
+        self.assertIn(b"drivers: ready\r\n", bytes(z.sio_tx))
         self.assertTrue(trace.rstrip().endswith(SHELL_PROMPT.rstrip()),
                         trace[-80:])
         # A clean boot is not a launcher event: the exit and failed lines
@@ -253,10 +253,10 @@ class TestProductionBootPolicy(ProductionBootBase):
         z = self.start()
         fresh = self.type_line(z, "exit 42", SHELL_PROMPT)
         self.assertIn("exit 42\n", fresh)
-        self.assertIn("boot: /system/shell.exe exit 42\n", fresh)
+        self.assertIn(b"boot: /system/shell.exe exit 42\r\n", bytes(z.sio_tx))
         # The relaunch is a boot like any other: the prompt follows and no
         # second line is written until that run ends too.
-        self.assertEqual(fresh.count("boot: "), 1, fresh)
+        self.assertEqual(bytes(z.sio_tx).count(b"boot: "), 1)
         self.assertTrue(fresh.endswith(SHELL_PROMPT), fresh[-40:])
 
     def test_a_run_without_a_card_stays_in_the_store(self):

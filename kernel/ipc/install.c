@@ -82,31 +82,20 @@ uint8_t ipc_driver_binding_valid(uint16_t entry, uint16_t binding)
  */
 static uint8_t driver_bulk_present(uint8_t kind, uint16_t size)
 {
-	static const uint8_t font_pages[] = KOS_DRIVER_FONT_PAGES;
 	static const uint8_t cache_pages[] = KOS_DRIVER_CACHE_PAGES;
-	static const struct {
-		const uint8_t *pages;
-		uint8_t count;
-	} backing[] = {
-		{cache_pages, KOS_DRIVER_CACHE_BOOT_PAGES},
-		{font_pages, KOS_DRIVER_FONT_BOOT_PAGES}
-	};
-	const uint8_t *pages;
+	const uint8_t *pages = cache_pages;
 	uint8_t count;
-	uint8_t index;
 
 	if (kind == IPC_BULK_NONE) {
 		return size == 0u;
 	}
-	if (kind > IPC_BULK_FONT || size == 0u) {
+	if (kind != IPC_BULK_CACHE || size == 0u) {
 		return 0u;
 	}
-	index = kind - IPC_BULK_CACHE;
 	count = (uint8_t)(((size - 1u) >> KOS_DAT_PAGE_SHIFT) + 1u);
-	if (count > backing[index].count) {
+	if (count > KOS_DRIVER_CACHE_BOOT_PAGES) {
 		return 0u;
 	}
-	pages = backing[index].pages;
 	do {
 		uint8_t page = *pages++;
 

@@ -17,10 +17,10 @@ KonaOS has one general syscall entry, **RST 30h**, one channel-call entry, **RST
 | Entry | Job | Arguments and execution |
 |---|---|---|
 | `RST 30h` | General services: binding and releasing channels, namespace operations, processes, allocation and preparation or release of view descriptors. | A selects the service; most calls use a packed argument block in low memory. Dispatch can select prepared service CODE with the caller's saved interrupt state. |
-| `RST 20h` | A call on a bound channel: every file, device and console operation. | A names the channel; B, DE and HL carry the operation and two argument words; IX and IY name at most one caller buffer. A fixed dispatcher validates the handle and the buffer and enters the provider. |
+| `RST 20h` | A call on a bound channel: file and device operations including SERIAL output. | A names the channel; B, DE and HL carry the operation and two argument words; IX and IY name at most one caller buffer. A fixed dispatcher validates the handle and the buffer and enters the provider. |
 | `RST 28h` | Change visibility using prepared DATA views or enter/leave a CODE segment. | H selects the operation; L carries a view id or activation cookie, with E also used by REPLACE. A short fixed-code path changes the selected zone with maskable interrupts disabled, then restores the caller's interrupt state. |
 
-The channel call is separate from RST 30h because it is the hot path: a file read or a console write is a register message, not an argument block, so the crossing lends no page and copies no record. The handle was checked once at BIND; each call compares the handle's row, generation and owner, captures the buffer and enters the provider. [Channel calls](#channel-calls) gives the registers.
+The channel call is separate from RST 30h because it is the hot path: a file read or a SERIAL write is a register message, not an argument block, so the crossing lends no page and copies no record. The handle was checked once at BIND; each call compares the handle's row, generation and owner, captures the buffer and enters the provider. [Channel calls](#channel-calls) gives the registers.
 
 The RST 28h split keeps repeated mapping operations small. Preparing a view involves checking an object range, finding its backing pages and allocating a descriptor. That work belongs on the general syscall path. Opening the prepared view only needs to check its identity and current use, save the preceding view and install the zone's pages. It does not need an argument block, a provider call or another pass through the general dispatcher. CODE ENTER similarly uses a prepared descriptor, while taking an activation slot to remember where to return.
 
@@ -108,7 +108,7 @@ Fields are listed in increasing address order. The widths are in bits. A field o
 | `00h` | `EXIT` | `{status:u16}` | does not return | [Process exit](architecture.md#5-from-shell-to-child-and-back) |
 | `04h` | `GETINFO` | Writable 6-byte record at the input HL address | `HL` = 6 bytes written | [Returned record](#returned-records), [process identity](memory.md#working-images-and-stack-reservations) |
 | `05h` | `EXEC` | `{path:u16, length:u16, args:u16, args_length:u16}` | Carry clear: `HL` = the child's 16-bit exit status, not signed provider status. Refusal: carry set, A = errno. | [Loading an EXE](exe-format.md#admission-and-loading), [parent and child](architecture.md#5-from-shell-to-child-and-back) |
-| `06h` | `BIND` | `{path:u16, length:u16, flags:u16, type:u8 out, reserved:u8}` | `HL` = handle; `type` written | [Paths and bindings](vfs.md#paths-and-bindings) |
+| `06h` | `BIND` | `{path:u16, length:u16, flags:u16, type:u8 out, reserved:u8}` | `HL` = handle and `type` written, or [pathless control result](../abi/kos/object.h) when both path fields are zero | [Paths and bindings](vfs.md#paths-and-bindings) |
 | `07h` | Reserved | — | `ENOSYS` | Unassigned; returns `ENOSYS`. Channel calls use [RST 20h](#channel-calls). |
 | `08h` | `UNBIND` | `{handle:u8}` | `HL` = 0 | [Releasing bindings](vfs.md#from-bind-to-exit) |
 | `09h` | `NS_ENUM` | `{path:u16, length:u16, cookie:u16 in/out, out:u16, out_size:u16, count:u16 out}` | `HL` = entries written | [Enumeration](vfs.md#resolving-a-relative-name) |
@@ -214,6 +214,8 @@ Startup at `0080h` is [process ABI data](../abi/kos/process.h). Program low stub
 ### Entry into a process
 
 HL points at 0080h. Byte 0 is version 1, byte 1 is the raw tail length (0–123), and byte 2 begins the tail followed by NUL. Bytes 00FEh and 00FFh hold the standard output and input channel handles, or 0 where the parent established none. An empty tail still gets a valid block. The loader supplies a return trap on the permanent stack. Returning directly to that trap reports EFAULT. Use EXIT to return an application status. Copy low startup bytes into ordinary caller storage before naming them as a syscall buffer.
+
+The [page-zero ABI](../abi/kos/process.h) also reserves two private 12-byte spans below the NMI vector. EXEC copies a user launcher's outgoing bytes at 0050h to its child's incoming span at 0040h. The loader clears every new outgoing span and both spans for a kernel launch. It never interprets the bytes. This leaves the full argument tail and both standard channels independent of the [SDK invitation](sdk.md#cooperative-launch).
 
 ### Startup is a separate ABI boundary
 

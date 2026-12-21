@@ -220,9 +220,11 @@ struct ipc_chan_row *vfs_channel_find(uint8_t pid, uint8_t handle);
  * endpoint KOS_OP_SUBSCRIBE with DE = 0 (unsubscribe) for the object; then
  * send KOS_OP_RELEASE (C = object, DE = 1 for an exclusive row, else 0) when
  * the endpoint declares MOD_EP_RELEASE and the row was exclusive or no other
- * live row names the same (endpoint, object). Provider status is ignored.
+ * live row names the same (endpoint, object). Return provider status after retirement.
+ * Nonzero preserve is restricted to checked exclusive VIDEO yield
+ * and sends DE=2. Normal unbind and process exit always use preserve=0.
  */
-void vfs_channel_release(struct ipc_chan_row *row);
+int vfs_channel_release(struct ipc_chan_row *row, uint8_t preserve);
 
 /**
  * Free a row bind published moments ago whose exclusive acquisition the
@@ -241,7 +243,7 @@ void vfs_object_release(uint8_t endpoint, uint8_t object);
  * Start pid's namespace state: inherit the parent's CWD (or "/") and bind
  * the two standard channels, writing their handles (0 when absent) to
  * std[0] (output) and std[1] (input). The child's standard rows name the
- * parent's standard objects, or the console publication for the kernel
+ * parent's standard objects, or selected device publications for the kernel
  * launcher. Return 0 or -KOS_ENOSPC (CWD pool full). A repeat start keeps
  * the existing state and reports the existing standard handles.
  */
@@ -252,6 +254,13 @@ int vfs_process_start(uint8_t pid, uint8_t parent_pid, uint8_t *std);
  * rows and its CWD slot.
  */
 void vfs_process_exit(uint8_t pid);
+
+/** Return the device or FILE type, including the private VIDEO drawing row.
+ * A guard or unmatched object returns zero. */
+uint8_t vfs_channel_type(uint8_t endpoint, uint8_t object);
+
+/** Validate a live caller tag and apply one pathless BIND request. */
+int vfs_channel_control(uint8_t pid, uint16_t flags);
 
 /** Return pid's canonical CWD, or "/" when it has none. */
 const char *vfs_cwd_for(uint8_t pid);
@@ -276,7 +285,7 @@ int vfs_cwd_store(const char *norm);
 
 /*
  * Publication table capacity: the production build declares eight roles
- * (console, input/keyboard, input/mouse, video, serial/0, ioc, timer, sound),
+ * (input/keyboard, input/mouse, video, serial/0, ioc, timer, sound),
  * which expand to ten rows with the grouping entries (/input, /serial).
  * Sixteen leaves room for the game controllers' three rows (/input/joy,
  * /input/joy/0, /input/joy/1) and an acceptance set's synthetic names. The
@@ -301,7 +310,7 @@ int vfs_cwd_store(const char *norm);
  * ownership.
  */
 struct vfs_ns_publication {
-	char    name[VFS_NS_NAME_MAX]; /* provider-relative, e.g. "/console" */
+	char    name[VFS_NS_NAME_MAX]; /* provider-relative, e.g. "/video" */
 	uint8_t type;                  /* KOS_TYPE_*, 0 on a container       */
 	uint8_t number;                /* endpoint number, 0 on a container  */
 	uint8_t object;                /* provider object identity           */

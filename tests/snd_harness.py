@@ -31,6 +31,7 @@ traces use chip 0 for the chosen PSG; the caller maps ports.
 """
 
 import os
+from pathlib import Path
 import re
 import sys
 
@@ -107,16 +108,29 @@ def tick_code_ranges(mapfile, zvg=False, ztr=False, include_dispatch=True):
     if include_dispatch: owners.add("snd_tick")
     if zvg: owners.add("snd_zvg_dec")
     if ztr: owners.update(("snd_ztr_dec", "snd_tick_ztr"))
-    symbols = []
-    with open(mapfile) as handle:
-        lines = handle.readlines()
-    for line in lines:
-        match = re.match(r"\s+([0-9A-F]{8})\s+([A-Za-z_]\w*)\s+(\w+)\s*$", line)
-        if match:
-            symbols.append((int(match[1],16),match[3]))
-    symbols.sort()
-    return [(address,symbols[i+1][0]) for i,(address,owner) in enumerate(symbols[:-1])
-            if owner in owners and symbols[i+1][0]>address]
+    # A private routine can precede a member's first exported symbol.
+    # The decoder has 118 such bytes. Include them even if its neighbour
+    # in the final map is outside this particular measurement.
+    linked = {}
+    for line in Path(mapfile).read_text().splitlines():
+        match = re.match(r"\s+([0-9A-F]{8})\s+(\w+)\s+(\w+)\s*$", line)
+        if match and match[3] in owners:
+            linked.setdefault(match[3], {})[match[2]] = int(match[1], 16)
+    assert {"snd_voice", "snd_out"} <= linked.keys()
+    if zvg:
+        assert "snd_zvg_dec" in linked
+    if ztr:
+        assert "snd_ztr_dec" in linked
+    ranges = []
+    for member, symbols in linked.items():
+        obj = Path(mapfile).parents[1] / "sdk/snd" / (member + ".rel")
+        code = obj.read_text().split("A _CODE size ")[1].split("\nA ")[0]
+        size = int(code.split()[0], 16)
+        offsets = re.findall(r"^S (\w+) Def([0-9A-F]+)", code, re.M)
+        base, = {symbols[name] - int(offset, 16) for name, offset in offsets}
+        assert 0x100 <= base < base + size <= 0xe000
+        ranges.append((base, base + size))
+    return sorted(ranges)
 
 
 def port_to_chip(port):

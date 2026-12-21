@@ -219,7 +219,9 @@ class TestIocFatIntegration(IocFatStaticBase):
         self.assertIn("drivers/iocfat/iocfat.c", read(os.path.join(ROOT, "config/residency.json")))
         # The acceptance image must not carry modules it does not boot.
         system = json.loads(read(IMAGE_SYSTEM))
-        for name in ("sio", "ioc", "console-serial", "iocfat"):
+        self.assertIn("-DKOS_SERIAL_STDIO=1", system["cflags"])
+        self.assertNotIn("console-serial", system["drivers"])
+        for name in ("sio", "ioc", "iocfat"):
             self.assertIn(name, system["drivers"])
         self.assertEqual(system["drivers"][2:4], ["hid", "v9958"])
 
@@ -230,7 +232,7 @@ class TestIocFatIntegration(IocFatStaticBase):
         # filesystem image (its card, its child program) and the timer
         # driver is the event source (`events.exe` in the store).
         self.assertEqual(system["drivers"],
-                         ["sio", "ioc", "hid", "v9958", "console-serial", "timer",
+                         ["sio", "ioc", "hid", "v9958", "timer",
                           "joy", "iocfat"])
         # The far-data outcome program, the hand-written bank container
         # and the DATA file they read are store files too.
@@ -262,7 +264,7 @@ class TestFsAcceptancePrograms(unittest.TestCase):
         self.assertIn('#include "kos.h"', text)
         self.assertNotIn("vfs_", text)
         # The image hands the console to the monitor as its last act.
-        self.assertIn('run("/system/monitor.exe"', text)
+        self.assertIn('foreground("/system/monitor.exe", "")', text)
 
     def test_child_reports_its_tail_and_leaks_its_handles(self):
         text = read(CHILD)

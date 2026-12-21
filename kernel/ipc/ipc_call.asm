@@ -67,7 +67,6 @@
 	.globl kos_driver_stack_top, __kos_mode_fault
 	.globl _process_running_pid, _ipc_irq_active
 	.globl _kos_borrow, _kos_borrow_release
-	.globl _ipc_bulk_owner, _ipc_bulk_unmap
 	.globl sr_map_code, sr_map_data5, sr_map_data6
 
 ; ---- page zero: the RST 20h vector --------------------------------------------
@@ -522,37 +521,29 @@ ad_full:
 ;   IRQs masked, depth >= 1.
 ; Exit:
 ;   Depth - 1; the busy count of the endpoint that owned the request - 1;
-;   the returning request's font span is closed and any borrow still
-;   recorded for that request is forgotten. Outer spans and borrows survive.
+;   only this request's outstanding borrow is forgotten.
 ; Clobbers:
 ;   AF. BC, DE, HL, IX and IY preserved.
 ; Stack:
-;   Two bytes. Closing a span adds eight bytes plus the unmap call.
+;   Two bytes.
 ; Mapping:
-;   Restore system entry 0 if the retiring request held a font span.
 ;   The caller restores or keeps windows 3-6.
 ; Interrupts:
 ;   Masked throughout.
 ; Implementation walkthrough:
-;   1. Close the font span while the request still owns its live depth.
-;   2. Retire the depth, forget its data borrow and decrement its owner's
-;      busy count. The outer request keeps its ownership and mapping.
+;   1. Retire this depth and discard only its own borrow.
+;   2. Decrement the busy count of the endpoint at that depth.
 ; ----------------------------------------------------------------------
 ipc_retire::
-	; Phase 1: a span can only be closed by its owning live request.
+	; Phase 1: the outer request keeps its borrow.
 	push	hl
 	ld	hl,#ipc_depth
-	ld	a,(_ipc_bulk_owner)
-	dec	a
-	cp	(hl)
-	jr	z,rt_close_span
-rt_depth:
-	; Phase 2: retire the request and forget only its own borrow.
 	dec	(hl)
 	ld	a,(_ipc_borrow_window)
 	or	a
 	jr	nz,rt_borrow		; out of line: most requests never borrow
 rt_kept:
+	; Phase 2: locate the retiring endpoint and release its busy count.
 	ld	a,(hl)
 	add	a,#<ipc_owner
 	ld	l,a
@@ -574,19 +565,6 @@ rt_borrow:
 	xor	a
 	ld	(_ipc_borrow_window),a	; the request that borrowed returned
 	jr	rt_kept
-rt_close_span:
-	push	bc
-	push	de
-	push	ix
-	push	iy
-	call	_ipc_bulk_unmap
-	pop	iy
-	pop	ix
-	pop	de
-	pop	bc
-	ld	hl,#ipc_depth
-	jr	rt_depth
-
 ; ----------------------------------------------------------------------
 ; Routine: ipc_dispatch_user
 ; Purpose:
@@ -1468,9 +1446,8 @@ _kos_borrow::
 	pop	ix			; token for ipc_token
 
 	; Phase 1: context, owner, direction and extent.
-	ld	hl,#_ipc_bulk_owner
 	ld	a,(_ipc_irq_active)
-	or	(hl)
+	or	a
 	jp	nz,br_bad
 	ld	a,(_ipc_borrow_window)
 	or	a

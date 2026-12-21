@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Pack, validate and inspect format4 executables.
 
-The 40-byte KEX2 header carries ABI3, board1, primary image geometry,
+The 40-byte KEX2 header carries ABI4, board1, primary image geometry,
 four zone bytes, stack_top and a reserved word. Sixteen-byte segment rows
 name CODE/DATA objects, their zone, payload, link base and zero flags.
 Checks mirror kernel/process/exec.c in validation order.
@@ -48,10 +48,10 @@ ZONE_PAGES = 6                  # logical pages 1..6 may hold a zone
 ZONE_USE_DATA = 1
 MAX_SEGMENTS = 8
 # The Zephyr-80 container (formats/include/exe.h EXE_*): format 4,
-# ABI 3, a 40-byte header ending in stack_top and a reserved word, rows
+# ABI 4, a 40-byte header ending in stack_top and a reserved word, rows
 # with a zone byte and a link base; CODE segments in CODE zones.
 FORMAT_VERSION = 4
-ABI_VERSION = 3
+ABI_VERSION = 4
 HEADER_SIZE = 40
 ZONE_USE_CODE = 2
 ZONE_USES = {"data": ZONE_USE_DATA, "code": ZONE_USE_CODE}

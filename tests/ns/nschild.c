@@ -5,8 +5,7 @@
  * parent's stdout handle and the parent's pid.  It checks that:
  *
  *   * it starts with its own two standard channels in the startup block,
- *     not the parent's, naming the same console object (a call reaches the
- *     console driver, which refuses RENDER with ENOTSUP like the parent's);
+ *     not the parent's, naming the same serial object;
  *   * it starts in the parent's CWD and its own `chdir` moves only its own;
  *   * the parent's channel is foreign here: call, unbind and NOTIFY on it
  *     are KOS_EINVAL while the parent is suspended;
@@ -95,11 +94,12 @@ int main(int argc, char **argv)
 	parent_stdout = (unsigned char)ns_number(argv[1]);
 	parent_pid = (unsigned char)ns_number(argv[2]);
 
-	/* Its own standard channels, on the same console object. */
+	/* Its own standard channels, on the same serial object. */
 	if (!NS_HANDLE_OK(out) || !NS_HANDLE_OK(in) || out == in || out == parent_stdout) {
 		return fail("standard handles");
 	}
-	if (ns_simple(out, KCONSOLE_OP_RENDER, 0u) != -KOS_ENOTSUP) {
+	if (ns_simple(out, KSIO_OP_RESCUE_GET, 0u) != 0 ||
+	    ns_simple(in, KSIO_OP_RESCUE_GET, 0u) != 0) {
 		return fail("stdout call");
 	}
 	ns_puts("nschild: standard handles ");

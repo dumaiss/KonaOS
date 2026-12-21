@@ -10,7 +10,7 @@ This is not a graphical desktop manager. It has rectangular text windows, cell c
 
 ## Console rendering
 
-IOC/HID produces keyboard reports/VT100 input; console transports bytes or semantic RENDER requests. TUI maintains cells and UI state, selects RENDER or ANSI output and delegates key parsing to the SDK. Applications own UI policy and avoid mixing independent terminal/model writers.
+The foreground SDK decodes bytes from the selected HID or SERIAL input channel. TUI initialization synchronizes with the current session and preserves an incomplete key sequence. A serial output route uses ANSI bytes. Local semantic rendering runs in the application through libcon and libgfx while the application holds the VIDEO drawing object. Applications own UI policy and should avoid mixing independent writers to the same screen.
 
 ### Logical state and physical state
 
@@ -20,16 +20,16 @@ There are three layers involved in displaying a TUI screen:
 flowchart TB
     App["Application: list contents, selection, dialog values and event loop"] --> Widgets["Widgets: drawing and bounded interaction helpers"]
     Widgets --> Core["libtui: cells, attributes, dirty spans, windows and cursor state"]
-    Core --> Console["Console transport"]
+    Core --> Console["libcon in the foreground program"]
     Console --> Render["Semantic RENDER"]
-    Render --> V9958["V9958"]
+    Render --> V9958["libgfx and V9958"]
     Console --> ANSI["ANSI byte stream"]
     ANSI --> Serial["Serial terminal"]
 ```
 
-The application decides which object is selected or what an input field means. The widget library translates such values into changes to cells. The core remembers those cells, detects which parts need output and selects the appropriate console path. The console and device drivers determine how the output actually reaches a display. None of these layers needs to store the application's directory entries or document content inside the nucleus.
+The application decides which object is selected or what an input field means. The widget library translates such values into changes to cells. The core remembers those cells, detects which parts need output and selects the appropriate console path. The foreground SDK chooses direct drawing or SERIAL output from the channel capabilities. None of these layers needs to store the application's directory entries or document content inside the nucleus.
 
-For a V9958 console, the semantic RENDER interface can express an operation at the same level as the cell model. A change in selected row can become an inversion of existing cells rather than transmitting every glyph again. A full-width line scroll can use the video driver's circular scroll machinery. ANSI output expresses the same desired surface through positioned runs of characters and supported terminal controls. The two routes are selected using reported capabilities, not by assuming a particular driver from the machine name.
+For a V9958 console, the semantic RENDER interface can express an operation at the same level as the cell model. A change in selected row can become an inversion of existing cells rather than transmitting every glyph again. A full-width line scroll can use the SDK’s circular bitmap origin. ANSI output expresses the same desired surface through positioned runs of characters and supported terminal controls. The two routes are selected using reported capabilities, not by assuming a particular driver from the machine name.
 
 The logical cell map is authoritative for the application's intended screen. A physical terminal can have already displayed some bytes of a request even if the request ultimately fails. Keeping separate dirty state and physical tracking allows the library to retain work that needs repainting without pretending that terminal output can be rolled back.
 
@@ -45,7 +45,7 @@ This is a deliberately small programming model. There is no need to allocate a p
 
 ## Drawing and input interfaces
 
-Calls query actual geometry, install windows, write/interpret text, draw/fill/frame, save/restore cells, control cursor/style, transact/flush and poll/block for input. Return counts describe consumed/formatted input as declared, even if clipping prevents cell changes. [Console RENDER ABI](../abi/kos/console_render.h) owns the wire format; [key API](../user/sdk/include/kos/key.h) owns VT100 parsing.
+Calls query actual geometry, install windows, write/interpret text, draw/fill/frame, save/restore cells, control cursor/style, transact/flush and poll/block for input. Return counts describe consumed/formatted input as declared, even if clipping prevents cell changes. The [render records](../abi/kos/console_render.h) are borrowed by an in-process call. The [key API](../user/sdk/include/kos/key.h) owns VT100 parsing.
 
 Ordinary text interprets BS/TAB/LF/CR without implicit wrapping/scrolling. Literal-row assembly stores glyphs including controls and masks attributes to the low nibble; caller must supply supported binary 0/1 attributes. Windows use absolute screen rectangles; drawing/save rectangles are relative to the current window.
 

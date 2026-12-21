@@ -66,7 +66,12 @@ class TestExerciserProgram(unittest.TestCase):
         for path in ('"/system/xmem_selftest.exe"', '"/system/xmem_far.exe"',
                      '"/system/fs_selftest.exe"'):
             self.assertIn(path, text)
-        self.assertIn("run(", text)
+        self.assertIn("foreground(path, tail)", text)
+        shared = read(os.path.join(ROOT, "tests", "foreground.h"))
+        self.assertEqual(shared.count("console_run(path, tail, &status)"), 1)
+        self.assertIn("if (rc < 0) return rc", shared)
+        self.assertIn("if (rc == CONSOLE_LOST) exit(1)", shared)
+        self.assertIn("return status", shared)
         self.assertIn('#include "kos.h"', text)
 
     def test_the_stage_option_is_a_tail_not_a_copy(self):
@@ -107,8 +112,10 @@ class TestExerciserProgram(unittest.TestCase):
         # A nested exec must not start against this runner's lane handle.
         run = text[text.index("static int hw_run"):]
         run = run[:run.index("\n}")]
-        self.assertLess(run.index("hw_lane_close()"), run.index("= run("))
-        self.assertLess(run.index("= run("), run.index("hw_lane_open()"))
+        launch = "status = foreground(path, tail)"
+        self.assertEqual(run.count(launch), 1)
+        self.assertLess(run.index("hw_lane_close()"), run.index(launch))
+        self.assertLess(run.index(launch), run.index("hw_lane_open()"))
 
     def test_the_summary_and_the_card_note_are_the_contract(self):
         text = read(RUNNER)
@@ -220,7 +227,7 @@ class TestReusedProgramOptions(unittest.TestCase):
         self.assertIn("stage ? HW_FILE : FS_FILE", text)
         self.assertIn("stage ? HW_DIR : FS_DIR", text)
         self.assertIn("if (stage == 0) {", text)
-        self.assertIn('run(CHILD, stage ? FS_STAGE_TAIL : "tail-42")',
+        self.assertIn('foreground(CHILD, stage ? FS_STAGE_TAIL : "tail-42")',
                       text)
 
     def test_the_filesystem_program_execs_the_child_from_the_card(self):
@@ -234,7 +241,7 @@ class TestReusedProgramOptions(unittest.TestCase):
         self.assertIn('check("exec-card-copy", copy_child_to_card(copy))', text)
         self.assertIn('check("exec-card-status", status == CHILD_STATUS)',
                       text)
-        self.assertIn("run(copy, stage ? FS_STAGE_TAIL : \"tail-42\")",
+        self.assertIn("foreground(copy, stage ? FS_STAGE_TAIL : \"tail-42\")",
                       text)
 
     def test_the_child_takes_the_same_option(self):
@@ -250,12 +257,14 @@ class TestMonitorExecCommand(unittest.TestCase):
     def test_the_command_runs_a_program_and_prints_its_status(self):
         text = read(MONITOR_EXEC)
         self.assertIn("void mon_cmd_exec(char *cursor)", text)
-        self.assertIn("run(path, tail)", text)
+        self.assertEqual(text.count("launch = console_run(path, tail, &status)"), 1)
+        self.assertIn("if (launch < 0)", text)
         # A failed exec reports the code, a normal exit the u16
         # status the runner's verdict travels in.
-        self.assertIn("zrt_status_err_code(status)", text)
+        self.assertIn("zrt_status_err_code(launch)", text)
+        self.assertIn("if (launch == CONSOLE_LOST) exit(status)", text)
         self.assertIn('console_puts("exec: exit status 0x")', text)
-        self.assertIn("mon_put_hex16(", text)
+        self.assertIn("mon_put_hex16((unsigned int)status)", text)
         # The help row and the dispatch are part of the command surface.
         self.assertIn("X path [tail]", read(MONITOR))
         self.assertIn("mon_cmd_exec(cursor)", read(MONITOR))
@@ -264,13 +273,20 @@ class TestMonitorExecCommand(unittest.TestCase):
     def test_the_monitor_reads_the_serial_lane_the_smoke_drives(self):
         text = read(MONITOR)
         self.assertIn('mon_lane_name[] = "/dev/serial/0"', text)
-        self.assertIn("KSIO_OP_POLL", text)
-        self.assertIn("KSIO_OP_GETC", text)
-        # The console is polled first, so the serial-console build keeps
-        # one stream and echoes every byte exactly once.
-        self.assertLess(text.index("console_read(&ch, 1)"),
-                        text.index("mon_lane_getc()"))
-        self.assertIn('mon_lane_name[] = "/dev/serial/0"', text)
+        # One consuming scan saves unselected input for the auxiliary lane.
+        self.assertNotIn("KSIO_OP_POLL", text)
+        self.assertNotIn("KSIO_OP_GETC", text)
+        route = read(os.path.join(ROOT, "user", "sdk", "src", "con_route.c"))
+        self.assertEqual(route.count("con_call(con_serial, KSIO_OP_GETC"), 1)
+        self.assertIn("if (pending) return saved", route)
+        poll = text[text.index("static int mon_getc(void)"):]
+        poll = poll[:poll.index("\n}")]
+        self.assertLess(poll.index("key_pending()"), poll.index("key_poll()"))
+        self.assertLess(poll.index("key_poll()"), poll.index("console_aux_read()"))
+        self.assertLess(poll.index("mon_lane_byte = 0u"), poll.index("key_poll()"))
+        self.assertLess(poll.index("console_aux_read()"), poll.index("mon_lane_byte = 1u"))
+        self.assertIn("mon_lane_call(KSIO_OP_PUTC, byte)", text)
+        self.assertIn("if (mon_lane_byte != 0u)", text)
 
 
 class TestProductionStore(unittest.TestCase):
@@ -334,6 +350,97 @@ class TestSmokeMode(unittest.TestCase):
         # own default timeout.
         self.assertIn("HW_TIMEOUT", text)
         self.assertIn("smoke-hardware-hwtest", read(MAKEFILE))
+
+
+
+class TestSerialCapture(unittest.TestCase):
+    """Drive the capture machines with independent, byte-level echoes."""
+
+    class Link:
+        def __init__(self):
+            self.sent = bytearray()
+
+        def write(self, payload):
+            self.sent.extend(payload)
+            return len(payload)
+
+        def flush(self):
+            pass
+
+    def test_local_rescue_precedes_the_command_once(self):
+        import serial_smoke as smoke
+        cmd, link = smoke.HwtestCommand(), self.Link()
+        data = smoke.BANNER
+        cmd.step(link, data, 1)
+        self.assertFalse(link.sent)
+        data += smoke.DRIVERS_READY
+        for tick in range(30):
+            at = len(link.sent)
+            cmd.step(link, data, 2 + tick / 10)
+            if at:
+                data += bytes(link.sent[at:])
+            if cmd.done:
+                break
+        self.assertTrue(cmd.done)
+        self.assertEqual(link.sent, b"\x1b\x1b\x1bhwtest\r")
+
+    def test_serial_shell_echo_and_negative_verdict(self):
+        import serial_smoke as smoke
+        session, link = smoke.ShellSession(), self.Link()
+        data = smoke.BANNER + smoke.DRIVERS_READY + b"\r\n/> "
+        replies = iter((b"/", b"drivers.man", b"hwtest: 4/4 PASS",
+                        b"boot: /system/shell.exe exit 0"))
+        for tick in range(200):
+            at = len(link.sent)
+            session.step(link, data, tick / 10)
+            payload = bytes(link.sent[at:])
+            if payload == b"\r":
+                data += b"\r\n" + next(replies) + b"\r\n/> "
+            else:
+                data += payload
+            if session.done:
+                break
+        self.assertTrue(session.done)
+        self.assertEqual(link.sent, b"pwd\rls /system\rhwtest\rexit\r")
+        self.assertTrue(smoke._shell_result(data))
+        self.assertFalse(smoke._shell_result(data.replace(b"4/4 PASS", b"4/4 FAIL")))
+        self.assertFalse(smoke._shell_result(data[:-3]))
+
+    def test_serial_monitor_requires_paced_launch_and_fresh_row(self):
+        import serial_smoke as smoke
+        session = smoke.ShellSession(smoke.MONITOR_STEPS)
+        link = self.Link()
+        boot = smoke.BANNER + smoke.DRIVERS_READY
+        data = boot + b"\r\n/system> "
+        replies = iter((smoke.MONITOR_BANNER + smoke.MONITOR_PROMPT,
+                        smoke.CONSOLE_SERIAL_SYSINFO))
+        session.step(link, data, 0)
+        link.write = lambda payload: 0
+        session.step(link, data, 0.1)
+        self.assertEqual(session.outstanding, -1)
+        del link.write
+        for tick in range(2, 100):
+            at = len(link.sent)
+            session.step(link, data, tick / 10)
+            payload = bytes(link.sent[at:])
+            self.assertLessEqual(len(payload), 1)
+            data += next(replies) if payload == b"\r" else payload
+            if session.done:
+                break
+        self.assertTrue(session.done)
+        self.assertEqual(link.sent, b"monitor\rr\r")
+        self.assertTrue(smoke._serial_result(data))
+        self.assertFalse(smoke._serial_result(data.replace(b"/system> ", b"")))
+        self.assertFalse(smoke._serial_result(smoke.CONSOLE_SERIAL_SYSINFO +
+                         data[:-len(smoke.CONSOLE_SERIAL_SYSINFO)]))
+
+    def test_fs_monitor_follows_both_verdicts(self):
+        import serial_smoke as smoke
+        boot = smoke.BANNER + smoke.DRIVERS_READY
+        good = boot + smoke.FS_CHILD_PASS + smoke.FS_IMAGE_PASS
+        self.assertTrue(smoke._fs_image_result(good + b"Z80> "))
+        self.assertFalse(smoke._fs_image_result(b"Z80> " + good))
+        self.assertFalse(smoke._fs_image_result(good + b"PANIC\r\nZ80> "))
 
 
 if __name__ == "__main__":

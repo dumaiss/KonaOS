@@ -10,6 +10,7 @@
 
 #include "kos.h"
 #include "shell.h"
+#include "kos/key.h"
 
 /* The line-editor buffer: the console front end's capacity. */
 #define SHELL_LINE_MAX 128
@@ -48,7 +49,6 @@ static void shell_prompt(void)
 #define SHELL_KEY_LF  0x0A
 #define SHELL_KEY_FF  0x0C /* CTRL-L */
 #define SHELL_KEY_CR  0x0D
-#define SHELL_KEY_ESC 0x1B
 #define SHELL_KEY_DEL 0x7F
 
 static char shell_history_store[SHELL_HISTORY][SHELL_LINE_MAX];
@@ -104,50 +104,56 @@ static void shell_line_show(char *buffer, unsigned int *length,
 	console_write(buffer, *length);
 }
 
+/** Consume staged logical keys before fresh bytes. Up and Down select
+ * process-owned history. Return the edited length or a route error. */
 static int shell_readline(char *buffer, unsigned int capacity)
 {
 	static unsigned char cr_pending; /* CR consumed: drop a CRLF's LF */
 	unsigned int length = 0u;
 	unsigned char back = 0u;   /* history lines up from the typed one */
-	unsigned char esc = 0u;    /* 1 after ESC, 2 inside ESC [ ... */
+
+	unsigned char escape = 0u;
 
 	for (;;) {
-		int ch = getchar();
+		int ch = key_pending();
 		unsigned char byte;
 
-		if (ch < 0) {
-			return ch;
+		if (ch < 0) return ch;
+		if (!ch) {
+			idle_input();
+			continue;
 		}
+		idle_input_ready();
+		ch = key_poll();
+		/* The SDK also exposes bare ESC and replays unsupported CSI.
+		 * Keep shell editing across an idle gap after ESC and accept
+		 * parameterized history arrows from serial terminals. */
+		if (ch == KEY_ESC) {
+			escape = 1;
+			continue;
+		}
+		if (escape == 1 && ch == '[') {
+			escape = 2;
+			continue;
+		}
+		if (escape == 2 && ch <= 255) {
+			if ((ch >= '0' && ch <= '9') || ch == ';') continue;
+			escape = 0;
+			if (ch == 'A') ch = KEY_UP;
+			else if (ch == 'B') ch = KEY_DOWN;
+			else continue;
+		}
+		escape = 0;
+		if (ch == KEY_UP && back < shell_history_count) {
+			++back;
+			shell_line_show(buffer, &length, capacity, shell_history_line(back));
+		} else if (ch == KEY_DOWN && back) {
+			--back;
+			shell_line_show(buffer, &length, capacity,
+				back ? (const char *)shell_history_line(back) : "");
+		}
+		if (ch > 255) continue;
 		byte = (unsigned char)ch;
-		if (esc == 2u) {
-			if ((byte >= '0' && byte <= '9') || byte == ';') {
-				continue; /* a parameter: wait for the final */
-			}
-			esc = 0u;
-			if (byte == 'A' && back < shell_history_count) {
-				++back;
-				shell_line_show(buffer, &length, capacity,
-						shell_history_line(back));
-			} else if (byte == 'B' && back != 0u) {
-				--back;
-				shell_line_show(buffer, &length, capacity,
-						(back != 0u)
-						? (const char *)shell_history_line(back)
-						: "");
-			}
-			continue;
-		}
-		if (esc == 1u) {
-			esc = 0u;
-			if (byte == '[') {
-				esc = 2u;
-				continue;
-			}
-		}
-		if (byte == SHELL_KEY_ESC) {
-			esc = 1u;
-			continue;
-		}
 		if (byte == SHELL_KEY_LF && cr_pending != 0u && length == 0u) {
 			cr_pending = 0u; /* second half of the previous CRLF */
 			continue;
@@ -210,6 +216,7 @@ int main(int argc, char **argv)
 
 	(void)argc;
 	(void)argv;
+	if (console_start() < 0) return KOS_EIO;
 	shell_path_default();
 	shell_history = &shell_history_store[0][0];
 	shell_banner();

@@ -93,30 +93,11 @@ static void timed_stop(int timer)
  * here); `ztrpause` frames pause/resume/stop for the harness.
  */
 
-struct ztr_stall {
-	kos_reader_t inner;
-	unsigned int at;
-	unsigned int left;
-	unsigned int served;
-};
+#include "playback.h"
 
-static int ztr_stall_read_at(void *context, uint32_t offset, void *dst,
-			     uint16_t requested)
-{
-	struct ztr_stall *stall = (struct ztr_stall *)context;
-
-	if (stall->left != 0u &&
-	    (uint32_t)(offset + (uint32_t)requested) > stall->at) {
-		--stall->left;
-		++stall->served;
-		return 0; /* deliver nothing: the queue drains */
-	}
-	return stall->inner.read_at(stall->inner.context, offset, dst,
-				    requested);
-}
 
 static int ztr_open_source(const char *path, kos_reader_t *reader,
-			   struct ztr_stall *stall)
+			   struct playback_stall *stall)
 {
 	/* The handle adapter borrows this: it must outlive the reader,
 	 * which lives until snd_ztr_close. */
@@ -131,12 +112,12 @@ static int ztr_open_source(const char *path, kos_reader_t *reader,
 	if (kos_reader_from_handle(reader, &source) != 0) {
 		return -KOS_EIO;
 	}
-	if (stall != (struct ztr_stall *)0) {
+	if (stall != (struct playback_stall *)0) {
 		kos_reader_t wrapped;
 
 		stall->inner = *reader;
 		wrapped.context = stall;
-		wrapped.read_at = ztr_stall_read_at;
+		wrapped.read_at = playback_stall_read_at;
 		wrapped.size = reader->size;
 		*reader = wrapped;
 	}
@@ -170,17 +151,7 @@ static void ztr_play_loop(void)
 
 /* The paced player: the timer ticks, the foreground services and
  * waits. */
-static volatile unsigned char ztr_playing;
-static volatile unsigned int ztr_events;
 
-static void ztr_on_timer(unsigned int count, unsigned int missed)
-{
-	(void)missed;
-	if (count != 0u && ztr_playing != 0u) {
-		(void)snd_tick((uint16_t)count);
-		ztr_events = (unsigned int)(ztr_events + count);
-	}
-}
 
 static int ztr_play_timed(void)
 {
@@ -188,12 +159,12 @@ static int ztr_play_timed(void)
 	int timer;
 	int result;
 
-	result = timed_start(&timer, ztr_on_timer);
+	result = timed_start(&timer, playback_on_timer);
 	if (result < 0) {
 		printf("sndtest: ztr timer %d\r\n", result);
 		return 1;
 	}
-	ztr_playing = 1u;
+	playback_playing = 1u;
 	for (;;) {
 		(void)snd_service();
 		(void)snd_ztr_get_status(&status);
@@ -203,10 +174,10 @@ static int ztr_play_timed(void)
 		}
 		idle();
 	}
-	ztr_playing = 0u;
+	playback_playing = 0u;
 	timed_stop(timer);
 	printf("sndtest: ztr PASS %u %u %u\r\n",
-	       (unsigned int)status.state, ztr_events,
+	       (unsigned int)status.state, playback_events,
 	       (unsigned int)status.underruns);
 	return 0;
 }
@@ -218,7 +189,7 @@ static int ztr_play_timed(void)
 /* The shared ZTR preamble: the card, the source, open, prepare, and
  * play when asked; one diagnostic per step. */
 static int ztr_begin(const char *path, kos_reader_t *reader,
-		     struct ztr_stall *stall, const char *what,
+		     struct playback_stall *stall, const char *what,
 		     unsigned int want_play)
 {
 	int result;
@@ -259,7 +230,7 @@ static int mode_ztr(const char *path, unsigned int batch, unsigned int step,
 		    unsigned int timed)
 {
 	kos_reader_t reader;
-	struct ztr_stall fake;
+	struct playback_stall fake;
 	struct snd_ztr_status status;
 	unsigned int ticks = 0u;
 	int result;
@@ -422,7 +393,7 @@ static int mode_ztrload(const char *path)
 	kos_reader_t reader;
 	int result;
 
-	result = ztr_begin(path, &reader, (struct ztr_stall *)0,
+	result = ztr_begin(path, &reader, (struct playback_stall *)0,
 			   "ztrload", 0u);
 	if (result != 0) {
 		return 1;
@@ -440,7 +411,7 @@ static int mode_ztrbudget(const char *path)
 	int result;
 
 	if (open_card() != 0) return 1;
-	result = ztr_open_source(path, &reader, (struct ztr_stall *)0);
+	result = ztr_open_source(path, &reader, (struct playback_stall *)0);
 	if (result < 0) return 1;
 	marker();
 	result = snd_ztr_open(&reader);
@@ -464,7 +435,7 @@ static int mode_ztrdump(const char *path, unsigned int ticks)
 	unsigned int channel;
 	int result;
 
-	result = ztr_begin(path, &reader, (struct ztr_stall *)0,
+	result = ztr_begin(path, &reader, (struct playback_stall *)0,
 			   "ztrdump", 1u);
 	if (result != 0) {
 		return 1;
@@ -526,7 +497,7 @@ static int mode_ztr_notes(const char *path)
 	int in_mask;
 	int out_mask;
 
-	result = ztr_begin(path, &reader, (struct ztr_stall *)0,
+	result = ztr_begin(path, &reader, (struct playback_stall *)0,
 			   "ztrnotes", 0u);
 	if (result != 0) {
 		return 1;

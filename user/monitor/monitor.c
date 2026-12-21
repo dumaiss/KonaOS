@@ -14,6 +14,7 @@
 #include "hexfmt.h"
 #include "status.h"
 #include "kos/protocol.h"
+#include "kos/key.h"
 
 unsigned char mon_line[MON_LINE_MAX];
 
@@ -91,37 +92,11 @@ static void mon_lane_open(void)
 	}
 }
 
-/* One pending lane byte, or -KOS_EAGAIN.  A lane that fails is dropped
- * for the rest of the session: the console remains. */
-static int mon_lane_getc(void)
-{
-	int result;
-
-	if (mon_lane == 0u) {
-		return -KOS_EAGAIN;
-	}
-	result = mon_lane_call(KSIO_OP_POLL, 0u);
-	if (result != 1) {
-		if (result < 0) {
-			mon_lane = 0u;
-		}
-		return -KOS_EAGAIN;
-	}
-	result = mon_lane_call(KSIO_OP_GETC, 0u);
-	if (result < 0) {
-		if (result != -KOS_EAGAIN) {
-			mon_lane = 0u;
-		}
-		return -KOS_EAGAIN;
-	}
-	return result;
-}
-
 static void mon_lane_putc(unsigned int byte)
 {
-	if (mon_lane != 0u && mon_lane_call(KSIO_OP_PUTC, byte) < 0) {
-		mon_lane = 0u;
-	}
+	/* A failed echo loses only this byte. Keep draining the auxiliary
+	 * input slot so a stalled transmitter cannot block rescue. */
+	if (mon_lane) (void)mon_lane_call(KSIO_OP_PUTC, byte);
 }
 
 /* Write one byte / a short buffer back to the source of the line. */
@@ -147,26 +122,26 @@ static void mon_echo_write(const char *text, unsigned int length)
 	}
 }
 
-/* Blocking byte read over both sources: the console read is the
- * non-blocking drain, so the lane is polled on every turn and a waiting
- * command on either source is served. */
+/** The decoder owns staged keys and partial escapes. The same SDK scan
+ * saves an unselected serial byte for this monitor, avoiding a second
+ * consumer racing rescue recognition. Only the originating lane echoes. */
 static int mon_getc(void)
 {
 	for (;;) {
-		char ch;
-		int result = console_read(&ch, 1);
-
-		if (result == 1) {
+		int result = key_pending();
+		if (result < 0) return result;
+		if (result) {
 			mon_lane_byte = 0u;
-			return (int)(unsigned char)ch;
+			result = key_poll();
+			if (result <= 255) return result;
+			continue;
 		}
-		if (result < 0 && result != -KOS_EAGAIN) {
-			return result;
-		}
-		result = mon_lane_getc();
-		if (result >= 0) {
-			mon_lane_byte = 1u;
-			return result;
+		if (mon_lane) {
+			result = console_aux_read();
+			if (result >= 0) {
+				mon_lane_byte = 1u;
+				return result;
+			}
 		}
 	}
 }
@@ -405,7 +380,9 @@ static void mon_dispatch(char *cursor)
 
 int main(void)
 {
+	if (console_start() < 0) return MON_EXIT_CONSOLE;
 	mon_lane_open();
+	if (mon_lane) (void)console_aux_read();
 	mon_print_banner();
 	for (;;) {
 		int length;

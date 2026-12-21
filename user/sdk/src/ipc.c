@@ -91,6 +91,15 @@ int bind(const char *path, unsigned int flags, unsigned char *type)
 	return result;
 }
 
+/** Share the BIND argument window without evaluating a caller path. */
+int channel_control(unsigned char handle, unsigned char operation)
+{
+	kos_bind_block.path = 0u;
+	kos_bind_block.length = 0u;
+	kos_bind_block.flags = ((unsigned int)operation << 8) | handle;
+	return kos_syscall(KOS_SYSCALL_BIND, &kos_bind_block);
+}
+
 /**
  *  Stage8-bit handle in shared low-data block and return raw carried error
  * or0.

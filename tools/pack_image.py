@@ -284,12 +284,6 @@ def placed_rom_bytes(mem, placement, geometry):
             start = page * SYSTEM_PAGE
             for address in range(start, start + SYSTEM_PAGE):
                 result.setdefault(address, 0)
-    if "driver_font" in placement.get("boot_zero_zones", ()):
-        start = placement["rom_load"]["driver_font"]["pages"][0] * SYSTEM_PAGE
-        if mem.get(0x66) != 0xC3 or 0x67 not in mem or 0x68 not in mem:
-            raise LayoutError("driver font backing requires the linked NMI vector")
-        for address in range(0x66, 0x69):
-            result[start + address] = mem[address]
     return result
 
 
@@ -304,11 +298,11 @@ def driver_link_generation(artifacts):
     return hashlib.sha256(b"KDRV link generation\0" + b"".join(digests)).hexdigest()
 
 
-def check_driver_store(romfs, placement, memory_inc, *, test_omit_console_serial=False):
+def check_driver_store(romfs, placement, memory_inc, *, test_omit_sio=False):
     """Verify the exact driver generation, metadata hashes and manifest order.
 
     The named fault image carries the normal manifest but omits only its
-    console record so that reset reaches the loader's missing-driver branch.
+    SIO record so that reset reaches the loader's missing-driver branch.
     """
     if __package__:
         from tools import romfspack
@@ -327,14 +321,14 @@ def check_driver_store(romfs, placement, memory_inc, *, test_omit_console_serial
         if entry["payload"][-DRIVER_GENERATION_SIZE:] != expected_trailer:
             raise LayoutError(f"{entry['name']}: recovery driver generation differs from the checked linked image")
     expected_modules = placement["driver_blobs"]
-    if test_omit_console_serial:
+    if test_omit_sio:
         systems = {name for name in placement["inputs"] if name.startswith("systems/")}
-        if systems != {"systems/console-serial-missing.json"} or "console-serial.mod" not in expected_modules:
-            raise LayoutError("console omission requires the checked console-serial-missing test system")
+        if systems != {"systems/console-serial-missing.json"} or "sio.mod" not in expected_modules:
+            raise LayoutError("SIO omission requires the checked console-serial-missing test system")
         expected_modules = {name: value for name, value in expected_modules.items()
-                            if name != "console-serial.mod"}
-        if any(entry["name"].lower() == "console-serial.mod" for entry in entries):
-            raise LayoutError("missing-console fixture recovery must omit console-serial.mod")
+                            if name != "sio.mod"}
+        if any(entry["name"].lower() == "sio.mod" for entry in entries):
+            raise LayoutError("missing-SIO fixture recovery must omit sio.mod")
     modules = {entry["name"]: hashlib.sha256(entry["payload"]).hexdigest() for entry in records}
     if modules != expected_modules:
         raise LayoutError("recovery driver bindings do not match the checked linked image")
@@ -346,12 +340,12 @@ def check_driver_store(romfs, placement, memory_inc, *, test_omit_console_serial
 
 
 def pack(ihx_text, map_text, romfs, memory_inc, *, placement=None,
-         test_omit_console_serial=False):
+         test_omit_sio=False):
     """Build a physical ROM from a checked link and a recovery store.
 
     The placement receipt must identify both linked inputs. The vectors,
     assigned ROM backing, and recovery extent are validated before the
-    image is returned. ROM holes retain FFh. The missing-console flag
+    image is returned. ROM holes retain FFh. The missing-SIO flag
     admits only the checked omission fixture. Layout errors are raised
     without writing files.
 
@@ -370,10 +364,10 @@ def pack(ihx_text, map_text, romfs, memory_inc, *, placement=None,
         hashes = [value for name, value in placement["artifacts"].items() if name.endswith(suffix)]
         if hashes != [hashlib.sha256(content.encode()).hexdigest()]:
             raise LayoutError(f"checked placement does not identify this {suffix} artifact")
-    if (test_omit_console_serial or placement.get("driver_order") or
+    if (test_omit_sio or placement.get("driver_order") or
             placement.get("driver_blobs") or placement.get("driver_generation")):
         check_driver_store(romfs, placement, memory_inc,
-                           test_omit_console_serial=test_omit_console_serial)
+                           test_omit_sio=test_omit_sio)
     mem = parse_ihx(ihx_text, top=0x100000)
     symbols = parse_map_symbols(map_text)
     verify_rst30_stub(mem, symbols)
@@ -415,16 +409,16 @@ def pack(ihx_text, map_text, romfs, memory_inc, *, placement=None,
 
 
 # Contract: argv contains the IHX, map, recovery, output, memory include,
-# and checked placement paths, optionally followed by the missing-console flag. Return 2 for arity, 1 for LayoutError, 0 after publication.
+# and checked placement paths, optionally followed by the missing-SIO flag. Return 2 for arity, 1 for LayoutError, 0 after publication.
 # Read/JSON/key errors propagate. Build image and ledger before writing output;
 # output BIN is written before sibling .common.json, so a later failure can leave
 # a new BIN with old/missing ledger. Writes are neither atomic nor rolled back.
 def pack_cli(argv):
     """pack_image.py <ihx> <map> <recovery.romfs> <out.bin>
-    <memory.inc> <checked-placement.json> [--test-omit-console-serial]"""
+    <memory.inc> <checked-placement.json> [--test-omit-sio]"""
     # Phase 1: Admit positional paths, then prepare full image and ledger before writes.
-    test_omit_console_serial = len(argv) == 7 and argv[6] == "--test-omit-console-serial"
-    if len(argv) != 6 and not test_omit_console_serial:
+    test_omit_sio = len(argv) == 7 and argv[6] == "--test-omit-sio"
+    if len(argv) != 6 and not test_omit_sio:
         print(pack_cli.__doc__, file=sys.stderr)
         return 2
     ihx_path, map_path, romfs_path, out_path, memory_inc = argv[:5]
@@ -434,7 +428,7 @@ def pack_cli(argv):
         map_text = map_file.read_text()
         image, facts = pack(Path(ihx_path).read_text(), map_text, Path(romfs_path).read_bytes(),
                             memory_inc, placement=placement,
-                            test_omit_console_serial=test_omit_console_serial)
+                            test_omit_sio=test_omit_sio)
         ledger = common_symbol_ledger(map_text, object_directory=map_file.parent)
     except LayoutError as exc:
         print("pack_image.py: layout error: %s" % exc, file=sys.stderr)
@@ -446,8 +440,8 @@ def pack_cli(argv):
     # Phase 3: Report accepted byte/hash/placement facts after both writes.
     print("pack_image.py: %d bytes, sha256 %s"
           % (len(image), hashlib.sha256(image).hexdigest()))
-    if test_omit_console_serial:
-        print("pack_image.py: intentional boot refusal fixture, console-serial.mod omitted")
+    if test_omit_sio:
+        print("pack_image.py: intentional boot refusal fixture, sio.mod omitted")
     print("pack_image.py: romfs %d bytes in ROM pages %02Xh-%02Xh "
           "(capacity %d)" % (facts["romfs_bytes"], facts["romfs_first_page"],
                              facts["romfs_last_page"],

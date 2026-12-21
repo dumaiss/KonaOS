@@ -1,12 +1,12 @@
 /*
  * Fixed driver services (drivers/include/driver.h): endpoint metadata, the
- * owner-scoped bulk, IRQ and font-span services, the token-taking bulk copy
+ * owner-scoped bulk and IRQ services, the token-taking bulk copy
  * adapter, the callback table and driver init. The channel call, copies
  * through DATA windows, token borrow and peer call are in ipc_call.asm.
  *
  * The owner of a service call is the endpoint whose request runs now
  * (ipc_owner[ipc_depth - 1]), or at depth 0 the image being initialized:
- * a driver reaches only its own bulk extent, IRQ binding and font.
+ * a driver reaches only its own bulk extent and IRQ binding.
  */
 
 #include "kos/errno.h"
@@ -27,8 +27,7 @@
 extern const struct kos_view sr_views[];
 const uint8_t *ipc_active_pages(void);
 
-/** Canonical private display and cache storage installed by boot. */
-static const uint8_t ipc_font_pages[] = KOS_DRIVER_FONT_PAGES;
+/** Canonical private cache storage installed by boot. */
 static const uint8_t ipc_cache_pages[] = KOS_DRIVER_CACHE_PAGES;
 
 /**
@@ -46,13 +45,6 @@ uint8_t kos_driver_deps[KOS_IPC_DRIVER_MAX_DEPS];
 
 /** The endpoint number of the image being initialized at depth 0, else 0. */
 static uint8_t ipc_initializing;
-
-/** Font span owner (ipc_depth + 1), or 0 when closed. */
-uint8_t ipc_bulk_owner;
-/** System page-zero entry displaced by the live font span. */
-static uint8_t ipc_bulk_saved;
-int16_t ipc_bulk_map(void);
-void ipc_bulk_unmap(void);
 
 /**
  * IRQ ownership state: one driver handler per source. The timer driver owns
@@ -135,14 +127,14 @@ static uint8_t ipc_cache_valid(uint16_t offset, uint16_t length)
 
 /**
  * Copy an owned cache range from its pinned pages into visible hot storage.
- * An IRQ or font span returns EBUSY. Invalid extent or hot range returns
+ * An IRQ returns EBUSY. Invalid extent or hot range returns
  * EINVAL. The preserving copy restores the active views and stack.
  */
 int16_t api_bulk_read(uint16_t offset, uint16_t dst, uint16_t length)
 {
 	const uint8_t *map;
 
-	if (ipc_irq_active | ipc_bulk_owner) {
+	if (ipc_irq_active) {
 		return -KOS_EBUSY;
 	}
 	map = ipc_hot(dst, length);
@@ -161,7 +153,7 @@ int16_t api_bulk_write(uint16_t offset, uint16_t src, uint16_t length)
 {
 	const uint8_t *map;
 
-	if (ipc_irq_active | ipc_bulk_owner) {
+	if (ipc_irq_active) {
 		return -KOS_EBUSY;
 	}
 	map = ipc_hot(src, length);
@@ -176,7 +168,7 @@ int16_t api_bulk_write(uint16_t offset, uint16_t src, uint16_t length)
  * Copy the owner's cache bytes at bulk straight into the OUT buffer of the
  * request named by token, at offset. The caller pages come from the
  * request's slot (the address's logical page and the next), never from the
- * current map. Return length, EBUSY in an IRQ handler or font span, EINVAL
+ * current map. Return length, EBUSY in an IRQ handler, EINVAL
  * for the token, direction, buffer or cache extent.
  */
 int16_t kos_bulk_copy_out(uint16_t token, uint16_t offset, uint16_t bulk,
@@ -186,7 +178,7 @@ int16_t kos_bulk_copy_out(uint16_t token, uint16_t offset, uint16_t bulk,
 	uint8_t map[9];
 	uint8_t page;
 
-	if (ipc_irq_active | ipc_bulk_owner) {
+	if (ipc_irq_active) {
 		return -KOS_EBUSY;
 	}
 	slot = ipc_request_slot(token);
@@ -309,55 +301,16 @@ int8_t api_irq_release(uint8_t source)
 }
 
 /**
- * Post sub through event engine using interrupted/foreground identity. Ignore
- * foreground posts inside a font span; IRQ posts may proceed because that span
- * belongs to interrupted code. Invalid subscription handling belongs to event
+ * Post sub through event engine using interrupted/foreground identity. Invalid subscription handling belongs to event
  * engine; no queue delivery occurs here.
  */
 void api_event_post(uint16_t sub)
 {
 	uint8_t bank;
 
-	if (ipc_bulk_owner != 0u && ipc_irq_active == 0u) {
-		return;
-	}
 	bank = kos_event_post_context((uint8_t)(ipc_irq_active ? 1u : 0u));
 
 	kos_event_post(sub, bank);
-}
-
-/* --- font span ------------------------------------------------------------ */
-
-/**
- * Open a font span owned by the current request or driver initializer.
- * EBUSY in an IRQ handler, for an open span or without a font extent.
- * Save system entry 0 before replacing it. Fixed execution stays visible.
- */
-int16_t api_bulk_map(void)
-{
-	const struct ipc_ep_meta *owner = ipc_owner_meta();
-
-	if (ipc_irq_active | ipc_bulk_owner ||
-	    owner == (const struct ipc_ep_meta *)0 || owner->bulk != IPC_BULK_FONT) {
-		return -KOS_EBUSY;
-	}
-	ipc_bulk_owner = (uint8_t)(ipc_depth + 1u);
-	ipc_bulk_saved = kos_system_page_zero_swap(ipc_font_pages[0]);
-	return 0;
-}
-
-/**
- * Restore the current owner's saved system entry 0, then clear ownership.
- * A closed span, a span at a different request depth and calls from IRQ
- * handlers are no-ops. No IFF change or failure result.
- */
-void ipc_bulk_unmap(void)
-{
-	if (ipc_irq_active != 0u || ipc_bulk_owner != (uint8_t)(ipc_depth + 1u)) {
-		return;
-	}
-	(void)kos_system_page_zero_swap(ipc_bulk_saved);
-	ipc_bulk_owner = 0u;
 }
 
 /**
@@ -374,8 +327,6 @@ const struct driver_api ipc_api = {
 	api_irq_claim,
 	api_irq_release,
 	api_event_post,
-	api_bulk_map,
-	ipc_bulk_unmap,
 };
 
 /**
@@ -390,13 +341,12 @@ static struct driver_boot driver_boot_bundle = {
 /**
  * Map the image of installed endpoint number (its row's CODE pair and
  * declared DATA pages) through the comparing writers, run the hardware boot
- * entry with IRQs masked and init with the bundle, close a span init left
- * open, then map the saved windows 3-6 back.
+ * entry with IRQs masked and init with the bundle, then map the saved windows 3-6 back.
  *
  * Implementation walkthrough:
  * 1. Save the system mirror's windows 3-6 and map the image.
  * 2. Publish the initializing owner, run boot and init.
- * 3. Close a leaked span, unpublish and restore windows 3-6.
+ * 3. Unpublish and restore windows 3-6.
  */
 int ipc_driver_initialize(uint8_t number, uint16_t boot_entry,
 			  uint16_t init_entry)
@@ -428,7 +378,6 @@ int ipc_driver_initialize(uint8_t number, uint16_t boot_entry,
 		status = ((uint8_t (*)(const struct driver_boot *))init_entry)(&driver_boot_bundle);
 	}
 	/* Phase 3: restore. */
-	ipc_bulk_unmap();
 	ipc_initializing = 0u;
 	kos_map_code(code);
 	kos_map_data5(data5);

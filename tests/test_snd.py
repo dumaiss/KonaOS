@@ -1399,7 +1399,9 @@ class TestSndZvg(SndCase):
         steps = 0
         while steps < 24000000 and len(intervals) < 16:
             before = z.tstates
-            pc_before = z.pc if app_mapped(z) else -1
+            interrupted = z.nmi_pending or (z.int_pending and z.iff1 and
+                                            not z.ei_delay and z.im == 2)
+            pc_before = z.pc if app_mapped(z) and not interrupted else -1
             self.feed(z)
             z.step()
             if in_tick_code(pc_before):
@@ -1407,6 +1409,7 @@ class TestSndZvg(SndCase):
             if steps % 0x1FF == 0:
                 self.pump(z)
             steps += 1
+        self.assertEqual(intervals[3:14:2], [214] * 6)
         return max(intervals[3:14:2])
 
     def test_manual_notes_refused_on_the_zvg_chip_allowed_elsewhere(self):
@@ -1458,11 +1461,12 @@ class TestSndZvg(SndCase):
                 state["current"] = 0
         peer.write = write
         ENGINE_IDLE = self._engine_idle_baseline()
-        wait_floor = ENGINE_IDLE
         steps = 0
         while steps < 24000000:
             before = z.tstates
-            pc_before = z.pc if app_mapped(z) else -1
+            interrupted = z.nmi_pending or (z.int_pending and z.iff1 and
+                                            not z.ei_delay and z.im == 2)
+            pc_before = z.pc if app_mapped(z) and not interrupted else -1
             self.feed(z)
             z.step()
             note_reads()
@@ -1481,11 +1485,17 @@ class TestSndZvg(SndCase):
                 self.assertFalse(marks[k] <= t <= marks[k + 1],
                                  "a reader call inside tick %d" % (k // 2))
         golden, totals = zvg_golden("run-shortwaits")
+        self.assertEqual(len(intervals), 2 * totals["ticks"])
+        self.assertEqual(ticks[::2], golden)
+        self.assertIn("sndtest: zvg PASS state 5 ticks 131", self.trace(z, since))
+        # A silent END reads and consumes its opcode. It is a command,
+        # separate from the countdown path. Pin its entire engine charge.
+        self.assertEqual(golden[-1], [])
+        self.assertEqual(intervals[-1], 541)
         wait_costs = []
         write_costs = []
-        for k, tick in enumerate(golden):
-            cost = intervals[2 * k + 1] if 2 * k + 1 < len(intervals) \
-                else 0
+        for k, tick in enumerate(golden[:-1]):
+            cost = intervals[2 * k + 1]
             if tick and k > 0:
                 # tick 0 also carries the first flush's shadow rewrite
                 write_costs.append((k, cost))

@@ -40,7 +40,7 @@ int mouse_read(int handle, struct mouse_report *r)
 	struct kos_msg msg;
 	int result;
 
-	if (r == (struct mouse_report *)0) {
+	if (handle <= 0 || handle > 255 || r == (struct mouse_report *)0) {
 		return -KOS_EINVAL;
 	}
 	msg.op = KMOUSE_OP_READ;
@@ -133,61 +133,4 @@ int mouse_track(struct mouse *m)
 	m->buttons = r.buttons;
 	m->present = present;
 	return changed;
-}
-
-/**
- *  Bind /dev/video, validate VIDEO type and return owned handle.
- * @see user/sdk/include/kos/mouse.h for caller contract.
- */
-int pointer_open(void)
-{
-	unsigned char type = 0u;
-	int handle = bind("/dev/video", 0u, &type);
-
-	if (handle < 0) {
-		return handle;
-	}
-	if (type != KOS_TYPE_VIDEO) {
-		(void)unbind((unsigned char)handle);
-		return -KOS_EINVAL;
-	}
-	return handle;
-}
-
-/**
- * Send buffer-free VIDEO POINTER with x in HL and y in DE. Caller supplies
- * encoded visible/hide coordinates; provider validates range/hold, return its
- * status. No local pointer state retained.
- */
-static int pointer_call(int video, unsigned int x, unsigned int y)
-{
-	struct kos_msg msg;
-
-	msg.op = KVIDEO_OP_POINTER;
-	msg.de = y;
-	msg.hl = x;
-	msg.word = 0u;
-	return kos_call((unsigned char)video, &msg);
-}
-
-/**
- *  Require x in0..509,y in0..207 and a live VIDEO handle.
- * @see user/sdk/include/kos/mouse.h for caller contract.
- */
-int pointer_move(int video, int x, int y)
-{
-	if (x < 0 || y < 0) {
-		return -KOS_EINVAL;
-	}
-	return pointer_call(video, (unsigned int)x, (unsigned int)y);
-}
-
-/**
- *  Send x=FFFFh sentinel to VIDEO POINTER; return provider result, EBUSY while
- * exclusive hold prevents update.
- * @see user/sdk/include/kos/mouse.h for caller contract.
- */
-int pointer_hide(int video)
-{
-	return pointer_call(video, KVIDEO_POINTER_HIDE, 0u);
 }

@@ -243,6 +243,7 @@ $(1)_LIBS   := $$(if $$(filter LIBS=%,$$($(1)_OPTS)),$$(patsubst LIBS=%,%,$$(fil
 $(1)_LIBFILES := $$(foreach name,$$(subst :, ,$$($(1)_LIBS)),$$(EXE_LIB_DIR)/lib$$(if $$(and $$(filter tui,$$(name)),$$(filter-out 85x26,$$($(1)_GRID))),tui_$$($(1)_GRID),$$(name)).lib)
 # The members the SDK declares reached through function pointers, named as
 # the placer names a library module: lib<name>.lib(<member>.rel).
+$(1)_LIBFILES += $$(EXE_LIB_DIR)/libcon.lib $$(if $$(filter gfx,$$(subst :, ,$$($(1)_LIBS))),,$$(EXE_LIB_DIR)/libgfx.lib)
 $(1)_DECLARED := $$(foreach name,$$(subst :, ,$$($(1)_LIBS)),$$(foreach m,$$(KOS_POINTER_MEMBERS_$$(name)),--declared=lib$$(if $$(and $$(filter tui,$$(name)),$$(filter-out 85x26,$$($(1)_GRID))),tui_$$($(1)_GRID),$$(name)).lib($$(m))))
 $(1)_LINKOBJS := $$(if $$($(1)_NOCRT0),,$$(EXE_CRT0)) $$(EXE_RUNTIME) $$($(1)_OBJS)
 $(1)_EXE    := $$(EXE_USER_ROOT)/$(1).exe

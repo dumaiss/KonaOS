@@ -58,6 +58,25 @@ const struct vfs_ns_publication *vfs_pub_find(const char *rel)
 	return (const struct vfs_ns_publication *)0;
 }
 
+/** Match actual endpoint and object. FILE instances are dynamic,
+ * whereas each device leaf has its own static object identity.
+ */
+uint8_t vfs_channel_type(uint8_t endpoint, uint8_t object)
+{
+	const struct vfs_ns_publication *pub = vfs_ns_publications;
+	uint8_t n;
+
+	if (endpoint == IPC_EP_ROMFS || endpoint == vfs_ns_fs_endpoint)
+		return KOS_TYPE_FILE;
+	for (n = 0u; n < vfs_ns_pub_count; ++n, ++pub) {
+		if (pub->flags || pub->number != endpoint) continue;
+		if (pub->object == object) return pub->type;
+		if (pub->type == KOS_TYPE_VIDEO && pub->object == 0u &&
+		    object == KVIDEO_DRAW_OBJECT) return KOS_TYPE_VIDEO;
+	}
+	return 0u;
+}
+
 /**
  * Return noncontainer published endpoint for borrowed rel,0 absent/container.
  * Input lifetime only call; no provider lookup or ownership transfer.
@@ -261,6 +280,9 @@ int vfs_device_open(const char *rel, uint16_t flags, struct vfs_open *out)
 	if (pub->flags != 0u) {
 		return -KOS_EISDIR; /* a grouping entry, not an object */
 	}
+	/* Only VIDEO object zero may be named. Internal drawing and
+	 * lifetime objects never come from a pathname. */
+	if (pub->type == KOS_TYPE_VIDEO && pub->object) return -KOS_EINVAL;
 	/* Phase 3: exclusive support. */
 	if ((flags & KOS_BIND_EXCLUSIVE) != 0u &&
 	    (ipc_endpoint_flags(pub->number) & MOD_EP_RELEASE) == 0u) {

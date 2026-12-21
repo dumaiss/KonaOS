@@ -398,6 +398,6 @@ class TestBuiltArtifacts(unittest.TestCase):
 
     def test_smoke_constants_match_the_images(self):
         import serial_smoke
-        self.assertIn(serial_smoke.CONSOLE_DRIVER_OK, self.image)
+        self.assertIn(serial_smoke.DRIVERS_READY, self.image)
         self.assertIn(b"PANIC: ", self.image)
         self.assertIn(b"romfs: corrupt recovery image", self.image)

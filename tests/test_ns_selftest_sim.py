@@ -9,7 +9,7 @@ containers, the IOC peer serving a card, and the client booting as
 
 * the startup block reports two standard channels before any bind, and
   `bind` on the host-built table reports the protocol type the manifest
-  declares (SERIAL, INPUT, VIDEO, CONSOLE) while a grouping name refuses
+  declares (SERIAL, INPUT, VIDEO, IOC, FS) while a grouping name refuses
   with KOS_EISDIR;
 * an RST 20h channel call on a bound handle reaches the publishing
   endpoint (the synthetic publisher's deterministic answers, its caller
@@ -81,28 +81,25 @@ TRANSCRIPT = [
     "serial: OK\r\n",
     "ns: probe\r\n",
     "ns: standard handles 0020 0021\r\n",
-    "ns: /dev/console -> 6\r\n",
     "ns: /dev/input/keyboard -> 4\r\n",
     "ns: /dev/video -> 2\r\n",
-    "ns: call /dev/video whoami -> 4E53 object 2\r\n",
+    "ns: call /dev/video whoami -> 4E53 object 0\r\n",
     "ns: call ping -> 4E53 1234\r\n",
     "ns: /dev/serial/0 -> 1\r\n",
     "ns: channels 22 bound, refuse -23\r\n",
     "ns: stale ",
     "ns: exclusive ",
-    "ns: notify -> 0 object 2\r\n",
+    "ns: notify -> 0 object 0\r\n",
     "ns: file read 24, first sio.mod\r\n",
-    "ns: file size 120\r\n",
+    "ns: file size 96\r\n",
     "ns: stat /system/ns.exe -> 0 type 1\r\n",
     "ns: /dev entry serial type 0 container\r\n",
-    "ns: /dev entry console type 6\r\n",
     "ns: /dev entry ioc type 5\r\n",
     "ns: /dev entry rtclock type 5\r\n",
     "ns: /dev entry input type 0 container\r\n",
     "ns: /dev entry video type 2\r\n",
     "ns: /dev entry nsc type 4\r\n",
     "ns: /system entry sio.mod\r\n",
-    "ns: /system entry console-serial.mod\r\n",
     "ns: /system entry ioc.mod\r\n",
     "ns: /system entry iocfat.mod\r\n",
     "ns: /system entry nsdev.mod\r\n",
@@ -110,7 +107,7 @@ TRANSCRIPT = [
     "ns: /system entry monitor.exe\r\n",
     "ns: /system entry ns.exe\r\n",
     "ns: /system entry nschild.exe\r\n",
-    "ns: /system entries 9\r\n",
+    "ns: /system entries 8\r\n",
     "ns: cwd /system\r\n",
     "ns: cwd /dev\r\n",
     "nschild: start\r\n",
@@ -141,9 +138,9 @@ TRANSCRIPT = [
 MOUNT_LINE = "vfs: "
 
 # /system/drivers.man: one 24-byte record per loaded image, load order
-# (SIO, the serial console, IOC, IOC-FAT, the synthetic publisher).
+# (SIO, IOC, IOC-FAT, the synthetic publisher).
 MAN_RECORD = 24
-MAN_SIZE = MAN_RECORD * 5
+MAN_SIZE = MAN_RECORD * 4
 
 
 # The launcher's line when the client - the image's boot program - exits
@@ -183,6 +180,7 @@ class NsSelftestReplay(Replay, unittest.TestCase):
                                     % (line, sio))
             position = found + len(line)
 
+        self.assertNotIn("entry console", sio)
         self.assertNotIn(MOUNT_LINE, sio)
         self.assertIn(SELFTEST_OK, sio)
         self.assertNotIn(SELFTEST_FAIL, sio)

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Direct-text spike acceptance, on the production image.
 
-The replay splices `textbench.exe` into the production store, boots to
+The replay installs `textbench.exe` alongside the boot programs, boots to
 the shell and runs one row at a time (the one-row mode renders, then
 waits in `console_read` before printing its line - the replay snapshots
 the clean screen at that entry, sends a key, and checks the line).
@@ -9,12 +9,9 @@ the clean screen at that entry, sends a key, and checks the line).
 Three properties per row:
 
 * same pixels: after every direct row, the page-zero bitmap equals the
-  `txt.console` row's screen cell for cell.  The console's screen is
-  decoded from its command stream (HMMM copies are recorded, never
-  applied to VRAM by the peer); the direct rows' screen is the peer's
-  VRAM itself (data-port writes and HMMV fills both execute into it).
-  Both sides are compared as pixels, expanded from the pinned font
-  through the console's pair table.
+  `txt.console` row's screen cell for cell. The peer executes the
+  commands into VRAM. The console capture follows the visible origin
+  in R#23 and the direct rows use page zero under an exclusive hold.
 * the row line's shape and its T-states per character.
 * the renderer sizes the driver tier would carry, from the link map.
 
@@ -36,7 +33,8 @@ sys.path.insert(0, os.path.join(ROOT, "tools"))
 
 import pack_image  # noqa: E402
 import romfspack  # noqa: E402
-from replay import splice_store  # noqa: E402
+from linked_entry import ChildCalls, LinkedProgram
+from replay import SHELL_PROMPT, splice_store  # noqa: E402
 from fontpack import parse_font  # noqa: E402
 from replay import ConsoleReplay, STEP_LIMIT, v9958_screen  # noqa: E402
 from test_tui_sim import ROWS, COLS  # noqa: E402
@@ -115,7 +113,8 @@ class TestDirectTextSpike(unittest.TestCase):
         manifest = json.loads(
             Path(os.path.join(ROOT, "build", "sys", "store.json")).read_text())
         manifest["files"] = [entry for entry in manifest["files"]
-                             if entry["name"].lower() != "textbench.exe"]
+                             if entry["type"] == "MOD" or entry["name"].lower()
+                             in ("drivers.man", "shell.exe", "monitor.exe")]
         manifest["files"].append({"name": "textbench.exe", "type": "EXE",
                                   "path": PROGRAM})
         out_json = os.path.join(tmp, "store.json")
@@ -123,6 +122,7 @@ class TestDirectTextSpike(unittest.TestCase):
         stream, _report = romfspack.pack(
             out_json, os.path.join(tmp, "store.romfs"), objdir=MODULES)
         cls.image = splice_store(Path(IMAGE).read_bytes(), stream)
+        cls.program = LinkedProgram(PROGRAM)
         cls.program_syms = read_symbols(PROGRAM_MAP)
         for name in ("_console_read", "_textbench_render_glyph1",
                      "_textbench_render_glyph6", "_textbench_render_run1",
@@ -141,10 +141,10 @@ class TestDirectTextSpike(unittest.TestCase):
     def _run_row(self, replay, z, name):
         """Run one row; return (line, snapshot) taken at the row's
         console_read wait, before its report prints."""
+        calls = ChildCalls(replay, z, self.program)
         renderer = None
         if name != "txt.console":
-            renderer = self.program_syms["_textbench_render_" +
-                                         name[len("txt."):]]
+            renderer = "_textbench_render_" + name[len("txt."):]
         glyph_start = len(z.glyphs)
         commands_start = len(z.vdp.commands)
         z.hid.hid_queue.extend(
@@ -161,7 +161,7 @@ class TestDirectTextSpike(unittest.TestCase):
             nonlocal seen
             if not seen:
                 if renderer is not None:
-                    seen = z.pc == renderer
+                    seen = calls.enter(z, renderer)
                 else:
                     for command in z.vdp.commands[commands_start:]:
                         block = command["block"]
@@ -175,8 +175,10 @@ class TestDirectTextSpike(unittest.TestCase):
 
         snapshot = None
         for _step in range(STEP_LIMIT):
-            if program_started() and \
-                    z.pc == self.program_syms["_console_read"]:
+            if calls.pending:
+                calls.leave(z)
+            if program_started() and calls.enter(z, "_console_read"):
+                self.assertNotIn(renderer, calls.pending)
                 snapshot = {
                     "commands": list(z.vdp.commands),
                     "commands_start": commands_start,
@@ -211,6 +213,7 @@ class TestDirectTextSpike(unittest.TestCase):
                     self.fail("%s reported FAIL: %r" % (name, text[-200:]))
         else:
             self.fail("%s never printed its line" % name)
+        replay.run_to(z, SHELL_PROMPT, since=glyph_start)
         return line, snapshot
 
     def _console_screen(self, snapshot):
@@ -250,6 +253,22 @@ class TestDirectTextSpike(unittest.TestCase):
             self.assertEqual(mismatches, [],
                              "%s differs from the console row: %s"
                              % (name, mismatches[:4]))
+
+    def test_all_rows_report_after_releasing_video(self):
+        replay, z = self._boot()
+        since = len(z.glyphs)
+        z.hid.hid_queue.extend(b"/system/textbench.exe\r")
+        replay.run_to(z, SHELL_PROMPT, since=since)
+        output = replay.trace(z, since)
+        self.assertNotIn("SKIP", output)
+        self.assertIn("textbench: end", output)
+        last = 0
+        for name in ROW_NAMES:
+            row = re.search(ROW_RE % (name, 8 if name == "txt.console" else 2000), output)
+            self.assertIsNotNone(row, output)
+            self.assertGreater(row.start(), last)
+            last = row.end()
+            self.assertIn("sum: " + name + " mean ", output)
 
     def test_the_renderer_sizes_are_what_the_driver_tier_would_carry(self):
         """The code and table bytes of every direct renderer and the

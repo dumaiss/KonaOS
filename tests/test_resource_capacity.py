@@ -223,8 +223,12 @@ class TestSharedFour(rings.TestHandleRings):
 
     def test_global_24_rows_mixed_providers_exhaustion_reuse_and_failed_bind(self):
         # ROMFS bindings let this reach VFS exhaustion independently of four FS2 slots.
+        original = [row for row in self.bound_rows() if row[1] != 255]
+        self.assertEqual([(row[1], row[2], row[3]) for row in original],
+                         [(0, 5, 0), (0, 3, 0), (0, 5, 1), (0, 0x85, 2),
+                          (0, 1, 0), (0, 8, 0), (0, 7, 0)])
         card = [self.open_ro('/fs/S.EXE') for _ in range(3)]
-        rom = [self.open_ro('/system/shell.exe') for _ in range(17)]
+        rom = [self.open_ro('/system/shell.exe') for _ in range(24 - len(original) - len(card))]
         rows = self.bound_rows()
         self.assertEqual(sum(row[1] != 255 for row in rows), 24)
         _, carry, _ = self.bind_result('/system/shell.exe')
@@ -255,7 +259,7 @@ class TestSharedFour(rings.TestHandleRings):
             self.before = current
         for handle in card + rom:
             self.close(handle)
-        self.assertEqual(sum(row[1] != 255 for row in self.bound_rows()), 4)
+        self.assertEqual([row for row in self.bound_rows() if row[1] != 255], original)
 
     def test_suspended_parent_retains_many_romfs_rows_through_fourth_slot_loader(self):
         retained = [self.open_ro('/system/shell.exe') for _ in range(10)]

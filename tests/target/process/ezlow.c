@@ -6,6 +6,7 @@
 
 #include "kos.h"
 #include "kos/event.h"
+#include "kos/protocol.h"
 #include "kos/timer.h"
 #include "zones.h"
 
@@ -13,16 +14,20 @@ static unsigned int failures;
 static volatile unsigned int deliveries;
 static unsigned char buf[0x100];
 
+#include "ez_report.h"
+
+/** Emit the verdict without pulling a formatter into the 16 KiB region. */
 static void check(const char *label, int ok)
 {
-	if (ok) {
-		printf("ezlow: %s OK\r\n", label);
-	} else {
+	if (!ok) {
 		++failures;
-		printf("ezlow: FAIL %s\r\n", label);
 	}
+	report(ok ? "ezlow: " : "ezlow: FAIL ");
+	report(label);
+	report(ok ? " OK\r\n" : "\r\n");
 }
 
+/** Accumulate the delivered tick count while the DATA view stays open. */
 static void on_timer(unsigned int count, unsigned int missed)
 {
 	(void)missed;
@@ -36,6 +41,7 @@ int main(void)
 	unsigned int i;
 	int handle, fd, timer;
 
+	if (!report_start()) return 1;
 	check("layout", (unsigned int)buf < ZONE_STORY_BASE);
 	handle = xalloc(5u, KOS_XMEM_FLAG_UNITS);
 	check("view", handle > 0 &&
@@ -65,9 +71,9 @@ int main(void)
 	check("events", deliveries >= 4u && story[0x9000u] == 9u &&
 	      vclose(&v) == 0);
 	if (failures == 0u) {
-		console_puts("ezlow: PASS\r\n");
-		return 0;
+		report("ezlow: PASS\r\n");
+		return unbind((unsigned char)serial) == 0 && !failures ? 0 : 1;
 	}
-	console_puts("ezlow: FAIL\r\n");
+	report("ezlow: FAIL\r\n");
 	return 1;
 }

@@ -186,11 +186,10 @@ class TestPrograms(ProgramCase):
                                                        b"\0")
         self.image = bytes(image)
         z = self.make_cpu(True, {"ZT.EXE": program("exetest")})
-        self.run_to_pattern(z, r"boot: /fs/ZT\.EXE exit \d+\n")
-        trace = self.trace(z)
-        self.assertIn("exetest: OK", trace)
-        status = int(re.search(r"boot: /fs/ZT\.EXE exit (\d+)",
-                               trace).group(1))
+        self.run_until(z, [b"boot: /fs/ZT.EXE exit "])
+        self.assertIn("exetest: OK", self.trace(z))
+        status = int(re.search(rb"boot: /fs/ZT\.EXE exit (\d+)\r\n",
+                               bytes(z.sio_tx)).group(1))
         self.assertEqual(status & 0xFF00, EXETEST_PASS)
         self.assertGreaterEqual(status & 0xFF, SRAM_FIRST)
 
@@ -392,8 +391,8 @@ class TestZones(ProgramCase):
                                                        b"\0")
         self.image = bytes(image)
         z = self.make_cpu(True, {"ZT.EXE": ZONE_REFUSALS[name]})
-        self.run_to_pattern(z, r"boot: /fs/ZT\.EXE failed \d+\n")
-        return self.trace(z)
+        self.run_until(z, [b"boot: /fs/ZT.EXE failed "])
+        return bytes(z.sio_tx).decode("ascii").replace("\r\n", "\n")
 
     def test_z1_a_zone_byte_must_describe_a_data_zone(self):
         self.assertIn("boot: /fs/ZT.EXE failed %d\n" % ZONE_ERR,
@@ -419,12 +418,14 @@ class TestZones(ProgramCase):
                        "ZDATA.BIN": bytes((i * 7 + (i >> 8) + 1) & 0xFF
                                           for i in range(0x800))})
         free = self.free_pages(z)
-        fresh = self.run_line(z, "/fs/xzone.exe", limit=BUDGET)
+        first = len(z.sio_tx)
+        local = self.run_line(z, "/fs/xzone.exe", limit=BUDGET)
+        self.assertEqual(self.status(local), 0, local)
+        fresh = bytes(z.sio_tx[first:]).decode("ascii")
         self.assertNotIn("FAIL", fresh)
         for label in XZONE_CHECKS:
             self.assertIn("xzone: %s OK" % label, fresh, label)
         self.assertIn("xzone: PASS", fresh)
-        self.assertEqual(self.status(fresh), 0, fresh)
         self.assertEqual(self.free_pages(z), free)
         pool = self.nucleus(self.syms["_kos_views"])
         self.assertEqual([z.phys[pool + 13 * i] & 7 for i in range(16)],
@@ -770,9 +771,9 @@ class TestShortFile(ProgramCase):
                                                        b"\0")
         self.image = bytes(image)
         z = self.make_cpu(True, {"ZT.EXE": program("hello")[:self.SHORT]})
-        self.run_to_pattern(z, r"boot: /fs/ZT\.EXE failed \d+\n")
+        self.run_until(z, [b"boot: /fs/ZT.EXE failed "])
         # EXE_EXEC_ERR_FILESIZE (formats/include/exe.h), negated.
-        self.assertIn("boot: /fs/ZT.EXE failed 57\n", self.trace(z))
+        self.assertIn(b"boot: /fs/ZT.EXE failed 57\r\n", bytes(z.sio_tx))
 
     def test_the_refusal_holds_nothing(self):
         z = self.boot({"SHORT.EXE": program("hello")[:self.SHORT],

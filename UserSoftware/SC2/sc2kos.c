@@ -1,19 +1,14 @@
 #include "sc2kos.h"
+#include "kos/key.h"
+#include "zones.h"
+
+const uint16_t console_window[2] = {ZONE_EXEC_BASE, ZONE_EXEC_BASE + ZONE_EXEC_SIZE};
 
 #define SCREEN_WIDTH 84u
 #define GRID_COLS     8u
 #define GRID_ROWS     18u
 #define CELL_WIDTH    10u
 #define OUTPUT_SIZE   768u
-
-#define KEY_UP       0x100
-#define KEY_DOWN     0x101
-#define KEY_RIGHT    0x102
-#define KEY_LEFT     0x103
-#define KEY_HOME     0x104
-#define KEY_END      0x105
-#define KEY_PGUP     0x106
-#define KEY_PGDN     0x107
 
 static unsigned char current_col;
 static unsigned char current_row;
@@ -331,34 +326,8 @@ static void redraw_navigation(unsigned char old_col, unsigned char old_row)
 
 static int read_key(void)
 {
-	int ch = getchar();
-
-	if (ch != 0x1b) { return ch; }
-	if (console_poll() <= 0) { return 0x1b; }
-	ch = getchar();
-	if (ch == 'O') {
-		ch = getchar();
-		if (ch == 'H') { return KEY_HOME; }
-		if (ch == 'F') { return KEY_END; }
-		return 0x1b;
-	}
-	if (ch != '[') { return 0x1b; }
-	ch = getchar();
-	if (ch == 'A') { return KEY_UP; }
-	if (ch == 'B') { return KEY_DOWN; }
-	if (ch == 'C') { return KEY_RIGHT; }
-	if (ch == 'D') { return KEY_LEFT; }
-	if (ch == 'H') { return KEY_HOME; }
-	if (ch == 'F') { return KEY_END; }
-	if (ch >= '0' && ch <= '9') {
-		int number = ch - '0';
-		while ((ch = getchar()) >= '0' && ch <= '9') {
-			number = number * 10 + ch - '0';
-		}
-		if (ch == '~' && number == 5) { return KEY_PGUP; }
-		if (ch == '~' && number == 6) { return KEY_PGDN; }
-	}
-	return 0x1b;
+	(void)console_flush();
+	return key_get();
 }
 
 static int prompt_line(const char *prompt, char *buffer, unsigned int size)
@@ -673,6 +642,7 @@ int main(int argc, char **argv)
 {
 	unsigned char running = 1u;
 
+	if (console_start() < 0) return 1;
 	sheet_clear();
 	strlcpy(message, "Ready - type ? for help", sizeof(message));
 	if (argc > 0 && argv[0] != (char *)0) {

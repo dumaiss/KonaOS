@@ -126,7 +126,7 @@ class TestFsSelftestWritableCard(FsSelftestSimBase):
 
         for line in ("KonaOS 0.0", "platform: Zephyr-80",
                      "kernel entry: OK", "serial: OK",
-                     "console: driver OK"):
+                     "drivers: ready"):
             self.assertIn(line + "\r\n", sio)
         self.assertNotIn("PANIC", sio)
         self.assertNotIn(READONLY, sio)

@@ -53,6 +53,7 @@ sys.path.insert(0, os.path.join(ROOT, "tools"))
 
 from test_hwtest_sim import KEEP_CONTENT, KEEP_NAME, HwtestReplay  # noqa: E402
 from test_ioc import struct_member_order  # noqa: E402
+from linked_entry import video_rows, assert_shell_video  # noqa: E402
 from replay import SHELL_PROMPT, not_built_for, shell_process, process_here  # noqa: E402
 from cpu_fixture import flat_machine  # noqa: E402
 import z80sim  # noqa: E402
@@ -109,11 +110,8 @@ WIDTH = {"mode6": 512, "mode7": 256, "yjk": 256}
 # gfx_clear's fill: one HMMV over the visible page's 212 lines.
 CLEAR_LINES = 212
 
-# The ops KVIDEO_OP_WRITE (1), KOS_OP_ACQUIRE (0xFE), DIRECT_INFO (6)
-# and KOS_OP_RELEASE (0xFF) that a gfxtest run dispatches to the video
-# endpoint.  The contract's "no VIDEO dispatch between open and close"
-# is the exact consecutive subsequence ACQUIRE, DIRECT_INFO, RELEASE.
-OPS_WRITE = 1
+# Standalone graphics has one checked, contiguous drawing lease.
+# The terminal owns a guard while using the same VIDEO provider.
 OPS_ACQUIRE = 0xFE
 OPS_DIRECT_INFO = 6
 OPS_RELEASE = 0xFF
@@ -218,8 +216,8 @@ class GfxHostTests(unittest.TestCase):
     def test_abi_op_number(self):
         self.assertEqual(header_value(PROTOCOL_H, "KVIDEO_OP_DIRECT_INFO"),
                          6)
-        self.assertEqual(header_value(PROTOCOL_H, "KVIDEO_OP_INFO"), 5)
-        self.assertEqual(header_value(PROTOCOL_H, "KVIDEO_OP_RENDER"), 4)
+        self.assertEqual(header_value(PROTOCOL_H, "KVIDEO_OP_EPOCH"), 8)
+        self.assertNotRegex(read_text(PROTOCOL_H), r"#define KVIDEO_OP_(INFO|RENDER|WRITE|POINTER)\b")
 
     def test_kvideo_record(self):
         text = read_text(KVIDEO_H)
@@ -524,7 +522,16 @@ class GfxReplay(HwtestReplay):
         `until(z)` is true."""
         for step in range(limit):
             if z.pc == self.dispatch and self.driver_here(z, self.dispatch, "driver_ui"):
-                ops.append(z.b)
+                pid = shell_process(self, z)
+                rows = video_rows(self, z)
+                held = ops.count(OPS_ACQUIRE) > ops.count(OPS_RELEASE)
+                if held or (pid and (pid, 1) not in rows and z.c != 1 and z.b != 8):
+                    # Only filter terminal traffic outside a standalone hold.
+                    # Keep the automatic release of a leaked graphics handle.
+                    if not (z.int_pending and z.iff1 and not z.ei_delay):
+                        if z.b == OPS_RELEASE:
+                            self.graphics_page_end = len(z.vdp.page2_writes)
+                        ops.append(z.b)
             self.feed(z)
             self.step(z)
             if step % 0x1FF == 0:
@@ -545,7 +552,7 @@ class GfxReplay(HwtestReplay):
         at = run.index(OPS_DIRECT_INFO)
         self.assertEqual(run[at - 1:at + 2], OPS_RUN, run)
         for op in run:
-            self.assertIn(op, (OPS_WRITE,) + OPS_RUN, run)
+            self.assertIn(op, OPS_RUN, run)
 
     # -- text evidence ---------------------------------------------------
     def assert_text(self, z, font, text, x, y, fg, bg, g6, where):
@@ -624,6 +631,9 @@ class GfxReplay(HwtestReplay):
         """The release's display init rewrote every owned register,
         palette entry and the cursor tables, and the console drew
         again."""
+        # Last glyph visibility can precede the cursor's R#14 selection.
+        self.settle(z, lambda z: z.halted and z.iff1 and z.mapper.dat_bank == 1)
+        assert_shell_video(self, z)
         peer = z.vdp
         for reg in OWNED_REGS:
             self.assertEqual(peer.regs[reg], before["regs"][reg],
@@ -646,7 +656,7 @@ class GfxReplay(HwtestReplay):
         since = len(z.glyphs)
         command = "/fs/gfxtest.exe %s%s\r" % (mode, " leak" if leak else "")
         z.hid.hid_queue.extend(command.encode("ascii"))
-        self.run_recording(z, ops, self.mode_on(mode))
+        self.run_recording(z, ops, lambda cpu: OPS_DIRECT_INFO in ops and self.mode_on(mode)(cpu))
         self.assert_mode_state(z, mode)
 
         # The key: the only blocking point of the program.
@@ -662,19 +672,14 @@ class GfxReplay(HwtestReplay):
         # after the prompt's glyphs are visible.
         self.settle(z, lambda z: z.vdp.regs[8] == 0x08)
         fresh = self.trace(z, since)
-        self.assertIn("gfxtest: %s" % mode, fresh)
         if not leak:
+            self.assertIn("gfxtest: %s" % mode, fresh)
             self.assertIn("gfxtest: done", fresh)
         self.assertNotIn("FAIL", fresh)
 
         self.assert_hold_sequence(ops)
         self.assert_restored(z, before)
-        self.assertEqual(self.exclusive(z), 0,
-                         "the exclusive flag survived the run")
-
-    def exclusive(self, z):
-        address = self.syms["_v9958_state"] + 20
-        return z.phys[self.driver_physical(z, address, "driver_state")]
+        assert_shell_video(self, z)
 
 
 class TestDirectInfo(GfxReplay):
@@ -687,7 +692,7 @@ class TestDirectInfo(GfxReplay):
         z.hid.hid_queue.extend(b"/fs/gfxtest.exe info\r")
         self.run_recording(
             z, ops, lambda z: SHELL_PROMPT in "".join(z.glyphs[since:]))
-        fresh = self.trace(z, since)
+        fresh = bytes(z.sio_tx).decode("latin1")
         self.assertIn("gfxtest: refused -4", fresh)
         # version 1, backend V9958, flags 000F, 128 KiB, ports A0h-A4h,
         # the console's latch value 0.
@@ -930,8 +935,7 @@ class TestGfxUpload(GfxReplay):
         self.assertIn("gfxtest: upload PASS", fresh)
         self.assert_hold_sequence(ops)
         self.assert_restored(z, before)
-        self.assertEqual(self.exclusive(z), 0,
-                         "the exclusive flag survived the run")
+        assert_shell_video(self, z)
 
 
 class TestGfxUploadLz(GfxReplay):
@@ -1007,8 +1011,7 @@ class TestGfxReopen(GfxReplay):
         self.assertIn("gfxtest: reopen 0 0 1024 0 0", fresh)
         self.assertIn("gfxtest: reopen PASS", fresh)
         self.assert_restored(z, before)
-        self.assertEqual(self.exclusive(z), 0,
-                         "the exclusive flag survived the run")
+        assert_shell_video(self, z)
 
 
 class TestGfxPalette(GfxReplay):
@@ -1058,8 +1061,7 @@ class TestGfxPalette(GfxReplay):
         self.assertNotIn("FAIL", fresh)
         self.assert_hold_sequence(ops)
         self.assert_restored(z, before)
-        self.assertEqual(self.exclusive(z), 0,
-                         "the exclusive flag survived the run")
+        assert_shell_video(self, z)
 
 
 class TestPView(GfxReplay):
@@ -1106,8 +1108,7 @@ class TestPView(GfxReplay):
         self.assertNotIn("FAIL", fresh)
         self.assert_hold_sequence(ops)
         self.assert_restored(z, before)
-        self.assertEqual(self.exclusive(z), 0,
-                         "the exclusive flag survived the run")
+        assert_shell_video(self, z)
 
     def assert_cleared(self, peer, row_bytes, rect, value, where):
         """Every visible byte of page 0 outside `rect` (x, y, width,
@@ -1190,7 +1191,7 @@ class TestPView(GfxReplay):
         self.assertIn("pview: /fs/bad.img: bad header", fresh)
         # Only the console's own WRITE renders: pview never opened the
         # video (no ACQUIRE, DIRECT_INFO or RELEASE).
-        self.assertTrue(all(op == OPS_WRITE for op in ops),
+        self.assertTrue(not ops,
                         "a bad header must not reach the video "
                         "endpoint: %s" % (ops,))
 
@@ -1435,8 +1436,7 @@ class TestGfxPrims(GfxReplay):
         self.assertNotIn("FAIL", fresh)
         self.assert_hold_sequence(ops)
         self.assert_restored(z, before)
-        self.assertEqual(self.exclusive(z), 0,
-                         "the exclusive flag survived the run")
+        assert_shell_video(self, z)
 
 
 # --- the shapes' reference drawings -------------------------------------
@@ -1828,8 +1828,7 @@ class TestGfxShapes(GfxReplay):
         self.settle(z, lambda z: z.vdp.regs[8] == 0x08)
         self.assert_hold_sequence(ops)
         self.assert_restored(z, before)
-        self.assertEqual(self.exclusive(z), 0,
-                         "the exclusive flag survived the run")
+        assert_shell_video(self, z)
 
 
 class TestGfxTiming(GfxReplay):
@@ -1902,7 +1901,10 @@ class TestGfxTiming(GfxReplay):
         present = pairs[11][1] - pairs[11][0]
         # The page switch: its R#2 write landed inside the retrace,
         # and the switch back put page 0 on display.
-        _write_at, value, clock = peer.page2_writes[-1]
+        # The measured call lies after the vblank marker and before
+        # present. Terminal restoration also writes R#2 later.
+        (_write_at, value, clock), = [row for row in peer.page2_writes
+                                     if pairs[10][1] < row[0] < pairs[11][0]]
         self.assertEqual(value, 0x1F, "R#2 back to page zero")
         self.assertEqual(peer.shown_page, 0)
         self.assertGreaterEqual(clock, FRAME_TSTATES - RETRACE_TSTATES,
@@ -2167,17 +2169,18 @@ class TestGfxPages(GfxReplay):
         # The flip: 12 show_page writes alternating the pages, then
         # page 0 back, then the release's console restore (also page
         # 0); the program's writes all land inside a retrace window.
-        flips = peer.page2_writes[p2_at:]
-        self.assertEqual(len(flips), 14,
+        flips = peer.page2_writes[p2_at:self.graphics_page_end]
+        restored = peer.page2_writes[self.graphics_page_end:]
+        self.assertEqual(len(flips), 13,
                          [value for _now, value, _clock in flips])
         for k, (_now, value, clock) in enumerate(flips[:12]):
             self.assertEqual(value, 0x3F if k % 2 == 0 else 0x1F,
                              "flip %u" % k)
             self.assertGreaterEqual(clock, FRAME_TSTATES - RETRACE_TSTATES,
                                     "flip %u landed in the retrace" % k)
-        self.assertEqual([f[1] for f in flips[12:]],
-                         [0x1F, 0x1F],
-                         "the flip ends on page 0, the release restores")
+        self.assertEqual(flips[12][1], 0x1F, "the flip ends on page zero")
+        self.assertEqual([f[1] for f in restored], [0x1F] * 4,
+                         "hardware cleanup and both terminal recoveries")
         # The flip's full-screen colours and page 1's sweep bands.
         fills = peer.commands[cmd_at:cmd_at + 3]
         self.assertEqual([c["fill"] for c in fills],
@@ -2242,8 +2245,7 @@ class TestGfxPages(GfxReplay):
         self.assertNotIn("FAIL", fresh)
         self.assert_hold_sequence(ops)
         self.assert_restored(z, before)
-        self.assertEqual(self.exclusive(z), 0,
-                         "the exclusive flag survived the run")
+        assert_shell_video(self, z)
 
 
 class TestGfxText(GfxReplay):
@@ -2306,8 +2308,7 @@ class TestGfxText(GfxReplay):
         self.assertNotIn("FAIL", fresh)
         self.assert_hold_sequence(ops)
         self.assert_restored(z, before)
-        self.assertEqual(self.exclusive(z), 0,
-                         "the exclusive flag survived the run")
+        assert_shell_video(self, z)
 
 
 class TestGfxAtlas(GfxReplay):
@@ -2718,8 +2719,7 @@ class TestGfxAtlas(GfxReplay):
         self.assertNotIn("FAIL", fresh)
         self.assert_hold_sequence(ops)
         self.assert_restored(z, before)
-        self.assertEqual(self.exclusive(z), 0,
-                         "the exclusive flag survived the run")
+        assert_shell_video(self, z)
 
 
 # The pointer's tables in the band (page 1, lines 496-511).
@@ -3136,8 +3136,7 @@ class TestGfxDemo(GfxReplay):
         self.assertNotIn("FAIL", fresh)
         self.assert_hold_sequence(ops)
         self.assert_restored(z, before)
-        self.assertEqual(self.exclusive(z), 0,
-                         "the exclusive flag survived the run")
+        assert_shell_video(self, z)
 
 
 if __name__ == "__main__":

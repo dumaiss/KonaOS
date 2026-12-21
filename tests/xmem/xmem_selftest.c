@@ -2,13 +2,14 @@
  * and cleanup across child execution. The shell replay checks each outcome. */
 
 #include "kos.h"
+#include "../foreground.h"
 
 #include "zones.h"
 /* No mappable object: the rows that asked for one take a plain one, and
  * the window is a view of an 8 KiB anchor at the zone's base. */
 #define APERTURE_BASE ZONE_WIN_BASE
 #define APERTURE_END  (ZONE_WIN_BASE + 0x2000u)
-#define APERTURE_MID  0x8800u
+#define APERTURE_MID  (APERTURE_BASE + 0x0800u)
 #define BLK           512u
 
 /* The stage tail. */
@@ -16,6 +17,8 @@
 
 /* The system-wide object limit (architecture 4.8). */
 #define XMEM_OBJECTS 32u
+/* One publication source, its alias and two private anchors. */
+#define XMEM_RESERVED 4u
 
 #define CHILD_PATH   "/system/xmem_child.exe"
 #define CHILD_STATUS 42
@@ -204,13 +207,13 @@ static void full_pool(void)
     unsigned int units[XMEM_OBJECTS];
     unsigned int count, left, i, round;
     int handle, ok;
-    check("pool-spare-slot", (pages + 15u) / 16u + 1u <= XMEM_OBJECTS - 2u);
+    check("pool-spare-slot", (pages + 15u) / 16u + 1u <= XMEM_OBJECTS - XMEM_RESERVED);
     for (round = 0u; round < 2u; ++round) {
         console_puts("xmem-pool: begin\r\n");
         count = 0u;
         left = pages;
         ok = 1;
-        while (left != 0u && count < XMEM_OBJECTS - 3u) {
+        while (left != 0u && count < XMEM_OBJECTS - XMEM_RESERVED - 1u) {
             unsigned int take = left > 16u ? 16u : left;
             handle = xalloc(take, KOS_XMEM_FLAG_UNITS);
             if (handle < 1) { ok = 0; break; }
@@ -268,7 +271,7 @@ static unsigned int hold_pressure(unsigned int leave)
 {
     unsigned int left = pages > leave ? pages - leave : 0u;
     unsigned int count = 0u;
-    while (left != 0u && count < XMEM_OBJECTS - 3u) {
+    while (left != 0u && count < XMEM_OBJECTS - XMEM_RESERVED - 1u) {
         unsigned int take = left > 16u ? 16u : left;
         int handle = xalloc(take, KOS_XMEM_FLAG_UNITS);
         if (handle < 1) break;
@@ -357,6 +360,7 @@ int main(int argc, char **argv)
 		return 2;
 	}
 
+	if (console_start() < 0) return 1;
 	console_puts("xmem-selftest: begin\r\n");
 	/* Boot contract: version 1 with the empty tail; a stage run proves
 	 * the option tail arrived byte-exact instead. */
@@ -369,9 +373,7 @@ int main(int argc, char **argv)
 		       : (boot->length == 5u && same(boot->tail, tail))));
 	check("console-write", console_write("=", 1u) == 1);
 
-	/* The two anchors are the first objects this image allocates: the
-	 * first gets handle 1 and the lower aperture slot, the second the
-	 * upper slot.  They stay live until the program exits. */
+	/* Keep both anchors live throughout the admission and pressure checks. */
 	handle = xalloc(8192u, KOS_XMEM_FLAG_NONE);
 	anchor = (unsigned int)handle;
 	handle = xalloc(8192u, KOS_XMEM_FLAG_NONE);
@@ -545,8 +547,8 @@ int main(int argc, char **argv)
 	count = fill_until_full(8192u, 0u);
 	check("fill-pages",
 	      pages >= 4u &&
-	      count == ((pages < XMEM_OBJECTS - 2u) ? pages
-						     : XMEM_OBJECTS - 2u));
+	      count == ((pages < XMEM_OBJECTS - XMEM_RESERVED) ? pages
+						     : XMEM_OBJECTS - XMEM_RESERVED));
 	check("exhaustion-pages", xalloc(8192u, 0u) == -KOS_ENOSPC);
 	/* Every other page back: the free pages are scattered, and one
 	 * object of all of them (up to the largest) still works whole. */
@@ -578,7 +580,7 @@ int main(int argc, char **argv)
 
 	/* Exhaustion: 16 KiB objects take the pages two by two. */
 	count = fill_until_full(16384u, 0u);
-	check("exhaustion-16k-count", count == ((pages / 2u < XMEM_OBJECTS - 2u) ? pages / 2u : XMEM_OBJECTS - 2u));
+	check("exhaustion-16k-count", count == ((pages / 2u < XMEM_OBJECTS - XMEM_RESERVED) ? pages / 2u : XMEM_OBJECTS - XMEM_RESERVED));
 	check("exhaustion-16k",
 	      xalloc(16384u, 0u) == -KOS_ENOSPC);
 	release_held(count);
@@ -587,7 +589,7 @@ int main(int argc, char **argv)
 	(void)xfree((unsigned int)handle);
 
 	/* Checks page/object ownership and cleanup across mapped calls. */
-	if (stage == 0 && pages >= XMEM_OBJECTS - 2u) {
+	if (stage == 0 && pages >= XMEM_OBJECTS - XMEM_RESERVED) {
 		unsigned int plain = fill_until_full(8192u, 0u);
 		unsigned int top = 0u;
 		unsigned int old;
@@ -601,7 +603,7 @@ int main(int argc, char **argv)
 			}
 			held[count++] = (unsigned int)handle;
 		}
-		check("objects-32", count + 2u == XMEM_OBJECTS);
+		check("objects-32", count + XMEM_RESERVED == XMEM_OBJECTS);
 		check("objects-33-refused",
 		      xalloc(8192u, KOS_XMEM_FLAG_NONE) == -KOS_ENOSPC &&
 		      xalloc(1u, 0u) == -KOS_ENOSPC);
@@ -658,7 +660,7 @@ int main(int argc, char **argv)
 			      0x77u);
 		check("aperture-direct",
 		      read_aperture(APERTURE_BASE) == 0x77u &&
-		      read_aperture(0x8F00u) == 0x77u &&
+		      read_aperture((APERTURE_BASE + 0x0F00u)) == 0x77u &&
 		      read_aperture(APERTURE_MID) == 0x77u &&
 		      read_aperture(APERTURE_END - 1u) == 0x77u);
 		check("aperture-xmem-read",
@@ -667,15 +669,15 @@ int main(int argc, char **argv)
 
 		/* Buffer identity: a syscall buffer in the open view is the
 		 * object, never the program's own memory at that address. */
-		fill_aperture(0x9800u, 64u, 0x91u);
+		fill_aperture((APERTURE_BASE + 0x1800u), 64u, 0x91u);
 		check("identity-write",
-		      xwrite(anchor, 0x1000ul, (void *)0x9800u, 64u) == 64 &&
+		      xwrite(anchor, 0x1000ul, (void *)(APERTURE_BASE + 0x1800u), 64u) == 64 &&
 		      xread(anchor, 0x1000ul, buf, 64u) == 64 &&
 		      buf[0] == 0x91u && buf[63] == 0x91u);
 		check("identity-read",
-		      xread(anchor, 0x1000ul, (void *)0x9900u, 64u) == 64 &&
-		      read_aperture(0x9900u) == 0x91u &&
-		      read_aperture(0x993Fu) == 0x91u &&
+		      xread(anchor, 0x1000ul, (void *)(APERTURE_BASE + 0x1900u), 64u) == 64 &&
+		      read_aperture((APERTURE_BASE + 0x1900u)) == 0x91u &&
+		      read_aperture((APERTURE_BASE + 0x193Fu)) == 0x91u &&
 		      check_byte(anchor, 0x1900u, 0x91u));
 
 		/* Exec from inside the view: the path lives in it.  The child
@@ -686,15 +688,15 @@ int main(int argc, char **argv)
 			unsigned int after;
 
 			child_tail(tail, anchor);
-			write_aperture_string(0x8100u, CHILD_PATH);
+			write_aperture_string((APERTURE_BASE + 0x0100u), CHILD_PATH);
 			count = hold_pressure(16u);
 			console_puts("xmem-pressure: child\r\n");
-			status = run((const char *)0x8100u, tail);
+			status = foreground((const char *)(APERTURE_BASE + 0x0100u), tail);
 			check("exec-status", status == CHILD_STATUS);
 			check("exec-view-restored", vopen(&va) == -KOS_EBUSY);
 			check("exec-parent-object-intact",
 			      read_aperture(APERTURE_BASE) == 0x77u &&
-			      read_aperture(0x8F00u) == 0x77u &&
+			      read_aperture((APERTURE_BASE + 0x0F00u)) == 0x77u &&
 			      read_aperture(APERTURE_MID) == 0x77u &&
 			      read_aperture(APERTURE_END - 1u) == 0x77u);
 			release_held(count);
@@ -724,7 +726,7 @@ int main(int argc, char **argv)
 
 		count = hold_pressure(40u);
 		console_puts("xmem-pressure: far\r\n");
-		status = run(FAR_PATH, "");
+		status = foreground(FAR_PATH, "");
 		check("far-program-status", status == FAR_STATUS);
 		release_held(count);
 		check("far-program-released", count_pages() == before);

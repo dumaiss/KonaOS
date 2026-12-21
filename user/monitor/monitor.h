@@ -2,11 +2,11 @@
  *
  * Ordinary EXE v2 program linked into the process memory by the unchanged
  * loader.  All ordinary input/output goes through the SDK's console
- * functions (the CONSOLE protocol on the standard handles); every
+ * functions (typed standard routes); every
  * memory, port, and system operation goes through the diagnostic
  * wrappers.  The monitor has no SIO/V9958/HID knowledge, no CP/M
  * dependency, and no private kernel symbols, so the same binary works
- * with either console driver.
+ * with local or serial input.
  *
  * Command lines arrive on the console and, when the store publishes a
  * SERIAL object at `/dev/serial/0`, on that lane as well: the monitor binds the name through the ordinary typed protocol
@@ -40,7 +40,7 @@
 
 /* Monitor exit statuses; Q uses 0 and the launcher reports the rest. */
 #define MON_EXIT_QUIT    0x0000
-#define MON_EXIT_CONSOLE 0x0202 /* console driver failed                */
+#define MON_EXIT_CONSOLE 0x0202 /* console session failed                */
 #define MON_EXIT_INTERNAL 0x0203 /* mon_main returned unexpectedly       */
 #define MON_EXIT_LAUNCH  0x0204 /* launch contract violation (HL != 0)   */
 

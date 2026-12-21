@@ -30,6 +30,7 @@ int main(int argc, char **argv)
 	}
 	snd_ztr_close(); snd_close();
 	(void)kres_rclose(&resource); (void)kres_close(&container);
-	printf("snd-ztr-kres: %s\r\n", result == 0 ? "PASS" : "FAIL");
+	console_puts(result == 0 ? "snd-ztr-kres: PASS\r\n" :
+		     "snd-ztr-kres: FAIL\r\n");
 	return result != 0;
 }

@@ -44,6 +44,7 @@
  */
 
 #include "kos.h"
+#include "../foreground.h"
 
 #define FS_DIR   "/fs"
 #define FS_FILE  "/fs/SELFTEST.TMP"
@@ -321,7 +322,7 @@ static int copy_child_to_card(const char *dest)
 
 static void exec_case(void)
 {
-	int status = run(CHILD, stage ? FS_STAGE_TAIL : "tail-42");
+	int status = foreground(CHILD, stage ? FS_STAGE_TAIL : "tail-42");
 
 	check("exec-status", status == CHILD_STATUS);
 
@@ -333,7 +334,7 @@ static void exec_case(void)
 					 : FS_CHILD_PROGRAM;
 
 		check("exec-card-copy", copy_child_to_card(copy));
-		status = run(copy, stage ? FS_STAGE_TAIL : "tail-42");
+		status = foreground(copy, stage ? FS_STAGE_TAIL : "tail-42");
 		check("exec-card-status", status == CHILD_STATUS);
 		if (stage != 0) {
 			(void)unlink(copy);
@@ -570,7 +571,7 @@ int main(int argc, char **argv)
 	/* Production-like boot: hand the console to the monitor.  A stage
 	 * run returns to the runner that started it. */
 	if (stage == 0) {
-		(void)run("/system/monitor.exe", "");
+		(void)foreground("/system/monitor.exe", "");
 	}
 	return (failures == 0u) ? 0 : 1;
 }

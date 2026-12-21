@@ -399,27 +399,8 @@ static unsigned int zvg_chip_from(const char *text)
 	return chip;
 }
 
-struct zvg_stall {
-	kos_reader_t inner;
-	unsigned int at;
-	unsigned int left;
-	unsigned int served;
-};
+#include "playback.h"
 
-static int zvg_stall_read_at(void *context, uint32_t offset, void *dst,
-			     uint16_t requested)
-{
-	struct zvg_stall *stall = (struct zvg_stall *)context;
-
-	if (stall->left != 0u &&
-	    (uint32_t)(offset + (uint32_t)requested) > stall->at) {
-		--stall->left;
-		++stall->served;
-		return 0; /* deliver nothing: the ring starves */
-	}
-	return stall->inner.read_at(stall->inner.context, offset, dst,
-				    requested);
-}
 
 static int zvg_play_loop(void)
 {
@@ -485,17 +466,7 @@ static void timed_stop(int timer)
 	(void)unbind((unsigned char)timer);
 }
 
-static volatile unsigned char zvg_playing;
-static volatile unsigned int zvg_events;
 
-static void zvg_on_timer(unsigned int count, unsigned int missed)
-{
-	(void)missed;
-	if (count != 0u && zvg_playing != 0u) {
-		(void)snd_tick((uint16_t)count);
-		zvg_events = (unsigned int)(zvg_events + count);
-	}
-}
 
 static int zvg_play_timed(void)
 {
@@ -503,13 +474,13 @@ static int zvg_play_timed(void)
 	int timer;
 	int result;
 
-	result = timed_start(&timer, zvg_on_timer);
+	result = timed_start(&timer, playback_on_timer);
 	if (result < 0) {
 		printf("sndtest: zvg timer %d\r\n", result);
 		return 1;
 	}
-	zvg_playing = 1u;
-	while (zvg_playing != 0u) {
+	playback_playing = 1u;
+	while (playback_playing != 0u) {
 		(void)snd_service();
 		(void)snd_zvg_get_status(&status);
 		if (status.state != SND_ZVG_PLAYING &&
@@ -524,12 +495,12 @@ static int zvg_play_timed(void)
 		}
 		idle();
 	}
-	zvg_playing = 0u;
+	playback_playing = 0u;
 	timed_stop(timer);
 	(void)snd_zvg_get_status(&status);
 	printf("sndtest: zvg PASS state %u events %u ticks %lu writes %lu "
 	       "underruns %u bytes %lu\r\n",
-	       (unsigned int)status.state, zvg_events,
+	       (unsigned int)status.state, playback_events,
 	       (unsigned long)status.ticks, status.writes,
 	       (unsigned int)status.underruns, status.bytes);
 	return 0;
@@ -541,7 +512,7 @@ static int mode_zvg(const char *path, unsigned int chip, unsigned int batch,
 	kos_reader_t reader;
 	kos_reader_t wrapped;
 	kos_handle_source_t source;
-	struct zvg_stall fake;
+	struct playback_stall fake;
 	unsigned int handle;
 	int result;
 
@@ -566,7 +537,7 @@ static int mode_zvg(const char *path, unsigned int chip, unsigned int batch,
 		fake.left = 2u;  /* two stalled calls */
 		fake.served = 0u;
 		wrapped.context = &fake;
-		wrapped.read_at = zvg_stall_read_at;
+		wrapped.read_at = playback_stall_read_at;
 		wrapped.size = reader.size;
 		reader = wrapped;
 	}

@@ -13,6 +13,6 @@ int main(void)
 	REQUIRE(xview(h, 0ul, PAGE, ZONE_WIN, &view) == 0);
 	REQUIRE(vopen(&view) == 0 && vclose(&view) == 0);
 	REQUIRE(xfree(h) == 0);
-	printf("shm: private ok\r\n");
-	return 0;
+	/* A distinct successful verdict without importing terminal publication. */
+	return 83;
 }

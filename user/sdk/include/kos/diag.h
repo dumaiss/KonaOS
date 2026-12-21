@@ -46,4 +46,8 @@ int diag_io_out(struct kos_diag_io_out_args *req);
  */
 int diag_system_info(struct kos_diag_system_info *out);
 
+/** Query the IOC firmware revision once. Returns its unsigned byte or
+ * a negative errno for absent provider, transport or malformed reply. */
+int diag_ioc_firmware(void);
+
 #endif /* KOS_SDK_DIAG_H */

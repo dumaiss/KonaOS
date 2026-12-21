@@ -5,7 +5,7 @@ The image (`make `, build/konaos.bin) runs on the
 simulator's board with the production peers: the V9958 console, the
 IOC (keyboard input, the card behind IOC-FAT, the reset command) and the
 CTC. The resident drivers load their linked bindings, the
-console driver binds, and the launcher starts /system/shell.exe from the
+launcher selects standard channels and starts /system/shell.exe from the
 store; the tests type at the shell through the keyboard lane and read
 the screen back.
 
@@ -16,8 +16,7 @@ IPC data through a driver read (a file on the card), SYS_REBOOT through
 the IOC back to the pass-mode ROM view and a second boot, and the page
 counts after a program ran ten times.  TestCacheDelivery pins an IOC-FAT
 cache hit's single copy from the cache to the caller and the coherence
-around it; TestDriverCopyStack a render the V9958 driver copies from its
-private stack, inside the copy windows; TestLoaderCacheHits the EXE loader's cache hits.  TestIpcCost runs one null call and
+around it; TestLoaderCacheHits the EXE loader's cache hits.  TestIpcCost runs one null call and
 one 512-byte driver read on the production image with the same
 harness (the T-states are informational; the test checks the results).
 
@@ -51,7 +50,8 @@ SRAM_FIRST, SRAM_PAGES = 0x80, 0x80
 BOOT_SIO = (b"KonaOS 0.0\r\n"
             b"platform: Zephyr-80\r\n"
             b"kernel entry: OK\r\n"
-            b"serial: OK\r\n")
+            b"serial: OK\r\n"
+            b"drivers: ready\r\n")
 NO_CARD_PROMPT = "/system> "
 CARD_PROMPT = "/> "
 NO_FILESYSTEM = "shell: no filesystem, starting in /system"
@@ -62,7 +62,7 @@ RST20 = 0xE7                    # the channel call
 KFS_O_READ = 0x01
 KFILE_OP_READ, KFILE_OP_SEEK = 0, 2
 KJOY_OP_READ = 0
-KVIDEO_OP_INFO = 5
+KVIDEO_OP_EPOCH = 8
 # Buffer directions as these tests name them, and the buffer word's
 # direction field each one means (abi/kos/ipc.h KOS_IPC_DIR_*).
 DESC_IN, DESC_OUT, DESC_NONE = 0, 1, 0xFF
@@ -210,7 +210,7 @@ class TestBoot(ProductionShellCase):
         z = self.start()
         self.assertEqual(bytes(z.sio_tx), BOOT_SIO)
         trace = self.trace(z)
-        self.assertIn("console: driver OK", trace)
+        self.assertIn(b"drivers: ready\r\n", bytes(z.sio_tx))
         self.assertIn(NO_FILESYSTEM, trace)
         self.assertTrue(trace.endswith(NO_CARD_PROMPT), trace[-80:])
         self.assertNotIn("boot: ", trace)
@@ -220,6 +220,24 @@ class TestBoot(ProductionShellCase):
         trace = self.trace(z)
         self.assertNotIn(NO_FILESYSTEM, trace)
         self.assertTrue(trace.endswith(CARD_PROMPT), trace[-80:])
+
+    def test_history_survives_split_escape_and_parameterized_arrows(self):
+        z = self.start()
+        self.type_line(z, "echo recalled", NO_CARD_PROMPT)
+        for rest in (b"[A", b"[1;5A"):
+            self.idle(z)
+            z.hid.hid_queue.extend(b"\x1b")
+            self.assertIsNotNone(self.drive(z, STEP_LIMIT,
+                tick=lambda _: not z.hid.hid_queue))
+            self.idle(z)
+            at = len(z.glyphs)
+            z.hid.hid_queue.extend(rest + b"\r\necho next\r")
+            self.run_to(z, "\nnext\n", since=at)
+            self.idle(z)
+            out = self.trace(z, at)
+            self.assertIn("\nrecalled\n/system> echo next\nnext\n/system> ", out)
+            self.assertEqual(out.count(NO_CARD_PROMPT), 2)
+            self.type_line(z, "echo recalled", NO_CARD_PROMPT)
 
     def test_built_in_commands(self):
         z = self.start()
@@ -244,10 +262,43 @@ class TestPrograms(ProductionShellCase):
         self.assertIn("fs-child: PASS", fresh)
         self.assertIn("[exit 42]", fresh)
 
+    def test_abi_refusal_precedes_launch_and_preserves_parent(self):
+        import exepack
+        with open(os.path.join(ROOT, self.STORE, "fs_child.exe"), "rb") as f:
+            current = f.read()
+        self.assertEqual(current[5], 4)
+        old = current[:5] + bytes([3]) + current[6:]
+        with self.assertRaises(exepack.ExeError):
+            exepack.validate_image(old)
+        z = self.make_cpu(card=True)
+        z.hid.fs2_add("OLD.EXE", old)
+        z.hid.fs2_add("NEW.EXE", current)
+        self.run_to(z, CARD_PROMPT)
+        self.idle(z)
+        before = self.free_pages(z), tuple(z.mapper.entries[8:])
+        for _ in range(2):
+            at = len(z.glyphs)
+            z.hid.hid_queue.extend(b"/OLD.EXE tail-42\r")
+            def reject_launch(_):
+                self.fail("ABI 3 reached process launch")
+            def at_prompt(_):
+                self.pump(z)
+                return CARD_PROMPT in self.trace(z, at)
+            self.assertIsNotNone(self.drive(z, STEP_LIMIT,
+                {self.syms["_kos_process_launch"]}, reject_launch, tick=at_prompt))
+            self.assertIn("/OLD.EXE: invalid argument", self.trace(z, at))
+            self.idle(z)
+            self.assertEqual((self.free_pages(z), tuple(z.mapper.entries[8:])), before)
+        fresh = self.type_line(z, "/NEW.EXE tail-42", CARD_PROMPT)
+        self.assertIn("fs-child: PASS", fresh)
+        self.assertIn("[exit 42]", fresh)
+        self.idle(z)
+        self.assertEqual((self.free_pages(z), tuple(z.mapper.entries[8:])), before)
+
     def test_exit_reaches_the_launcher_and_the_shell_starts_again(self):
         z = self.start()
         fresh = self.type_line(z, "exit 42", NO_CARD_PROMPT)
-        self.assertIn("boot: /system/shell.exe exit 42", fresh)
+        self.assertIn(b"boot: /system/shell.exe exit 42\r\n", bytes(z.sio_tx))
         self.assertTrue(fresh.endswith(NO_CARD_PROMPT), fresh[-40:])
 
     def test_a_card_program_streams_through_the_driver(self):
@@ -303,7 +354,7 @@ class TestReboot(ProductionShellCase):
         since = len(z.glyphs)
         self.run_to(z, NO_CARD_PROMPT, since=since)
         self.assertEqual(bytes(z.sio_tx), BOOT_SIO + BOOT_SIO)
-        self.assertIn("console: driver OK", self.trace(z, since))
+        self.assertIn("KonaOS v", self.trace(z, since))
 
 
 class TestIrqTrampoline(ProductionShellCase):
@@ -495,37 +546,6 @@ class ProductionCallHarness(ProductionShellCase):
     def sound_payload(self):
         self.put(self.z, self.BUFFER, bytes([4, 0x7F]) * 16)
 
-    def check_open_font_span(self, check):
-        """Run a probe with the checked VIDEO owner's real page-zero span."""
-        z = self.z
-        video = self.bind(z, "/dev/video")
-        font_page = self.linked_object_pages("driver_font")[0]
-        dispatch = self.checked_link["drivers"]["v9958"]["endpoints"][0]["dispatch"]
-
-        def probe(_):
-            self.assertEqual(z.pc, dispatch)
-            self.assertTrue(self.driver_here(z, dispatch, "driver_ui"))
-            # Let the handler answer before replacing its page-zero alias
-            # (the request stays live until the dispatcher retires it).
-            return_pc, return_sp = z.rd16(z.sp), z.sp + 2
-            self.step(lambda m: m.pc == return_pc and m.sp == return_sp)
-            before = self.mapping()
-            self.assertEqual(self.inject("_api_bulk_map"), 0)
-            self.assertEqual(z.mapper.entries[0], font_page)
-            font_before = bytes(z.phys[font_page * 8192:(font_page + 1) * 8192])
-            check()
-            self.assertEqual(bytes(z.phys[font_page * 8192:(font_page + 1) * 8192]),
-                             font_before)
-            self.inject("_ipc_bulk_unmap")
-            self.assert_exact(before)
-
-        self.actions = [probe]
-        before_call = self.mapping()
-        self.assertEqual(self.raw_call(video, KVIDEO_OP_INFO, self.BUFFER, 16,
-                                       DESC_OUT), (0, 0))
-        self.assertFalse(self.actions)
-        self.assert_user_return(before_call)
-
 
 class TestIpcCalls(ProductionCallHarness):
     """Every channel call leaves the caller's exact mapping (hardware and
@@ -616,45 +636,22 @@ class TestIpcCalls(ProductionCallHarness):
                     self.assert_user_return(check)
         self.assert_user_return(before)
 
-    def test_a_leaked_bulk_span_is_closed_at_the_endpoint_return(self):
+    def test_video_refuses_retired_operations_without_drawing(self):
         z = self.z
         video = self.bind(z, "/dev/video")
-        font = self.linked_object_pages("driver_font")[0]
-        entry0 = z.mapper.entries[0]
-        before_call = self.mapping()
-        joy_ep = self.checked_link["drivers"]["joy"]["endpoints"][0]["number"]
-        joy_dispatch = self.checked_link["drivers"]["joy"]["endpoints"][0]["dispatch"]
-        seen = {}
-
-        def check_peer(_):
-            self.assertEqual(z.pc, joy_dispatch)
-            self.assertEqual(z.mapper.entries[0], font)
-
-        def leak(_):
-            # Run the real INFO handler first. The request still owns the
-            # driver context on the returned side of the handler call.
-            return_pc, return_sp = z.rd16(z.sp), z.sp + 2
-            self.step(lambda m: m.pc == return_pc and m.sp == return_sp)
-            seen["reply"] = z.hl, z.de, z.bc
-            self.assertEqual(self.inject("_api_bulk_map"), 0)
-            self.assertEqual(z.mapper.entries[0], font)
-            self.assertEqual(self.inject("_api_bulk_map"), self.EBUSY)
-            self.actions = [check_peer]
-            self.inject("kos_ipc_peer", a=joy_ep, bc=KJOY_OP_READ << 8,
-                        hl=0, iy=0)
-            self.assertFalse(self.actions)
-            self.assertEqual(z.mapper.entries[0], font)
-
-        self.actions = [leak]
-        self.assertEqual(self.raw_call(video, KVIDEO_OP_INFO, self.BUFFER, 16,
-                                       DESC_OUT, enabled=True), (0, 0))
-        self.assertEqual((z.hl, z.de, z.bc), seen["reply"])
-        self.assertTrue(z.iff1 and z.iff2)
-        self.assertEqual(z.mapper.entries[0], entry0)
-        self.assert_user_return(before_call)
+        before = self.mapping()
+        generation = self.raw_call(video, KVIDEO_OP_EPOCH)
+        self.assertEqual(generation[1], 0)
+        self.assertGreaterEqual(generation[0], 0)
+        screen = bytes(z.vdp.vram)
+        for op in (1, 2, 4, 5, 7):
+            self.assertEqual(self.raw_call(video, op), (self.EINVAL, 0))
+            self.assert_user_return(before)
+        self.assertEqual(self.raw_call(video, KVIDEO_OP_EPOCH), generation)
+        self.assertEqual(bytes(z.vdp.vram), screen)
         self.assertEqual(self.raw_call(self.joy, KJOY_OP_READ), (0, 0))
 
-    def test_an_nmi_inside_a_span_write(self):
+    def test_an_nmi_inside_a_code_mapping_write(self):
         """An NMI taken between a CODE entry's mirror write and its OUT
         (the routed vector is idle): the call ends in the caller's exact
         mapping."""
@@ -785,8 +782,8 @@ class TestRomfsPhysicalRead(ProductionCallHarness):
         view, carry, _ = self.syscall(z, 0x2E, self.BLOCK)  # VIEW_PREPARE
         self.assertFalse(carry)
         base, span = struct.unpack("<HH", self.read_memory(self.BLOCK + 8, 4))
-        self.assertEqual((base, span), (0x8000, 2 * PAGE))
-        home_pages = tuple(z.mapper.entries[12:14])
+        self.assertEqual((base, span), (0xA000, 2 * PAGE))
+        home_pages = tuple(z.mapper.entries[13:15])
 
         def view_op(op):
             self.put(z, self.CODE, b"\xef\0")
@@ -795,7 +792,7 @@ class TestRomfsPhysicalRead(ProductionCallHarness):
             self.assertEqual((z.hl, z.f & 1), (0, 0))
 
         view_op(1)
-        self.assertNotEqual(tuple(z.mapper.entries[12:14]), home_pages)
+        self.assertNotEqual(tuple(z.mapper.entries[13:15]), home_pages)
         before_call = self.mapping()
         address, count = base + PAGE - 16, 64
         data = self.shell_file()
@@ -804,7 +801,7 @@ class TestRomfsPhysicalRead(ProductionCallHarness):
         self.assertEqual(self.read_memory(address, count), data[:count])
         self.assert_user_return(before_call)
         view_op(2)
-        self.assertEqual(tuple(z.mapper.entries[12:14]), home_pages)
+        self.assertEqual(tuple(z.mapper.entries[13:15]), home_pages)
         before_call = self.mapping()
         self.assertEqual(self.raw_call(handle, KFILE_OP_READ, self.BUFFER,
                                        count, DESC_OUT), (count, 0))
@@ -812,154 +809,18 @@ class TestRomfsPhysicalRead(ProductionCallHarness):
         self.assert_user_return(before_call)
 
 
-class TestDriverCopyStack(ProductionCallHarness):
-    """Render with the alternate stack in window 5 and the source in window
-    6 of the application's map. The token copy keeps the caller's stack
-    mapped while borrowing the other window and restores the window on
-    return. It tolerates a timer IRQ and a legal RT NMI during that loan."""
-
-    BUFFER = 0xD34A             # a TUI render buffer's place (BSS)
-    RENDER = 6                  # KCONSOLE_OP_RENDER
-    ROW = 5
-
-    def stream(self, text):
-        record = bytes([1, 6 + len(text), 0, self.ROW, 0, len(text)]) + text
-        return bytes([1, 0]) + struct.pack("<H", 4 + len(record)) + record
-
-    def test_a_render_from_a_private_stack(self):
-        z = self.z
-        text = b"rendered from the C000h page, copied from the driver"
-        stream = self.stream(text)
-        self.put(z, self.BUFFER, stream)
-        move = self.syms["ipc_copy_move"]
-        low = self.syms["_v9958_alt_stack"] & 0xFFFF
-        top = self.syms["_v9958_alt_stack_top"] & 0xFFFF
-        under_sp, copy_sps = [], []
-
-        def watch(m):
-            if m.pc == move and m.mapper.physical(move) == self.nucleus(move):
-                copy_sps.append(m.sp)
-            op, ext = m.rd(m.pc), m.rd(m.pc + 1)
-            written = None
-            if op == 0xD3 and ext <= 7 and not m.a & 0x80:
-                written = ext                   # OUT (n),A: entry n
-            elif op == 0xED and ext & 0xC7 == 0x41 and m.c <= 7 and \
-                    m.b < 0x80:
-                written = m.c                   # OUT (C),r: entry C
-            if written is not None and m.mapper.dat_bank == 0 and \
-                    m.sp >> 13 == written:
-                under_sp.append("PC=%04X SP=%04X entry %d"
-                                % (m.pc, m.sp, written))
-
-        self.watch = watch
-        status, carry = self.raw_call(self.stdout(), self.RENDER, self.BUFFER,
-                                      len(stream), DESC_IN)
-        self.watch = None
-        self.assertEqual(carry, 0)
-        self.assertGreaterEqual(status, 0)
-        self.assertEqual(under_sp, [])
-        self.assertTrue(any(low <= sp < top for sp in copy_sps), copy_sps)
-        self.assertTrue(any(0x5D00 <= sp < 0x5F00 for sp in copy_sps), copy_sps)
-        self.assert_user_return()
-        row = v9958_screen(z.vdp.vram, z.vdp.regs[23])[self.ROW]
-        self.assertEqual("".join(cell[0] for cell in row[:len(text)]),
-                         text.decode("ascii"))
-
-    def test_driver_copy_irq_rt_overlap_stays_on_the_render_stack(self):
-        """Actual driver copy and IM2 gate plus existing legal RT handler.
-
-        Instrumentation lives on the host. The RT handler is assembled from
-        tests/rt/rt_handler.asm, placed in the owner's common RT region. No
-        test push contributes to measured SP, and no copy executes in IRQ.
-        """
-        import pathlib
-        import subprocess
-        import tempfile
-        z = self.z
-        root = pathlib.Path(HERE).parent
-        with tempfile.TemporaryDirectory() as directory:
-            base = pathlib.Path(directory)
-            subprocess.run(['sdasz80','-o',str(base/'rt.rel'),
-                            str(root/'tests/rt/rt_handler.asm')], check=True)
-            subprocess.run(['sdldz80','-i','-b','_CODE=0xFC10',
-                            str(base/'rt.ihx'),str(base/'rt.rel')], check=True)
-            subprocess.run(['makebin','-s','65536',str(base/'rt.ihx'),
-                            str(base/'rt.bin')], check=True)
-            handler = (base/'rt.bin').read_bytes()[0xFC10:0xFC1C]
-        # Common RT bytes are isolated owner fixture storage, disjoint from
-        # copy scratch/stacks and normal nucleus/common code.
-        self.put(z, 0xFC10, handler)
-        self.put(z, 0xF100, b'\x00\x00')
-        vector = bytes(z.rd(0xEF08+i) for i in range(3))
-        self.put(z, 0xEF08, b'\xC3\x10\xFC')
-        top = self.syms["_v9958_alt_stack_top"] & 0xFFFF
-        low = self.syms["_v9958_alt_stack"] & 0xFFFF
-        self.assertEqual(top - low, 256)
-        state = {"minimum": top}
-        text = b"IRQ and RT overlap on the borrowed channel buffer"
-        stream = self.stream(text)
-        self.put(z, self.BUFFER, stream)
-        entry = self.syms["_kos_copy_in"]
-        move = self.syms["ipc_copy_move"]
-        irq_gate = self.syms["irq_common_entry"]
-
-        def watch(m):
-            in_stack = low <= m.sp <= top
-            if in_stack:
-                state["minimum"] = min(state["minimum"], m.sp)
-            if (in_stack and "irq" not in state and m.pc == entry and
-                    m.mapper.physical(entry) == self.nucleus(entry)):
-                state["entry_sp"] = m.sp
-                state["return_pc"] = m.rd16(m.sp)
-                state["entry_windows"] = tuple(m.mapper.entries)
-            if (in_stack and "entry_sp" in state and "irq" not in state and
-                    m.pc == move and m.mapper.physical(move) == self.nucleus(move) and m.iff1):
-                state["irq"] = m.pc
-                state["irq_sp"] = m.sp
-                state["windows"] = tuple(m.mapper.entries)
-                state["iff"] = (m.iff1, m.iff2)
-                state["lower_guard"] = bytes(m.rd(low - 2 + i) for i in range(2))
-                state["upper_guard"] = bytes(m.rd(top + i) for i in range(2))
-                m.assert_int(TestIrqTrampoline.CTC2_VECTOR)
-            if ("irq" in state and "nmi" not in state and m.pc == irq_gate and
-                    m.sp < state["irq_sp"]):
-                state["nmi"] = m.nmi_count
-                m.nmi_pending = True
-            if ("nmi" in state and "resumed" not in state and m.pc == state["irq"] and
-                    m.sp == state["irq_sp"] and m.nmi_count == state["nmi"] + 1):
-                self.assertEqual(tuple(m.mapper.entries), state["windows"])
-                self.assertEqual((m.iff1, m.iff2), state["iff"])
-                self.assertEqual(bytes(m.rd(low - 2 + i) for i in range(2)), state["lower_guard"])
-                self.assertEqual(bytes(m.rd(top + i) for i in range(2)), state["upper_guard"])
-                state["resumed"] = True
-            if ("resumed" in state and "copy_returned" not in state and
-                    m.pc == state["return_pc"]):
-                self.assertEqual(m.sp, state["entry_sp"] + 6)
-                self.assertEqual(tuple(m.mapper.entries), state["entry_windows"])
-                state["copy_returned"] = True
-
-        self.watch = watch
-        try:
-            status,carry = self.raw_call(self.stdout(),self.RENDER,self.BUFFER,
-                                        len(stream),DESC_IN,enabled=True)
-        finally:
-            self.watch = None
-            self.put(z, 0xEF08, vector)
-        self.assertEqual(carry,0)
-        self.assertGreaterEqual(status,0)
-        self.assertIn('nmi',state)
-        self.assertEqual(z.nmi_count,state['nmi']+1)
-        self.assertLess(state["minimum"], state["irq_sp"])
-        self.assertGreater(state["minimum"], low)
-        self.assertTrue(state.get('resumed'))
-        self.assertTrue(state.get('copy_returned'))
-        self.assertEqual(z.rd(0xF100),1)
-        self.assertTrue(z.iff1 and z.iff2)
-        self.assert_user_return()
-        row = v9958_screen(z.vdp.vram,z.vdp.regs[23])[self.ROW]
-        self.assertEqual(''.join(cell[0] for cell in row[:len(text)]),text.decode())
-        print('production renderer stack high-water',top-state['minimum'],
-              'IRQ PC',hex(state['irq']),'caller SP',hex(state['entry_sp']))
+class TestPresentationOwnership(ProductionShellCase):
+    def test_rendering_uses_no_private_driver_stack_or_font_mapping(self):
+        z = self.start()
+        self.idle(z)
+        mapping = tuple(z.mapper.entries[8:])
+        self.assertNotIn("driver_ui_font", self.checked_link["contexts"])
+        for symbol in ("_api_bulk_map", "_ipc_bulk_unmap", "_v9958_alt_stack",
+                       "_kos_system_page_zero_swap", "_v9958_alt_stack_top"):
+            self.assertNotIn(symbol, self.syms)
+        self.assertIn("\nsdk cells\n", self.type_line(z, "echo sdk cells", NO_CARD_PROMPT))
+        self.idle(z)
+        self.assertEqual(tuple(z.mapper.entries[8:]), mapping)
 
 
 class FileCallHarness(ProductionCallHarness):
@@ -1209,14 +1070,14 @@ class TestCacheDelivery(FileCallHarness):
     WANT = None
 
     def prepare(self, z):
-        self.type_line(z, "cp /system/monitor.exe /fs/M.EXE", CARD_PROMPT)
+        # Keep a partial last block within the two 4096-byte read windows.
+        with open(os.path.join(ROOT, self.STORE, "monitor.exe"), "rb") as source:
+            self.want = source.read(6141)
+        z.hid.fs2_add("M.EXE", self.want)
         self.type_line(z, "cp /system/shell.exe /fs/S.EXE", CARD_PROMPT)
 
     def setUp(self):
         super().setUp()
-        with open(os.path.join(ROOT, self.STORE, "monitor.exe"),
-                  "rb") as source:
-            self.want = source.read()
         self.size = len(self.want)
         self.assertGreater(self.size, 4096)
         self.assertLess(self.size, self.PATH_RECORDS - 512)
@@ -1337,7 +1198,7 @@ class TestCacheDelivery(FileCallHarness):
     def test_the_nucleus_refuses_what_the_driver_may_not_name(self):
         """kos_bulk_copy_out from the IOC-FAT handler of a read with a
         16-byte OUT buffer: the extent, the buffer's range, a zero length,
-        two non-live request indexes, and an open span are refused.
+        and two non-live request indexes are refused.
         Low token bits do not select another request. The joystick driver
         has no bulk extent at all, and a request without an OUT buffer
         grants no copy."""
@@ -1359,7 +1220,6 @@ class TestCacheDelivery(FileCallHarness):
                     ("ignored_low_bits", token | 0x0009, 0, 0, 8)):
                 results[label] = self.inject(name, hl=tok, de=offset,
                                              stack=(bulk, length))
-            results["map_wrong_owner"] = self.inject("_api_bulk_map")
 
         self.put(z, 0x1000, b"\xEE" * 16)
         self.seek(self.m, 0)
@@ -1373,12 +1233,7 @@ class TestCacheDelivery(FileCallHarness):
             "extent_wrap": self.EINVAL, "buffer_end": self.EINVAL,
             "buffer_offset": self.EINVAL, "zero": self.EINVAL,
             "not_live": self.EINVAL, "forged_index": self.EINVAL,
-            "ignored_low_bits": 8, "map_wrong_owner": self.EBUSY})
-        # While a font span is open the bulk copy is refused.
-        self.check_open_font_span(
-            lambda: self.assertEqual(self.inject(name, hl=0, de=0,
-                                                 stack=(0, 8)),
-                                     self.EBUSY))
+            "ignored_low_bits": 8})
         # The read wrote its 16 bytes over the injected copy.
         self.assertEqual(self.bytes_at(0x1000, 16), self.want[:16])
         # Wrong direction (the sound write's IN buffer), no buffer, and an
@@ -1455,6 +1310,101 @@ class TestCacheDelivery(FileCallHarness):
                          512)
 
 
+    def test_driver_copy_irq_rt_overlap_uses_exact_copy_stack(self):
+        """Actual driver copy and IM2 gate plus existing legal RT handler.
+
+        Instrumentation lives on the host. The RT handler is assembled from
+        tests/rt/rt_handler.asm, placed in the owner's common RT region. No
+        test push contributes to measured SP, and no copy executes in IRQ.
+        """
+        import pathlib
+        import subprocess
+        import tempfile
+        z = self.z
+        root = pathlib.Path(HERE).parent
+        with tempfile.TemporaryDirectory() as directory:
+            base = pathlib.Path(directory)
+            subprocess.run(['sdasz80','-o',str(base/'rt.rel'),
+                            str(root/'tests/rt/rt_handler.asm')], check=True)
+            subprocess.run(['sdldz80','-i','-b','_CODE=0xFC10',
+                            str(base/'rt.ihx'),str(base/'rt.rel')], check=True)
+            subprocess.run(['makebin','-s','65536',str(base/'rt.ihx'),
+                            str(base/'rt.bin')], check=True)
+            handler = (base/'rt.bin').read_bytes()[0xFC10:0xFC1C]
+        # Common RT bytes are isolated owner fixture storage, disjoint from
+        # copy scratch/stacks and normal nucleus/common code.
+        self.put(z, 0xFC10, handler)
+        self.put(z, 0xF100, b'\x00\x00')
+        vector = bytes(z.rd(0xEF08+i) for i in range(3))
+        self.put(z, 0xEF08, b'\xC3\x10\xFC')
+        top = self.syms["kos_driver_copy_stack_top"] & 0xFFFF
+        low = self.syms["kos_driver_copy_stack"] & 0xFFFF
+        self.assertEqual(top - low, 18)
+        state = {"minimum": top}
+        self.seek(self.m, 0)
+        entry = self.syms["_kos_driver_copy"]
+        move = self.syms["copy_dst_out"]
+        irq_gate = self.syms["irq_common_entry"]
+
+        def watch(m):
+            in_stack = low <= m.sp <= top
+            if in_stack:
+                state["minimum"] = min(state["minimum"], m.sp)
+            if ("irq" not in state and m.pc == entry and
+                    m.mapper.physical(entry) == self.nucleus(entry)):
+                state["entry_sp"] = m.sp
+                state["return_pc"] = m.rd16(m.sp)
+                state["entry_windows"] = tuple(m.mapper.entries)
+            if (in_stack and "entry_sp" in state and "irq" not in state and
+                    m.pc == move and m.mapper.physical(move) == self.nucleus(move) and m.iff1):
+                self.assertEqual(m.sp, top - 10)
+                state["irq"] = m.pc
+                state["irq_sp"] = m.sp
+                state["windows"] = tuple(m.mapper.entries)
+                state["iff"] = (m.iff1, m.iff2)
+                state["lower_guard"] = bytes(m.rd(low - 2 + i) for i in range(2))
+                state["upper_guard"] = bytes(m.rd(top + i) for i in range(2))
+                m.assert_int(TestIrqTrampoline.CTC2_VECTOR)
+            if ("irq" in state and "nmi" not in state and m.pc == irq_gate and
+                    m.sp < state["irq_sp"]):
+                state["nmi"] = m.nmi_count
+                m.nmi_pending = True
+            if ("nmi" in state and "resumed" not in state and m.pc == state["irq"] and
+                    m.sp == state["irq_sp"] and m.nmi_count == state["nmi"] + 1):
+                self.assertEqual(tuple(m.mapper.entries), state["windows"])
+                self.assertEqual((m.iff1, m.iff2), state["iff"])
+                self.assertEqual(bytes(m.rd(low - 2 + i) for i in range(2)), state["lower_guard"])
+                self.assertEqual(bytes(m.rd(top + i) for i in range(2)), state["upper_guard"])
+                state["resumed"] = True
+            if ("resumed" in state and "copy_returned" not in state and
+                    m.pc == state["return_pc"]):
+                self.assertEqual(m.sp, state["entry_sp"] + 8)
+                self.assertEqual(tuple(m.mapper.entries), state["entry_windows"])
+                state["copy_returned"] = True
+
+        self.watch = watch
+        try:
+            status, carry = self.raw_call(self.m, KFILE_OP_READ, 0x1A00, 512,
+                                          DESC_OUT, enabled=True)
+        finally:
+            self.watch = None
+            self.put(z, 0xEF08, vector)
+        self.assertEqual(carry,0)
+        self.assertEqual(status, 512)
+        self.assertIn('nmi',state)
+        self.assertEqual(z.nmi_count,state['nmi']+1)
+        self.assertLess(state["minimum"], state["irq_sp"])
+        self.assertEqual(state["minimum"], low)
+        self.assertTrue(state.get('resumed'))
+        self.assertTrue(state.get('copy_returned'))
+        self.assertEqual(z.rd(0xF100),1)
+        self.assertTrue(z.iff1 and z.iff2)
+        self.assert_user_return()
+        self.assertEqual(self.bytes_at(0x1A00, 512), self.want[:512])
+        print("production driver copy stack high-water", top-state["minimum"],
+              "IRQ PC", hex(state["irq"]), "caller SP", hex(state["entry_sp"]))
+
+
 class TestIpcCost(unittest.TestCase):
     """One null application call (KJOY_OP_READ: the joystick driver reads
     one latch, no descriptor) and one 512-byte read the IOC-FAT driver
@@ -1507,15 +1457,20 @@ class TestLoaderCacheHits(unittest.TestCase):
 
         self.assertIsNotNone(replay.drive(
             z, STEP_LIMIT, watch={replay.syms["_kos_bulk_copy_out"]},
-            hook=hits.append, tick=tick), line)
+            hook=lambda step: hits.append(step) if z.mapper.dat_bank == 0 and
+            z.mapper.physical(z.pc) == replay.nucleus(z.pc) else None, tick=tick), line)
         return len(hits)
 
     def runs(self, replay, z):
-        replay.type_line(z, "cp /system/monitor.exe /fs/M.EXE", CARD_PROMPT)
+        with open(os.path.join(ROOT, "build/sys/user/iomix_child.exe"), "rb") as source:
+            program = source.read()
+        self.assertTrue(4096 < len(program) <= 16384)
+        z.hid.fs2_add("M.EXE", program)
         counts = []
         for _ in range(2):
-            counts.append(self.run_counting(replay, z, "/M.EXE", "Z80> "))
-            replay.type_line(z, "Q", CARD_PROMPT)
+            since = len(z.glyphs)
+            counts.append(self.run_counting(replay, z, "/M.EXE", CARD_PROMPT))
+            self.assertIn("iomix: child ran", "".join(z.glyphs[since:]))
         return counts
 
     def test_a_cached_program_loads_from_the_cache(self):

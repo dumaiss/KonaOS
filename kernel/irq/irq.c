@@ -116,24 +116,39 @@ int irq_release(irq_source_t source)
  * source; invalid ids count as unexpected, unclaimed sources count and
  * quiesce, otherwise call the borrowed handler synchronously. Handler must
  * preserve nonnesting and restore any temporary mapping.
+ *
+ * Record and validate one id before indexing either table. The masked,
+ * nonnested gate keeps the two slots and the recorded id stable through
+ * lookup. Load the context first so the compiler can carry both values in
+ * registers through the checked callback. The held serial receive deadline
+ * includes this entire path and the interrupted foreground poll.
  */
 void irq_dispatch(void)
 {
 	irq_source_t source = irq_active_source;
 	irq_handler_t handler;
+	void *context;
 
+	/* Reject invalid vectors before even reading a borrowed pointer. */
 	irq_registry_last_source = source;
 	if (source >= IRQ_SOURCE_COUNT) {
 		++irq_registry_unexpected;
 		return;
 	}
+	/* Use one index for the pair. A vacant slot never uses its context. */
+	context = irq_registry_contexts[source];
 	handler = irq_registry_handlers[source];
 	if (handler == (irq_handler_t)0) {
 		++irq_registry_unclaimed;
-		platform_irq_quiesce(source);
+		/* Reload the recorded id only on this cold path. Keeping a
+		 * second live copy across the lookup forces an IX frame. */
+		platform_irq_quiesce(irq_registry_last_source);
 		return;
 	}
-	handler(irq_registry_contexts[source]);
+	handler(context);
+	/* Keep a real return site after the indirect CALL. A tail jump
+	 * bypasses the register thunk contract checked by kernelplace. */
+	__asm__("nop");
 }
 
 /**

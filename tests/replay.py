@@ -654,10 +654,12 @@ def splice_store(image, stream):
     return bytes(data)
 
 
-def board_replay(programs=None, tmp=None):
+def board_replay(programs=None, tmp=None, boot_only=False):
     """Boot the production image, optionally adding programs to its ROMFS.
 
     programs maps store names to EXE paths; tmp holds the generated store.
+    boot_only retains the production boot files and drivers, excluding
+    unrelated acceptance programs from the fixture store.
     The replay exposes modules and sdk paths for application tests.
     """
     spec = IMAGE_PATHS
@@ -669,6 +671,10 @@ def board_replay(programs=None, tmp=None):
         manifest_path = os.path.join(ROOT, spec["subdir"], spec["store"])
         with open(manifest_path) as handle:
             manifest = json.load(handle)
+        if boot_only:
+            manifest["files"] = [f for f in manifest["files"]
+                                 if f["type"] == "MOD" or f["name"].lower()
+                                 in ("drivers.man", "monitor.exe", "shell.exe")]
         names = {name.lower() for name in programs}
         manifest["files"] = [item for item in manifest["files"]
                              if item["name"].lower() not in names]

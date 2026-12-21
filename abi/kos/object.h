@@ -79,11 +79,7 @@
  * number/process handle. bind reports actual type and caller checks it.
  */
 #define KOS_TYPE_IOC     5u
-/**
- * Bound-object protocol type console; type identity is distinct from endpoint
- * number/process handle. bind reports actual type and caller checks it.
- */
-#define KOS_TYPE_CONSOLE 6u
+/* Type 6 is reserved. */
 /**
  * Bound-object protocol type file; type identity is distinct from endpoint
  * number/process handle. bind reports actual type and caller checks it.
@@ -124,6 +120,14 @@
 #define KOS_HANDLE_STDOUT 1u
 #define KOS_HANDLE_STDIN  2u
 #define KOS_HANDLE_FIRST_BOUND 3u
+
+/* Pathless BIND. Zero path and length, high flags byte = operation,
+ * low flags byte = caller's live channel tag. The result is in HL.
+ * No name lookup, OPEN or temporary channel. See kos/ipc.h in the SDK. */
+#define KOS_CHANNEL_TYPE  0x68u /* actual protocol number */
+#define KOS_VIDEO_YIELD   0x69u /* 0 preserved or KOS_YIELD_LOST */
+#define KOS_VIDEO_GUARD   0x6au /* ordinary lifetime tag */
+#define KOS_YIELD_LOST    1     /* drawing tag consumed, preservation failed */
 
 /* --- namespace enumeration ---------------------------------------------- */
 
@@ -179,7 +183,8 @@ struct kos_ns_op_args {
 
 /**
  * Eight-byte low-window BIND input path pointer/length/flags and output
- * type/reserved0. Path1..127nonNUL bytes borrows caller mapping; returned
+ * type/reserved0. Both path fields zero select the channel operations
+ * above (output fields zero). Otherwise path borrows 1..127 bytes and returned
  * handle is process-owned and separate from this block. SDCC layout is
  * packed without inserted field padding; multibyte fields are little-endian.
  * Size/offset assertions pin the layout where present. This record owns no

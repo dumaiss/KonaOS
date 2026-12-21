@@ -176,7 +176,7 @@ class NucleusCase(unittest.TestCase):
 class TestBoot(NucleusCase):
     def test_boot_transcript_to_the_shell(self):
         z = self.boot(self.machine())
-        self.assertEqual(bytes(z.sio_tx), TRANSCRIPT)
+        self.assertEqual(bytes(z.sio_tx), TRANSCRIPT + b"drivers: ready\r\n")
         # The shell idles in its own context: the working bank, its image.
         self.assertEqual(hardware(z)[16], CTL_WORKING)
         self.assertTrue(z.iff1)

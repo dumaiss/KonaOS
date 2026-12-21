@@ -8,14 +8,14 @@
  * abi/kos/protocol.h, and every constant here belongs to the acceptance
  * set.
  *
- * The image boots the real SIO and console drivers plus this one
+ * The image boots the real SIO driver plus this one
  * synthetic publisher, so the DEVICE provider's table carries production
- * metadata (`/dev/serial/0`, `/dev/console`) beside two test-only names
+ * metadata (`/dev/serial/0`) beside two test-only names
  * that give the rehearsal a second and third protocol type and a second
  * grouping container:
  *
  *   /dev/input/keyboard  INPUT  -> object 1 of the synthetic endpoint
- *   /dev/video           VIDEO  -> object 2 of the same endpoint
+ *   /dev/video           VIDEO  -> object 0 of the same endpoint
  *
  * The endpoint is a channel-call (register) provider that declares
  * release and events.  Its replies are deterministic, so a call that
@@ -26,7 +26,7 @@
  *   NS_OP_STATE   HL = requests served, DE = releases << 8 | acquires,
  *                 BC = subscribes << 8 | object of the last subscribe
  *   NS_OP_EVENTS  HL = unsubscribes, DE = object 1's subscription << 8 |
- *                 object 2's (0 = none)
+ *                 object 0's (0 = none)
  *   KOS_OP_ACQUIRE, KOS_OP_RELEASE  counted; HL = 0
  *   KOS_OP_SUBSCRIBE  DE = 0 clears the object's subscription (counted);
  *                 otherwise one subscriber per object, like a timer: EBUSY
@@ -71,7 +71,7 @@
 
 /* The publication objects the manifest declares. */
 #define NS_OBJECT_KEYBOARD 1u
-#define NS_OBJECT_VIDEO    2u
+#define NS_OBJECT_VIDEO    0u
 #define NS_OBJECT_C        1u
 
 /* The C endpoint's operations. */

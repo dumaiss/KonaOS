@@ -6,7 +6,6 @@
     "ioc",
     "hid",
     "v9958",
-    "console-serial",
     "timer",
     "joy",
     "iocfat",
@@ -18,6 +17,7 @@
     "monitor.exe"
   ],
   "cflags": [
-    "-DKOS_SMOKE_HOST_SYNC=1"
+    "-DKOS_SMOKE_HOST_SYNC=1",
+    "-DKOS_SERIAL_STDIO=1"
   ]
 }

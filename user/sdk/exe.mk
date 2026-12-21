@@ -40,8 +40,9 @@ include mk/kos.mk
 # The installed headers are prerequisites: a change to an ABI or SDK
 # header (a struct layout, an inline constant such as the lookup cache
 # depth) must rebuild the archive members, or every program would keep
-# linking the previous layout.
-$(EXE_SDK_BUILD)/%.rel: $(KOS_SDK_SRC)/%.c $(EXE_HEADERS)
+# linking the previous layout. Private C headers also cross module
+# boundaries within the runtime.
+$(EXE_SDK_BUILD)/%.rel: $(KOS_SDK_SRC)/%.c $(EXE_HEADERS) $(wildcard $(KOS_SDK_SRC)/*.h)
 	@mkdir -p $(dir $@)
 	$(SDCC) $(EXE_CFLAGS) -c $< -o $@
 
@@ -61,9 +62,9 @@ $(EXE_RUNTIME): $(KOS_SDK_SRC)/runtime.asm
 	@mkdir -p $(dir $@)
 	$(SDASZ80) $(EXE_ASFLAGS) -o $@ $<
 
-KOS_SDK_C_SRC := args.c fs.c truncate.c ipc.c exec.c console_io.c console_line.c key.c key_get.c \
+KOS_SDK_C_SRC := args.c fs.c truncate.c ipc.c exec.c console_io.c console_line.c key_state.c key.c key_get.c keyboard.c exit_flush.c \
     xmem.c shm.c personality.c seg.c xload.c event.c rt.c \
-    console_proto.c console_render.c console_info.c timer.c mouse.c sound.c serial.c joy.c joy_decode.c idle.c idle_input.c stream.c \
+    console_proto.c con_route.c con_input.c con_window.c con_lifetime.c con_launch.c con_draw.c console_render.c console_info.c timer.c mouse.c firmware.c sound.c serial.c joy.c joy_decode.c idle.c idle_input.c stream.c \
     stdio.c fread.c fwrite.c fseek.c feof.c \
     reader.c reader_full.c reader_handle.c reader_stdio.c \
     klibc/strrchr.c klibc/strlcpy.c klibc/strlcat.c \
@@ -192,9 +193,9 @@ KOS_GFX_SRC     := $(KOS_SDK_ROOT)/gfx/src
 KOS_GFX_PRIVATE := $(KOS_GFX_SRC)/gfx_internal.h
 KOS_GFX_C_SRC   := gfx.c gfx_mode.c gfx_palette.c gfx_font.c gfx_font4.c \
 	gfx_upload_xmem.c \
-	gfx_atlas.c gfx_pointer.c backends/v9958/v9958_gfx.c
+	gfx_atlas.c gfx_pointer.c backends/v9958/gfx_console.c backends/v9958/v9958_gfx.c
 KOS_GFX_ASM_SRC := backends/v9958/v9958_io.asm backends/v9958/gfx_cmd.asm \
-	backends/v9958/gfx_ellipse.asm backends/v9958/gfx_text.asm \
+	backends/v9958/gfx_ellipse.asm backends/v9958/gfx_text.asm backends/v9958/gfx_emit.asm \
 	backends/v9958/gfx_atlas_draw.asm backends/v9958/gfx_upload.asm \
 	backends/v9958/gfx_upload_lz.asm \
 	backends/v9958/gfx_pointer.asm
@@ -304,3 +305,18 @@ $(EXE_LIBSND): $(EXE_SND_OBJS) $(KOS_RULES)
 	@mkdir -p $(dir $@)
 	rm -f $@
 	sdar -rcD $@ $(EXE_SND_OBJS)
+
+# Private terminal engine and session. The borrowed-range front remains
+# in the permanent runtime. Both flat and placed links extract on demand.
+EXE_LIBCON := $(EXE_SDK_BUILD)/libcon.lib
+CON_OBJS := $(addprefix $(EXE_SDK_BUILD)/con/,terminal.rel session.rel)
+$(EXE_SDK_BUILD)/con/%.rel: user/sdk/con/%.c $(EXE_HEADERS) user/sdk/con/terminal.h user/sdk/src/con_internal.h user/sdk/src/key_internal.h user/sdk/src/kos_internal.h $(KOS_GFX_PRIVATE)
+	@mkdir -p $(dir $@)
+	$(SDCC) $(EXE_CFLAGS) -c $< -o $@
+$(EXE_LIBCON): $(CON_OBJS) $(KOS_RULES)
+	@mkdir -p $(dir $@)
+	rm -f $@
+	sdar -rcD $@ $(CON_OBJS)
+$(EXE_SDK_BUILD)/gfx/backends/v9958/gfx_console.rel: user/sdk/con/terminal.h
+
+$(addprefix $(EXE_SDK_BUILD)/,con_draw.rel con_launch.rel con_lifetime.rel console_proto.rel console_render.rel console_info.rel): user/sdk/con/terminal.h

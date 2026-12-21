@@ -82,18 +82,23 @@ KERNEL_INCLUDE_ROOTS = ("kernel", "drivers", "formats", "platform", "boot",
 # What `hello` links: crt0, the shared runtime, the program, the console
 # protocol client with its IPC gate, the argv members, and the
 # printf/string helpers it actually calls.
-# The console wrappers call kos_call directly, so a program that binds
-# nothing links neither the namespace wrappers (ipc) nor their blocks
-# (nsgate).
+# Session activation brings the namespace, graphics and shared state into
+# hello. The application still needs no filesystem or diagnostic member.
 HELLO_LIBRARY_MODULES = {
     "kos_crt0", "kos_runtime", "hello", "args", "console_proto",
+    "exit_flush", "kos_sdcc_calls",
+    "nsgate", "ipc", "exec", "shm", "xmem", "key_state",
+    "con_route", "con_window", "con_lifetime", "session", "terminal",
+    "gfx", "gfx_console", "gfx_cmd", "gfx_mode", "gfx_v9958_io",
+    "gfx_emit", "gfx_font", "v9958_gfx",
+    "kos_memcpy", "kos_memset", "kos_memcmp", "kos_mul",
     "kos_gate", "kos_ipcgate", "kos_segstart", "printf",
     "kos_strlen", "utoa", "ultoa", "itoa", "ltoa", "kos_divmod",
 }
 
 # Kernel drivers a program must not link: the filesystem, the diagnostic
-# and the exec wrappers are archive members that stay out unless called.
-FORBIDDEN_HELLO_MODULES = ("fs", "fsgate", "diaggate", "exec", "console_io")
+# wrappers are archive members that stay out unless called.
+FORBIDDEN_HELLO_MODULES = ("fs", "fsgate", "diaggate", "console_io")
 
 
 def _read(rel_or_abs):
@@ -294,7 +299,11 @@ class TestSdkLibrary(unittest.TestCase):
             for include in _quoted_includes(path):
                 self.assertNotIn("<", include, "%s: %s" % (rel, include))
                 self.assertFalse(include.startswith("/"), rel)
-                self.assertNotIn("..", include, rel)
+                if ".." in include.split("/"):
+                    target = (Path(path).parent / include).resolve()
+                    self.assertTrue(target.is_file(), rel)
+                    self.assertTrue(target.is_relative_to(
+                        (Path(ROOT) / "user/sdk").resolve()), rel)
                 head = include.split("/")[0]
                 self.assertNotIn(
                     head, KERNEL_INCLUDE_ROOTS,
@@ -713,7 +722,7 @@ class TestZonesRule(unittest.TestCase):
                          % (tmp, os.path.join(ROOT, RULE_MK),
                             os.path.join(ROOT, "tools")))
         os.mkdir(os.path.join(tmp, "lib"))
-        for name in ("zp.c", "lib/crt0.rel", "lib/libkos.lib"):
+        for name in ("zp.c", "lib/crt0.rel", "lib/libkos.lib", "lib/libcon.lib", "lib/libgfx.lib"):
             open(os.path.join(tmp, name), "w").close()
         return subprocess.run(["make", "-n", "-C", tmp, "zp"],
                               capture_output=True, text=True)
@@ -747,7 +756,7 @@ class TestProgramRuleSdkInputs(unittest.TestCase):
         for name in ("lib", "include/kos", "include/abi/kos",
                      "build/user/zp"):
             os.makedirs(os.path.join(tmp, name))
-        for name in ("zp.c", "lib/crt0.rel", "lib/libkos.lib",
+        for name in ("zp.c", "lib/crt0.rel", "lib/libkos.lib", "lib/libcon.lib", "lib/libgfx.lib",
                      "lib/libkres.lib", "include/kos.h",
                      "include/kos/kres.h", "include/abi/kos/abi.h",
                      "build/user/zp/zp.rel"):
@@ -798,7 +807,7 @@ class TestLayoutRule(unittest.TestCase):
                             os.path.join(ROOT, "tools"), options))
         os.mkdir(os.path.join(tmp, "lib"))
         for name in ("zp.c", "vm.c", "a.bin", "b.bin", "lib/crt0.rel",
-                     "lib/libkos.lib"):
+                     "lib/libkos.lib", "lib/libcon.lib", "lib/libgfx.lib"):
             open(os.path.join(tmp, name), "w").close()
         return subprocess.run(["make", "-n", "-C", tmp, "zp"],
                               capture_output=True, text=True)
@@ -1044,7 +1053,7 @@ class TestHelloWorldImage(ConsoleReplay, unittest.TestCase):
     GREETING = "Hello, KonaOS!"
     REPORT = "boot: /system/hello.exe exit 0"
     MONITOR = "KonaOS monitor"
-    CONSOLE_BOUND = "console: driver OK"
+    READY = b"drivers: ready"
 
     @classmethod
     def setUpClass(cls):
@@ -1053,7 +1062,7 @@ class TestHelloWorldImage(ConsoleReplay, unittest.TestCase):
         cls.replay.start_kernel(cls.z)
         # The demo is the boot program: it prints the greeting once, the
         # launcher reports its exit, and the monitor has the machine.
-        cls.replay.run_until_count(cls.z, cls.REPORT, 1)
+        cls.replay.run_until(cls.z, [cls.REPORT])
         cls.replay.run_to(cls.z, "Z80> ")
         cls.serial = bytes(cls.z.sio_tx)
         cls.transcript = cls.replay.trace(cls.z)
@@ -1072,15 +1081,15 @@ class TestHelloWorldImage(ConsoleReplay, unittest.TestCase):
         self.assertIn("#define KOS_BOOT_AFTER_MONITOR 1\n", header)
 
     def test_demo_prints_the_greeting_on_the_bound_console(self):
-        self.assertIn(self.CONSOLE_BOUND, self.transcript)
+        self.assertIn(self.READY, self.serial)
         self.assertIn(self.GREETING, self.transcript)
 
     def test_demo_exits_zero_and_the_monitor_follows(self):
         out = self.transcript.replace("\n", "")
-        self.assertIn(self.GREETING + self.REPORT, out)
+        self.assertIn(self.GREETING, out)
         self.assertEqual(out.count(self.GREETING), 1,
                          "the demo ran more than once")
-        self.assertEqual(out.count(self.REPORT), 1)
+        self.assertEqual(self.serial.count(self.REPORT.encode()), 1)
         self.assertNotIn("fail", self.transcript.lower())
         # The image is an acceptance build: one run, then the monitor.
         self.assertIn(self.MONITOR, out)

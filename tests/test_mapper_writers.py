@@ -191,19 +191,10 @@ class TestProductionWriters(unittest.TestCase):
         self.assertEqual(list(self.ram[at-0x100000:at-0x100000+16]),self.entries)
         self.assertEqual(len(self.rom),524288)
 
-    def test_page_zero_exchange_is_the_only_borrowed_entry(self):
-        z = self.machine()
-        p = self.checked["contexts"]["driver_ui_font"]["pages"][0]
-        z.a = p
-        writes, _ = self.invoke(z, "_kos_system_page_zero_swap")
-        self.assertEqual(writes, [(0, p)])
-        self.assertEqual(list(z.mapper.entries), [p, *self.entries[1:]])
-        self.assertEqual(z.a, self.entries[0])
-        writes, _ = self.invoke(z, "_kos_system_page_zero_swap")
-        self.assertEqual(writes, [(0, self.entries[0])])
-        self.assertEqual(list(z.mapper.entries), self.entries)
-        self.assertEqual(bytes(z.rd(0xEF10+i) for i in range(16)), bytes(self.entries))
-        self.assertEqual(z.sp, 0xF500)
+    def test_driver_pages_have_no_font_borrow(self):
+        self.assertNotIn("driver_ui_font", self.checked["contexts"])
+        self.assertNotIn("_kos_system_page_zero_swap", self.syms)
+
 
     def test_raw_copy_retains_source_and_uses_existing_stack(self):
         z=self.machine()

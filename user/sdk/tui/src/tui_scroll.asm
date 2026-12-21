@@ -24,14 +24,13 @@
 	.globl _tui_chars
 	.globl _tui_attrs
 
-; Stable private tui_state offsets.  stride is last so existing offsets
-; stay unchanged.
+; Checked against the private layout in tui_internal.h.
 TUI_INITIALIZED       = 0
 TUI_SCREEN_COLS       = 1
 TUI_SCREEN_ROWS       = 2
 TUI_ATTR              = 11
-TUI_RENDER_SUPPORT    = 36
-TUI_STRIDE            = 38
+TUI_RENDER_SUPPORT    = 34
+TUI_STRIDE            = 36
 
 KCONSOLE_RENDER_VERSION     = 1
 KCONSOLE_RENDER_SCROLL      = 4

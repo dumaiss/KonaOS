@@ -10,31 +10,31 @@ The responsibilities are split between three parts: the driver owns the transiti
 
 ## The VIDEO contract
 
-The SDK negotiates VIDEO type/backend/version through IPC, then draws through reported direct ports. The driver retains device ownership/reset/console restoration policy. There is no per-pixel or per-glyph IPC. CPU buffers/XMEM views and VRAM are different address spaces with different lifetime rules.
+The SDK negotiates VIDEO type/backend/version through IPC, then draws through reported direct ports. The driver retains ownership, guard, IRQ and hardware reset policy. There is no per-pixel or per-glyph IPC. CPU buffers/XMEM views and VRAM are different address spaces with different lifetime rules.
 
 ### From the console to an exclusive graphics session
 
-A normal application can write text to a console without knowing the display hardware. The console provider composes the appropriate device services and the VIDEO driver maintains the corresponding hardware state. A graphics application needs a different arrangement because its rendering may depend on an uninterrupted sequence of VDP register, command and address operations.
+A normal application can write text to a console without knowing the display hardware. The foreground terminal in libcon acquires a drawing row and uses this same backend. A graphics application needs a different arrangement because its rendering may depend on an uninterrupted sequence of VDP register, command and address operations.
 
 ```mermaid
 flowchart LR
-    Console["Normal console: CONSOLE → VIDEO"] --> Acquire["Bind VIDEO exclusively and negotiate backend"]
+    Console["Foreground terminal yields VIDEO"] --> Acquire["Bind VIDEO exclusively and negotiate backend"]
     Acquire --> Session["Application and libgfx graphics session"]
     Session --> Ports["Direct ports"]
     Session --> Layout["Application VRAM layout"]
     Session --> Release["Unbind VIDEO / device release"]
-    Release --> Restored["Console hardware restored"]
+    Release --> Restored["Blank hardware baseline"]
 ```
 
 At acquisition the SDK binds the VIDEO publication and asks for its direct-access capabilities. It checks that it understands the backend before using the returned ports. This is the point at which the kernel and provider participate in the session. A fill, a text string or an image upload does not subsequently make an IPC request for each unit of drawing. The backend translates those operations into hardware commands and port sequences itself.
 
-Releasing the exclusive handle returns ownership to the driver, which is responsible for console restoration. Process teardown also releases process-owned handles. This also restores the console when a program exits without closing its graphics session. A hardware or release failure can still leave the display needing recovery. The application should explicitly finish its drawing and close the session on its normal exit path.
+A destructive release resets hardware and advances the display generation. The parent draws a fresh prompt from application state. A healthy cooperating terminal instead quiesces commands, hides transient sprites and yields its drawing channel while the lifetime guard protects the bitmap. See [drawing and preservation](devices.md#drawing-and-preservation).
 
 ### Switching between a TUI and graphics
 
-A program using [libtui](tui-sdk.md) and libgfx must coordinate their output. CONSOLE's ordinary bindings do not exclusively hold VIDEO, so they need not be closed or reacquired for a graphics session. VIDEO acquisition fails if another exclusive holder is active or the IRQ claim fails; an ordinary console binding does not block it. While VIDEO is held exclusively, the V9958 terminal path suppresses drawing and can discard console bytes rather than defer them for replay.
+The local terminal already owns exclusive VIDEO. Keep a separately opened graphics session and a terminal session disjoint. A graphics-only child can simply open libgfx without entering the invited terminal. Finish transfers, flush and close graphics before returning. An application that owns a root terminal can shut down its TUI, close presentation, run graphics and then start a fresh terminal and redraw. A participating child that has replied must return to its publisher.
 
-A straightforward lifecycle is to finish pending TUI output and call `tui_shutdown` before acquiring graphics, then open and use libgfx. Stop TUI/console drawing during the graphics session. Submit queued graphics work and wait for completion before closing the session. Releasing VIDEO reinitializes the display through the [device restoration path](devices.md#taking-over-a-shared-peripheral), but does not reconstruct the application's text surface. Call `tui_init` again, check its result, re-enable any desired mouse support, and redraw from application state. This resets the TUI's physical tracking as well as its model; retaining an apparently clean model across the display reset would not repaint the lost screen.
+For mixed foreground text and a small logo, use `console_bitmap` between text calls. It flushes the pending batch first and writes an aligned packed row of up to 128 bytes. The local G6 layout uses the lower 64 KiB as a circular 512 by 256 bitmap with 85 by 26 visible 6 by 8 cells. Four display lines precede the text origin. The upper 64 KiB contains sprite colours at 1F000h, attributes at 1F200h and patterns at 1F800h. Slot zero is the cursor and slot one is an optional pointer controlled by `console_pointer`. The pointer is transient and remains independent of mouse input.
 
 ### The portability boundary
 

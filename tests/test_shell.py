@@ -11,8 +11,8 @@ Covered here:
   included;
 * path translation and display, every case of the shell's syntax;
 * the error table;
-* the artifact: one packed EXE of the SDK rule, no far segments, not
-  staged into any system file.
+* the artifact: one packed EXE of the SDK rule, no far segments, staged
+  for ROM recovery.
 
 The whole-session replay is tests/test_shell_sim.py.
 """
@@ -59,18 +59,18 @@ UNUSED_MODULES = ("fsgate", "diaggate", "seg", "xload",
 
 # Staging buffers inside the program's bank: above the image and BSS of
 # the linked shell, below its stack (the artifact test proves the gap).
-LINE = 0xB800
-ARGV = 0xB900
-TAIL = 0xBA00
-OUT = 0xBC00
-WORDS = 0xBE00
-RECORDS = 0xC800
+LINE = 0xD000
+ARGV = 0xD100
+TAIL = 0xD200
+OUT = 0xD400
+WORDS = 0xD600
+RECORDS = 0xDB00
 # The buffered console's capture: `putchar` appends its byte here (the
 # console flushes a line at a time, so a host test cannot read the
 # messages out of a call).
-STREAM = 0xC000
-STREAM_LEN = 0xC200
-CAPTURE = 0xC400
+STREAM = 0xD800
+STREAM_LEN = 0xDA00
+CAPTURE = 0xDC00
 
 
 def _symbols(rel_map):
@@ -442,10 +442,10 @@ class TestShellStartupCwd(ShellImage):
     # ld (RECORDS+2),hl : the previous record moves to slot 2.
     CHDIR_STUB = bytes((
         0xE5,                    # push hl       ; the incoming path
-        0x2A, 0x02, 0xC8,        # ld hl,(C802h) ; the previous record
-        0x22, 0x04, 0xC8,        # ld (C804h),hl ; -> slot 2
+        0x2A, 0x02, RECORDS >> 8,        # ld hl,(RECORDS+2) ; the previous record
+        0x22, 0x04, RECORDS >> 8,        # ld (RECORDS+4),hl ; -> slot 2
         0xE1,                    # pop hl
-        0x22, 0x02, 0xC8,        # ld (C802h),hl ; this call's path
+        0x22, 0x02, RECORDS >> 8,        # ld (RECORDS+2),hl ; this call's path
         0x11, 0xFD, 0xFF,        # ld de,#FFF Dh ; -KOS_ENODEV: no card
         0xC9,                    # ret
     ))
@@ -460,14 +460,21 @@ class TestShellStartupCwd(ShellImage):
         0x7B,                    # ld a,e        ; the write length
         0xFE, 0x28,              # cp #40
         0x38, 0x03,              # jr c,+3       ; too short: skip
-        0x22, 0x06, 0xC8,        # ld (C806h),hl ; record the buffer
+        0x22, 0x06, RECORDS >> 8,        # ld (RECORDS+6),hl ; record the buffer
         0x11, 0x00, 0x00,        # ld de,#0      ; the write succeeded
         0xC9,                    # ret
     ))
 
     def test_no_filesystem_falls_back_to_the_store(self):
         z, bank = self.load()
-        for name, code in (("_chdir", self.CHDIR_STUB),
+        # This linked-image fixture has no kernel. Return a six-byte root
+        # identity in the caller's record and report its size in DE.
+        stub = bytes((0x36, 6, 0x23, 0x36, 1, 0x23, 0x36, 0,
+                      0x23, 0x36, 0x90, 0x23, 0x36, 1, 0x23, 0x36, 0,
+                      0x11, 6, 0, 0xC9))
+        bank[RECORDS + 8:RECORDS + 8 + len(stub)] = stub
+        for name, code in (("_getinfo", bytes((0xC3, 8, RECORDS >> 8))),
+                           ("_chdir", self.CHDIR_STUB),
                            ("_getcwd", self.FAIL_STUB),
                            ("_console_start", self.FLUSH_STUB),
                            ("_key_pending", self.FAIL_STUB),
@@ -565,8 +572,8 @@ class TestShellFileErrors(ShellImage):
     # successful write (a formatted message shorter than printf's 32-byte
     # flush buffer arrives as one call).
     CAPTURE_STUB = bytes((
-        0x22, 0x00, 0xC0,         # ld (C000h),hl ; the buffer
-        0xED, 0x53, 0x02, 0xC0,   # ld (C002h),de ; its length
+        0x22, 0x00, STREAM >> 8, # ld (STREAM),hl ; the buffer
+        0xED, 0x53, 0x02, STREAM >> 8, # ld (STREAM+2),de ; its length
         0x11, 0x00, 0x00,         # ld de,#0      ; the write succeeded
         0xC9,                     # ret
     ))
@@ -630,14 +637,11 @@ class TestShellArtifact(unittest.TestCase):
         self.assertEqual(info["format"], "exe-v2")
         self.assertGreater(info["header"]["image_size"], 0)
 
-    def test_it_is_staged_as_the_boot_program(self):
-        # STAGE=1 copies a program into build/modules, which the recovery
-        # manifests consume; the shell is what the production store boots
-        # (replayed end to end by tests/test_boot_policy.py).
+    def test_it_is_staged_as_the_recovery_program(self):
         self.assertTrue(os.path.exists(os.path.join(ROOT, SHELL_STAGED)))
         with open(os.path.join(ROOT, "systems", "production.json")) as handle:
             production = json.load(handle)
-        self.assertEqual(production["boot"], "/system/shell.exe")
+        self.assertIn("shell.exe", production["store"])
 
     def test_it_links_its_parts_and_no_unused_sdk_member(self):
         modules = {module for _address, module
@@ -657,7 +661,7 @@ class TestShellArtifact(unittest.TestCase):
         self.assertLess(end, LINE,
                         "the linked image reached the staging area")
         self.assertLess(
-            max(LINE, ARGV, TAIL, OUT, WORDS, STREAM, STREAM_LEN, RECORDS),
+            max(LINE, ARGV, TAIL, OUT, WORDS, STREAM, STREAM_LEN, RECORDS, CAPTURE),
             info["stack"]["base"],
             "the staging area reached the program's stack")
 

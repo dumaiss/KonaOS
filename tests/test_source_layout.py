@@ -369,6 +369,8 @@ OWNER_FILES = (
     "user/shell/fscmd.c",
     "tools/exepack.py",
     "systems/production.json",
+    "systems/serial.json",
+    "systems/validation.json",
     "systems/subsystem.json",
     "tests/subsys/gen_crosspage.py",
     "tests/subsys/gen_romfs_expect.py",

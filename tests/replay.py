@@ -39,10 +39,8 @@ CRT0_STEP_LIMIT = 2000000
 STEP_LIMIT = 60000000
 MARKER_SETTLE_STEPS = 64  # steps of quiet after a matched marker
 
-# The monitor's visible lane, shared by every console replay.  The shell
-# is the boot program of every production system, so its prompt is what a
-# reboot lands on: the displayed CWD (the card's root reads as `/`) then
-# `> `.
+# The monitor and shell prompts. Local production shell tests opt into
+# the startup key once per reset. Ordinary desktop boots have no key.
 BANNER = "KonaOS 0.0"
 PROMPT = "Z80>"
 MONITOR_EXIT = "monitor: exit"
@@ -588,10 +586,14 @@ class ConsoleReplay(Replay):
         self.run_to(z, PROMPT, limit)
         return self.trace(z)
 
+    def request_shell(self, z):
+        """Request recovery on a local production boot via the real HID lane."""
+        if getattr(self, "subdir", self.IMAGE_SUBDIR) == "build":
+            z.hid.hid_queue.appendleft(0x1b)
+
     def boot_to_shell(self, z, limit=STEP_LIMIT, prompt=SHELL_PROMPT):
-        """Boot to the shell's displayed prompt (the boot program of the
-        production systems).  `prompt` is the card-less `/system> ` where
-        a replay starts without one."""
+        """Select the shell at reset and wait for its displayed CWD prompt."""
+        self.request_shell(z)
         self.start_kernel(z)
         self.run_to(z, prompt, limit)
         return self.trace(z)

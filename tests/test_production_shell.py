@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""The Zephyr-80 production image booting to the shell.
+"""The Zephyr-80 production image booting via the shell override.
 
 The image (`make `, build/konaos.bin) runs on the
 simulator's board with the production peers: the V9958 console, the
 IOC (keyboard input, the card behind IOC-FAT, the reset command) and the
 CTC. The resident drivers load their linked bindings, the
-launcher selects standard channels and starts /system/shell.exe from the
+launcher samples the Escape override and starts /system/shell.exe from the
 store; the tests type at the shell through the keyboard lane and read
 the screen back.
 
@@ -157,7 +157,9 @@ class ProductionShellReplay(Board, ShellReplay):
     STORE = os.path.join(SYSTEM_DIR, "sys", "modules")  # its programs:
 
     def make_cpu(self, card=False, files=None):
-        return super().make_cpu(card, files)
+        z = super().make_cpu(card, files)
+        self.request_shell(z)
+        return z
 
     def start(self, card=False):
         z = self.make_cpu(card)
@@ -170,12 +172,12 @@ class ProductionShellReplay(Board, ShellReplay):
 
     def prepared_pages(self, context):
         """Return the physical pages from the image's checked link declaration."""
-        with open(os.path.join(ROOT, SYSTEM_DIR, "konaos.checked.json")) as handle:
+        with open(os.path.join(ROOT, self.subdir, "konaos.checked.json")) as handle:
             return json.load(handle)["contexts"][context]["pages"]
 
     def linked_object_pages(self, zone):
         """Return the image plan's checked backing for an owned physical extent."""
-        with open(os.path.join(ROOT, SYSTEM_DIR, "placement.json")) as handle:
+        with open(os.path.join(ROOT, self.subdir, "placement.json")) as handle:
             return json.load(handle)["zones"][zone]["pages"]
 
     def free_pages(self, z):
@@ -202,7 +204,16 @@ class ProductionShellReplay(Board, ShellReplay):
                      "make builds the image")
 class ProductionShellCase(ProductionShellReplay, unittest.TestCase):
     def setUp(self):
-        self.load_image(SYSTEM_DIR, SYSTEM_IMAGE, SYSTEM_MAP)
+        test = getattr(self, self._testMethodName)
+        directory = "build-validation" if getattr(test, "validation_store", False) else SYSTEM_DIR
+        self.load_image(directory, SYSTEM_IMAGE, SYSTEM_MAP)
+        self.STORE = os.path.join(directory, "sys", "modules")
+
+
+def validation_store(test):
+    """Only these replay cases require a displaced ROMFS fixture."""
+    test.validation_store = True
+    return test
 
 
 class TestBoot(ProductionShellCase):
@@ -253,6 +264,7 @@ class TestBoot(ProductionShellCase):
 
 
 class TestPrograms(ProductionShellCase):
+    @validation_store
     def test_a_store_program_returns_its_status(self):
         """fs_child from the store: its arguments, a file it creates on
         the card through the IOC-FAT driver, and its exit status."""
@@ -262,6 +274,7 @@ class TestPrograms(ProductionShellCase):
         self.assertIn("fs-child: PASS", fresh)
         self.assertIn("[exit 42]", fresh)
 
+    @validation_store
     def test_abi_refusal_precedes_launch_and_preserves_parent(self):
         import exepack
         with open(os.path.join(ROOT, self.STORE, "fs_child.exe"), "rb") as f:
@@ -311,6 +324,7 @@ class TestPrograms(ProductionShellCase):
         fresh = self.type_line(z, "exit 3", CARD_PROMPT)
         self.assertIn("[exit 3]", fresh)
 
+    @validation_store
     def test_the_child_inherits_the_cwd(self):
         z = self.start(card=True)
         self.type_line(z, "cd /system", NO_CARD_PROMPT)
@@ -326,6 +340,7 @@ class TestPrograms(ProductionShellCase):
         at = SET0_PAGES[(cwd >> 13) - 3] * PAGE | (cwd & 0x1FFF)
         self.assertEqual(bytes(z.phys[at:at + 8]), b"/system\0")
 
+    @validation_store
     def test_page_counts_return_after_ten_runs(self):
         z = self.start()
         self.idle(z)
@@ -351,6 +366,7 @@ class TestReboot(ProductionShellCase):
         self.assertIsNotNone(self.drive(z, STEP_LIMIT, watch={0x0000},
                                         hook=reset))
         self.assertEqual(seen, {"map_enable": 0, "resets": 1})
+        self.request_shell(z)
         since = len(z.glyphs)
         self.run_to(z, NO_CARD_PROMPT, since=since)
         self.assertEqual(bytes(z.sio_tx), BOOT_SIO + BOOT_SIO)
@@ -755,6 +771,7 @@ class TestRomfsPhysicalRead(ProductionCallHarness):
                                        DESC_OUT), (0, 0))
         self.assert_user_return(before_call)
 
+    @validation_store
     def test_a_read_crosses_two_active_view_pages(self):
         from tools.exepack import LOAD_BASE, parse_header
 

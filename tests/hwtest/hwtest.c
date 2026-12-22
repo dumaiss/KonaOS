@@ -1,6 +1,6 @@
 /* KonaOS feature exerciser.
  *
- * `/system/hwtest.exe` is the production store's runner: the owner starts
+ * `/system/hwtest.exe` runs its full checks on a validation image. The owner starts
  * it from the monitor (`X /system/hwtest.exe`) on the real machine and
  * reads one line per stage plus the verdict.  It drives the same outcome
  * programs the acceptance images boot, so the mechanisms stay one
@@ -826,7 +826,16 @@ int main(int argc, char **argv)
 	(void)argc;
 	(void)argv;
 
+	/* Refuse before any scratch work when the store omits test payloads. */
 	hw_lane_open();
+	if (stat(XMEM_PROGRAM, &st) < 0 || stat(FAR_PROGRAM, &st) < 0 ||
+	    stat(FS_PROGRAM, &st) < 0 || stat("/system/xmem_child.exe", &st) < 0 ||
+	    stat("/system/fs_child.exe", &st) < 0) {
+		(void)strlcpy(hw_line, "hwtest: use the validation image for full diagnostics\r\n",
+		              sizeof hw_line);
+		hw_send();
+		return 1;
+	}
 	(void)snprintf(hw_line, sizeof(hw_line), "%s: begin\r\n",
 			   hw_name);
 	hw_send();

@@ -19,7 +19,6 @@
     "monitor.exe",
     "hwtest.exe",
     "timer.exe",
-    "beat.exe",
     "mouse.exe",
     "joy.exe",
     "xmem_selftest.exe",

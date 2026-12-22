@@ -11,6 +11,8 @@ int con_rescue(void);
 int con_scan(uint8_t reset);
 int con_type(uint8_t tag);
 extern uint8_t con_serial, con_lost;
+extern const struct kos_invitation kos_pause_tag;
+extern uint8_t con_pause;
 extern uint8_t con_stage[128];
 const uint8_t *con_visible(const uint8_t *p, uint16_t n);
 int con_render(const uint8_t *p, uint16_t n);

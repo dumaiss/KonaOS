@@ -285,14 +285,18 @@ class TestExecStagesItsPathInFixedCore(unittest.TestCase):
         call = source.split("static void syscall_exec(uint16_t block)", 1)[1].split("\n}")[0]
         self.assertLess(call.index("syscall_exec_prepare("), call.index("process_launch("))
 
-    def test_the_open_holds_the_path_view_and_nothing_else_does(self):
-        source = read(os.path.join(ROOT, "kernel", "process", "exec.c"))
-        prepare = source[source.index("int process_prepare"):]
-        prepare = prepare[:prepare.index("exec_file_size(")]
+    def test_root_prepare_keeps_own_path_view_until_origin_capture(self):
+        source = read(os.path.join(ROOT, "kernel", "process", "process.c"))
+        prepare = source.split("int process_exec(", 1)[1].split("/* Phase 2", 1)[0]
         self.assertLess(prepare.index("vfs_ws_enter(VFS_WS_VIEW_PATH)"),
-                        prepare.index("vfs_ns_open("))
-        self.assertLess(prepare.index("vfs_ns_open("),
-                        prepare.index("vfs_ws_leave(VFS_WS_VIEW_PATH)"))
+                        prepare.index("VFS_WS_IN_A[length] = path[length]"))
+        invoke = prepare.index("kos_vfs_invoke(KOS_VFS_POLICY_PREPARE,")
+        self.assertLess(invoke, prepare.index("vfs_ws_leave(VFS_WS_VIEW_PATH)", invoke))
+        policy = read(os.path.join(ROOT, "kernel", "vfs", "nucleus_policy.c"))
+        root = policy.split("case KOS_VFS_POLICY_PREPARE:", 1)[1].split("case ", 1)[0]
+        self.assertIn("vfs_cwd_for(PROCESS_KERNEL_PARENT)", root)
+        self.assertIn("vfs_path_normalize_at(root, request->path, VFS_WS_NORM_A,", root)
+        self.assertIn("process_prepare(VFS_WS_NORM_A,", root)
 
     def test_the_retired_scratch_leaves_no_declaration_behind(self):
         for rel in ("kernel/process/process.c",

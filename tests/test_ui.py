@@ -1,8 +1,9 @@
-"""Exercise exported libui in a card client with no desktop dependency."""
+"""Exercise independent libUI clients and the production desktop."""
 import subprocess
 import unittest
 from pathlib import Path
 from tests import test_gfx
+from tests.ui.desktop import Desktop as TestDesktop  # expose mapped cases to discovery
 
 
 class TestUi(test_gfx.GfxReplay):
@@ -43,7 +44,8 @@ class TestUiEvents(unittest.TestCase):
             subprocess.run(cc + ["-DKOS_UI_DIRECT", "-c", sdk / "src/key.c",
                                  "-o", work / "direct.o"], check=True)
             subprocess.run(cc + [root / "tests/ui/events.c", sdk / "ui/src/ui_menu.c",
-                                 sdk / "ui/src/ui_input.c", sdk / "src/key.c",
+                                 sdk / "ui/src/ui_input.c", sdk / "ui/src/ui_edit.c",
+                                 sdk / "ui/src/ui_draw.c", sdk / "src/key.c",
                                  sdk / "src/key_state.c", work / "direct.o",
                                  "-o", work / "events"], check=True)
             subprocess.run([work / "events"], cwd=work, check=True)

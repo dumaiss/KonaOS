@@ -16,8 +16,9 @@
  * generation (1-7), so a stale handle aliases only after seven more binds
  * of its row by the same owner.
  *
- * CWD slots are a static pool of KOS_EXEC_MAX_DEPTH canonical paths,
- * allocated at process start and released at exit. The kernel launcher has
+ * Namespace slots hold one CWD and one immutable file-origin path each.
+ * The KOS_EXEC_MAX_DEPTH slots belong to processes from start to exit.
+ * The kernel launcher has
  * no slot and its CWD is the constant `/`. These bodies run with the checked
  * VFS selection. No function declares an automatic object larger than 32
  * bytes (the gate stack is shared and small).
@@ -26,6 +27,10 @@
 #include "kernel/event/event.h"
 #include "kernel/vfs/vfs.h"
 #include "kernel/ipc/ipc.h"
+#include "kernel/memory/pages.h"
+#include "kernel/syscall/diag.h"
+#include "kos/syscall.h"
+#include "hardware.h"
 #include "kos/protocol.h"
 #include "kos/errno.h"
 #include "process.h"
@@ -45,6 +50,8 @@ static uint8_t vfs_std[PROCESS_TABLE_SIZE][2];
 #define VFS_CWD_FREE 0xFFu
 static uint8_t vfs_cwd_owner[KOS_EXEC_MAX_DEPTH];
 static char vfs_cwd_path[KOS_EXEC_MAX_DEPTH][KOS_PATH_MAX];
+/** Immutable origin within each live CWD owner slot. Empty means no file. */
+static char vfs_origin_path[KOS_EXEC_MAX_DEPTH][KOS_PATH_MAX];
 
 /**
  * Copy borrowed NUL-terminated src to dst, truncating at KOS_PATH_MAX-1 and
@@ -73,6 +80,7 @@ void vfs_channels_init(void)
 	for (i = 0; i < KOS_EXEC_MAX_DEPTH; ++i) {
 		vfs_cwd_owner[i] = VFS_CWD_FREE;
 		vfs_cwd_path[i][0] = '\0';
+		vfs_origin_path[i][0] = '\0';
 	}
 }
 
@@ -283,10 +291,11 @@ static void vfs_standard_handle(uint8_t pid, uint8_t parent_pid, uint8_t slot)
 /**
  * Implementation walkthrough:
  * 1. A slot already owned by the pid is a repeat start: keep it.
- * 2. Take a CWD slot with the parent's CWD.
+ * 2. Take a slot with the parent's CWD and the child's immutable origin.
  * 3. Bind the two standard channels and report them.
  */
-int vfs_process_start(uint8_t pid, uint8_t parent_pid, uint8_t *std)
+int vfs_process_start(uint8_t pid, uint8_t parent_pid, uint8_t *std,
+		      const char *origin)
 {
 	uint8_t i;
 	uint8_t slot = VFS_CWD_FREE;
@@ -311,6 +320,7 @@ int vfs_process_start(uint8_t pid, uint8_t parent_pid, uint8_t *std)
 	}
 	vfs_cwd_owner[slot] = pid;
 	vfs_path_copy(vfs_cwd_path[slot], vfs_cwd_for(parent_pid));
+	if (origin != 0) vfs_path_copy(vfs_origin_path[slot], origin);
 	/* Phase 3: standard output, then standard input. */
 	vfs_std[pid][0] = 0u;
 	vfs_std[pid][1] = 0u;
@@ -325,7 +335,7 @@ int vfs_process_start(uint8_t pid, uint8_t parent_pid, uint8_t *std)
  * Implementation walkthrough:
  * 1. Release every row the pid owns, standard ones included.
  * 2. Drop the pid's remaining event rows and its handler flag.
- * 3. Release the CWD slot last.
+ * 3. Release the CWD and origin slot last.
  */
 void vfs_process_exit(uint8_t pid)
 {
@@ -340,7 +350,7 @@ void vfs_process_exit(uint8_t pid)
 	}
 	/* Phase 2: events left by handle-less paths. */
 	kos_event_process_exit(pid);
-	/* Phase 3: the CWD. */
+	/* Phase 3: the process's namespace state. */
 	if (pid < PROCESS_TABLE_SIZE) {
 		vfs_std[pid][0] = 0u;
 		vfs_std[pid][1] = 0u;
@@ -349,6 +359,7 @@ void vfs_process_exit(uint8_t pid)
 		if (vfs_cwd_owner[i] == pid) {
 			vfs_cwd_owner[i] = VFS_CWD_FREE;
 			vfs_cwd_path[i][0] = '\0';
+			vfs_origin_path[i][0] = '\0';
 		}
 	}
 }
@@ -364,4 +375,42 @@ int vfs_cwd_store(const char *norm)
 		}
 	}
 	return -KOS_EINVAL; /* no CWD slot: chdir from an unowned context */
+}
+
+/**
+ * Read the current owner's immutable origin. The VFS window remains visible
+ * during the preserving copy to the saved caller map.
+ *
+ * Implementation walkthrough:
+ * 1. Stage dimensions from the valid low-window record, then find the live
+ *    owner. Kernel instance or a program without a source has no origin.
+ * 2. Check space for the complete path and the backing for both ends before
+ *    writing either page. The at most 128-byte span crosses at most one edge.
+ * 3. Copy with the saved working map, while the origin stays in VFS data.
+ */
+int vfs_origin_query(uint16_t block)
+{
+	const struct kos_exec_origin_args *args = (const struct kos_exec_origin_args *)block;
+	const uint8_t *map = kos_caller_map();
+	const char *origin;
+	uint16_t buffer, capacity;
+	uint8_t slot, length = 0u;
+
+	if (!kos_syscall_block_ok(block, sizeof(*args))) return -KOS_EINVAL;
+	buffer = args->buffer;
+	capacity = args->capacity;
+	if (capacity == 0u || !kos_syscall_buffer_ok(buffer, capacity)) return -KOS_EINVAL;
+	if (process_running_pid >= PROCESS_TABLE_SIZE) return -KOS_ENOENT;
+	for (slot = 0u; slot < KOS_EXEC_MAX_DEPTH; ++slot) {
+		if (vfs_cwd_owner[slot] == process_running_pid) break;
+	}
+	if (slot == KOS_EXEC_MAX_DEPTH) return -KOS_ENOENT;
+	origin = vfs_origin_path[slot];
+	while (origin[length] != '\0') ++length;
+	if (length == 0u) return -KOS_ENOENT;
+	if (length >= capacity) return -KOS_EINVAL;
+	if (map[buffer >> 13] < KOS_DAT_SRAM_FIRST ||
+	    map[(buffer + length) >> 13] < KOS_DAT_SRAM_FIRST) return -KOS_EFAULT;
+	kos_driver_copy(0, (uint16_t)origin, map, buffer, (uint16_t)length + 1u);
+	return length;
 }

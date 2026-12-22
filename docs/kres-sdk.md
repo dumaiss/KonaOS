@@ -226,3 +226,5 @@ Record/name capacities are format limits; RAM/XMEM caches and signed target coun
 ## Further reading
 
 [Files/readers](filesystem.md) · [SDK](sdk.md) · [Memory/views](memory.md) · [Graphics](gfx-sdk.md) · [Audio](snd-sdk.md)
+
+For sealed native application distribution and origin-based resource access, see [APP packages](app-sdk.md).

@@ -8,7 +8,7 @@ include $(KOS_SDK_ROOT)/mk/kos.mk
 # slot at A000h (zone 5+1). Both use only the packaged SDK.
 $(eval $(call exe_program,shmshell,.,\
 	shell_adapter.c parse.c path.c lookup.c builtin.c fscmd.c,\
-	STACK=512,ZONES=slot=4+1))
+	STACK=512,ZONES=slot=4+1:ov=5+1/code,OVERLAYS=shmov0@ov:shmov1@ov:shmov2@ov,LIBS=app:kres))
 
 $(eval $(call exe_program,shmsdb,.,\
 	sdbench_adapter.c,\

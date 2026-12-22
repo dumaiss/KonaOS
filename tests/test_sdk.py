@@ -788,7 +788,7 @@ class TestProgramRuleSdkInputs(unittest.TestCase):
         self.assertIn("'--declared=libkres.lib(kres_reader.rel)'",
                       result.stdout)
         self.assertIn("'--declared=libkres.lib(kres_catalog.rel@"
-                      "kres_util.rel)'", result.stdout)
+                      "kres_util.rel+kres_entry.rel)'", result.stdout)
         self.assertIn("'--declared=libkres.lib(kres_xmem.rel@"
                       "kres_load.rel+kres_catalog.rel)'", result.stdout)
 
@@ -1021,7 +1021,7 @@ class TestSdkSplitterInSimulator(unittest.TestCase):
         self.assertEqual(words, ["one", "two words", "three"])
 
     def test_crt0_gives_an_empty_command_line_for_a_bad_block(self):
-        for version, length in ((0x02, 3), (0x01, 126)):
+        for version, length in ((0x02, 3), (0x01, 124), (0x01, 125), (0x01, 126)):
             z, bank = self.machine()
             self.startup_block(bank, "one")
             bank[self.BLOCK] = version

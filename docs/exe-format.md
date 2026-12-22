@@ -107,9 +107,11 @@ The primary image loads at `0100h`; its BSS follows. The stack is `[stack_top-st
 
 ## Admission and loading
 
-The loader reads header/table into serialized cold scratch and validates magic/version/board, exact file size, primary bounds, zones, stack, segment rows and rounded page total. It then obtains a process slot/CWD and primary pages, constructs low syscall/view/NMI stubs and startup tail, copies primary payload and zeros BSS.
+The loader opens one source file for reading and retains the same object from metadata through the last payload read. EXEC uses the whole file. EXEC_EXTENT takes a byte base and positive length. The base must fit the physical file, length must fit the bytes remaining after base, and the exclusive end must fit the signed 32-bit seek range. For a bounded source, the EXE's file size field must equal that logical length. All EXE offsets start at the selected base. The loader validates every logical read before adding base to a physical seek. Neighboring file bytes can lie in a provider's read-ahead cache, while delivered payload remains inside the admitted extent.
 
-Segment allocations and payload/BSS copying follow primary loading. CODE descriptors are pinned after all payloads are loaded. A prepared CODE descriptor is not an active invocation; generated permanent veneers perform activation/return. ROMFS sources copy directly from ROM pages; other FILE providers receive bounded destination page lists. Source/provider/workspace lifetimes end before parent suspension.
+The loader reads the header and table into VFS scratch and validates identity, versions, board, exact logical size, primary bounds, zones, stack, segment rows and rounded page total. It then obtains a process slot/CWD and primary pages, constructs low syscall/view/NMI stubs and startup tail, copies primary payload and zeros BSS.
+
+Segment allocations and payload/BSS copying follow primary loading. CODE descriptors are pinned after all payloads are loaded. A prepared CODE descriptor is not an active invocation; generated permanent veneers perform activation/return. ROMFS sources copy directly from ROM pages; other FILE providers receive bounded destination page lists. The open source and borrowed workspace lifetimes end before parent suspension. Root launch uses a whole-file ROMFS executable entry.
 
 The four zone bytes passed to the primary-page constructor must be readable; NULL is not a supported production precondition. Raw tail bytes are copied verbatim within the startup limit and terminated in the zeroed startup region.
 

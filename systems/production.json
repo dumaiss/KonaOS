@@ -11,8 +11,8 @@
     "joy",
     "iocfat"
   ],
-  "boot": "/system/shell.exe",
-  "after_exit": "relaunch",
+  "boot": "/system/kview.exe",
+  "after_exit": "desktop",
   "store": [
     "shell.exe",
     "monitor.exe",
@@ -21,11 +21,7 @@
     "beat.exe",
     "mouse.exe",
     "joy.exe",
-    "xmem_selftest.exe",
-    "xmem_child.exe",
-    "xmem_far.exe",
-    "fs_selftest.exe",
-    "fs_child.exe"
+    "kview.exe"
   ],
   "cflags": []
 }

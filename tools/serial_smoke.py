@@ -127,8 +127,8 @@ def _fs_image_result(data):
             data.rfind(FS_IMAGE_MONITOR))
 
 
-# --- the production hardware exerciser -----------------------------------------
-# `hwtest` at the shell on the production image.  The console is the
+# --- the validation hardware exerciser -----------------------------------------
+# `hwtest` at the shell on the local validation image.  The console is the
 # local display route. Three ESC bytes transfer input to SERIAL and tee
 # output to it. The command then follows the shell echo on this lane.
 HW_RESCUE = b"\x1b" * 3
@@ -179,8 +179,8 @@ def _hwtest_result(data):
     return _hwtest_card(data) is not None
 
 
-# --- the serial production image's shell ---------------------------------
-# `make console-serial-selftest` builds the production driver set with the
+# --- the diagnostic console-serial image's shell ---------------------------------
+# `make console-serial-selftest` builds the diagnostic driver set with the
 # SERIAL console: the shell is the boot program there, so its prompt, the
 # typed lines and everything it prints are on this lane.  The session the
 # owner checklist uses is typed here; `hwtest` is the store's exerciser,
@@ -593,7 +593,7 @@ def main(argv):
               "is captured; with a writable card every outcome line and "
               "the fs-selftest: PASS verdict must appear")
     if args.mode == "shell":
-        print("serial_smoke: mode shell checks the serial production "
+        print("serial_smoke: mode shell checks the diagnostic console-serial "
               "image's shell (%s); power-cycle the board or press RESET "
               "now so the boot is captured; the tool waits for the prompt "
               "and then types 'pwd', 'ls /system', 'hwtest' and 'exit', "
@@ -604,7 +604,7 @@ def main(argv):
               "`pwd` name the root in use, and the exerciser reports the "
               "card state")
     if args.mode == "hwtest":
-        print("serial_smoke: mode hwtest checks the production image's "
+        print("serial_smoke: mode hwtest checks the local validation image's "
               "feature exerciser; power-cycle the board or press RESET "
               "now so the boot is captured; the tool then types 'hwtest' "
               "at the shell after requesting SERIAL input with three "
@@ -868,7 +868,7 @@ def _explain_wrong_image(mode, data):
     # Phase 3: Separate boot/command/stage/verdict omissions for the exerciser.
     elif mode == "hwtest":
         if b"PANIC" in data or any(m in data for m in DRIVER_FAILURES):
-            print("serial_smoke: hint: the production boot reported a "
+            print("serial_smoke: hint: the validation boot reported a "
                   "panic or an unbound console (see the marker above)",
                   file=sys.stderr)
         elif HW_FAIL in data or b" FAIL" in data:

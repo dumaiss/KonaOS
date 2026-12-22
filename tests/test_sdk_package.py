@@ -99,6 +99,7 @@ SDK_FILES = {
     "include/kos/key.h",
     "include/kos/keyboard.h",
     "include/kos/kres.h",
+    "include/kos/app.h",
     "include/kos/kres_konaos.h",
     "include/kos/timer.h",
     "include/kos/mouse.h",
@@ -133,6 +134,7 @@ SDK_FILES = {
     "include/kos/ui.h", "lib/libui.lib", "docs/ui-sdk.md",
     "lib/libgfx.lib",
     "lib/libkres.lib",
+    "lib/libapp.lib",
     "lib/libsnd.lib",
     "lib/crt0.rel",
     "tools/exepack.py",
@@ -143,7 +145,11 @@ SDK_FILES = {
     "tools/kimglz.py",
     "tools/pcmconv.py",
     "tools/exerun.py",
+    "tools/exerun-font.lua",
+    "tools/fontpack.py",
+    "tools/font_cp850_6x8.inc",
     "tools/kres",
+    "tools/apppack.py",
     "mk/kos.mk",
     "template/Makefile",
     "template/hello.c",
@@ -160,6 +166,9 @@ SDK_FILES = {
     "examples/tui_dialog.c",
     "examples/tui_mouse.c",
     "examples/gfx_mouse.c", "examples/ui_menu.c",
+    "examples/app/signal.c", "examples/app/icon.txt",
+    "examples/app/resources/ARENA.TXT", "examples/app/resources/NOTES.TXT",
+    "docs/app-sdk.md",
     "docs/sdk.md", "docs/tui-sdk.md", "docs/gfx-sdk.md",
     "docs/kres-sdk.md", "docs/kres-format.md",
 
@@ -299,7 +308,9 @@ class TestSdkPackage(unittest.TestCase):
         cls.version = _sdk_version()
         cls.tarball = os.path.join(BUILD, "kos-sdk-%s.tar.gz" % cls.version)
         result = subprocess.run(
-            ["make", "--no-print-directory", "KOS_JOBS=1", "all", "sdk"], cwd=ROOT,
+            ["make", "--no-print-directory", "KOS_JOBS=1", "image", "sdk",
+             "build/sys/user/exetest.exe", "build/sys/user/sndmanual.exe",
+             "build/sys/user/ztrmem.exe"], cwd=ROOT,
             env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
                  "HOME": os.environ.get("HOME", "/tmp")},
             text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -436,7 +447,7 @@ class TestSdkPackage(unittest.TestCase):
         not record when they were built."""
         for library in ("libcon.lib", "libkos.lib", "libtui.lib", "libtui_128x35.lib",
                         "libtui_widgets.lib", "libui.lib", "libgfx.lib",
-                        "libkres.lib", "libsnd.lib"):
+                        "libkres.lib", "libapp.lib", "libsnd.lib"):
             members = list(_ar_members(os.path.join(self.tree, "lib",
                                                     library)))
             self.assertGreater(len(members), 1, library)
@@ -467,7 +478,8 @@ class TestSdkPackage(unittest.TestCase):
             os.path.join(self.tree, "lib", "libkres.lib"),
             os.path.join(self.tree, "lib", "libsnd.lib"),
             os.path.join(self.tree, "lib", "crt0.rel"),
-            os.path.join(self.tree, "tools", "kres"))
+            os.path.join(self.tree, "tools", "kres"),
+            os.path.join(self.tree, "lib", "libapp.lib"))
         sdkpack.pack_tar(tree, again)
         # Same tree, same bytes: neither the member order nor the gzip
         # header carries anything of the build that produced them.
@@ -500,7 +512,7 @@ class TestSdkPackage(unittest.TestCase):
         """exepack, exemanifest, exeplace, ihx and exerun ship inside the
         SDK: they must import nothing but the Python 3 standard library
         (and each other)."""
-        local = {"exepack", "exemanifest", "exeplace", "ihx", "exerun"}
+        local = {"exepack", "exemanifest", "exeplace", "ihx", "exerun", "fontpack"}
         violations = []
         for name in sorted(local):
             source = _read(os.path.join(self.tree, "tools", "%s.py" % name))

@@ -91,12 +91,18 @@ static const uint8_t *cat_entry(kres_container *c, uint16_t index)
 				 cat_last, c->catalog_width) < 0) {
 		return (const uint8_t *)0;
 	}
-	/* The tail moves to the entry form's offsets (48 and up, past
-	 * every name byte the comparison reads). */
+	/* The packed tail holds the low little-endian bytes of each extent.
+	 * Restore their zero upper halves in the full-width entry. */
 	memcpy(tail, cat_last + names, CAT_TAIL);
 	cat_last[KRES_ENT_NAME_LENGTH] = tail[0];
-	kres_put32(cat_last + KRES_ENT_START, kres_get16(tail + 1));
-	kres_put32(cat_last + KRES_ENT_ALLOCATED, kres_get16(tail + 3));
+	cat_last[KRES_ENT_START] = tail[1];
+	cat_last[KRES_ENT_START + 1u] = tail[2];
+	cat_last[KRES_ENT_START + 2u] = 0u;
+	cat_last[KRES_ENT_START + 3u] = 0u;
+	cat_last[KRES_ENT_ALLOCATED] = tail[3];
+	cat_last[KRES_ENT_ALLOCATED + 1u] = tail[4];
+	cat_last[KRES_ENT_ALLOCATED + 2u] = 0u;
+	cat_last[KRES_ENT_ALLOCATED + 3u] = 0u;
 	memcpy(cat_last + KRES_ENT_USED, tail + 5, 4u);
 	cat_last_owner = c;
 	cat_last_index = index;

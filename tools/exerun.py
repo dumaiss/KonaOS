@@ -6,9 +6,8 @@ names, starts MAME's zephyr80 machine on the chosen KonaOS image with that
 folder as the card and the `konaos` plugin loaded, and hands the plugin a
 session: wait for the shell prompt on the console, type
 `/fs/<NAME>.EXE [args]`, and report the screen lines the program printed
-once the prompt returns.  Breakpoints by symbol (`--break`) need the
-debugger (`--mame-args -debug`) and are set in the symbol's own physical
-bank.
+once the prompt returns. Use a shell-first validation image for this
+workflow. Keep its matching map for separate debugger work.
 
 The emulator is a separate tool: this helper looks for it only when it
 runs, and names what is missing (the binary, the image, the plugin).  The
@@ -19,9 +18,9 @@ MAME binary; `--plugins` names another directory holding `konaos/`.
 
 Usage:
     exerun.py --exe build/user/NAME.exe --card DIR --rundir DIR
-              --mame MAME --flash IMAGE [--osmap MAP] [--map MAP]
+              --mame MAME --flash IMAGE
               [--plugins DIR] [--asset SRC[=NAME]]... [--args TEXT]
-              [--break SYMBOL]... [--mame-args TEXT] [--exit]
+              [--mame-args TEXT] [--exit]
               [--timeout SECONDS] [--prompt TEXT]
 
 Exit status: 0 when MAME ended normally (with --exit: when the program
@@ -35,6 +34,8 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+from fontpack import FontError, parse_font, verify
 
 # The 8.3 characters a card name may hold (FAT short names, upper case).
 NAME_CHARS = set("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$%&'()-@^_`{}~")
@@ -93,6 +94,37 @@ def staging(program, assets):
 
 BUNDLE_MAME = "mamepbitz"
 BUNDLE_FLASH = "konaos.bin"
+TOOLS = Path(__file__).resolve().parent
+FONT_NAME = "font_cp850_6x8.inc"
+FLASH_SIZE = 512 * 1024
+
+
+def console_font(flash, mame_args):
+    """Return the canonical glyph bytes when present in the selected Mk2 flash.
+
+    Keep caller flash and autoboot settings in control. Read the SDK font
+    asset or its in-tree source. An incompatible image leaves native plugin
+    decoding in control. A malformed font source raises RunError."""
+    caller_options = {argument.split("=", 1)[0].lstrip("-")
+                      for argument in mame_args if argument.startswith("-")}
+    if caller_options.intersection({"flash", "flash1", "noflash",
+                                    "autoboot_script", "script",
+                                    "autoboot_command", "ab",
+                                    "autoboot_delay"}):
+        return None
+    with flash.open("rb") as source:
+        image = source.read(FLASH_SIZE + 1)
+    if len(image) != FLASH_SIZE:
+        return None
+    asset = TOOLS / FONT_NAME
+    if not asset.is_file():
+        asset = TOOLS.parent / "drivers/v9958/assets" / FONT_NAME
+    try:
+        glyphs = parse_font(asset)
+        verify(glyphs, asset)
+    except (FontError, OSError) as exc:
+        raise RunError(str(exc)) from exc
+    return glyphs if glyphs in image else None
 
 
 def find_mame(mame):
@@ -151,15 +183,13 @@ def main(argv):
     shlex and process errors propagate. Emulator/plugin/ROM are external inputs;
     no hardware acceptance follows from this runner.
     Side effects:
-        Create card/rundir and overwrite staged 8.3 files and session; remove old
-        result.txt before launching. MAME owns cfg/nvram/state/snapshot/capture
-        outputs. No staged-file or session rollback/cleanup is attempted.
+        Create card/rundir and overwrite staged 8.3 files and session. Write
+        fallback glyph bytes when applicable. Remove old result.txt before
+        launch. MAME owns cfg/nvram/state/snapshot/capture outputs.
     Algorithm:
-        Validate staging and emulator/image/plugin prerequisites first. Explicit
-        OS maps must exist; a default OS map is optional unless breakpoints need
-        it. Program --map is only required as nonempty text for breakpoints, not
-        checked for existence/readability before staging or launch.
-        Copy files and construct absolute session paths and qualified breakpoints.
+        Validate staging and emulator/image/plugin prerequisites first.
+        Select optional console decoder compatibility for the exact flash.
+        Copy files and construct absolute session paths.
         Publish session, clear prior result, then launch synchronously with
         KONAOS_SESSION in a copied environment. Inspect exit/result only after
         subprocess completion; without --exit, normal MAME exit suffices.
@@ -187,11 +217,13 @@ def main(argv):
         flash_name = args.flash or (str(bundle / BUNDLE_FLASH) if bundle else "")
         if not flash_name:
             raise RunError("set KOS_FLASH to the KonaOS flash image to run (konaos.bin)")
-        flash = Path(flash_name)
+        flash = Path(flash_name).resolve()
         if not flash.is_file():
             raise RunError("the flash image %s is missing" % flash)
         mame = find_mame(args.mame or "mamepbitz")
         plugins = find_plugins(mame, args.plugins)
+        mame_args = shlex.split(args.mame_args)
+        glyphs = console_font(flash, mame_args)
         # Phase 2: Stage card files, then publish the plugin session.
         card = Path(args.card)
         card.mkdir(parents=True, exist_ok=True)
@@ -199,6 +231,9 @@ def main(argv):
             shutil.copyfile(source, card / name)
         rundir = Path(args.rundir)
         rundir.mkdir(parents=True, exist_ok=True)
+        font = rundir / "console-font.bin"
+        if glyphs is not None:
+            font.write_bytes(glyphs)
         command = "/fs/" + plan[0][1] + (" " + args.args if args.args else "")
         session = [("command", command), ("prompt", args.prompt), ("timeout", args.timeout),
                    ("capture", str((rundir / "console.txt").resolve())),
@@ -212,15 +247,24 @@ def main(argv):
     result = rundir / "result.txt"
     if result.exists():
         result.unlink()
-    cmd = [str(mame), "zephyr80", "-flash", str(flash.resolve()), "-carddir", str(card.resolve()),
+    cmd = [str(mame), "zephyr80", "-flash", str(flash), "-carddir", str(card.resolve()),
            "-pluginspath", str(plugins.resolve()), "-plugin", PLUGIN, "-skip_gameinfo",
            "-cfg_directory", str(rundir / "cfg"), "-nvram_directory", str(rundir / "nvram"),
            "-state_directory", str(rundir / "sta"), "-snapshot_directory", str(rundir / "snap")]
-    cmd += shlex.split(args.mame_args)
+    env = dict(os.environ)
+    session_path = str((rundir / "session").resolve())
+    if glyphs is not None:
+        # Defer the stock session until the adapter has installed the font reader.
+        cmd += ["-autoboot_script", str(TOOLS / "exerun-font.lua"), "-autoboot_delay", "0"]
+        env.pop("KONAOS_SESSION", None)
+        env["KONAOS_SDK_SESSION"] = session_path
+        env["KONAOS_CONSOLE_FONT"] = str(font.resolve())
+    else:
+        env["KONAOS_SESSION"] = session_path
+    cmd += mame_args
     print("exerun: staged %s in %s" % (", ".join(name for _, name in plan), card))
     print("exerun: %s" % " ".join(shlex.quote(c) for c in cmd))
     sys.stdout.flush()
-    env = dict(os.environ, KONAOS_SESSION=str((rundir / "session").resolve()))
     code = subprocess.run(cmd, env=env).returncode
     # Phase 4: Judge the completed process and, when requested, prompt return.
     status = result.read_text().splitlines() if result.exists() else []

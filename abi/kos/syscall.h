@@ -33,6 +33,10 @@
  * carry/primary-result rules are documented in this header. This is the current selector; it allocates no storage.
  */
 #define KOS_SYSCALL_EXEC          0x05u
+/** Execute the native image inside a checked byte extent of one source file. */
+#define KOS_SYSCALL_EXEC_EXTENT   0x14u
+/** Copy the running process’s canonical executable source path. */
+#define KOS_SYSCALL_EXEC_ORIGIN   0x15u
 /**
  * RST30 selector for reboot; syscall input/output blocks and
  * carry/primary-result rules are documented in this header. This is the current selector; it allocates no storage.
@@ -75,7 +79,7 @@ struct kos_exit_args {
 
 /**
  * Eight-byte low-window borrowed path/length and raw tail/length. Tail0
- * ignores pointer, otherwise<=125; path1..127. Kernel validates
+ * ignores pointer, otherwise at most 123 bytes; path is 1..127 bytes. Kernel validates
  * geometry, prepares child and resumes parent synchronously after exit; no
  * child handle ownership in this record. SDCC layout is packed without
  * inserted field padding; multibyte fields are little-endian. Size/offset assertions pin layout where present. This record owns no allocation.
@@ -85,6 +89,30 @@ struct kos_exec_args {
 	uint16_t length;
 	uint16_t args;        /* raw tail bytes, or 0 when args_length is 0 */
 	uint16_t args_length; /* 0..KOS_STARTUP_TAIL_MAX                     */
+};
+
+/**
+ * Sixteen-byte EXEC_EXTENT request. The first eight bytes use the EXEC path
+ * and tail layout. Base and length select a positive byte range in the open
+ * source with exclusive end <= 7FFFFFFFh. All words are little-endian.
+ * Carry and the complete child status follow EXEC.
+ */
+struct kos_exec_extent_args {
+	struct kos_exec_args exec;
+	uint32_t base;
+	uint32_t length;
+};
+
+/**
+ * Four-byte EXEC_ORIGIN request. Borrow the writable buffer in the current
+ * working mapping. Capacity includes the terminating NUL. With carry clear,
+ * HL is the path byte count excluding NUL. EINVAL covers an invalid logical
+ * buffer or insufficient capacity, EFAULT invalid backing, and ENOENT absent
+ * origin. Refusal leaves the buffer unchanged.
+ */
+struct kos_exec_origin_args {
+	uint16_t buffer;
+	uint16_t capacity;
 };
 
 /** SYS_REBOOT attempts IOC controller reset. Missing IOC is ENODEV,
@@ -120,6 +148,12 @@ _Static_assert(sizeof(struct kos_exit_args) == 2,
 	       "exit argument block must be 2 packed bytes");
 _Static_assert(sizeof(struct kos_exec_args) == 8,
 	       "exec argument block must be 8 packed bytes");
+_Static_assert(sizeof(struct kos_exec_extent_args) == 16 &&
+	       __builtin_offsetof(struct kos_exec_extent_args, base) == 8 &&
+	       __builtin_offsetof(struct kos_exec_extent_args, length) == 12,
+	       "extent follows the unmodified eight-byte EXEC prefix");
+_Static_assert(sizeof(struct kos_exec_origin_args) == 4,
+	       "origin argument block must be four packed bytes");
 _Static_assert(sizeof(struct kos_notify_args) == 6,
 	       "notify argument block must be 6 packed bytes");
 _Static_assert(__builtin_offsetof(struct kos_notify_args, handler) == 2,

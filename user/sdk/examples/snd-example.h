@@ -35,11 +35,14 @@ static void snd_example_end(void)
 		(void)unbind((uint8_t)snd_example_timer);
 	}
 }
+#ifndef SND_EXAMPLE_SERVICE
+#define SND_EXAMPLE_SERVICE snd_service
+#endif
 static void snd_example_wait(uint16_t ticks)
 {
 	uint16_t start = snd_example_ticks;
 	while ((uint16_t)(snd_example_ticks - start) < ticks) {
-		(void)snd_service();
+		(void)SND_EXAMPLE_SERVICE();
 		idle();
 	}
 }

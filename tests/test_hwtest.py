@@ -1,6 +1,6 @@
 """Hardware exerciser static contract.
 
-The production store carries a feature exerciser (`/system/hwtest.exe`)
+The validation store carries a feature exerciser (`/system/hwtest.exe`)
 and the outcome programs it runs, and the monitor gains the command that
 starts it.  `test_hwtest_sim.py` replays the outcomes in the simulator;
 this module pins what a replay cannot see: the runner's source surface,
@@ -29,11 +29,11 @@ MONITOR = os.path.join(ROOT, "user", "monitor", "monitor.c")
 MONITOR_EXEC = os.path.join(ROOT, "user", "monitor", "monitor_exec.c")
 MONITOR_HDR = os.path.join(ROOT, "user", "monitor", "monitor.h")
 MAKEFILE = os.path.join(ROOT, "Makefile")
-SYSTEM = os.path.join(ROOT, "systems", "production.json")
+SYSTEM = os.path.join(ROOT, "systems", "validation.json")
 SMOKE = os.path.join(ROOT, "tools", "serial_smoke.py")
 MEMORY_INC = os.path.join(ROOT, "platform", "zephyr80", "private",
                           "memory.inc")
-STORE = os.path.join(ROOT, "build", "sys", "recovery.romfs")
+STORE = os.path.join(ROOT, "build-validation", "sys", "recovery.romfs")
 
 # The store's program set: the launcher plus the exerciser and the images
 # its stages run (the xmem family, the far program, the filesystem family
@@ -289,8 +289,8 @@ class TestMonitorExecCommand(unittest.TestCase):
         self.assertIn("if (mon_lane_byte != 0u)", text)
 
 
-class TestProductionStore(unittest.TestCase):
-    """The exerciser ships in the production store (no special flash)."""
+class TestValidationStore(unittest.TestCase):
+    """The complete exerciser ships in the validation store."""
 
     def store(self):
         return json.loads(read(SYSTEM))["store"]
@@ -320,20 +320,20 @@ class TestBuildWiring(unittest.TestCase):
         makefile = read(MAKEFILE)
         self.assertIn("exe_program,hwtest,tests/hwtest", makefile)
         self.assertIn("hwtest.c,STACK=256,STAGE=1", makefile)
-        # Production packs it and the programs its stages run: each is
+        # Validation packs it and the programs its stages run: each is
         # one exe_program line and one store entry.
         system = json.loads(read(SYSTEM))
         for name in STORE_PROGRAMS:
             self.assertIn(name, system["store"])
         # The `hwtest` line needs the EXE on the store, not a boot
-        # program: production boots the shell, which finds it in /system.
+        # program: validation boots the shell, which finds it in /system.
         system = json.loads(read(SYSTEM))
         self.assertEqual(system["boot"], "/system/shell.exe")
         self.assertIn("hwtest.exe", system["store"])
 
 
 class TestSmokeMode(unittest.TestCase):
-    """`make smoke-hardware-hwtest` drives the production lane."""
+    """`make smoke-hardware-hwtest` drives the validation lane."""
 
     def test_the_mode_sends_the_command_and_checks_the_transcript(self):
         text = read(SMOKE)

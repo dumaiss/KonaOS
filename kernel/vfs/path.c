@@ -15,10 +15,9 @@
  * Normalize borrowed NUL-terminated path against absolute canonical base into
  * distinct writable out. Preserve case, collapse separators/dot, clamp parent
  * at root. Return 0 or EINVAL for tested null/base/path/component/capacity
- * refusals; partial output remains. out must not overlap base or path. Caller
- * provides capacity for separator and NUL: component guard counts one byte
- * although nonroot append uses two, so it does not reject every one-byte-short
- * buffer. Serialized caller workspace owns lifetime; no allocation.
+ * refusals; partial output remains. out must not overlap base or path.
+ * Capacity includes the inter-component separator and terminating NUL.
+ * Serialized caller workspace owns lifetime; no allocation.
  *
  * Implementation walkthrough:
  * 1. Validate pointers/base and seed output from root or distinct canonical
@@ -120,7 +119,8 @@ int vfs_path_normalize_at(const char *base, const char *path, char *out,
 			}
 			continue; /* at the root, `..` clamps to `/` */
 		}
-		if ((uint32_t)olen + (uint32_t)clen + 1u > (uint32_t)out_size) {
+		/* The previous terminator fits; leave room for it after appending. */
+		if (clen >= out_size - olen - (olen > 1u ? 1u : 0u)) {
 			return -KOS_EINVAL;
 		}
 		if (olen > 1u) {

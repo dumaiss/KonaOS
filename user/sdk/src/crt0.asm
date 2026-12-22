@@ -58,7 +58,7 @@ kos_entry::
 	jr	nz,003$
 	inc	hl
 	ld	a,(hl)
-	cp	#126			; > KOS_STARTUP_TAIL_MAX (125)
+	cp	#124			; > KOS_STARTUP_TAIL_MAX (123)
 	jr	nc,003$
 	inc	hl
 	; Copy tail_length bytes (B) from the block to the program buffer,
@@ -135,6 +135,6 @@ kos_entry::
 _kos_tail::
 	.ds	2
 _kos_tail_buffer::
-	.ds	127			; KOS_STARTUP_TAIL_MAX + 1
+	.ds	124			; KOS_STARTUP_TAIL_MAX + 1
 _kos_argv::
 	.ds	32

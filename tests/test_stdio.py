@@ -263,6 +263,7 @@ int bind(const char *path, unsigned int flags, unsigned char *type)
 	return -KOS_ENODEV;
 }
 int unbind(unsigned char handle) { (void)handle; return -KOS_EINVAL; }
+uint8_t con_pause;
 int console_start(void) { return -KOS_ENODEV; }
 int con_send(const uint8_t *p, uint16_t n)
 {

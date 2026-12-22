@@ -75,8 +75,9 @@ SYSTEM_FIELDS = ("schema", "name", "drivers", "boot", "after_exit",
 
 # What the launcher does after the boot program exits normally.  Every
 # image states it: `monitor` ends an acceptance image at the monitor after
-# one run, `relaunch` is the production contract.
-AFTER_EXIT_CHOICES = ("relaunch", "monitor")
+# one run, `relaunch` restarts the configured root, and `desktop` falls
+# back to a shell until an explicit restart.
+AFTER_EXIT_CHOICES = ("relaunch", "monitor", "desktop")
 MONITOR_NAME = "monitor.exe"
 
 MANIFEST_ENTRY_SIZE = modpack.MANIFEST_ENTRY_SIZE
@@ -395,23 +396,25 @@ def validate_boot(program, store_files, system_name, missing=()):
 
 
 def validate_after_exit(system, store_files, system_name):
-    """Require monitor.exe EXE in store_files when system after_exit is monitor.
+    """Reject inconsistent generated boot and recovery settings.
 
-    Return None for other policy or valid monitor entry; otherwise raise
-    SystemError using system_name. Inputs are borrowed and unchanged; boot
-    program admission is separate."""
-    if system["after_exit"] != "monitor":
+    The desktop's recovery paths must resolve to executable store entries
+    and its first input must be local. Monitor fixtures may omit their main
+    program, but always require the monitor. Borrow all inputs unchanged.
+    """
+    policy = system["after_exit"]
+    if policy == "relaunch":
         return
-    for entry in store_files:
-        if entry["name"] == MONITOR_NAME:
-            if entry["type"] != "EXE":
-                raise SystemError(
-                    "%s: after_exit monitor, but %s is a %s in the store"
-                    % (system_name, MONITOR_NAME, entry["type"]))
-            return
-    raise SystemError(
-        "%s: after_exit monitor, but %s is not in the system's store"
-        % (system_name, MONITOR_NAME))
+    if policy == "desktop":
+        if system["boot"] != "/system/kview.exe":
+            raise SystemError(f"{system_name}: desktop requires /system/kview.exe")
+        ids = {os.path.basename(driver) for driver in system["drivers"]}
+        if not {"v9958", "hid"} <= ids or any(
+                "KOS_SERIAL_STDIO" in flag for flag in system["cflags"]):
+            raise SystemError(f"{system_name}: desktop requires local video and keyboard")
+        validate_boot(system["boot"], store_files, system_name, missing=set())
+        validate_boot("/system/shell.exe", store_files, system_name, missing=set())
+    validate_boot("/system/monitor.exe", store_files, system_name, missing=set())
 
 
 # --------------------------------------------------------------------------

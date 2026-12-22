@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""shell session replay: the production image and a card.
+"""Shell sessions through the console lane with a card in the drive.
 
-The shell is an application, and it is the production image's boot
-program: the replays type their sessions at its prompt through the
-console lane, with a card in the drive.
+Use the production recovery shell except in the first script, which runs
+the validation image's exerciser and child program.
 
 The first session (`test_one_scripted_session`) covers the loop and the
 shell's own built-ins:
@@ -57,7 +56,7 @@ sys.path.insert(0, os.path.join(ROOT, "tools"))
 import romfspack  # noqa: E402
 from replay import STEP_LIMIT  # noqa: E402
 from test_hwtest_sim import (CHUNK, KEEP_CONTENT, KEEP_NAME,  # noqa: E402
-                             STEP_BUDGET, HwtestReplay)
+                             STEP_BUDGET, HwtestReplay, ValidationReplay)
 
 STORE_ROMFS = os.path.join(ROOT, "build", "sys", "recovery.romfs")
 
@@ -116,7 +115,7 @@ SESSION = (
     ("path", "/system\n/> ", "/> ", False),
     ("help",
      "built-ins: cd pwd echo path help exit reboot ls cat stat cp mv rm "
-     "mkdir rmdir\n/> ", "/> ", False),
+     "mkdir rmdir\ndesktop  restart KView from the local root shell\n/> ", "/> ", False),
     ("pwd x", "usage: pwd\n/> ", "/> ", False),
     ("cd /nope", "cd: /nope: not found\n/> ", "/> ", False),
     ("nosuchcmd", "nosuchcmd: command not found\n/> ", "/> ", False),
@@ -182,7 +181,7 @@ def file_session():
 LOGO_ROW_ADDRESSES = frozenset((10 + row) * 256 + 4 for row in range(46))
 
 class ShellSession(HwtestReplay):
-    """The production image, the shell at boot and the emulated card."""
+    """Production recovery shell with an emulated card."""
 
     def send(self, z, line, marker, limit=STEP_LIMIT):
         """Type one line and return the fresh visible output.
@@ -199,16 +198,12 @@ class ShellSession(HwtestReplay):
     def send_long(self, z, line, marker, budget=STEP_BUDGET):
         """Type one line whose child runs for tens of millions of steps.
 
-        The model is decoded once per chunk (the replay helpers decode it
-        once per step, which costs more than the emulation itself at this
-        length), exactly as the exerciser replay does."""
+        Keep the exerciser replay’s chunk size and decode once per chunk."""
         start = len("".join(z.glyphs))
         z.hid.hid_queue.extend(line.encode("ascii") + b"\r")
         steps = 0
         while steps < budget:
-            for _ in range(CHUNK):
-                self.feed(z)
-                z.step()
+            self.drive(z, CHUNK)
             steps += CHUNK
             self.pump(z)
             if marker in "".join(z.glyphs)[start:]:
@@ -241,6 +236,8 @@ class ShellSession(HwtestReplay):
                              "logo row %d" % row)
 
     def test_one_scripted_session(self):
+        # Only this script runs hwtest and fs_child from the full store.
+        self.load_image(ValidationReplay.IMAGE_SUBDIR)
         z = self.start(card=True, extra_files={SUB_NAME: SUB_CONTENT})
         peer = z.ioc_peer
 
@@ -253,7 +250,7 @@ class ShellSession(HwtestReplay):
                           "%r: %r" % (line, fresh[-160:]))
 
         # The launcher reported the boot program's status and started it
-        # again (the production policy).
+        # again (the validation policy).
         trace = self.trace(z)
         self.assertIn(SHELL_EXIT % 3, bytes(z.sio_tx))
         self.assertEqual(bytes(z.sio_tx).count(b"boot: "), 1)
@@ -419,7 +416,7 @@ class ShellSession(HwtestReplay):
                             set(peer.fs2_dirs))
 
         # The launcher reported the boot program's status and started it
-        # again (the production policy).
+        # again (the production recovery policy).
         trace = self.trace(z)
         self.assertIn(SHELL_EXIT % 0, bytes(z.sio_tx))
         self.assertEqual(bytes(z.sio_tx).count(b"boot: "), 1)

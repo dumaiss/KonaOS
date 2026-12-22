@@ -4,7 +4,7 @@
 
 This explains the reset image, SRAM initialization and managed boot lifecycle. [Memory](memory.md) owns page/DAT/stack geometry; [ROMFS](romfs-format.md) owns recovery bytes. Boot uses physical 8 KiB pages throughout.
 
-Boot is a succession of execution environments, each of which establishes the conditions needed by the next. It begins on a bare processor, without the ordinary facilities of an operating system: there is no allocator, process context, usable syscall interface, driver registry or filesystem. By the time the shell begins execution, those facilities must exist and agree on the ownership and visibility of memory.
+Boot is a succession of execution environments, each of which establishes the conditions needed by the next. It begins on a bare processor, without the ordinary facilities of an operating system: there is no allocator, process context, usable syscall interface, driver registry or filesystem. By the time the first program begins execution, those facilities must exist and agree on the ownership and visibility of memory.
 
 Two dependencies determine the sequence. First, the bootstrap must establish writable memory without relying on a stack in that memory. Second, the nucleus must load its device drivers before it can rely on external storage. The first problem is solved by the stackless ROM bootstrap and the second by carrying a recovery filesystem in ROM. The resulting system can initialize its own software environment even when the SD card is absent.
 
@@ -84,11 +84,11 @@ The packer checks the store's outer size and placement; [romfspack.py](../tools/
 
 ### Why the recovery store stays in ROM
 
-The coffee-series machines aim for the familiar home-computer experience: turn the machine on and get a prompt, much like a CoCo or C64. Reaching the KonaOS shell should not depend on preparing a boot disk, inserting an SD card or keeping a writable filesystem in working order. ROM therefore carries the drivers and programs needed to bring up the configured system. External storage adds applications and user files; it is not a prerequisite for reaching the prompt.
+Reaching the KonaOS desktop or recovery shell should not depend on preparing a boot disk, inserting an SD card or keeping a writable filesystem in working order. ROM therefore carries the drivers and programs needed to bring up the configured system. External storage adds applications and user files; it is not a prerequisite for reaching the prompt.
 
 This also solves a practical dependency: the nucleus needs the IOC and filesystem drivers before it can read files from the card. Keeping those drivers in ROM lets the machine start even when the card is missing or unreadable. The monitor and shell remain available to help investigate storage problems.
 
-Keeping files in ROM does not mean copying the whole store into SRAM at reset. The bootstrap copies the declared nucleus, movable CODE and common images because they need to run there. ROMFS files stay in ROM and are read through the memory windows as needed. Required drivers load during startup; the shell loads when the launcher starts it; other programs load when requested. This gives the machine a self-contained route to the prompt without spending SRAM on copies of every stored file.
+Keeping files in ROM does not mean copying the whole store into SRAM at reset. The bootstrap copies the declared nucleus, movable CODE and common images because they need to run there. ROMFS files stay in ROM and are read through the memory windows as needed. Required drivers load during startup. The launcher loads the selected root, and other programs load on request. This gives the machine a self-contained route to the prompt without spending SRAM on copies of every stored file.
 
 The [ROMFS specification](romfs-format.md) describes the format and the [memory chapter](memory.md) explains how physical source pages become visible for copying.
 
@@ -100,7 +100,13 @@ Runtime initialization copies initialized fixed data and zeros the fixed and mov
 
 Before services run, boot preparation checks the final DAT mirrors and reserves the image pages. It initializes the prepared views and manager metadata and publishes readiness as the last store. Refusal returns to the common startup diagnostic with IRQs still masked. If it occurs after allocator reservation, startup stops with ownership initialized and service readiness clear. After this boundary, kernel initialization establishes events and the idle RT vector and enables the IRQ executive. VFS validates the recovery store; the loader resolves `drivers.man`, installs the linked driver metadata and invokes required boot and init entries.
 
-Production launches `/system/shell.exe`. The launcher attempts console reset before each launch. A program-load failure selects `/system/monitor.exe`; failure to load the fallback halts. After a successful fallback exit the configured program is retried. The configured after-exit policy controls normal relaunch/monitor selection.
+Local production starts `/system/kview.exe` directly from ROM. With no card, open System for the built-in programs. Open `shell.exe` there for a child shell. Type `exit` to return to that desktop.
+
+**To boot the recovery shell**, hold Escape through reset and release it when the prompt appears. The launcher samples the translated keyboard queue once, before the first launch. A leading Escape followed by an empty queue or eight consecutive Escape bytes selects the shell. Other bytes within that sample, including a queued arrow-key continuation, select KView. The probe consumes the sampled bytes. It cannot read physical key state. An absent keyboard endpoint, an empty first read or a visible call error leaves the desktop selected. HID may report a transport failure as an empty queue. The three-Escape serial rescue sequence belongs to a running terminal and is separate from this local gesture.
+
+**To switch roots**, press Escape in KView outside a menu or capture. All desktop exits, including startup errors and load refusals, start a fresh `/system/shell.exe`. The shell uses `/fs` when present and falls back to `/system`. Type `desktop` with no arguments to retire this shell and start a fresh desktop. Ordinary root shell exits start another shell. Running `kview.exe` as a command instead starts a child and keeps its parent suspended.
+
+If the root shell cannot load or initialize, the launcher tries `/system/monitor.exe`. Quit with `q` to retry the shell. Failure to load the monitor or a nonzero monitor result stops the machine with interrupts disabled. No failure automatically retries KView. The serial production image starts a shell and follows the same shell and monitor recovery rules, with no desktop command available. Early serial diagnostics distinguish a load refusal (`failed`) from a completed result (`exit`).
 
 When the shell launches a child, the synchronous VFS preparation call ends
 before the process gate saves the parent's continuation. The saved frame
@@ -162,18 +168,18 @@ sequenceDiagram
     Drivers-->>Kernel: Return
     loop Each boot-program launch cycle
         Kernel->>Drivers: Bind root standard channels
-        Kernel->>App: Load selected EXE (initially shell)
+        Kernel->>App: Load selected root EXE
         alt Program loads
-            Note over App: Shell prompt or selected program
+            Note over App: Desktop, shell or selected program
             App-->>Kernel: Exit
             Kernel->>Kernel: Select next program using after-exit policy
         else Load fails
-            Kernel->>Kernel: Select monitor fallback, or halt if fallback fails
+            Kernel->>Kernel: Select recovery shell or monitor, halt on monitor failure
         end
     end
 ```
 
-This arrangement separates recovery and launch policy from the implementation of the kernel. A replacement boot program can be selected by the system description without becoming part of the stackless reset code. A load failure is likewise a launcher-level event: the system may still possess a functioning nucleus and driver set and can attempt the monitor instead.
+This arrangement separates recovery and launch policy from the implementation of the kernel. A replacement boot program can be selected by the system description without becoming part of the stackless reset code. A load failure is likewise a launcher-level event: the system may still possess a functioning nucleus and driver set and can attempt the next configured recovery program.
 
 ### What to inspect at each boundary
 
@@ -208,7 +214,7 @@ Several paths can bring the prompt back, but they do different work.
 | Power-on (cold boot) | The CPU starts in pass-mode ROM; bootstrap copies the SRAM images and the nucleus loads its drivers. | Each driver programs its device during initialization. |
 | IOC-requested reboot (warm hardware reset) | The controller resets the CPU into the same ROM bootstrap without a power cycle. The SRAM images and nucleus are initialized again. | Driver initialization sets up the devices again; it must not assume that every peripheral register or VRAM byte has returned to a power-on value. |
 | Application exits to its parent | The nucleus and drivers keep running; the saved parent, usually the shell, resumes. | The parent reattaches to a healthy terminal or prepares a fresh prompt after display displacement. |
-| Boot program exits and the launcher starts another cycle | A new shell or monitor process starts, while the nucleus and drivers keep running. | Handle cleanup runs on exit. The new root opens a fresh SDK session. |
+| Boot program exits and the launcher starts another cycle | A fresh desktop, shell or monitor starts, while the nucleus and drivers keep running. | Handle cleanup runs on exit. The new root opens a fresh SDK session. |
 
 A cooperating text child yields its drawing handle while a guard preserves
 the display. The parent validates the returned terminal state before it

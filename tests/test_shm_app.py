@@ -223,14 +223,14 @@ class TestShmIntegratedApps(unittest.TestCase):
             for inc in re.findall(r'#\s*include\s+"([^"]+)"', path.read_text()):
                 self.assertNotIn('abi/', inc)
                 self.assertNotIn('internal', inc)
-        for name, zone, ship_map in (
-            ('shmshell', 4, ROOT / 'build/sys/user/shell/shell.map'),
-            ('shmsdb', 5, ROOT / 'UserSoftware/SDBench/build/user/sdbench/sdbench.map'),
+        for name, zone, segs, ship_map in (
+            ('shmshell', 4, 3, ROOT / 'build/sys/user/shell/shell.map'),
+            ('shmsdb', 5, 0, ROOT / 'UserSoftware/SDBench/build/user/sdbench/sdbench.map'),
         ):
             hdr = self.reports[name]['header']
             self.assertEqual(hdr['stack_size'], 512)
             self.assertEqual(hdr['stack_top'], 0xE000)
-            self.assertEqual(hdr['segment_count'], 0)
+            self.assertEqual(hdr['segment_count'], segs)
             if ship_map.is_file():
                 self.assertEqual(self.syms[name]['l__KOS_SDK_DATA'],
                                  read_symbols(ship_map)['l__KOS_SDK_DATA'])

@@ -1,5 +1,5 @@
 """Hardware exerciser acceptance replay: the
-production image, with a card and without one.
+validation image, with a card and without one.
 
 Both replays type the owner's line - `hwtest` - at the shell, which is
 the boot program, once with a card and once with the drive empty.  Each
@@ -20,7 +20,7 @@ program loads and reports from the card medium, and the FS2 request log
 proves the provider read it there.
 
 The programs' individual checks are pinned by the xmem, filesystem,
-namespace and exerciser suites; this module is the production outcome
+namespace and exerciser suites; this module is the validation outcome
 replay `make check` runs, so it checks outcomes only.  It is the longest
 replay in the suite by far: the exerciser and its nested programs run
 for tens of millions of steps.
@@ -174,9 +174,7 @@ class HwtestReplay(ConsoleReplay, unittest.TestCase):
         start = len(z.sio_tx)
         steps = 0
         while steps < budget:
-            for _ in range(CHUNK):
-                self.feed(z)
-                z.step()
+            self.drive(z, CHUNK)
             steps += CHUNK
             fresh = bytes(z.sio_tx)[start:]
             if TERMINAL_SUMMARY.search(fresh) is not None or PANIC in fresh:
@@ -194,7 +192,7 @@ class HwtestReplay(ConsoleReplay, unittest.TestCase):
         lane, the stages' console transcripts and their nested execs are
         beside it, the card is as the run found it, and - when the clock
         reads were tapped - the rate probe's constant matches the loop
-        the replay ran.  Shared by the production image and the
+        the replay ran.  Shared by the validation image and the
         measurement image, whose run is the board check's host half."""
         peer = z.ioc_peer
 
@@ -238,7 +236,13 @@ class HwtestReplay(ConsoleReplay, unittest.TestCase):
                             TIMER_RATE_TSTATES // 10)
 
 
-class TestExerciserWithACard(HwtestReplay):
+class ValidationReplay(HwtestReplay):
+    """Select the full local test store for clients of its outcome EXEs."""
+
+    IMAGE_SUBDIR = "build-validation"
+
+
+class TestExerciserWithACard(ValidationReplay):
     """`hwtest` typed at the shell with the card in the drive."""
 
     def test_it_passes_and_leaves_the_card_as_it_found_it(self):
@@ -277,7 +281,7 @@ class TestExerciserOnTheMeasurementImage(HwtestReplay):
                          "a bulk receive overran its FIFO")
 
 
-class TestExerciserWithoutACard(HwtestReplay):
+class TestExerciserWithoutACard(ValidationReplay):
     """The same line with the drive empty: the absent-card branch."""
 
     def test_it_passes_with_the_absent_card_branch(self):
@@ -311,7 +315,7 @@ class TestExerciserWithoutACard(HwtestReplay):
         self.assertEqual(peer.fs2_dirs, {()})
 
 
-class TestMonitorRunsAStoreProgram(HwtestReplay):
+class TestMonitorRunsAStoreProgram(ValidationReplay):
     """`X` in the store's monitor runs a program and prints its status."""
 
     def test_it_reports_the_childs_exit_status_and_tail(self):
@@ -327,7 +331,7 @@ class TestMonitorRunsAStoreProgram(HwtestReplay):
         self.assertIn("exec: exit status 0x002A", trace)
 
 
-class TestTheShellRunsAProgramFromTheCard(HwtestReplay):
+class TestTheShellRunsAProgramFromTheCard(ValidationReplay):
     """The shell loads a program that lives on the card medium itself."""
 
     def test_it_reads_the_program_from_the_card(self):

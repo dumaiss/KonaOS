@@ -1,0 +1,89 @@
+/** Verify sealed APP structure through the existing KRES read adapter. */
+#include "internal.h"
+#include "kos/fs.h"
+#include "kres_internal.h"
+
+/** Borrow a checked catalog entry until the next cache access. */
+static int required(kres_container *c, const char *name, uint8_t length,
+		    const uint8_t **entry)
+{
+	uint16_t pos;
+	int rc = kres_search(c, name, length, &pos);
+
+	if (rc <= 0) return rc < 0 ? rc : -KRES_E_BAD;
+	*entry = kres_entry_at(c, pos, (uint8_t *)0);
+	return *entry ? 0 : -KOS_EIO;
+}
+
+/**
+ * Validate the already open APP and collect geometry in private storage.
+ * Catalog verification bounds every start and length before arithmetic.
+ */
+static int check(kres_container *c, struct app_extent *extent)
+{
+	const uint8_t *entry;
+	int rc;
+
+	if (!c->sealed || c->file_size != kres_record_offset(c->next_record))
+		return -KRES_E_BAD;
+	rc = required(c, "APPINFO", 7u, &entry);
+	if (rc < 0) return rc;
+	if (kres_get32(entry + KRES_ENT_START) != APP_INFO_RECORD ||
+	    kres_get32(entry + KRES_ENT_ALLOCATED) != 1u ||
+	    kres_get32(entry + KRES_ENT_USED) != APP_INFO_SIZE)
+		return -KRES_E_BAD;
+	rc = kres_read_records_at(c->io_ctx, APP_INFO_RECORD, kres_shared, 1u);
+	if (rc < 0) return rc;
+	if (rc != 1) return -KRES_E_BAD;
+	rc = app_preview_check(kres_shared);
+	if (rc < 0) return rc;
+	rc = required(c, "EXEC.Z80", 8u, &entry);
+	if (rc < 0) return rc;
+	extent->length = kres_get32(entry + KRES_ENT_USED);
+	if (!extent->length) return -KRES_E_BAD;
+	extent->base = kres_record_offset(kres_get32(entry + KRES_ENT_START));
+	return 0;
+}
+
+/**
+ * Validate the path before allowing the KRES adapter to copy it. Open
+ * into the final descriptor address and keep the first error on cleanup.
+ * Treat absence after opening as a changed backing source.
+ */
+int app_open_checked(kres_container *c, const char *path, struct app_extent *extent)
+{
+	uint8_t len = 0u;
+	uint8_t acquired;
+	int rc;
+
+	if (!path) return -KOS_EINVAL;
+	while (path[len]) {
+		if (len == KOS_PATH_MAX - 1u) return -KOS_EINVAL;
+		++len;
+	}
+	if (!len) return -KOS_EINVAL;
+	rc = kres_open_verified(c, path, &acquired);
+	if (!rc) {
+		rc = check(c, extent);
+		if (rc < 0) (void)kres_close_verified(c);
+	}
+	if (acquired && (rc == -KOS_ENOENT || rc == -KOS_ENODEV))
+		return -KOS_ESTALE;
+	return rc;
+}
+
+/** Publish a checked range only when APP admission and source close succeed. */
+int app_resolve(const char *path, struct app_extent *result)
+{
+	kres_container c;
+	struct app_extent extent;
+	int rc;
+
+	if (!result) return -KOS_EINVAL;
+	rc = app_open_checked(&c, path, &extent);
+	if (rc < 0) return rc;
+	rc = kres_close_verified(&c);
+	if (rc == -KOS_ENOENT || rc == -KOS_ENODEV) return -KOS_ESTALE;
+	if (!rc) *result = extent;
+	return rc;
+}

@@ -4,6 +4,9 @@
 #include "../con/terminal.h"
 
 uint8_t con_lost;
+/** Permanent across terminal remaps. Zero disarmed, one requested, two
+ * delivered. A failed send cancels before a caller can ignore its result. */
+uint8_t con_pause;
 
 /** Drop private rights after flushes and disarm the one-shot callback. */
 static int finish(void)

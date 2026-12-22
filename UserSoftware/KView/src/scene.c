@@ -63,18 +63,24 @@ int scene_busy(void)
     return gfx_pointer_shape2(glass,UI_OUTLINE,glass+32,UI_WHITE);
 }
 
-/** Only KView owns names and metadata. Each slot has two columns of
- * sixteen 128×9 labels, starting at y=336. The title and device art
- * occupy the non-visible tail of page zero. */
+/** Names and metadata stay visible while the scene or glyph code runs.
+ * Title and device art occupy the non-visible tail of page zero. */
 struct ui_windows desk;
 struct view view[2];
 struct ui_scroll thumb;
 uint8_t prior_row;
+uint8_t preview_next[2];
 const char *volume[2];
 static uint8_t mounted;
 static const struct ui_rect desktop = {0,11,512,212};
 static const struct gfx_text_style small = {UI_BLACK,UI_WHITE,0,GFX_FONT_4X6};
-#define SX(id,n) ((id)*256+(((n)&16)*8))
+/** Per-slot half-band. NONE marks a complete icon set, an empty interval
+ * invalidates every list strip. Card lists fit all 64 short names. Only
+ * System needs cyclic strips for its longer names. */
+static struct { uint8_t first, end; } labels[2];
+#define CARD_LIST 254
+#define CELL_X(id,n) ((id)*256+(((n)&48)*4))
+#define LIST_X(id,n) ((id)*256+(((n)&16)*8))
 #define SY(n) (336+((n)&15)*9)
 
 /** Reserve the record's otherwise unused byte for a private type tile.
@@ -82,10 +88,13 @@ static const struct gfx_text_style small = {UI_BLACK,UI_WHITE,0,GFX_FONT_4X6};
 static uint8_t kind(const struct kos_ns_entry *e)
 {
     const char *s;
-    if (e->flags & KOS_NS_ENTRY_CONTAINER) return 32;
-    if (e->name_length<5) return 0;
+    if (e->flags & KOS_NS_ENTRY_CONTAINER) return FOLDER_TILE;
+    if (e->name_length<5) return DOCUMENT_TILE;
     s=&e->name[e->name_length-5];
-    return s[0]=='.' && (s[1]|32)=='e' && (s[2]|32)=='x' && (s[3]|32)=='e' ? 64 : 0;
+    if (s[0]!='.') return DOCUMENT_TILE;
+    if ((s[1]|32)=='e' && (s[2]|32)=='x' && (s[3]|32)=='e') return EXE_TILE;
+    if ((s[1]|32)=='a' && (s[2]|32)=='p' && (s[3]|32)=='p') return APP_TILE;
+    return DOCUMENT_TILE;
 }
 
 /** Build small document, folder and application silhouettes, plus a
@@ -109,25 +118,79 @@ static int icons(void)
     return rc;
 }
 
+/** The first two white card pixels stay on the client. This leaves 16
+ * pixels for the marker and gap, then 48 for a complete 8.3 name. */
+static int list_tile(uint8_t id, uint8_t n, uint8_t card)
+{
+    const struct kos_ns_entry *e=&view[id].entries[n];
+    int x=card ? CELL_X(id,n)-2 : LIST_X(id,n), y=SY(n);
+    int rc=card ? 0 : gfx_fill_rect(x,y,128,9,UI_WHITE,GFX_OP_COPY);
+    if (!rc) rc=gfx_text(x+18,y+1,e->name,&small);
+    if (!rc) rc=gfx_fill_rect(x+4,y+1,10,6,UI_BLACK,GFX_OP_COPY);
+    if (!rc) rc=gfx_fill_rect(x+6,y+2,6,4,1+(e->reserved>>5),GFX_OP_COPY);
+    return rc;
+}
+
+/**
+ * Prepare a whole slot before any clipped copy.
+ *
+ * Implementation walkthrough:
+ * 1. Leave the separate zero-count status undisturbed.
+ * 2. For icons or a card listing, build all occupied columns once per mode.
+ * 3. Otherwise compare logical indices before reusing a cyclic slot.
+ *    Publish the interval only after every new strip has succeeded.
+ */
+static int prepare(uint8_t id)
+{
+    struct view *v=&view[id];
+    uint8_t n,end;
+    int rc=0;
+    /* Phase 1. No selection can refer to a status tile. */
+    if (!v->count) return 0;
+    if (v->icons || v->path[1]=='f') {
+        /* Phase 2. Names include the terminator. Dots use a separate tile. */
+        uint8_t tag=v->icons ? NONE : CARD_LIST;
+        if (labels[id].first==tag) return 0;
+        /* A card column holds 16 strips. Round up before clearing. */
+        rc=gfx_fill_rect(id*256,336,v->icons ? 256 : ((v->count+15u)/16)*64,
+                         144,UI_WHITE,GFX_OP_COPY);
+        for (n=0; !rc && n<v->count; ++n) {
+            const struct kos_ns_entry *e=v->entries+n;
+            if (!v->icons) rc=list_tile(id,n,1);
+            else rc=gfx_text_n(CELL_X(id,n),SY(n)+1,e->name,
+                          e->name_length>13 ? 9 : e->name_length-1,&small);
+        }
+        if (!rc) labels[id].first=tag;
+    } else {
+        /* Phase 3. Overlapping ranges share exactly their unchanged rows.
+         * A shift by 32 has no overlap even though the addresses repeat. */
+        end=v->first+v->rows;
+        if (end>v->count) end=v->count;
+        for (n=v->first; !rc && n<end; ++n)
+            if (n<labels[id].first || n>=labels[id].end) rc=list_tile(id,n,0);
+        if (!rc) {
+            labels[id].first=v->first;
+            labels[id].end=end;
+        }
+    }
+    return rc;
+}
+
 int scene_tiles(uint8_t id, const char *message)
 {
     static const struct gfx_text_style title={UI_BLACK,UI_WHITE,0,GFX_FONT_6X8};
     struct view *v=&view[id];
     const char *name=strrchr(v->path,'/')+1;
-    int x=id*72, y, rc=gfx_fill_rect(x,248,72,8,UI_WHITE,GFX_OP_COPY);
+    int x=id*72,rc=gfx_fill_rect(x,248,72,8,UI_WHITE,GFX_OP_COPY);
     uint8_t i;
+    labels[id].first=labels[id].end=0;
     if (!rc) rc=gfx_text(x+((36-3*strlen(name))&~1),248,name,&title);
-    if (!rc) rc=gfx_fill_rect(id*256,336,256,144,UI_WHITE,GFX_OP_COPY);
-    if (!rc && message) rc=gfx_text(id*256+4,337,message,&small);
-    for (i=0; !rc && i<v->count; ++i) {
-        struct kos_ns_entry *e=v->entries+i;
-        x=SX(id,i); y=SY(i)+1;
-        e->reserved=kind(e);
-        rc=gfx_text(x+18,y,e->name,&small);
-        if (!rc) rc=gfx_fill_rect(x+4,y,10,6,UI_BLACK,GFX_OP_COPY);
-        if (!rc) rc=gfx_fill_rect(x+6,y+1,6,4,1+(e->reserved>>5),GFX_OP_COPY);
+    if (message) {
+        if (!rc) rc=gfx_fill_rect(id*256,336,128,9,UI_WHITE,GFX_OP_COPY);
+        if (!rc) rc=gfx_text(id*256+4,337,message,&small);
     }
-    return rc;
+    for (i=0;i<v->count;++i) v->entries[i].reserved=kind(v->entries+i);
+    return rc ? rc : prepare(id);
 }
 
 /** Retain published names as compact tiles, skipping unavailable media. */
@@ -238,43 +301,38 @@ static void highlight(int x, int y, int w, uint8_t ink)
     fill(x+110,y,w-110,9,ink);
 }
 
-/**
- * Paint one visible icon or change an unobstructed selection.
- *
- * Implementation walkthrough:
- * 1. Locate the item relative to the first visible index.
- * 2. In the grid, copy the icon and label for a repaint or toggle only
- *    the label. Separate dots keep the complete list strip intact.
- * 3. In the list, replace the full row and its type marker directly.
- */
-static void item(uint8_t id, uint8_t n, uint8_t invert)
+void icon_cell(uint8_t id, uint8_t n, int *x, int *y)
 {
     const struct ui_rect *r=&desk.slot[id].bounds;
-    struct view *v=&view[id];
-    struct kos_ns_entry *e=v->entries+n;
-    /* Phase 1. The slot owns the index, geometry and cached strip. */
+    const struct view *v=&view[id];
     uint8_t i=n-v->first;
-    int x=r->left+2, y=r->top+12;
-    if (v->icons) {
-        /* Phase 2. Keep the label centered in its 60-pixel cell. */
-        while (i>=v->step) { i-=v->step; y+=27; }
-        x+=60*i+6;
-        if (!invert) {
-            tile(x+8,y+1,32,16,e->reserved,212);
-            tile(x,y+18,e->name_length>13 ? 36 : 48,9,SX(id,n)+18,SY(n));
-            if (e->name_length>13) tile(x+36,y+18,12,9,100,212);
-        }
-        if (invert || n==v->selected) fill(x,y+18,48,9,7);
-    } else {
-        /* Phase 3. The existing selection returns to white. */
-        static const struct gfx_text_style rev={UI_WHITE,UI_BLACK,0,GFX_FONT_4X6};
-        uint8_t back=n==v->selected ? 3 : 0;
-        y+=9*i;
-        fill(x,y,r->right-18-x,9,back);
-        if (!error) error=gfx_text(x+18,y+1,e->name,back ? &small : &rev);
-        fill(x+4,y+1,10,6,3-back);
-        fill(x+6,y+2,6,4,back ? 1+(e->reserved>>5) : 2-(e->reserved>>5));
+    *y=r->top+12;
+    while (i>=v->step) { i-=v->step; *y+=27; }
+    *x=r->left+8+60*i;
+}
+
+/** Draw one visible icon and label or invert an existing label. */
+static void icon(uint8_t id, uint8_t n, uint8_t invert)
+{
+    const struct view *v=&view[id];
+    const struct kos_ns_entry *e=v->entries+n;
+    int x,y;
+    icon_cell(id,n,&x,&y);
+    if (!invert) {
+        tile(x+8,y+1,32,16,e->reserved&~1,212);
+        tile(x,y+18,e->name_length>13 ? 36 : 48,9,CELL_X(id,n),SY(n));
+        if (e->name_length>13) tile(x+36,y+18,12,9,100,212);
     }
+    if (invert || n==v->selected) fill(x,y+18,48,9,7);
+}
+
+/** Change only existing row pixels so a posted preview stays intact. */
+static void selection(uint8_t id, uint8_t n, uint8_t ink)
+{
+    const struct ui_rect *r=&desk.slot[id].bounds;
+    if (view[id].icons) icon(id,n,1);
+    else highlight(r->left+2,r->top+12+9*(n-view[id].first),
+                   r->right-r->left-20,ink);
 }
 
 /**
@@ -289,6 +347,7 @@ static void paint(uint8_t id, const struct ui_rect *r, uint8_t chrome)
     const struct ui_rect *b=&desk.slot[id].bounds;
     struct view *v=&view[id];
     uint8_t i=v->first, end=i+capacity(v), n;
+    uint8_t card=labels[id].first==CARD_LIST;
     int x=b->left+2,y=b->top+12,w=b->right-18-x;
     /* Phase 1. A zero count always owns an explicit message tile. */
     clip=r;
@@ -298,20 +357,25 @@ static void paint(uint8_t id, const struct ui_rect *r, uint8_t chrome)
     /* Scrolling an unchanged list leaves the same unused area white.
      * Only the old highlight can extend beyond the opaque column. */
     if (!chrome && !v->icons) {
-        if (prior_row<v->rows) fill(x+66,y+9*prior_row,w-66,9,UI_WHITE);
+        if (prior_row<v->rows) {
+            if (card) fill(x,y+9*prior_row,2,9,UI_WHITE);
+            fill(x+66,y+9*prior_row,w-66,9,UI_WHITE);
+        }
     } else {
         n=!v->icons && w==144 && end-i==6 ? 66 : 0;
+        if (n && card) fill(x,y,2,54,UI_WHITE);
         fill(x+n,y,w-n,b->bottom-y-1,UI_WHITE);
     }
     if (!v->count) tile(x,y,128,9,id*256,336);
     /* Phase 2. Columns of strips let a single copy cover a whole list. */
     if (v->icons) {
-        while (i<end) item(id,i++,0);
+        while (i<end) icon(id,i++,0);
     } else {
         while (i<end) {
             n=16-(i&15);
             if (n>end-i) n=end-i;
-            tile(x,y+9*(i-v->first),v->path[1]=='f' ? 66 : 110,9*n,SX(id,i),SY(i));
+            if (card) tile(x+2,y+9*(i-v->first),64,9*n,CELL_X(id,i),SY(i));
+            else tile(x,y+9*(i-v->first),110,9*n,LIST_X(id,i),SY(i));
             i+=n;
         }
         /* Phase 3. Selection may intentionally be off screen. */
@@ -345,6 +409,7 @@ int scene_move(const struct ui_rect *old)
                         old->right-old->left,old->bottom-old->top);
     n=ui_exposed(parts,old,r);
     while (n) repair(&parts[--n]);
+    if (desk.slot[desk.front^1].open) preview_next[desk.front^1]=view[desk.front^1].first;
     return error;
 }
 
@@ -352,7 +417,9 @@ int scene_scroll(uint8_t id)
 {
     struct ui_rect r=desk.slot[id].bounds, parts[4];
     uint8_t n;
-    error=0;
+    error=prepare(id);
+    if (error) return error;
+    preview_next[id]=view[id].first;
     r.left+=2; r.right-=18; r.top+=12; --r.bottom;
     if (id==desk.front) {
         /* The thumb can start near the top of the next scan. Paint the
@@ -374,8 +441,8 @@ int scene_select(uint8_t n)
     clip=&desk.slot[id].bounds;
     if (n==v->selected) return 0;
     if (v->selected>=v->first && v->selected<v->first+capacity(v))
-        item(id,v->selected,1);
-    if (n!=NONE) item(id,n,1);
+        selection(id,v->selected,UI_WHITE);
+    if (n!=NONE) selection(id,n,UI_BLACK);
     v->selected=n;
     return error;
 }
@@ -383,7 +450,11 @@ int scene_select(uint8_t n)
 int scene_draw(void)
 {
     uint8_t back=desk.front^1;
+    preview_next[back]=desk.slot[back].open ? view[back].first : NONE;
+    preview_next[desk.front]=desk.slot[desk.front].open ? view[desk.front].first : NONE;
     error=0;
+    if (desk.slot[desk.front].open) error=prepare(desk.front);
+    if (error) return error;
     background(&desktop);
     if (desk.slot[back].open) paint(back,&desk.slot[back].bounds,1);
     if (desk.slot[desk.front].open) paint(desk.front,&desk.slot[desk.front].bounds,1);

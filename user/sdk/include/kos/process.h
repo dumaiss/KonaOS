@@ -79,7 +79,8 @@ _Static_assert(sizeof(struct kos_invitation) == KOS_EXEC_BYTES, "invitation exte
 /**
  * Low-level EXEC after the caller has finished output and yielded custody.
  * Same path, tail and status rules as run. No flush or policy. Borrow the
- * invitation for this call, or pass NULL for no invitation. The outbox is
+ * invitation for this call. NULL or version zero sends an empty record,
+ * including when forwarding a received non-invitation. The outbox is
  * cleared before returning even on refusal. Foreground only, no reentry.
  */
 int kos_exec_launch(const char *path, const char *args,
@@ -99,9 +100,54 @@ int kos_exec_launch(const char *path, const char *args,
  */
 int kos_exec_status(const char *path, const char *args, uint16_t *status);
 
+#define KOS_EXEC_PAUSE 1u
+
+/**
+ * Launch at most once under the foreground, mapping and custody rules of
+ * kos_exec_status. No flush or invitation. A pause asks a rebuilt console
+ * owner to retain its local output until Space then period at first close
+ * or exit. It cannot force a nonparticipant to wait. See console_close.
+ * @param[in] path Borrowed NUL-terminated path of 1..127 bytes.
+ * @param[in] args Optional borrowed raw tail of 0..123 bytes plus NUL.
+ * @param[out] status Required private word. Set only if the child ran.
+ * @param[in] flags Zero (ordinary launch) or KOS_EXEC_PAUSE.
+ * @return Zero with all 16 status bits, or a negative refusal with status
+ * unchanged. Invalid flags, lengths or required NULL arguments give
+ * -KOS_EINVAL. The outbox is cleared on every return.
+ */
+int kos_exec_options(const char *path, const char *args, uint16_t *status,
+                     uint8_t flags);
+
+/**
+ * Execute a native image inside a byte extent of one file. The path and tail
+ * follow kos_exec_status. The nonempty extent starts at base, and its
+ * exclusive end must fit the file and the signed 32-bit seek range.
+ * Caller finishes output and yields custody before calling. A nonzero-version
+ * invitation and KOS_EXEC_PAUSE are mutually exclusive. NULL and version-zero
+ * invitations are absent. Zero flags selects ordinary launch. The outbox
+ * is cleared on every return. The caller provides a valid writable status
+ * word. Return zero with all 16 status bits on completion, or negative errno
+ * with status unchanged. Foreground only. Borrowed pointers must remain
+ * accessible in the caller's mapping for this synchronous call.
+ */
+int kos_exec_extent(const char *path, const char *args, uint32_t base,
+		    uint32_t length, uint16_t *status,
+		    const struct kos_invitation *invitation, uint8_t flags);
+
+/**
+ * Copy the canonical source path of this process, independently of its CWD.
+ * Return its length excluding NUL. Supply room for length plus NUL, up to
+ * KOS_PATH_MAX bytes. The current working mapping must provide writable
+ * backing for the output. Errors leave the buffer unchanged. ENOENT means
+ * this process has no file origin. A later open can fail if media or the
+ * file changed. The path alone does not identify a same-path replacement.
+ */
+int kos_exec_origin(char *buffer, uint16_t capacity);
+
 /**
  * Consume the received invitation once into writable private storage.
- * Returns zero for an empty inbox or the received version. The client must
+ * Returns zero for any non-invitation, including a pause request, or the
+ * received version. Even version zero consumes all bytes. The client must
  * validate all fields and the actual live routes before using shared state.
  * Never call concurrently or from an event handler.
  */

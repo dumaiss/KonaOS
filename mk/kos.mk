@@ -98,7 +98,7 @@
 #   KOS_ASSETS=F[=N] .. files staged beside it, as their 8.3 name or as N
 #   KOS_MAME=PATH       the zephyr80 MAME binary (mamepbitz on PATH), or the
 #                       emulator bundle's directory, which also supplies the
-#                       image, the map and the plugin
+#                       flash image and the plugin
 #   KOS_FLASH=PATH      the KonaOS flash image (required without a bundle)
 #   KOS_CARD=DIR        the card folder ($(KOS_BUILD)/card)
 #   KOS_MAME_PLUGINS=DIR  the directory holding the konaos plugin (plugins/
@@ -149,12 +149,12 @@ KOS_RULES    ?= $(KOS_SDK_ROOT)/mk/kos.mk
 # also names the members that call through MEMBER's pointers, and no
 # other: a placed program may then pin MEMBER to a CODE segment, and
 # its callers go with it (sdk.md 3).  kres_catalog.rel's hooks are called
-# by kres_util.rel; kres_xmem.rel's span by kres_catalog.rel and its
+# by kres_util.rel and kres_entry.rel; kres_xmem.rel's span by kres_catalog.rel and its
 # window by kres_load.rel.
 KOS_POINTER_MEMBERS_tui  := tui_mouse.rel
 KOS_POINTER_MEMBERS_kres := kres_reader.rel kres_mut.rel kres_adapter.rel \
 	kres_adapter_mut.rel kres_cache_xmem.rel \
-	kres_catalog.rel@kres_util.rel kres_xmem.rel@kres_load.rel+kres_catalog.rel
+	kres_catalog.rel@kres_util.rel+kres_entry.rel kres_xmem.rel@kres_load.rel+kres_catalog.rel
 
 SDCC    ?= sdcc
 SDASZ80 ?= sdasz80
@@ -361,6 +361,6 @@ run:
 	$(KOS_PYTHON) $(KOS_TOOLS)/exerun.py --exe $(EXE_USER_ROOT)/$(KOS_RUN_NAME).exe \
 	    --card "$(KOS_CARD)" --rundir $(KOS_BUILD)/run \
 	    --mame "$(KOS_MAME)" --flash "$(KOS_FLASH)" \
-	    --plugins "$(KOS_MAME_PLUGINS)" --mame-args "$(KOS_MAME_ARGS)" \
-	    --args "$(KOS_RUN_ARGS)" $(foreach a,$(KOS_ASSETS),--asset '$(a)') $(if $(KOS_RUN_EXIT),--exit,)
+	    --plugins "$(KOS_MAME_PLUGINS)" --mame-args="$(KOS_MAME_ARGS)" \
+	    --args="$(KOS_RUN_ARGS)" $(foreach a,$(KOS_ASSETS),--asset '$(a)') $(if $(KOS_RUN_EXIT),--exit,)
 .DEFAULT_GOAL := $(kos_default_goal)

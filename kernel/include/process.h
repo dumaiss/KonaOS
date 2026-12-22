@@ -142,22 +142,19 @@ struct process_child {
  */
 int process_exec(const char *path, uint16_t *status);
 
+struct process_extent;
+
 /**
- * Prepare a SUSPENDED child from a borrowed NUL-terminated VFS path. Validate
- * tail length/null outputs, bind and inspect FILE metadata before reserving
- * child resources. parent_pid is a valid process id or PROCESS_KERNEL_PARENT.
- * args_length is 0..KOS_STARTUP_TAIL_MAX; args is ignored at zero, otherwise
- * a caller-prevalidated current-map buffer. Copy the tail verbatim and append
- * NUL in child startup block at 0080h. Loader scratch lives in the loader DATA placement
- * rather than placing buffers larger than 32 bytes on the SYS_EXEC common
- * gate stack; preparation fully returns before launch. Return negative
- * provider/allocation error or granular EXE_EXEC_ERR_*; child is written only
- * on complete success. Normal failure paths unbind source and roll back
- * allocated slot; an unexpected missing handle after bind returns EINVAL
- * without explicit unbind. No RUNNING publication occurs here.
+ * Prepare a suspended child from a borrowed canonical path. Hold the PATH
+ * workspace through return when the path lives there. NULL extent selects
+ * the whole file; a nonnull request carries explicit byte coordinates.
+ * The tail must already be validated in the caller's working mapping.
+ * Publish child only on success. The source object is released on return,
+ * and failure unwinds any partial child before returning the refusal.
  */
 int process_prepare(const char *path, uint8_t parent_pid, uint16_t args,
-		    uint16_t args_length, struct process_child *child);
+		    uint16_t args_length, struct process_child *child,
+		    const struct process_extent *extent);
 
 #if KOS_TARGET_TEST_BUILD
 /* TEST-ONLY HOOK: a program whose bytes are in ROM, from `offset`

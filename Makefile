@@ -47,7 +47,12 @@ BUILD := build/sys
 # Every image is a system file, so `make SYSTEM=fs` builds the filesystem
 # image in place and the image targets at the bottom are one line each.
 SYSTEM       ?= production
+# The instrumented driver link uses production placement. Its exerciser
+# needs validation's shell and outcome programs, with the same driver set.
 SYSTEM_JSON  := systems/$(SYSTEM).json
+ifeq ($(SYSTEM):$(KOS_PHASE_FLAGS),production:-DKOS_IOC_PHASES=1)
+SYSTEM_JSON  := systems/validation.json
+endif
 SYSTEM_MK    := $(BUILD)/system.mk
 SYSTEM_STAMP := $(BUILD)/system.stamp
 
@@ -108,7 +113,7 @@ $(1)/placement.mk $(1)/placement.json &: $(KERNEL_RESIDENCY) $(KERNEL_TOOLS) $(K
 	$(PYTHON) tools/kernelplace.py make $(KERNEL_RESIDENCY) --profile $(2) $(5) --prefix $(3) --output $(1)/placement.mk
 endef
 KERNEL_SYSTEM := --system $(SYSTEM) $(if $(filter -DKOS_IOC_PHASES=1,$(KOS_PHASE_FLAGS)),--ioc-phase)
-$(eval $(call KERNEL_PROFILE,$(SYSTEM_DIR),production,KERNEL_PRODUCTION,$(SYSTEM_JSON) $(DRIVER_MANIFESTS),$(KERNEL_SYSTEM)))
+$(eval $(call KERNEL_PROFILE,$(SYSTEM_DIR),production,KERNEL_PRODUCTION,$(SYSTEM_JSON) systems/$(SYSTEM).json $(DRIVER_MANIFESTS),$(KERNEL_SYSTEM)))
 $(eval $(call KERNEL_PROFILE,$(RESIDENCY_OBJDIR),native,KERNEL_NATIVE))
 $(eval $(call KERNEL_PROFILE,$(NUCLEUS_BOOT_OBJDIR),nucleus_boot,KERNEL_BOOT))
 include $(SYSTEM_DIR)/placement.mk $(RESIDENCY_OBJDIR)/placement.mk $(NUCLEUS_BOOT_OBJDIR)/placement.mk
@@ -182,10 +187,11 @@ $(1)/$(2).checked.json: $(1)/$(2).ihx $(1)/$(2).map $(1)/placement.json \
 endef
 $(eval $(call KERNEL_LINK,$(RESIDENCY_OBJDIR),fixture,KERNEL_NATIVE))
 $(eval $(call KERNEL_LINK,$(NUCLEUS_BOOT_OBJDIR),fixture,KERNEL_BOOT))
-$(eval $(call KERNEL_LINK,$(SYSTEM_DIR),konaos,KERNEL_PRODUCTION,$(if $(filter production,$(SYSTEM)),$(if $(KOS_PHASE_FLAGS),,--production-image)),$(KERNEL_SYSTEM)))
+$(eval $(call KERNEL_LINK,$(SYSTEM_DIR),konaos,KERNEL_PRODUCTION,$(if $(filter production serial,$(SYSTEM)),$(if $(KOS_PHASE_FLAGS),,--production-image)),$(KERNEL_SYSTEM)))
 
 # The image-name suffix of each system: the image targets keep their names
 # and build into their own directory, build-<image>/konaos<PK_SUFFIX>.bin.
+SYSTEM_SUFFIX.serial := -serial
 SYSTEM_SUFFIX.console-serial := -console-serial-selftest
 SYSTEM_SUFFIX.console-serial-missing := -console-serial-fail-selftest
 SYSTEM_SUFFIX.console-init-fail := -driver-init-fail-selftest
@@ -290,12 +296,12 @@ $(eval $(call exe_program,monitor,user/monitor,\
 	hexdump.c status.c,\
 	STACK=512,STAGE=1,INCLUDES=user/sdk/include/kos))
 
-# The shell: `/system/shell.exe`, the production boot program and
+# The shell: `/system/shell.exe`, the local recovery and serial root,
 # an ordinary SDK program with no far code.  STAGE=1 puts the packed
 # program where a system file's store consumes it, beside its monitor.
 $(eval $(call exe_program,shell,user/shell,\
 	main.c parse.c path.c lookup.c builtin.c fscmd.c banner.c logo.c,\
-	STACK=512,STAGE=1,INCLUDES=user/sdk/include/kos))
+	STACK=512,STAGE=1,LIBS=app:kres,INCLUDES=user/sdk/include/kos))
 
 # The device-release outcome program: tests/test_device_release.py starts
 # it from the monitor or the shell with one mode tail.  It holds the card
@@ -480,8 +486,11 @@ ztrtest_PRIVATE += $(AUDIO_TERM)
 ztrtest_PINS += $(addsuffix =term,$(AUDIO_TERM)) libgfx.lib(gfx_cmd.rel)=term libgfx.lib(v9958_io.rel)=permanent libgfx.lib(v9958_gfx.rel)=permanent
 all: $(EXE_USER_ROOT)/ztrtest.exe
 
+# Keep the timer callback resident while foreground graphics code changes banks.
 $(eval $(call exe_program,sndstress,tests/snd,\
-	sndstress.c sndstress_tick.c,STACK=512,LIBS=snd:gfx,PERMANENT=sndstress_tick.c,INCLUDES=user/sdk/snd/src))
+	sndstress.c sndstress_tick.c,STACK=512,LIBS=snd:gfx,PERMANENT=sndstress_tick.c,\
+	INCLUDES=user/sdk/snd/src,ZONES=exec=4+2/code,OVERLAYS=work@exec:draw@exec:term@exec,\
+	PLACE=libgfx.lib(gfx_cmd.rel)=draw))
 $(eval $(call exe_program,sndmanual,tests/snd,\
 	sndmanual.c,STACK=384,LIBS=snd))
 $(eval $(call exe_program,ztrmem,tests/snd,\
@@ -758,19 +767,21 @@ SDK_INPUTS := $(wildcard abi/kos/*.h) \
 	$(wildcard user/sdk/ui/src/*) $(wildcard user/sdk/gfx/src/*) \
 	$(wildcard user/sdk/gfx/src/backends/v9958/*) \
 	$(wildcard user/sdk/template/*) $(wildcard user/sdk/examples/*) \
-	docs/sdk.md docs/tui-sdk.md docs/ui-sdk.md docs/gfx-sdk.md docs/kres-sdk.md docs/kres-format.md docs/exe-format.md docs/snd-sdk.md docs/csm-language.md docs/ZTR-Format.md mk/kos.mk \
+	docs/sdk.md docs/tui-sdk.md docs/ui-sdk.md docs/gfx-sdk.md docs/kres-sdk.md docs/kres-format.md docs/app-sdk.md docs/exe-format.md docs/snd-sdk.md docs/csm-language.md docs/ZTR-Format.md mk/kos.mk \
 	formats/include/exe.h \
 	tools/exepack.py tools/exemanifest.py tools/exeplace.py tools/ihx.py tools/kimg.py tools/kimglz.py \
-	tools/exerun.py tools/pcmconv.py tools/sdkpack.py \
+	tools/exerun.py tools/exerun-font.lua tools/fontpack.py \
+	drivers/v9958/assets/font_cp850_6x8.inc tools/pcmconv.py tools/apppack.py tools/sdkpack.py \
 	UserSoftware/SNTracker/tools/csmc.py UserSoftware/SNTracker/tools/csm_language.py \
-	UserSoftware/SNTracker/tools/fur2ztr.py $(wildcard user/sdk/examples/snd-assets/*)
+	UserSoftware/SNTracker/tools/fur2ztr.py $(wildcard user/sdk/examples/snd-assets/*) \
+	$(wildcard user/sdk/examples/app/*) $(wildcard user/sdk/examples/app/resources/*)
 
 sdk: $(KOS_SDK_TARBALL)
 	@echo "sdk: $(KOS_SDK_DIR)"
 	@echo "sdk: $(KOS_SDK_TARBALL)"
 
 $(KOS_SDK_TARBALL): $(EXE_LIBCON) $(EXE_SDK_RELEASE_LIB) $(EXE_LIBTUI) $(EXE_LIBTUI_WIDE) \
-		$(EXE_LIBTUI_WIDGETS) $(EXE_LIBUI) $(EXE_LIBGFX) $(EXE_LIBKRES) \
+		$(EXE_LIBTUI_WIDGETS) $(EXE_LIBUI) $(EXE_LIBGFX) $(EXE_LIBKRES) $(EXE_LIBAPP) \
 		$(EXE_LIBSND) \
 		$(EXE_CRT0) $(BUILD)/host/kres $(SDK_INPUTS)
 	$(PYTHON) tools/sdkpack.py --version $(KOS_SDK_VERSION) \
@@ -778,11 +789,20 @@ $(KOS_SDK_TARBALL): $(EXE_LIBCON) $(EXE_SDK_RELEASE_LIB) $(EXE_LIBTUI) $(EXE_LIB
 		--libtui-wide $(EXE_LIBTUI_WIDE) \
 		--libtui-widgets $(EXE_LIBTUI_WIDGETS) \
 		--libui $(EXE_LIBUI) --libgfx $(EXE_LIBGFX) \
-		--libkres $(EXE_LIBKRES) \
+		--libkres $(EXE_LIBKRES) --libapp $(EXE_LIBAPP) \
 		--libsnd $(EXE_LIBSND) \
 		--crt0 $(EXE_CRT0) \
 		--kres $(BUILD)/host/kres \
 		--out $(KOS_SDK_DIR) --tar $@
+
+# Use the same standalone project as a manual KView build. Each image
+# unpacks its own kit and owns its own object tree, even under parallel make.
+KVIEW_BUILD := $(abspath $(BUILD)/kview)
+$(MODULES)/kview.exe: $(KOS_SDK_TARBALL) UserSoftware/sdk.mk \
+		UserSoftware/KView/Makefile $(wildcard UserSoftware/KView/src/*) | $(MODULES)
+	$(MAKE) -C UserSoftware/KView KOS_BUILD="$(KVIEW_BUILD)" \
+		KOS_SDK_ARCHIVE="$(abspath $<)" KOS_SDK_ROOT="$(KVIEW_BUILD)/$(KOS_SDK_NAME)" all
+	cp "$(KVIEW_BUILD)/user/kview.exe" $@
 
 # --- ROMFS recovery store (ROM pages 08h-2Bh) ------------------------------------
 # Every image packs the store tools/systemgen.py wrote for its system file:
@@ -838,6 +858,8 @@ BOOT_PROGRAM_H := $(BUILD)/boot_program.h
 $(BOOT_PROGRAM_H): $(SYSTEM_STAMP)
 	printf '%s\n' \
 	    '#define KOS_BOOT_PROGRAM "$(KOS_BOOT_PROGRAM)"' \
+	    '#define KOS_BOOT_DESKTOP $(if $(filter desktop,$(KOS_BOOT_AFTER_EXIT)),1,0)' \
+	    '#define KOS_BOOT_SHELL $(if $(filter /system/shell.exe,$(KOS_BOOT_PROGRAM)),1,0)' \
 	    '#define KOS_BOOT_AFTER_MONITOR $(if $(filter monitor,$(KOS_BOOT_AFTER_EXIT)),1,0)' \
 	    > $@
 
@@ -862,16 +884,17 @@ $(SIM_CORE_LIB): tests/simcore/z80core.c tests/simcore/z80core.h
 # The portable core plus the stdio tool, for development and export.
 
 KRES_CORE_SRC := $(wildcard user/sdk/kres/src/*.c)
+KRES_APP_SRC := user/sdk/app/preview.c user/sdk/app/container.c
 
 kres-host: $(BUILD)/host/kres
 
-$(BUILD)/host/kres: $(KRES_CORE_SRC) tools/kres/main.c \
-		    user/sdk/include/kos/kres.h \
+$(BUILD)/host/kres: $(KRES_CORE_SRC) $(KRES_APP_SRC) tools/kres/main.c user/sdk/app/internal.h \
+		    user/sdk/include/kos/kres.h user/sdk/include/kos/app.h \
 		    user/sdk/kres/host/kos/types.h
 	@mkdir -p $(dir $@)
 	cc -std=c99 -Wall -Wextra -Werror -Iuser/sdk/kres/host -Iabi \
 	   -Iuser/sdk/include -Iuser/sdk/kres/src \
-	   -o $@ $(KRES_CORE_SRC) tools/kres/main.c
+	   -o $@ $(KRES_CORE_SRC) $(KRES_APP_SRC) tools/kres/main.c
 
 # Supported application fixtures use their standalone SDK build roots.
 SUPPORTED_APPS := ColecoGo GfxDemo KonaCommander KonaEdit PadStat \
@@ -966,6 +989,8 @@ define ACCEPTANCE_IMAGE
 $(1)-image:
 	$$(MAKE) BUILD=$(2)/sys SYSTEM_DIR=$(2) SYSTEM=$(3) $(4) $(2)/konaos$(5).bin
 endef
+$(eval $(call ACCEPTANCE_IMAGE,serial,build-serial,serial,,-serial))
+$(eval $(call ACCEPTANCE_IMAGE,validation,build-validation,validation,,))
 $(eval $(call ACCEPTANCE_IMAGE,console-serial,build-console-serial-selftest,console-serial,,-console-serial-selftest))
 $(eval $(call ACCEPTANCE_IMAGE,console-missing,build-console-serial-fail-selftest,console-serial-missing,,-console-serial-fail-selftest))
 $(eval $(call ACCEPTANCE_IMAGE,driver-init-fail,build-driver-init-fail-selftest,console-init-fail,,-driver-init-fail-selftest))
@@ -979,7 +1004,7 @@ $(eval $(call ACCEPTANCE_IMAGE,hello,build-helloworld,helloworld,,-helloworld))
 $(eval $(call ACCEPTANCE_IMAGE,residency-growth,build-residency-growth,residency-growth,,))
 $(eval $(call ACCEPTANCE_IMAGE,phase,build-phase,production,KOS_PHASE_FLAGS=-DKOS_IOC_PHASES=1,))
 
-acceptance-images: console-serial-image console-missing-image driver-init-fail-image \
+acceptance-images: serial-image validation-image console-serial-image console-missing-image driver-init-fail-image \
 	fs-image xmem-image ns-image drv-image boot-missing-image boot-corrupt-image \
 	hello-image phase-image-build ipc-channel-image
 
@@ -997,7 +1022,7 @@ ns-selftest: ns-image
 	$(PYTHON) -m unittest tests.test_ns_selftest_sim -v
 drv-selftest: drv-image
 	$(PYTHON) -m unittest tests.test_drv_selftest_sim -v
-boot-fallback-selftest: boot-missing-image boot-corrupt-image
+boot-fallback-selftest: image serial-image validation-image fs-image boot-missing-image boot-corrupt-image
 	$(PYTHON) -m unittest tests.test_boot_policy -v
 helloworld-image: hello-image
 	$(PYTHON) -m unittest tests.test_sdk -v
@@ -1294,7 +1319,7 @@ $(SYSTEM_IMAGE): $(SYSTEM_DIR)/konaos.checked.json $(BUILD)/recovery.romfs \
 #
 #   mode                          image to flash                              build with
 #   smoke-hardware                build/konaos.bin                          make
-#   smoke-hardware-hwtest         build/konaos.bin                          make
+#   smoke-hardware-hwtest         build-validation/konaos.bin               make validation-image
 #   smoke-hardware-subsystem      build-subsys-selftest/konaos-subsys-selftest.bin
 #                                                                             make subsystem-selftest
 #   smoke-hardware-process        build-process-selftest/konaos-process-selftest.bin
@@ -1305,7 +1330,7 @@ $(SYSTEM_IMAGE): $(SYSTEM_DIR)/konaos.checked.json $(BUILD)/recovery.romfs \
 #   smoke-hardware-fs             build-fs-selftest/konaos-fs-selftest.bin  make fs-selftest
 #   smoke-hardware-shell          build-console-serial-selftest/konaos-console-serial-selftest.bin  make console-serial-selftest
 #
-# `smoke-hardware-hwtest` drives the production image's feature exerciser:
+# `smoke-hardware-hwtest` drives the validation image's feature exerciser:
 # the tool types `hwtest` at the shell over this lane (the typed bytes reach
 # the console through the MCU) and reads the stage lines and the verdict,
 # run once with a card and once without.
@@ -1325,7 +1350,7 @@ define smoke_preflight
 if [ ! -f "$(1)" ]; then echo "smoke: $(1) is missing - build it first: make $(2)"; exit 1; fi; printf 'smoke: image to flash: %s\n       sha256: %s\n' "$(1)" "$$(sha256sum '$(1)' | cut -d' ' -f1)"
 endef
 
-hardware-images: all \
+hardware-images: all validation-image serial-image \
 		console-serial-selftest \
 		fs-selftest xmem-selftest
 	@echo "hardware-images: every smoke image is built under build*/"
@@ -1335,7 +1360,7 @@ smoke-hardware:
 	$(PYTHON) tools/serial_smoke.py --mode normal --port $(or $(SERIAL_PORT),$(KOS_SERIAL_PORT))
 
 smoke-hardware-hwtest:
-	@$(call smoke_preflight,build/konaos.bin,all)
+	@$(call smoke_preflight,build-validation/konaos.bin,validation-image)
 	$(PYTHON) tools/serial_smoke.py --mode hwtest --port $(or $(SERIAL_PORT),$(KOS_SERIAL_PORT))
 
 # Console mode: the console-serial variant, whose whole dynamic console

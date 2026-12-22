@@ -1,0 +1,28 @@
+{
+  "schema": "kos-system-1",
+  "name": "serial",
+  "drivers": [
+    "sio",
+    "ioc",
+    "hid",
+    "v9958",
+    "timer",
+    "sound",
+    "joy",
+    "iocfat"
+  ],
+  "boot": "/system/shell.exe",
+  "after_exit": "relaunch",
+  "store": [
+    "shell.exe",
+    "monitor.exe",
+    "hwtest.exe",
+    "timer.exe",
+    "beat.exe",
+    "mouse.exe",
+    "joy.exe"
+  ],
+  "cflags": [
+    "-DKOS_SERIAL_STDIO=1"
+  ]
+}

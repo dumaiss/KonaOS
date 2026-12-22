@@ -32,6 +32,8 @@ union kos_syscall_block {
 	struct kos_ns_op_args   ns_op;
 	struct kfs_fd_args      fd;
 	struct kos_exec_args    exec;
+	struct kos_exec_extent_args exec_extent;
+	struct kos_exec_origin_args exec_origin;
 	struct kos_notify_args  notify;
 	struct kos_xmem_alloc_args xmem_alloc;
 	struct kos_xmem_free_args  xmem_free;
@@ -52,6 +54,9 @@ union kos_syscall_block {
  * trampoline backs up marshaling section, not all SDK state.
  */
 extern union kos_syscall_block kos_scratch;
+#if defined(__SDCC)
+_Static_assert(sizeof(union kos_syscall_block) == 16, "low syscall scratch size");
+#endif
 
 /**
  * One RST 30h system call (gate.asm): A = number, HL = block, which must lie

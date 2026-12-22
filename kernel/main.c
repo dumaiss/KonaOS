@@ -91,11 +91,6 @@ void kernel_main(void)
 	}
 	early_console_puts("drivers: ready\r\n");
 
-	/*
-	 * boot launcher: exec the configured program through the
-	 * process path; normal exits are reported and the program is
-	 * re-executed (see kernel_boot_launcher above).
-	 */
 	/* Phase 3: Transfer to nonreturning synchronous program policy after
 	 * initialization.
 	 */

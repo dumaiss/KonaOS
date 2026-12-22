@@ -127,6 +127,7 @@ class NucleusCase(unittest.TestCase):
 
     def boot(self, z):
         """Run to the shell's idle HALT."""
+        z.hid.hid_queue.appendleft(0x1b)  # Local startup override.
         reason, _ = z.run(BOOT_LIMIT, halt=True)
         self.assertEqual(reason, "halt")
         return z

@@ -72,6 +72,24 @@ struct ui_event {
     uint8_t moved, present, buttons, pressed, released;
 };
 
+#define UI_EDIT_IDLE     0
+#define UI_EDIT_CHANGED  1
+#define UI_EDIT_ACCEPT   2
+#define UI_EDIT_CANCEL   3
+
+/**
+ * Edit the end of a caller-owned draft. No retained state or drawing.
+ * @param[in,out] text Required NUL-terminated draft with limit+1 writable
+ * bytes in the caller's current mapping. Discard it on cancellation.
+ * @param[in] limit Maximum bytes excluding NUL, 1..254.
+ * @param[in] key One decoded key. Bytes 32..255 except DEL append.
+ * Backspace, DEL and KEY_DELETE shorten. CR accepts and Escape cancels.
+ * @return UI_EDIT_CHANGED, UI_EDIT_ACCEPT, UI_EDIT_CANCEL or UI_EDIT_IDLE.
+ * An append at capacity returns -KOS_ENOSPC without mutation. Invalid
+ * bounds, NULL or a missing NUL within capacity give -KOS_EINVAL.
+ */
+int ui_edit_key(char *text, uint8_t limit, int key);
+
 /** Immutable borrowed row. Null text is a separator with command zero.
  * Text labels fit the pane with eight pixels of padding at either end.
  * Commands use IDs 1..255. Set disabled before opening the menu. */
@@ -146,6 +164,28 @@ int ui_wait(struct mouse *m, struct ui_event *e);
  * Uses ui_menu_event's capture and presence rules. */
 int ui_dialog_event(struct ui_menu *m, const struct ui_event *event,
                     const struct ui_rect *face);
+
+#define UI_CONFIRM_ACCEPT 1
+#define UI_CONFIRM_CANCEL 2
+
+/** Route one complete event after menu closure. Escape or a fresh right
+ * press cancels before affirmation. The named affirmative key (zero
+ * disables it), or an armed left press then release within the button
+ * face, accepts. Loss of presence disarms the mouse. A suppressed pointer
+ * contributes no edges through the first present all-up sample, independently
+ * of keyboard input. Supply the same tracker and face as ui_dialog_event.
+ * Return UI_CONFIRM_ACCEPT, UI_CONFIRM_CANCEL, 0 to continue, or a negative
+ * graphics error. The caller owns and restores the modal's saved pixels. */
+int ui_confirm_event(struct ui_menu *m, const struct ui_event *event,
+                     const struct ui_rect *face, int affirmative);
+
+/** Paint progress inside a nonnull, nonempty, fully visible half-open G6
+ * page-zero rectangle with even horizontal edges. Complete must be an even
+ * pixel width from zero through the rectangle width. Repaint the nonempty
+ * completed span dark and the nonempty remainder white. Return zero or the
+ * first graphics error. The foreground caller owns the frame, scale,
+ * display lease, update timing and cancellation. */
+int ui_progress(const struct ui_rect *interior, int complete);
 
 /** Two caller-owned slots, identified by index. Start with zeroed storage.
  * While open, bounds are the current half-open frame, saved is the exact

@@ -519,12 +519,11 @@ class Runner:
         probe, or the formatted-output probe) to its ready point."""
         r = self.replay
         program_dir = self.build / 'user' / program
-        z = r.make_cpu()
         files = {'SMALL.BIN': PATTERN[:8192], 'LARGE.BIN': PATTERN,
                  'OTHER.BIN': PATTERN[8192:16384]}
         if sdk:
             files['PERF.EXE'] = (self.build / 'user' / (program + '.exe')).read_bytes()
-        z.hid = z.ioc_peer = IocCommandPeer(fs2_media=True, fs2_files=files)
+        z = r.make_cpu(True, files)
         z.sound_peer = SoundPeer()
         r.run_to(z, CARD_PROMPT)
         if sdk:

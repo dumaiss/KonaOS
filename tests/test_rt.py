@@ -130,6 +130,7 @@ class TestRtReplay(HwtestReplay):
         self.assertIsNotNone(self.drive(z, BUDGET, watch={0x0000}, hook=reset))
         self.assertEqual(seen, {"map_enable": 0, "resets": 1, "rt_hz": 0})
         self.assertIn("rt: reboot open 0", self.trace(z, since))
+        self.request_shell(z)
         since = len(z.glyphs)
         self.run_to_pattern(z, re.escape(SHELL_PROMPT), since=since, limit=BUDGET)
         self.assertEqual(bytes(z.sio_tx).count(b"drivers: ready"), 2)

@@ -2,7 +2,7 @@
 
 ## Starting the monitor
 
-The monitor is an ordinary recovery/inspection program with a `Z80>` prompt. Production boots `/system/shell.exe`; the launcher selects `/system/monitor.exe` on boot-program load failure or configured policy. It is not the default boot program or a privileged shell.
+The monitor is an ordinary recovery/inspection program with a `Z80>` prompt. Local production boots KView. A failed desktop launch falls back to the root shell. If that shell fails to load or initialize, the launcher selects `/system/monitor.exe`. Quit with `q` to retry the shell. A failed recovery monitor load or nonzero recovery monitor exit halts the machine. See [boot policy](boot.md#reset-to-launcher).
 
 ## Console and serial input
 

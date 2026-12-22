@@ -964,9 +964,11 @@ class TestEventDeadlineReplay(EventsReplayMixin, FsSelftestSimBase):
         totals = tuple(sum(row[key] for row in self.delivery_spans)
                        for key in ("handoff", "save", "restore"))
         # Pin the three deterministic spans, including IRQ costs. The 50
-        # handoffs execute in IRQ context. Six interrupts cross the saves
-        # and one crosses restore. Foreground is 1083 and 4093 T per call.
-        self.assertEqual(totals, (90500, 50 * 1083 + 26178, 50 * 4093 + 4441))
+        # handoffs execute in IRQ context (1810 T each). Six interrupts cross
+        # the saves (+26178 T) and two cross restore (+3981 T, +4441 T).
+        # Foreground is 1083 T for save and 4141 T for restore (+48 T over
+        # 4093 T from EXEC_ORIGIN/EXEC_EXTENT in kernel_syscall_dispatch).
+        self.assertEqual(totals, (90500, 50 * 1083 + 26178, 50 * 4141 + 8422))
         self.assertEqual(per_delivery, sum(totals) / deliveries)
         share = per_delivery * 50.0 / TSTATES_PER_SECOND
         print("events: mechanism %.2f T/delivery, %.5f%% CPU at 50 Hz"

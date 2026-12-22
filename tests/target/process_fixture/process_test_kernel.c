@@ -273,9 +273,11 @@ void kos_map_code(uint16_t pages)
 	(void)pages;
 }
 
-int vfs_process_start(uint8_t pid, uint8_t parent_pid, uint8_t *std)
+int vfs_process_start(uint8_t pid, uint8_t parent_pid, uint8_t *std,
+		      const char *origin)
 {
 	(void)parent_pid;
+	(void)origin;
 	if (process_test_cwd_fail != 0u) {
 		return -KOS_ENOSPC;
 	}
@@ -333,7 +335,7 @@ static void process_test_exec(uint16_t block)
 		return;
 	}
 	if (process_test_store_size != 0u) {
-		result = process_prepare("x", pid, args, args_length, &child);
+		result = process_prepare("x", pid, args, args_length, &child, 0);
 		process_test_exec_result = (int16_t)result;
 	} else {
 		result = process_prepare_program(&process_test_program, pid, args,

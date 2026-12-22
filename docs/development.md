@@ -89,13 +89,19 @@ make KOS_JOBS=1 sdk BUILD=build-guide/sys
 
 `SYSTEM` selects `systems/NAME.json`; it does not create a system definition.
 Review its ordered drivers, `boot`, `store` and after-exit policy before building.
-`systems/production.json` boots `/system/shell.exe` with relaunch policy. The
-[launcher](../kernel/main.c) selects the monitor on configured-program load
-failure, and stops on required-driver failure.
+`systems/production.json` boots `/system/kview.exe`. The SDK archive is built
+from headers, libraries and tools before the existing KView project extracts
+it and builds under `build/sys/kview`. The image packer stages that EXE
+alongside the other ROM programs. This path needs no installed SDK or card.
+The [launcher](../kernel/main_policy.c) falls back to shell and then monitor.
+See [startup and recovery](boot.md#reset-to-launcher). Required-driver failure
+stops startup before the launcher.
 
 | Task | Build target | Result |
 |---|---|---|
-| Serial console | `console-serial-image` | `build-console-serial-selftest/konaos-console-serial-selftest.bin` |
+| Shipping serial shell without host sync | `serial-image` | `build-serial/konaos-serial.bin` |
+| Local validation shell with full diagnostics | `validation-image` | `build-validation/konaos.bin` |
+| Diagnostic serial console with host sync | `console-serial-image` | `build-console-serial-selftest/konaos-console-serial-selftest.bin` |
 | Filesystem scenario | `fs-image` | `build-fs-selftest/konaos-fs-selftest.bin` |
 | Channel-call scenario | `ipc-channel-image` | `build-ipc-channel-test/ipc_channel_test.ihx`, the channel-call core linked alone with two test providers |
 | Namespace scenario | `ns-image` | `build-ns-selftest/konaos-ns-selftest.bin` |
@@ -133,13 +139,24 @@ caller's map, and port access is raw I/O after minimum-port admission; consult
 [monitor](monitor.md) before writing device ports. Arbitrary kernel-map inspection
 is not supplied by a wider help constant.
 
-For program debugging, `make run KOS_MAME=...` needs a compatible Zephyr-80
-MAME build or emulator bundle, ROM image, matching nucleus map (`konaos.map` for production) and the KonaOS Lua
-plugin. Outside a bundle provide `KOS_FLASH`, `KOS_OSMAP` and `KOS_MAME_PLUGINS`.
-Use `KOS_RUN`, `KOS_RUN_ARGS`, `KOS_ASSETS`, `KOS_MAME_ARGS=-debug` and
-`KOS_BREAK` as defined in [the rule](../mk/kos.mk). Staged card names are 8.3;
-check the runner's displayed mapping. Emulator behavior is a debugging aid;
-[board results](#board-bring-up) need separate evidence.
+The SDK's `make run` stages a program on a private card directory and uses
+the KonaOS Lua plugin to type its path at a local shell prompt. Run
+`make validation-image` in the OS checkout. Then run this command from the
+unpacked SDK's `examples` directory.
+
+```sh
+make run KOS_RUN=hello KOS_RUN_EXIT=1 \
+  KOS_FLASH=/absolute/path/to/KonaOS/build-validation/konaos.bin \
+  KOS_MAME=/absolute/path/to/mamepbitz \
+  KOS_MAME_PLUGINS=/absolute/path/to/plugins
+```
+
+Expect `Hello, KonaOS!` followed by a fresh shell prompt. Keep
+`build-validation/konaos.map` beside its image for debugger work. The
+production image opens KView at reset. Check the runner's displayed 8.3
+card names and see [the rule](../mk/kos.mk) for passing arguments and assets.
+An emulator bundle can supply the binary and plugin paths. [Board
+results](#board-bring-up) need separate evidence.
 
 ### Validation and measurement
 
@@ -185,15 +202,16 @@ tested. This is a shared-machine workflow, not a memory requirement of the OS.
    readback against the retained hash. Connect the early SIO-B diagnostic lane at
    115200 8N1 and the configured normal console. Reset and capture the full boot
    transcript. A software restart does not guarantee reset of peripheral state.
-3. Confirm required drivers and the selected program. Production reaches the
-   shell on video/HID. Run `/system/hwtest.exe` from the shell for the exerciser
-   only when the attached hardware matches its prerequisites.
+3. Confirm required drivers and the selected program. Local production opens
+   KView. Hold Escape through reset for the recovery shell. For the full
+   exerciser, boot the validation image and run `/system/hwtest.exe` only
+   when the attached hardware matches its prerequisites.
 4. For automated capture, start `make smoke-hardware SERIAL_PORT=/dev/ttyUSB0`
    after the image exists. The Make target prints the expected image and hash,
    then starts serial capture. Wait for `serial_smoke: listening on ...` before
    pressing RESET on the board; the tool captures the boot transcript while it
-   waits. It does not flash ROM. `smoke-hardware-hwtest` requests SERIAL input
-   at the local shell with three ESC bytes and then runs the exerciser.
+   waits. It does not flash ROM. `smoke-hardware-hwtest` uses the validation image and requests SERIAL input
+   at its local shell with three ESC bytes and then runs the exerciser.
    `smoke-hardware-shell` and `smoke-hardware-console-serial` both synchronize
    the serial image with AA55. The former checks an echo-paced session through
    shell relaunch. The latter launches the monitor from the shell, runs `r`

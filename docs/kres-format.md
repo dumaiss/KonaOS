@@ -72,3 +72,5 @@ The header selects the visible catalog. Payload updates can already be visible t
 Open checks format identity, header check, flags, allocation mark, catalog geometry, selected count/capacity and sealed versus mutable shape. Full verification also checks reserved bytes, name padding, sort order, uniqueness, physical lengths and overlaps among live extents. It uses a windowed bitmap so verification memory stays bounded. A successful metadata lookup only establishes that the requested entry was found.
 
 Compaction builds a separate file and uses rename steps to replace the original. A failed copy, rename or final recovery-file unlink can leave externally visible effects. Adapter semantics determine what sync and rename mean on the underlying storage. For reader, loader and recovery behavior see the [KRES SDK](kres-sdk.md).
+
+[APP packages](app-sdk.md) define named application resources within the sealed layout.

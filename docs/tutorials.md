@@ -59,11 +59,10 @@ shell. With no argument the second line is absent. SDK startup supplies no
 synthetic program-name element. The monitor's equivalent is
 `X /fs/HELLO.EXE world`; it is not the production default launcher.
 
-To run in MAME, use `make run KOS_MAME=/path/to/bundle KOS_RUN_ARGS=world`
-in the program directory with the same SDK setting. A non-bundle setup must
-also supply ROM image/map/plugin paths as described in
-[debugging](development.md#inspect-and-diagnose). Compilation requires none of
-those emulator files. Physical execution requires the separate
+To run in MAME, pass `KOS_RUN_ARGS=world` to `make run` in the program
+directory with the same SDK setting. Use the shell-first validation flash
+and matching emulator plugin described in
+[debugging](development.md#inspect-and-diagnose). Physical execution requires the separate
 [board procedure](development.md#board-bring-up).
 
 ## 2. Read a file with buffered I/O

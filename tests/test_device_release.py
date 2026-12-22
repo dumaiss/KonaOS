@@ -504,7 +504,13 @@ class TestWarmReboot(DeviceReplay):
         if command:
             z.hid.hid_queue.extend(command)
 
+        requested = False
+
         def landed():
+            nonlocal requested
+            if not requested and z.hid.host_resets == count - 1:
+                self.request_shell(z)
+                requested = True
             fresh = "".join(z.glyphs[position:])
             return (starts + fresh.count(SHELL_PROMPT) >= count and
                     SHELL_PROMPT in fresh)

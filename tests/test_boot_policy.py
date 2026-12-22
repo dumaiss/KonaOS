@@ -1,25 +1,8 @@
 #!/usr/bin/env python3
-"""Boot policy: the boot program and what the launcher does when it ends.
+"""Image selection, local recovery, shell relaunch and diagnostic fallback.
 
-The launcher runs one program at boot and then follows the system file's
-`after_exit` setting: `relaunch` starts the same program again after a
-normal exit, `monitor` hands the machine to `/system/monitor.exe`.  A run
-that cannot start at all always reports the failed line and always falls
-back to the monitor, whatever the setting; the monitor's own exit returns
-to the boot program, and a monitor that cannot start is the controlled
-halt.
-
-The host side pins the inputs the launcher is built from: every system
-file states a valid setting (the production images boot the shell, every
-acceptance image ends at the monitor), the generator rejects a missing,
-unknown or store-less setting, and the generated `system.mk` and
-`boot_program.h` carry it.  The policy table itself is asserted against
-the linked bytes in the replays: production rel launching the shell, both
-fallback stores reaching the monitor with the failed line, and an
-acceptance image ending at the monitor after one run.
-
-Run with: `python3 -m unittest tests.test_boot_policy`.
-"""
+Build the images with make boot-fallback-selftest. The unmodified desktop
+and failure cases use tests/test_desktop_boot.py."""
 
 import json
 import os
@@ -47,9 +30,9 @@ CORRUPT_IMAGE = "konaos-boot-corrupt-selftest.bin"
 FS_DIR = "build-fs-selftest"
 FS_IMAGE = "konaos-fs-selftest.bin"
 
-# The two production systems boot the shell and relaunch it; every other
-# image runs its program once and ends at the monitor.
-SHELL_BOOT_SYSTEMS = ("production", "console-serial", "residency-growth")
+# Serial and validation images select shell directly. Local production
+# boots KView. The remaining fixtures stop at the monitor.
+SHELL_BOOT_SYSTEMS = ("serial", "validation", "console-serial", "residency-growth")
 SHELL_BOOT = "/system/shell.exe"
 
 # The shell's displayed prompt on a card (its CWD is /fs) and the state a
@@ -81,14 +64,14 @@ def system_files():
 
 
 class TestSystemFiles(unittest.TestCase):
-    """The setting is a system-file field with one of two values."""
+    """The setting is a system-file field with a named policy."""
 
-    def test_every_system_states_one_of_the_two_policies(self):
+    def test_every_system_states_a_policy(self):
         for name, document in system_files().items():
             self.assertIn(document["after_exit"], systemgen.AFTER_EXIT_CHOICES,
                           name)
 
-    def test_production_boots_the_shell_and_relaunches_it(self):
+    def test_shell_first_images_relaunch_the_shell(self):
         for name, document in system_files().items():
             if name not in SHELL_BOOT_SYSTEMS:
                 continue
@@ -96,10 +79,25 @@ class TestSystemFiles(unittest.TestCase):
             self.assertEqual(document["after_exit"], "relaunch", name)
             self.assertIn("shell.exe", document["store"], name)
 
+    def test_shipping_and_diagnostic_store_boundaries(self):
+        systems = system_files()
+        local, serial = systems["production"], systems["serial"]
+        validation, diagnostic = systems["validation"], systems["console-serial"]
+        self.assertEqual(serial["drivers"], local["drivers"])
+        self.assertEqual(validation["drivers"], local["drivers"])
+        self.assertEqual(local["store"], serial["store"] + ["kview.exe"])
+        self.assertEqual(serial["cflags"], ["-DKOS_SERIAL_STDIO=1"])
+        self.assertIn("-DKOS_SMOKE_HOST_SYNC=1", diagnostic["cflags"])
+        exerciser_shell_store = [name for name in serial["store"] if name != "beat.exe"]
+        self.assertEqual(validation["store"], exerciser_shell_store + [
+            "xmem_selftest.exe", "xmem_child.exe", "xmem_far.exe",
+            "fs_selftest.exe", "fs_child.exe"])
+        self.assertEqual(systems["residency-growth"]["store"], validation["store"])
+
     def test_every_acceptance_image_ends_at_the_monitor(self):
         systems = system_files()
         for name, document in systems.items():
-            if name in SHELL_BOOT_SYSTEMS:
+            if name in SHELL_BOOT_SYSTEMS or name == "production":
                 continue
             self.assertEqual(document["after_exit"], "monitor", name)
             self.assertIn(systemgen.MONITOR_NAME, document["store"], name)
@@ -162,6 +160,18 @@ class TestGeneratorPolicy(unittest.TestCase):
     def test_accepts_a_monitor_image_with_it(self):
         self.validate(self.write())
 
+    def test_desktop_requires_local_input_video_and_both_recovery_programs(self):
+        valid = dict(boot="/system/kview.exe", after_exit="desktop",
+                     drivers=["hid", "v9958"],
+                     store=["kview.exe", "shell.exe", "monitor.exe"])
+        self.validate(self.write(**valid))
+        for change in (dict(boot=SHELL_BOOT), dict(drivers=["hid"]),
+                       dict(drivers=["v9958"]), dict(cflags=["-DKOS_SERIAL_STDIO=1"]),
+                       dict(store=["kview.exe", "monitor.exe"]),
+                       dict(store=["kview.exe", "shell.exe"])):
+            with self.subTest(change=change), self.assertRaises(systemgen.SystemError):
+                self.validate(self.write(**{**valid, **change}))
+
     def test_relaunch_needs_no_monitor_entry(self):
         self.validate(self.write(boot=SHELL_BOOT, after_exit="relaunch",
                                  store=["shell.exe"]))
@@ -177,13 +187,14 @@ class TestGeneratedBootSetting(unittest.TestCase):
         with open(path, encoding="utf-8") as handle:
             return handle.read()
 
-    def test_production_builds_the_shell_and_a_relaunch(self):
+    def test_production_builds_the_desktop(self):
         mk = self.read(PRODUCTION_DIR, "sys/system.mk")
-        self.assertIn("KOS_BOOT_PROGRAM := /system/shell.exe\n", mk)
-        self.assertIn("KOS_BOOT_AFTER_EXIT := relaunch\n", mk)
+        self.assertIn("KOS_BOOT_PROGRAM := /system/kview.exe\n", mk)
+        self.assertIn("KOS_BOOT_AFTER_EXIT := desktop\n", mk)
         header = self.read(PRODUCTION_DIR, "boot_program.h")
-        self.assertIn('#define KOS_BOOT_PROGRAM "/system/shell.exe"\n',
+        self.assertIn('#define KOS_BOOT_PROGRAM "/system/kview.exe"\n',
                       header)
+        self.assertIn("#define KOS_BOOT_DESKTOP 1\n", header)
         self.assertIn("#define KOS_BOOT_AFTER_MONITOR 0\n", header)
 
     def test_a_monitor_image_selects_the_monitor_branch(self):
@@ -223,6 +234,7 @@ class ProductionBootBase(ConsoleReplay, unittest.TestCase):
     def start(self, card=True):
         z = self.make_cpu()
         z.hid = z.ioc_peer = IocCommandPeer(fs2_media=card)
+        self.request_shell(z)
         self.start_kernel(z)
         self.run_to(z, SHELL_PROMPT if card else NO_CARD_PROMPT,
                     STEP_LIMIT)
@@ -237,7 +249,7 @@ class ProductionBootBase(ConsoleReplay, unittest.TestCase):
 
 
 class TestProductionBootPolicy(ProductionBootBase):
-    """`build/konaos.bin`: the shell is the boot program."""
+    """`build/konaos.bin` with an explicit startup override."""
 
     def test_boot_lands_on_the_shell_prompt_without_a_boot_line(self):
         z = self.start()

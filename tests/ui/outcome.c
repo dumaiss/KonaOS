@@ -43,6 +43,23 @@ int main(int argc,char **argv)
     CHECK(kos_exec_status(path,large,&status)==-KOS_EINVAL);
     CHECK(status==0x42a5);
     CHECK(!kos_exec_status(path,0,&status) && status==0xfffb);
+    {
+        static const uint8_t zeros[KOS_EXEC_BYTES];
+        uint8_t *out=(uint8_t *)KOS_EXEC_OUT;
+        status=0x42a5;
+        memset(out,0xa5,KOS_EXEC_BYTES);
+        CHECK(kos_exec_options(path,0,&status,2)==-KOS_EINVAL);
+        CHECK(!memcmp(out,zeros,sizeof zeros) && status==0x42a5);
+        memset(out,0xa5,KOS_EXEC_BYTES);
+        CHECK(kos_exec_options(path,0,0,KOS_EXEC_PAUSE)==-KOS_EINVAL);
+        CHECK(!memcmp(out,zeros,sizeof zeros));
+        CHECK(kos_exec_options(path,large,&status,KOS_EXEC_PAUSE)==-KOS_EINVAL);
+        CHECK(!memcmp(out,zeros,sizeof zeros) && status==0x42a5);
+        CHECK(kos_exec_options("/fs/missing.exe",0,&status,KOS_EXEC_PAUSE)==-KOS_ENOENT);
+        CHECK(!memcmp(out,zeros,sizeof zeros) && status==0x42a5);
+        CHECK(!kos_exec_options(path,"3",&status,KOS_EXEC_PAUSE));
+        CHECK(!memcmp(out,zeros,sizeof zeros) && status==0xffff);
+    }
     MARK(done);
     return 0;
 }

@@ -68,3 +68,17 @@ snd-assets:
 	mkdir -p build/snd
 	python3 $(KOS_SDK_ROOT)/tools/snd/csmc.py snd-assets/RunawayCircuit.csm build/snd/RunawayCircuit.ztr
 	python3 $(KOS_SDK_ROOT)/tools/snd/fur2ztr.py snd-assets/night-market.txt build/snd/night-market.ztr
+
+# Signal Run exercises the package loader and reads its own two resources.
+$(eval $(call exe_program,signal,app,signal.c,STACK=512,LIBS=app:kres:gfx))
+.PHONY: app
+app: $(KOS_BUILD)/SIGNAL.APP
+
+$(KOS_BUILD)/SIGNAL.APP: $(EXE_USER_ROOT)/signal.exe app/icon.txt \
+		app/resources/ARENA.TXT app/resources/NOTES.TXT \
+		$(KOS_TOOLS)/apppack.py $(KOS_TOOLS)/kres $(KOS_TOOLS)/exepack.py
+	$(KOS_PYTHON) $(KOS_TOOLS)/apppack.py $< $@ --name "Signal Run" --version "1.0" \
+		--author "KonaOS SDK" --description "Collect the beacons and make it to the exit." \
+		--icons app/icon.txt --resources app/resources
+
+all: app

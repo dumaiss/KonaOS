@@ -144,10 +144,10 @@ void kres_kona_map_swap_name(char *out, const char *path)
 }
 
 /**
- * Open the mapped SDK path, then associate its handle with an existing/free
+ * Open the SDK path, then associate its handle with an existing/free
  * context slot. Slot exhaustion attempts close and reports EBUSY;
- * replacement attempts close of the previous handle. Those close failures
- * are ignored.
+ * replacement attempts close of the previous handle. Close failures
+ * are ignored. Literal readers keep the exact filename used outside KRES.
  */
 int kres_kona_open(void *ctx, const char *path, unsigned int flags)
 {
@@ -162,8 +162,11 @@ int kres_kona_open(void *ctx, const char *path, unsigned int flags)
 	if ((flags & KRES_OPEN_CREATE) != 0u) {
 		kfs |= KFS_O_CREATE;
 	}
-	kres_kona_map_swap_name(mapped, path);
-	handle = open(mapped, kfs);
+	if ((flags & KRES_IO_OPEN_LITERAL) == 0u) {
+		kres_kona_map_swap_name(mapped, path);
+		path = mapped;
+	}
+	handle = open(path, kfs);
 	if (handle < 0) {
 		return handle;
 	}

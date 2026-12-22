@@ -79,6 +79,9 @@ int gfx_fill_rect(uint16_t x,uint16_t y,uint16_t w,uint16_t h,
     assert(x+w<=512 && y+h<=212 && c<=3 && op<=GFX_OP_XOR);
     return 0;
 }
+int gfx_set_palette(uint8_t first,uint8_t count,const struct gfx_rgb *p) {
+    (void)first; (void)count; (void)p; return 0;
+}
 int gfx_copy_rect(uint16_t x,uint16_t y,uint16_t u,uint16_t v,uint16_t w,uint16_t h) {
     assert(x==u && x+w<=512 && y+h<=468 && v+h<=468);
     assert(y==256 || v==256);
@@ -143,6 +146,26 @@ static void context_arrows(void) {
     assert(failures==0);
 }
 
+static void editor(void)
+{
+    struct { char draft[124]; unsigned char canary; } field = {{0}, 0x5a};
+    unsigned int i;
+    assert(ui_edit_key(field.draft, 123, KEY_DELETE) == UI_EDIT_IDLE);
+    for (i = 0; i < 123; ++i)
+        assert(ui_edit_key(field.draft, 123, i % 2 ? '"' : ' ') == UI_EDIT_CHANGED);
+    assert(ui_edit_key(field.draft, 123, 'Z') == -KOS_ENOSPC);
+    assert(strlen(field.draft) == 123 && field.canary == 0x5a);
+    assert(ui_edit_key(field.draft, 123, '\r') == UI_EDIT_ACCEPT);
+    assert(ui_edit_key(field.draft, 123, KEY_ESC) == UI_EDIT_CANCEL);
+    assert(ui_edit_key(field.draft, 123, KEY_DELETE) == UI_EDIT_CHANGED);
+    assert(ui_edit_key(field.draft, 123, 'Z') == UI_EDIT_CHANGED);
+    assert(field.draft[122] == 'Z' && field.draft[123] == 0);
+    assert(ui_edit_key(field.draft, 122, 'X') == -KOS_EINVAL);
+    assert(ui_edit_key(field.draft, 255, 'X') == -KOS_EINVAL);
+    assert(ui_edit_key(0, 123, 'X') == -KOS_EINVAL);
+    assert(field.canary == 0x5a);
+}
+
 int main(void) {
     struct mouse mouse={0};
     decoder();
@@ -193,5 +216,6 @@ int main(void) {
     assert(!modal(0,0,0,1,8));
     assert(modal(KEY_ESC,1,1,1,8)==1 && send(0,15,4,0,0,1)==used && !m.open);
     assert(modal('\r',0,0,0,8)==1 && modal(0,0,1,1,8)==1);
+    editor();
     return 0;
 }

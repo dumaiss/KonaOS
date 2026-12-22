@@ -106,6 +106,8 @@ Completion also has provider-specific limits. Recovery enumeration treats a fail
 
 ### Current directories and synchronous children
 
+A file-launched process inherits its CWD and receives a separate, immutable canonical origin. The VFS copies the resolved absolute source path into the child's owner slot during preparation. A later CWD change affects relative lookups and leaves the origin intact. `EXEC_ORIGIN` copies that path into caller storage for reopening. Rollback and exit retire the slot. The path does not hold the source open. Normal open and format checks apply to missing or replaced media, including the possibility of a compatible file replacing the source at the same path.
+
 The CWD is process state rather than mutable global state of the external filesystem. A relative path is normalized against that state before selecting a root provider. The namespace can therefore represent a recovery or device directory as well as an external one.
 
 When the shell starts a child, the child begins with a copy of the shell's location. The child may change its CWD without changing the shell's saved location. It does not receive the shell's open files or device claims by virtue of having the same directory. The two computations are suspended and restored according to execution, and their bindings belong to their respective owners. Fresh standard console handles, when available, provide ordinary input/output for the new process.
@@ -131,7 +133,7 @@ Unbind and process exit release rows the same way:
 2. The event registrations keyed by that owner and handle are dropped. If there were any, the endpoint receives `KOS_OP_SUBSCRIBE` with `DE` = 0 (unsubscribe) for the object, whether or not other channels still name it, so an event source stops posting to a registration that no longer exists.
 3. If the endpoint declares release, it receives `KOS_OP_RELEASE` (`C` = object): with `DE` = 1 when the row was the exclusive holder, so the device can restore what the holder changed, even if ordinary channels remain; otherwise with `DE` = 0 only when no other live row names the same (endpoint, object).
 
-Exit then drops any remaining subscriptions and the CWD slot. A parent's channels and CWD survive a synchronous child's execution.
+Exit then drops any remaining subscriptions and the owner's CWD and origin slot. A parent's channels, CWD and origin survive a synchronous child's execution.
 
 `/system` open records belong to the ROMFS endpoint; `/fs` FILE and DIR ids refer to the filesystem provider's table. The exclusive flag lives in the channel row, so the exclusivity rule and the exclusive release follow the row.
 

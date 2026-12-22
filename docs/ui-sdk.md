@@ -41,6 +41,8 @@ Use a single foreground tracker on page zero with zero display origin. Reserve s
 
 A dialog may use the same area once the menu closes. Save the visible rectangle at the same X and a fixed destination Y of 256, reserving enough rows for the larger of the menu and dialog, with `gfx_copy_rect`, draw the dialog and give the tracker the inner face of its default button. It handles pressed feedback, Escape, Enter and release inside. After dismissal restore the rectangle before resuming the prior focus. Never stack these saves or reuse them after mode or lease changes. On a graphics error abandon the session and reconstruct the display from application state on a successful reopen.
 
+Use `ui_confirm_event` when the outcome must distinguish acceptance from cancellation. Supply the affirmative key for that operation, or zero to accept only through the focused button. For a destructive action reached through a menu, a distinct affirmative key prevents a held menu key from approving the operation. Use `ui_edit_key` to edit a bounded draft while capturing input. For a slow operation, pass `ui_progress` a fully visible, nonempty half-open G6 rectangle with even horizontal edges and an even completion width from zero to full. Both spans are redrawn and the first graphics error is returned. The caller scales its work and owns polling, cancellation, the surrounding frame and any modal save. Call `gfx_wait` and allow a visible scan before starting synchronous work.
+
 ## Manage two windows
 
 Keep a zero-initialized `struct ui_windows` in application storage. Use `ui_window_open` with a free slot and an even-edged frame below the bar. Each slot retains its normal bounds through `ui_window_full`. `ui_window_back` can lower or close the front slot. Associate view data and drawing routines with slot numbers in your application. A slot keeps its identity when it moves in depth.
@@ -51,7 +53,9 @@ Send the first active title press and subsequent captured samples to `ui_title_e
 
 For example, after an unobscured front move, use `gfx_copy_rect` to move its visible pixels, then subtract the new bounds from the old using `ui_exposed`. Redraw each returned rectangle from current application state. Clip the lower window to that rectangle and draw the desktop outside it. For a background scroll subtract the front frame from the lower client before drawing. Use `ui_tile` for partial bitmap and glyph edges. Direct text calls cannot clip partial glyphs. Keep reusable artwork disjoint from the menu save area and the top sixteen sprite lines. Rebuild it whenever its content or the graphics session changes.
 
-KView uses 62 lines for its largest menu (six File commands) and 77 for the shared modal save, so it borrows lines 256–332. The public menu allowance remains 199 lines. KView keeps the two sets of name strips at X 0–255 and 256–511, each on lines 336–479. They remain valid across menu dismissal and are replaced when that slot reloads its directory.
+KView uses 72 lines for its largest menu and 77 for the shared modal save, so it borrows lines 256–332. The public menu allowance remains 199 lines. KView keeps the two sets of name strips at X 0–255 and 256–511, each on lines 336–479. Each slot has a 256 × 144 band of 64 × 9 pixel cells for icons or card list entries. KView lists up to 64 items per window. The first two blank pixels of a card row stay in the client, leaving room for a complete 8.3 name and its marker. System lists use rotating 128 × 9 strips for up to 20 visible names. KView renders newly needed rows before copying and splits each list copy at the 16-row column boundary. Menu dismissal leaves these pixels intact. A new listing, graphics session or view mode replaces the affected labels.
+
+The SDK [placement rules](sdk.md#placement-and-callbacks) let KView share a CODE zone between scene drawing and glyph rendering. Keep live input, paths, selections and any data borrowed over a call in permanent storage. Window operations and the foreground launch loop remain resident. The glyph routines consume their built-in font tables while their CODE segment is mapped.
 
 ## Track a vertical scrollbar
 
@@ -60,6 +64,10 @@ Reserve eight lines for each arrow inside the active 14-pixel gutter. Use `ui_pa
 Initialize a caller-owned `struct ui_scroll` with `ui_scroll_set` after setting the offset and geometry. Read the track origin from `start`. Draw the thumb at its native `top` for `size` lines. The minimum is four lines. An empty or fully visible pane has a full-length, inert thumb. Clamp arrow, wheel and page motion to the available row range before updating the control.
 
 Pass an active left press on the track to `ui_scroll_event`. A nonzero result requests a page in that direction. While `tracking` is set, route every complete sample directly to the same control, including final motion and release. Keep the layout, offset and content frozen and repaint just the preview thumb. When tracking ends, apply the returned state’s `offset` once, recompute geometry and repaint the content if it changed. Escape, a right button or lost presence cancels the preview. Consume the final event and set the menu tracker’s `suppress` if buttons remain down or the pointer is absent. Resume normal dispatch only after handing back capture.
+
+## Edit a bounded text field
+
+Give `ui_edit_key` a caller-owned draft with room for the field limit and its terminator. Send decoded keys from the dialog's keyboard capture. Printable bytes append, Backspace and Delete erase, Enter requests acceptance and Escape requests cancellation. Redraw on `UI_EDIT_CHANGED`. On `-KOS_ENOSPC` the draft retains its last valid contents. KView keeps the dialog open until the user erases a byte or cancels, so it never submits a truncated command line. The caller owns all drawing and decides when to copy the accepted draft to application state.
 
 ## Giving the display to a child
 

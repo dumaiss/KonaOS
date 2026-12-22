@@ -162,7 +162,7 @@ class TestSharedFour(rings.TestHandleRings):
         from pathlib import Path
         self.close(self.joy)
         self.close(self.sound)
-        child = (Path(shell.ROOT) / self.STORE / 'fs_child.exe').read_bytes()
+        child = (Path(shell.ROOT) / 'build-validation/sys/modules/fs_child.exe').read_bytes()
         self.z.hid.fs2_add('CHILD.EXE', child)
         self.z.hid.fs2_add('BAD.EXE', b'bad executable')
         hs = [self.open_ro('/fs/S.EXE') for _ in range(3)]

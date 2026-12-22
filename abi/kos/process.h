@@ -69,6 +69,16 @@ struct kos_info_record {
 	uint16_t flags; /* KOS_PROCESS_FLAG_*  */
 };
 
+/** A kernel-parent shell requests a fresh desktop with this exit status.
+ * Only the desktop launcher acts on it, after shell and terminal teardown.
+ * Ordinary root shell exits remap both control values to KOS_EIO. No value
+ * is reserved for a nested process or another application. */
+#define KOS_ROOT_DESKTOP 0x4B56u
+
+/** A kernel-parent shell could not establish its identity or console.
+ * A shell launcher attempts the recovery monitor instead of retrying. */
+#define KOS_ROOT_SHELL_FAILED 0x4B45u
+
 /* Nesting geometry.  KOS_EXEC_MAX_DEPTH user processes may
  * form one synchronous exec chain; the kernel launcher sits at depth 0.
  * The private frame-save geometry derived from this value lives in

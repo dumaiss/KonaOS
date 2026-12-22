@@ -30,7 +30,14 @@ int console_start(void);
 int console_aux_read(void);
 
 /** Flush output and retire this process's session rights, returning zero
- * or a negative error. A child attempts to commit its reply before release. */
+ * or a negative error. An invited child attempts its reply before release.
+ * After a KOS_EXEC_PAUSE launch the first successful local terminal owner
+ * with delivered output waits here or at exit for Space then period before
+ * releasing VIDEO. Queued input is discarded at that boundary. Failed or
+ * short sends, missing INPUT, redirected or serial output and unavailable
+ * HID dependencies suppress the wait. The driver cannot detect a missing
+ * physical keyboard or link loss with a retained dependency. Such failures
+ * can leave an interactive wait pending indefinitely. Foreground only. */
 int console_close(void);
 
 /* Nonnegative console_run results always mean a child completed. */
@@ -49,6 +56,16 @@ int console_close(void);
  * the session was retired. Never retry the child after any of these four.
  */
 int console_run(const char *path, const char *args, int *status);
+
+/**
+ * Apply console_run's custody and result contract to a checked native file
+ * extent. Resolve the range and release reader handles before calling.
+ * Pass the same path used for resolution and a private writable status
+ * word. The console invitation uses the bounded loader's ordinary flags.
+ * This optional entry links with libapp.
+ */
+int console_run_extent(const char *path, const char *args, uint32_t base,
+		       uint32_t length, int *status);
 
 /** Flush text then place the local arrow at x=0..509, y=0..207. Negative x
  * hides it. Returns zero or a negative error, including ENOTSUP remotely. */

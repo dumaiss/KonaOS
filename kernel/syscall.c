@@ -263,7 +263,7 @@ static void syscall_reboot(void)
  *
  * Implementation walkthrough:
  * 1. Validate the optional tail before the loader can acquire pages.
- * 2. Stage the VFS request and return its status. Only the prepared
+ * 2. Stage extent coordinates only for EXEC_EXTENT, then return VFS status. Only the prepared
  *    child description survives this call.
  */
 static int syscall_exec_prepare(uint16_t block, uint8_t pid,
@@ -290,6 +290,13 @@ static int syscall_exec_prepare(uint16_t block, uint8_t pid,
 	request.parent = pid;
 	request.args = args;
 	request.args_length = args_length;
+	request.bounded = kos_syscall_number == KOS_SYSCALL_EXEC_EXTENT;
+	if (request.bounded) {
+		const struct kos_exec_extent_args *extent = (const struct kos_exec_extent_args *)block;
+
+		request.extent.base = extent->base;
+		request.extent.length = extent->length;
+	}
 	return kos_vfs_invoke(KOS_VFS_POLICY_PREPARE_USER, (uint16_t)&request);
 }
 
@@ -299,7 +306,7 @@ static int syscall_exec_prepare(uint16_t block, uint8_t pid,
  * resuming the parent.
  *
  * Implementation walkthrough:
- * 1. Refuse invalid block, phase, depth or continuation before allocation.
+ * 1. Check the selected block size, then phase, depth and continuation before allocation.
  * 2. Prepare through a temporary frame and report any refusal.
  * 3. Launch after loader and VFS lifetimes end, then publish the child's
  *    status when its exit resumes this frame.
@@ -311,7 +318,8 @@ static void syscall_exec(uint16_t block)
 	int result;
 
 	/* Phase 1: Preflight without acquiring a child slot or pages. */
-	if (!block_ok(block, 8)) {
+	if (!block_ok(block, kos_syscall_number == KOS_SYSCALL_EXEC_EXTENT
+		      ? sizeof(struct kos_exec_extent_args) : sizeof(struct kos_exec_args))) {
 		syscall_error(KOS_EINVAL);
 		return;
 	}
@@ -402,19 +410,22 @@ void kernel_syscall_dispatch(void)
 	}
 
 	/*
-	 * Object and namespace family (06h, 08h-0Bh, 13h): bind, unbind,
-	 * ns_enum, chdir, getcwd, ns_op.  07h is unassigned (ENOSYS).
+	 * Object and namespace family (06h, 08h-0Bh, 13h, 15h): bind, unbind,
+	 * enumeration, directories, path operations and executable origin.
+	 * 07h is unassigned (ENOSYS).
 	 */
 	/* Phase 2: Route the object family and admit the XMEM manager.
 	 */
 	if ((selector >= KOS_SYSCALL_BIND &&
 	     selector <= KOS_SYSCALL_GETCWD &&
 	     selector != KOS_SYSCALL_BIND + 1u) ||
-	    selector == KOS_SYSCALL_NS_OP) {
+	    selector == KOS_SYSCALL_NS_OP || selector == KOS_SYSCALL_EXEC_ORIGIN) {
 		int result = kos_vfs_invoke(selector, kos_syscall_args);
 
-		if (result != 0) {
+		if (result < 0) {
 			syscall_error((uint8_t)-result);
+		} else if (selector == KOS_SYSCALL_EXEC_ORIGIN) {
+			syscall_success((uint16_t)result);
 		}
 		return;
 	}
@@ -446,6 +457,7 @@ void kernel_syscall_dispatch(void)
 		syscall_getinfo(kos_syscall_args);
 		break;
 	case KOS_SYSCALL_EXEC:
+	case KOS_SYSCALL_EXEC_EXTENT:
 		syscall_exec(kos_syscall_args);
 		break;
 	case KOS_SYSCALL_REBOOT:

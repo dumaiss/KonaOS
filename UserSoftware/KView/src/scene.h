@@ -3,8 +3,9 @@
 #include "kos.h"
 #include "kos/ui.h"
 
-#define ITEMS 32
+#define ITEMS 64
 #define NONE 255
+enum { DOCUMENT_TILE=0, FOLDER_TILE=32, EXE_TILE=64, APP_TILE=65 };
 /** A row index is valid only within this immutable listing. The extra
  * record detects overflow. Directory state is never shared between slots. */
 struct view {
@@ -15,11 +16,27 @@ struct view {
 extern struct ui_windows desk;
 extern struct view view[2];
 extern struct ui_scroll thumb;
+uint8_t rowof(uint8_t step, uint8_t index);
+void position(uint8_t id, int row);
 /** Relative row before position changes, consumed by synchronous scroll. */
 extern uint8_t prior_row;
+/** Next row to consider in the current preview pass for each slot. */
+extern uint8_t preview_next[2];
+/** Bit per slot whose backing media invalidated the current snapshot. */
+extern uint8_t preview_lost;
+/** Transient workspace for APP previews, raw copy or a renamed path suffix. */
+extern uint8_t file_bytes[512];
 extern const char *volume[2];
 #define capacity(v) ((v)->rows*(v)->step)
+#define program(kind) ((kind)>=EXE_TILE)
 #define folder(v,n) ((n)!=NONE && ((v)->entries[n].flags & KOS_NS_ENTRY_CONTAINER))
+
+/** Join a snapshot's path and named child, or clear out on overflow. */
+void item_path(uint8_t id, uint8_t n, char *out);
+/** Locate this visible grid cell's label left edge and icon band top. */
+void icon_cell(uint8_t id, uint8_t n, int *x, int *y);
+/** Consider the current exposed APP icons and attempt at most one. */
+int preview_step(void);
 
 /** Resolve mounted devices and build fixed tiles on blanked G6. */
 int scene_init(void);

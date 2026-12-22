@@ -96,6 +96,20 @@ extern uint16_t (*kres_catalog_find_hook)(kres_container *c,
 					  const char *name,
 					  uint8_t name_length);
 
+/** Open and verify an independent stable read descriptor.
+ * Set acquired after provider open, including subsequent verification failure.
+ * On any failure after open, release the descriptor before returning. */
+int kres_open_verified(kres_container *c, const char *path, uint8_t *acquired);
+
+/** Validate header, catalog and overlaps in a freshly opened reader. */
+int kres_verify_source(kres_container *c, struct kres_usage *usage);
+
+/** Close a live verified read descriptor and return the provider result. */
+int kres_close_verified(kres_container *c);
+
+/* Adapter request for callers that use the same filename outside KRES. */
+#define KRES_IO_OPEN_LITERAL 0x100u
+
 /* --- shared internals -------------------------------------------------- */
 
 /* The byte offset of a record number. */

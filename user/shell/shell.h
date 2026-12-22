@@ -21,6 +21,10 @@
 extern char shell_path[SHELL_PATH_MAX][KOS_PATH_MAX];
 extern unsigned char shell_path_count;
 
+/** Root identity and ordinary exit policy established in main.c. */
+extern unsigned char shell_root;
+int shell_status(int status);
+
 /* lookup.c: install the default command path. */
 void shell_path_default(void);
 

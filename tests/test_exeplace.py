@@ -1163,7 +1163,8 @@ class TestLibraryPointers(unittest.TestCase):
 
     def test_libkres_names_the_callers_of_its_placeable_members(self):
         kres = self.declared()["kres"]
-        self.assertEqual(kres["kres_catalog.rel"], ["kres_util.rel"])
+        self.assertEqual(kres["kres_catalog.rel"],
+                         ["kres_util.rel", "kres_entry.rel"])
         self.assertEqual(kres["kres_xmem.rel"],
                          ["kres_load.rel", "kres_catalog.rel"])
         self.assertEqual(kres["kres_reader.rel"], [])

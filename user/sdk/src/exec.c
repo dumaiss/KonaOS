@@ -51,6 +51,10 @@ static unsigned int exeec_path_len(const char *path)
 	return n;
 }
 
+/** An exact version-zero SDK record. Reserved bytes must all be zero.
+ * No publication, routes or session rights accompany this request. */
+const struct kos_invitation kos_pause_tag = {0, 0x4b, 0x50, 0, 0, 0, 0, 0, 0};
+
 /** Consume all bytes, including malformed invitations. These disjoint
  * low spans are private to the process and never double as gate scratch. */
 unsigned char kos_exec_take(struct kos_invitation *invitation)
@@ -96,19 +100,30 @@ static int exec_launch(const char *path, const char *args,
 int kos_exec_launch(const char *path, const char *args,
 		    const struct kos_invitation *invitation)
 {
-	return exec_launch(path, args, invitation, 0u);
+	return exec_launch(path, args, invitation && invitation->version ? invitation : 0, 0u);
 }
 
 /** The EXEC gate records carry independently of the returned word.
  * Read its discriminator before any other SDK operation. */
-int kos_exec_status(const char *path, const char *args, uint16_t *status)
+int kos_exec_options(const char *path, const char *args, uint16_t *status,
+                     uint8_t flags)
 {
     int result;
-    if (!status) return -KOS_EINVAL;
-    result = kos_exec_launch(path, args, 0);
+    if (!status || flags > KOS_EXEC_PAUSE) {
+        kos_exec_ran = 0;
+        memset((void *)KOS_EXEC_OUT, 0, KOS_EXEC_BYTES);
+        return -KOS_EINVAL;
+    }
+    result = exec_launch(path, args, flags ? &kos_pause_tag : 0, 0);
     if (!kos_exec_ran) return result;
     *status = (uint16_t)result;
     return 0;
+}
+
+/** Preserve the default behavior for every existing caller. */
+int kos_exec_status(const char *path, const char *args, uint16_t *status)
+{
+    return kos_exec_options(path, args, status, 0);
 }
 
 /** Ordinary launches flush only a registered writer. */

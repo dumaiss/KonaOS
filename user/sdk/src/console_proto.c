@@ -93,6 +93,7 @@ int console_flush(void)
     len = console_len;
     console_len = 0;
     sent = console_send(console_buf, len);
+	if (sent != len) con_pause = 0;
     return sent < 0 ? sent : 0;
 }
 
@@ -139,7 +140,9 @@ int console_write(const char *buf, unsigned int len)
 		if (result < 0) {
 			return result;
 		}
-		return console_send(buf, len);
+		result = console_send(buf, len);
+		if (result != len) con_pause = 0;
+		return result;
 	}
 	for (i = 0u; i < len; ++i) {
 		int flushed = console_append(buf[i]);

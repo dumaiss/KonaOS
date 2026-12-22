@@ -62,7 +62,7 @@ $(EXE_RUNTIME): $(KOS_SDK_SRC)/runtime.asm
 	@mkdir -p $(dir $@)
 	$(SDASZ80) $(EXE_ASFLAGS) -o $@ $<
 
-KOS_SDK_C_SRC := args.c fs.c truncate.c ipc.c exec.c console_io.c console_line.c key_state.c key.c key_get.c keyboard.c exit_flush.c \
+KOS_SDK_C_SRC := args.c fs.c truncate.c ipc.c exec.c exec_extent.c exec_origin.c console_io.c console_line.c key_state.c key.c key_get.c keyboard.c exit_flush.c \
     xmem.c shm.c personality.c seg.c xload.c event.c rt.c \
     console_proto.c con_route.c con_input.c con_window.c con_lifetime.c con_launch.c con_draw.c console_render.c console_info.c timer.c mouse.c firmware.c sound.c serial.c joy.c joy_decode.c idle.c idle_input.c stream.c \
     stdio.c fread.c fwrite.c fseek.c feof.c \
@@ -71,7 +71,7 @@ KOS_SDK_C_SRC := args.c fs.c truncate.c ipc.c exec.c console_io.c console_line.c
     klibc/utoa.c klibc/ultoa.c klibc/itoa.c klibc/ltoa.c \
     klibc/printf.c klibc/sdcc_arith.c klibc/sdcc_arith_signed.c \
     view.c
-KOS_SDK_ASM_SRC := gate.asm ipcgate.asm diaggate.asm nsgate.asm \
+KOS_SDK_ASM_SRC := gate.asm extent_gate.asm ipcgate.asm diaggate.asm nsgate.asm \
     vcall.asm segstart.asm viewgate.asm bcall.asm sdcc_calls.asm event_entry.asm sound_out.asm serial_io.asm joy_read.asm idle_halt.asm \
     klibc/strlen.asm klibc/strcmp.asm klibc/strncmp.asm klibc/strchr.asm \
     klibc/memcpy.asm klibc/memmove.asm klibc/memset.asm klibc/memcmp.asm \
@@ -186,7 +186,7 @@ $(EXE_LIBTUI_WIDGETS): $(EXE_WIDGET_OBJS) $(KOS_RULES)
 
 # The UI library uses only public SDK declarations.
 EXE_LIBUI := $(EXE_SDK_BUILD)/libui.lib
-EXE_UI_OBJS := $(addprefix $(EXE_SDK_BUILD)/ui/,ui_draw.rel ui_menu.rel ui_key.rel ui_input.rel ui_window.rel ui_scroll.rel)
+EXE_UI_OBJS := $(addprefix $(EXE_SDK_BUILD)/ui/,ui_draw.rel ui_menu.rel ui_key.rel ui_input.rel ui_window.rel ui_scroll.rel ui_edit.rel)
 
 # A second byte source for the same parser, isolated from standard input.
 $(EXE_SDK_BUILD)/ui/ui_key.rel: $(KOS_SDK_SRC)/key.c $(KOS_SDK_SRC)/key_internal.h $(EXE_HEADERS)
@@ -248,6 +248,23 @@ $(EXE_LIBGFX): $(EXE_GFX_OBJS) $(KOS_RULES)
 	rm -f $@
 	sdar -rcD $@ $(EXE_GFX_OBJS)
 
+# APP archive members stay optional for ordinary SDK clients.
+KOS_APP_SRC := $(KOS_SDK_ROOT)/app
+EXE_APP_OBJS := $(addprefix $(EXE_SDK_BUILD)/app/,preview.rel icon.rel container.rel origin.rel con_extent.rel)
+EXE_LIBAPP := $(EXE_SDK_BUILD)/libapp.lib
+
+$(EXE_SDK_BUILD)/app/%.rel: $(KOS_APP_SRC)/%.c $(EXE_HEADERS) \
+		$(KOS_SDK_ROOT)/kres/src/kres_internal.h $(KOS_SDK_ROOT)/kres/src/kres_layout.h \
+		$(KOS_SDK_ROOT)/con/terminal.h $(KOS_SDK_ROOT)/src/con_internal.h \
+		$(KOS_APP_SRC)/internal.h
+	@mkdir -p $(dir $@)
+	$(SDCC) $(EXE_CFLAGS) -I$(KOS_SDK_ROOT)/kres/src -c $< -o $@
+
+$(EXE_LIBAPP): $(EXE_APP_OBJS) $(KOS_RULES)
+	@mkdir -p $(dir $@)
+	rm -f $@
+	sdar -rcD $@ $(EXE_APP_OBJS)
+
 # --- libkres -------------------------------------------------------------
 # The portable KRES core plus the KonaOS adapter and the XMEM catalog
 # cache.  One archive member per source, so a program that only reads
@@ -263,8 +280,8 @@ KOS_KRES_PUBLIC    := $(KOS_INCLUDE)/kos/kres.h \
 	$(KOS_INCLUDE)/kos/kres_konaos.h \
 	$(KOS_INCLUDE)/kos/reader.h
 KOS_KRES_C_SRC     := kres_state.c kres_util.c kres_stream.c kres_records.c kres_read.c \
-	kres_mut.c kres_build.c \
-	kres_compact.c kres_verify.c kres_extract.c kres_reader.c \
+	kres_mut.c kres_build.c kres_entry.c \
+	kres_compact.c kres_check.c kres_verify.c kres_extract.c kres_reader.c \
 	kres_catalog.c kres_load.c
 KOS_KRES_KONAOS_SRC := kres_adapter.c kres_adapter_mut.c kres_cache_xmem.c \
 	kres_xmem.c

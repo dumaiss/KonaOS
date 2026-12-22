@@ -21,9 +21,9 @@ import romfspack  # noqa: E402
 # The packed monitor artifact (pinned by user/monitor/ and the tooling
 # tests; the store must deliver these exact bytes).  The identity moves
 # with every relink of the monitor or of the libkos members it links.
-MONITOR_SIZE = 20544
+MONITOR_SIZE = 21062
 MONITOR_SHA256 = (
-    "2b633511effc684fcc616fe0328a975c64ec53ba4aaaa244341553ccb9305aa6")
+    "f8ed1d23c106cfa31fc966e22c1ac9fed966403a5344d68a446b53da1f876c5d")
 
 # The monitor's visible rows, decoded from the V9958 trace.
 PROMPT = "Z80> "
@@ -117,7 +117,7 @@ class TestProductionImage(ConsoleReplayBase):
     def test_the_shell_runs_the_monitor_session(self):
         z = self.start()
         self.boot_to_shell(z)
-        # The shell is the boot program: it prompts on the visible lane
+        # Escape selects the shell. It prompts on the visible lane
         # and the launcher writes no line until the run ends.
         self.assertIn(SHELL_PROMPT, self.read_trace(z))
 

@@ -118,6 +118,7 @@ static int header_reserved_zero(const uint8_t *header)
  * Check sealed geometry and every ordered entry, then detect overlap with
  * bounded bitmap windows before publishing optional usage totals. Reads use
  * a separate record cache so the shared bitmap survives catalog access.
+ * A freshly opened read descriptor needs no writable-store scratch.
  * Failure leaves usage untouched.
  *
  * Implementation walkthrough:
@@ -131,7 +132,6 @@ static int verify_open(kres_container *c, uint32_t size,
 		       struct kres_usage *usage)
 {
 	uint8_t previous[KRES_ENTRY_SIZE];
-	uint8_t scratch[KRES_ENTRY_SIZE];
 	uint32_t live = 0u;
 	uint32_t catalog;
 	uint16_t fill = kres_catalog_fill(c->resource_count);
@@ -154,7 +154,7 @@ static int verify_open(kres_container *c, uint32_t size,
 	 * and unique at once). */
 	/* Phase 2 — Validate entry fields and strictly increasing names while totaling live records. */
 	for (index = 0u; index < c->resource_count; ++index) {
-		const uint8_t *entry = kres_entry_at(c, index, scratch);
+		const uint8_t *entry = kres_entry_at(c, index, (uint8_t *)0);
 
 		if (entry == (const uint8_t *)0) {
 			return -KOS_EIO;
@@ -186,8 +186,7 @@ static int verify_open(kres_container *c, uint32_t size,
 			return -KRES_E_BAD;
 		}
 		for (index = 0u; index < c->resource_count; ++index) {
-			const uint8_t *entry = kres_entry_at(c, index,
-							     scratch);
+			const uint8_t *entry = kres_entry_at(c, index, (uint8_t *)0);
 
 			if (entry == (const uint8_t *)0) {
 				return -KOS_EIO;
@@ -215,63 +214,51 @@ static int verify_open(kres_container *c, uint32_t size,
 }
 
 /**
- * Open through installed context, validate header/reserved bytes, entry
- * geometry/order and live-extent overlap, then attempt close. Return the
- * validation result while ignoring close status; successful verification
- * depends on a stable file during the pass.
- *
- * Implementation walkthrough:
- * 1. Validate install/path, open backing file and initialize local read
- * descriptor.
- * 2. Check physical header, parse geometry and inspect reserved bytes.
- * 3. Run ordered-entry/overlap passes before optional accounting
- * publication.
- * 4. Drop borrowed cache and attempt close without overriding verification
- * status.
+ * Read and verify a freshly opened context. The caller retains ownership
+ * on every return. Use the stored physical size throughout this pass.
  */
-int kres_verify(const char *path, struct kres_usage *usage)
+int kres_verify_source(kres_container *c, struct kres_usage *usage)
 {
-	kres_container c;
-	uint32_t size;
+	int result = kres_io->size(c->io_ctx, &c->file_size);
+
+	if (result < 0) return result;
+	if (c->file_size < KRES_RECORD_SIZE) return -KRES_E_BAD;
+	result = kres_read_records_at(c->io_ctx, 0u, kres_shared, 1u);
+	if (result < 0) return result;
+	if (result != 1) return -KRES_E_BAD;
+	result = kres_header_parse(kres_shared, c);
+	if (result < 0) return result;
+	if (!header_reserved_zero(kres_shared)) return -KRES_E_BAD;
+	return verify_open(c, c->file_size, usage);
+}
+
+/** Drop a verified read descriptor's borrowed cache and release its handle. */
+int kres_close_verified(kres_container *c)
+{
+	kres_record_cache_drop(c);
+	c->opened = 0u;
+	return kres_io->close(c->io_ctx);
+}
+
+/**
+ * Acquire the caller's stable read context for the literal path and validate.
+ * Set acquired only after initial I/O open, so callers can distinguish a
+ * missing path from a later provider failure. Close on any validation error.
+ */
+int kres_open_verified(kres_container *c, const char *path, uint8_t *acquired)
+{
 	int result;
 
-	/* Phase 1 — Validate install/path, open backing file and initialize local read descriptor. */
-	if (kres_io == (const struct kres_io *)0 || path == (const char *)0) {
-		return -KOS_EINVAL;
-	}
-	result = kres_io->open(kres_ctx, path, KRES_OPEN_READ);
-	if (result < 0) {
-		return result;
-	}
-	memset(&c, 0, sizeof(c));
-	c.io_ctx = kres_ctx;
-	c.opened = 1u;
-	/* Phase 2 — Check physical header, parse geometry and inspect reserved bytes. */
-	result = kres_io->size(kres_ctx, &size);
-	if (result < 0) {
-		goto out;
-	}
-	if (size < KRES_RECORD_SIZE) {
-		result = -KRES_E_BAD;
-		goto out;
-	}
-	if (kres_read_records_at(kres_ctx, 0u, kres_shared, 1u) != 1) {
-		result = -KRES_E_BAD;
-		goto out;
-	}
-	result = kres_header_parse(kres_shared, &c);
-	if (result < 0) {
-		goto out;
-	}
-	if (header_reserved_zero(kres_shared) == 0) {
-		result = -KRES_E_BAD;
-		goto out;
-	}
-	/* Phase 3 — Run ordered-entry/overlap passes before optional accounting publication. */
-	result = verify_open(&c, size, usage);
-	/* Phase 4 — Drop borrowed cache and attempt close without overriding verification status. */
-out:
-	kres_record_cache_drop(&c);
-	(void)kres_io->close(kres_ctx);
+	*acquired = 0u;
+	if (!kres_io || !path) return -KOS_EINVAL;
+	result = kres_io->open(c, path, KRES_OPEN_READ | KRES_IO_OPEN_LITERAL);
+	if (result < 0) return result;
+	*acquired = 1u;
+	kres_record_cache_drop(c);
+	memset(c, 0, sizeof(*c));
+	c->io_ctx = c;
+	c->opened = 1u;
+	result = kres_verify_source(c, 0);
+	if (result < 0) (void)kres_close_verified(c);
 	return result;
 }

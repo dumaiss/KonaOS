@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The truncate operation's outcome replay.
 
-Boots the production image with a writable card, runs the filesystem
+Boots the validation image with a writable card, runs the filesystem
 program's `truncate` tail from the shell and reads its check lines: the
 shrink, the stale-cache invalidation, the no-op rule, the position
 clamp and the read-only refusals.  The FS2 request log pins the
@@ -21,7 +21,7 @@ import os  # noqa: E402
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from replay import SHELL_PROMPT  # noqa: E402
-from test_hwtest_sim import HwtestReplay  # noqa: E402
+from test_hwtest_sim import ValidationReplay  # noqa: E402
 
 CMD_FS2_TRUNCATE = 0x40
 
@@ -39,7 +39,7 @@ OUTCOMES = (
 )
 
 
-class TestTruncate(HwtestReplay):
+class TestTruncate(ValidationReplay):
     def test_shrink_cache_noop_position_and_refusals(self):
         z = self.start(card=True)
         peer = z.ioc_peer

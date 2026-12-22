@@ -193,12 +193,14 @@ int con_start(void)
 {
     struct kos_info_record info;
     int rc;
+    uint8_t version, pause = 0;
     if (active) return broken ? -KOS_EIO : 0;
     if (broken) return -KOS_EIO;
     /* Phase 1. Consume the private carrier exactly once. */
     broken = 1;
+    version = kos_exec_take(&parent);
     if (getinfo(&info) != sizeof info || routes(&expected) < 0) return -KOS_EINVAL;
-    if (kos_exec_take(&parent)) {
+    if (version) {
         if (parent.version != KOS_INVITATION_VERSION || parent.reserved ||
             !parent.session || !parent.sequence || parent.input != expected.input ||
             parent.output != expected.output || (info.flags & KOS_PROCESS_FLAG_KERNEL_PARENT))
@@ -208,6 +210,7 @@ int con_start(void)
         page = rc;
     } else {
         if (generation == 65535u) return -KOS_ENOSPC;
+        pause = !memcmp(&parent, &kos_pause_tag, sizeof parent);
         parent = expected;
         parent.version = KOS_INVITATION_VERSION;
         parent.publisher_pid = info.pid;
@@ -256,6 +259,7 @@ int con_start(void)
         if (rc < 0) goto fail;
         if (guard) screen_resume();
     }
+    con_pause = pause;
     active = 1;
     broken = 0;
     return 0;
@@ -344,6 +348,9 @@ int con_resume(uint8_t ran)
             decoder = suspended;
         }
         if (current != expected.epoch || high == 65535u) {
+            /* Pixels from before the handoff cannot justify a pause on
+             * the fresh screen. New delivery can arm the pending request. */
+            if (con_pause) con_pause = 1;
             term_set_defaults();
             if (guard) screen_init();
             /* A publisher can retire and issue a new session. A nested
@@ -359,11 +366,49 @@ refuse:
     return -KOS_EIO;
 }
 
+/**
+ * Only the local owner can hold the final display.
+ *
+ * Implementation walkthrough:
+ * 1. Verify live ownership, independent routes and stored HID dependency.
+ * 2. Finish drawing and discard queued bytes to a bounded empty boundary.
+ * 3. Require two different keys. No single autorepeat can supply both.
+ */
+static void dismiss(void)
+{
+    uint8_t input = kos_stdin_channel(), left = 160, space = 0;
+    int ch;
+    /* Phase 1. Never redirect a wait to a serial rescue owner. */
+    if (!active || broken || !owner || !leased || !guard ||
+        con_type(input) != KOS_TYPE_INPUT ||
+        con_type(kos_stdout_channel()) != KOS_TYPE_VIDEO ||
+        con_call(input, KHID_OP_READY, 0, 0, 0) != 1) return;
+    ch = con_rescue();
+    if (ch < 0 || (ch & KSIO_RESCUE_OWNER)) return;
+    /* Phase 2. An unavailable dependency or failed operation skips pause. */
+    if (gfx_flush() < 0 || gfx_wait() < 0) return;
+    do {
+        ch = con_call(input, KHID_OP_GETC, 0, 0, 0);
+        if (ch < 0) break;
+    } while (--left);
+    if (ch != -KOS_EAGAIN) return;
+    /* Phase 3. Only a translated byte is available, never a key-up edge. */
+    for (;;) {
+        ch = con_call(input, KHID_OP_GETC, 0, 0, 0);
+        if (ch == -KOS_EAGAIN) continue;
+        if (ch < 0 || (space && ch == '.')) return;
+        space = ch == ' ';
+    }
+}
+
 /** Commit a child reply before releasing its alias. The final root withdraws
  * the publication instead. An invalidated or failed session cannot reply. */
 int con_finish(void)
 {
     int rc = 0;
+    uint8_t pause = con_pause;
+    con_pause = 0;
+    if (pause == 2) dismiss();
     if (active && !owner && !displaced) {
         if (broken || high == 65535u || epoch() != parent.epoch ||
             routes(&expected) < 0 || expected.input != parent.input ||
@@ -381,6 +426,7 @@ int con_send(const uint8_t *bytes, uint16_t length)
     int state = con_rescue();
     if (state < 0) return state;
     term_write(bytes, length);
+    if (con_pause) con_pause = 2;
     if (state & KSIO_RESCUE_TEE)
         (void)con_call(con_serial, KSIO_OP_WRITE, 0, (void *)bytes,
                        KOS_IPC_BUF_WORD(KOS_IPC_DIR_IN, length));
@@ -394,5 +440,6 @@ int con_render(const uint8_t *bytes, uint16_t length)
     if (state < 0) return state;
     if (state & KSIO_RESCUE_TEE) return -KOS_ENOTSUP;
     term_records(bytes, length);
+    if (con_pause) con_pause = 2;
     return length;
 }

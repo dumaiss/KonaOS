@@ -71,6 +71,7 @@ For a portable application, the meaningful dependency is on the public protocol 
 | [libgfx](gfx-sdk.md) | Graphics sessions, drawing, fonts, uploads and presentation through a negotiated backend |
 | [libsnd](snd-sdk.md) | Song decoding, voice/playback state, buffering and timed sound output |
 | [libtui / widgets](tui-sdk.md) | Logical text surfaces, layout, controls and console updates |
+| [libapp](app-sdk.md) | Sealed APP authoring, launch resolution and origin-based resource access |
 | [libkres](kres-sdk.md) | Named-resource lookup and mutation, adapters, caches, readers and staged loads |
 
 These libraries are the implementations of the application services described above. Static linking selects the members a program uses; the list is not a requirement to load every library into every process.
@@ -184,6 +185,10 @@ Zero in `error` means the child ran. All 16 bits of `status` then belong to the 
 
 Keep the NUL-terminated path (1–127 bytes), optional raw tail (up to 123 bytes) and required writable status word in private mapped memory for the duration of the call. A null tail means empty. A null path or output, an empty path or excessive length returns `-KOS_EINVAL`. Use only in serialized foreground code. The signed results of `run` and `kos_exec_launch` retain their existing ambiguity.
 
+Pass `KOS_EXEC_PAUSE` to `kos_exec_options` with the same path, tail and status arguments to request a local console pause. Flags of zero give ordinary `kos_exec_status` behavior. The request applies to one launch. The SDK uses a twelve-byte version-zero record beginning with hex `00 4B 50`, followed by nine zero bytes. The terminal consumes the record once. The low-level invitation launcher treats version zero as an empty offer, so a received pause cannot be passed onward as an invitation. A child can make its own explicit request for a separate launch.
+
+A child linked with the SDK's pause-aware console can retain delivered local text through its first explicit `console_close` or exit. It flushes pending bytes, checks drawing and keyboard admission, drains queued input up to a bounded limit and waits for Space followed by a period. The child's own input remains available while it runs. File and serial output, unavailable routes, failed final delivery and children that never start a local renderer skip the wait. A disconnected keyboard or failed link that still reports ready can leave the wait active.
+
 ### Cooperative launch
 
 Use [channel_control](../user/sdk/include/kos/ipc.h) with `KOS_CHANNEL_TYPE` on each nonzero standard channel separately before choosing input or output. Route selection never opens a device. A guard has no public protocol. A checked VIDEO yield consumes the drawing channel on either zero or `KOS_YIELD_LOST`. On negative refusal the live holder must still close or yield.
@@ -280,15 +285,21 @@ program can return from `main` without linking the console output buffer.
 
 The nucleus supplies a startup block at `0080h`, entry and permanent stack. The loader zeros declared BSS; startup initializes SDK runtime state, splits the counted raw tail and calls `main`. The argument vector contains supplied arguments without a synthetic program-name element. On return, SDK exit attempts buffered output then requests nonreturning teardown; ignored output errors do not change the requested status.
 
-`exec/run` synchronously suspends a parent after the child is fully prepared and source resources close. Child exit restores the parent's exact context. A personality takeover uses a different, one-way lifecycle.
+`run` and the typed execution functions suspend a parent after the child is fully prepared and the source closes. Child exit restores the parent's exact context. A personality takeover uses a different, one-way lifecycle.
 
-Standalone build rules use the SDK's prebuilt archives/startup; in-tree wrappers build matching inputs. Packing itself does not require the emulator. `make run` additionally stages 8.3 card names and uses MAME plus an OS image/map/plugin; those external prerequisites do not affect ordinary compilation.
+Use `kos_exec_extent` when you already have the byte coordinates of a complete native image inside a file. Set the optional invitation or pause explicitly and finish any output before calling. The function returns zero after a completed launch and stores all 16 exit status bits separately. A negative return reports refusal with the status word unchanged. A launched program can call `kos_exec_origin` with a `char path[KOS_PATH_MAX]` buffer and reopen the source by the returned absolute path even after changing directories. Check both the query and the subsequent open. The [process declarations](../user/sdk/include/kos/process.h) give buffer and carrier rules. [VFS](vfs.md#current-directories-and-synchronous-children) describes the origin's lifetime.
+
+Standalone build rules use the SDK's prebuilt archives/startup; in-tree wrappers build matching inputs. Packing itself does not require the emulator. `make run` stages 8.3 card names and uses the MAME plugin to type at a shell prompt. For unattended runs, set `KOS_FLASH` to the shell-first validation image. The local production image opens KView.
 
 ### From an argument tail to main
 
 A shell invocation with tail `"FIRST SONG.ZTR" 2` supplies two arguments. The nucleus copies the raw tail supplied by the launching process into the child’s startup block at `0080h` (see [Entry into a process](abi.md#entry-into-a-process)). Startup checks the block version and length, initializes the segment veneer cache where needed and splits a private copy. `argv[0]` is `FIRST SONG.ZTR` and `argv[1]` is `2`. The program name is absent. An empty tail gives argc zero. A returned main status becomes the process exit status.
 
 Spaces and tabs separate unquoted words. Single quotes protect literal text. Double quotes protect separators and support escaped double quotes and backslashes. Adjacent quoted and unquoted pieces form one word. Empty quotes contribute an empty argument. Parsing stops at the buffer end even for an unclosed quote. The SDK admits up to sixteen arguments.
+
+### Root shell results
+
+An ordinary child may return any 16-bit status. Only a shell whose GETINFO flags include `KOS_PROCESS_FLAG_KERNEL_PARENT` uses the root conventions from `<kos/process.h>`. `KOS_ROOT_DESKTOP` (4B56h) requests a new desktop after the local recovery shell exits. `KOS_ROOT_SHELL_FAILED` (4B45h) reports a failed root shell startup. The root shell maps both values to `KOS_EIO` on ordinary exits, including a child status forwarded after loss of the console. A nested shell preserves all 16 bits. The launcher interprets the desktop request only while running the recovery shell under the desktop policy.
 
 ### Choosing an I/O interface
 

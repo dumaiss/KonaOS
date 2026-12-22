@@ -278,13 +278,14 @@ int process_exec(const char *path, uint16_t *status)
 			vfs_ws_leave(VFS_WS_VIEW_PATH);
 			return EXE_EXEC_ERR_ARG;
 		}
-		VFS_WS_NORM_A[length] = path[length];
+		VFS_WS_IN_A[length] = path[length];
 	} while (path[length++] != '\0');
 	request.child = &child;
-	request.path = VFS_WS_NORM_A;
+	request.path = VFS_WS_IN_A;
 	request.parent = PROCESS_KERNEL_PARENT;
 	request.args = 0u;
 	request.args_length = 0u;
+	request.bounded = 0u;
 	result = kos_vfs_invoke(KOS_VFS_POLICY_PREPARE, (uint16_t)&request);
 	vfs_ws_leave(VFS_WS_VIEW_PATH);
 	/* Phase 2: Translate preparation refusal without launching or writing status. */

@@ -49,9 +49,9 @@ import tarfile
 from pathlib import Path
 
 TOOL_FILES = ("exepack.py", "exemanifest.py", "exeplace.py", "ihx.py", "kimg.py", "kimglz.py",
-              "exerun.py", "pcmconv.py")
+              "exerun.py", "exerun-font.lua", "fontpack.py", "pcmconv.py", "apppack.py")
 DOC_FILES = ("sdk.md", "tui-sdk.md", "ui-sdk.md", "gfx-sdk.md", "kres-sdk.md", "kres-format.md",
-             "exe-format.md", "snd-sdk.md", "csm-language.md", "ZTR-Format.md")
+             "exe-format.md", "snd-sdk.md", "csm-language.md", "ZTR-Format.md", "app-sdk.md")
 SDK_INCLUDE = "user/sdk/include"
 SDK_TEMPLATE = "user/sdk/template"
 SDK_EXAMPLES = "user/sdk/examples"
@@ -164,12 +164,12 @@ EXECUTABLES = ("tools/kres",)
 
 
 def tree_files(root, headers, abi, libkos, libcon, libtui, libtui_wide,
-               libtui_widgets, libui, libgfx, libkres, libsnd, crt0, kres):
+               libtui_widgets, libui, libgfx, libkres, libsnd, crt0, kres, libapp):
     """Return ordered SDK (destination,source) pairs without copying files.
 
     root is a repository Path; headers is the SDK pair list and abi is the ABI
     destination map. libkos/libtui/libtui_wide/libtui_widgets/libui/libgfx/libkres/
-    libsnd/crt0/kres are caller-supplied built file paths. Paths are wrapped as
+    libsnd/crt0/kres/libapp are caller-supplied built file paths. Paths are wrapped as
     Path objects, not validated. Includes fixed tool/template/example/doc lists;
     input containers remain unchanged. See docs/development.md for SDK setup."""
     files = []
@@ -184,12 +184,14 @@ def tree_files(root, headers, abi, libkos, libcon, libtui, libtui_wide,
         ("lib/libui.lib", Path(libui)),
         ("lib/libgfx.lib", Path(libgfx)),
         ("lib/libkres.lib", Path(libkres)),
+        ("lib/libapp.lib", Path(libapp)),
         ("lib/libsnd.lib", Path(libsnd)),
         ("lib/crt0.rel", Path(crt0)),
         ("mk/kos.mk", root / "mk" / "kos.mk"),
     ]
     files += [("tools/%s" % name, root / "tools" / name)
               for name in TOOL_FILES]
+    files += [("tools/font_cp850_6x8.inc", root / "drivers/v9958/assets/font_cp850_6x8.inc")]
     files += [("tools/kres", Path(kres))]
     files += [("template/%s" % name, root / SDK_TEMPLATE / name)
               for name in ("Makefile", "hello.c")]
@@ -207,6 +209,9 @@ def tree_files(root, headers, abi, libkos, libcon, libtui, libtui_wide,
                            "snd-ztr-file.README.md", "snd-ztr-kres.README.md",
                            "snd-zvg.README.md", "snd-assets/RunawayCircuit.csm",
                            "snd-assets/night-market.txt", "snd-assets/run-shortwaits.zvg")]
+    files += [("examples/app/" + name, root / SDK_EXAMPLES / "app" / name)
+              for name in ("signal.c", "icon.txt", "resources/ARENA.TXT",
+                           "resources/NOTES.TXT")]
     files += [("docs/%s" % name, root / "docs" / name)
               for name in DOC_FILES]
     # One maintained guide, with the documented distribution alias.
@@ -240,7 +245,7 @@ def installed_guide(source, dest, files):
 
 
 def build_tree(root, out, version, libkos, libcon, libtui, libtui_wide,
-               libtui_widgets, libui, libgfx, libkres, libsnd, crt0, kres):
+               libtui_widgets, libui, libgfx, libkres, libsnd, crt0, kres, libapp):
     """Validate inputs, replace out and populate a standalone SDK tree.
 
     Args:
@@ -255,6 +260,7 @@ def build_tree(root, out, version, libkos, libcon, libtui, libtui_wide,
         libui: UI drawing archive path.
         libgfx: Graphics archive path.
         libkres: Resource archive path.
+        libapp: APP helper archive path.
         libsnd: Sound archive path.
         crt0: startup object path.
         kres: Host KRES executable path.
@@ -282,14 +288,14 @@ def build_tree(root, out, version, libkos, libcon, libtui, libtui_wide,
     out = Path(out)
     for path in (root / "formats/include/exe.h", Path(libkos), Path(libcon), Path(libtui),
                  Path(libtui_wide), Path(libtui_widgets), Path(libui), Path(libgfx),
-                 Path(libkres), Path(libsnd), Path(crt0), Path(kres)):
+                 Path(libkres), Path(libsnd), Path(crt0), Path(kres), Path(libapp)):
         if not path.is_file():
             raise PackError("%s is missing" % path)
     abi = abi_version((root / "formats/include/exe.h").read_text())
     headers = sdk_headers(root)
     files = tree_files(root, headers, abi_headers(root, headers), libkos, libcon,
                        libtui, libtui_wide, libtui_widgets, libui, libgfx, libkres,
-                       libsnd, crt0, kres)
+                       libsnd, crt0, kres, libapp)
     for _dest, source in files:
         if not Path(source).is_file():
             raise PackError("%s is missing" % source)
@@ -386,6 +392,7 @@ def main(argv):
     parser.add_argument("--libui", required=True)
     parser.add_argument("--libgfx", required=True)
     parser.add_argument("--libkres", required=True)
+    parser.add_argument("--libapp", required=True)
     parser.add_argument("--libsnd", required=True)
     parser.add_argument("--crt0", required=True)
     parser.add_argument("--kres", required=True,
@@ -406,7 +413,7 @@ def main(argv):
         dests = build_tree(root, out, args.version, args.libkos, args.libcon,
                            args.libtui, args.libtui_wide,
                            args.libtui_widgets, args.libui, args.libgfx, args.libkres,
-                           args.libsnd, args.crt0, args.kres)
+                           args.libsnd, args.crt0, args.kres, args.libapp)
         if args.tar:
             pack_tar(out, args.tar)
     except (PackError, OSError) as exc:

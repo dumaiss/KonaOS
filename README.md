@@ -2,8 +2,11 @@
 
 KonaOS is the native operating system for the Zephyr-80: a trusted,
 single-tasking Z80 system with LS612 mapped memory, resident drivers, typed
-handles and one namespace (`/system`, `/fs`, `/dev`). The production system
-starts the shell; the monitor is a diagnostic program and boot fallback.
+handles and one namespace (`/system`, `/fs`, `/dev`). The local image
+starts [KView](UserSoftware/KView/README.md) from ROM with or without a card.
+Hold Escape through reset for the recovery shell and release it at the prompt.
+Type `desktop` there to start KView again. See [boot and recovery](docs/boot.md)
+for the serial image and monitor fallback.
 
 ## Online documentation
 

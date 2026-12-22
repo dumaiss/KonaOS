@@ -2,7 +2,7 @@
 """Placed programs on the Zephyr-80 board.
 
 The production image (`make `, build/konaos.bin)
-boots to the shell on the simulator's board, and the programs run
+boots via the shell override on the simulator's board. The programs run
 from the card: the SDK demo, the process and EXE v2 outcome programs and
 the placement probe as the build makes them (build/sys/user),
 and PCMPlay and the SDK's far-data example built out of tree with the
@@ -634,6 +634,9 @@ class TestZoneWorkload(ProgramCase):
 
 
 class TestExerciser(ProgramCase):
+    def setUp(self):
+        self.load_image("build-validation", SYSTEM_IMAGE, SYSTEM_MAP)
+
     def test_hwtest_passes_with_expectations(self):
         """The store's exerciser at the shell, with a card: every stage
         passes, the extended-memory and far-code programs with their

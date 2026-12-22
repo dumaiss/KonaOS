@@ -66,7 +66,10 @@ struct kres_io {
 	/* All callbacks borrow ctx and serialize backing-file position.
 	 * read/write return bounded byte counts or negative errors; the
 	 * remaining callbacks return zero or a negative error. */
-	/** Borrow path/flags and associate one backing file with stable ctx;0 or negative error. */
+	/** Associate one backing file with stable ctx; return zero or negative error.
+	 * Adapters that interpret temporary filenames treat bit 8 as a request
+	 * for the literal path. Other adapters already use the supplied path.
+	 * Unknown flags can be ignored. */
 	int (*open)(void *ctx, const char *path, unsigned int flags);
 	/** Attempt ctx backing-file release;0 or negative error. Backend may discard local state on failure. */
 	int (*close)(void *ctx);

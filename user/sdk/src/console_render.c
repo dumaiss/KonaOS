@@ -68,7 +68,12 @@ int console_render(const void *stream, unsigned int length)
             n += p[n + 1];
         /* Phase 3. Never reread the next header inside the terminal map. */
         rc = con_render(con_visible(p, n), n);
-        if (rc < 0) return rc;
+        if (rc != n) {
+            /* ENOTSUP authorizes a separate ANSI fallback. Any hard or
+             * short submission invalidates the earlier pause eligibility. */
+            if (rc != -KOS_ENOTSUP) con_pause = 0;
+            return rc < 0 ? rc : -KOS_EIO;
+        }
         remaining -= n;
         p += n;
     }

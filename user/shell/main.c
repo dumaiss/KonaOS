@@ -210,13 +210,32 @@ static int shell_command(int argc, char **argv)
 	return shell_run_command(argc, argv);
 }
 
+/** Set once at entry. Only the launcher can consume a root control result. */
+unsigned char shell_root;
+
+/** Keep all 16 bits for callers. Control results on ordinary root exits
+ * become I/O errors, including child statuses propagated on console loss. */
+int shell_status(int status)
+{
+	if (shell_root && ((unsigned int)status == KOS_ROOT_DESKTOP ||
+	                   (unsigned int)status == KOS_ROOT_SHELL_FAILED)) {
+		return KOS_EIO;
+	}
+	return status;
+}
+
+/** Establish identity before admitting input. A failed root setup selects
+ * the recovery monitor. A nested console failure reports an ordinary error. */
 int main(int argc, char **argv)
 {
 	int status = 0;
+	struct kos_info_record info;
 
 	(void)argc;
 	(void)argv;
-	if (console_start() < 0) return KOS_EIO;
+	if (getinfo(&info) != sizeof info) return KOS_ROOT_SHELL_FAILED;
+	shell_root = (info.flags & KOS_PROCESS_FLAG_KERNEL_PARENT) != 0u;
+	if (console_start() < 0) return shell_root ? KOS_ROOT_SHELL_FAILED : KOS_EIO;
 	shell_path_default();
 	shell_history = &shell_history_store[0][0];
 	shell_banner();
@@ -248,5 +267,5 @@ int main(int argc, char **argv)
 		}
 		status = shell_command(count, shell_argv);
 	}
-	return status;
+	return shell_status(status);
 }

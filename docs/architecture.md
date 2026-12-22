@@ -33,7 +33,7 @@ This document explains how KonaOS works: how it starts, uses memory, runs progra
 
 The source is the final reference when a detail is unclear. This overview connects the main ideas; the guides explain each subsystem and file format, and the public headers give the API signatures.
 
-Start with the [address translation example](#2-how-a-logical-address-reaches-memory) and [reset sequence](#3-from-reset-to-the-shell) for the machine foundations. The [child lifecycle](#5-from-shell-to-child-and-back), [syscall crossing](#6-crossing-into-the-nucleus) and [view examples](#7-objects-views-and-code-activations) follow one running program. The [reading map](#19-glossary-and-reading-map) indexes the detailed references.
+Start with the [address translation example](#2-how-a-logical-address-reaches-memory) and [reset sequence](#3-from-reset-to-the-first-program) for the machine foundations. The [child lifecycle](#5-from-shell-to-child-and-back), [syscall crossing](#6-crossing-into-the-nucleus) and [view examples](#7-objects-views-and-code-activations) follow one running program. The [reading map](#19-glossary-and-reading-map) indexes the detailed references.
 
 ## 1. Purpose and principles
 
@@ -223,7 +223,7 @@ The [bootstrap](../boot/start.asm) initializes this console after establishing c
 
 The early console remains the [panic output path](../kernel/panic.c) during ordinary operation. It provides a way to report driver and boot failures without depending on the services that failed; a stalled transmitter can still lose characters.
 
-## 3. From reset to the shell
+## 3. From reset to the first program
 
 ```mermaid
 flowchart TB
@@ -236,12 +236,12 @@ flowchart TB
     Runtime --> Nucleus["Initialize nucleus<br/>Reserve pages; initialize events, RT route and IRQs"]
     Nucleus --> ROMFS["Validate ROMFS<br/>Admit recovery directory before consuming it"]
     ROMFS --> Drivers["Process drivers.man<br/>Install linked bindings; publish services; run boot/init"]
-    Drivers --> Shell["Launch shell.exe<br/>Enter process in its working map"]
+    Drivers --> Root["Launch KView or the selected recovery program<br/>Enter process in its working map"]
 ```
 
 Reset code disables maskable interrupts and stops the IOC real-time source. Even a subroutine call would push a return address, so the first stage works in registers without CALL or PUSH. ROM has no writable shadow. The bootstrap programs source and destination mappings and copies actual bytes into SRAM. It keeps its own fetch path on ROM until it can jump into the common SRAM image. From there it can replace low ROM with system page zero and establish a stack. Final common setup initializes all sixteen mirrors, including entries programmed before mirror storage was available. C startup clears the sections it owns. Individual subsystems must initialize their own common state.
 
-Boot needs a filesystem before external storage has a driver. The image therefore carries an immutable ROMFS containing the driver manifest, modules and recovery programs. After validating its directory, the nucleus loads the required modules in build order. Once services are ready, the launcher attempts console reset and starts `/system/shell.exe`. Normal exit follows the configured relaunch policy.
+Boot needs a filesystem before external storage has a driver. The image therefore carries an immutable ROMFS containing the driver manifest, modules and recovery programs. After validating its directory, the nucleus loads the required modules in build order. Once services are ready, the [launcher](boot.md#reset-to-launcher) starts KView or the recovery shell according to the system description and startup input.
 
 A corrupt ROMFS or a required driver initialization failure stops normal boot. Polled serial output is available early enough to report these failures. Later, if the selected program fails to load, the launcher can try `/system/monitor.exe`. A successful monitor exit retries the configured program. Failure to load the fallback halts. Reboot requests reset from the IOC. An absent controller, conflicting RT ownership or a reset request that returns can produce an error.
 
@@ -300,7 +300,7 @@ flowchart TB
 
 The preparation failure path in this illustration does not run the child. Once the child has been entered, its exit path is instead responsible for reclaiming its resources before the parent is resumed. In both cases the shell can continue, but the observable effects need not be identical: a child that actually ran may already have changed a file or written to a device.
 
-The saved continuation is also a mapping commitment. If the shell had a DATA view open when it launched the viewer, merely selecting the shell's default page list would not reconstruct its execution state. Returning to its continuation requires the mapping associated with that continuation. Process identity, the allocated backing, the currently visible mapping and the saved return state are related but distinct pieces of information.
+The saved continuation is also a mapping commitment. If the shell had a DATA view open when it launched the viewer, merely selecting the shell's default page list would not reconstruct its execution state. Returning to its continuation requires the mapping associated with that continuation. The child also has a [canonical source identity](vfs.md#current-directories-and-synchronous-children) independent of the directory it inherited. Process identity, the allocated backing, the currently visible mapping and the saved return state are related but distinct pieces of information.
 
 There is no general scheduling decision to make after an ordinary child exits. The caller that issued EXEC is the continuation to restore. This keeps foreground execution predictable while still giving the system a reason to track multiple process records and to distinguish the owner of every object from the identity of the currently executing program.
 
@@ -324,7 +324,7 @@ The ordinary entry is `RST 30h`, with A selecting the operation and HL naming it
 
 | Facility | Selectors | Purpose |
 |---|---|---|
-| Process | `00h`, `04h–05h`, `0Ch` | EXIT, GETINFO, synchronous EXEC and REBOOT. |
+| Process | `00h`, `04h–05h`, `0Ch`, `14h–15h` | EXIT, GETINFO, synchronous EXEC, REBOOT, bounded EXEC and executable-origin query. |
 | Objects and namespace | `06h`, `08h–0Bh`, `13h` | BIND, UNBIND, enumeration, current-directory and path operations (NS_OP). Calls on a bound handle use `RST 20h`. |
 | Events and takeover | `0Dh–0Fh` | NOTIFY, EVENT_RETURN and PERSONALITY. |
 | Real-time owner | `10h–12h` | Register, release and inspect the RT route. |
@@ -570,14 +570,15 @@ Store contents are selected by [the production system file](../systems/productio
 
 | Program | Role |
 |---|---|
-| `shell.exe` | Production launcher target and command interpreter; resolves commands, invokes child programs and reports their status. |
+| `kview.exe` | Local desktop and application launcher. |
+| `shell.exe` | Local recovery and serial root shell. Resolves commands, invokes child programs and reports their status. |
 | `monitor.exe` | Recovery console, memory/I/O inspection and explicit program launch. |
-| `hwtest.exe` | System exerciser for memory, files, devices and nested execution. |
+| `hwtest.exe` | System exerciser. Full diagnostics require the validation image. |
 | `timer.exe` | Stopwatch and timer checks, including timed file transfer. |
 | `beat.exe` | Device-event exerciser with audible timing and missed-event reporting. |
 | `mouse.exe`, `joy.exe` | Interactive input exercisers. |
-| `xmem_selftest.exe`, `xmem_child.exe`, `xmem_far.exe` | Extended-memory and segmented-execution fixtures. |
-| `fs_selftest.exe`, `fs_child.exe` | Filesystem and child-process fixtures. |
+
+The [validation system](../systems/validation.json) starts the shell and replaces KView with the extended-memory fixtures `xmem_selftest.exe`, `xmem_child.exe`, `xmem_far.exe` and the filesystem fixtures `fs_selftest.exe`, `fs_child.exe`. The [shipping serial system](../systems/serial.json) omits KView and these fixtures.
 
 Being present in ROMFS does not make a program part of the nucleus. The launcher chooses the boot program and fallback policy; each program otherwise owns its own pages and process-local resources. The store is a recovery and distribution mechanism, not a separate application ABI.
 
@@ -647,14 +648,14 @@ For the practical commands and tools, start with [development](development.md). 
 
 ### System selection and build checks
 
-`systems/<name>.json` describes one image; `make SYSTEM=<name>` selects it. The production selection combines the serial, controller, input, video, timer, sound, joystick and filesystem drivers with the shell and recovery programs.
+`systems/<name>.json` describes one image; `make SYSTEM=<name>` selects it. The production selection combines the serial, controller, input, video, timer, sound, joystick and filesystem drivers with KView, the shell and recovery programs.
 
 | System field | Meaning |
 |---|---|
 | `schema`, `name` | `kos-system-1` schema and image identity. |
 | `drivers` | Ordered driver manifest identifiers; dependencies must resolve against the selected composition. |
 | `boot` | EXE path under `/system` to launch. |
-| `after_exit` | `relaunch` or `monitor` policy after normal program exit. |
+| `after_exit` | `desktop` selects recovery shell after KView, `relaunch` repeats the selected program and `monitor` selects the monitor after a run. |
 | `store` | Additional recovery-store files, including the selected boot and fallback programs where required. |
 | `cflags` | Additional image compilation flags. |
 

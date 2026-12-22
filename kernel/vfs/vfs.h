@@ -240,18 +240,23 @@ void vfs_channel_withdraw(uint8_t handle);
 void vfs_object_release(uint8_t endpoint, uint8_t object);
 
 /**
- * Start pid's namespace state: inherit the parent's CWD (or "/") and bind
- * the two standard channels, writing their handles (0 when absent) to
+ * Start pid's namespace state: inherit the parent's CWD (or "/"), copy the
+ * borrowed canonical origin when present, then bind the standard channels.
+ * Write their handles (0 when absent) to
  * std[0] (output) and std[1] (input). The child's standard rows name the
  * parent's standard objects, or selected device publications for the kernel
  * launcher. Return 0 or -KOS_ENOSPC (CWD pool full). A repeat start keeps
  * the existing state and reports the existing standard handles.
  */
-int vfs_process_start(uint8_t pid, uint8_t parent_pid, uint8_t *std);
+int vfs_process_start(uint8_t pid, uint8_t parent_pid, uint8_t *std,
+		      const char *origin);
+
+/** Copy the running process's origin to the checked EXEC_ORIGIN block. */
+int vfs_origin_query(uint16_t block);
 
 /**
  * Release every row pid owns (vfs_channel_release), its remaining event
- * rows and its CWD slot.
+ * rows and its CWD and origin slot.
  */
 void vfs_process_exit(uint8_t pid);
 

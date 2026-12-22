@@ -16,6 +16,12 @@ enum {
 
 struct process_child;
 
+/** Byte coordinates staged by value before selecting movable VFS. */
+struct process_extent {
+	uint32_t base;
+	uint32_t length;
+};
+
 /** Stable loader input/output borrowed until one VFS policy call returns. */
 struct kos_vfs_prepare_request {
 	struct process_child *child;
@@ -24,6 +30,8 @@ struct kos_vfs_prepare_request {
 	uint16_t args;
 	uint16_t args_length;
 	uint8_t parent;
+	uint8_t bounded;
+	struct process_extent extent; /* valid only when bounded is set */
 };
 
 /**

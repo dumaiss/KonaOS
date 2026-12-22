@@ -28,6 +28,7 @@
 #include "kernel/syscall/xmem.h"
 #include "kernel.h"
 #include "kernel/vfs/vfs.h"
+#include "kernel/vfs/nucleus_policy.h"
 #include "kernel/memory/pages.h"
 #include "kernel/memory/view.h"
 #define EXEC_BOARD EXE_BOARD_ZEPHYR80
@@ -439,6 +440,10 @@ static int exec_seek(const struct vfs_open *src, uint32_t offset)
  */
 static uint32_t exec_pos;
 
+/** One admitted source, serialized with the header, table and logical position. */
+static uint32_t exec_base;
+static uint32_t exec_limit;
+
 static int exec_payload(const struct vfs_open *src, uint32_t offset,
 			const uint8_t *map, uint16_t addr, uint16_t length);
 
@@ -516,7 +521,7 @@ extern const uint8_t kos_process_rst20_vector[];
  * Page copies cannot report failure after allocation.
  *
  * Implementation walkthrough:
- * 1. Reserve slot before optional inherited CWD; refusal leaves no pages held.
+ * 1. Reserve slot before inherited CWD and capture borrowed origin. A refusal leaves no pages held.
  * 2. Invalidate cached image before allocating seven pages and publishing child
  * identity.
  * 3. Copy four required zone bytes to stack before the manager view displaces the header
@@ -525,7 +530,7 @@ extern const uint8_t kos_process_rst20_vector[];
  */
 static int exec_child_pages(uint8_t parent_pid, uint16_t args,
 			    uint16_t args_length, uint8_t with_cwd,
-			    const uint8_t *zones)
+			    const uint8_t *zones, const char *origin)
 {
 	uint8_t head[2];
 	uint8_t std[2];
@@ -547,7 +552,7 @@ static int exec_child_pages(uint8_t parent_pid, uint16_t args,
 	 * for the kernel launcher).
 	 */
 	if (with_cwd != 0u) {
-		result = vfs_process_start(pid, parent_pid, std);
+		result = vfs_process_start(pid, parent_pid, std, origin);
 		if (result != 0) {
 			process_slot_release(pid);
 			return result;
@@ -648,7 +653,7 @@ int process_prepare_program(const struct process_program *program,
 		return -KOS_EINVAL;
 	}
 	result = exec_child_pages(parent_pid, args, args_length, 1u,
-				 (const uint8_t *)0);
+				 (const uint8_t *)0, 0);
 	if (result < 0) {
 		return result;
 	}
@@ -689,9 +694,9 @@ struct exec_dat {
  * rollback; shared exec_pos permits one load only.
  *
  * Implementation walkthrough:
- * 1. Snapshot the loader's own page ids before a provider remaps windows.
- * 2. Per chunk of at most 4096 bytes: seek only when the offset differs
- *    from the position.
+ * 1. Check the logical bound, then snapshot loader page IDs when needed.
+ * 2. Per chunk of at most 4096 bytes: translate to a physical seek only
+ *    when the logical offset differs from the position.
  * 3. Name the chunk's two logical pages in a slot image and READ into it;
  *    any failed or short read aborts the load.
  * 4. Advance.
@@ -704,6 +709,10 @@ static int exec_payload(const struct vfs_open *src, uint32_t offset,
 	struct kos_ipc_msg msg;
 	int result;
 
+	/* Validate logical coordinates before either destination path. */
+	if (offset > exec_limit || length > exec_limit - offset) {
+		return EXE_EXEC_ERR_FILESIZE;
+	}
 	/* Phase 1: the loader's own pages. */
 	if (map == (const uint8_t *)0) {
 		here = *(volatile const struct exec_dat *)KOS_DAT_SYSTEM;
@@ -715,7 +724,7 @@ static int exec_payload(const struct vfs_open *src, uint32_t offset,
 
 		/* Phase 2: seek only on a discontinuity. */
 		if (offset != exec_pos) {
-			result = exec_seek(src, offset);
+			result = exec_seek(src, exec_base + offset);
 			if (result != 0) {
 				return result;
 			}
@@ -836,7 +845,7 @@ static int exec_load_child(const struct vfs_open *src,
 
 /**
  * Prepare a SUSPENDED child from a borrowed NUL-terminated canonical VFS
- * path. Validate tail length/null outputs, open the file and inspect its
+ * path under the caller's PATH claim. Validate local arguments, open one file and inspect its
  * metadata before reserving child resources. parent_pid is a valid process
  * id or PROCESS_KERNEL_PARENT. args_length is 0..KOS_STARTUP_TAIL_MAX; args
  * is ignored at zero, otherwise a caller-prevalidated current-map buffer.
@@ -851,14 +860,15 @@ static int exec_load_child(const struct vfs_open *src,
  * Implementation walkthrough:
  * 1. Validate local arguments, then open the file as a kernel-held object.
  * 2. Refuse a non-FILE object and a ROMFS entry that is not an executable.
- * 3. Validate metadata/header/table before child slot or pages are acquired.
- * 4. Reserve child resources only after metadata succeeds.
+ * 3. Check the admitted logical extent, header and table before allocating a child.
+ * 4. Capture origin and reserve child resources only after metadata succeeds.
  * 5. Load all payloads/views, release the object, then roll back a partial
  *    child on error.
  * 6. Publish the prepared value only after every fallible step.
  */
 int process_prepare(const char *path, uint8_t parent_pid, uint16_t args,
-		    uint16_t args_length, struct process_child *child)
+		    uint16_t args_length, struct process_child *child,
+		    const struct process_extent *extent)
 {
 	struct vfs_open src;
 	struct exe_geometry geo;
@@ -871,9 +881,7 @@ int process_prepare(const char *path, uint8_t parent_pid, uint16_t args,
 	    args_length > KOS_STARTUP_TAIL_MAX) {
 		return -KOS_EINVAL;
 	}
-	vfs_ws_enter(VFS_WS_VIEW_PATH);
 	result = vfs_ns_open(path, (uint16_t)KFS_O_READ, &src);
-	vfs_ws_leave(VFS_WS_VIEW_PATH);
 	if (result < 0) {
 		return result;
 	}
@@ -885,8 +893,20 @@ int process_prepare(const char *path, uint8_t parent_pid, uint16_t args,
 		vfs_object_release(src.endpoint, src.object);
 		return EXE_EXEC_ERR_TYPE;
 	}
-	/* Phase 3: metadata, header and table. */
+	/* Phase 3: keep one checked source through metadata, header and table. */
 	result = exec_file_size(&src, &file_size);
+	exec_base = 0u;
+	if (result == 0 && extent != 0) {
+		if (extent->base > file_size || extent->length == 0u ||
+		    extent->length > file_size - extent->base ||
+		    extent->base + extent->length > 0x7FFFFFFFul) {
+			result = EXE_EXEC_ERR_FILESIZE;
+		} else {
+			exec_base = extent->base;
+			file_size = extent->length;
+		}
+	}
+	exec_limit = file_size;
 	if (result == 0) {
 		result = exec_read_header(&src);
 	}
@@ -903,7 +923,7 @@ int process_prepare(const char *path, uint8_t parent_pid, uint16_t args,
 	}
 	/* Phase 4: the child's slot, CWD, standard channels and pages. */
 	result = exec_child_pages(parent_pid, args, args_length, 1u,
-				  exe_pending_header.zones);
+				  exe_pending_header.zones, path);
 	if (result < 0) {
 		vfs_object_release(src.endpoint, src.object);
 		return result;

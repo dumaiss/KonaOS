@@ -86,16 +86,36 @@ static int draw(const struct ui_rect *box, const struct ui_rect *parts,
     return rc;
 }
 
-/** Discard stale work for both views on the affected volume. The next
+/** Discard stale work for all views on the affected volume. The next
  * input turn handles a single re-enumeration and generic repaint. */
 static void invalidate(uint8_t id)
 {
     char volume_id=view[id].path[1];
-    for (id=0; id<2; ++id)
+    for (id=0; id<UI_WINDOWS; ++id)
         if (desk.slot[id].open && view[id].path[1]==volume_id) {
             preview_next[id]=NONE;
             preview_lost|=1<<id;
         }
+}
+
+/** Clip visible box against all open windows above order index `pos`. */
+static uint8_t clip_above(struct ui_rect *out, uint8_t pos, const struct ui_rect *box)
+{
+    struct ui_rect cur[8], next[8], frags[4];
+    uint8_t count=1, k, i, f, n;
+    cur[0]=*box;
+    for (k=pos+1; k<desk.count && count; ++k) {
+        const struct ui_rect *cover=&desk.slot[desk.order[k]].bounds;
+        n=0;
+        for (i=0; i<count; ++i) {
+            f=ui_exposed(frags,&cur[i],cover);
+            while (f && n<8) next[n++]=frags[--f];
+        }
+        count=n;
+        for (i=0; i<count; ++i) cur[i]=next[i];
+    }
+    for (i=0; i<count; ++i) out[i]=cur[i];
+    return count;
 }
 
 /**
@@ -106,14 +126,15 @@ static void invalidate(uint8_t id)
  */
 int preview_step(void)
 {
-    uint8_t pass,id=desk.front;
-    for (pass=0; pass<2; ++pass,id^=1) {
+    uint8_t pos=desk.count;
+    while (pos--) {
+        uint8_t id=desk.order[pos];
         const struct view *v=view+id;
         uint8_t n,end=v->first+capacity(v);
         if (end>v->count) end=v->count;
         /* Phase 1. A closed or exhausted slot has the NONE sentinel. */
         while ((n=preview_next[id])<end) {
-            struct ui_rect box, visible, parts[4];
+            struct ui_rect box, visible, parts[8];
             struct ui_rect client=desk.slot[id].bounds;
             uint8_t count;
             int rc;
@@ -126,9 +147,7 @@ int preview_step(void)
             client.top+=12;
             --client.bottom;
             if (!ui_intersect(&visible,&box,&client)) continue;
-            if (id!=desk.front && desk.slot[desk.front].open)
-                count=ui_exposed(parts,&visible,&desk.slot[desk.front].bounds);
-            else { parts[0]=visible; count=1; }
+            count=clip_above(parts,pos,&visible);
             if (!count) continue;
             /* Phase 3. Failure consumes this row as definitely as success. */
             rc=read_info(id,n);

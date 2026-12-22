@@ -66,22 +66,38 @@ int scene_busy(void)
 /** Names and metadata stay visible while the scene or glyph code runs.
  * Title and device art occupy the non-visible tail of page zero. */
 struct ui_windows desk;
-struct view view[2];
+struct view view[UI_WINDOWS];
 struct ui_scroll thumb;
 uint8_t prior_row;
-uint8_t preview_next[2];
+uint8_t preview_next[UI_WINDOWS];
 const char *volume[2];
 static uint8_t mounted;
 static const struct ui_rect desktop = {0,11,512,212};
 static const struct gfx_text_style small = {UI_BLACK,UI_WHITE,0,GFX_FONT_4X6};
-/** Per-slot half-band. NONE marks a complete icon set, an empty interval
- * invalidates every list strip. Card lists fit all 64 short names. Only
- * System needs cyclic strips for its longer names. */
-static struct { uint8_t first, end; } labels[2];
+/** Two-slot LRU off-screen label atlas shared across up to four windows. */
+static struct { uint8_t first, end; } labels[UI_WINDOWS];
+static const char *status_msg[UI_WINDOWS];
+static uint8_t atlas_owner[2];
+static uint8_t atlas_lru;
 #define CARD_LIST 254
-#define CELL_X(id,n) ((id)*256+(((n)&48)*4))
-#define LIST_X(id,n) ((id)*256+(((n)&16)*8))
+#define CELL_X(slot,n) ((slot)*256+(((n)&48)*4))
+#define LIST_X(slot,n) ((slot)*256+(((n)&16)*8))
 #define SY(n) (336+((n)&15)*9)
+
+/** Return the 256-px off-screen atlas half assigned to window id. */
+static uint8_t atlas_of(uint8_t id)
+{
+    uint8_t slot;
+    if (atlas_owner[0]==id) { atlas_lru=1; return 0; }
+    if (atlas_owner[1]==id) { atlas_lru=0; return 1; }
+    slot=atlas_lru;
+    if (atlas_owner[slot]<UI_WINDOWS)
+        labels[atlas_owner[slot]].first=labels[atlas_owner[slot]].end=0;
+    atlas_owner[slot]=id;
+    labels[id].first=labels[id].end=0;
+    atlas_lru=slot^1;
+    return slot;
+}
 
 /** Reserve the record's otherwise unused byte for a private type tile.
  * Directories take precedence over a file extension. */
@@ -120,10 +136,10 @@ static int icons(void)
 
 /** The first two white card pixels stay on the client. This leaves 16
  * pixels for the marker and gap, then 48 for a complete 8.3 name. */
-static int list_tile(uint8_t id, uint8_t n, uint8_t card)
+static int list_tile(uint8_t id, uint8_t slot, uint8_t n, uint8_t card)
 {
     const struct kos_ns_entry *e=&view[id].entries[n];
-    int x=card ? CELL_X(id,n)-2 : LIST_X(id,n), y=SY(n);
+    int x=card ? CELL_X(slot,n)-2 : LIST_X(slot,n), y=SY(n);
     int rc=card ? 0 : gfx_fill_rect(x,y,128,9,UI_WHITE,GFX_OP_COPY);
     if (!rc) rc=gfx_text(x+18,y+1,e->name,&small);
     if (!rc) rc=gfx_fill_rect(x+4,y+1,10,6,UI_BLACK,GFX_OP_COPY);
@@ -131,33 +147,30 @@ static int list_tile(uint8_t id, uint8_t n, uint8_t card)
     return rc;
 }
 
-/**
- * Prepare a whole slot before any clipped copy.
- *
- * Implementation walkthrough:
- * 1. Leave the separate zero-count status undisturbed.
- * 2. For icons or a card listing, build all occupied columns once per mode.
- * 3. Otherwise compare logical indices before reusing a cyclic slot.
- *    Publish the interval only after every new strip has succeeded.
- */
 static int prepare(uint8_t id)
 {
     struct view *v=&view[id];
-    uint8_t n,end;
+    uint8_t slot=atlas_of(id), n, end;
     int rc=0;
-    /* Phase 1. No selection can refer to a status tile. */
-    if (!v->count) return 0;
+    /* Phase 1. An empty/error window owns a status strip in its atlas half. */
+    if (!v->count) {
+        if (labels[id].first==253u) return 0;
+        rc=gfx_fill_rect((int)slot*256,336,128,9,UI_WHITE,GFX_OP_COPY);
+        if (!rc && status_msg[id]) rc=gfx_text((int)slot*256+4,337,status_msg[id],&small);
+        if (!rc) labels[id].first=253u;
+        return rc;
+    }
     if (v->icons || v->path[1]=='f') {
         /* Phase 2. Names include the terminator. Dots use a separate tile. */
         uint8_t tag=v->icons ? NONE : CARD_LIST;
         if (labels[id].first==tag) return 0;
         /* A card column holds 16 strips. Round up before clearing. */
-        rc=gfx_fill_rect(id*256,336,v->icons ? 256 : ((v->count+15u)/16)*64,
+        rc=gfx_fill_rect(slot*256,336,v->icons ? 256 : ((v->count+15u)/16)*64,
                          144,UI_WHITE,GFX_OP_COPY);
         for (n=0; !rc && n<v->count; ++n) {
             const struct kos_ns_entry *e=v->entries+n;
-            if (!v->icons) rc=list_tile(id,n,1);
-            else rc=gfx_text_n(CELL_X(id,n),SY(n)+1,e->name,
+            if (!v->icons) rc=list_tile(id,slot,n,1);
+            else rc=gfx_text_n(CELL_X(slot,n),SY(n)+1,e->name,
                           e->name_length>13 ? 9 : e->name_length-1,&small);
         }
         if (!rc) labels[id].first=tag;
@@ -167,7 +180,7 @@ static int prepare(uint8_t id)
         end=v->first+v->rows;
         if (end>v->count) end=v->count;
         for (n=v->first; !rc && n<end; ++n)
-            if (n<labels[id].first || n>=labels[id].end) rc=list_tile(id,n,0);
+            if (n<labels[id].first || n>=labels[id].end) rc=list_tile(id,slot,n,0);
         if (!rc) {
             labels[id].first=v->first;
             labels[id].end=end;
@@ -184,11 +197,8 @@ int scene_tiles(uint8_t id, const char *message)
     int x=id*72,rc=gfx_fill_rect(x,248,72,8,UI_WHITE,GFX_OP_COPY);
     uint8_t i;
     labels[id].first=labels[id].end=0;
+    status_msg[id]=message;
     if (!rc) rc=gfx_text(x+((36-3*strlen(name))&~1),248,name,&title);
-    if (message) {
-        if (!rc) rc=gfx_fill_rect(id*256,336,128,9,UI_WHITE,GFX_OP_COPY);
-        if (!rc) rc=gfx_text(id*256+4,337,message,&small);
-    }
     for (i=0;i<v->count;++i) v->entries[i].reserved=kind(v->entries+i);
     return rc ? rc : prepare(id);
 }
@@ -308,11 +318,11 @@ void icon_cell(uint8_t id, uint8_t n, int *x, int *y)
     uint8_t i=n-v->first;
     *y=r->top+12;
     while (i>=v->step) { i-=v->step; *y+=27; }
-    *x=r->left+8+60*i;
+    *x=r->left+4+50*i;
 }
 
 /** Draw one visible icon and label or invert an existing label. */
-static void icon(uint8_t id, uint8_t n, uint8_t invert)
+static void icon(uint8_t id, uint8_t slot, uint8_t n, uint8_t invert)
 {
     const struct view *v=&view[id];
     const struct kos_ns_entry *e=v->entries+n;
@@ -320,7 +330,7 @@ static void icon(uint8_t id, uint8_t n, uint8_t invert)
     icon_cell(id,n,&x,&y);
     if (!invert) {
         tile(x+8,y+1,32,16,e->reserved&~1,212);
-        tile(x,y+18,e->name_length>13 ? 36 : 48,9,CELL_X(id,n),SY(n));
+        tile(x,y+18,e->name_length>13 ? 36 : 48,9,CELL_X(slot,n),SY(n));
         if (e->name_length>13) tile(x+36,y+18,12,9,100,212);
     }
     if (invert || n==v->selected) fill(x,y+18,48,9,7);
@@ -330,22 +340,16 @@ static void icon(uint8_t id, uint8_t n, uint8_t invert)
 static void selection(uint8_t id, uint8_t n, uint8_t ink)
 {
     const struct ui_rect *r=&desk.slot[id].bounds;
-    if (view[id].icons) icon(id,n,1);
+    if (view[id].icons) icon(id,0,n,1);
     else highlight(r->left+2,r->top+12+9*(n-view[id].first),
                    r->right-r->left-20,ink);
 }
 
-/**
- * Implementation walkthrough:
- * 1. Restore frame, background and any status through the visible clip.
- * 2. Group list copies at the 16-row tile boundary. Never expose another
- *    slot's art or copy unused pixels over the scrollbar.
- * 3. Invert the selected row only where it intersects this fragment.
- */
 static void paint(uint8_t id, const struct ui_rect *r, uint8_t chrome)
 {
     const struct ui_rect *b=&desk.slot[id].bounds;
     struct view *v=&view[id];
+    uint8_t slot=atlas_of(id);
     uint8_t i=v->first, end=i+capacity(v), n;
     uint8_t card=labels[id].first==CARD_LIST;
     int x=b->left+2,y=b->top+12,w=b->right-18-x;
@@ -362,20 +366,18 @@ static void paint(uint8_t id, const struct ui_rect *r, uint8_t chrome)
             fill(x+66,y+9*prior_row,w-66,9,UI_WHITE);
         }
     } else {
-        n=!v->icons && w==144 && end-i==6 ? 66 : 0;
-        if (n && card) fill(x,y,2,54,UI_WHITE);
-        fill(x+n,y,w-n,b->bottom-y-1,UI_WHITE);
+        fill(x,y,w,b->bottom-y-1,UI_WHITE);
     }
-    if (!v->count) tile(x,y,128,9,id*256,336);
+    if (!v->count) tile(x,y,128,9,slot*256,336);
     /* Phase 2. Columns of strips let a single copy cover a whole list. */
     if (v->icons) {
-        while (i<end) icon(id,i++,0);
+        while (i<end) icon(id,slot,i++,0);
     } else {
         while (i<end) {
             n=16-(i&15);
             if (n>end-i) n=end-i;
-            if (card) tile(x+2,y+9*(i-v->first),64,9*n,CELL_X(id,i),SY(i));
-            else tile(x,y+9*(i-v->first),110,9*n,LIST_X(id,i),SY(i));
+            if (card) tile(x+2,y+9*(i-v->first),64,9*n,CELL_X(slot,i),SY(i));
+            else tile(x,y+9*(i-v->first),110,9*n,LIST_X(slot,i),SY(i));
             i+=n;
         }
         /* Phase 3. Selection may intentionally be off screen. */
@@ -384,51 +386,68 @@ static void paint(uint8_t id, const struct ui_rect *r, uint8_t chrome)
     }
 }
 
-/** Paint only damaged background, including the lower view where open.
- * The caller removes any occluding foreground from r first. */
-static void repair(const struct ui_rect *r)
+/** Paint damaged background and all open windows at or below z-order idx. */
+static void repair_from(int8_t idx, const struct ui_rect *r)
 {
-    struct ui_window *rear=&desk.slot[desk.front^1];
     struct ui_rect parts[4], overlap;
-    uint8_t n;
-    if (!rear->open || !ui_intersect(&overlap,r,&rear->bounds)) {
+    uint8_t w, n;
+    if (idx<0) {
         background(r);
         return;
     }
+    w=desk.order[idx];
+    if (!desk.slot[w].open || !ui_intersect(&overlap,r,&desk.slot[w].bounds)) {
+        repair_from(idx-1,r);
+        return;
+    }
     n=ui_exposed(parts,r,&overlap);
-    while (n) background(&parts[--n]);
-    paint(desk.front^1,&overlap,1);
+    while (n) repair_from(idx-1,&parts[--n]);
+    if (!error) error=prepare(w);
+    if (!error) paint(w,&overlap,1);
 }
 
 int scene_move(const struct ui_rect *old)
 {
     const struct ui_rect *r=&desk.slot[desk.front].bounds;
     struct ui_rect parts[4];
-    uint8_t n;
+    uint8_t n, k;
     error=gfx_copy_rect(old->left,old->top,r->left,r->top,
                         old->right-old->left,old->bottom-old->top);
     n=ui_exposed(parts,old,r);
-    while (n) repair(&parts[--n]);
-    if (desk.slot[desk.front^1].open) preview_next[desk.front^1]=view[desk.front^1].first;
+    while (n) repair_from((int8_t)desk.count-2,&parts[--n]);
+    for (k=0; k+1<desk.count; ++k) {
+        uint8_t w=desk.order[k];
+        preview_next[w]=view[w].first;
+    }
     return error;
+}
+
+static void scroll_clipped(uint8_t above, uint8_t id, const struct ui_rect *r)
+{
+    struct ui_rect parts[4];
+    uint8_t n;
+    if (above>=desk.count) {
+        paint(id,r,0);
+        return;
+    }
+    n=ui_exposed(parts,r,&desk.slot[desk.order[above]].bounds);
+    while (n) scroll_clipped(above+1,id,&parts[--n]);
 }
 
 int scene_scroll(uint8_t id)
 {
-    struct ui_rect r=desk.slot[id].bounds, parts[4];
-    uint8_t n;
+    struct ui_rect r=desk.slot[id].bounds;
+    uint8_t pos;
     error=prepare(id);
     if (error) return error;
     preview_next[id]=view[id].first;
     r.left+=2; r.right-=18; r.top+=12; --r.bottom;
     if (id==desk.front) {
-        /* The thumb can start near the top of the next scan. Paint the
-         * separate trough before submitting the longer client copies. */
         error=scene_thumb();
         if (!error) paint(id,&r,0);
     } else {
-        n=ui_exposed(parts,&r,&desk.slot[desk.front].bounds);
-        while (n) paint(id,&parts[--n],0);
+        for (pos=0; pos<desk.count && desk.order[pos]!=id; ++pos) ;
+        scroll_clipped(pos+1,id,&r);
     }
     return error;
 }
@@ -449,15 +468,16 @@ int scene_select(uint8_t n)
 
 int scene_draw(void)
 {
-    uint8_t back=desk.front^1;
-    preview_next[back]=desk.slot[back].open ? view[back].first : NONE;
-    preview_next[desk.front]=desk.slot[desk.front].open ? view[desk.front].first : NONE;
+    uint8_t i, k;
+    for (i=0; i<UI_WINDOWS; ++i)
+        preview_next[i]=desk.slot[i].open ? view[i].first : NONE;
     error=0;
-    if (desk.slot[desk.front].open) error=prepare(desk.front);
-    if (error) return error;
     background(&desktop);
-    if (desk.slot[back].open) paint(back,&desk.slot[back].bounds,1);
-    if (desk.slot[desk.front].open) paint(desk.front,&desk.slot[desk.front].bounds,1);
+    for (k=0; !error && k<desk.count; ++k) {
+        uint8_t w=desk.order[k];
+        error=prepare(w);
+        if (!error) paint(w,&desk.slot[w].bounds,1);
+    }
     return error;
 }
 
@@ -467,6 +487,8 @@ int scene_init(void)
     /* A new VIDEO session has no surviving device pixels or slot order. */
     mounted=0;
     volume[0]=volume[1]=0;
+    atlas_owner[0]=atlas_owner[1]=NONE;
+    atlas_lru=0;
     if (!rc) rc=volumes();
     return rc;
 }

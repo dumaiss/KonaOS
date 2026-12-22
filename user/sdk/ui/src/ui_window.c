@@ -2,9 +2,26 @@
 #include "kos/ui.h"
 #include "kos/gfx.h"
 
+/** Remove id from order if present. */
+static void unlist(struct ui_windows *d, uint8_t id)
+{
+    uint8_t i, j;
+    for (i = 0; i < d->count; ++i) {
+        if (d->order[i] == id) {
+            for (j = i; j + 1 < d->count; ++j) d->order[j] = d->order[j + 1];
+            --d->count;
+            return;
+        }
+    }
+}
+
 void ui_window_focus(struct ui_windows *d, uint8_t id)
 {
-    d->front = id;
+    if (id < UI_WINDOWS && d->slot[id].open) {
+        unlist(d, id);
+        d->order[d->count++] = id;
+    }
+    d->front = d->count ? d->order[d->count - 1] : id;
     d->clicked = 0;
 }
 
@@ -20,9 +37,19 @@ void ui_window_open(struct ui_windows *d, uint8_t id, const struct ui_rect *r)
 
 void ui_window_back(struct ui_windows *d, uint8_t close)
 {
-    uint8_t other = d->front ^ 1;
-    if (close) d->slot[d->front].open = 0;
-    ui_window_focus(d, d->slot[other].open ? other : d->front);
+    uint8_t id = d->front;
+    if (close) {
+        d->slot[id].open = 0;
+        unlist(d, id);
+    } else if (d->count > 1) {
+        uint8_t i;
+        unlist(d, id);
+        for (i = d->count; i > 0; --i) d->order[i] = d->order[i - 1];
+        d->order[0] = id;
+        ++d->count;
+    }
+    d->front = d->count ? d->order[d->count - 1] : 0;
+    d->clicked = 0;
 }
 
 void ui_window_full(struct ui_windows *d)
@@ -36,14 +63,14 @@ void ui_window_full(struct ui_windows *d)
 
 uint8_t ui_target(const struct ui_windows *d, int x, int y)
 {
-    uint8_t i = d->front;
-    do {
-        const struct ui_window *w = &d->slot[i];
+    uint8_t i = d->count;
+    while (i--) {
+        uint8_t id = d->order[i];
+        const struct ui_window *w = &d->slot[id];
         const struct ui_rect *r = &w->bounds;
         if (w->open && x >= r->left && x < r->right &&
-            y >= r->top && y < r->bottom) return i;
-        i ^= 1;
-    } while (i != d->front);
+            y >= r->top && y < r->bottom) return id;
+    }
     return UI_DESKTOP;
 }
 

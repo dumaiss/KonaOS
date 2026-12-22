@@ -37,11 +37,31 @@ static uint32_t when;
 static int timer;
 static const struct ui_rect button = {226, 124, 286, 136};
 
+/** Find the lowest closed slot, or NONE when all UI_WINDOWS slots are open. */
+uint8_t free_slot(void)
+{
+    uint8_t i;
+    for (i=0; i<UI_WINDOWS; ++i)
+        if (!desk.slot[i].open) return i;
+    return NONE;
+}
+
+/** Find the topmost other open writable window, or NONE. */
+uint8_t other_writable(uint8_t id)
+{
+    uint8_t i=desk.count;
+    while (i--) {
+        uint8_t w=desk.order[i];
+        if (w!=id && desk.slot[w].open && view[w].path[1]=='f') return w;
+    }
+    return NONE;
+}
+
 /** A list is one column. The two icon grids use powers of two. */
 uint8_t rowof(uint8_t step, uint8_t index)
 {
     if (step==1) return index;
-    return step==2 ? index>>1 : index>>3;
+    return step==4 ? index>>2 : index>>3;
 }
 
 /** Clamp a row offset and synchronize the front track. */
@@ -50,7 +70,7 @@ void position(uint8_t id, int row)
     struct view *v=&view[id];
     uint8_t full=desk.slot[id].full;
     uint8_t total=rowof(v->step,v->count+v->step-1);
-    v->rows=v->icons ? (full ? 6 : 2) : (full ? 20 : 6);
+    v->rows=v->icons ? (full ? 6 : 3) : (full ? 20 : 9);
     if (row+v->rows>total) row=(int)total-v->rows;
     if (row<0) row=0;
     /* Offset changes repaint the previous selected tail only if it was
@@ -58,7 +78,7 @@ void position(uint8_t id, int row)
     prior_row=v->selected-v->first;
     v->first=row*v->step;
     if (id==desk.front)
-        ui_scroll_set(&thumb,desk.slot[id].bounds.top+20,full ? 172 : 38,
+        ui_scroll_set(&thumb,desk.slot[id].bounds.top+20,full ? 172 : 69,
                       v->rows,total,row);
 }
 
@@ -68,20 +88,19 @@ static void options(uint8_t id, uint8_t n)
     struct view *v=&view[id];
     uint8_t no=!desk.slot[id].open;
     uint8_t writable=!no && v->path[1]=='f';
-    uint8_t other=desk.slot[id^1].open;
     uint8_t is_folder=folder(v,n);
     disabled(OPEN)=!can_open(v,n);
     disabled(ARGS)=n==NONE || !program(v->entries[n].reserved);
-    disabled(NEW)=no || other || (n!=NONE && !is_folder);
+    disabled(NEW)=no || free_slot()==NONE || (n!=NONE && !is_folder);
     disabled(UP)=no || strrchr(v->path,'/')==v->path;
     disabled(RELOAD)=disabled(PATH)=disabled(CLOSE)=disabled(FULL)=no;
-    disabled(BACK)=no || !other;
+    disabled(BACK)=no || desk.count<2;
     disabled(CLEAR)=no || v->selected==NONE;
     disabled(LIST)=disabled(ICONS)=no;
     disabled(MKDIR)=!writable;
     disabled(INFO)=n==NONE;
     disabled(RENAME)=disabled(DELETE)=!writable || n==NONE;
-    disabled(COPY)=n==NONE || is_folder || (!writable && !(other && view[id^1].path[1]=='f'));
+    disabled(COPY)=n==NONE || is_folder || (!writable && other_writable(id)==NONE);
 }
 
 /** Use a single command path for direct keys and instantiated menu targets. */
@@ -107,10 +126,10 @@ static uint8_t hit(uint8_t id, const struct ui_event *e)
     uint8_t y=e->y-r->top-12,i=0;
     struct view *v=&view[id];
     if (v->icons) {
-        while (x>=60) { x-=60; ++i; }
+        while (x>=50) { x-=50; ++i; }
         if (i>=v->step) return NONE;
         while (y>=27) { y-=27; i+=v->step; }
-        if (!y || y==17 || (y<17 ? x<14 || x>=46 : x<6 || x>=54)) return NONE;
+        if (!y || y==17 || (y<17 ? x<10 || x>=42 : x<2)) return NONE;
     } else {
         while (y>=9) { y-=9; ++i; }
     }
@@ -138,7 +157,7 @@ static const struct ui_heading *context(const struct ui_event *e)
         chosen=disk(e);
         if (chosen==NONE) return bar;
         disabled(OPEN)=0;
-        disabled(NEW)=desk.slot[0].open && desk.slot[1].open;
+        disabled(NEW)=free_slot()==NONE;
         return &device;
     }
     part=ui_part(&desk.slot[target],target==desk.front,e->x,e->y);
@@ -283,13 +302,13 @@ static int recover_media(void)
     uint8_t id, affected=preview_lost;
     int rc=scene_busy();
     preview_lost=0;
-    for (id=0; !rc && id<2; ++id)
+    for (id=0; !rc && id<UI_WINDOWS; ++id)
         if (affected & (1<<id)) {
             view[id].selected=NONE;
             rc=load(id,1);
         }
     if (!rc) rc=scene_draw();
-    for (id=0; id<2; ++id)
+    for (id=0; id<UI_WINDOWS; ++id)
         if (affected & (1<<id)) preview_next[id]=NONE;
     refresh();
     return rc ? rc : scene_pointer();
@@ -320,10 +339,8 @@ static int desktop(int keys, int mouse, uint8_t resume)
     if (!rc) rc=scene_init();
     if (!rc) {
         uint8_t i;
-        for (i=0; !rc && i<2; ++i) {
-            if (!resume && volume[i^1]) create(i,volume[i^1]);
+        for (i=0; !rc && i<UI_WINDOWS; ++i)
             if (desk.slot[i].open) rc=load(i,resume);
-        }
     }
     refresh();
     if (!rc) rc=scene_draw();
@@ -371,7 +388,8 @@ static int desktop(int keys, int mouse, uint8_t resume)
         } else if (menu.open || desk.tracking || thumb.tracking) {
             rc=ui_poll(&state,&e);
             if (!rc) continue;
-        } else if (!modal && (preview_lost || preview_next[0]!=NONE || preview_next[1]!=NONE)) {
+        } else if (!modal && (preview_lost || preview_next[0]!=NONE || preview_next[1]!=NONE ||
+                              preview_next[2]!=NONE || preview_next[3]!=NONE)) {
             rc=ui_poll(&state,&e);
             if (rc>=0 && preview_lost) {
                 rc=recover_media();

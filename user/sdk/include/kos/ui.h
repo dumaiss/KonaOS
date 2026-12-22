@@ -187,25 +187,27 @@ int ui_confirm_event(struct ui_menu *m, const struct ui_event *event,
  * display lease, update timing and cancellation. */
 int ui_progress(const struct ui_rect *interior, int complete);
 
-/** Two caller-owned slots, identified by index. Start with zeroed storage.
- * While open, bounds are the current half-open frame, saved is the exact
- * normal frame. Keep both slots live throughout capture. Front identifies
- * the focus when any slot is open. Inspect tracking to route title capture
- * and clear clicked on an intervening action. Other drag and click fields
- * are private. */
+/** Up to UI_WINDOWS caller-owned slots, identified by index. Start with
+ * zeroed storage. While open, bounds are the current half-open frame, saved
+ * is the exact normal frame. order[0..count-1] holds open slot indices from
+ * back to front; front is order[count-1] when count > 0. Inspect tracking to
+ * route title capture and clear clicked on an intervening action. Other drag
+ * and click fields are private. */
+#define UI_WINDOWS 4
 struct ui_window {
     struct ui_rect bounds, saved;
     uint8_t open, full;
 };
 struct ui_windows {
-    struct ui_window slot[2];
-    uint8_t front, tracking, outline, clicked;
+    struct ui_window slot[UI_WINDOWS];
+    uint8_t order[UI_WINDOWS];
+    uint8_t count, front, tracking, outline, clicked;
     int x, y;
     struct ui_rect pending;
     uint32_t when;
 };
 
-#define UI_DESKTOP 2
+#define UI_DESKTOP UI_WINDOWS
 #define UI_TITLE 1
 #define UI_CLOSE 2
 #define UI_FULL 3

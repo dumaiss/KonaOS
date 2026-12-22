@@ -14,14 +14,16 @@ struct view {
     struct kos_ns_entry entries[ITEMS+1];
 };
 extern struct ui_windows desk;
-extern struct view view[2];
+extern struct view view[UI_WINDOWS];
 extern struct ui_scroll thumb;
+uint8_t free_slot(void);
+uint8_t other_writable(uint8_t id);
 uint8_t rowof(uint8_t step, uint8_t index);
 void position(uint8_t id, int row);
 /** Relative row before position changes, consumed by synchronous scroll. */
 extern uint8_t prior_row;
 /** Next row to consider in the current preview pass for each slot. */
-extern uint8_t preview_next[2];
+extern uint8_t preview_next[UI_WINDOWS];
 /** Bit per slot whose backing media invalidated the current snapshot. */
 extern uint8_t preview_lost;
 /** Transient workspace for APP previews, raw copy or a renamed path suffix. */

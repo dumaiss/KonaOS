@@ -5,7 +5,7 @@
 void align_view(uint8_t id)
 {
     struct view *v=&view[id];
-    v->step=v->icons ? (desk.slot[id].full ? 8 : 2) : 1;
+    v->step=v->icons ? (desk.slot[id].full ? 8 : 4) : 1;
     position(id,rowof(v->step,v->first));
 }
 
@@ -50,9 +50,14 @@ int load(uint8_t id, uint8_t refresh)
 /** Start a slot at its normal frame with an independent path copy. */
 void create(uint8_t id, const char *path)
 {
-    static const struct ui_rect initial[] = {{64,38,228,105},{176,74,340,141}};
+    static const struct ui_rect initial[UI_WINDOWS] = {
+        {2, 13, 222, 111},
+        {226, 13, 446, 111},
+        {2, 113, 222, 211},
+        {226, 113, 446, 211}
+    };
     ui_window_open(&desk,id,initial+id);
-    view[id].icons=id;
+    view[id].icons=path[1]=='f';
     strlcpy(view[id].path,path,KOS_PATH_MAX);
 }
 

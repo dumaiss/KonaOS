@@ -47,7 +47,7 @@ static int repaint(const char *touched, uint8_t applied)
     int rc=file_save(1);
     uint8_t n=strlen(job.request);
     uint8_t nested=file_modal.directory && (file_modal.operation==RENAME || file_modal.operation==DELETE);
-    for (id=0; !rc && id<2; ++id) {
+    for (id=0; !rc && id<UI_WINDOWS; ++id) {
         struct view *v=&view[id];
         uint8_t keep=1;
         if (!desk.slot[id].open) continue;

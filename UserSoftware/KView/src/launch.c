@@ -26,7 +26,8 @@ int command(uint8_t cmd, uint8_t id)
     if (rc) return rc;
     /* Phase 2. Never dereference a device as a directory slot. */
     if (id==UI_DESKTOP) {
-        id=!desk.slot[0].open ? 0 : !desk.slot[1].open ? 1 : desk.front;
+        id=free_slot();
+        if (id==NONE) id=desk.front;
         create(id,volume[n]);
         rc=load(id,0);
     } else {
@@ -58,7 +59,8 @@ int command(uint8_t cmd, uint8_t id)
         } else {
             const struct kos_ns_entry *entry=n==NONE ? 0 : v->entries+n;
             if (cmd==NEW) {
-                id^=1;
+                id=free_slot();
+                if (id==NONE) goto repaint;
                 create(id,v->path);
                 v=&view[id];
             }

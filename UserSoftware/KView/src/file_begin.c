@@ -20,7 +20,7 @@ int file_begin(uint8_t cmd, uint8_t id)
     struct kfs_stat st;
     const struct view *source, *destination;
     int rc;
-    if (id>1 || !desk.slot[id].open) return 0;
+    if (id>=UI_WINDOWS || !desk.slot[id].open) return 0;
     source=view+id;
     destination=source;
     file_modal.operation=cmd;
@@ -35,7 +35,10 @@ int file_begin(uint8_t cmd, uint8_t id)
     rc=file_save(0);
     if (rc) return rc;
     if (!job.request[0]) return file_outcome("Refused",0,"Path too long");
-    if (cmd==COPY && desk.slot[id^1].open && view[id^1].path[1]=='f') destination=view+(id^1);
+    if (cmd==COPY) {
+        uint8_t dst=other_writable(id);
+        if (dst!=NONE) destination=view+dst;
+    }
     strlcpy(job.cwd,destination->path,sizeof job.cwd);
     if (cmd!=INFO && job.cwd[1]!='f') return file_outcome("Refused",job.cwd,"Read-only");
     if (cmd==COPY && file_modal.directory) return file_outcome("Refused",job.request,"Choose a file");

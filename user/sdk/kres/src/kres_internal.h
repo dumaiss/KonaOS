@@ -101,6 +101,9 @@ extern uint16_t (*kres_catalog_find_hook)(kres_container *c,
  * On any failure after open, release the descriptor before returning. */
 int kres_open_verified(kres_container *c, const char *path, uint8_t *acquired);
 
+/** Validate file size, header record, and sealed catalog bounds in O(1). */
+int kres_open_header(kres_container *c);
+
 /** Validate header, catalog and overlaps in a freshly opened reader. */
 int kres_verify_source(kres_container *c, struct kres_usage *usage);
 

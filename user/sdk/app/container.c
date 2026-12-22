@@ -3,29 +3,49 @@
 #include "kos/fs.h"
 #include "kres_internal.h"
 
-/** Borrow a checked catalog entry until the next cache access. */
+/** Borrow a checked, unique catalog entry until the next cache access. */
 static int required(kres_container *c, const char *name, uint8_t length,
 		    const uint8_t **entry)
 {
 	uint16_t pos;
+	const uint8_t *neighbor;
 	int rc = kres_search(c, name, length, &pos);
 
 	if (rc <= 0) return rc < 0 ? rc : -KRES_E_BAD;
+	if (pos > 0u) {
+		neighbor = kres_entry_at(c, (uint16_t)(pos - 1u), (uint8_t *)0);
+		if (!neighbor) return -KOS_EIO;
+		if (kres_name_order((const uint8_t *)name, length, neighbor) == 0)
+			return -KRES_E_BAD;
+	}
+	if ((uint16_t)(pos + 1u) < c->resource_count) {
+		neighbor = kres_entry_at(c, (uint16_t)(pos + 1u), (uint8_t *)0);
+		if (!neighbor) return -KOS_EIO;
+		if (kres_name_order((const uint8_t *)name, length, neighbor) == 0)
+			return -KRES_E_BAD;
+	}
 	*entry = kres_entry_at(c, pos, (uint8_t *)0);
-	return *entry ? 0 : -KOS_EIO;
+	if (!*entry) return -KOS_EIO;
+	if ((*entry)[KRES_ENT_FLAGS] != 0u ||
+	    (*entry)[KRES_ENT_RESERVED] != 0u ||
+	    (*entry)[KRES_ENT_RESERVED + 1u] != 0u)
+		return -KRES_E_BAD;
+	return 0;
 }
 
 /**
  * Validate the already open APP and collect geometry in private storage.
- * Catalog verification bounds every start and length before arithmetic.
+ * Bounds APPINFO and EXEC.Z80 against header, preview and catalog records.
  */
 static int check(kres_container *c, struct app_extent *extent)
 {
 	const uint8_t *entry;
+	uint32_t start, allocated, used, limit;
 	int rc;
 
 	if (!c->sealed || c->file_size != kres_record_offset(c->next_record))
 		return -KRES_E_BAD;
+	limit = c->catalog_start[0];
 	rc = required(c, "APPINFO", 7u, &entry);
 	if (rc < 0) return rc;
 	if (kres_get32(entry + KRES_ENT_START) != APP_INFO_RECORD ||
@@ -39,9 +59,15 @@ static int check(kres_container *c, struct app_extent *extent)
 	if (rc < 0) return rc;
 	rc = required(c, "EXEC.Z80", 8u, &entry);
 	if (rc < 0) return rc;
-	extent->length = kres_get32(entry + KRES_ENT_USED);
-	if (!extent->length) return -KRES_E_BAD;
-	extent->base = kres_record_offset(kres_get32(entry + KRES_ENT_START));
+	start = kres_get32(entry + KRES_ENT_START);
+	allocated = kres_get32(entry + KRES_ENT_ALLOCATED);
+	used = kres_get32(entry + KRES_ENT_USED);
+	if (start < 2u || allocated == 0u || start > limit ||
+	    allocated > limit - start || used == 0u ||
+	    used > allocated * KRES_RECORD_SIZE)
+		return -KRES_E_BAD;
+	extent->length = used;
+	extent->base = kres_record_offset(start);
 	return 0;
 }
 

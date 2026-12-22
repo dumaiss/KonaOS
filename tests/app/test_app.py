@@ -172,7 +172,7 @@ class AppKit(unittest.TestCase):
         since = len(z.glyphs)
         z.hid.hid_queue.extend(b"stack.app \"one two\"\r")
         symbols = read_symbols(ROOT / "build/sys/user/shell/shell.map")
-        verify = symbols["_kres_verify_source"]
+        verify = symbols["_kres_open_verified"]
         verify_page = z.mapper.physical(verify)
         for _ in range(12):
             outcome, _ = z.run(STEP_LIMIT, stops=StopSet([verify]), check_first=False)

@@ -190,7 +190,7 @@ class Packages(unittest.TestCase):
         d, z, r = self.d, self.z, self.d.r
         report = json.loads((desktop.USER / "kview/kview.report.json").read_text())
         package, = (seg for seg in report["segments"] if seg["name"] == "package")
-        verifier = d.symbols["_kres_verify_source"]
+        verifier = d.symbols["_kres_open_verified"]
         self.assertGreaterEqual(verifier, package["link_base"])
         offset = package["payload_offset"] + verifier - package["link_base"]
         code = d.exe[offset:offset+8]

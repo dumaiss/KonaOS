@@ -26,7 +26,7 @@
  *     status this program compares - the card slots the child leaked must
  *     be reusable immediately, which proves the kernel released them;
  *     the same child is also copied to the card and executed
- *     *from* `/fs`, so a card executable's path is read by a bank-6
+ *     *from* `/fs`, so a card executable's path is read by a driver-domain
  *     provider on the real machine;
  *   * a card that is absent or read-only skips the card outcomes, keeps
  *     `/system` working and still ends with a verdict.
@@ -44,6 +44,7 @@
  */
 
 #include "kos.h"
+#include "../foreground.h"
 
 #define FS_DIR   "/fs"
 #define FS_FILE  "/fs/SELFTEST.TMP"
@@ -275,7 +276,7 @@ static void system_case(void)
 }
 
 /* Copy the child program from the store to the card, so the exec below
- * runs an image that lives on the medium - the path a bank-6 provider has
+ * runs an image that lives on the medium - the path a driver-domain provider has
  * to read.  Returns 1 when the copy completed. */
 static int copy_child_to_card(const char *dest)
 {
@@ -321,27 +322,28 @@ static int copy_child_to_card(const char *dest)
 
 static void exec_case(void)
 {
-	int status = run(CHILD, stage ? FS_STAGE_TAIL : "tail-42");
+	int status = foreground(CHILD, stage ? FS_STAGE_TAIL : "tail-42");
 
 	check("exec-status", status == CHILD_STATUS);
 
 	/* The same child, run from the card: the exec bind hands the path to
-	 * the bank-6 filesystem provider, so this row fails if exec stages it
+	 * the driver-domain filesystem provider, so this row fails if exec stages it
 	 * anywhere the provider's window cannot see. */
 	if (card != 0) {
 		const char *copy = stage ? HW_CHILD_PROGRAM
 					 : FS_CHILD_PROGRAM;
 
 		check("exec-card-copy", copy_child_to_card(copy));
-		status = run(copy, stage ? FS_STAGE_TAIL : "tail-42");
+		status = foreground(copy, stage ? FS_STAGE_TAIL : "tail-42");
 		check("exec-card-status", status == CHILD_STATUS);
 		if (stage != 0) {
 			(void)unlink(copy);
 		}
 	}
 
-	/* The child leaked a card file and a bound `/fs`: if the kernel had
-	 * not released them, this open would report -KOS_EMFILE. */
+	/* The child leaked a card file and two store files.  The replay
+	 * reads the driver's file slots and the kernel's channel table just
+	 * before this open; the open proves the card file opens again. */
 	if (card != 0) {
 		int handle = open(stage ? HW_FILE : FS_FILE,
 				      (unsigned char)(KFS_O_WRITE |
@@ -454,23 +456,25 @@ static int truncate_case(void)
 	if (ro >= 0) {
 		(void)close((unsigned int)ro);
 	}
-	/* The `call` gate: an op the FILE gate does not forward (0xEE)
-	 * is refused with -KOS_EINVAL.  The refusal must surface as the
-	 * call's result - the reply status field stays 0 on a refusal,
-	 * so returning the status instead would report success here. */
+	/* A failed operation against a structural refusal: an op the
+	 * provider does not serve (0xEE) reaches it and fails with
+	 * -KOS_EINVAL as its own result (carry clear, `refused` 0), while a
+	 * handle that names no channel (0) is refused by the nucleus with the
+	 * same errno but `refused` 1 and never reaches a provider. */
 	{
-		struct kos_ipc_request req;
+		struct kos_msg msg;
+		int failed;
+		unsigned char failed_refused;
 
-		req.frame.op = 0xEEu;
-		req.frame.flags = 0u;
-		req.frame.desc = KOS_IPC_DESC_NONE;
-		req.frame.arg0 = 0u;
-		req.frame.arg1 = 0u;
-		req.buffer = (void *)0;
-		req.length = 0u;
-		req.direction = KOS_IPC_DESC_NONE;
+		msg.op = 0xEEu;
+		msg.de = 0u;
+		msg.hl = 0u;
+		msg.word = 0u;
+		failed = kos_call((unsigned char)handle, &msg);
+		failed_refused = msg.refused;
 		check("trunc-call-refusal",
-		      call((unsigned char)handle, &req) == -KOS_EINVAL);
+		      failed == -KOS_EINVAL && failed_refused == 0u &&
+		      kos_call(0u, &msg) == -KOS_EINVAL && msg.refused == 1u);
 	}
 	(void)close((unsigned int)handle);
 	(void)unlink(TR_FILE);
@@ -567,7 +571,7 @@ int main(int argc, char **argv)
 	/* Production-like boot: hand the console to the monitor.  A stage
 	 * run returns to the runner that started it. */
 	if (stage == 0) {
-		(void)run("/system/monitor.exe", "");
+		(void)foreground("/system/monitor.exe", "");
 	}
 	return (failures == 0u) ? 0 : 1;
 }

@@ -10,7 +10,7 @@ its replay depend on, without booting anything:
     standard handle numbers;
   - the object syscall numbers;
   - the container publication table: the section's reserved-byte
-    rule, the 20-byte record, the packer's parse/plan/emit and the three
+    rule, the 20-byte record, the packer's parse/plan/emit and the four
     packed containers of the image (ABI byte, names, protocol types and
     host-resolved endpoint numbers);
   - the image's driver manifests and store, and `drivers.man` holding
@@ -26,7 +26,6 @@ Run with: `python3 -m unittest tests.test_ns_selftest`.
 import json
 import os
 import re
-import struct
 import sys
 import unittest
 
@@ -34,7 +33,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 
-import mapcheck  # noqa: E402
+import modpack  # noqa: E402
 import romfspack  # noqa: E402
 
 MAKEFILE = os.path.join(ROOT, "Makefile")
@@ -42,7 +41,6 @@ OBJECT_ABI = os.path.join(ROOT, "abi", "kos", "object.h")
 DRIVER_HEADER = os.path.join(ROOT, "formats", "include", "mod.h")
 PACKER = os.path.join(ROOT, "tools", "modpack.py")
 RESIDENCY = os.path.join(ROOT, "config", "residency.json")
-LINKER = os.path.join(ROOT, "linker", "zephyr80.lk")
 SDK_HEADER = os.path.join(ROOT, "user", "sdk", "include", "kos", "ipc.h")
 SDK_SOURCE = os.path.join(ROOT, "user", "sdk", "src", "ipc.c")
 SDK_GATE = os.path.join(ROOT, "user", "sdk", "src", "nsgate.asm")
@@ -52,48 +50,51 @@ RULE_MK = os.path.join(ROOT, "mk", "kos.mk")
 CLIENT = os.path.join(ROOT, "tests", "ns", "ns.c")
 CHILD = os.path.join(ROOT, "tests", "ns", "nschild.c")
 SYSTEM_JSON = os.path.join(ROOT, "systems", "ns.json")
-# The selected drivers' manifests: the production SIO and serial console
+# The selected drivers' manifests: the production SIO, IOC and IOC-FAT
 # drivers plus the image's own synthetic publisher.
 DRIVER_MANIFESTS = {
     "sio": os.path.join(ROOT, "drivers", "sio", "sio.json"),
-    "console-serial": os.path.join(ROOT, "drivers", "console",
-                                   "console-serial.json"),
+    "ioc": os.path.join(ROOT, "drivers", "ioc", "ioc.json"),
+    "iocfat": os.path.join(ROOT, "drivers", "iocfat", "iocfat.json"),
     "nsdev": os.path.join(ROOT, "tests", "ns", "manifests", "nsdev.json"),
 }
-NSDEV = os.path.join(ROOT, "tests", "target", "ns", "nsdev.c")
+NSDEV = os.path.join(ROOT, "tests", "target", "ns", "nsdev.asm")
 
 IMAGE_SUBDIR = os.path.join(ROOT, "build-ns-selftest")
 PROD_SUBDIR = os.path.join(ROOT, "build")
-MODULE_DIR = os.path.join(IMAGE_SUBDIR, "modules")
+MODULE_DIR = os.path.join(IMAGE_SUBDIR, "sys", "modules")
 
 # The syscall numbers and the protocol types abi/kos/object.h pins.
-SYSCALLS = {"KOS_SYSCALL_BIND": "0x06u", "KOS_SYSCALL_CALL": "0x07u",
-            "KOS_SYSCALL_UNBIND": "0x08u", "KOS_SYSCALL_NS_ENUM": "0x09u"}
+SYSCALLS = {"KOS_SYSCALL_BIND": "0x06u", "KOS_SYSCALL_UNBIND": "0x08u",
+            "KOS_SYSCALL_NS_ENUM": "0x09u", "KOS_SYSCALL_NS_OP": "0x13u"}
 TYPES = {"KOS_TYPE_SERIAL": "1u", "KOS_TYPE_VIDEO": "2u",
          "KOS_TYPE_BLOCK": "3u", "KOS_TYPE_INPUT": "4u",
-         "KOS_TYPE_IOC": "5u", "KOS_TYPE_CONSOLE": "6u",
+         "KOS_TYPE_IOC": "5u",
          "KOS_TYPE_FILE": "7u", "KOS_TYPE_FS": "8u",
          "KOS_TYPE_SOUND": "9u", "KOS_TYPE_TIMER": "10u",
          "KOS_TYPE_MOUSE": "11u"}
 HANDLES = {"KOS_HANDLE_STDOUT": "1u", "KOS_HANDLE_STDIN": "2u",
            "KOS_HANDLE_FIRST_BOUND": "3u"}
 
-# The publication table the three packed containers must carry: name below
+# The publication table the four packed containers must carry: name below
 # the DEVICE root, protocol type, serving endpoint (the host assigns them
-# in load order: sio, console-serial, nsdev) and the provider's object identity.
+# in load order: sio, ioc, iocfat, then nsdev's register
+# endpoint and its C endpoint) and the provider's object identity.  IOC and
+# IOC-FAT give the client the `/fs` provider (IPCS-P4).
 PUBLICATIONS = {
     "sio": [("/serial/0", 1, 1, 0)],
-    "console-serial": [("/console", 6, 2, 0)],
-    "nsdev": [("/input/keyboard", 4, 3, 1), ("/video", 2, 3, 2)],
+    "ioc": [("/ioc", 5, 2, 0), ("/rtclock", 5, 2, 1)],
+    "iocfat": [("/fs", 8, 3, 0)],
+    "nsdev": [("/input/keyboard", 4, 4, 1), ("/video", 2, 4, 0),
+              ("/nsc", 4, 5, 1)],
 }
-DRIVER_ORDER = ["sio", "console-serial", "nsdev"]
+DRIVER_ORDER = ["sio", "ioc", "iocfat", "nsdev"]
 
 # The store the image boots from, in manifest order; `drivers.man` is the
 # loader's own boot manifest, one 24-byte record per loaded image.
-STORE = ["sio.mod", "console-serial.mod", "nsdev.mod", "drivers.man",
-         "monitor.exe", "ns.exe", "nschild.exe"]
+STORE = ["sio.mod", "ioc.mod", "iocfat.mod",
+         "nsdev.mod", "drivers.man", "monitor.exe", "ns.exe", "nschild.exe"]
 MAN_RECORD = 24
-SPLIT = 0x6000
 
 
 def read(path):
@@ -115,32 +116,19 @@ def symbols(map_path):
 class TestNsBuildWiring(unittest.TestCase):
     def test_makefile_has_the_acceptance_image(self):
         text = read(MAKEFILE)
-        for token in ("SYSTEM=ns",
-                      "SYSTEM_SUFFIX.ns := -ns-selftest",
-                      "test_ns_selftest*.py"):
-            self.assertIn(token, text, token)
-        self.assertIn("ns-selftest:", text)
-        self.assertIn("build-ns-selftest/konaos-ns-selftest.bin", text)
+        self.assertIn('ACCEPTANCE_IMAGE,ns,build-ns-selftest,ns,,-ns-selftest', text)
+        self.assertIn('ns-selftest: ns-image', text)
+        self.assertIn('tests.test_ns_selftest_sim', text)
 
     def test_makefile_selects_the_image_configuration(self):
-        text = read(MAKEFILE)
-        # The image's drivers, boot program and flags are the
-        # system file's, and the Makefile carries the one row that wires
-        # this image.
-        self.assertIn("SYSTEM_COLD_EXTRA.ns := vfs_router,vfs_system,"
-                      "object,vfs_file", text)
-        self.assertIn("SYSTEM=ns", text)
-        for token in ("$(BUILD)/vfs_router.rel $(BUILD)/vfs_dev.rel",
-                      "$(BUILD)/vfs_fs.rel $(BUILD)/vfs_system.rel",
-                      "$(BUILD)/object.rel"):
-            self.assertIn(token, text, token)
         system = json.loads(read(SYSTEM_JSON))
-        self.assertEqual(system["drivers"],
-                         ["sio", "console-serial", "tests/ns/manifests/nsdev"])
-        self.assertEqual(system["boot"], "/system/ns.exe")
-        self.assertIn("-Itests/target/include", system["cflags"])
-        # The image links the namespace objects cold, in the placement
-        # production will use (config/residency.json tier `cold`).
+        self.assertEqual(system['drivers'], ['sio', 'ioc', 'iocfat',
+                                             'tests/ns/manifests/nsdev'])
+        self.assertEqual(system['boot'], '/system/ns.exe')
+        self.assertIn('-Itests/target/include', system['cflags'])
+        plan = json.loads(read(os.path.join(IMAGE_SUBDIR, "placement.json")))
+        self.assertEqual(plan["system"], "ns")
+        self.assertEqual(plan["driver_order"], system["drivers"][:3] + ["nsdev"])
 
     def test_client_programs_exist_and_are_wired(self):
         for path in (CLIENT, CHILD, NSDEV, SYSTEM_JSON):
@@ -156,6 +144,7 @@ class TestNsAbi(unittest.TestCase):
         text = read(OBJECT_ABI)
         for name, value in SYSCALLS.items():
             self.assertRegex(text, r"#define %s\s+%s" % (name, value))
+        self.assertNotRegex(text, r"#define KOS_TYPE_\w+\s+6u\b")
         for name, value in TYPES.items():
             self.assertRegex(text, r"#define %s\s+%s" % (name, value))
         for name, value in HANDLES.items():
@@ -186,22 +175,22 @@ class TestNsAbi(unittest.TestCase):
         self.assertRegex(text, r"#define KOS_SYSCALL_BIND\s+0x06u")
         self.assertRegex(text, r"#define KOS_SYSCALL_CHDIR\s+0x0Au")
         self.assertRegex(text, r"#define KOS_SYSCALL_GETCWD\s+0x0Bu")
+        # The channel call is RST 20h: the object family has no CALL.
+        self.assertNotRegex(text, r"#define KOS_SYSCALL_\w+\s+0x07u")
+        self.assertIn("ns_op argument block must be 10 packed bytes", text)
 
 
 class TestNsContainers(unittest.TestCase):
-    def test_driver_header_declares_the_flat_plan(self):
+    def test_driver_header_declares_the_native_binding(self):
         text = read(DRIVER_HEADER)
-        # One flat plan per driver image: no ABI version field and no
-        # separate driver section.
         self.assertRegex(text, r"#define MOD_HEADER_SIZE\s+16u")
-        self.assertRegex(text, r"#define MOD_SEGMENT_SIZE\s+12u")
         self.assertRegex(text, r"#define MOD_ENDPOINT_SIZE\s+8u")
         self.assertRegex(text, r"#define MOD_DEPENDENCY_SIZE\s+4u")
         self.assertRegex(text,
                          r"#define MOD_PUBLICATION_SIZE\s+20u")
         self.assertRegex(text,
                          r"#define MOD_MAX_PUBLICATIONS\s+12u")
-        self.assertIn("payload_offset", text)
+        self.assertIn("bulk_size", text)
         self.assertNotIn("MOD_DRIVER_ABI_VERSION", text)
 
     def test_packer_emits_and_validates_the_table(self):
@@ -217,7 +206,8 @@ class TestNsContainers(unittest.TestCase):
     def test_manifests_declare_the_publications(self):
         expected = {
             "sio": ("/dev/serial/0", "SERIAL", 1, 0),
-            "console-serial": ("/dev/console", "CONSOLE", 6, 0),
+            "ioc": ("/dev/ioc", "IOC", 5, 0),
+            "iocfat": ("/fs", "FS", 7, 0),
             "nsdev": ("/dev/input/keyboard", "INPUT", 30, 1),
         }
         for name, (path, kind, cls, obj) in expected.items():
@@ -230,54 +220,31 @@ class TestNsContainers(unittest.TestCase):
             self.assertEqual(first["endpoint"]["class"], cls)
             self.assertEqual(first["object"], obj)
 
-    def test_the_system_file_lists_the_six_images(self):
+    def test_the_system_file_lists_the_images(self):
         data = json.loads(read(SYSTEM_JSON))
         self.assertEqual(data["drivers"],
-                         ["sio", "console-serial",
+                         ["sio", "ioc", "iocfat",
                           "tests/ns/manifests/nsdev"])
-        self.assertEqual(data["store"], STORE[4:])
+        self.assertEqual(data["store"], STORE[len(DRIVER_ORDER) + 1:])
 
     def test_packed_containers_carry_the_table(self):
-        """Decode the image's own containers: the flat header, the four
-        tables in canonical order and every publication row with its
-        host-resolved endpoint number."""
+        """Compare packed publication rows with endpoint order and linked generation."""
+        checked = json.loads(read(os.path.join(IMAGE_SUBDIR, "konaos.checked.json")))
         for name in DRIVER_ORDER:
-            path = os.path.join(MODULE_DIR, "%s.mod" % name)
-            if not os.path.exists(path):
-                self.skipTest("build-ns-selftest missing; run make "
-                              "ns-selftest")
+            path = os.path.join(MODULE_DIR, name + ".mod")
             with open(path, "rb") as handle:
                 raw = handle.read()
-            self.assertEqual(raw[0:4], b"KMOD", name)
-            segments, endpoints, dependencies, count = struct.unpack_from(
-                "<BBBB", raw, 4)
-            _init, offset, total = struct.unpack_from("<HHH", raw, 8)
-            self.assertEqual(struct.unpack_from("<H", raw, 14)[0], 0, name)
-            self.assertEqual(total, len(raw), name)
-            self.assertLessEqual(segments, 4, name)
-            self.assertLessEqual(endpoints, 8, name)
-            self.assertLessEqual(dependencies, 8, name)
-            self.assertEqual(len(PUBLICATIONS[name]), count, name)
-            self.assertEqual(offset, 16 + 12 * segments + 8 * endpoints +
-                             4 * dependencies + 20 * count, name)
-            rows = []
-            at = 16 + 12 * segments + 8 * endpoints + 4 * dependencies
-            for index in range(count):
-                row = at + index * 20
-                label = raw[row:row + 16].split(b"\x00")[0].decode("ascii")
-                kind, number, obj, flags = struct.unpack_from("<BBBB", raw,
-                                                              row + 16)
-                self.assertEqual(flags, 0, label)
-                self.assertLessEqual(number, 3, label)
-                rows.append((label, kind, number, obj))
-            self.assertEqual(rows, PUBLICATIONS[name], name)
+            self.assertEqual(raw[:4], b"KDRV", name)
+            parsed = modpack.parse_bound(raw, path)
+            self.assertEqual(parsed["generation"], checked["driver_generation"], name)
+            self.assertEqual(parsed["publications"], PUBLICATIONS[name], name)
 
     def test_boot_manifest_matches_the_containers(self):
         """`drivers.man` is the loader's own boot manifest: one 24-byte
         record per image, in load order."""
-        path = os.path.join(IMAGE_SUBDIR, "recovery.romfs")
+        path = os.path.join(IMAGE_SUBDIR, "sys", "recovery.romfs")
         if not os.path.exists(path):
-            self.skipTest("build-ns-selftest missing; run make ns-selftest")
+            self.fail("build-ns-selftest missing; run make ns-selftest")
         with open(path, "rb") as handle:
             _header, entries = romfspack.parse_image(handle.read())
         names = [entry["name"] for entry in entries]
@@ -292,67 +259,44 @@ class TestNsContainers(unittest.TestCase):
 
 
 class TestNsResidency(unittest.TestCase):
-    def test_the_three_objects_are_cold_production_code(self):
-        # The family is production cold code, so residency.json classifies
-        # it and nothing is test-linked.
-        tiers, cold_half, test_link = mapcheck.load_residency(RESIDENCY)
-        for name in ("vfs_router", "vfs_dev", "vfs_fs", "vfs_system",
-                     "object"):
-            self.assertEqual(tiers[name], "cold", name)
-            self.assertIn(name, cold_half)
-        self.assertEqual(sorted(test_link), [])
-
-    def test_production_linker_script_lists_the_namespace(self):
-        text = read(LINKER)
-        for name in ("vfs_router.rel", "vfs_dev.rel", "vfs_fs.rel",
-                     "vfs_system.rel", "object.rel", "vfs_path.rel",
-                     "vfs_handles.rel", "vfs_workspace.rel"):
-            self.assertIn(name, text, name)
-
-    def test_production_image_carries_no_namespace_symbol(self):
-        map_path = os.path.join(PROD_SUBDIR, "konaos.map")
-        if not os.path.exists(map_path):
-            self.skipTest("build/konaos.map missing; run make all")
-        found = symbols(map_path)
-        # The namespace family is linked in the cold half.
-        for name in ("_vfs_ns_bind", "_vfs_ns_file_bind",
-                     "_kos_object_dispatch", "_vfs_ns_enum"):
-            self.assertIn(name, found, name)
-            self.assertGreaterEqual(found[name], SPLIT, name)
-            self.assertLess(found[name], 0xE000, name)
+    def test_namespace_uses_the_same_provider_in_both_images(self):
+        for directory in (PROD_SUBDIR, IMAGE_SUBDIR):
+            plan = json.loads(read(os.path.join(directory, "placement.json")))
+            link = json.loads(read(os.path.join(directory, "konaos.checked.json")))
+            for name in ("vfs_router", "vfs_dev", "vfs_fs", "vfs_system", "object"):
+                self.assertEqual(plan["objects"][name]["place"], "vfs")
+                self.assertTrue(any(owner.startswith(name + ":") and zone == "vfs" and role == "code"
+                                    for owner, (_, size, zone, role) in link["areas"].items()
+                                    if size), name)
 
 
 class TestExecStagesItsPathInFixedCore(unittest.TestCase):
-    """`SYS_EXEC`'s path is provider-facing memory.
+    """The provider sees a stable nucleus workspace across CODE changes."""
 
-    The exec bind hands the path to whichever provider owns the name, and
-    a bank-6 provider dereferences that address while its own window is
-    open, so the staging must be the VFS workspace's path view in the
-    fixed core, never a cold-half `_DATA` buffer (4.2's buffer rule).  `tests/test_hwtest_sim.py` holds the other
-    half: the production replay runs a card program through the monitor.
-    """
-
-    def test_exec_stages_the_path_in_the_workspace_path_view(self):
+    def test_exec_prepares_through_the_vfs_gate_before_launch(self):
+        policy = read(os.path.join(ROOT, "kernel", "vfs", "nucleus_policy.c"))
+        prepare = policy.split("static int prepare_user", 1)[1].split("\n}")[0]
+        self.assertLess(prepare.index("vfs_ws_enter(VFS_WS_VIEW_PATH)"),
+                        prepare.index("process_prepare("))
+        self.assertIn("VFS_WS_NORM_A", prepare)
+        self.assertLess(prepare.index("process_prepare("),
+                        prepare.index("vfs_ws_leave(VFS_WS_VIEW_PATH)"))
         source = read(os.path.join(ROOT, "kernel", "syscall.c"))
-        call = source[source.index("static void syscall_exec"):]
-        call = call[:call.index("\n}\n")]
-        self.assertIn("vfs_ws_enter(VFS_WS_VIEW_PATH)", call)
-        self.assertIn("VFS_WS_NORM_A", call)
-        self.assertLess(call.index("vfs_ws_enter(VFS_WS_VIEW_PATH)"),
-                        call.index("process_prepare("))
-        self.assertLess(call.index("process_prepare("),
-                        call.index("vfs_ws_leave(VFS_WS_VIEW_PATH)"))
-        # Nothing stages a second path buffer beside the workspace.
-        self.assertNotIn("kos_process_path_scratch", source)
+        call = source.split("static void syscall_exec(uint16_t block)", 1)[1].split("\n}")[0]
+        self.assertLess(call.index("syscall_exec_prepare("), call.index("process_launch("))
 
-    def test_the_bind_holds_the_path_view_and_nothing_else_does(self):
-        source = read(os.path.join(ROOT, "kernel", "process", "exec.c"))
-        bind = source[source.index("int process_prepare"):]
-        bind = bind[:bind.index("vfs_handle_find(")]
-        self.assertLess(bind.index("vfs_ws_enter(VFS_WS_VIEW_PATH)"),
-                        bind.index("vfs_ns_bind("))
-        self.assertLess(bind.index("vfs_ns_bind("),
-                        bind.index("vfs_ws_leave(VFS_WS_VIEW_PATH)"))
+    def test_root_prepare_keeps_own_path_view_until_origin_capture(self):
+        source = read(os.path.join(ROOT, "kernel", "process", "process.c"))
+        prepare = source.split("int process_exec(", 1)[1].split("/* Phase 2", 1)[0]
+        self.assertLess(prepare.index("vfs_ws_enter(VFS_WS_VIEW_PATH)"),
+                        prepare.index("VFS_WS_IN_A[length] = path[length]"))
+        invoke = prepare.index("kos_vfs_invoke(KOS_VFS_POLICY_PREPARE,")
+        self.assertLess(invoke, prepare.index("vfs_ws_leave(VFS_WS_VIEW_PATH)", invoke))
+        policy = read(os.path.join(ROOT, "kernel", "vfs", "nucleus_policy.c"))
+        root = policy.split("case KOS_VFS_POLICY_PREPARE:", 1)[1].split("case ", 1)[0]
+        self.assertIn("vfs_cwd_for(PROCESS_KERNEL_PARENT)", root)
+        self.assertIn("vfs_path_normalize_at(root, request->path, VFS_WS_NORM_A,", root)
+        self.assertIn("process_prepare(VFS_WS_NORM_A,", root)
 
     def test_the_retired_scratch_leaves_no_declaration_behind(self):
         for rel in ("kernel/process/process.c",
@@ -361,29 +305,37 @@ class TestExecStagesItsPathInFixedCore(unittest.TestCase):
             self.assertNotIn("kos_process_path_scratch",
                              read(os.path.join(ROOT, rel)), rel)
 
-    def test_mapcheck_rejects_the_workspace_in_the_cold_half(self):
-        # The cheap guard requirement 3 asks for: the block is a named
-        # symbol in the window check, so a link into 6000h-DFFFh fails
-        # the build instead of a bind at run time.
-        source = read(os.path.join(ROOT, "tools", "mapcheck.py"))
-        table = source[source.index("REV13_FIXED_SYMBOLS = ("):]
-        table = table[:table.index("\n)")]
-        self.assertIn('"_vfs_workspace"', table)
+    def test_the_checked_workspace_has_fixed_backing(self):
+        found = symbols(os.path.join(PROD_SUBDIR, "konaos.map"))
+        checked = json.loads(read(os.path.join(PROD_SUBDIR, "konaos.checked.json")))
+        workspace = found["_vfs_workspace"]
+        self.assertTrue(any(start <= workspace < start + size and zone == "nucleus" and role == "data"
+                            for start, size, zone, role in checked["areas"].values()))
 
 
 class TestNsClient(unittest.TestCase):
     def test_client_checks_the_documented_paths(self):
         text = read(CLIENT)
         for token in ('bind("/system/drivers.man"',
-                      'bind("/dev/console"',
+                      'bind("/dev/console", 0u, &type) == -KOS_ENOENT',
                       'bind("/dev/input/keyboard"',
                       'list("/system"',
                       "ns selftest: OK"):
             self.assertIn(token, text, token)
         # A root-level name has no provider owner: the router refuses it
         # instead of falling back to a provider.
-        self.assertIn('check("file-root-refused"', text)
+        self.assertIn('check("bind-root-name"', text)
         self.assertIn('== -KOS_ENOENT', text)
+        # Channel calls go through RST 20h; NS_OP through RST 30h.
+        self.assertIn("rst\t0x20", read(os.path.join(ROOT, "tests", "ns", "nscall.asm")))
+        self.assertIn("KOS_SYSCALL_NS_OP", text)
+        for token in ('check("stale-call"', 'check("rebound-call"', 'check("table-emfile"',
+                      'check("full-exclusive-no-acquire"', 'check("exclusive-blocks-exclusive"',
+                      'check("exclusive-allows-shared"', 'check("shared-allows-exclusive"',
+                      'check("notify-subscribe"', 'check("notify-unbind-unsubscribes"',
+                      'check("child-exit-unsubscribes"', 'check("child-parent-notify"',
+                      'check("last-call"'):
+            self.assertIn(token, text, token)
         self.assertIn("KFILE_OP_READ", text)
         self.assertIn("KFILE_OP_SEEK", text)
         self.assertIn("KFILE_OP_META", text)
@@ -391,8 +343,8 @@ class TestNsClient(unittest.TestCase):
         # including the root itself.
         for token in ('chdir("/system")', 'chdir("..")',
                       'chdir("/dev/input")',
-                      'chdir("/dev/console") == -KOS_ENOTDIR',
-                      'chdir("/fs") == -KOS_ENODEV',
+                      'chdir("/dev/video") == -KOS_ENOTDIR',
+                      'chdir("/fs/NOSUCH") == -KOS_ENOENT',
                       'getcwd(', 'check("cwd-after-child"'):
             self.assertIn(token, text, token)
         # A refused chdir leaves the stored CWD untouched.
@@ -400,8 +352,8 @@ class TestNsClient(unittest.TestCase):
 
     def test_child_program_uses_the_standard_handles(self):
         text = read(CHILD)
-        self.assertIn("KOS_HANDLE_STDOUT", text)
-        self.assertIn("bind(\"/dev/console\"", text)
+        self.assertIn("NS_STARTUP_STDOUT", text)
+        self.assertIn("foreign call", text)
         self.assertIn("nschild: OK", text)
         # The child checks the CWD inheritance rule from its own side.
         self.assertIn('chdir("/system")', text)
@@ -440,26 +392,30 @@ class TestNsImageLayout(unittest.TestCase):
     def setUp(self):
         self.map_path = os.path.join(IMAGE_SUBDIR, "konaos.map")
         if not os.path.exists(self.map_path):
-            self.skipTest("build-ns-selftest missing; run make ns-selftest")
+            self.fail("build-ns-selftest missing; run make ns-selftest")
         self.syms = symbols(self.map_path)
 
-    def test_namespace_objects_link_cold(self):
+    def test_namespace_objects_link_into_vfs_code(self):
+        link = json.loads(read(os.path.join(IMAGE_SUBDIR, "konaos.checked.json")))
         for name in ("_vfs_ns_bind", "_vfs_ns_unbind", "_vfs_ns_enum",
-                     "_vfs_ns_file_bind", "_vfs_ns_file_dispatch",
-                     "_kos_object_dispatch", "_vfs_ns_init"):
+                     "_vfs_ns_open", "_vfs_ns_op", "_vfs_channel_bind",
+                     "_kos_object_dispatch"):
             address = self.syms[name]
-            self.assertGreaterEqual(address, SPLIT, name)
-            self.assertLess(address, 0xE000, name)
+            self.assertTrue(any(start <= address < start + size and zone == "vfs" and role == "code"
+                                for start, size, zone, role in link["areas"].values()), name)
         # The stage-3 lookup is gone from every image: the
         # family is the production front end and nothing calls it.
         self.assertNotIn("_ipc_lookup", self.syms)
 
     def test_the_acceptance_image_routes_the_family(self):
-        """06h-09h reach the object dispatcher: the client's binds work
-        only if the guarded family is the one the dispatcher calls."""
+        """The cached syscall selector reaches the linked object
+        dispatcher for the assigned namespace family."""
         source = read(os.path.join(ROOT, "kernel", "syscall.c"))
         self.assertNotIn("KOS_NS_HANDLES", source)
-        self.assertIn("kos_object_dispatch(kos_syscall_number", source)
+        self.assertIn("uint8_t selector = kos_syscall_number;", source)
+        self.assertIn("kos_vfs_invoke(selector, kos_syscall_args)", source)
+        policy = read(os.path.join(ROOT, "kernel", "vfs", "nucleus_policy.c"))
+        self.assertIn("kos_object_dispatch(selector, argument)", policy)
         self.assertIn("_kos_object_dispatch", self.syms)
         self.assertIn("_vfs_ns_bind", self.syms)
 

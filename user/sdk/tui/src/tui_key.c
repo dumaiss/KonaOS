@@ -5,10 +5,8 @@
  * This member adds what the TUI owns:
  *
  * - the gate: the calls answer only between tui_init() and tui_shutdown();
- * - the reset: tui_init() advances a generation counter in the shared TUI
- *   state, and the next key call resets the decoder (so the lifecycle
- *   references neither this member nor the decoder, and a screen-only
- *   program links neither);
+ * - decoder ownership stays with the foreground session, even across
+ *   a shutdown and reinitialization or an interactive child return;
  * - the mouse: with the mouse enabled, a poll that finds no key reads the
  *   mouse once through the hook tui_mouse_enable() installs; a read that
  *   made an event returns TUI_KEY_MOUSE, keys already pending first.  A
@@ -22,30 +20,27 @@
 #include "kos/key.h"
 #include "kos.h"
 
-/* tui_getkey() reads the mouse on one of this many wakes (about 52 Hz). */
+/* Mouse pacing in idle wakes; no wall-time polling rate is guaranteed. */
 #define TUI_KEY_MOUSE_WAKES 3u
 
-static uint16_t tui_key_generation;
-/* Set by tui_getkey() around a poll that must not read the mouse. */
+/** A blocking wait skips mouse traffic on intervening keyboard polls. */
 static uint8_t tui_key_mouse_idle;
 
-static void tui_key_sync(void)
-{
-	if (tui_key_generation != tui_state.key_generation) {
-		tui_key_generation = tui_state.key_generation;
-		key_reset();
-	}
-}
-
+/** Only a live TUI may stage keys. Never clear the shared decoder on
+ * first use, since it can already own a key or an incomplete sequence. */
 int tui_key_pending(void)
 {
 	if (tui_state.initialized == 0u) {
 		return -KOS_EINVAL;
 	}
-	tui_key_sync();
 	return key_pending();
 }
 
+/**
+ * @brief Return SDK key first, else poll enabled mouse once unless blocking-loop pacing
+ * suppresses it. Uninitialized/no key/read error returns NONE; mouse event returns MOUSE. Shared
+ * decoder/hook state is nonreentrant.
+ */
 tui_key_t tui_pollkey(void)
 {
 	tui_key_t key;
@@ -53,7 +48,6 @@ tui_key_t tui_pollkey(void)
 	if (tui_state.initialized == 0u) {
 		return TUI_KEY_NONE;
 	}
-	tui_key_sync();
 	key = key_poll();
 	if (key == TUI_KEY_NONE && tui_key_mouse_idle == 0u &&
 	    tui_mouse_hook != (const struct tui_mouse_hook *)0 &&
@@ -63,6 +57,11 @@ tui_key_t tui_pollkey(void)
 	return key;
 }
 
+/**
+ * @brief Wait for a key or mouse event, polling keys each idle wake and mouse initially/every
+ * third wake. Uninitialized returns NONE; persistent swallowed input errors can wait forever. No
+ * independent wall-clock polling bound is proved.
+ */
 tui_key_t tui_getkey(void)
 {
 	tui_key_t key;

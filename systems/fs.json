@@ -4,9 +4,11 @@
   "drivers": [
     "sio",
     "ioc",
-    "console-serial",
-    "iocfat",
-    "timer"
+    "hid",
+    "v9958",
+    "timer",
+    "joy",
+    "iocfat"
   ],
   "boot": "/system/fs_selftest.exe",
   "after_exit": "monitor",
@@ -16,12 +18,13 @@
     "fs_child.exe",
     "events.exe",
     "far_data.exe",
-    "banks.exe",
     "known.bin",
     "iobench.exe",
     "iomix.exe",
     "iomix_child.exe",
     "iostream.exe"
   ],
-  "cflags": []
+  "cflags": [
+    "-DKOS_SERIAL_STDIO=1"
+  ]
 }

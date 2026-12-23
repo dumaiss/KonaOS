@@ -27,8 +27,8 @@
  *                spaces, digits, CR LF, under 80 columns), the
  *                realistic case;
  *   con.space    2,000 spaces (HMMV fills only);
- *   con.held     the con.write text while the bench holds the VDP: the
- *                call chain, staging and drop path with no rendering;
+ *   con.held     the con.write text with VIDEO held by the local terminal
+ *                or a separate exclusive handle on the serial route;
  *   vdp.hmmm6    holding the VDP, 2,000 HMMM copies of one 6x8 glyph
  *                from the atlas, each started and then waited for (CE):
  *                setup plus the engine's whole time per copy;
@@ -394,18 +394,20 @@ static int bench_video_hold(void)
 	return bind("/dev/video", KOS_BIND_EXCLUSIVE, &type);
 }
 
-/* con.held: the con.write text while the bench holds the VDP.  The bind
- * sits outside the batch (one takeover per 2,000 characters); the hold
- * is released before the report so the row prints, and the release
- * re-runs the display init before the next row. */
+/* Keep the bind outside the measured batch. A local renderer already
+ * holds VIDEO and must refuse the competing bind. A serial program
+ * takes the exclusive handle itself and releases it before reporting. */
 static void bench_held(void)
 {
 	unsigned long b;
 	unsigned long remaining = CON_CHARS;
 	unsigned long offset = 0ul;
+	struct kconsole_info info;
+	int local = !console_info(&info) && (info.flags & KCONSOLE_INFO_RENDER);
 	int video = bench_video_hold();
 
-	if (video < 0) {
+	if (local ? video != -KOS_EBUSY : video < 0) {
+		if (video >= 0) (void)unbind((unsigned char)video);
 		row_skip_video("con.held", video);
 		return;
 	}
@@ -426,7 +428,7 @@ static void bench_held(void)
 		}
 		batch_end(n);
 	}
-	(void)unbind((unsigned char)video);
+	if (video >= 0) (void)unbind((unsigned char)video);
 	row_report();
 }
 

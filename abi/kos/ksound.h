@@ -1,4 +1,4 @@
-/* KonaOS SOUND driver protocol (public native ABI): `/dev/sound`, driver
+/* KonaOS SOUND driver protocol (public ABI): `/dev/sound`, driver
  * class 9, protocol type SOUND (9).
  *
  * `/dev/sound`: the sound card's lifecycle, its description and a batched
@@ -7,17 +7,17 @@
  * exclusively may write the chips directly; every reset recovers from any
  * state.
  *
- *   KSOUND_OP_INFO  (0)  no descriptor; the reply payload is a struct
+ *   KSOUND_OP_INFO  (0)  OUT buffer of at least 24 bytes: receives a struct
  *                        ksound_info: the card's targets, their ports and
  *                        the PSG clock.
- *   KSOUND_OP_WRITE (1)  descriptor IN, arg0 = 0, arg1 = the byte count:
- *                        a sequence of struct ksound_write pairs
+ *   KSOUND_OP_WRITE (1)  IN buffer, its length the byte count: a sequence
+ *                        of struct ksound_write pairs
  *                        {target, value}, performed in order as fast as
  *                        the hardware allows.  The count must be even and
  *                        non-zero, and every target one the card has
  *                        (-KOS_EINVAL before any write otherwise).
  *                        Returns the bytes consumed.
- *   KSOUND_OP_RESET (2)  no descriptor: silence and reinitialize the card.
+ *   KSOUND_OP_RESET (2)  no buffer: silence and reinitialize the card.
  *                        Returns 0.
  *
  * The endpoint serves KOS_OP_ACQUIRE (the exclusive hold: refused while
@@ -51,9 +51,14 @@
 #define KSOUND_INFO_VERSION 1u
 #define KSOUND_PSG_MAX      4u
 
-/* KSOUND_OP_INFO's reply payload (24 bytes, the whole frame payload).
- * The PSG ports are listed one by one: they are contiguous on today's
- * card, and the ABI does not assume it.  dac_port is 0 without a DAC. */
+/**
+ * Twenty-four-byte SOUND INFO snapshot: version/capabilities, PSG count/ports,
+ * optional DAC port, clockHz and zero reserved bytes. Ports are usable
+ * directly only while caller owns required exclusive hold. SDCC layout
+ * is packed without inserted field padding; multibyte fields are
+ * little-endian. Size/offset assertions pin the layout where present. This
+ * record owns no allocation.
+ */
 struct ksound_info {
 	uint8_t version;              /* KSOUND_INFO_VERSION              */
 	uint8_t flags;                /* KSOUND_CAP_*                     */
@@ -64,7 +69,14 @@ struct ksound_info {
 	uint8_t reserved[12];         /* 0                                */
 };
 
-/* One write of a KSOUND_OP_WRITE sequence. */
+/**
+ * Two-byte borrowed SOUND batch element {target,value}. Valid targets are
+ * card-reported PSGs/DAC; caller retains stable bytes across driver validation
+ * and output passes. Late copy failure may follow earlier OUT effects.
+ * SDCC layout is packed without inserted field padding; multibyte fields are
+ * little-endian. Size/offset assertions pin the layout where present. This
+ * record owns no allocation.
+ */
 struct ksound_write {
 	uint8_t target;               /* KSOUND_TARGET_*                  */
 	uint8_t value;                /* the byte the target receives     */
@@ -72,7 +84,7 @@ struct ksound_write {
 
 #if defined(__SDCC)
 _Static_assert(sizeof(struct ksound_info) == 24,
-	       "ksound_info must fill the 24-byte frame payload");
+	       "ksound_info is the 24-byte INFO record");
 _Static_assert(__builtin_offsetof(struct ksound_info, psg_ports) == 4 &&
 	       __builtin_offsetof(struct ksound_info, psg_clock_hz) == 8,
 	       "ksound_info layout");

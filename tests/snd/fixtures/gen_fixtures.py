@@ -8,12 +8,11 @@ root:
     python3 tests/snd/fixtures/gen_fixtures.py
 
 Sources:
-  - the two ZTR songs come from the Zephyr-80 host tree
-    (../Zephyr-80/Code/HOST/SNTracker/songs/), re-encoded here with
+  - the two ZTR songs come from the fixed local oracle-sources inputs, re-encoded here with
     UserSoftware/SNTracker/tools/fur2ztr.py: its stream layout and the
     content CRC-16 the format header carries;
   - the ZVG fixtures are compiled from small VGM files written here with
-    the Zephyr-80 compiler (../Zephyr-80/Code/HOST/VGMPlayer/tools/
+    the local VGMPlayer compiler (UserSoftware/VGMPlayer/tools/
     compile_vgm.py);
   - every malformed fixture is a one-byte (or one-cut) mutation of a good
     fixture, one per validation rule of ZTR-Format.md / the ZVGC header
@@ -29,9 +28,8 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
-Z80 = os.path.normpath(os.path.join(ROOT, "..", "Zephyr-80"))
-SONGS = os.path.join(Z80, "Code", "HOST", "SNTracker", "songs")
-COMPILER = os.path.join(Z80, "Code", "HOST", "VGMPlayer", "tools",
+SONGS = os.path.join(ROOT, "tests", "snd", "oracle-sources")
+COMPILER = os.path.join(ROOT, "UserSoftware", "VGMPlayer", "tools",
                         "compile_vgm.py")
 sys.path.insert(0, os.path.join(ROOT, "UserSoftware", "SNTracker", "tools"))
 import fur2ztr  # noqa: E402
@@ -92,7 +90,7 @@ def build_vgm(events, end_sample, rate=60, sn_clock=3579545):
 
 
 def compile_zvg(vgm_bytes, output):
-    """Run the Zephyr-80 compiler on a staged VGM (it takes file paths)."""
+    """Run the local VGMPlayer compiler on a staged VGM (it takes file paths)."""
     temp = output + ".vgm"
     write(temp, vgm_bytes)
     subprocess.run([sys.executable, COMPILER, temp, output], check=True)

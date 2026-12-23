@@ -1,6 +1,6 @@
 /* KonaOS feature exerciser.
  *
- * `/system/hwtest.exe` is the production store's runner: the owner starts
+ * `/system/hwtest.exe` runs its full checks on a validation image. The owner starts
  * it from the monitor (`X /system/hwtest.exe`) on the real machine and
  * reads one line per stage plus the verdict.  It drives the same outcome
  * programs the acceptance images boot, so the mechanisms stay one
@@ -55,6 +55,7 @@
  */
 
 #include "kos.h"
+#include "../foreground.h"
 #include "klibc/fmt.h"
 #include "klibc/string.h"
 #include "kos/protocol.h"
@@ -81,7 +82,7 @@
 #define HW_PROGRAM "/fs/HWTEST/CHILD.EXE"
 
 /* kernel/vfs/vfs.h VFS_HANDLE_MAX: the process handle pool. */
-#define FD_MAX 12u
+#define FD_MAX 24u
 
 /* A handle value no process can own. */
 #define BAD_HANDLE 90u
@@ -119,7 +120,8 @@
 
 static char hw_line[LINE_MAX];
 static unsigned char hw_lane;
-static struct kos_ipc_request req;
+static struct kos_msg msg;
+static unsigned char hw_timer_info[KTIMER_INFO_SIZE];
 static struct kos_ns_entry entries[ENUM_PAGE];
 static struct kfs_stat st;
 
@@ -139,14 +141,12 @@ static char ns_fail_detail[NS_DETAIL_MAX];
 
 static void hw_lane_write(const char *text, unsigned int length)
 {
-	req.frame.op = KSIO_OP_WRITE;
-	req.frame.flags = 0u;
-	req.frame.arg0 = 0u;
-	req.frame.arg1 = length;
-	req.buffer = (void *)text;
-	req.length = length;
-	req.direction = KOS_IPC_DESC_IN;
-	if (call(hw_lane, &req) < 0) {
+	msg.op = KSIO_OP_WRITE;
+	msg.de = 0u;
+	msg.hl = 0u;
+	msg.buffer = (void *)text;
+	msg.word = KOS_IPC_BUF_WORD(KOS_IPC_DIR_IN, length);
+	if (kos_call(hw_lane, &msg) < 0) {
 		hw_lane = 0u; /* the lane failed: the console remains */
 	}
 }
@@ -201,7 +201,7 @@ static void hw_stage_verdict(const char *name, const char *verdict,
 }
 
 /* A stage program that did not pass: `status` is the child's u16 exit
- * status, or the negated native code when the exec itself failed. */
+ * status, or the negated code when the exec itself failed. */
 static void hw_stage_status(const char *name, int status)
 {
 	if (status < 0) {
@@ -222,7 +222,7 @@ static int hw_run(const char *path, const char *tail)
 	int status;
 
 	hw_lane_close();
-	status = run(path, tail);
+	status = foreground(path, tail);
 	hw_lane_open();
 	return status;
 }
@@ -406,27 +406,24 @@ static int hw_stage_timer(void)
 		return 0;
 	}
 
-	req.frame.op = KTIMER_OP_INFO;
-	req.frame.flags = 0u;
-	req.frame.desc = KOS_IPC_DESC_NONE;
-	req.frame.arg0 = 0u;
-	req.frame.arg1 = 0u;
-	req.buffer = (void *)0;
-	req.length = 0u;
-	req.direction = KOS_IPC_DESC_IN;
-	if (call((unsigned char)handle, &req) < 0) {
+	msg.op = KTIMER_OP_INFO;
+	msg.de = 0u;
+	msg.hl = 0u;
+	msg.buffer = hw_timer_info;
+	msg.word = KOS_IPC_BUF_WORD(KOS_IPC_DIR_OUT, KTIMER_INFO_SIZE);
+	if (kos_call((unsigned char)handle, &msg) < 0) {
 		hw_stage_verdict("timer", "FAIL", "info-call");
 		(void)unbind((unsigned char)handle);
 		return 0;
 	}
-	per_10s = (uint32_t)req.frame.payload[0] |
-		  ((uint32_t)req.frame.payload[1] << 8) |
-		  ((uint32_t)req.frame.payload[2] << 16) |
-		  ((uint32_t)req.frame.payload[3] << 24);
-	per_tick = (uint32_t)req.frame.payload[4] |
-		   ((uint32_t)req.frame.payload[5] << 8) |
-		   ((uint32_t)req.frame.payload[6] << 16) |
-		   ((uint32_t)req.frame.payload[7] << 24);
+	per_10s = (uint32_t)hw_timer_info[0] |
+		  ((uint32_t)hw_timer_info[1] << 8) |
+		  ((uint32_t)hw_timer_info[2] << 16) |
+		  ((uint32_t)hw_timer_info[3] << 24);
+	per_tick = (uint32_t)hw_timer_info[4] |
+		   ((uint32_t)hw_timer_info[5] << 8) |
+		   ((uint32_t)hw_timer_info[6] << 16) |
+		   ((uint32_t)hw_timer_info[7] << 24);
 	if (per_10s != KOS_TIMER_COUNTS_PER_10S ||
 	    per_tick != KOS_TIMER_COUNTS_PER_TICK) {
 		char detail[32];
@@ -523,7 +520,7 @@ static void hw_check(const char *label, int ok)
 }
 
 /* The two hex digits of a call result, as the monitor's `ERR:` row writes
- * them: the negated native code, or 00 for an accepted call. */
+ * them: the negated code, or 00 for an accepted call. */
 static unsigned int hw_code(int status)
 {
 	return (status < 0) ? ((unsigned int)(-status) & 0xFFu) : 0u;
@@ -643,7 +640,7 @@ static unsigned int hw_fill_table(unsigned char *handles, int *last)
 
 	*last = 0;
 	while (count < FD_MAX) {
-		int result = bind("/dev/console", 0u, &type);
+		int result = bind("/dev/serial/0", 0u, &type);
 
 		if (result < 0) {
 			*last = result;
@@ -664,16 +661,15 @@ static void hw_release_table(unsigned char *handles, unsigned int count)
 	}
 }
 
-/* The descriptor pool is one fixed-core table for every owner
+/* The descriptor pool is one global cold-set-0 table for every owner
  * (kernel/vfs/vfs.h), so the monitor's bound handles are part of it too
- * and the number this process can hold is the documented 12 minus what
+ * and the number this process can hold is the documented 24 minus what
  * the live processes already hold.  The stage therefore pins the
  * behaviour - the fill ends on EMFILE, every slot comes back, the same
  * capacity is there afterwards - instead of a count the monitor decides. */
 static void hw_check_table(void)
 {
 	unsigned char handles[FD_MAX];
-	unsigned char again[FD_MAX];
 	unsigned char type = 0u;
 	unsigned int count;
 	unsigned int second;
@@ -684,12 +680,12 @@ static void hw_check_table(void)
 	hw_check_status("table-emfile", result, -KOS_EMFILE);
 	hw_release_table(handles, count);
 
-	second = hw_fill_table(again, &result);
+	second = hw_fill_table(handles, &result);
 	hw_check_status("table-restored", result, -KOS_EMFILE);
 	hw_check("table-restored-count", second == count);
-	hw_release_table(again, second);
+	hw_release_table(handles, second);
 
-	result = bind("/dev/console", 0u, &type);
+	result = bind("/dev/serial/0", 0u, &type);
 	hw_check_accepted("table-reuse", result);
 	if (result >= (int)KOS_HANDLE_FIRST_BOUND) {
 		hw_check_status("table-reuse-unbind",
@@ -706,11 +702,11 @@ static void hw_stage_namespace(int card)
 	ns_failures = 0u;
 	ns_fail_detail[0] = '\0';
 	/* A clean table for the exhaustion row: the runner's own lane
-	 * handle would otherwise occupy one of the twelve slots. */
+	 * handle would otherwise occupy one of the 24 slots. */
 	hw_lane_close();
 
 	/* The real production publications and the type each carries. */
-	hw_check_bind("bind-dev-console", "/dev/console", KOS_TYPE_CONSOLE);
+	hw_check_status("no-console-device", bind("/dev/console", 0u, &type), -KOS_ENOENT);
 	hw_check_bind("bind-dev-video", "/dev/video", KOS_TYPE_VIDEO);
 	hw_check_bind("bind-dev-input", "/dev/input/keyboard",
 		      KOS_TYPE_INPUT);
@@ -749,7 +745,7 @@ static void hw_stage_namespace(int card)
 	 * a card answers below /fs. */
 	hw_check_enum("enum-root-system", hw_enum_has("/", "system", 1));
 	hw_check_enum("enum-root-fs", hw_enum_has("/", "fs", 1));
-	hw_check_enum("enum-dev-console", hw_enum_has("/dev", "console", 0));
+	hw_check("no-console-entry", hw_enum_has("/dev", "console", 0) == 0);
 	hw_check_enum("enum-dev-video", hw_enum_has("/dev", "video", 0));
 	hw_check_enum("enum-dev-ioc", hw_enum_has("/dev", "ioc", 0));
 	hw_check_enum("enum-dev-input", hw_enum_has("/dev", "input", 1));
@@ -788,7 +784,7 @@ static void hw_stage_namespace(int card)
 	}
 	/* The two refusals must leave the CWD where it was: `/system` without
 	 * a card, the card root with one. */
-	hw_check_status("chdir-object-refused", chdir("/dev/console"),
+	hw_check_status("chdir-object-refused", chdir("/dev/video"),
 			-KOS_ENOTDIR);
 	hw_check_status("chdir-absent", chdir("/dev/nosuch"),
 			-KOS_ENOENT);
@@ -800,14 +796,11 @@ static void hw_stage_namespace(int card)
 
 	/* Bad handles: a value no process owns is refused by both the call
 	 * and the release path. */
-	req.frame.op = KCONSOLE_OP_POLL;
-	req.frame.flags = 0u;
-	req.frame.arg0 = 0u;
-	req.frame.arg1 = 0u;
-	req.buffer = (void *)0;
-	req.length = 0u;
-	req.direction = KOS_IPC_DESC_IN;
-	hw_check_status("call-bad-handle", call(BAD_HANDLE, &req),
+	msg.op = KSIO_OP_POLL;
+	msg.de = 0u;
+	msg.hl = 0u;
+	msg.word = 0u;
+	hw_check_status("call-bad-handle", kos_call(BAD_HANDLE, &msg),
 			-KOS_EINVAL);
 	hw_check_status("unbind-bad-handle", unbind(BAD_HANDLE),
 			-KOS_EINVAL);
@@ -833,7 +826,16 @@ int main(int argc, char **argv)
 	(void)argc;
 	(void)argv;
 
+	/* Refuse before any scratch work when the store omits test payloads. */
 	hw_lane_open();
+	if (stat(XMEM_PROGRAM, &st) < 0 || stat(FAR_PROGRAM, &st) < 0 ||
+	    stat(FS_PROGRAM, &st) < 0 || stat("/system/xmem_child.exe", &st) < 0 ||
+	    stat("/system/fs_child.exe", &st) < 0) {
+		(void)strlcpy(hw_line, "hwtest: use the validation image for full diagnostics\r\n",
+		              sizeof hw_line);
+		hw_send();
+		return 1;
+	}
 	(void)snprintf(hw_line, sizeof(hw_line), "%s: begin\r\n",
 			   hw_name);
 	hw_send();

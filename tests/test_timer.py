@@ -33,7 +33,7 @@ IOC-driver code, the longest in the whole operation, and the ticks the
 CTC's single request latch swallowed.  The driver's own tick count is
 compared with the CTC model's deliveries throughout.
 
-Skipped when the production image has not been built.
+The named build artifacts are required prerequisites.
 """
 
 import itertools
@@ -50,7 +50,7 @@ sys.path.insert(0, os.path.join(ROOT, "tools"))
 
 from maptools import evaluate, parse_c_header  # noqa: E402
 from replay import SHELL_PROMPT  # noqa: E402
-from z80sim import Ctc, IocCommandPeer, opcode_cost  # noqa: E402
+from z80sim import Ctc, IocCommandPeer  # noqa: E402
 from test_hwtest_sim import (HwtestReplay, KEEP_CONTENT,  # noqa: E402
                              KEEP_NAME)
 
@@ -72,10 +72,8 @@ SDK_TIMER_H = os.path.join(ROOT, "user", "sdk", "include", "kos",
 SDK_TIMER_C = os.path.join(ROOT, "user", "sdk", "src", "timer.c")
 PRODUCTION_SYSTEM = os.path.join(ROOT, "systems", "production.json")
 CONSOLE_SERIAL_SYSTEM = os.path.join(ROOT, "systems", "console-serial.json")
-PLAN = os.path.join(ROOT, "build", "modules", "drivers.plan.json")
-TIMER_REPORT = os.path.join(ROOT, "build", "modules", "timer.report.json")
-IOC_REPORT = os.path.join(ROOT, "build", "modules", "ioc.report.json")
-STORE = os.path.join(ROOT, "build", "store.json")
+PLAN = os.path.join(ROOT, "build", "konaos.checked.json")
+STORE = os.path.join(ROOT, "build", "sys", "store.json")
 
 # One CTC count: the system clock through the prescaler, in T-states; one
 # tick is the channel's time constant in counts.
@@ -312,13 +310,10 @@ class TestTimerContract(unittest.TestCase):
         restore = text[text.index("_timer_irq_restore::"):]
         self.assertIn("di", restore)       # token 0 puts the mask back
         self.assertIn("ei", restore)
-        # The build carries it: the module's objects and the one rule
-        # that assembles it.
-        makefile = read(os.path.join(ROOT, "Makefile"))
-        self.assertIn("$(MODULES)/timer_io.rel: drivers/timer/timer_io.asm",
-                      makefile)
-        manifest = json.loads(read(MANIFEST))
-        self.assertIn("timer_io.rel", manifest["objects"])
+        plan = json.loads(read(os.path.join(ROOT, "build", "placement.json")))
+        self.assertIn("drv_timer_io", plan["driver_owners"]["timer"])
+        self.assertEqual(plan["objects"]["drv_timer_io"]["source"],
+                         "drivers/timer/timer_io.asm")
 
     def test_wait_us_gives_up_on_a_frozen_clock(self):
         """`timer_wait_us` bounds its poll: one tick (250 counts) has to
@@ -381,21 +376,18 @@ class TestTimerContract(unittest.TestCase):
         self.assertEqual(manifest["schema"], "kos-driver-1")
         self.assertEqual(manifest["name"], "timer")
         self.assertEqual(manifest["init"], "timer_driver_init")
-        self.assertEqual(manifest["objects"],
-                         ["timer.rel", "timer_io.rel", "timer_driver.rel",
-                          "timer_boot.rel", "sdcc_indirect_calls.rel"])
-        segments = {segment["role"]: segment
-                    for segment in manifest["segments"]}
-        self.assertEqual(sorted(segments), ["boot", "hot", "io"])
-        self.assertEqual(segments["boot"]["entry"], "timer_boot_entry")
-        self.assertEqual(segments["boot"]["image_areas"], ["_BOOT"])
-        self.assertEqual(segments["io"]["bss_areas"], ["_DRIVER_IO"])
+        self.assertEqual(manifest["boot"], "timer_boot_entry")
+        placement = json.loads(read(os.path.join(ROOT, "config", "residency.json")))["kernel"]
+        self.assertEqual(set(placement["driver_objects"]["timer"]),
+                         {"drv_timer", "drv_timer_io", "drv_timer_driver", "drv_timer_boot"})
+        self.assertEqual(placement["objects"]["drv_timer_driver"]["data"], ["driver_state"])
         # The event timer rides this endpoint: it serves
         # subscriptions (`events`) and stops its channel on a release.
         self.assertEqual(manifest["endpoints"],
                          [{"class": 10, "instance": 0, "version": 1,
                            "dispatch": "timer_driver_dispatch",
-                           "flags": 0, "release": True, "events": True}])
+                           "flags": 0, "release": True, "events": True,
+                           "abi": "c"}])
         self.assertEqual(manifest["publishes"],
                          [{"path": "/dev/timer", "type": "TIMER",
                            "endpoint": {"class": 10, "instance": 0},
@@ -415,36 +407,25 @@ class TestTimerContract(unittest.TestCase):
                             system["drivers"].index("iocfat"))
 
     def test_the_resolved_endpoint_and_store(self):
-        for path in (PLAN, TIMER_REPORT, STORE):
+        for path in (PLAN, STORE):
             if not os.path.exists(path):
-                raise unittest.SkipTest("%s has not been built" % path)
+                raise AssertionError(f"{path} has not been built")
         plan = json.loads(read(PLAN))
-        self.assertIn("timer.mod", plan["order"])
-        self.assertEqual(plan["order"][-1], "iocfat.mod")
-        entry = [item for item in plan["drivers"]
-                 if item["name"] == "timer.mod"][0]
+        order = plan["driver_order"]
+        self.assertEqual(order[-1], "iocfat")
+        entry = plan["drivers"]["timer"]
         self.assertEqual(entry["dependencies"], [])
-        # The packer numbers the endpoints in load order, one per
-        # endpoint of every earlier image; the TIMER class (10) is the
-        # one this image registers.
-        number = 1 + sum(len(item["endpoints"]) for item in plan["drivers"]
-                         [:plan["order"].index("timer.mod")])
+        number = 1 + sum(len(plan["drivers"][name]["endpoints"])
+                         for name in order[:order.index("timer")])
         self.assertEqual([(endpoint["class"], endpoint["number"])
                           for endpoint in entry["endpoints"]], [(10, number)])
-        report = json.loads(read(TIMER_REPORT))
-        self.assertEqual([(endpoint["class"], endpoint["number"])
-                          for endpoint in report["endpoints"]], [(10, number)])
         self.assertEqual([(publication["name"], publication["type"])
-                          for publication in report["publications"]],
-                         [("/timer", 10)])
-        # The tick count is the run-time data a replay reads; the event
-        # timer's deadline, period and flags sit beside it.
-        io = [segment for segment in report["segments"]
-              if segment["role"] == "io"][0]
-        self.assertEqual(io["bss_size"], 17)
-        self.assertIn("_timer_ticks", report["symbol_segments"])
-        store = json.loads(read(STORE))
-        names = [item["name"] for item in store["files"]]
+                          for publication in entry["publications"]], [("/timer", 10)])
+        state = [size for name, (_start, size, zone, _role) in plan["areas"].items()
+                 if name.startswith(("drv_timer:", "drv_timer_driver:", "drv_timer_io:"))
+                 and zone == "driver_state"]
+        self.assertEqual(sum(state), 17)
+        names = [item["name"] for item in json.loads(read(STORE))["files"]]
         self.assertIn("timer.mod", names)
         self.assertIn("timer.exe", names)
 
@@ -559,33 +540,37 @@ class IrqCostProbe:
     The CPU's 19-T-state interrupt acceptance is not part of a span.
     """
 
-    def __init__(self, syms, handler):
-        self.stub = syms["irq_ctc2_stub"]
-        self.dispatch = syms["_irq_dispatch"]
-        self.handler = handler
+    def __init__(self, replay, handler):
+        self.replay = replay
+        self.stub = replay.syms["irq_ctc2_stub"]
+        self.dispatch = replay.syms["_irq_dispatch"]
+        self.handler = handler & 0xFFFF
         self.deliveries = []
         self.current = None
         self.phase = None
+        self.tick = None
+        self.reti = False
 
     def __call__(self, z):
+        if self.current is not None:
+            self.current[self.phase] += z.tstates - self.tick
+            if self.reti:
+                self.deliveries.append(self.current)
+                self.current = None
         if self.current is None:
             if z.pc != self.stub:
                 return
-            self.current = {"gate": 0, "dispatch": 0, "handler": 0,
-                            "return": 0}
+            self.current = {"gate": 0, "dispatch": 0, "handler": 0, "return": 0}
             self.phase = "gate"
-        cost = opcode_cost(z)
-        self.current[self.phase] += cost
-        if self.phase == "gate" and z.pc == self.dispatch:
+        if self.phase == "gate" and z.pc == self.dispatch and z.mapper.dat_bank == 0:
             self.phase = "dispatch"
-        elif self.phase == "dispatch" and z.pc == self.handler:
+        elif self.phase == "dispatch" and z.pc == self.handler and \
+                self.replay.driver_here(z, z.pc, "driver_small"):
             self.phase = "handler"
-        elif self.phase == "handler" and z.pc != self.handler and \
-                (z.latch & 0x18) == 0x18 and (z.latch & 0xE0) == 0x00:
+        elif self.phase == "handler" and not 0x6000 <= z.pc < 0xA000:
             self.phase = "return"
-        if z.rd(z.pc) == 0xED and z.rd((z.pc + 1) & 0xFFFF) == 0x4D:
-            self.deliveries.append(self.current)
-            self.current = None
+        self.tick = z.tstates
+        self.reti = z.rd(z.pc) == 0xED and z.rd((z.pc + 1) & 0xFFFF) == 0x4D
 
     def mean(self):
         assert self.deliveries, "no delivery was traced"
@@ -600,14 +585,18 @@ class IrqCostProbe:
 class CountsProbe:
     """The T-state of every `_timer_counts_now` entry: a program's own
     readings bracket the work between them, so two entries give the
-    model's clock for exactly the span the program timed."""
+    model's clock for exactly the span the program timed.  The entry's
+    address must resolve to the driver's physical page because other
+    code runs at the same logical address."""
 
-    def __init__(self, entry):
-        self.entry = entry
+    def __init__(self, entry, replay):
+        self.replay = replay
+        self.entry = entry & 0xFFFF
         self.calls = []
 
     def __call__(self, z):
-        if z.pc == self.entry:
+        if z.pc == self.entry and \
+                self.replay.driver_here(z, self.entry, "driver_small"):
             self.calls.append(z.tstates)
 
 
@@ -616,17 +605,13 @@ class MaskWindowProbe:
     where it started, whether it carried IOC-driver code and the driver
     address range it touched.
 
-    The IOC driver's hot image only maps while the window shows the
-    driver page (mode 11, P = 1, latch 38h); the same addresses are the
-    nucleus' cold half in the OS window, so the driver-page latch is part
-    of the test.  With the correction the gate gives a syscall body the
-    caller's interrupt state, so a window that runs long is the work of
-    an explicit masking section (the IOC frame exchange and bulk
-    receive), and its driver address range names it."""
+    The IOC driver's hot image is identified by its physical DAT page.
+    A long masked window belongs to an explicit masking section, and
+    the touched driver address range names that section.
+    """
 
-    DRIVER_WINDOW = 0x38
-
-    def __init__(self, base, end):
+    def __init__(self, base, end, replay):
+        self.code_pages = tuple(replay.checked_link["providers"]["driver_file"]["code"]["pages"])
         self.base = base
         self.end = end
         self.start = None
@@ -640,7 +625,8 @@ class MaskWindowProbe:
                               "driver_hi": None,
                               "duration": 0, "end_pc": None}
             if (self.base <= z.pc < self.end and
-                    (z.latch & 0xF8) == self.DRIVER_WINDOW):
+                    z.mapper.map_enable and z.mapper.dat_bank == 0 and
+                    tuple(z.mapper.entries[3:5]) == self.code_pages):
                 self.start["driver"] = True
                 low = self.start["driver_lo"]
                 self.start["driver_lo"] = z.pc if low is None \
@@ -695,8 +681,7 @@ class TimerSession(HwtestReplay):
     # state, and the two copy primitives, whose stacks are declared and
     # sized for exactly this push.
     STACK_SYMBOLS = (("kos_gate_stack", "kos_gate_stack_top"),
-                     ("_ipc_ap_stack", "_ipc_ap_stack_top"),
-                     ("kos_copy_stack", "kos_copy_stack_top"))
+                     ("kos_map_stack", "kos_map_stack_top"))
 
     def make_cpu(self, *args, **kwargs):
         """The base machine, with every delivered interrupt checked
@@ -717,12 +702,18 @@ class TimerSession(HwtestReplay):
                    for low, high in self.STACK_SYMBOLS]
         gate = (self.syms["kos_gate_stack"], self.syms["kos_gate_stack_top"])
         self.body_deliveries = 0
+        self.ticks_at = self.driver_physical(z, self.syms["_timer_ticks"], "driver_state")
         accept = z._accept_interrupt
+        driver_pages = {
+            tuple(provider["code"]["pages"])
+            for name, provider in self.checked_link["providers"].items()
+            if name.startswith("driver_") and "code" in provider
+        }
 
         def guarded():
             sp = z.sp
             if gate[0] <= sp <= gate[1] and \
-                    (z.latch & 0xF8) != MaskWindowProbe.DRIVER_WINDOW:
+                    tuple(z.mapper.entries[3:5]) not in driver_pages:
                 # SP on the gate stack: a syscall body was running, and
                 # not inside a driver's own enable window.
                 self.body_deliveries += 1
@@ -739,56 +730,32 @@ class TimerSession(HwtestReplay):
         z._accept_interrupt = guarded
         return z
 
-    def plan_entry(self):
-        plan = json.loads(read(PLAN))
-        return [item for item in plan["drivers"]
-                if item["name"] == "timer.mod"][0]
-
     def plan_timer_endpoint(self):
-        plan = json.loads(read(PLAN))
-        return [endpoint for endpoint in
-                [item for item in plan["drivers"]
-                 if item["name"] == "timer.mod"][0]["endpoints"]
-                if endpoint["class"] == 10][0]["number"]
+        return next(endpoint["number"] for endpoint in
+                    self.checked_link["drivers"]["timer"]["endpoints"] if endpoint["class"] == 10)
 
     def driver_address(self, symbol):
-        report = json.loads(read(TIMER_REPORT))
-        entry = self.plan_entry()
-        role = report["symbol_segments"][symbol]
-        bases = {"hot": entry["hot_base"], "boot": entry["boot_base"],
-                 "io": entry["io_base"] or 0,
-                 "bulk": entry["bulk_base"] or 0}
-        return bases[role] + report["symbols"][symbol]
+        return self.syms[symbol]
 
     def live_ticks(self, z):
-        address = self.driver_address("_timer_ticks")
-        return int.from_bytes(bytes(z.banks[6][address:address + 4]),
-                              "little")
+        return int.from_bytes(z.phys[self.ticks_at:self.ticks_at + 4], "little")
 
-    def ioc_entry(self):
-        plan = json.loads(read(PLAN))
-        return [item for item in plan["drivers"]
-                if item["name"] == "ioc.mod"][0]
-
-    def ioc_report(self):
-        return json.loads(read(IOC_REPORT))
+    def ioc_code_ranges(self):
+        """Linked spans for the IOC transport's actual executable objects."""
+        owners = {"drv_ioc", "drv_ioc_io", "drv_ioc_driver", "drv_ioc_boot"}
+        return [(start, start + size) for name, (start, size, zone, role) in
+                self.checked_link["areas"].items()
+                if name.partition(":")[0] in owners and zone == "driver_file" and role == "code"]
 
     def ioc_hot_range(self):
-        entry = self.ioc_entry()
-        report = self.ioc_report()
-        hot = [segment for segment in report["segments"]
-               if segment["role"] == "hot"][0]
-        self.assertEqual(hot["base"], entry["hot_base"])
-        return hot["base"], hot["base"] + hot["image_size"]
+        spans = self.ioc_code_ranges()
+        return min(start & 0xFFFF for start, _ in spans), max(end & 0xFFFF for _, end in spans)
 
     def ioc_symbols(self):
-        """The IOC driver's hot-image symbols as (address, name),
-        address-sorted: what names the code a masked window touched."""
-        base = self.ioc_entry()["hot_base"]
-        report = self.ioc_report()
-        return sorted((base + report["symbols"][name], name)
-                      for name, role in report["symbol_segments"].items()
-                      if role == "hot")
+        """Address and names of symbols in the selected IOC transport CODE."""
+        spans = self.ioc_code_ranges()
+        return sorted((address & 0xFFFF, name) for name, address in self.syms.items()
+                      if any(start <= address < end for start, end in spans))
 
     def ioc_symbol_at(self, address):
         """`name+offset` for the driver symbol at or before `address`."""
@@ -814,12 +781,8 @@ class TimerSession(HwtestReplay):
         return where
 
     def assert_interruptible_body(self):
-        """The correction's own signature: an interrupt taken with SP in
-        the gate stack is one taken *inside* a syscall body.  Before the
-        correction every body ran masked, so the only acceptances on the
-        gate stack were inside the timer driver's own enable window (the
-        driver-page latch); one outside it is a body the executive now
-        lets through."""
+        """An IRQ on the gate stack outside the timer driver demonstrates
+        that a syscall body runs with interrupts enabled."""
         print("timer: %d deliveries interrupted a syscall body"
               % self.body_deliveries)
         self.assertGreater(self.body_deliveries, 0)
@@ -829,7 +792,6 @@ class TimerSession(HwtestReplay):
         before every step."""
         z.hid.hid_queue.extend(line.encode("ascii") + b"\r")
         for index in range(limit or 60000000):
-            self.skip_delay(z)
             self.feed(z)
             if probe is not None:
                 probe(z)
@@ -850,7 +812,7 @@ class TestTimerReplay(TimerSession):
     def test_the_stage_checks_the_clock_and_the_latches_match(self):
         z = self.start(card=False)
         ctc = z.ctc
-        probe = IrqCostProbe(self.syms,
+        probe = IrqCostProbe(self,
                              self.driver_address("_timer_irq_handler"))
         # The window opens just after the driver counts a tick: no
         # delivery is then between the model's acceptance and the
@@ -859,7 +821,6 @@ class TestTimerReplay(TimerSession):
         for _ in range(100000):
             if self.live_ticks(z) != ticks_before:
                 break
-            self.skip_delay(z)
             self.feed(z)
             z.step()
         else:
@@ -922,7 +883,7 @@ class TestTimerReplay(TimerSession):
         z = self.start(card=True, extra_files={"BIG.BIN": big})
         peer = z.ioc_peer
         ctc = z.ctc
-        probe = MaskWindowProbe(*self.ioc_hot_range())
+        probe = MaskWindowProbe(*self.ioc_hot_range(), self)
         since = len(z.glyphs)
         delivered_before = ctc.delivered[2]
         expired_before = ctc.expiries[2]
@@ -982,8 +943,8 @@ class TestTimerReplay(TimerSession):
         z = self.start(card=True, extra_files={"BIG.BIN": big})
         peer = z.ioc_peer
         ctc = z.ctc
-        windows = MaskWindowProbe(*self.ioc_hot_range())
-        bracket = CountsProbe(self.driver_address("_timer_counts_now"))
+        windows = MaskWindowProbe(*self.ioc_hot_range(), self)
+        bracket = CountsProbe(self.driver_address("_timer_counts_now"), self)
         since = len(z.glyphs)
         delivered_before = ctc.delivered[2]
         expired_before = ctc.expiries[2]

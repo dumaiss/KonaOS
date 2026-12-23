@@ -1,40 +1,17 @@
-/* KonaOS device-release outcome program (test artifact).
- *
- * One program, one mode per tail word; tests/test_device_release.py
- * starts it from the monitor or the shell and asserts the transcript,
- * the V9958 peer trace and the card peer's state.  Every mode reports on
- * two sinks: the console (the V9958, which a takeover stops drawing) and
- * the serial lane, so a watcher still sees progress the video path is
- * deliberately dropping.
- *
- *   claim    bind `/dev/video` exclusive, reprogram the VDP for GRAPHIC 4
- *            (a mode the console never selects) and scribble both the
- *            visible bitmap and the font atlas, then exit *while
- *            holding*: the exit release must restore the display;
- *   release  the same takeover, released explicitly with unbind, then one
- *            console line that must be drawn again;
- *   busy     the exclusive-handle rules: a second exclusive bind is
- *            refused with -KOS_EBUSY, release then acquire works, and a
- *            device whose driver declares no release (the console)
- *            answers -KOS_ENOTSUP;
- *   poke     write VDP registers and VRAM with no handle at all, then
- *            exit: the launcher's console reset must restore the display
- *            before the next start of the boot program;
- *   write    open a card file, write one chunk (leaving the controller
- *            slot open) and warm-reboot in the middle of the transfer.
- *
- * Each held-mode console copy is one WRITE call of a known length, so
- * the driver's drop counter must grow by exactly that length and no
- * glyph of the text may be drawn.
+/** Device-release outcome client for the real shell and emulated card.
+ * claim exercises failed terminal attachment during an exclusive hold and
+ * automatic release. release uses the graphics SDK and prints after close.
+ * busy checks conflicts, absence and unsupported acquisition. poke and
+ * creset exercise direct corruption, the preserve gap and root restart.
+ * write reboots with an open card transfer. SERIAL reports remain independent.
  */
-
 #include "kos.h"
+#include "kos/gfx.h"
 #include "diag.h" /* the SDK diag wrappers (not in kos.h) */
 #include "kos/protocol.h"
 
 #define LANE_NAME    "/dev/serial/0"
 #define VIDEO_NAME   "/dev/video"
-#define CONSOLE_NAME "/dev/console"
 #define CARD_FILE    "/fs/DEVTEST.DAT"
 
 /* V9958 ports and the registers the takeover touches.  R#0 bit 2 is M4,
@@ -61,9 +38,7 @@
 #define SCRIBBLE_LEN  16u
 #define SCRIBBLE_BYTE 0x5Au
 
-/* Lines the tests pin.  The two console-only copies are dropped while a
- * takeover holds the device and are the lengths the drop counter grows
- * by. */
+/* Each attempt has a separate diagnostic on SERIAL. */
 #define CLAIM_LINE    "dev: claim ok\r\n"
 #define HIDDEN_LINE   "dev: hidden\r\n"
 #define SHORT_LINE    "dev: \r\n"
@@ -86,37 +61,33 @@ static unsigned char dev_lane;
 
 static void dev_lane_write(const char *text, unsigned int length)
 {
-	struct kos_ipc_request req;
+	struct kos_msg msg;
 
 	if (dev_lane == 0u) {
 		return;
 	}
-	req.frame.op = KSIO_OP_WRITE;
-	req.frame.flags = 0u;
-	req.frame.arg0 = 0u;
-	req.frame.arg1 = length;
-	req.buffer = (void *)text;
-	req.length = length;
-	req.direction = KOS_IPC_DESC_IN;
-	if (call(dev_lane, &req) < 0) {
+	msg.op = KSIO_OP_WRITE;
+	msg.de = 0u;
+	msg.hl = 0u;
+	msg.buffer = (void *)text;
+	msg.word = KOS_IPC_BUF_WORD(KOS_IPC_DIR_IN, length);
+	if (kos_call(dev_lane, &msg) < 0) {
 		dev_lane = 0u;
 	}
 }
 
-/* One line to the console and, so a dropped console copy cannot hide
- * it, to the lane.  Returns the console's own result: a takeover's drop
- * still reports the whole length to the caller. */
-static int dev_report(const char *text, unsigned int length)
+/** Report independently of the local terminal and its drawing rights. */
+static void dev_send(const char *text)
 {
-	int result = console_write(text, length);
-
-	dev_lane_write(text, length);
-	return result;
+	dev_lane_write(text, (unsigned int)strlen(text));
 }
 
-static int dev_send(const char *text)
+/** Preserve the exact result of a terminal attempt made under a hold. */
+static int held_write(const char *text)
 {
-	return dev_report(text, (unsigned int)strlen(text));
+	int result = console_write(text, strlen(text));
+	dev_send(text);
+	return result;
 }
 
 static void dev_lane_open(void)
@@ -187,10 +158,8 @@ static void vdp_takeover(void)
 
 /* --- modes ------------------------------------------------------------ */
 
-/* The takeover every held mode runs: bind exclusive, report, take the
- * display over, drop two console copies of different lengths, submit one
- * console render stream, report the end of the takeover, and then
- * either release the handle or exit while still holding it. */
+/** While an actual drawing lease is held, either exercise denied SDK
+ * delivery and exit, or close explicitly and establish fresh output. */
 static int dev_hold(unsigned char explicit_release)
 {
 	static const unsigned char render_stream[10] = {
@@ -200,35 +169,34 @@ static int dev_hold(unsigned char explicit_release)
 	};
 	unsigned char type = 0u;
 	int results[6];
-	int handle = bind(VIDEO_NAME, KOS_BIND_EXCLUSIVE, &type);
+	int handle = explicit_release ? gfx_open() : bind(VIDEO_NAME, KOS_BIND_EXCLUSIVE, &type);
 
-	if (handle < (int)KOS_HANDLE_FIRST_BOUND) {
+	if (handle < 0) {
 		(void)snprintf(dev_line, sizeof(dev_line),
 			       "dev: claim %d\r\n", handle);
 		dev_send(dev_line);
 		return 2;
 	}
-	results[0] = dev_send(CLAIM_LINE);
+	if (explicit_release) {
+		vdp_takeover();
+		dev_send("dev: explicit hold\r\n");
+		gfx_close();
+		if (console_puts(DRAWN_LINE) < 0) return 3;
+		dev_send(DRAWN_LINE);
+		return 0;
+	}
+	results[0] = held_write(CLAIM_LINE);
 	vdp_takeover();
-	results[1] = dev_send(HIDDEN_LINE);
-	results[2] = dev_send(HOLD_LINE);
-	results[3] = dev_send(SHORT_LINE);
-	results[4] = dev_send(LEAKED_LINE);
-	/* A render stream during the hold: dropped and counted, the whole
-	 * length answered, and no VDP port touched. */
+	results[1] = held_write(HIDDEN_LINE);
+	results[2] = held_write(HOLD_LINE);
+	results[3] = held_write(SHORT_LINE);
+	results[4] = held_write(LEAKED_LINE);
 	results[5] = console_render(render_stream, sizeof(render_stream));
 	(void)snprintf(dev_line, sizeof(dev_line),
 		       "dev: took %d %d %d %d %d %d\r\n", results[0],
 		       results[1], results[2], results[3], results[4],
 		       results[5]);
 	dev_lane_write(dev_line, (unsigned int)strlen(dev_line));
-	if (explicit_release != 0u) {
-		if (unbind((unsigned char)handle) != 0) {
-			dev_send("dev: unbind\r\n");
-			return 3;
-		}
-		dev_send(DRAWN_LINE); /* drawn again: the reset ran */
-	}
 	return 0;
 }
 
@@ -265,9 +233,12 @@ static int dev_busy(void)
 		return 4;
 	}
 	dev_send("dev: third ok\r\n");
-	console = bind(CONSOLE_NAME, KOS_BIND_EXCLUSIVE, &type);
+	console = bind("/dev/console", KOS_BIND_EXCLUSIVE, &type);
 	(void)snprintf(dev_line, sizeof(dev_line), "dev: console %d\r\n",
 		       console);
+	dev_send(dev_line);
+	console = bind("/dev/input/joy/0", KOS_BIND_EXCLUSIVE, &type);
+	(void)snprintf(dev_line, sizeof(dev_line), "dev: joy %d\r\n", console);
 	dev_send(dev_line);
 	if (unbind((unsigned char)third) != 0) {
 		dev_send("dev: unbind\r\n");
@@ -285,12 +256,12 @@ static int dev_poke(void)
 }
 
 /* The console reset itself: poke the display with no handle, then drive
- * KCONSOLE_OP_RESET on the console object and report what it answered. */
+ * KVIDEO_OP_RESET on the ordinary VIDEO row and report what it answered. */
 static int dev_creset(void)
 {
-	struct kos_ipc_request req;
+	struct kos_msg msg;
 	unsigned char type = 0u;
-	int handle = bind(CONSOLE_NAME, 0u, &type);
+	int handle = bind(VIDEO_NAME, 0u, &type);
 	int result;
 
 	if (handle < (int)KOS_HANDLE_FIRST_BOUND) {
@@ -301,15 +272,11 @@ static int dev_creset(void)
 	}
 	vdp_takeover();
 	dev_send(POKED_LINE);
-	req.frame.op = KCONSOLE_OP_RESET;
-	req.frame.flags = 0u;
-	req.frame.desc = KOS_IPC_DESC_NONE;
-	req.frame.arg0 = 0u;
-	req.frame.arg1 = 0u;
-	req.buffer = (void *)0;
-	req.length = 0u;
-	req.direction = KOS_IPC_DESC_NONE;
-	result = call((unsigned char)handle, &req);
+	msg.op = KVIDEO_OP_RESET;
+	msg.de = 0u;
+	msg.hl = 0u;
+	msg.word = 0u;
+	result = kos_call((unsigned char)handle, &msg);
 	(void)snprintf(dev_line, sizeof(dev_line), "dev: creset %d\r\n",
 		       result);
 	dev_send(dev_line);

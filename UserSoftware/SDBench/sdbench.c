@@ -21,12 +21,13 @@
 #define SHARED_ROWS          3u
 
 /* KonaOS /dev/ioc operations.  The application still reaches these only
- * through bind()/call()/unbind(); framing, sequencing, CRC and lane recovery
+ * through bind()/kos_call()/unbind(); framing, sequencing, CRC and lane recovery
  * remain owned by the resident IOC driver. */
 #define KIOC_OP_COMMAND       0u
 #define KIOC_OP_REPLY         1u
 #define KIOC_OP_BULK_READ     2u
 #define KIOC_FRAME_SIZE       29u
+#define KIOC_REQUEST_MAX      24u
 
 /* Deployed controller command vocabulary used by the original SDBench. */
 #define IOC_CMD_PROFILE       0x0Bu
@@ -216,52 +217,43 @@ static void put_u16(unsigned char *data, unsigned int value)
 	data[1] = (unsigned char)(value >> 8);
 }
 
-static void ipc_request_reset(struct kos_ipc_request *request)
-{
-	memset(request, 0, sizeof(*request));
-}
-
 /* Submit one controller command through the resident IOC driver, then copy
- * its stored native reply into this process through the descriptor form. */
+ * its stored native reply into this process through an OUT buffer. */
 static int ioc_command(unsigned char command, const unsigned char *data,
 		       unsigned char length, unsigned char expected,
 		       unsigned char *reply_data, unsigned char reply_length)
 {
-	struct kos_ipc_request request;
+	struct kos_msg msg;
 	unsigned char native[KIOC_FRAME_SIZE];
 	int result;
 
-	if (length > KOS_IPC_PAYLOAD_SIZE) {
+	if (length > KIOC_REQUEST_MAX) {
 		return -KOS_EINVAL;
 	}
-	ipc_request_reset(&request);
-	request.frame.op = KIOC_OP_COMMAND;
-	request.frame.arg0 = command;
-	request.frame.arg1 = length;
-	if (length != 0u) {
-		memcpy(request.frame.payload, data, length);
-	}
-	result = call(ioc_handle, &request);
+	msg.op = KIOC_OP_COMMAND;
+	msg.de = (unsigned int)command | ((unsigned int)length << 8);
+	msg.hl = 0u;
+	msg.buffer = (void *)data;
+	msg.word = length != 0u ?
+		   KOS_IPC_BUF_WORD(KOS_IPC_DIR_IN, length) : 0u;
+	result = kos_call(ioc_handle, &msg);
 	if (result < 0) {
 		return result;
 	}
-	if (request.frame.arg0 == IOC_RSP_UNKNOWN) {
+	/* reply BC = reply type | reply STATUS << 8 */
+	if ((unsigned char)msg.reply_bc == IOC_RSP_UNKNOWN) {
 		return -KOS_ENOSYS;
 	}
-	if (request.frame.arg0 != expected ||
-	    request.frame.arg1 != reply_length ||
-	    request.frame.payload[2] != 0u) {
+	if (msg.reply_bc != (unsigned int)expected) {
 		return -KOS_EIO;
 	}
 
-	ipc_request_reset(&request);
-	request.frame.op = KIOC_OP_REPLY;
-	request.frame.arg0 = 0u;
-	request.frame.arg1 = KIOC_FRAME_SIZE;
-	request.buffer = native;
-	request.length = KIOC_FRAME_SIZE;
-	request.direction = KOS_IPC_DESC_OUT;
-	result = call(ioc_handle, &request);
+	msg.op = KIOC_OP_REPLY;
+	msg.de = 0u;
+	msg.hl = 0u;
+	msg.buffer = native;
+	msg.word = KOS_IPC_BUF_WORD(KOS_IPC_DIR_OUT, KIOC_FRAME_SIZE);
+	result = kos_call(ioc_handle, &msg);
 	if (result != KIOC_FRAME_SIZE || native[0] != expected ||
 	    native[1] != 0u || native[2] != reply_length) {
 		return result < 0 ? result : -KOS_EIO;
@@ -358,7 +350,7 @@ static int shared_close(void)
 
 static int shared_read(uint32_t offset, unsigned int length)
 {
-	struct kos_ipc_request request;
+	struct kos_msg msg;
 	unsigned char command[7];
 	unsigned char ready[IOC_READY_LENGTH];
 	int result;
@@ -374,14 +366,12 @@ static int shared_read(uint32_t offset, unsigned int length)
 		return -KOS_EIO;
 	}
 
-	ipc_request_reset(&request);
-	request.frame.op = KIOC_OP_BULK_READ;
-	request.frame.arg0 = 0u;
-	request.frame.arg1 = length;
-	request.buffer = io_buffer;
-	request.length = length;
-	request.direction = KOS_IPC_DESC_OUT;
-	result = call(ioc_handle, &request);
+	msg.op = KIOC_OP_BULK_READ;
+	msg.de = 0u;
+	msg.hl = 0u;
+	msg.buffer = io_buffer;
+	msg.word = KOS_IPC_BUF_WORD(KOS_IPC_DIR_OUT, length);
+	result = kos_call(ioc_handle, &msg);
 	return result == (int)length ? result : (result < 0 ? result : -KOS_EIO);
 }
 

@@ -6,7 +6,6 @@
     "ioc",
     "hid",
     "v9958",
-    "console-serial",
     "timer",
     "joy",
     "iocfat"
@@ -24,11 +23,11 @@
     "fs_selftest.exe",
     "fs_child.exe",
     "far_data.exe",
-    "banks.exe",
     "known.bin"
   ],
   "cflags": [
     "-DKOS_DRIVER_TEST_EVIDENCE=1",
-    "-DKOS_SMOKE_HOST_SYNC=1"
+    "-DKOS_SMOKE_HOST_SYNC=1",
+    "-DKOS_SERIAL_STDIO=1"
   ]
 }

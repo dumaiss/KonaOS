@@ -30,6 +30,7 @@ import re
 import subprocess
 import sys
 import unittest
+from tests.required import require
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -37,6 +38,7 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 
 import modpack  # noqa: E402
+from linked_entry import ChildCalls, LinkedProgram  # noqa: E402
 from maptools import evaluate, parse_asm_inc, parse_c_header  # noqa: E402
 from test_hwtest_sim import HwtestReplay, SHELL_PROMPT_NO_CARD  # noqa: E402
 
@@ -54,16 +56,14 @@ HOST_C = os.path.join(ROOT, "tests", "joy", "joy_host.c")
 HOST_TOOL = os.path.join(ROOT, "build", "host", "joy_decode")
 SYSTEMS = os.path.join(ROOT, "systems")
 VFS_H = os.path.join(ROOT, "kernel", "vfs", "vfs.h")
-IPC_C = os.path.join(ROOT, "kernel", "ipc", "ipc.c")
-MODULES = os.path.join(ROOT, "build", "modules")
+IPC_LAYOUT_H = os.path.join(ROOT, "kernel", "ipc", "ipc_layout.h")
+MODULES = os.path.join(ROOT, "build", "sys", "modules")
 JOY_MOD = os.path.join(MODULES, "joy.mod")
-JOY_REPORT = os.path.join(MODULES, "joy.report.json")
-PLAN = os.path.join(MODULES, "drivers.plan.json")
-JOY_EXE = os.path.join(ROOT, "build", "user", "joy.exe")
-JOY_MAP = os.path.join(ROOT, "build", "user", "joy", "joy.map")
+PLAN = os.path.join(ROOT, "build", "konaos.checked.json")
+JOY_EXE = os.path.join(ROOT, "build", "sys", "user", "joy.exe")
 
-FIRMWARE = os.path.normpath(os.path.join(ROOT, "..", "Zephyr-80", "Code",
-                                         "MCU", "IOController"))
+FIRMWARE = os.environ.get("KOS_TEST_IOC_FIRMWARE", os.path.normpath(os.path.join(
+    ROOT, "..", "Zephyr-80", "Code", "MCU", "IOController")))
 FIRMWARE_LATCH = os.path.join(FIRMWARE, "src", "controller_latch.c")
 FIRMWARE_HID = os.path.join(FIRMWARE, "src", "ioc_hid.c")
 
@@ -110,13 +110,6 @@ def value(path, name):
     return evaluate(env[name], env)
 
 
-def map_symbol(path, name):
-    for line in read(path).splitlines():
-        parts = line.split()
-        if len(parts) >= 2 and parts[1] == name:
-            return int(parts[0], 16)
-    raise AssertionError("%s has no %s" % (path, name))
-
 
 def expected_dirs(raw):
     return sum(mask for mask in CTRL.values() if not raw & mask)
@@ -138,8 +131,6 @@ class TestJoyContract(unittest.TestCase):
         self.assertEqual(value(PROTOCOL_H, "KJOY_OP_READ"), 0)
         self.assertEqual(value(PROTOCOL_H, "KJOY_OP_INFO"), 1)
         self.assertEqual(value(PROTOCOL_H, "KJOY_PAD_MAX"), 2)
-        self.assertEqual(value(PROTOCOL_H, "KJOY_INFO_COUNT"), 0)
-        self.assertEqual(value(PROTOCOL_H, "KJOY_INFO_PORTS"), 1)
         self.assertEqual(modpack.TYPES["JOY"], 12)
         # The nucleus installs rows up to the last type.
         self.assertIn("type > KOS_TYPE_JOY",
@@ -155,11 +146,13 @@ class TestJoyContract(unittest.TestCase):
         manifest = json.loads(read(JOY_JSON))
         self.assertEqual(manifest["name"], "joy")
         self.assertNotIn("init", manifest)
-        self.assertEqual([segment["role"] for segment in manifest["segments"]],
-                         ["hot"])
+        placement = json.loads(read(os.path.join(ROOT, "config", "residency.json")))["kernel"]
+        self.assertEqual(placement["driver_objects"]["joy"], ["drv_joy_io"])
+        self.assertEqual(placement["objects"]["drv_joy_io"]["place"], "driver_small")
         self.assertEqual(manifest["endpoints"],
                          [{"class": 12, "instance": 0, "version": 1,
-                           "dispatch": "joy_driver_dispatch", "flags": 0}])
+                           "dispatch": "joy_driver_dispatch", "flags": 0,
+                           "abi": "register"}])
         self.assertEqual(
             [(item["path"], item["type"], item["endpoint"], item["object"])
              for item in manifest["publishes"]],
@@ -170,7 +163,7 @@ class TestJoyContract(unittest.TestCase):
     def test_the_driver_reads_its_two_ports_only(self):
         code = "\n".join(line.split(";")[0]
                          for line in read(JOY_IO).splitlines())
-        self.assertEqual(re.findall(r"\bin\s+a,\((\w+)\)", code), ["c"])
+        self.assertEqual(re.findall(r"\bin\s+\w,\((\w+)\)", code), ["c"])
         self.assertEqual(re.findall(r"\bout\b", code), [])
         self.assertEqual(re.findall(r"ld\s+c,#(\w+)", code),
                          ["KOS_JOY0_PORT", "KOS_JOY1_PORT"])
@@ -181,7 +174,7 @@ class TestJoyContract(unittest.TestCase):
             drivers = system["drivers"]
             # The serial production image and its missing-console
             # variant carry the production set too.
-            wanted = ("sound" in drivers or "console-v9958-hid" in drivers or
+            wanted = ("sound" in drivers or "v9958" in drivers or
                       name in ("console-serial.json",
                                "console-serial-missing.json"))
             self.assertEqual("joy" in drivers, wanted, name)
@@ -263,7 +256,7 @@ class TestJoyDecoders(unittest.TestCase):
         # A held keypad code with the second fire: the key still reads.
         self.assertEqual(chr(self.rows[0x39][1]), "*")
 
-    @unittest.skipUnless(os.path.exists(FIRMWARE_HID),
+    @require(os.path.exists(FIRMWARE_HID),
                          "the Zephyr-80 tree is not beside this one")
     def test_the_tables_are_the_firmwares(self):
         hid = read(FIRMWARE_HID)
@@ -290,68 +283,46 @@ class TestJoyArtifacts(unittest.TestCase):
 
     def setUp(self):
         if not os.path.exists(PLAN) or not os.path.exists(JOY_MOD):
-            self.skipTest("the driver images have not been packed; run make")
+            self.fail("the driver images have not been packed; run make")
 
     def test_the_container(self):
         with open(JOY_MOD, "rb") as handle:
-            info = modpack.parse_container(handle.read(), "joy.mod")
-        self.assertEqual([(item["name"], item["type"], item["object"])
-                          for item in info["publications"]],
+            info = modpack.parse_bound(handle.read(), "joy.mod")
+        self.assertEqual([(name, kind, obj) for name, kind, _number, obj in
+                          info["publications"]],
                          [("/input/joy/0", 12, 0), ("/input/joy/1", 12, 1)])
-        self.assertEqual([(endpoint["class"], endpoint["instance"])
-                          for endpoint in info["endpoints"]], [(12, 0)])
-        report = json.loads(read(JOY_REPORT))
-        segments = {segment["role"]: segment
-                    for segment in report["segments"]}
-        self.assertEqual(sorted(segments), ["hot"])
-        hot = segments["hot"]["image_size"] + segments["hot"]["bss_size"]
-        print("joy: driver hot %d bytes" % hot)
+        self.assertEqual([(endpoint[0], endpoint[1]) for endpoint in info["endpoints"]],
+                         [(12, 0)])
+        plan = json.loads(read(PLAN))
+        self.assertEqual(info["binding"], plan["drivers"]["joy"]["binding"])
+        joy = [zone for name, (_start, _size, zone, _role) in plan["areas"].items()
+               if name.startswith("drv_joy_io:")]
+        self.assertEqual(set(joy), {"driver_small"})
 
     def test_the_production_set_fits_the_nucleus_tables(self):
         plan = json.loads(read(PLAN))
-        endpoints = sum(len(item["endpoints"]) for item in plan["drivers"])
+        endpoints = sum(len(item["endpoints"]) for item in plan["drivers"].values())
         rows = set()
-        for item in plan["drivers"]:
-            with open(os.path.join(MODULES, item["name"]), "rb") as handle:
-                info = modpack.parse_container(handle.read(), item["name"])
-            for publication in info["publications"]:
-                name = publication["name"]
-                if name == modpack.FS_ROOT:
+        for name in plan["driver_order"]:
+            artifact = f"{name}.mod"
+            with open(os.path.join(MODULES, artifact), "rb") as handle:
+                info = modpack.parse_bound(handle.read(), artifact)
+            for path, _kind, _number, _object in info["publications"]:
+                if path == modpack.FS_ROOT:
                     continue
-                rows.add(name)
-                while "/" in name[1:]:
-                    name = name.rsplit("/", 1)[0]
-                    rows.add(name)
-        # Nine drivers' ten endpoints, plus the nucleus FILE provider.
-        self.assertEqual(endpoints, 10)
-        endpoint_max = int(re.search(r"#define IPC_ENDPOINT_MAX (\d+)u",
-                                     read(IPC_C)).group(1))
-        self.assertLessEqual(endpoints + 1, endpoint_max)
-        self.assertEqual(len(rows), 14)
-        self.assertTrue({"/input/joy", "/input/joy/0",
-                         "/input/joy/1"} <= rows)
+                rows.add(path)
+                while "/" in path[1:]:
+                    path = path.rsplit("/", 1)[0]
+                    rows.add(path)
+        self.assertEqual(endpoints, 9)
+        self.assertLessEqual(endpoints + 1, value(IPC_LAYOUT_H, "IPC_EP_ROWS"))
+        self.assertEqual(rows, {
+            "/input", "/input/joy", "/input/joy/0", "/input/joy/1",
+            "/input/keyboard", "/input/mouse", "/ioc", "/rtclock", "/serial",
+            "/serial/0", "/sound", "/timer", "/video",
+        })
+        self.assertTrue({"/input/joy", "/input/joy/0", "/input/joy/1"} <= rows)
         self.assertLessEqual(len(rows), value(VFS_H, "VFS_NS_PUB_MAX"))
-
-
-class CallProbe:
-    """Every call of one function: T-states from entry to return."""
-
-    def __init__(self, entry):
-        self.entry = entry
-        self.costs = []
-        self.open = None
-
-    def __call__(self, z):
-        if self.open is None:
-            if z.pc == self.entry and (z.latch & 0x18) == 0x10:
-                self.open = (z.rd16(z.sp), z.sp + 2, z.bank_of(z.pc),
-                             z.tstates)
-            return
-        ret, sp, bank, start = self.open
-        if z.pc == ret and z.sp == sp and (z.latch & 0x18) == 0x10 and \
-                z.bank_of(z.pc) == bank:
-            self.costs.append(z.tstates - start)
-            self.open = None
 
 
 class TestJoyReplay(HwtestReplay):
@@ -360,35 +331,43 @@ class TestJoyReplay(HwtestReplay):
     def setUp(self):
         self.load_image()
         if not os.path.exists(JOY_EXE):
-            self.skipTest("%s missing; run make" % JOY_EXE)
+            self.fail("%s missing; run make" % JOY_EXE)
 
     def test_the_stage_reads_the_latches(self):
         z = self.start(card=False)
         latch = z.controller_latch
-        mark = map_symbol(JOY_MAP, "_stage_mark")
-        step = map_symbol(JOY_MAP, "_stage_step")
-        direct = CallProbe(map_symbol(JOY_MAP, "_joy_read"))
-        viacall = CallProbe(map_symbol(JOY_MAP, "_joy_read_call"))
+        program = LinkedProgram(JOY_EXE)
+        calls = ChildCalls(self, z, program)
+        step = program.address("_stage_step")
+        starts = {}
+        costs = {"_joy_read": [], "_joy_read_call": []}
         since = len(z.glyphs)
         z.hid.hid_queue.extend(b"joy stage\r")
         armed = False
         for index in range(BUDGET):
-            self.skip_delay(z)
             self.feed(z)
-            if z.pc == mark and (z.latch & 0x18) == 0x10:
+            if calls.pending and (returned := calls.leave(z)):
+                name = returned[0]
+                if name in costs:
+                    costs[name].append(z.tstates - starts.pop(name))
+            if calls.enter(z, "_stage_mark"):
+                self.assertIn(z.rd(step), range(1, len(STEPS) + 1))
                 latch.latch[:] = STEPS[z.rd(step) - 1][0]
                 if not armed:
                     armed = True
                     latch.reads.clear()
             if armed:
-                direct(z)
-                viacall(z)
+                for name in costs:
+                    if calls.enter(z, name):
+                        starts[name] = z.tstates
             z.step()
             if index % 0x3FF == 0:
                 self.pump(z)
                 if "joy: stage done" in "".join(z.glyphs[since:]):
                     break
         trace = self.trace(z, since)
+        self.assertFalse(calls.pending)
+        self.assertFalse(starts)
         self.assertIn("joy: stage done", trace)
         self.assertNotIn("failed", trace)
         for line in STAGE_LINES:
@@ -402,13 +381,13 @@ class TestJoyReplay(HwtestReplay):
         # Each step read each pad twice (directly, then through the
         # driver): pad 0 at FCh, pad 1 at FFh, and no other port.
         self.assertEqual(latch.reads, [0xFC, 0xFC, 0xFF, 0xFF] * len(STEPS))
-        self.assertEqual(len(direct.costs), 2 * len(STEPS))
-        self.assertEqual(len(viacall.costs), 2 * len(STEPS))
+        self.assertEqual(len(costs["_joy_read"]), 2 * len(STEPS))
+        self.assertEqual(len(costs["_joy_read_call"]), 2 * len(STEPS))
         print("joy: joy_read %d T-states, joy_read_call %d T-states "
               "(means of %d)"
-              % (sum(direct.costs) // len(direct.costs),
-                 sum(viacall.costs) // len(viacall.costs),
-                 len(direct.costs)))
+              % (sum(costs["_joy_read"]) // len(costs["_joy_read"]),
+                 sum(costs["_joy_read_call"]) // len(costs["_joy_read_call"]),
+                 len(costs["_joy_read"])))
 
         # Back at the prompt, and the keyboard still types.
         self.run_to(z, SHELL_PROMPT_NO_CARD, since=since)

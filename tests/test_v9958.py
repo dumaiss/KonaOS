@@ -52,7 +52,7 @@ from maptools import (  # noqa: E402
 DRIVER_H = os.path.join(ROOT, "drivers", "v9958", "v9958_driver.h")
 DRIVER_C = os.path.join(ROOT, "drivers", "v9958", "v9958.c")
 DRIVER_ASM = os.path.join(ROOT, "drivers", "v9958", "v9958_io.asm")
-# The video core is a bank-6 driver image with three tiers -
+# The video core is a driver-domain driver image with three tiers -
 # hot (the core, the renderer and the port layer, including the display
 # reset), boot (the one-shot bring-up entry) and bulk (the font).
 PROTO_C = os.path.join(ROOT, "drivers", "v9958", "v9958_proto.c")
@@ -64,8 +64,8 @@ MANIFEST = os.path.join(ROOT, "drivers", "v9958", "v9958.json")
 PRODUCTION_SYSTEM = os.path.join(ROOT, "systems", "production.json")
 MAIN_C = os.path.join(ROOT, "kernel", "main.c")
 MAKEFILE = os.path.join(ROOT, "Makefile")
-MOD = os.path.join(ROOT, "build", "modules", "v9958.mod")
-FONT_BIN = os.path.join(ROOT, "build", "modules", "v9958-6x8.font")
+MOD = os.path.join(ROOT, "build", "sys", "modules", "v9958.mod")
+FONT_BIN = os.path.join(ROOT, "build", "sys", "user", "sdk", "gfx", "font_builtin.inc")
 MAP = os.path.join(ROOT, "build", "konaos.map")
 
 PINNED_FONT_SHA256 = (
@@ -216,9 +216,8 @@ class TestFontAsset(unittest.TestCase):
         self.assertEqual(fontpack.main(["fontpack.py"]), 2)
 
     def test_built_font_artifact_matches(self):
-        if not os.path.exists(FONT_BIN):
-            self.skipTest("build/modules/v9958-6x8.font missing")
-        data = _read(FONT_BIN, "rb")
+        source = re.sub(r"/\*.*?\*/", "", _read(FONT_BIN), flags=re.S)
+        data = bytes(int(b, 16) for b in re.findall(r"0x([0-9a-fA-F]{2})", source))
         self.assertEqual(len(data), 2048)
         import hashlib
         self.assertEqual(hashlib.sha256(data).hexdigest(),
@@ -230,67 +229,31 @@ class TestDriverArtifact(unittest.TestCase):
         manifest = _load_json(MANIFEST)
         self.assertEqual(manifest["name"], "v9958")
         self.assertEqual(manifest["init"], "v9958_driver_init")
-        self.assertEqual([segment["role"] for segment in manifest["segments"]],
-                         ["hot", "io", "boot", "mapped"])
-        hot, io, boot, mapped = manifest["segments"]
-        self.assertEqual(hot["image_areas"], ["_CODE"])
-        self.assertEqual(io["bss_areas"], ["_DRIVER_IO"])
-        self.assertEqual(boot["image_areas"], ["_BOOT"])
-        self.assertEqual(boot["bss_areas"], ["_BOOT_DATA"])
-        self.assertEqual(boot["entry"], "v9958_boot_entry")
-        # The mapped segment: the font pages (image) and the expansion
-        # pages (BSS), page-aligned (architecture 5.6).
-        self.assertEqual(mapped["image_areas"], ["_MAPPED"])
-        self.assertEqual(mapped["bss_areas"], ["_MAPPED_BSS"])
-        self.assertEqual(mapped["align"], 256)
-        self.assertEqual(manifest["objects"],
-                         ["v9958.rel", "v9958_io.rel", "v9958_driver.rel",
-                          "v9958_font.rel", "v9958_boot.rel",
-                          "sdcc_indirect_calls.rel"])
+        self.assertEqual(manifest["boot"], "v9958_boot_entry")
+        placement = _load_json(os.path.join(ROOT, "config", "residency.json"))["kernel"]
+        owners = placement["driver_objects"]["v9958"]
+        self.assertEqual(set(owners), {"drv_v9958", "drv_v9958_io", "drv_v9958_driver",
+                                       "drv_v9958_boot"})
+        self.assertNotIn("drv_v9958_font", placement["objects"])
         self.assertEqual(manifest["endpoints"],
                          [{"class": 2, "instance": 0, "version": 1,
                            "dispatch": "v9958_driver_dispatch", "flags": 0,
-                           "release": True, "events": True}])
+                           "release": True, "events": True, "abi": "c"}])
 
-    def test_packed_container_and_the_mapped_font(self):
+    def test_packed_container_without_a_font_extent(self):
         if not os.path.exists(MOD):
-            self.skipTest("build/modules/v9958.mod missing; build first")
+            self.fail("build/modules/v9958.mod missing; build first")
         data = _read(MOD, "rb")
-        info = modpack.parse_container(data, "v9958.mod")
-        # The image carries its host-built publications (`/dev/video`).
-        self.assertEqual([publication["name"]
-                          for publication in info["publications"]],
-                         ["/video"])
-        self.assertGreater(info["image_size"], 0)
-        self.assertGreater(info["bss_size"], 0)
-        self.assertNotEqual(info["init_offset"], 0xFFFF)
-        hot, io, boot, mapped = info["segments"]
-        # The hot tier holds the core, the port layer and the renderer
-        # (the display reset shares the bring-up chain, 3.2); the copy
-        # buffers are the io segment, inside the driver I/O window.
-        self.assertLess(hot["image_size"], 0x4000)
-        self.assertLess(io["bss_size"], 0x4000)
-        # The mapped segment's image is the pinned font, scanline-major
-        # (tools/fontpack.py paged), and its BSS the six expansion pages;
-        # the base is page-aligned inside the mapped range.
-        self.assertEqual(mapped["image_size"], 2048)
-        self.assertEqual(mapped["bss_size"], 6 * 256)
-        self.assertEqual(mapped["base"] & 0xFF, 0)
-        self.assertGreaterEqual(mapped["base"], 0x0100)
-        self.assertLessEqual(mapped["base"] + 2048 + 6 * 256, 0x2000)
-        asset = fontpack.parse_font(FONT_INC)
-        at = mapped["payload_offset"]
-        self.assertEqual(info["payload"][at:at + 2048],
-                         fontpack.paged(asset),
-                         "the mapped segment must carry the paged font")
-        # The boot tier is a bounded bring-up entry, not a second copy of
-        # the driver: every path reachable after boot is hot.
-        self.assertLess(boot["image_size"] + boot["bss_size"], 0x200)
-        # Host-linked: the boot entry lies inside the boot image (the
-        # flat plan carries no relocation records at all).
-        self.assertNotEqual(boot["entry"], 0xFFFF)
-        self.assertGreaterEqual(boot["entry"], boot["base"])
-        self.assertLess(boot["entry"], boot["base"] + boot["image_size"])
+        row = modpack.parse_bound(data, "v9958.mod")
+        self.assertEqual([name for name, *_ in row["publications"]], ["/video"])
+        self.assertNotEqual(row["init"], modpack.NO_ENTRY)
+        self.assertNotEqual(row["boot"], modpack.NO_ENTRY)
+        base = os.path.join(ROOT, "build")
+        link = _load_json(os.path.join(base, "konaos.checked.json"))
+        self.assertEqual(row["generation"], link["driver_generation"])
+        self.assertNotIn("driver_font", link["rom_load"])
+        self.assertFalse(any("drv_v9958_font" in a for a in link["areas"]))
+        self.assertEqual(row["bulk_size"], 0)
 
     def test_system_file_and_boot_order(self):
         # The system file names the driver load order and the
@@ -299,32 +262,27 @@ class TestDriverArtifact(unittest.TestCase):
         # business.
         system = _load_json(PRODUCTION_SYSTEM)
         self.assertEqual(system["drivers"],
-                         ["sio", "ioc", "hid", "v9958", "console-v9958-hid",
+                         ["sio", "ioc", "hid", "v9958",
                           "timer", "sound", "joy", "iocfat"])
         self.assertEqual(system["store"],
                          ["shell.exe", "monitor.exe",
-                          # The production feature exerciser and the
-                          # outcome programs it runs.
                           "hwtest.exe", "timer.exe", "beat.exe",
-                          "mouse.exe", "joy.exe", "xmem_selftest.exe",
-                          "xmem_child.exe", "xmem_far.exe",
-                          "fs_selftest.exe", "fs_child.exe"])
+                          "mouse.exe", "joy.exe", "kview.exe"])
         self.assertEqual(systemgen.store_type("v9958.mod"), "MOD")
-        # The font is the video image's mapped segment; the recovery
-        # store carries no separate copy of it.
+        # Applications link their own font asset.
         self.assertNotIn("v9958-6x8.font", system["store"])
         self.assertNotIn("v9958-6x8.font", system["drivers"])
-        main = _read(MAIN_C)
+        main = _read(os.path.join(ROOT, "kernel/main_policy.c"))
         self.assertIn("driver_load_all(KOS_DRIVER_MANIFEST_NAME)", main)
 
     def test_makefile_targets_and_gates(self):
         makefile = _read(MAKEFILE)
         self.assertIn("v9958-test:", makefile)
         # One generated pack rule per selected driver.
-        self.assertIn("$(BUILD)/drivers/$(1).json", makefile)
-        self.assertIn("v9958_driver.rel", makefile)
-        self.assertIn("v9958_font.rel", makefile)
-        self.assertIn("$(MODULES)/v9958-6x8.font", makefile)
+        self.assertIn("tools/modpack.py compose", makefile)
+        self.assertIn("drv_v9958_driver", _read(os.path.join(ROOT, "config/residency.json")))
+        self.assertNotIn("drv_v9958_font.rel", makefile)
+        self.assertNotIn("$(MODULES)/v9958-6x8.font", makefile)
 
 
 class TestDriverSourceDiscipline(unittest.TestCase):
@@ -385,7 +343,11 @@ class TestDriverSourceDiscipline(unittest.TestCase):
                 self.assertNotIn(needle, body, needle)
         acquire = self.proto.split("case KOS_OP_ACQUIRE:")[1].split(
             "case KOS_OP_RELEASE:")[0]
-        self.assertIn("irq_claim(KOS_IRQ_VDP_FF", acquire)
+        claim = self.proto.split("int8_t v9958_vblank_claim(void)")[1].split(
+            "int16_t v9958_driver_dispatch")[0]
+        self.assertIn("irq_claim(KOS_IRQ_VDP_FF", claim)
+        self.assertLess(acquire.index("v9958_vblank_claim()"),
+                        acquire.index("v9958_state.exclusive = 1u"))
         release = self.proto.split("case KOS_OP_RELEASE:")[1].split(
             "case KOS_OP_SUBSCRIBE:")[0]
         self.assertLess(release.index("v9958_display_reset()"),
@@ -405,12 +367,10 @@ class TestDriverSourceDiscipline(unittest.TestCase):
             "KOS_V9958_R8_64K_DRAM",
             "KOS_V9958_REG_R46",
             "v9958_g6_registers",
-            "KOS_V9958_R23_TEXT_BASE",
             "KOS_V9958_R25_WAIT_ON",
             "v9958_porch_on();",
             "v9958_init_palette();",
             "v9958_clear_screen();",
-            "v9958_cursor_init();",
             "v9958_io_wait_command();",
             "KOS_V9958_R1_DISPLAY_ON",
         ]
@@ -425,91 +385,28 @@ class TestDriverSourceDiscipline(unittest.TestCase):
         self.assertEqual(positions, sorted(positions),
                          "initialization order changed")
 
-    def test_cursor_sat_writes_are_cached_and_reset_invalidates_cache(self):
-        cursor = self.c.split("static void v9958_cursor_write_sat")[1].split(
-            "/* --- display state")[0]
-        init = self.c.split("static void v9958_cursor_init")[1].split(
-            "static int v9958_init_display")[0]
-        for field in ("cursor_sat_valid", "cursor_sat_visible",
-                      "cursor_sat_x", "cursor_sat_y"):
-            self.assertIn(field, self.header)
-            self.assertIn(field, cursor)
-        self.assertIn("v9958_state.cursor_visible == 0u", cursor)
-        self.assertLess(cursor.index("cursor_sat_valid != 0u"),
-                        cursor.index("v9958_write_vram"))
-        self.assertIn("v9958_state.cursor_sat_valid = 0u", init)
-        self.assertLess(init.index("cursor_sat_valid = 0u"),
-                        init.index("v9958_cursor_write_sat"))
+    def test_sdk_cursor_pointer_and_text_share_the_session(self):
+        backend = _code_only(os.path.join(ROOT, "user/sdk/gfx/src/backends/v9958/gfx_console.c"))
+        init = backend.split("void screen_init(void)")[1].split("void screen_text")[0]
+        steps = ["gfx_set_mode(", "gfx_v9958_io_palette_byte(", "screen_clear();",
+                 "sprite(0xf800u", "sprite(0xf000u", "sprite(0xf208u",
+                 "screen_sync();", "gfx_display_enable(1)"]
+        positions = [init.index(step) for step in steps]
+        self.assertEqual(positions, sorted(positions))
+        for op in ("slot(0xf200u, term.text_col", "slot(0xf204u, pointer_x",
+                   "gfx_opaque();", "gfx_copy_rect(", "gfx_fill_rect(", "GFX_OP_XOR",
+                   "gfx_v9958_io_wait_command();"):
+            self.assertIn(op, backend)
 
-    def test_renderer_suppresses_sprites_and_writes_glyphs_directly(self):
-        # The wrappers bracket the workers with the hold-aware sprite
-        # helpers: sprites go off only when no program holds the VDP
-        # (tests/test_tui_sim.py replays the hold behaviour).
-        self.assertIn("KOS_V9958_R8_SPRITES_OFF", self.asm)
-        self.assertIn("v9958_sprites_off:", self.asm)
-        self.assertIn("v9958_sprites_restore:", self.asm)
-        self.assertIn("v9958_hold_off:", self.asm)
-        self.assertIn("v9958_hold_restore:", self.asm)
-        putc = self.asm.split("_v9958_char_putc::")[1].split(
-            "_v9958_char_write::")[0]
-        write = self.asm.split("_v9958_char_write::")[1].split(
-            "; int v9958_render_transaction")[0]
-        for entry in (putc, write):
-            self.assertLess(entry.index("call\tv9958_hold_off"),
-                            entry.index("_worker"))
-            self.assertGreater(entry.index("call\tv9958_hold_restore"),
-                               entry.index("_worker"))
-        render = self.asm.split("_v9958_render_transaction::")[1]
-        self.assertLess(render.index("call\tv9958_hold_off"),
-                        render.index("_v9958_driver_render_worker"))
-        self.assertLess(render.index("call\tv9958_hold_finish"),
-                        render.index("call\tv9958_hold_restore"))
-        # The flush draws inside one bulk-map span with data-port writes
-        # and no command (architecture 5.6); the expansion pages are built
-        # once, at init.
-        flush = self.asm.split("_v9958_out_flush::")[1].split(
-            "_v9958_term_write::")[0]
-        self.assertLess(flush.index("call\t_v9958_io_wait_command"),
-                        flush.index("call\t_v9958_span_open"))
-        self.assertLess(flush.index("call\t_v9958_span_open"),
-                        flush.index("out\t(KOS_V9958_DATA_PORT),a"))
-        self.assertLess(flush.index("out\t(KOS_V9958_DATA_PORT),a"),
-                        flush.index("call\t_v9958_span_close"))
-        self.assertNotIn("KOS_V9958_INDIRECT_PORT", flush)
-        self.assertIn("v9958_expand_init();", self.proto)
-
-    def test_render_transaction_validates_first_and_uses_vdp_commands(self):
-        dispatch = self.proto.split("case KVIDEO_OP_RENDER:")[1].split(
-            "default:")[0]
-        self.assertLess(dispatch.index("v9958_render_validate"),
-                        dispatch.index("v9958_render_transaction"))
-        self.assertIn("KCONSOLE_RENDER_VERSION", self.proto)
-        self.assertIn("KCONSOLE_RENDER_STATE_SIZE", self.proto)
-        self.assertIn("KCONSOLE_RENDER_SCROLL_SIZE", self.proto)
-        invert = self.c.split("void v9958_render_invert")[1].split(
-            "void v9958_render_finish_worker")[0]
-        for needle in ("v9958_out_flush();", "V9958_CMD_LMMV_EOR",
-                       "V9958_INVERT_COLOR", "V9958_CELL_WIDTH",
-                       "V9958_CELL_HEIGHT"):
-            self.assertIn(needle, invert)
-        self.assertIn("#define V9958_CMD_LMMV_EOR "
-                      "(V9958_CMD_LMMV | V9958_CMD_EOR)", self.header)
-        self.assertIn("#define V9958_INVERT_COLOR  "
-                      "(V9958_COLOR_NORMAL ^ V9958_COLOR_REVERSE)",
-                      self.header)
-        scroll = self.c.split("void v9958_render_scroll")[1].split(
-            "void v9958_render_finish_worker")[0]
-        for needle in ("KCONSOLE_SCROLL_UP", "v9958_copy_rows",
-                       "v9958_fill_cells", "KOS_V9958_REG_R23"):
-            self.assertIn(needle, scroll)
-        # The fixed rows are restored before the R#23 margin clear (the
-        # HMMV whose DY is origin - V9958_DISPLAY_OFFSET).
-        self.assertLess(scroll.index("v9958_copy_rows"),
-                        scroll.index("V9958_DISPLAY_OFFSET"))
-        # The circular-Y split and the final synchronization are pinned by
-        # replays, not by source words: the boundary split is
-        # tests/test_tui_sim.py (invertwrap), the one SAT write and one
-        # final wait are (rendersync).
+    def test_sdk_records_validate_before_any_render_batch(self):
+        front = _code_only(os.path.join(ROOT, "user/sdk/src/console_render.c"))
+        body = front.split("int console_render(")[1]
+        self.assertLess(body.index("validate(p, length)"), body.index("con_render("))
+        self.assertIn("con_visible(p, n)", body)
+        self.assertIn("if (rc < 0) return rc", body)
+        terminal = _code_only(os.path.join(ROOT, "user/sdk/con/terminal.c"))
+        for op in ("screen_invert(", "screen_text(", "screen_scroll("):
+            self.assertIn(op, terminal)
 
     def test_packed_colour_asserts_hold(self):
         # The packed fill bytes are the 4-bit pixel repeated in both
@@ -569,17 +466,16 @@ class TestDriverSourceDiscipline(unittest.TestCase):
         # The record is the takeover's contract: the exclusive check runs
         # before anything touches the payload, and the payload is the
         # kvideo_direct_info fields, not a hardware probe.
-        direct = self.proto.split(
-            "static int16_t v9958_direct_info")[1].split(
-            "int16_t v9958_driver_dispatch")[0]
+        direct = self.proto.split("case KVIDEO_OP_DIRECT_INFO:")[1].split(
+            "case KVIDEO_OP_POINTER:")[0]
         self.assertLess(direct.index("v9958_state.exclusive == 0u"),
-                        direct.index("*dst++ = "
-                                     "KVIDEO_DIRECT_INFO_VERSION"))
+                        direct.index("v9958_record_out(r, v9958_direct_record"))
         self.assertIn("-KOS_EBUSY", direct)
+        record = self.proto.split("static const uint8_t v9958_direct_record")[1].split("};")[0]
         for needle in ("KVIDEO_DIRECT_INFO_VERSION", "KVIDEO_BACKEND_V9958",
                        "KVIDEO_YJK", "KOS_V9958_DATA_PORT",
                        "KOS_V9958_CONFIG_PORT"):
-            self.assertIn(needle, direct, needle)
+            self.assertIn(needle, record, needle)
 
     def test_no_font_table_in_the_driver_c(self):
         # No font byte table: the driver C contains no data initializer
@@ -588,67 +484,45 @@ class TestDriverSourceDiscipline(unittest.TestCase):
         self.assertNotIn("0x70u, 0x88u", self.c)
         self.assertLess(len(self.c), 40000)
 
-    def test_descriptor_is_console_capable_and_output_only(self):
-        # The device descriptor became a driver endpoint: the VIDEO class
-        # is what the console and the SDK look up, and the image is
-        # output-only by construction (the protocol has no input path).
-        self.assertIn("kos/protocol.h", self.proto)
-        protocol = _read(os.path.join(ROOT, "abi", "kos", "protocol.h"))
-        self.assertIn("KOS_CLASS_VIDEO", protocol)
-        for op in ("KVIDEO_OP_SEND", "KVIDEO_OP_WRITE", "KVIDEO_OP_PUTC",
-                   "KVIDEO_OP_DIRECT_INFO"):
-            self.assertIn(op, self.proto, op)
-        # KVIDEO_OP_SEND carries any native VIDEO operation, so the five
-        # streaming forms take a descriptor and the two control forms do
-        # not; the driver core keeps the native operation names.
-        for op in ("KVIDEO_CTRL_WRITE", "KVIDEO_DATA_WRITE",
-                   "KVIDEO_DATA_BLOCK", "KVIDEO_PALETTE",
-                   "KVIDEO_INDIRECT", "KVIDEO_PRESENT", "KVIDEO_RESET"):
-            self.assertIn(op, self.c, op)
-        # The single-byte and character-buffer paths the console uses end
-        # at the ported renderer, which is strictly output-only.
-        renderer = self.c.split("int v9958_char_putc_worker")[1]
-        self.assertIn("v9958_char_write_worker", renderer)
-        self.assertNotIn("v9958_char_getc", self.c)
+    def test_video_exposes_no_terminal_or_private_stack(self):
+        protocol = _code_only(os.path.join(ROOT, "abi/kos/protocol.h"))
+        self.assertEqual(set(re.findall(r"#define KVIDEO_OP_([A-Z_]+)", protocol)),
+                         {"SEND", "RESET", "DIRECT_INFO", "EPOCH"})
+        self.assertNotIn("KCONSOLE_OP_", protocol)
+        self.assertNotIn("v9958_alt_stack", self.asm)
+        self.assertNotIn("term_write", self.c)
+        self.assertNotIn("term_records", self.proto)
 
-    def test_renderer_runs_on_a_private_module_stack(self):        # The renderer entries are assembly wrappers (the kernel gate
-        # stack is far deeper than one renderer call chain may use); the
-        # driver window is where they run, so the private stack is the
-        # image's own BSS.
-        for name in ("_v9958_char_putc", "_v9958_char_write",
-                     "_v9958_char_putc_worker", "_v9958_char_write_worker"):
-            self.assertIn(".globl %s" % name, self.asm, name)
-        self.assertIn("_v9958_alt_stack_top", self.asm)
-        self.assertRegex(self.asm, r"ld\s+sp,#_v9958_alt_stack_top")
-        self.assertIn("_v9958_alt_saved_sp", self.asm)
-        self.assertIn("v9958_char_putc_worker", self.c)
-        self.assertIn("v9958_char_write_worker", self.c)
-        self.assertIn("int v9958_char_putc(", self.header)
-        self.assertIn("int v9958_char_write(", self.header)
-        # The driver dispatch is the only caller from outside the image.
-        self.assertIn("v9958_char_putc", self.proto)
 
 class TestMapcheckRules(unittest.TestCase):
     def test_v9958_symbols_are_module_only(self):
         self.assertIn("_v9958_", mapcheck.STATIC_V9958_PREFIXES)
         with self.assertRaises(mapcheck.MapError):
-            mapcheck.check_symbols({}, {"_v9958_send": 0x2000})
+            mapcheck.check_symbol_exclusions({"_v9958_send": 0x2000})
         with self.assertRaises(mapcheck.MapError):
-            mapcheck.check_symbols({}, {"_v9958_module_init": 0x3000})
+            mapcheck.check_symbol_exclusions({"_v9958_module_init": 0x3000})
 
-    def test_production_map_has_no_linked_v9958_symbols(self):
-        if not os.path.exists(MAP):
-            self.skipTest("build/konaos.map missing; build first")
-        syms = {}
+    def test_linked_v9958_symbols_belong_to_declared_driver_backing(self):
+        base = os.path.dirname(MAP)
+        plan = _load_json(os.path.join(base, "placement.json"))
+        checked = _load_json(os.path.join(base, "konaos.checked.json"))
         with open(MAP) as handle:
-            for line in handle:
-                match = re.match(r"\s*([0-9A-Fa-f]{8})\s+(\S+)", line)
-                if match:
-                    syms[match.group(2)] = int(match.group(1), 16)
-        linked = [name for name in syms if name.startswith("_v9958_")]
-        self.assertEqual(linked, [],
-                         "V9958 driver symbols must not be linked into "
-                         "the kernel image: %s" % linked)
+            _, symbols = mapcheck.parse_map(handle.read())
+        linked = {name: value for name, value in symbols.items()
+                  if name.startswith("_v9958_")}
+        self.assertTrue(linked)
+        owners = set(plan["driver_owners"]["v9958"])
+        for name, address in linked.items():
+            with self.subTest(symbol=name):
+                homes = [(part.partition(":")[0], zone)
+                         for part, (start, size, zone, _) in checked["areas"].items()
+                         if start <= address < start + size]
+                self.assertEqual(len(homes), 1)
+                owner, zone = homes[0]
+                self.assertIn(owner, owners)
+                self.assertIn(zone, ("driver_ui", "driver_state", "driver_font"))
+        self.assertEqual(checked["drivers"]["v9958"]["endpoints"][0]["dispatch"],
+                         linked["_v9958_driver_dispatch_shim"] & 0xFFFF)
 
 
 if __name__ == "__main__":

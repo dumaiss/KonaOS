@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Native shell host tests.
+"""shell host tests.
 
 The shell (`user/shell/`) is an ordinary EXE, so its parts are exercised
 the way any program's are: the linked image runs in the host Z80 with
@@ -10,9 +10,9 @@ Covered here:
   `shell_serialize` wrote, empty words and all three quoting forms
   included;
 * path translation and display, every case of the shell's syntax;
-* the native error table;
-* the artifact: one packed EXE of the SDK rule, no far segments, not
-  staged into any system file.
+* the error table;
+* the artifact: one packed EXE of the SDK rule, no far segments, staged
+  for ROM recovery.
 
 The whole-session replay is tests/test_shell_sim.py.
 """
@@ -32,9 +32,10 @@ sys.path.insert(0, os.path.join(ROOT, "tools"))
 import exepack  # noqa: E402
 import g6pack  # noqa: E402
 import ihx  # noqa: E402
+from cpu_fixture import flat_machine, flat_memory
 from z80sim import Z80, read_symbols  # noqa: E402
 
-RET = 0x1234
+RET = 0xF001
 STACK = 0xFFFE
 
 
@@ -42,34 +43,34 @@ def signed(value):
     """A 16-bit DE result read back as the `int` the callee returned."""
     return value - 0x10000 if value >= 0x8000 else value
 
-SHELL_OBJDIR = os.path.join("build", "user", "shell")
+SHELL_OBJDIR = os.path.join("build", "sys", "user", "shell")
 SHELL_JSON = os.path.join(SHELL_OBJDIR, "shell.json")
 SHELL_MAP = os.path.join(SHELL_OBJDIR, "shell.map")
 SHELL_REPORT = os.path.join(SHELL_OBJDIR, "shell.report.json")
-SHELL_STAGED = os.path.join("build", "modules", "shell.exe")
+SHELL_STAGED = os.path.join("build", "sys", "modules", "shell.exe")
 
-# The shell's own members (one file per part) and the SDK members it has
-# no business in: the segment and extended-memory calls, and the
-# diagnostic gate belong to later packages.  The file built-ins pull in
-# the SDK's FILE wrapper and the namespace wrapper's `list`.
+# The local session brings XMEM, publication and rendering into the shell.
+# It does not require dynamic CODE loading or explicit user segmentation.
 SHELL_MODULES = {"main", "parse", "path", "lookup", "builtin", "fscmd",
-                 "banner", "logo", "fs"}
-UNUSED_MODULES = ("fsgate", "diaggate", "seg", "xmem", "xload",
+                 "banner", "logo", "fs", "xmem", "shm", "session",
+                 "terminal", "gfx_console", "kos_diaggate", "con_launch"}
+UNUSED_MODULES = ("fsgate", "diaggate", "seg", "xload",
                   "xmemgate")
 
 # Staging buffers inside the program's bank: above the image and BSS of
 # the linked shell, below its stack (the artifact test proves the gap).
-LINE = 0x6800
-ARGV = 0x6900
-TAIL = 0x6A00
-OUT = 0x6C00
-WORDS = 0x6E00
-RECORDS = 0x7800
+LINE = 0xD000
+ARGV = 0xD100
+TAIL = 0xD200
+OUT = 0xD400
+WORDS = 0xD600
+RECORDS = 0xDB00
 # The buffered console's capture: `putchar` appends its byte here (the
 # console flushes a line at a time, so a host test cannot read the
 # messages out of a call).
-STREAM = 0x7000
-STREAM_LEN = 0x7200
+STREAM = 0xD800
+STREAM_LEN = 0xDA00
+CAPTURE = 0xDC00
 
 
 def _symbols(rel_map):
@@ -97,7 +98,7 @@ class ShellImage(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         if not os.path.exists(os.path.join(ROOT, SHELL_JSON)):
-            raise unittest.SkipTest("shell.exe has not been built")
+            raise AssertionError("shell.exe has not been built")
         manifest = exepack.load_manifest(os.path.join(ROOT, SHELL_JSON))
         ihx_path = os.path.join(ROOT, SHELL_OBJDIR, manifest["input"])
         cls.image = ihx.parse_ihx(Path(ihx_path).read_text())
@@ -106,9 +107,8 @@ class ShellImage(unittest.TestCase):
 
     def load(self):
         """A machine with the linked shell image in application bank 1."""
-        z = Z80(bytearray(b"\xff" * 0x10000), bytearray(b"\xff" * 0x10000))
-        z.latch = 0x11  # mode 10: the program runs over application bank 1
-        bank = z.banks[1]
+        z = flat_machine(bytes([0xFF]) * 0x10000)
+        bank = flat_memory(z)
         for address, byte in self.image.items():
             bank[address] = byte
         z.sp = STACK
@@ -128,7 +128,7 @@ class ShellImage(unittest.TestCase):
         z.pc = self.symbols[name]
         for _ in range(400000):
             z.step()
-            if z.pc == RET:
+            if z.pc == RET and z.sp == STACK:
                 return z.de
         raise AssertionError("%s did not return" % name)
 
@@ -159,8 +159,12 @@ class ShellImage(unittest.TestCase):
         capture buffer, the flush returns success, and nothing reaches a
         gate.  `_console_write` is stubbed by the caller where its
         "one call" shape matters."""
+        # putchar is shorter than the recording routine. Keep the
+        # adjacent formatter intact and jump to the staged capture.
+        bank[CAPTURE:CAPTURE + len(self.PUTCHAR_STUB)] = self.PUTCHAR_STUB
+        jump = bytes((0xC3, CAPTURE & 255, CAPTURE >> 8))
         for name, code in (("_console_flush", self.FLUSH_STUB),
-                           ("_putchar", self.PUTCHAR_STUB)):
+                           ("_putchar", jump)):
             address = self.symbols[name]
             bank[address:address + len(code)] = code
         bank[STREAM_LEN:STREAM_LEN + 2] = b"\x00" * 2
@@ -298,11 +302,11 @@ class TestShellSplitterRoundTrip(ShellImage):
 
     def test_a_tail_over_the_limit_is_refused(self):
         z, bank = self.load()
-        # 62 + 1 + 62 = 125 bytes fit; one more byte does not.
-        argv = self.stage_argv(bank, ["cmd", "a" * 62, "a" * 62])
-        self.assertEqual(self.serialize(z, bank, argv, 3), 125)
-        self.assertEqual(self.cstring(bank, OUT), "a" * 62 + " " + "a" * 62)
-        argv = self.stage_argv(bank, ["cmd", "a" * 63, "a" * 62])
+        # 61 + 1 + 61 = 123 bytes fit before the two startup channels.
+        argv = self.stage_argv(bank, ["cmd", "a" * 61, "a" * 61])
+        self.assertEqual(self.serialize(z, bank, argv, 3), 123)
+        self.assertEqual(self.cstring(bank, OUT), "a" * 61 + " " + "a" * 61)
+        argv = self.stage_argv(bank, ["cmd", "a" * 62, "a" * 61])
         self.assertEqual(self.serialize(z, bank, argv, 3), -0x02)
 
 
@@ -380,7 +384,7 @@ class TestShellPathSyntax(ShellImage):
 
 
 class TestShellErrorTable(ShellImage):
-    """The native error table (requirement 8)."""
+    """The error table (requirement 8)."""
 
     TABLE = (
         (0x01, "not implemented"),
@@ -403,9 +407,10 @@ class TestShellErrorTable(ShellImage):
         (0x15, "stale"),
         (0x16, "cross-device"),
         (0x17, "too many open"),
+        (0x18, "built for another board"),
     )
 
-    def test_every_native_code_has_its_message(self):
+    def test_every_code_has_its_message(self):
         z, bank = self.load()
         for code, text in self.TABLE:
             pointer = self.call(z, "_shell_strerror", hl=code)
@@ -414,7 +419,7 @@ class TestShellErrorTable(ShellImage):
 
     def test_an_unknown_code_reports_its_hex_value(self):
         z, bank = self.load()
-        for code in (0x00, 0x18, 0x42, 0xFF):
+        for code in (0x00, 0x19, 0x42, 0xFF):
             pointer = self.call(z, "_shell_strerror", hl=code)
             self.assertEqual(self.cstring(bank, pointer),
                              "error %02X" % code)
@@ -428,8 +433,8 @@ class TestShellStartupCwd(ShellImage):
     program's bank, exactly the way the process would see them, and
     `main` runs its startup.  The stubs fail `chdir("/fs")` with
     `KOS_ENODEV` (no card), record every `chdir` path and the long
-    console write, refuse the banner's `/dev/video` bind, then fail
-    the console so the loop leaves.
+    console write, refuse the banner's bitmap submission, then fail
+    the key poll so the loop leaves.
     """
 
     # Staged state at the shared record base: the last chdir path (2),
@@ -437,10 +442,10 @@ class TestShellStartupCwd(ShellImage):
     # ld (RECORDS+2),hl : the previous record moves to slot 2.
     CHDIR_STUB = bytes((
         0xE5,                    # push hl       ; the incoming path
-        0x2A, 0x02, 0x78,        # ld hl,(7802h) ; the previous record
-        0x22, 0x04, 0x78,        # ld (7804h),hl ; -> slot 2
+        0x2A, 0x02, RECORDS >> 8,        # ld hl,(RECORDS+2) ; the previous record
+        0x22, 0x04, RECORDS >> 8,        # ld (RECORDS+4),hl ; -> slot 2
         0xE1,                    # pop hl
-        0x22, 0x02, 0x78,        # ld (7802h),hl ; this call's path
+        0x22, 0x02, RECORDS >> 8,        # ld (RECORDS+2),hl ; this call's path
         0x11, 0xFD, 0xFF,        # ld de,#FFF Dh ; -KOS_ENODEV: no card
         0xC9,                    # ret
     ))
@@ -455,18 +460,28 @@ class TestShellStartupCwd(ShellImage):
         0x7B,                    # ld a,e        ; the write length
         0xFE, 0x28,              # cp #40
         0x38, 0x03,              # jr c,+3       ; too short: skip
-        0x22, 0x06, 0x78,        # ld (7806h),hl ; record the buffer
+        0x22, 0x06, RECORDS >> 8,        # ld (RECORDS+6),hl ; record the buffer
         0x11, 0x00, 0x00,        # ld de,#0      ; the write succeeded
         0xC9,                    # ret
     ))
 
     def test_no_filesystem_falls_back_to_the_store(self):
         z, bank = self.load()
-        for name, code in (("_chdir", self.CHDIR_STUB),
+        # This linked-image fixture has no kernel. Return a six-byte root
+        # identity in the caller's record and report its size in DE.
+        stub = bytes((0x36, 6, 0x23, 0x36, 1, 0x23, 0x36, 0,
+                      0x23, 0x36, 0x90, 0x23, 0x36, 1, 0x23, 0x36, 0,
+                      0x11, 6, 0, 0xC9))
+        bank[RECORDS + 8:RECORDS + 8 + len(stub)] = stub
+        for name, code in (("_getinfo", bytes((0xC3, 8, RECORDS >> 8))),
+                           ("_chdir", self.CHDIR_STUB),
                            ("_getcwd", self.FAIL_STUB),
-                           ("_console_read", self.FAIL_STUB),
+                           ("_console_start", self.FLUSH_STUB),
+                           ("_key_pending", self.FAIL_STUB),
                            ("_console_write", self.WRITE_STUB),
-                           ("_bind", self.FAIL_STUB),
+                           # Pop return, two stack words, push return.
+                           ("_console_bitmap", bytes((0xE1, 0xC1, 0xC1, 0xE5)) + self.FAIL_STUB),
+                           ("_diag_ioc_firmware", self.FAIL_STUB),
                            ("_diag_system_info", self.FAIL_STUB)):
             address = self.symbols[name]
             bank[address:address + len(code)] = code
@@ -557,8 +572,8 @@ class TestShellFileErrors(ShellImage):
     # successful write (a formatted message shorter than printf's 32-byte
     # flush buffer arrives as one call).
     CAPTURE_STUB = bytes((
-        0x22, 0x00, 0x70,         # ld (7000h),hl ; the buffer
-        0xED, 0x53, 0x02, 0x70,   # ld (7002h),de ; its length
+        0x22, 0x00, STREAM >> 8, # ld (STREAM),hl ; the buffer
+        0xED, 0x53, 0x02, STREAM >> 8, # ld (STREAM+2),de ; its length
         0x11, 0x00, 0x00,         # ld de,#0      ; the write succeeded
         0xC9,                     # ret
     ))
@@ -609,7 +624,7 @@ class TestShellArtifact(unittest.TestCase):
 
     def setUp(self):
         if not os.path.exists(os.path.join(ROOT, SHELL_REPORT)):
-            raise unittest.SkipTest("shell.exe has not been built")
+            raise AssertionError("shell.exe has not been built")
 
     def report(self):
         with open(os.path.join(ROOT, SHELL_REPORT)) as handle:
@@ -622,14 +637,11 @@ class TestShellArtifact(unittest.TestCase):
         self.assertEqual(info["format"], "exe-v2")
         self.assertGreater(info["header"]["image_size"], 0)
 
-    def test_it_is_staged_as_the_boot_program(self):
-        # STAGE=1 copies a program into build/modules, which the recovery
-        # manifests consume; the shell is what the production store boots
-        # (replayed end to end by tests/test_boot_policy.py).
+    def test_it_is_staged_as_the_recovery_program(self):
         self.assertTrue(os.path.exists(os.path.join(ROOT, SHELL_STAGED)))
         with open(os.path.join(ROOT, "systems", "production.json")) as handle:
             production = json.load(handle)
-        self.assertEqual(production["boot"], "/system/shell.exe")
+        self.assertIn("shell.exe", production["store"])
 
     def test_it_links_its_parts_and_no_unused_sdk_member(self):
         modules = {module for _address, module
@@ -649,7 +661,7 @@ class TestShellArtifact(unittest.TestCase):
         self.assertLess(end, LINE,
                         "the linked image reached the staging area")
         self.assertLess(
-            max(LINE, ARGV, TAIL, OUT, WORDS, STREAM, STREAM_LEN, RECORDS),
+            max(LINE, ARGV, TAIL, OUT, WORDS, STREAM, STREAM_LEN, RECORDS, CAPTURE),
             info["stack"]["base"],
             "the staging area reached the program's stack")
 

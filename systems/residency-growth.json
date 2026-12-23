@@ -1,0 +1,31 @@
+{
+  "schema": "kos-system-1",
+  "name": "residency-growth",
+  "drivers": [
+    "sio",
+    "ioc",
+    "hid",
+    "v9958",
+    "timer",
+    "sound",
+    "joy",
+    "iocfat",
+    "tests/target/residency/manifests/c7-probe"
+  ],
+  "boot": "/system/shell.exe",
+  "after_exit": "relaunch",
+  "store": [
+    "shell.exe",
+    "monitor.exe",
+    "hwtest.exe",
+    "timer.exe",
+    "mouse.exe",
+    "joy.exe",
+    "xmem_selftest.exe",
+    "xmem_child.exe",
+    "xmem_far.exe",
+    "fs_selftest.exe",
+    "fs_child.exe"
+  ],
+  "cflags": []
+}

@@ -1,0 +1,6 @@
+KOS_SDK_ROOT := $(abspath ../../build/sys/kos-sdk-0.2.0)
+include $(KOS_SDK_ROOT)/mk/kos.mk
+$(eval $(call exe_program,uiprobe,.,uiprobe.c,STACK=512,LIBS=ui:gfx))
+$(eval $(call exe_program,outcome,.,outcome.c,STACK=512))
+$(eval $(call exe_program,guest,.,guest.c,STACK=512))
+$(eval $(call exe_program,avguest,.,avguest.c,STACK=512,LIBS=gfx))

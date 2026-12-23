@@ -5,7 +5,7 @@
  * last bytes of the second segment sit past the 64-KiB file offset, so
  * reading them exercises the loader's 32-bit seek and stream.  The
  * program checks the first, the slot-boundary and the last bytes of each
- * segment plus the zeroed BSS, then exits with PASS | bank.
+ * segment plus the zeroed BSS, then exits with PASS | page0.
  */
 
 #include "kos.h"
@@ -97,6 +97,6 @@ int main(void)
 	}
 
 	(void)console_write(ok_line, (unsigned int)(sizeof(ok_line) - 1u));
-	exit(KOS_PCST_EXE2_PASS | pinfo.bank);
+	exit(KOS_PCST_EXE2_PASS | pinfo.page0);
 	return 0; /* unreachable */
 }

@@ -15,7 +15,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 
-from replay import IocCommandPeer, SHELL_PROMPT  # noqa: E402
+from replay import (IocCommandPeer, SHELL_PROMPT,  # noqa: E402
+                    require_built_for)
 from snd_harness import SoundPeer  # noqa: E402
 from test_gfx import (FRAME_TSTATES, GfxReplay, KEEP_CONTENT, KEEP_NAME,
                       OPS_ACQUIRE, RETRACE_TSTATES, load_font4)  # noqa: E402
@@ -457,8 +458,8 @@ def wide_song():
 
 # -- the replay ----------------------------------------------------------
 
-@unittest.skipUnless(os.path.exists(SNTVIEW),
-                     "run make -C UserSoftware/SNTracker")
+@require_built_for(SNTVIEW, "zephyr80",
+                       "make -C UserSoftware/SNTracker ")
 class TestSNTrackView(GfxReplay):
     def setUp(self):
         super().setUp()
@@ -530,6 +531,8 @@ class TestSNTrackView(GfxReplay):
         data = self.song("night-market")
         song = parse_ztr(data)
         z = self.boot({"SONG.ZTR": data})
+        # Compare the console after its prompt output has finished.
+        self.settle(z, lambda z: z.halted and z.iff1 and z.mapper.dat_bank == 1)
         before = self.snapshot(z)
         ops = []
         since = len(z.glyphs)

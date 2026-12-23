@@ -38,8 +38,16 @@ The host opens the port with RTS/CTS flow control and sends each response
 at full speed.  `kc` holds SIO0/B for its whole session and moves the bytes
 itself (`kos/serial.h`): it raises RTS only from the end of a request until
 its response's last byte and drops it around every file, display or other
-slow operation, so the PC holds its output while the Z80 is busy and the
-SIO's three-byte receive FIFO never overruns.  For an adapter without
+slow operation, so the PC holds its output while the Z80 is busy.
+
+At 115200 8N1 the three-byte FIFO gives the receiver 2,604 CPU clocks
+from the completion of the oldest unread byte until a fourth byte arrives.
+That budget includes the timer interrupt, any remaining poll and the
+data-port read. Run from the local shell with only the system tick active.
+The receive timing does not cover a launcher that leaves event timers,
+frame interrupts or real-time audio running.
+
+For an adapter without
 RTS/CTS, `--pace-ms N` turns flow control off and sends one byte every N ms
 instead (4 ms is safe).  Use `--trace` when diagnosing a link.  A successful
 connection prints `KCP1 RX HELLO` followed by `KCP1 TX HELLO`.

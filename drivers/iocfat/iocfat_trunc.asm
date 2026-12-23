@@ -1,13 +1,14 @@
 ; -----------------------------------------------------------------------------
 ; The IOC-FAT truncate operation (iocfat.c, KFILE_OP_TRUNCATE) and the
-; extending-write size note, hand-written because their 32-bit compares and
-; copies cost several times as much compiled and the operation must fit the
-; driver hot budget.  sdcccall(0): the frame arrives in HL, int16 results
-; leave in DE; IX and IY are preserved.
+; extending-write size note, hand-written because their 32-bit compares
+; and copies cost several times as much compiled and the operations must
+; fit the driver hot budget.  sdcccall(1): the request (struct
+; kos_request) arrives in HL, int16 results leave in DE; IX and IY are
+; preserved.
 ;
 ; struct iocfat_file (21 bytes, iocfat.c): used 0, flags 1, token 2..3,
 ; generation 4..7, offset 8..11, size 12..15, key 16, next 17..20.
-; iocfat.read_only is byte 54 of the `iocfat` instance.
+; iocfat.read_only is byte 96 of the `iocfat` instance.
 ; -----------------------------------------------------------------------------
 
 	.module iocfat_trunc
@@ -24,7 +25,7 @@
 FILE_FLAGS     = 1
 FILE_OFFSET    = 8
 FILE_SIZE      = 12
-INST_READ_ONLY = 54
+INST_READ_ONLY = 96
 
 FS2_CMD_TRUNCATE = 0x40
 
@@ -32,11 +33,35 @@ FS2_CMD_TRUNCATE = 0x40
 FR_TOKEN      = 3
 FR_TRUNC_SIZE = 5
 
-	.area _CODE
+	.area _DRIVER_FILE
 
-; In: HL = A's most significant byte pointer, DE = B's.  Out: C = B <= A
-; (both unsigned, the highest differing byte decides; equal sets C
-; through SCF).  Flags survive the exit; B, HL and DE are clobbered.
+; ----------------------------------------------------------------------
+; Routine: tr_cmp_msb
+;
+; Purpose:
+;   Compare unsigned four-byte values most significant first.
+; Entry:
+;   HL=A MSB pointer, DE=B MSB pointer, both four readable bytes downward.
+; Exit:
+;   Carry means B<=A including equality; Z equal, NZ first difference,
+;   pointers stop at difference or below extent on full equality.
+; Clobbers:
+;   A,B,HL,DE and flags; C/IX/IY/alternate sets untouched.
+; Stack:
+;   Current mapped driver stack, normal CALL/RET; no SP switch.
+; Mapping:
+;   Driver code/state and all borrowed buffers remain mapped; no local DAT
+;   write.
+; Interrupts:
+;   No local DI/EI; caller serializes state and hardware ownership.
+;
+;
+; Algorithm details:
+;   In: HL = A's most significant byte pointer, DE = B's.  Out: C = B <= A
+;   (both unsigned, the highest differing byte decides; equal sets C
+;   through SCF).  Flags survive the exit; A, B, HL and DE are clobbered.
+;
+; ----------------------------------------------------------------------
 tr_cmp_msb:
 	ld	b,#4
 tr_cm:
@@ -49,10 +74,35 @@ tr_cm:
 	scf				; equal: C set, like the shrink sense
 	ret
 
-; In: HL = the destination byte, DE = the source byte, B = the count from
-; the differing byte down to the least significant.  Copies B bytes
-; downward and leaves DE = 0 (the truncate success value); B, HL and
-; DE are clobbered.
+; ----------------------------------------------------------------------
+; Routine: tr_copy_down
+;
+; Purpose:
+;   Copy remaining differing bytes downward.
+; Entry:
+;   HL=destination byte,DE=source byte,B=nonzero count supplied by
+;   comparison.
+; Exit:
+;   Copy B bytes then DE 0; no bounds check/status.
+; Clobbers:
+;   A,B,HL,DE; flags retained by LD/DEC 16/DJNZ; C/IX/IY/alternate
+;   sets untouched.
+; Stack:
+;   Current mapped driver stack, normal CALL/RET; no SP switch.
+; Mapping:
+;   Driver code/state and all borrowed buffers remain mapped; no local DAT
+;   write.
+; Interrupts:
+;   No local DI/EI; caller serializes state and hardware ownership.
+;
+;
+; Algorithm details:
+;   In: HL = the destination byte, DE = the source byte, B = the count from
+;   the differing byte down to the least significant.  Copies B bytes
+;   downward and leaves DE = 0 (the truncate success value); B, HL and
+;   A, DE are clobbered.
+;
+; ----------------------------------------------------------------------
 tr_copy_down:
 	ld	a,(de)
 	ld	(hl),a
@@ -62,17 +112,51 @@ tr_copy_down:
 	ld	de,#0x0000
 	ret
 
-; ---------------------------------------------------------------------------
-; int16_t iocfat_truncate_op(struct kos_ipc_frame *frame);
-;   HL = frame.  The length (payload[1..4]) at or past the size is a no-op;
-;   below it, the FS2 TRUNCATE, then the whole cache drops, the size takes
-;   the length and the position past the new end clamps to it.
-; ---------------------------------------------------------------------------
+; ----------------------------------------------------------------------
+; Routine: _iocfat_truncate_op
+;
+; Purpose:
+;   Shrink FILE and clamp local cursor after acknowledged truncate.
+; Entry:
+;   HL = the struct kos_request: C object, DE:HL 32-bit target; current
+;   generation/write permissions required.
+; Exit:
+;   DE 0 no-op/success or negative error; IX preserved. No grow;
+;   cache invalidated only after successful status.
+; Clobbers:
+;   AF/BC/DE/HL and callback caller-saved registers may change; no
+;   additional register preservation is promised beyond explicit saves.
+; Stack:
+;   Current mapped driver stack, normal CALL/RET; no SP switch.
+; Mapping:
+;   Driver code/state and all borrowed buffers remain mapped; no local DAT
+;   write.
+; Interrupts:
+;   No local DI/EI; caller supplies foreground serialization. Called
+;   callbacks/port primitives follow their stated entry-IFF policy.
+;
+;
+; Algorithm details:
+;   int16_t iocfat_truncate_op(struct kos_request *r);
+;     HL = r.  The length (the request's DE then HL, bytes 12..15 of the
+;     record, little-endian) at or past the size is a no-op;
+;     below it, the FS2 TRUNCATE, then the whole cache drops, the size takes
+;     the length and the position past the new end clamps to it.
+;
+;   Implementation walkthrough:
+;     1. Resolve FILE/generation/write permissions before size comparison.
+;     2. Send controller truncate only for shrinking request.
+;     3. After success invalidate cache then commit size and clamp position.
+;     4. Restore IX and return refusal or success; no grow behavior.
+;
+; ----------------------------------------------------------------------
+	; Phase 1 — Resolve FILE/generation/write permissions before size
+	; comparison.
 _iocfat_truncate_op::
 	push	ix
 	push	hl
-	pop	ix			; IX = the frame
-	ld	a,6 (ix)		; payload[0]: the instance identity
+	pop	ix			; IX = the request
+	ld	a,2 (ix)		; C: the instance identity
 	call	_iocfat_file_get	; DE = the file, or 0
 	ld	a,d
 	or	a,e
@@ -101,14 +185,15 @@ tr_open:
 	jp	nz,tr_ro
 	; fall through: the file in DE, the write flag set, the card
 	; writable
+	; Phase 2 — Send controller truncate only for shrinking request.
 tr_go:
 	push	de			; the file, kept across the exchange
 	; The no-op rule (FatFs truncation only shrinks): the length
 	; against the size, most significant byte first.
 	push	ix
 	pop	hl
-	ld	bc,#0x000A
-	add	hl,bc			; HL = frame+10 (length MSB)
+	ld	bc,#0x000F
+	add	hl,bc			; HL = request+15 (length MSB: H)
 	ex	de,hl			; DE = length MSB, HL = file
 	ld	bc,#0x000F
 	add	hl,bc
@@ -127,8 +212,8 @@ tr_shrink:
 	ldir				; DE = request+5 (FR_TRUNC_SIZE)
 	push	ix
 	pop	hl
-	ld	bc,#0x0007
-	add	hl,bc			; payload[1]
+	ld	bc,#0x000C
+	add	hl,bc			; request+12: the length, LSB first
 	ld	bc,#0x0004
 	ldir				; data[2..5] = the length
 	; The exchange, then its status.
@@ -145,6 +230,8 @@ tr_status:
 	ld	a,d
 	or	a,e
 	jr	nz,tr_fail
+	; Phase 3 — After success invalidate cache then commit size and clamp
+	; position.
 	call	_iocfat_cache_drop_all
 	pop	de			; the file
 	push	de			; ...and keep it for the clamp
@@ -181,6 +268,7 @@ tr_noop:
 	pop	de			; drop the file
 tr_zero:
 	ld	de,#0x0000
+	; Phase 4 — Restore IX and return refusal or success; no grow behavior.
 tr_ret:
 	pop	ix
 	ret
@@ -188,12 +276,35 @@ tr_ro:
 	ld	de,#0xffec		; -KOS_EROFS
 	jp	tr_ret
 
-; ---------------------------------------------------------------------------
-; void iocfat_write_note(struct iocfat_file *handle);
-;   HL = handle.  An extending write's end becomes the size: the position
-;   against the size, most significant byte first, and the position copied
-;   over when it is larger (a write below the size never shrinks it).
-; ---------------------------------------------------------------------------
+; ----------------------------------------------------------------------
+; Routine: _iocfat_write_note
+;
+; Purpose:
+;   Extend local FILE size to already advanced position.
+; Entry:
+;   HL=live FILE with current position and size, serialized writable
+;   instance.
+; Exit:
+;   If position>size copy position to size; otherwise no change. No
+;   controller I/O/status.
+; Clobbers:
+;   AF,BC,DE,HL; IX/IY/alternate sets untouched locally.
+; Stack:
+;   Current mapped driver stack, normal CALL/RET; no SP switch.
+; Mapping:
+;   Driver code/state and all borrowed buffers remain mapped; no local DAT
+;   write.
+; Interrupts:
+;   No local DI/EI; caller serializes state and hardware ownership.
+;
+;
+; Algorithm details:
+;   void iocfat_write_note(struct iocfat_file *handle);
+;     HL = handle.  An extending write's end becomes the size: the position
+;     against the size, most significant byte first, and the position copied
+;     over when it is larger (a write below the size never shrinks it).
+;
+; ----------------------------------------------------------------------
 _iocfat_write_note::
 	ld	de,#FILE_OFFSET+3
 	add	hl,de			; HL = offset MSB (handle+11)

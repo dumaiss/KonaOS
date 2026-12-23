@@ -1,0 +1,24 @@
+{
+  "system": [128, 129, 130, 131, 132, 133, 134, 255],
+  "working": [144, 145, 146, 147, 148, 149, 150, 255],
+  "overlays": {"_MANAGER": [178, 179], "_C1_PEER": [160, 161]},
+  "areas": {
+    "_CODE": [8192, 16384],
+    "_DATA": [16384, 21760],
+    "_VIEW_FRAMES": [21760, 22526],
+    "_C1_STACK": [22526, 23808],
+    "_VIEW_BOOT": [24576, 32768],
+    "_METADATA": [49152, 57344],
+    "_COMMON": [57344, 59392],
+    "_COMMON_DATA": [59392, 60416],
+    "_MANAGER": [90112, 98304],
+    "_C1_PEER": [155648, 163840]
+  },
+  "cases": [
+    "bootstrap", "ready-refusal", "code-data-nesting", "native-refusals",
+    "retained-continuation", "manager-evicted", "object-replacement",
+    "object-refusals", "manager-stack-request", "copy-restoration",
+    "irq-forced", "nmi-unmapped", "working-public-view", "equivalent-code",
+    "negative-linked-layout"
+  ]
+}

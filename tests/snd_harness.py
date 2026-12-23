@@ -31,6 +31,7 @@ traces use chip 0 for the chosen PSG; the caller maps ports.
 """
 
 import os
+from pathlib import Path
 import re
 import sys
 
@@ -95,6 +96,41 @@ def split_ticks(writes, marker=(MARKER_PORT, MARKER_VALUE)):
         if current:
             trailing.extend(current)
     return ticks, marks, orphans, trailing
+
+
+def tick_code_ranges(mapfile, zvg=False, ztr=False, include_dispatch=True):
+    """Assembly tick owners from the final map, independent of archive order.
+
+    Include libsnd engine/dispatch/shadow/output instructions, excluding SDK
+    syscall wrappers and provider/IRQ mappings. Member ownership is map evidence.
+    """
+    owners = {"snd_voice", "snd_out"}
+    if include_dispatch: owners.add("snd_tick")
+    if zvg: owners.add("snd_zvg_dec")
+    if ztr: owners.update(("snd_ztr_dec", "snd_tick_ztr"))
+    # A private routine can precede a member's first exported symbol.
+    # The decoder has 118 such bytes. Include them even if its neighbour
+    # in the final map is outside this particular measurement.
+    linked = {}
+    for line in Path(mapfile).read_text().splitlines():
+        match = re.match(r"\s+([0-9A-F]{8})\s+(\w+)\s+(\w+)\s*$", line)
+        if match and match[3] in owners:
+            linked.setdefault(match[3], {})[match[2]] = int(match[1], 16)
+    assert {"snd_voice", "snd_out"} <= linked.keys()
+    if zvg:
+        assert "snd_zvg_dec" in linked
+    if ztr:
+        assert "snd_ztr_dec" in linked
+    ranges = []
+    for member, symbols in linked.items():
+        obj = Path(mapfile).parents[1] / "sdk/snd" / (member + ".rel")
+        code = obj.read_text().split("A _CODE size ")[1].split("\nA ")[0]
+        size = int(code.split()[0], 16)
+        offsets = re.findall(r"^S (\w+) Def([0-9A-F]+)", code, re.M)
+        base, = {symbols[name] - int(offset, 16) for name, offset in offsets}
+        assert 0x100 <= base < base + size <= 0xe000
+        ranges.append((base, base + size))
+    return sorted(ranges)
 
 
 def port_to_chip(port):
@@ -168,21 +204,20 @@ class SndReplay(HwtestReplay):
         """The card's (port, value, tstate) writes since `since`."""
         return z.sound_peer.writes[since:]
 
-    def profiled(self, z, until, budget=STEP_BUDGET, every=0x1FF):
+    def profiled(self, z, until, budget=STEP_BUDGET, every=0x1FF, code_ranges=None, program_entry=None):
         """Step one instruction at a time until `until(z)` is true,
         attributing each step's T-states to the program's code.
 
         Returns (intervals, marks): for each marker pair, the program
         T-state total and the marker T-states.  A step belongs to the
-        program when its PC is in the program's code window
-        (0100h-1FFFh, the mode-11 latch-bank region the EXE's `_CODE`
-        occupies); the kernel's interrupt path (the E000h vector page
-        and the bank-7 kernel code at 2000h-5FFFh) is excluded, as
-        tests/gfxprof.py attributes by address.
+        program when the working DAT bank is selected and its PC lies
+        below common memory. Kernel and interrupt steps use the system
+        context and do not enter the application's account.
         """
         marks = []
         intervals = []
-        state = {"current": 0}
+        state = {"current": 0, "app": 0}
+        self.profile_app_intervals = []
         inner = z.sound_peer.write
 
         def write(port, value):
@@ -191,18 +226,29 @@ class SndReplay(HwtestReplay):
                     (MARKER_PORT, MARKER_VALUE)):
                 marks.append(z.tstates)
                 intervals.append(state["current"])
-                state["current"] = 0
+                self.profile_app_intervals.append(state["app"])
+                state["current"] = state["app"] = 0
 
         z.sound_peer.write = write
         steps = 0
+        self.profile_app_stack_min = 0xE000
+        program_latch = None
         while steps < budget:
             before = z.tstates
             pc_before = z.pc
-            self.skip_delay(z)
+            if program_entry is not None and pc_before == program_entry and z.mapper.dat_bank == 1:
+                program_latch = z.mapper.entries[8]
+            if (program_latch is not None and z.mapper.dat_bank == 1 and
+                    z.mapper.entries[8] == program_latch and 0x100 <= pc_before < 0xE000):
+                self.profile_app_stack_min = min(self.profile_app_stack_min, z.sp)
+            in_app = z.mapper.dat_bank == 1 and 0x0100 <= pc_before < 0xE000
             self.feed(z)
             z.step()
-            if 0x0100 <= pc_before < 0x2000:
-                state["current"] += z.tstates - before
+            if in_app:
+                cost = z.tstates - before
+                state["app"] += cost
+                if code_ranges is None or any(a <= pc_before < b for a,b in code_ranges):
+                    state["current"] += cost
             if steps % every == 0:
                 self.pump(z)
                 if until(z):

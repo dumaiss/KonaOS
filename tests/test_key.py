@@ -26,11 +26,11 @@ PROBE = r'''
 
 static const char *input = "";
 static unsigned left;
-static int idles, readies;
+static int idles, readies, exhausted;
 int console_read(char *out, unsigned int n)
 {
 	(void)n;
-	if (!left) return 0;
+	if (!left) return exhausted;
 	*out = *input++;
 	--left;
 	return 1;
@@ -81,6 +81,31 @@ int main(void)
 	expect("\033[?", half, 3);
 	feed("\0b", 2);
 	assert(key_pending() == 1 && key_poll() == 'b');
+	/* Partial prefixes survive errors. A staged key outranks the queue. */
+	feed("\033[1", 3);
+	exhausted = -KOS_EIO;
+	assert(key_pending() == -KOS_EIO);
+	feed("5~q", 3);
+	assert(key_pending() == 1 && left == 1);
+	assert(key_pending() == 1 && left == 1);
+	assert(key_poll() == KEY_F5 && key_poll() == 'q');
+	feed("\033O", 2);
+	assert(key_poll() == KEY_NONE);
+	feed("P", 1);
+	assert(key_poll() == KEY_F1);
+	/* A failed immediate lookahead consumes ESC, unlike an empty one. */
+	feed("\033", 1);
+	assert(key_pending() == -KOS_EIO);
+	exhausted = 0;
+	feed("yz", 2);
+	assert(key_poll() == 'y' && key_poll() == 'z');
+	/* A full eight-byte rejection replays before untouched input. */
+	feed("\033[1234567!", 10);
+	assert(key_pending() == 1 && left == 1);
+	assert(key_poll() == KEY_ESC);
+	for (unsigned i = 0; i < 8; ++i)
+		assert(key_poll() == (key_code_t)"[1234567"[i] && left == 1);
+	assert(key_poll() == '!');
 	/* A partial sequence is dropped by the reset. */
 	feed("\033[1", 3);
 	assert(key_poll() == KEY_NONE);
@@ -110,6 +135,7 @@ class KeyDecoderTests(unittest.TestCase):
                  "-I" + str(ROOT / "abi"),
                  "-I" + str(ROOT / "user/sdk/include"),
                  str(temp / "probe.c"), str(ROOT / "user/sdk/src/key.c"),
+                 str(ROOT / "user/sdk/src/key_state.c"),
                  str(ROOT / "user/sdk/src/key_get.c"), "-o", str(exe)],
                 check=True)
             subprocess.run([str(exe)], check=True)

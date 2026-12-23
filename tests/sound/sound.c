@@ -8,6 +8,8 @@
  *   - INFO's whole 24-byte record;
  *   - a batched write performing exactly its pairs, in order;
  *   - an unknown target and an odd byte count writing nothing;
+ *   - an unknown target in the last chunk, then in the first, of a
+ *     two-chunk sequence writing nothing, the valid chunk included;
  *   - a sequence longer than one descriptor (4,100 bytes) landing whole;
  *   - an exclusive open resetting the card, and a second one refused
  *     with -KOS_EBUSY;
@@ -44,7 +46,7 @@ int main(void)
 	struct ksound_info info;
 	struct ksound_write batch[4];
 	struct ksound_write bad;
-	struct kos_ipc_request req;
+	struct kos_msg msg;
 	unsigned int i;
 	int handle;
 	int exclusive;
@@ -78,17 +80,14 @@ int main(void)
 	result = sound_write(handle, &bad, 1u);
 	printf("sound: unknown %d\r\n", result);
 
-	/* The SDK sends whole pairs, so the odd byte count goes through the
-	 * raw call block: three bytes of a four-byte buffer. */
-	req.frame.op = KSOUND_OP_WRITE;
-	req.frame.flags = 0u;
-	req.frame.desc = KOS_IPC_DESC_NONE;
-	req.frame.arg0 = 0u;
-	req.frame.arg1 = 3u;
-	req.buffer = batch;
-	req.length = 4u;
-	req.direction = KOS_IPC_DESC_IN;
-	result = call((unsigned char)handle, &req);
+	/* The SDK sends whole pairs, so the odd byte count goes through a
+	 * raw call: a three-byte IN buffer. */
+	msg.op = KSOUND_OP_WRITE;
+	msg.de = 0u;
+	msg.hl = 0u;
+	msg.buffer = batch;
+	msg.word = KOS_IPC_BUF_WORD(KOS_IPC_DIR_IN, 3u);
+	result = kos_call((unsigned char)handle, &msg);
 	printf("sound: odd %d\r\n", result);
 
 	for (i = 0u; i < BIG_COUNT; ++i) {
@@ -97,6 +96,16 @@ int main(void)
 	}
 	result = sound_write(handle, big, BIG_COUNT);
 	printf("sound: big %d\r\n", result);
+
+	/* 40 pairs: the driver's 32-pair chunk, then 8; the bad pair last,
+	 * then first. */
+	big[39].target = (unsigned char)(KSOUND_TARGET_DAC + 1u);
+	result = sound_write(handle, big, 40u);
+	printf("sound: late %d\r\n", result);
+	big[39].target = KSOUND_TARGET_PSG0;
+	big[0].target = (unsigned char)(KSOUND_TARGET_DAC + 1u);
+	result = sound_write(handle, big, 40u);
+	printf("sound: early %d\r\n", result);
 
 	result = sound_close(handle);
 	printf("sound: close %d\r\n", result);

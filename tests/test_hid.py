@@ -47,17 +47,15 @@ PROTO_H = os.path.join(ROOT, "drivers", "include", "ioc_protocol.h")
 IOC_PRIVATE_H = os.path.join(ROOT, "drivers", "ioc", "ioc_proto.h")
 DRIVER_H = os.path.join(ROOT, "drivers", "hid", "hid_driver.h")
 DRIVER_C = os.path.join(ROOT, "drivers", "hid", "hid.c")
-# HID is a bank-6 driver image - one hot segment (the whole driver plus
+# HID is a driver-domain driver image - one hot segment (the whole driver plus
 # the protocol dispatch), its io segment and no boot segment.
 MANIFEST = os.path.join(ROOT, "drivers", "hid", "hid.json")
 PRODUCTION_SYSTEM = os.path.join(ROOT, "systems", "production.json")
 TARGET_TEST_C = os.path.join(ROOT, "tests", "target", "hid",
                              "hid_test.c")
-TARGET_RUNNER = os.path.join(ROOT, "tests", "target", "support",
-                             "target_test.c")
 MAIN_C = os.path.join(ROOT, "kernel", "main.c")
 MAKEFILE = os.path.join(ROOT, "Makefile")
-MOD = os.path.join(ROOT, "build", "modules", "hid.mod")
+MOD = os.path.join(ROOT, "build", "sys", "modules", "hid.mod")
 MAP = os.path.join(ROOT, "build", "konaos.map")
 
 
@@ -110,18 +108,14 @@ class TestHidDriverArtifact(unittest.TestCase):
         manifest = _load_json(MANIFEST)
         self.assertEqual(manifest["name"], "hid")
         self.assertEqual(manifest["init"], "hid_driver_init")
-        self.assertEqual(manifest["objects"],
-                         ["hid.rel", "sdcc_indirect_calls.rel"])
-        self.assertEqual([segment["role"] for segment in manifest["segments"]],
-                         ["hot", "io"])
-        hot, io = manifest["segments"]
-        self.assertEqual(hot["image_areas"], ["_CODE"])
-        self.assertEqual(io["bss_areas"], ["_DRIVER_IO"])
+        placement = _load_json(os.path.join(ROOT, "config", "residency.json"))["kernel"]
+        self.assertEqual(placement["driver_objects"]["hid"], ["drv_hid"])
+        self.assertEqual(placement["objects"]["drv_hid"]["data"], ["driver_state"])
         self.assertEqual(manifest["endpoints"],
                          [{"class": 4, "instance": 0, "version": 1,
-                           "dispatch": "hid_driver_dispatch", "flags": 0},
+                           "dispatch": "hid_driver_dispatch", "flags": 0, "abi": "c"},
                           {"class": 11, "instance": 0, "version": 1,
-                           "dispatch": "hid_mouse_dispatch", "flags": 0}])
+                           "dispatch": "hid_mouse_dispatch", "flags": 0, "abi": "c"}])
         # The IOC dependency is image metadata, named symbolically in the
         # source: a store that places HID without IOC is a loader error
         # before any HID byte runs, and tools/systemgen.py resolves the
@@ -130,30 +124,21 @@ class TestHidDriverArtifact(unittest.TestCase):
 
     def test_packed_container(self):
         if not os.path.exists(MOD):
-            self.skipTest("build/modules/hid.mod missing; build it first")
+            self.fail("build/modules/hid.mod missing; build it first")
         data = _read(MOD, "rb")
-        info = modpack.parse_container(data, "hid.mod")
-        # The image carries its host-built publications
-        # (`/dev/input/keyboard`, `/dev/input/mouse`).
-        self.assertEqual([publication["name"]
-                          for publication in info["publications"]],
+        info = modpack.parse_bound(data, "hid.mod")
+        self.assertEqual([row[0] for row in info["publications"]],
                          ["/input/keyboard", "/input/mouse"])
-        self.assertGreater(info["image_size"], 0)
-        self.assertGreater(info["bss_size"], 0)
-        self.assertNotEqual(info["init_offset"], 0xFFFF)
-        # The code and the io segment: the ring and state are its only
-        # BSS, placed inside the driver I/O window 8000h-BFFFh.
-        self.assertEqual([segment["role"] for segment in info["segments"]],
-                         ["hot", "io"])
-        hot, io = info["segments"]
-        self.assertEqual(hot["bss_size"], 0)
-        self.assertLess(io["bss_size"], 0x4000)
-        # Host-linked: the dispatch entry lies inside the hot image (the
-        # flat plan carries no relocation records at all).
-        endpoint = info["endpoints"][0]
-        self.assertGreaterEqual(endpoint["dispatch"], hot["base"])
-        self.assertLess(endpoint["dispatch"],
-                        hot["base"] + hot["image_size"])
+        self.assertNotEqual(info["init"], 0xFFFF)
+        with open(os.path.join(ROOT, "build", "konaos.checked.json"), encoding="utf-8") as handle:
+            checked = json.load(handle)
+        expected = checked["drivers"]["hid"]
+        self.assertEqual(info["binding"], expected["binding"])
+        self.assertEqual([row[5] for row in info["endpoints"]],
+                         [row["dispatch"] for row in expected["endpoints"]])
+        owners = [zone for name, (_low, _size, zone, _role) in checked["areas"].items()
+                  if name.partition(":")[0] == "drv_hid"]
+        self.assertEqual(set(owners), {"driver_ui", "driver_state"})
 
     def test_system_file_and_boot_order(self):
         # The system file names the driver load order and the
@@ -162,42 +147,43 @@ class TestHidDriverArtifact(unittest.TestCase):
         # tests/test_systemgen.py's business.
         system = _load_json(PRODUCTION_SYSTEM)
         self.assertEqual(system["drivers"],
-                         ["sio", "ioc", "hid", "v9958", "console-v9958-hid",
+                         ["sio", "ioc", "hid", "v9958",
                           "timer", "sound", "joy", "iocfat"])
         self.assertEqual(system["store"],
                          ["shell.exe", "monitor.exe",
-                          # The production feature exerciser and the
-                          # outcome programs it runs.
                           "hwtest.exe", "timer.exe", "beat.exe",
-                          "mouse.exe", "joy.exe", "xmem_selftest.exe",
-                          "xmem_child.exe", "xmem_far.exe",
-                          "fs_selftest.exe", "fs_child.exe"])
+                          "mouse.exe", "joy.exe", "kview.exe"])
         # The boot manifest orders the drivers; HID's declared dependency
         # on the IOC class is what makes the loader place IOC first.
         manifest_name = _read(os.path.join(ROOT, "abi", "kos",
                                            "protocol.h"))
         self.assertIn("KOS_CLASS_HID", manifest_name)
         main = _read(MAIN_C)
-        self.assertIn("driver_load_all(KOS_DRIVER_MANIFEST_NAME)", main)
-        self.assertIn("console: unbound", main)
+        self.assertIn("driver_load_all(KOS_DRIVER_MANIFEST_NAME)",
+                      _read(os.path.join(ROOT, "kernel", "main_policy.c")))
+        self.assertIn("drivers: startup failed", main)
 
     def test_makefile_targets_and_module_rule(self):
         makefile = _read(MAKEFILE)
         self.assertIn("hid-test:", makefile)
-        # The driver set and the resolved manifests are the
-        # system file's, and one foreach emits the pack rule per driver.
-        self.assertIn("$(BUILD)/drivers/$(1).json", makefile)
-        self.assertIn("hid.rel", makefile)
+        self.assertIn("KERNEL_PRODUCTION_DRIVER_OBJECTS", makefile)
+        self.assertIn("$(SYSTEM_DIR)/konaos.checked.json", makefile)
+        plan = _load_json(os.path.join(ROOT, "build", "placement.json"))
+        self.assertEqual(plan["driver_owners"]["hid"], ["drv_hid", "drv_hid_shim"])
+        self.assertEqual(plan["objects"]["drv_hid"]["source"], "drivers/hid/hid.c")
 
-    def test_production_map_has_no_linked_hid_symbols(self):
+    def test_production_hid_symbols_are_owned_by_the_driver(self):
         if not os.path.exists(MAP):
-            self.skipTest("build/konaos.map missing; build first")
+            self.fail("build/konaos.map missing; build first")
         syms = _map_symbols(MAP)
-        linked = [name for name in syms
-                  if name.startswith("_hid_") or name.startswith("_fake")]
-        self.assertEqual(linked, [],
-                         "HID driver/fixture symbols must not be linked "
-                         "into the kernel image: %s" % linked)
+        checked = _load_json(os.path.join(ROOT, "build", "konaos.checked.json"))
+        extents = [(start, start + size) for name, (start, size, _zone, _role) in
+                   checked["areas"].items() if name.partition(":")[0] in {"drv_hid", "drv_hid_shim"}]
+        actual = {name: address for name, address in syms.items() if name.startswith("_hid_")}
+        self.assertTrue(actual)
+        self.assertTrue(all(any(low <= address < high for low, high in extents)
+                            for address in actual.values()), actual)
+        self.assertFalse(any(name.startswith("_fake") for name in syms))
 
 
 def _map_symbols(map_path):
@@ -211,16 +197,16 @@ def _map_symbols(map_path):
 
 
 class TestMapcheckRules(unittest.TestCase):
-    def test_hid_symbols_are_module_only(self):
+    def test_hid_symbols_require_checked_driver_ownership(self):
         self.assertIn("_hid_", mapcheck.STATIC_HID_PREFIXES)
         with self.assertRaises(mapcheck.MapError):
-            mapcheck.check_symbols({}, {"_hid_ops": 0x2000})
+            mapcheck.check_symbol_exclusions({"_hid_ops": 0x2000})
         with self.assertRaises(mapcheck.MapError):
-            mapcheck.check_symbols({}, {"_hid_module_init": 0x3000})
+            mapcheck.check_symbol_exclusions({"_hid_module_init": 0x3000})
 
     def test_production_rejects_hid_acceptance_symbols(self):
         with self.assertRaises(mapcheck.MapError):
-            mapcheck.check_symbols({}, {"_ace_hid_selftest_result": 0x2000},
+            mapcheck.check_symbol_exclusions({"_ace_hid_selftest_result": 0x2000},
                                    production=True)
 
 
@@ -308,16 +294,16 @@ class TestHidSourceDiscipline(unittest.TestCase):
     def test_exact_request_sizing(self):
         self.assertIn("IOC_HID_INPUT_MAX_DATA", self.fetch)
         self.assertIn("IOC_CMD_HID_INPUT", self.fetch)
-        self.assertIn("frame.arg1 = 1u", self.fetch)
+        self.assertIn("IOC_CMD_HID_INPUT | (1u << 8)", self.fetch)
         # Never ask for more than the local free space.
         self.assertIn("free_space", self.fetch)
 
     def test_reply_validation_precedes_commit(self):
         # The reply frame arrives staged in this driver's own buffer, so
         # every check reads the frame words before a single byte moves.
-        for needle in ("IOC_RSP_HID_INPUT", "frame.payload[2] != 0u",
-                       "frame.arg1 < IOC_HID_INPUT_META_LEN",
-                       "frame.arg1 > (uint8_t)(IOC_HID_INPUT_META_LEN",
+        for needle in ("msg.reply_bc != IOC_RSP_HID_INPUT",
+                       "reply->length < IOC_HID_INPUT_META_LEN",
+                       "reply->length > (uint8_t)(IOC_HID_INPUT_META_LEN",
                        "IOC_HID_INPUT_MAX_DATA)",
                        "payload > free_space",
                        "payload > (uint8_t)(KHID_RING_SIZE - "
@@ -332,8 +318,8 @@ class TestHidSourceDiscipline(unittest.TestCase):
         for check in ("payload > free_space",
                       "payload > (uint8_t)(KHID_RING_SIZE - "
                       "state->count)",
-                      "hid_api->move(source, (uint16_t)(ring + insert)",
-                      "hid_api->move((uint16_t)(source + first)"):
+                      "hid_copy(ring + insert, source",
+                      "hid_copy(ring, source + first"):
             self.assertLess(self.fetch.index(check), commit)
 
     def test_stuck_penalty_applied_and_cleared(self):

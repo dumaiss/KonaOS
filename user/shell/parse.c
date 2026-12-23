@@ -1,4 +1,4 @@
-/* KonaOS native shell: the argument tail of an external command.
+/* KonaOS shell: the argument tail of an external command.
  *
  * The shell parses its line with the SDK splitter (user/sdk/src/args.c),
  * the one parser crt0 runs over a child's tail too, and rebuilds the

@@ -1,895 +1,297 @@
-# KonaOS Drivers
+# Devices, IPC and hardware ownership
 
-The resident drivers: what each one does, the protocol it serves, and how
-the drivers are wired together. The rules are in `docs/architecture.md`
-section 5; the image format is `docs/module-format.md`; the protocols'
-numbers and frames are `abi/kos/protocol.h`.
+## Resident providers
 
-## 1. The model
+This explains persistent driver responsibilities, synchronous IPC and device ownership. [Driver callbacks](../drivers/include/driver.h), [protocol operations](../abi/kos/protocol.h) and specialized ABI headers own exact declarations/records. [MOD](module-format.md) owns image bytes/lifecycle; [driver manifests](../drivers/manifests.md) own selected publications/dependencies.
 
-```text
-driver image    one bank-6 image: its segments, its endpoints, the /dev names it
-                publishes, its dependencies (docs/module-format.md)
-endpoint        a (class, instance) entry with a host-assigned number
-publication     a name under /dev bound to an endpoint and a protocol type
-dependency      a peer endpoint a driver needs, resolved by the host to a number
-                the driver reads from its boot bundle
+A device service is a persistent part of the system, but it does not have to occupy the logical address space of every program that uses it. The nucleus keeps the routing and ownership information needed to find the service; the driver keeps the state needed to operate the hardware. When a program calls a device, the system establishes the driver's execution environment for the duration of the request.
+
+This architecture is particularly useful on a machine whose peripherals have stateful interfaces. A video controller has a current mode and register state; a storage controller has outstanding command and file contexts; a keyboard has queued input. It would be wasteful for each application to discover, initialize and maintain all of those devices. Equally, making every pixel or byte of direct output a nucleus operation would consume CPU time and resident memory. KonaOS therefore combines a small routing and ownership mechanism with coarse-grained service operations and negotiated direct access where appropriate.
+
+The separation into a nucleus and prepared driver views is an execution boundary, not a security boundary. All code is trusted. A driver can rely on the nucleus to resolve a caller's buffers and restore its mapping, while the application can rely on the driver to implement the protocol without knowing the physical pages or ports used internally.
+
+## Calling a driver
+
+A program calls a driver with the channel call, `RST 20h` on a bound handle ([registers](abi.md#channel-calls)). The fixed dispatcher maps the endpoint's CODE at system entries 3–4 and its declared DATA at entries 5–6 and enters its handler with the caller, operation, object, argument words, buffer word and a request token. Fixed and common services remain available. The token copies resolve the caller's buffer through the pages captured at entry. Exclusive device handles authorize direct SDK port paths; they do not assign a fixed physical bank.
+
+### From a publication to a running endpoint
+
+A protocol is the vocabulary of operations understood by a class of objects. A publication gives an object a name in the namespace. An endpoint is the actual dispatch destination that implements the protocol; an object identity distinguishes the particular instance to which the request applies. For example, the controller driver can publish two gamepad objects without needing two copies of its dispatch code. Similarly, two open files have different instance state even though the same provider implements their READ operation.
+
+The application binds a publication and receives a process-owned handle. Subsequent requests use that handle, which lets the nucleus identify the endpoint, instance and protocol without repeating path lookup. Drivers also receive resolved dependencies from system composition; a driver need not bind the public path of another driver afresh on every invocation.
+
+```mermaid
+sequenceDiagram
+    participant Process as Process
+    participant Kernel as Nucleus
+    participant Driver as Resident driver
+    Process->>Kernel: BIND path
+    Kernel->>Kernel: Resolve publication
+    opt Acquisition required
+        Kernel->>Driver: Acquire object
+        Driver-->>Kernel: Acquisition result
+    end
+    Kernel-->>Process: Handle and protocol type
+    Process->>Kernel: RST 20h on the handle
+    Kernel->>Kernel: Check the channel row: endpoint and object
+    Kernel->>Kernel: Capture the caller buffer's pages
+    Kernel->>Driver: Map CODE and DATA, enter the handler
+    Note over Driver: Call dependency as needed<br/>Copy or borrow through the token
+    Driver-->>Kernel: HL result, DE/BC reply words
+    Kernel->>Kernel: Retire the request, select the working bank
+    Kernel-->>Process: Result and reply words
+    Process->>Kernel: UNBIND
+    Kernel->>Driver: Release notification
+    Note over Driver: Restore device policy
 ```
 
-Nothing registers at run time. The host packer numbers the endpoints,
-resolves dependencies and builds the publication table; the loader installs
-them before any driver runs. A driver reaches a peer only by calling the
-endpoint number in its boot bundle, never by name. An unsupported operation
-fails with a negative error; nothing is inferred from a name.
+The outermost invocation uses the fixed driver stack. System entries 3–4 hold the current CODE view. Entries 5–6 hold the required DATA views. Nested driver calls can retain canonical state across CODE changes.
 
-The production store carries the drivers below, loaded in this order:
+A nested invocation (`kos_ipc_call`) is still a distinct request with its own slot, token and lifetime. The kernel must be able to distinguish the returning inner call's temporary resources from those belonging to the outer invocation. A driver with a single scratch buffer cannot safely call back into its own endpoint simply because its instructions remain mapped; the endpoint's reentrancy declaration and depth limit establish which call patterns are supported.
 
-| driver | class | serves | publishes |
+## Published devices
+
+| Driver/publication | Responsibility | Depends on |
+|---|---|---|
+| SIO `/dev/serial/0` | Serial protocol, bounded I/O and exclusive direct-port ownership | — |
+| IOC `/dev/ioc`, `/dev/rtclock` | Controller command/reply transport, bulk transfers and RT-clock ownership | — |
+| HID `/dev/input/keyboard`, `/dev/input/mouse` | IOC-backed keyboard/mouse reports | IOC |
+| V9958 `/dev/video` | VIDEO protocol, exclusive graphics and guarded display preservation | — |
+| IOC-FAT `/fs` | FILE/DIR/metadata and block/path caches over IOC | IOC |
+| TIMER `/dev/timer` | Counter/rate/event subscriptions over CTC | — |
+| SOUND `/dev/sound` | SN76489/AY/DAC capabilities, direct information, batches and release/reset | — |
+| JOY `/dev/input/joy/0`, `/1` | Controller port sampling | — |
+
+Production selects separate keyboard, display and serial providers in [its system description](../systems/production.json). The dependencies above are endpoint classes resolved from the selected [driver manifests](../drivers/manifests.md); “—” means no dependency on another driver, not no hardware requirement. Dependency selection is a build choice; required-driver failure is not runtime fallback.
+
+## Request tokens, copies and borrowing
+
+The [channel-call ABI](../abi/kos/ipc.h) owns the buffer word, directions and the two result channels; the [driver interface](../drivers/include/driver.h) owns the handler registers and the services below. A call captures at most one bounded caller buffer for one synchronous request. The handler names it only by the request token in IX, and every service checks the token, direction, offset and length against the capture before it touches a byte.
+
+`kos_copy_in` and `kos_copy_out` move bytes between the buffer and provider memory through one borrowed data window per caller page. `kos_bulk_copy_out` delivers bytes from the driver's cache extent straight into an OUT buffer. `kos_borrow` maps the caller page holding part of the buffer into the DATA window the endpoint does not declare and returns its window address, clamped to that page. An address remains usable until this request replaces or releases its loan, or returns. The bulk callbacks in the `driver_api` table move bytes between the driver's own cache extent and its hot memory.
+
+Nonreentrant active endpoints refuse recursion unless declared reentrant. Nested calls have a four-level limit. The copy services and `kos_ipc_call` return `EBUSY` in an IRQ handler. `kos_borrow` returns NULL there, and `kos_borrow_release` is a foreground-only operation. Token values may be reused when another request enters the same slot. Retain a token only while its request is live.
+
+### Why the token is not a pointer
+
+A caller may have an extended-memory view open when it requests a transfer. Consider a caller passing a 32-byte destination at `9FF0h`. Sixteen bytes lie at the end of one logical page, and sixteen at the beginning of the next. Neither page need be the corresponding primary page of the process, and the two physical pages need not be contiguous. Once the driver CODE view is selected, the numeric address `9FF0h` belongs to that view. The captured request still names the caller's physical pages.
+
+The nucleus resolves this problem at the crossing. It records the buffer's length, direction and the two physical pages it can touch in the request's slot. A driver receives the token rather than a pointer. When it wants to return bytes, `kos_copy_out` checks that the token names a live request whose buffer permits output and covers the range. It copies the first sixteen bytes through one physical page and the rest through the next, borrowing a window for each and restoring it before returning to the driver.
+
+Direction is defined from the perspective of the caller. A write to a device supplies IN data; a read from a device supplies OUT storage. A nested service can forward a sub-range of its own request (the buffer word's forward bit) without turning the caller's buffer into driver-owned state. The synchronous lifetime is what makes this feasible: a token does not name a buffer after its request has returned.
+
+### Choosing between copy, bulk storage and borrowing
+
+Drivers have three related but different ways to move larger data:
+
+* A token copy moves bytes between the caller's buffer and driver-accessible storage. It is the general path for noncontiguous physical pages and mapped application zones.
+* Persistent driver bulk storage lets a provider retain data, such as cached filesystem blocks, between requests. A bulk copy can deliver bytes from that storage to the caller without first staging them in a second hot buffer.
+* A borrow makes one page of the caller's buffer visible in a driver DATA window. A receiving service can write directly into it instead of receiving into a scratch buffer and copying afterward.
+
+The protocol operation defines the accepted transfer forms; a driver chooses copy, bulk access or borrowing internally. The operation's length, direction and ownership requirements still apply, with additional checks for each mechanism. Between drivers, a provider caller may instead name a block in the shared driver state by its driver-domain address (the IOC direct form); application buffers are never named this way.
+
+Borrowing changes the mapping, not ownership. The caller still owns the physical page; the driver holds only a temporary right to access a bounded span during dispatch. End the loan before an incompatible remap. A valid new loan can replace this request’s existing loan. An inner request cannot replace an outer loan. Returning retires only the current request’s loan.
+
+The benefit of a borrow depends on the geometry of the original buffer: it covers one page at a time. It is not a general DMA mechanism and cannot make an arbitrary application pointer valid in the driver map. The copy path is necessary even where the common case can avoid it.
+
+## Device operations
+
+These tables give each operation's registers (B is the operation number) and buffer. A buffer is the call's whole buffer: its length is the transfer length. Directions refer to the caller: IN supplies bytes to a service and OUT receives them. HL returns the result; small replies travel in DE and BC. [protocol.h](../abi/kos/protocol.h) is the exact reference.
+
+### Serial console and direct serial
+
+SIO bounds its waits. A timeout after a prefix can produce a short count. INFO supplies the data and control ports individually. While a direct holder owns the channel, even rescue-console polling must leave the ports alone. Releasing a direct hold reapplies channel setup and drains the receive FIFO.
+
+| op | number | registers and buffer | result |
 |---|---|---|---|
-| `sio` | `SERIAL` (1) | the serial port | `/dev/serial/0` |
-| `ioc` | `IOC` (5) | the Z80-to-MCU transport | `/dev/ioc` |
-| `hid` | `HID` (4), type `INPUT`; `MOUSE` (11) | keyboard text and the mouse over IOC | `/dev/input/keyboard`, `/dev/input/mouse` |
-| `v9958` | `VIDEO` (2) | the V9958, its terminal renderer | `/dev/video` |
-| `console-v9958-hid` | `CONSOLE` (6) | the console, over HID and V9958, with the serial rescue path | `/dev/console` |
-| `timer` | `TIMER` (10) | the monotonic clock, CTC physical channel 2 (port 41h) | `/dev/timer` |
-| `sound` | `SOUND` (9) | the Afternoon Blend card (writes at E0h-E4h) | `/dev/sound` |
-| `joy` | `JOY` (12) | the two controller latches (reads at FCh, FFh) | `/dev/input/joy/0`, `/dev/input/joy/1` |
-| `iocfat` | `FILE` (7), types `FILE` and `FS` | the filesystem over IOC | `/fs` |
-
-The serial build swaps `console-v9958-hid` for `console-serial`.
-
-## 2. The protocol frame
-
-Every operation is one call with the 32-byte frame:
-
-- `arg0`, `arg1`: the operation's two words;
-- `payload`: inline bytes;
-- `desc`: the nucleus-issued descriptor id, or `KOS_IPC_DESC_NONE`;
-- `status`: the result, 0 or positive, or a negative error.
-
-A descriptor-bearing operation passes `arg0` = offset into the caller's
-buffer and `arg1` = length, so one call moves one bounded run. Operations
-that answer a single word return it as the call's status.
-
-Drivers pass work down a chain without staging: a driver that is called
-with a descriptor can pass the descriptor id to a peer, and the driver that
-holds the data copies straight to the original caller. Driver-to-driver
-calls are near-direct: the frame travels by reference and no bank switch
-happens. A driver that has bytes to hand on can also name its own
-`DRIVER_IO` buffer in the reply payload for the peer to copy from.
-
-## 3. SIO (`drivers/sio/`)
-
-SIO channel B, the same channel as the early console, as a polled driver:
-it owns no IRQ, so the early console keeps working before and without it.
-A program can hold the port exclusively and drive it directly (below).
-
-- Ports: data `22h`, control `23h`; 115,200 8N1; `WR1 = 00h`.
-- Init repeats the early console's programming
-  (`18h, WR4 = 44h, WR3 = C1h, WR5 = EAh, WR1 = 00h`); it is idempotent.
-- Bounded polling: `putc` waits for TX-empty with a finite budget
-  (`KOS_SIO_TX_TIMEOUT`) and returns the timeout on expiry; `write` returns
-  the bytes written (a partial count if a timeout follows the first byte).
-
-| op | number | frame | result |
-|---|---|---|---|
-| `KSIO_OP_PUTC` | 0 | `arg0` = byte | 0 or `-KOS_ETIMEDOUT` |
-| `KSIO_OP_WRITE` | 1 | desc in, offset, length | bytes written |
+| `KSIO_OP_PUTC` | 0 | E = byte | 0 or `-KOS_ETIMEDOUT` |
+| `KSIO_OP_WRITE` | 1 | IN buffer | bytes written |
 | `KSIO_OP_POLL` | 2 | — | 1 when a byte is pending, else 0 |
 | `KSIO_OP_GETC` | 3 | — | byte 0-255, or `-KOS_EAGAIN` |
-| `KSIO_OP_READ` | 4 | desc out, offset, length | bytes drained |
-| `KSIO_OP_INFO` | 5 | — | 0; `payload[0]` the flags (`KSIO_CAP_DIRECT_IO`), `[1]` the data port, `[2]` the control port, `[3..6]` the baud rate little-endian |
+| `KSIO_OP_READ` | 4 | OUT buffer | bytes drained |
+| `KSIO_OP_INFO` | 5 | OUT buffer of at least `KSIO_INFO_SIZE` bytes | 0; the buffer holds the flags (`KSIO_CAP_DIRECT_IO`), the data port, the control port and the baud rate, little-endian |
+| `KSIO_OP_RESCUE_GET` | 8 | — | foreground rescue word |
+| `KSIO_OP_RESCUE_SET` | 9 | DE = rescue word | 0 or `-KOS_EINVAL` |
 
-INFO is served on any handle; it lists the two ports one by one (`22h`,
-`23h`; the ABI does not assume them contiguous) and 115,200 baud.
+The [rescue word](../abi/kos/protocol.h) retains the input owner, mirror flag, partial escape count and one optional byte across clients. Its operations remain available to the foreground client during direct serial use and never touch a port. Only the client decides whether a byte changes ownership. A direct hold still suppresses polled data traffic and counts dropped output.
 
-**The exclusive hold.** The endpoint declares `"release": true`.
-`KOS_OP_ACQUIRE` takes the one hold (a second is `-KOS_EBUSY`) and
-clears the drop counter; the holder then reads and writes the ports INFO
-lists itself (`kos/serial.h` in the SDK, `docs/sdk.md` 6.14), because
-at 115,200 baud a byte arrives every 868 T-states and a driver call
-costs more. While the port is held the driver touches no SIO0/B register
-or port, for any caller - the console's rescue scan and tee included:
+### IOC command and bulk lanes
 
-- `GETC` answers `-KOS_EAGAIN`, `POLL` and `READ` 0;
-- `PUTC` and `WRITE` count their bytes in the driver's `dropped` counter
-  (saturating) and answer as if sent, as the V9958 driver does while
-  held; the count is the hold's evidence, not a protocol answer.
+A command reply can admit one bulk phase only when the request class supports it and the READY record supplies a valid direction, transfer id and length (1–512 bytes). An ordinary reply of the same size leaves the lane idle. The driver refuses competing operations until the admitted phase finishes. A bulk write needs a successful DONE with the matching transfer id. On malformed replies, mismatched completion or timeout, the driver releases the lane and clears admission. Link recovery precedes the next command. A successful transport exchange can still carry a controller refusal.
 
-The hold's end (`KOS_OP_RELEASE`, `arg1` != 0: `unbind` or the holder's
-exit) rewrites the channel's setup - `WR4 = 44h`, `WR3 = C1h`,
-`WR5 = EAh` (RTS asserted), `WR1 = 00h`, the boot's sequence after its
-channel reset - and drains the receive FIFO (at most 256 reads). An
-ordinary handle's release changes nothing. On the serial-console build
-the console's own line is the held port, so the console is silent and
-deaf until the hold ends.
+The direct form, for provider callers only, names a block in the shared driver state at HL instead of a buffer.
 
-## 4. IOC (`drivers/ioc/`)
-
-The Z80-to-MCU transport over both channels of SIO1: channel B carries
-commands and replies, channel A carries bulk data. **It is transport
-only**: it knows nothing of names, files, FAT, paths or caching. The MCU
-firmware is unchanged.
-
-**Headers.** `drivers/include/ioc.h` is the transport vocabulary;
-`drivers/include/ioc_protocol.h` names the MCU's command and reply classes
-and DATA offsets that clients share (PING, HID input fetch);
-`drivers/ioc/ioc_proto.h` is private to the IOC driver (the bulk
-READY/DONE constants, the bulk-arming class gate, controller status bytes).
-
-**Frames.** A client sees `struct kioc_frame`: TYPE, STATUS, DATA length
-and up to 26 DATA bytes. On the wire one frame is
-`A5 5A LEN_LO LEN_HI TYPE SEQ STATUS DATA... CRC`, with CRC-16-CCITT (poly
-`1021h`, preset 0, MSB first, no final XOR). The sequence and the CRC are
-private to the driver. A reply must match: `reply = request | 80h`, or the
-explicit unknown-class reply `FEh`. `KIOC_BULK_MAX` is 512 DATA bytes.
-
-**Lane setup** (once, at init):
-
-- command lane: channel reset, `WR1 = 00h`, external sync x1
-  (`WR4 = 30h`), `FFh` underrun fill (`WR7`), receiver off (`WR3 = C0h`),
-  transmitter on with RTS inactive (`WR5 = 68h`);
-- bulk lane: channel reset, `WR1 = 00h`, `WR4 = 30h`, `AAh` fill (`WR6`,
-  `WR7`), receiver on without Hunt (`WR3 = C9h`), transmitter idle
-  (`WR5 = E0h`).
-
-A channel reset, a receiver disable or Enter Hunt destroys character
-synchronization, so an ordinary transaction never issues one; the bulk lane
-enters Hunt only before its first verified packet and during recovery.
-
-**Link bring-up and recovery.** Up to four `CMD_LINK_SYNC` attempts, each
-clearing both lanes' sync flags and re-arming Hunt. The link is up only
-after a CRC-verified `RSP_LINK_SYNC`. The same bounded sequence recovers the
-whole link after any bulk-lane fault. A link that is down at init does not
-fail the driver: the next ordinary operation recovers it.
-
-**One command.** Malformed or oversize frames are refused before any lane
-I/O. The driver waits (bounded) for COMMAND_READY on `/DCDB`, stamps the
-sequence, builds the packet, preloads `A5`, resets the EOM latch, asserts
-RTS, streams the frame with interrupts masked, adds two `FFh` trailers,
-releases RTS by disabling the transmitter, and arms the receiver before
-restoring the interrupt state. The receive side clears the error latch
-without resetting the channel, drains at most the three-byte FIFO, scans a
-bounded window for `A5 5A`, validates header, body, CRC and sequence,
-clears unused reply bytes and leaves the receiver on.
-
-**Bulk admission (READY/DONE).** A reply to a request class that can arm
-the bulk lane, shaped exactly like a bulk READY (status 0, length 8, a
-non-zero transfer id, a known direction, 1-512 DATA bytes), admits one bulk
-phase. The class gate matters: some ordinary replies are also eight bytes
-long, so shape alone never changes the phase. While admitted, only the
-matching `bulk_read` or `bulk_write` runs; anything else is `KIOC_EBUSY`
-before any lane I/O. A completed read returns to idle. A completed write
-must be confirmed by `CMD_XFER_STATUS` reporting the same transfer id and
-success; a failed or mismatched DONE is never reported as a completed write
-and arms recovery.
-
-**Bulk read:** keep the entry interrupt state; clear the error latch; Hunt
-only while the boundary is unproven; drain the FIFO; assert RTS; admit on
-`/DCDA`; scan for `A5 5A`; capture the header at wire speed; move the
-admitted length with the proven `INI` loop under a whole-transfer stall
-budget; consume the two trailer bytes (the deployed firmware does not check
-bulk DATA CRC in either direction); release RTS; confirm `/CTSA` is
-released; then validate the header against the stored READY.
-
-**Bulk write:** build the header first; program the `AAh` fill and arm the
-transmit CRC generator; preload a `00h` lead-in; admit on `/CTSA`; send
-`A5 5A`, the header and the payload with the proven `OUTI` loop; reset EOM
-after the last byte; wait for the underrun; keep the measured 128-iteration
-CRC completion guard; release RTS; restore interrupts before the possibly
-long controller commit wait; confirm `/CTSA` is released.
-
-**Failures.** Every timeout and malformed packet releases RTS, restores the
-entry interrupt state, clears the busy guard and the admission, and arms
-whole-link recovery, so no stale READY survives a fault. A private busy
-guard refuses overlapping use with `KOS_EBUSY`.
-
-| op | number | frame | result |
+| op | number | registers and buffer | result |
 |---|---|---|---|
-| `KIOC_OP_COMMAND` | 0 | `arg0` request type, `arg1` DATA length (0-24), `payload` DATA | 0; reply: `arg0` type, `arg1` DATA length, `payload[0..1]` reply-frame address, `payload[2]` STATUS |
-| `KIOC_OP_REPLY` | 1 | desc out, offset, length | bytes copied from the stored reply |
-| `KIOC_OP_BULK_READ` | 2 | `arg1` length (1-512); desc out, or `payload[0..1]` a hot-tier buffer of the caller's | the length |
-| `KIOC_OP_BULK_WRITE` | 3 | `arg1` length (1-512); desc in, or `payload[0..1]` a hot-tier buffer of the caller's | the length |
+| `KIOC_OP_COMMAND` | 0 | E = request type, D = DATA length (0-24); the DATA is the IN buffer's first D bytes (direct form: the block at HL) | 0; reply DE = the 29-byte reply frame's driver-domain address, reply BC = reply type, STATUS in the high byte |
+| `KIOC_OP_REPLY` | 1 | DE = offset in the stored reply frame (0-29); OUT buffer | bytes copied from the stored reply |
+| `KIOC_OP_BULK_READ` | 2 | OUT buffer of 1-512 bytes (direct form: DE = length, HL = the block) | the length |
+| `KIOC_OP_BULK_WRITE` | 3 | IN buffer of 1-512 bytes (direct form: DE = length, HL = the block) | the length |
 | `KIOC_OP_STATUS` | 4 | — | the semantic status word (`KIOC_STATUS_*`) |
 | `KIOC_OP_READY` | 5 | — | 1 when the link is up and no recovery is pending |
-| `KIOC_OP_RT_CLOCK` | 7 | `arg1` rate in Hz, 0 stops | 0; `-KOS_EINVAL` without the `/dev/rtclock` hold or for a rate the controller refuses, `-KOS_ENOTSUP` for firmware without the RT clock |
-
-**The RT clock** (architecture 4.12). The driver publishes a second object,
-`/dev/rtclock` (object 1, type `IOC`), the RT clock's hold: `KOS_OP_ACQUIRE`
-grants it to one exclusive bind and refuses any other object, and the
-exclusive hold's `KOS_OP_RELEASE` (an unbind or the holder's exit) stops
-the clock. `KIOC_OP_RT_CLOCK` sends `CMD_RT_CLOCK` (50h, reply D0h) with
-the rate and the lane gap (arg0, 0 for `KIOC_RT_GAP_US`, 16 us): the
-controller pulses the Z80's `/NMI` at that rate and holds both lanes from
-`KIOC_RT_GUARD_US` (10 us) before each pulse to the gap after it, timed by
-a second PWM running in phase, so the host's receive FIFO is empty when
-the NMI arrives. A controller without it answers the unknown class. The
-three operations are one assembly routine (`ioc_driver_rt`) that builds
-the request in the caller's frame and reuses the command path, so the
-driver's hot image pays 133 bytes for them.
-
-`KIOC_STATUS_HID_PENDING` is sampled from `/CTSB`; raw SIO status never
-leaves the driver. Transport errors are the negative `KIOC_E*` codes
-(`EBADFRAME`, `EBADCRC`, `EBADSEQ`, `ETIMEDOUT`, `EBUSY`, `EINVAL`, `EIO`).
-
-## 5. HID (`drivers/hid/`)
-
-Keyboard text and the mouse over IOC, two endpoints: class `HID` (type
-`INPUT`, `/dev/input/keyboard`) and class `MOUSE` (type `MOUSE`,
-`/dev/input/mouse`). Its IOC dependency is declared in the manifest and
-resolved by the host; it includes only the public IOC vocabulary, never the
-IOC driver's private header.
-
-### 5.1 Keyboard
-
-- A 16-byte local ring. `poll`, `getc` and `read_text` serve buffered bytes
-  first; otherwise they sample `KIOC_STATUS_HID_PENDING` and issue exactly
-  one `CMD_HID_INPUT` only while it is set, asking for exactly the ring's
-  free space (at most 24 bytes), because the controller dequeues what it
-  sends.
-- A reply is validated (transport success, `RSP_HID_INPUT`, controller
-  status, 2-26 DATA bytes, a count within the request and the ring) before
-  any byte is committed; a bad reply leaves the ring unchanged. Bytes are
-  kept verbatim, NUL, control bytes and VT100 key sequences included.
-- A set doorbell followed by a failed or empty fetch imposes a penalty
-  before the next fetch: 4 calls, doubling on each consecutive failure up
-  to 128, so a glitch costs about 0.4 s at the paced input wait's 10
-  polls a second while a dead controller (whose fetch runs to the full
-  reply timeout) is tried rarely; data or a released doorbell clears the
-  penalty and the backoff. A
-  transport failure reads as "no input", so a broken link cannot wedge
-  console polling.
-
-| op | number | frame | result |
-|---|---|---|---|
-| `KHID_OP_READ_TEXT` | 0 | desc out, offset, maximum | bytes transferred (0 when empty) |
-| `KHID_OP_POLL` | 1 | — | 1 when a byte is buffered |
-| `KHID_OP_GETC` | 2 | — | byte, or `-KOS_EAGAIN` |
-| `KHID_OP_READY` | 3 | — | 1 when the IOC link is up |
-
-### 5.2 Mouse
-
-The controller (firmware level 75, normal profile) decodes a keyboard/mouse
-dongle's second HID interface and keeps the motion since the last read;
-`CMD_HID_MOUSE` returns it and clears it.
-
-- `KMOUSE_OP_READ` sends one `CMD_HID_MOUSE` and, after checking the reply
-  class (`RSP_HID_MOUSE`), the controller status and the 9-byte length,
-  copies the report verbatim into the reply payload: `0` flags (bit 0 a
-  second interface is mounted, bit 1 its reports decode as the mouse; 0
-  means no mouse), `1` buttons held (bit 0 left, 1 right, 2 middle), `2`
-  buttons pressed since the last read, `3-4` dx, `5-6` dy (+dy is down),
-  `7-8` wheel, each signed 16-bit little-endian and capped at ±32767. A
-  malformed reply is `-KOS_EIO`.
-- A controller without the command (a diagnostic-profile or older
-  firmware answers `RSP_UNKNOWN_COMMAND`) reads as an all-zero report.
-- A transport failure reads as an all-zero report and starts the mouse's
-  own backoff: the next 4 reads answer zeros without an IOC command,
-  doubling on each consecutive failure up to 128; a reply clears it. The
-  keyboard's ring and penalty are separate, so a dead mouse path never
-  delays a keystroke.
-- The driver keeps no position: clamping, scaling and the press latch are
-  the SDK's (`mouse_track`, `docs/sdk.md`).
-
-| op | number | frame | result |
-|---|---|---|---|
-| `KMOUSE_OP_READ` | 0 | — | 0, the 9-byte report in the reply payload |
-
-## 6. V9958 (`drivers/v9958/`)
-
-The V9958 video core with an 85×26 terminal renderer, so the same hardware
-serves graphics clients and the text console.
-
-**Terminal.** 85 columns × 26 rows of 6×8 cells on a 208-line surface
-inside the circular 256-line page-zero bitmap, glyphs written straight
-into VRAM (below), circular scrolling by advancing R#23, and a sprite
-cursor. Printable bytes `20h-FFh` (CP850)
-print. Control handling:
-
-- CR, LF/VT, BS, TAB (8-column stops), FF and `ESC[2J` (clear and home);
-- erase: `ESC[K`, `ESC[0K`, `ESC[1K`, `ESC[2K`, `ESC[J`, `ESC[0J`, `ESC[1J`,
-  `ESC[X`, with the current background;
-- `ESC[7m`, `ESC[27m`, `ESC[0m` (reverse/normal; other SGR parameters are
-  consumed);
-- `ESC[s`/`ESC[u` and `ESC 7`/`ESC 8` (save/restore cursor and rendition);
-- `ESC[?7h/l` (auto-wrap), `ESC[?25h/l` (cursor visibility);
-- `ESC[A/B/C/D/G/d/H/f` (cursor movement, clamped), `ESC[L`/`ESC[M`
-  (insert/delete lines);
-- `ESC c` and the triple-ESC reset re-initialize terminal and display;
-- other control bytes and unknown or partial sequences are consumed
-  without writing outside the terminal state or the bitmap.
-
-Print runs batch up to 64 glyphs and flush before control operations. The
-renderer runs on a private 256-byte stack, because its call chain is deeper
-than the gate stack.
-
-**Glyph drawing.** A run is drawn inside one bulk-map span (section 14):
-for each of its eight scanlines one VRAM address, then three bytes per
-glyph through the data port. A GRAPHIC 6 cell is three whole bytes, so
-nothing is read back and VRAM holds no font. Each byte comes from two
-page lookups: the character code in the font page of the scanline gives
-the row byte, and the row byte in one of three expansion pages gives the
-cell byte. The expansion pages carry the colour pair (normal or reverse,
-the run's attribute). A fill still running on the cells (a freshly exposed
-row) is waited for first. Fills, scrolling, line insertion and deletion
-and the attribute-only inversion stay on the command engine.
-
-`KVIDEO_OP_RENDER` accepts the versioned `kos/console_render.h` stream used
-by `libtui`, bounded by the terminal's grid (`KVIDEO_OP_INFO` (5) reports
-it: 85 x 26, attribute bit 0, RENDER). The driver validates the complete
-descriptor before touching
-the VDP, then executes all absolute TEXT, INVERT, SCROLL and final STATE records on
-the private stack inside one sprites-off bracket (see Sprites). TEXT draws through
-the print run. Attribute-only INVERT spans use LMMV/EOR (`CMD=83h`, `CLR=0Bh`)
-over the existing 6 x 8 cells, so moving reverse-video focus does not repaint
-glyphs. SCROLL advances or reverses the circular R#23 origin by eight
-scanlines, restores only fixed rows outside the full-width region with HMMM,
-and clears the exposed row with HMMV; the retained body rows are not copied or
-redrawn. The final glyph run, cursor SAT and command wait are synchronized
-once at the transaction boundary.
-
-**Sprites.** Sprite mode 2, 8×8 patterns: the SAT at `F200h` (A16 set),
-the patterns at `F800h`, the colour table at `F000h` (16 bytes per slot).
-- Slot 0 is the text cursor (pattern 0, the six-pixel top bar of the
-  cell, yellow), slot 1 the pointer (pattern 1, an arrow with its hot
-  spot at the top-left pixel, white), slot 2 the `D8h` terminator.
-- A hidden slot shows the blank pattern 2 at Y 0, so hiding one sprite
-  never ends evaluation before the other and needs no scroll-dependent
-  Y. A shown sprite whose Y would be `D8h` is drawn one line higher.
-- A sprite is drawn one line below its Y and follows the R#23 origin, so
-  a slot's Y is its pixel row plus the origin minus one; a scroll
-  re-places a shown pointer at the same screen pixel.
-- Every console WRITE, PUTC and RENDER sets R#8 SPD (sprite evaluation
-  costs command-engine VRAM cycles) and restores sprites when the cursor
-  or the pointer is visible; while the pointer is visible the bracket
-  leaves sprites on, so drawing never blinks it.
-
-`KVIDEO_OP_POINTER` (7), no descriptor, on any handle: `arg1` = x
-(0..509) and `arg0` = y (0..207), the text-area pixel under the hot spot;
-`arg1 = FFFFh` (`KVIDEO_POINTER_HIDE`) hides it. Out of range is
-`-KOS_EINVAL`. The driver writes slot 1 only when it changed. While a
-program holds the object exclusively the answer is `-KOS_EBUSY` and no
-port is touched. `KVIDEO_OP_RESET` and `KVIDEO_RESET` (the display reset
-below) hide the pointer.
-
-**Native operations** (through `KVIDEO_OP_SEND`): `KVIDEO_CTRL_WRITE` (1),
-`DATA_WRITE` (2), `DATA_BLOCK` (3), `PALETTE_WRITE` (4), `INDIRECT_WRITE`
-(5), `PRESENT` (6), `RESET` (7). Validation comes before any I/O: write
-operations need a non-empty payload and stream the full 16-bit length;
-`PRESENT` and `RESET` need length 0; unknown operations are unsupported.
-
-The endpoint declares `"release": true`, so it also serves the common
-`KOS_OP_ACQUIRE` and `KOS_OP_RELEASE` (section 15). While an exclusive
-handle is held the console's output is dropped and counted instead of
-rendered (the caller still gets its whole length back), and the release
-re-runs the whole bring-up below. `KVIDEO_OP_RESET` (3) runs that same
-bring-up at any time, and `ESC c` and the triple-ESC reset reach it through
-the terminal parser.
-
-**Direct graphics information.** `KVIDEO_OP_DIRECT_INFO` (6) is served
-only to the exclusive holder of `/dev/video` (any other caller gets
-`-KOS_EBUSY`): the reply payload is the struct `kvideo_direct_info`
-(`abi/kos/kvideo.h`) — version 1, the V9958 backend, the capability
-flags (direct I/O, hardware WAIT, palette, YJK), 128 KiB of VRAM, the
-five ports `A0h-A4h` listed one by one and the console's configuration
-latch value. `libgfx` (docs/gfx-sdk.md) consumes the record; the driver
-touches no VDP register to answer it.
-
-**Frame event.** The endpoint also declares `"events": true`: the program
-holding the VDP exclusively can `notify` its handle and receive the
-V9958's frame (vertical-blank) interrupt as a device event.
-- The interrupt reaches the CPU on `/INT` (the configuration latch's D0 =
-  0, which the driver keeps) as the source `IRQ_VDP_FF`, because the VDP
-  supplies no IM2 vector.
-- The exclusive hold claims that source. The subscription selects status
-  register 0, the TMS9918-style status the program reads.
-- The handler reads status register 0, which clears the frame flag and
-  releases `/INT`, then posts the event. The event is delivered when the
-  interrupt returns into the program, so a loop that never calls the OS
-  still receives every frame.
-- The program enables the interrupt itself (IE0, R#1 bit 5), as on a
-  ColecoVision. A second subscription, or one without the exclusive hold,
-  is `-KOS_EBUSY`.
-- Reading status resets the command port's two-byte latch, so the
-  program's own register writes must not be split by the interrupt: make
-  them from the event handler, or masked. While the frame event is on,
-  the driver masks its own register writes and selects status register 2
-  only around its command-engine polls.
-- The release runs the display bring-up, which turns IE0 off and selects
-  status register 2, before the claim is dropped.
-
-**Hardware** (ports `A0h-A4h`, constants in
-`platform/zephyr80/public/hardware.h`): the bring-up sets R#25 (WTE = 0,
-VDS = 0), R#8 = `08h` (64K×4 DRAM), stops any command, loads the GRAPHIC 6
-register state (R#0 = `0Ah`, R#2 = `1Fh`, R#9 = `88h`, R#15 = 2, R#23 =
-`100h - 4`, ...), then R#25 = `04h` and the porch. The palette is
-programmed under WAIT; the bitmap is cleared to the `44h` background, the cursor set up, the frame presented and the
-display enabled. Status register 2 stays selected while the driver owns
-the VDP, and commands wait for CE. The bring-up leaves the frame interrupt
-off; `IRQ_VDP_FF` is claimed only during an exclusive hold (the frame
-event above).
-
-**Font.** The 2,048-byte CP850 6×8 font (`assets/font_cp850_6x8.inc`) is
-emitted by `tools/fontpack.py paged` in the renderer's layout into the
-driver's mapped segment (`v9958_font.asm`), page-aligned by the manifest's
-`"align": 256`: eight 256-byte pages, page `s` holding row `s` of every
-character. The six expansion pages (three per colour pair) are the
-segment's BSS, built at init from the console colours. Mapped: 3,584
-bytes. `KVIDEO_RESET` re-runs the bring-up; it touches no font.
-
-| op | number | frame | result |
-|---|---|---|---|
-| `KVIDEO_OP_SEND` | 0 | `arg0` = native operation; desc in, offset, length for the streaming ones | 0 or negative |
-| `KVIDEO_OP_WRITE` | 1 | desc in, offset, length: bytes for the terminal | bytes consumed |
-| `KVIDEO_OP_PUTC` | 2 | `arg0` = byte | 0 |
-| `KVIDEO_OP_RESET` | 3 | — | 0, or `-KOS_ENODEV` |
-| `KVIDEO_OP_RENDER` | 4 | desc in: one validated console render stream | bytes consumed |
-| `KVIDEO_OP_INFO` | 5 | — | 0 |
-| `KVIDEO_OP_DIRECT_INFO` | 6 | —, only to the exclusive holder | 0, or `-KOS_EBUSY` |
-
-## 7. Console (`drivers/console/`)
-
-One source, two images, selected per build:
-
-| image | input | output |
-|---|---|---|
-| `console-v9958-hid` | HID | VIDEO (and SERIAL, as the rescue tee) |
-| `console-serial` | SERIAL | SERIAL |
-
-- The console forwards each operation as one call to the endpoint its
-  build selected; a descriptor travels down unchanged, so nothing is
-  staged here. It owns no IRQ; its state is its endpoint numbers, the
-  three rescue bytes below and the one-byte serial staging byte.
-- Its dependencies are required: a missing one fails its init, and a
-  failed required driver is a boot failure. There is no run-time probe and
-  no fallback.
-
-| op | number | frame | result |
-|---|---|---|---|
-| `KCONSOLE_OP_WRITE` | 0 | desc in, offset, length | bytes written |
-| `KCONSOLE_OP_READ` | 1 | desc out, offset, length | bytes pending, without waiting |
-| `KCONSOLE_OP_GETC` | 2 | — | byte, or `-KOS_EAGAIN` |
-| `KCONSOLE_OP_POLL` | 3 | — | 1 when input is pending |
-| `KCONSOLE_OP_PUTC` | 4 | `arg0` = byte | 1, or negative |
-| `KCONSOLE_OP_RESET` | 5 | — | 0 |
-| `KCONSOLE_OP_RENDER` | 6 | desc in, offset, length: one `kos/console_render.h` stream | bytes consumed, or `-KOS_ENOTSUP` |
-| `KCONSOLE_OP_INFO` | 7 | — | 0; the reply payload is `struct kconsole_info` |
-
-`KCONSOLE_OP_INFO` reports the console's text grid and capabilities in
-`struct kconsole_info` (`kos/console_render.h`): `cols`, `rows`,
-`attr_bits` (the `attr` values a render record may use; bit 0 reverse) and
-`flags` (bit 0: `KCONSOLE_OP_RENDER` is served). The V9958 build forwards
-it to `KVIDEO_OP_INFO` (85 x 26, reverse, RENDER) in the caller's own
-frame and clears the RENDER flag while the serial tee is armed; the serial
-build answers 85 x 26, reverse, no RENDER, itself. A render stream is
-bounded by the reported grid.
-
-`KCONSOLE_OP_RESET` is the console's reset: it drains the input driver's
-queue, so nothing typed for the program that is going away reaches the one
-that starts, and the V9958 build then forwards `KVIDEO_OP_RESET` to its
-output dependency (the serial build has no video to reset and answers 0).
-The V9958 build also drains the serial queue on reset (the gesture is
-still detected on the way); while the serial line owns input the HID
-queue is left alone, so keyboard bytes typed meanwhile are delivered once
-ownership returns. The boot launcher runs the reset before every start of
-the boot program (section 15).
-
-**The serial rescue path** (the V9958/HID build only): three 1Bh bytes
-from the serial line toggle input ownership between the HID and the
-serial line and arm the tee; three more switch ownership back, and the
-tee stays armed until the reboot. The state is three bytes in the
-driver I/O area - `input_owner`, `tee_armed` and `esc_count` - read and
-written only by the console dispatch, which names them.
-
-- Detection is polled: every input op drains the serial line through
-  `KSIO_OP_GETC`, consuming each byte. Three consecutive ESCs toggle
-  ownership and arm the tee (arming on takeover rescues a dark screen in
-  one gesture); any other byte resets the count. Only the third ESC of a
-  run is consumed: the first two are data, so a VT100 key sequence's
-  lead-in reaches the program while the serial line owns input. While
-  the HID owns input those bytes are dropped; while the serial line owns
-  input the first data byte is held in the one-byte staging byte and
-  served by the op: `READ` copies it out through that buffer and returns
-  one byte per call (a short read), `GETC` returns it, `POLL` answers 1.
-  The arming gesture's bytes never reach a program.
-- While armed, `WRITE` and `PUTC` go to VIDEO first and then to SERIAL
-  (the caller's descriptor travels on), and a SERIAL failure does not
-  fail the call. `RENDER` returns `-KOS_ENOTSUP` while armed, so
-  `libtui` falls back to its ANSI dirty-run renderer, which the tee
-  carries to both screens; unarmed, RENDER is forwarded unchanged.
-- The limit of polled detection: a program that never calls the
-  console's input ops does not see the gesture.
-- While a program holds the serial port (section 3) the scan reads
-  nothing and the tee's copies are dropped by the serial driver, so the
-  line is the holder's alone; the gesture works again once the hold
-  ends.
-
-The V9958/HID composition forwards RENDER unchanged to VIDEO, preserving one
-application call as one driver-visible transaction. The serial composition
-returns `-KOS_ENOTSUP`; `libtui` remembers that result and uses its ANSI
-dirty-run renderer thereafter.
-
-After the drivers load, the boot prints `console: driver OK` through it.
-
-**Five console paths**, not to be confused:
-
-- the native VIDEO operations: graphics, independent of any text mode;
-- V9958 character output: the terminal renderer, the production console's
-  output;
-- HID character input: the production console's input;
-- the serial console: both directions over SIO, in the serial build;
-- the early console: direct SIO for the banner, panics and failures,
-  independent of every driver.
-
-## 8. IOC-FAT (`drivers/iocfat/`)
-
-The filesystem behind `/fs`: it serves the `FILE` protocol on open files and
-the filesystem-namespace protocol (`FS`) on names, over IOC. See
-`docs/filesystem.md`.
-
-**No media.** A card that is absent, removed or unreadable does not fail the
-driver (that would be a boot failure, and `/system` must stay usable). The
-driver publishes `/fs`, reports the card state once, and answers
-`-KOS_ENODEV` to every operation (`bind`, `stat`, `ns_enum`, `chdir` and the
-FILE protocol). The card state is decided by opening the root **and
-reading it**: the firmware answers the root open from its mount context
-without touching the card, so only the first read proves the card is there.
-`KFS_OP_STAT` on the root proves it the same way.
-
-**Cache and read-ahead.** Reads go through a ring of four consecutive
-blocks in the driver's `DRIVER_IO`: the bulk receive fills it, and each run
-of consecutive blocks reaches the caller in one `copy_out`. A read that
-continues where the previous one ended fills the whole ring (read-ahead),
-unless a change dropped the ring since its last fill (reads between writes,
-as in a copy); any other fills only the blocks it needs. When the firmware
-offers `FS2_READ_RUN` (CAPS flag `1000h`), a fill of several blocks of an
-uncached file is one run: one command, then one 512-byte bulk packet per
-block, received back to back into the ring by `KIOC_OP_COMMAND_READ` (all
-of them, or the error; a failed packet re-syncs the link). Without the
-flag every block is its own `FS2_READ`. Blocks of files opened read-only
-that fit it whole are also kept in a 16 KiB cache (32 blocks) in the
-driver's bulk extent (a larger file is a stream and would only cycle
-through it),
-keyed by the path as opened and the size that open reported; a hit never
-touches the IOC link. Coherence is coarse and safe: an open for writing, a
-write, an unlink, a rename or a stale-media answer drops the whole cache.
-
-## 9. TIMER (`drivers/timer/`)
-
-The monotonic clock.  CTC physical channel 2 - the port the board's
-crossed select wiring answers at `41h`, its IM2 entry `04h`, its trigger
-input 7.3728 MHz - free-runs at 156.25 Hz (the 10 MHz system clock
-through the 256 prescaler, time constant 250) and the driver's interrupt
-handler counts the ticks; it is the first production interrupt source.  The driver publishes `/dev/timer` and serves the
-`TIMER` protocol (class 10):
-
-- `KTIMER_OP_NOW` (0), descriptor-less: `payload[0..3]` of the reply is
-  the current count in 25.6 µs units, little-endian.  The driver reads
-  the tick count, the channel's down-counter and the tick count again,
-  retrying when the tick moved in between, so readings are monotonic;
-  the count wraps after about 30.5 hours and elapsed times are unsigned
-  differences.
-- `KTIMER_OP_INFO` (1), descriptor-less: `payload[0..3]` is counts per
-  10 s (390,625) and `payload[4..7]` counts per tick (250), both
-  little-endian.
-- `KTIMER_OP_EVENT` (2), descriptor-less: `payload[0..3]` is an event
-  period in counts, little-endian; 0 stops the channel.  `arg0` >= 1
-  arms it, `-KOS_EINVAL` without a subscription.  One subscriber at a
-  time (`-KOS_EBUSY`), taken through `KOS_OP_SUBSCRIBE` (which the
-  nucleus issues from `NOTIFY`, `docs/abi.md` section 6.7); the release
-  stops the channel with it.  A stop (period 0) is valid whenever it
-  comes, subscription or not: the unsubscribe and the release both drop
-  the subscription before stopping the channel, so the stop cannot be
-  behind the check for one being in place.  The driver claims `IRQ_CTC3`
-  beside the tick's source, so both handlers live in this driver's
-  window, and its channel-3 event timer is the first device-event
-  source.
-
-The boot segment resets channel 2, writes the shared IM2 vector base
-(`00h`, so channel 2 vectors through page entry `04h`) and programs the
-control word and time constant, from any state (warm reboot).  The
-control word is composed in `hardware.h` from one named constant per
-bit (`KOS_CTC_CTRL_*`), and the mode bit is the one that matters:
-**timer mode** (D6 clear) counts the 10 MHz system clock through the 256
-prescaler, while counter mode (D6 set) counts the channel's CLK/TRG
-input - 7.3728 MHz on channel 2, from the board's 14.7456 MHz
-oscillator's divider.  A control word with D6 set is therefore not a
-slower or faster tick but a different clock: `E5h` with the same 250
-counts interrupts at ~29.5 kHz (189x), and at 1,343 T-states per
-delivery the CPU never leaves the handler.  The handler's whole body
-increments the u32 tick count.
-
-The reading runs with interrupts open - a syscall body gets the
-caller's interrupt state, so the driver saves that state, opens for the
-read and restores it (`timer_io.asm`) - so a rollover cannot put the
-fresh counter beside the stale tick count.  The CTC holds one request,
-so a masked stretch that spans two tick expiries loses one tick (any
-mask longer than 6.4 ms can, depending on where it falls; one longer than
-12.8 ms always does); the longest sections that mask are the IOC
-driver's frame exchange and bulk receive, and a timed copy of a large
-card file matches a stopwatch on the board.
-`platform_irq_quiesce` stops channel 2 if the source is ever seen
-unclaimed, and channel 3 too (a stopped event timer must not keep
-interrupting); `platform_ctc_quiesce_all` stops all four physical
-channels and is what `SYS_REBOOT` uses, because the CTC - not the reset
-vector - remembers a channel that was programmed before the reboot.
-Channel 0 stays free for the SIO0/A baud clock.  The SDK
-wraps the clock as `kos/timer.h` (`docs/sdk.md` section 6.8) and the
-event timer as `kos/event.h` (section 6.9).
-
-**The event timer (channel 3).**  The clock above is its only time
-reference.  The driver keeps an absolute deadline in clock counts and
-adds the period at each one, so deadlines never drift.  Channel 3 covers
-only the final stretch of each period: the tick handler reads the clock
-exactly (the tick count was just incremented and the counter just
-reloaded), and when the next deadline is within 256 counts it loads
-channel 3 once with the counts left - reset, control word and constant,
-so a load starts the channel from any state, the power-on one included.
-Channel 3's handler stops the channel, reads the clock, posts every
-deadline reached and adds the period; for a period shorter than 256
-counts it loads the next stretch itself.  Its clock reading is one tick
-low when a tick expired while it was being entered (the tick's own
-handler has not run yet); channel 3 only expires at or after the
-deadline, so a reading below the deadline is that stale one and is
-lifted by a tick.  Nothing is counted on channel 3: a masked stretch
-makes the post inside it late, never lost, doubled or early, and the next
-deadline is exact again.  The posting (`event_post`) is the last thing
-the handler does, so the delivery that follows it at the interrupt's exit
-is as close to the deadline as the interrupt path allows.
-
-The replay measures it (`tests/test_events.py`): in the run without the
-emulated card peer the driver's own posts sit on the grid - median error
-at or below 1 count, worst 16 - the handler's readings average out to an
-interval sum within 2 counts over 49 periods, and the nucleus's delivery
-costs 8,407 T-states per event, 4.2% of the CPU at 50 Hz: the frame
-build and the hand-off (1,710), the trampoline's entry with its
-argument-block snapshot (2,568) and the restore with the return gate and
-the unwind (4,129).  The handler's own body is outside that figure.  The
-card peer's emulated lane is paced per byte, so on that machine a masked
-stretch can outlast a period and move a delivery's own reading without
-the driver's deadlines moving; the peer harness therefore asserts only
-what survives any masking - no lost or doubled event, every period
-accounted for in `count`/`missed`, deadlines monotonic - and the
-exact-deadline bounds are asserted in the replay without the peer and on
-the board with `beat.exe` and a stopwatch.
-
-The board check is the production store's `/system/beat.exe`
-(`tests/beat/beat.c`): it subscribes at 500 ms, toggles a 440 Hz tone on
-PSG0 at every delivery for ten seconds, prints `count/missed` once a
-second, and silences the tone before it exits.  A steady
-two-steps-per-second beat, a stopwatch on the ten seconds and a `missed`
-of 0 are the check; the PSG is written through `/dev/sound` (one batched
-`sound_write` per delivery) in conventional SN76489 byte order (the
-card reverses the data bits, not the software).  Each line also carries the tick clock's own
-reading (`clock <counts>`), and a second with no delivery at all is marked
-` gap`: a stall then says which half stopped - a running clock under a
-frozen count column is the delivery side, a frozen clock is the tick's.
-`beat run <seconds>` is the same check for
-another length, `beat reboot` warm-reboots after the fifth delivery while
-still subscribed (channel 3 armed, channel 2 ticking; the machine must
-come back to the shell), and `beat ls <dir> <seconds>` runs it while
-enumerating a
-directory - the card traffic the checklist asks for, which the monitor
-cannot supply itself because its `X` run is synchronous, so the program
-generates it.  The simulator cannot stand in for any of this: a
-production replay never shows the program's console output, so the beat
-is the board's to confirm.
-
-## 10. SOUND (`drivers/sound/`)
-
-The Afternoon Blend card: four SN76489 PSGs at `E0h-E3h` (input clock
-3,579,545 Hz) and a DAC at `E4h`, published as `/dev/sound` and serving
-the `SOUND` protocol (class 9, protocol type `SOUND`).  The driver owns
-the card's lifecycle and a batched write.  It keeps no copy of the chips'
-registers, because a program holding the device exclusively may write
-them directly, so one reset routine recovers from any register state:
-
-- **The reset** writes `9Fh BFh DFh FFh` to each PSG (attenuation 15 on
-  all three tone channels and the noise generator) and the DAC's neutral
-  code, `80h`.  It runs at the driver's init, at an exclusive acquire
-  (`KOS_OP_ACQUIRE`), at `KSOUND_OP_RESET` and at the release of an
-  exclusive hold (`KOS_OP_RELEASE`, `arg1` != 0).  An ordinary handle's
-  release changes nothing.
-- `KSOUND_OP_INFO` (0), descriptor-less: `payload[0..23]` is
-  `struct ksound_info` - version 1, the `DIRECT_IO`, `BATCH_WRITE` and
-  `DAC` capability flags, four PSGs at `E0h-E3h` (listed one by one), the
-  DAC at `E4h`, the PSG clock in little-endian 3,579,545 Hz, and zero
-  reserved bytes.
-- `KSOUND_OP_WRITE` (1), descriptor IN, `arg0` = 0, `arg1` = the byte
-  count: a sequence of `{target, value}` pairs, target 0-3 a PSG and 4
-  the DAC, performed in order.  The count must be non-zero and even, and
-  every target one the card has; otherwise the call is `-KOS_EINVAL`
-  **before any write**, because the driver validates the whole sequence,
-  chunk by chunk, before the first `OUT`.  It returns the bytes consumed.
-  The pairs pass through a 64-byte `DRIVER_IO` buffer, 32 pairs per
-  `copy_in`, and the write loop is assembly.
-- `KSOUND_OP_RESET` (2), descriptor-less: the reset.
-- `KOS_OP_ACQUIRE` takes the exclusive hold and resets the card; a second
-  hold is `-KOS_EBUSY`.  WRITE and RESET are served on any handle.
-- The exclusive holder reads the ports from `KSOUND_OP_INFO` and writes
-  them directly (`sound_out` in the SDK); the hold's release resets the
-  card, so the next program never inherits a sounding PSG.
-
-The endpoint declares `"release": true` and no events or interrupt.  The
-SN76489 bytes are conventional (a latch byte followed by its data byte);
-the card reverses the data bits itself.  `sound_io.asm` is the only file
-that touches `E0h-E4h`; `sound_proto.c` holds the dispatch, the INFO
-record and the lifecycle.  Timing is the program's: a write happens when
-it is sent, and the timer's events pace a music program.  The SDK
-(`kos/sound.h`, `docs/sdk.md` section 6.11) splits a sequence longer than
-one descriptor and checks the name's protocol type.
-
-## 11. JOY (`drivers/joy/`)
-
-The board's two controller latches, published as `/dev/input/joy/0`
-(object 0) and `/dev/input/joy/1` (object 1), both on one endpoint
-(class 12, protocol type `JOY`).  The IO controller decodes each USB pad
-(a Logitech F310 in DirectInput mode) into a ColecoVision controller
-byte and shifts it into a pair of 74AHC595 latches; pad 0 is the first
-pad mounted.  The Z80 reads them with `IN` in `E0h-FFh`.  The IO
-board's U6 74HC138 wires only A0 (A1 and A2 are tied low), so an even
-port selects pad 0 and an odd port pad 1: `FCh` is pad 0 and `FFh`
-pad 1.  The block's writes are the sound card's (section 10), so the
-two drivers share the block by direction.
-
-- The byte is delivered exactly as the controller set it, active low: D0
-  up, D1 right, D2 down, D3 left, D6 fire (A or B), D5:D4 high, D7 low.
-  An idle pad and an absent pad both read `7Fh`.  X, Y, Back and Start,
-  and a USB keyboard's digits on pad 0, put a ColecoVision keypad code in
-  D3:D0 that replaces the directions while held.  The driver does no
-  decoding; the readings are the SDK's (`kos/joy.h`, `docs/sdk.md`
-  section 6.13).
-- `KJOY_OP_READ` (0), descriptor-less: `arg0` = the pad, 0 or 1 (else
-  `-KOS_EINVAL`).  One `IN` from the pad's port into `payload[0]`;
-  returns 0.  A dispatch does not see the handle's object, so the call
-  names the pad.
-- `KJOY_OP_INFO` (1), descriptor-less: `payload[0]` is the pad count (2)
-  and `payload[1 + n]` pad n's port, listed one by one (`FCh`, `FFh`).
-  A program that reads every frame reads the port itself (`joy_read`):
-  a latch read changes nothing, so no hold is needed.
-- Both operations write only the payload bytes they define.
-
-The driver owns the two latch read ports and nothing else.  It has no
-init, no state, no release notification (so an exclusive bind is
-`-KOS_ENOTSUP`) and no event source.  `joy_io.asm` is the whole driver,
-hot: the dispatch and its one `IN`.  The board ignores the ColecoVision
-keypad/joystick mode select (`OUT 80h`, `OUT C0h`); the controller
-merges both readings into D3:D0, and a program chooses the reading.
-The board check is the production store's `/system/joy.exe`: each pad's
-byte and its bits whenever it changes, until a key.
-
-## 12. The `/dev` publication table
-
-A driver manifest lists its publications: the name below `/dev`
-(`"/serial/0"`), the protocol type, the serving endpoint and the object
-identity. The packer resolves the endpoint and refuses a name that is the
-root itself, a name too long for the 16-byte record, a duplicate, an
-unknown class, more than 12 publications in one manifest, or a set whose
-publications and grouping rows exceed the nucleus table's 16 rows. The
-production set fills thirteen: ten publications and the `/dev/input`,
-`/dev/input/joy` and `/dev/serial` grouping rows. Grouping
-names (`/dev/input`, `/dev/input/joy`, `/dev/serial`) are never published: the DEVICE
-provider derives them from the names it installs. The loader checks each
-row (name shape, type in range, a non-zero endpoint) and installs it.
-
-From a program:
-
-```c
-unsigned char type;
-int handle = bind("/dev/serial/0", 0, &type);   /* type = SERIAL */
-call(handle, op, &req);
-unbind(handle);
+| `KIOC_OP_COMMAND_READ` | 6 | direct form only: E = type, D = DATA length (0-20), HL = the request block holding the DATA, the capacity word and the receive address | the bulk length, 0 when the reply admitted no bulk phase; the READY is refused (`-KOS_EINVAL`, the link recovers before the next command) unless it admits at most the capacity and echoes the request's DATA 2-5 (the FS2 offset) at its DATA 4-7, all checked before the first payload byte is stored |
+| `KIOC_OP_RT_CLOCK` | 7 | DE = rate in Hz, 0 stops; L = lane gap µs, H = guard µs (0 for the defaults) | 0; `-KOS_EINVAL` without the `/dev/rtclock` hold or for a rate the controller refuses, `-KOS_ENOTSUP` for firmware without the RT clock |
+
+#### The IOC as a transport
+
+The IOC driver exists below the filesystem and input protocols. It carries commands, replies and bulk bytes across the CPU-to-controller link; it does not understand directory names, a file's logical cursor or a keyboard's text semantics. Those belong to the services that use the transport. The two synchronous SIO lanes make a distinction between the small command exchange and the larger byte transfer it may authorize. Command framing, sequencing and CRC checks establish that the reply belongs to the exchange that was initiated. They do not establish that an arbitrary service command succeeded.
+
+Preserving synchronization is part of the normal operation. Resetting a channel or unnecessarily re-entering receive synchronization during an otherwise valid transaction can lose its established character boundary. A transport fault is different: the driver abandons the outstanding admission and recovers the link before starting a fresh exchange. The application does not need to reconstruct SIO state itself.
+
+#### READY/DONE is an admission protocol
+
+A bulk transaction has a lifetime that extends beyond the first command reply. It begins only when the request class permits it and the validated READY fields admit a specific direction, length and transfer identity. A reply merely resembling a READY in size is not enough. Otherwise an ordinary eight-byte semantic reply could leave the transport expecting a data phase that the controller never intended.
+
+```mermaid
+flowchart TB
+    Idle["IDLE"] --> Command["Send command and validate matching reply"]
+    Command -->|Ordinary reply| Idle
+    Command -->|Valid READY| Ready["Bulk phase admitted<br/>Transfer id, direction and length checked"]
+    Ready -->|Read| Read["Receive admitted data"]
+    Read -->|Complete| Idle
+    Ready -->|Write| Write["Send admitted data"]
+    Write --> Done["Wait for matching DONE"]
+    Done -->|Confirmed success| Idle
+    Command -.->|Malformed frame, mismatch or timeout| Clear
+    Read -.->|Transfer failure or timeout| Clear
+    Write -.->|Transfer failure or timeout| Clear
+    Done -.->|Malformed frame, mismatch or timeout| Clear
+    Clear["Release lane and clear admission"] --> Recovery["RECOVERY"]
+    Recovery -->|Link recovered, fresh command| Command
 ```
 
-A grouping name enumerates but refuses to bind (`-KOS_EISDIR`). Names are
-matched case-insensitively.
+The receiving buffer must be admitted before the first bulk byte is stored. COMMAND_READ is useful to a provider client that can name a receive block in the shared driver state, because the command and bounded data reception can then be one operation from that client's perspective. Capacity, direction and the echoed offset identify the data expected by the consumer; accepting bytes for a different file position would corrupt an apparently successful read.
 
-## 13. Interrupts
+Sending all the bytes of a write is not the same as having the controller accept them. A matching successful DONE is required. This distinction propagates upward to IOC-FAT's write result and cache policy. When a transfer fails, a stale READY or mismatched DONE must not be reused by the next call. Recovery restores transport state; it does not roll back a provider operation or prove that bytes already received had no effect.
 
-A driver claims a logical source through `irq_claim` in its boot bundle
-and supplies a handler; the executive opens the driver's window around it
-and owns the final `RETI` (architecture 4.5). The timer driver is the one
-production driver-owned source: CTC channel 2's 156.25 Hz tick, claimed
-by the `timer` image's init, with the handler in its hot segment. SIO is
-polled, IOC and HID poll the same lanes, and the V9958 is register-driven.
-The IPC acceptance image's `irqx` test driver covers the development
-path against CTC channel 0. The production CTC code
-(`kernel/irq/ctc.c`) is `platform_irq_quiesce()`, which also stops
-channel 2, plus `platform_ctc_quiesce_all()` for the reboot path.
+KonaOS requires the reply-grant IOC firmware or matching MAME build.
+Command request STATUS `80h` asks the controller to hold reply clocks
+until the host is ready. The driver waits for a `/DCDB` offer with the
+caller's interrupt policy, then masks IRQs, asserts `/RTSB` with TX off,
+waits for `/DCDB` to drop and releases RTS. This prevents a timer ISR
+from filling the three-byte FIFO before the marker is read. The short ACK
+and byte waits are bounded. Older hosts can still send STATUS zero to
+the updated controller. There is no automatic retry in legacy mode.
 
-## 14. Placement
+The command and bulk loops also coexist with asynchronous hardware activity. Some port sequences must be protected from maskable IRQ interference, but NMI is not disabled by DI. The real-time clock and transport therefore have an explicit coexistence requirement; timing-sensitive data movement must respect the real-time path rather than assume that disabling maskable interrupts makes every interval uninterrupted. See the [audio chapter](snd-sdk.md) for the foreground and NMI split.
 
-A driver's hot segment and `DRIVER_IO` data live in bank 6 `6000h-DFFFh`
-(the `DRIVER_IO` part in `8000h-BFFFh`), its boot code, bulk data and
-mapped data in `0100h-5FFFh` (the mapped data in `0100h-1FFFh`). Nothing
-a driver owns enters common memory or bank 7.
+### Keyboard
 
-**The bulk-map span** (architecture 5.2) is how a driver reads its mapped
-segment on the hot path. `bulk_map()` sets the latch's bank field to 6,
-so `0000h-1FFFh` shows bank 6's first 8 KiB and the segment is read and
-written at its linked address; `bulk_unmap()` restores the caller's bank
-field. Inside a span:
+The keyboard ring buffers bytes, including control and VT100 sequences. The driver first serves available bytes. When the controller signals pending input, it requests only what it has room to retain because the controller dequeues the bytes it sends. An empty or failed fetch backs off so a dead link cannot monopolize console polling.
 
-- the request frame and every caller buffer are out of reach (a syscall's
-  frame lives in the caller window); copy what the operation needs into
-  locals or the hot tier before `bulk_map`;
-- `call`, `copy_in`, `copy_out`, `bulk_read` and `bulk_write` answer
-  `-KOS_EBUSY`, `event_post` ignores the post, and a second `bulk_map`
-  answers `-KOS_EBUSY`;
-- an interrupt returns to the span; its handler runs as anywhere else and
-  cannot open a span of its own (`bulk_map` refuses in a handler).
+| op | number | registers and buffer | result |
+|---|---|---|---|
+| `KHID_OP_READ_TEXT` | 0 | OUT buffer, its length the maximum | bytes transferred (0 when empty) |
+| `KHID_OP_POLL` | 1 | — | 1 when a byte is buffered |
+| `KHID_OP_GETC` | 2 | — | byte, or `-KOS_EAGAIN` |
+| `KHID_OP_READY` | 3 | — | 1 when the initialization probe retained the IOC dependency |
 
-A dispatch that returns with a span open is closed by the endpoint return
-path and counted in the fixed-data word `ipc_bulk_faults`, a driver fault
-that the IPC acceptance replay pins at its one deliberate case.
-`tools/mapcheck.py` fails the build if a driver symbol links into the
-nucleus image, and `--production` rejects every acceptance-only symbol.
+#### Input buffering and polling policy
 
-## 15. Device takeovers and state restoration
+Input arrives independently of the process that eventually consumes it. The keyboard driver's ring decouples controller fetches from individual application reads, so an interactive client can poll or ask for a bounded string without requiring a new controller exchange for every byte. Because a controller fetch consumes input, the driver's available ring capacity constrains the request. Fetching more than the available space would lose bytes before a caller could read them.
 
-The Z80 cannot stop a program from writing to ports, so a driver's protocol
-is not a fence: a program that wants to reprogram a device directly has to
-ask for it, and the driver has to be told when the program is gone. Three
-layers, in the order they catch a program:
+A lack of input is ordinary, not exceptional. A busy polling application also needs bounded behavior when a controller is absent or the link is degraded. Backoff separates the absence of useful input from continuously repeating an expensive failed transaction. The console and direct input clients use the same typed service vocabulary rather than each interpreting the transport's signaling independently.
 
-1. **Release notification.** A driver whose manifest declares
-   `"release": true` (`formats/include/mod.h`'s `MOD_EP_RELEASE`) is told
-   when a handle on one of its objects goes away, explicitly with
-   `unbind` or implicitly when the process exits: the nucleus calls the
-   endpoint with `KOS_OP_RELEASE`, `arg0` = the object and `arg1` = 1 when
-   the handle was the exclusive one. The result is ignored and an endpoint
-   without the declaration costs nothing.
-2. **The exclusive handle.** `KOS_BIND_EXCLUSIVE` asks for a takeover:
-   the nucleus calls `KOS_OP_ACQUIRE` first, and the driver answers 0 or
-   `-KOS_EBUSY` while another handle holds the object. **The contract:** a
-   program writes a device's ports, or reprograms it beyond its protocol,
-   only while it holds that device's exclusive handle — an ordinary bind
-   is not permission to touch the hardware behind the driver. A device
-   whose driver declares no release notification answers `-KOS_ENOTSUP`,
-   because such a driver has nothing to restore. Reading the controller
-   latches is not a takeover: a read changes nothing, so `joy_read` reads
-   them on an ordinary handle (section 11).
-3. **The console reset.** A program that wrote the ports with no handle at
-   all left the driver no way to know. The kernel's boot launcher runs
-   `KCONSOLE_OP_RESET` before every start of the boot program, so a
-   take-over that nothing else caught cannot reach the next program's
-   screen or input queue; and a warm reboot (`docs/abi.md` section 5.5)
-   re-runs every driver's bring-up from any device state.
+### Mouse
 
-What each driver does with a release:
+Motion is relative. Each successful report consumes accumulated controller motion and includes held buttons and press edges. The application or SDK tracks position, scaling and clipping. Keyboard buffering and mouse backoff have independent state.
 
-| device | held | released |
-|---|---|---|
-| `/dev/video` (`v9958`) | the console's output is dropped and counted; the driver touches no VDP register | the full display init runs again: mode registers, wait, palette, clear, cursor home |
-| `/dev/serial/0` (`sio`) | GETC is `-KOS_EAGAIN`, POLL and READ 0, PUTC and WRITE are dropped and counted; the driver touches no SIO0/B port | the channel's setup is rewritten (WR4, WR3, WR5 with RTS, WR1) and the receiver drained |
-| `/dev/console` (composition) | — (no exclusive form) | `KCONSOLE_OP_RESET`: terminal defaults, the display init, clear, cursor home, input queue drained |
+| op | number | registers and buffer | result |
+|---|---|---|---|
+| `KMOUSE_OP_READ` | 0 | OUT buffer of at least 9 bytes | 0, the 9-byte report in the buffer |
 
-`KVIDEO_OP_RESET` (3) runs the same display init at any time, and
-`KCONSOLE_OP_RESET` (5) is the console's reset; the launcher uses the
-ordinary console path, and the serial console resets only its own parser
-because the video driver is not in its build.
+### V9958 terminal and direct graphics
 
-Because no peripheral receives a hardware reset on a warm reboot, every
-boot init programs its device from any state rather than from power-on
-defaults, and a device a program reconfigured is rebuilt from the driver's
-own constants.
+The foreground [terminal](sdk.md#foreground-presentation) draws through libgfx. VIDEO owns hardware initialization, exclusive rights, IRQ release and the display generation. The old terminal byte, character, record, information and pointer operation numbers remain unavailable.
 
-## 16. Tests
+| op | number | registers and buffer | result |
+|---|---|---|---|
+| `KVIDEO_OP_SEND` | 0 | E = the VIDEO operation; IN buffer for the five streaming ones | 0 or negative |
+| `KVIDEO_OP_RESET` | 3 | — | 0, or `-KOS_ENODEV` |
+| `KVIDEO_OP_DIRECT_INFO` | 6 | OUT buffer: a `struct kvideo_direct_info`; only to the exclusive holder | 0, or `-KOS_EBUSY` |
+| `KVIDEO_OP_EPOCH` | 8 | — | display generation or `-KOS_EIO` |
 
-| test | covers |
-|---|---|
-| `tests/test_driver_images.py`, `tests/test_mod.py` | the image format, the plan, endpoint numbering, dependencies, publications, the loader's bounds |
-| `tests/test_ioc.py` | the IOC constants, the packed driver container and the driver's lane discipline |
-| `tests/test_hid.py` | the HID contract, the packed driver container and the driver's fetch discipline |
-| `tests/test_mouse.py` | the MOUSE vocabulary and manifest, and the production replay of `/system/mouse.exe stage`: deltas, clamping, wheel, the press latch, a controller without the command and the backoff; the pointer's sprite table (layout, D8h rule, scroll re-placement, sprites on while it is shown, the hold refusal, the resets) |
-| `tests/test_v9958.py` | the VIDEO contract, the font pipeline and the driver's reset and register discipline |
-| `tests/test_console_acceptance.py` | the production image: load order, the IOC-FAT lane, and a scripted monitor session over the HID and V9958 lanes |
-| `tests/test_console_serial.py` | the serial console build, and the missing-image boot failure |
-| `tests/test_timer.py` | the TIMER contract and the production replay: the tick stream with the emulated CTC, interrupt cost, and IOC transfers under the timer |
-| `tests/test_joy.py` | the JOY contract and manifest, the SDK's two readings compiled for the host over every latch byte against the IO controller's tables, and the production replay of `/system/joy.exe stage`: both pads through `joy_read` and `joy_read_call` with the latches scripted, INFO, the refusals and the ports read |
-| `tests/test_sound.py` | the SOUND contract and the production replay: INFO, batched writes, validation before any OUT, a sequence longer than one descriptor, the exclusive lifecycle, direct I/O and the resets |
-| `tests/test_serial.py` | the serial hold on the production image, with the rescue path armed and every SIO0/B access logged: INFO, the one hold, the held answers on the program's handle and the console's scan and tee with no driver port access, the drop count, direct I/O, and the restore and drain at `serial_release` and at exit |
+#### Drawing and preservation
 
-The simulator covers control flow and register-level behaviour. Serial
-timing, IOC lane timing, interrupt acknowledgement and real USB keyboards
-are checked on the board (`docs/boot.md` section 8).
+Only the exclusive drawing channel can obtain direct graphics information or register for frame interrupts. Clients must finish all CPU transfers, hide transient sprites and stop asynchronous drawing before a guarded yield. Use the supported bitmap mode with hardware WAIT enabled. A program enabling frame interrupts must select status 0 for acknowledgment and mask changes to the two-byte control latch. The provider turns off frame interrupts under a protected register pair before dropping the claim. It waits for command completion on a healthy yield. A stalled engine can block indefinitely.
+
+A [lifetime guard](vfs.md#from-bind-to-exit) keeps a quiescent bitmap intact across a gap in drawing ownership. While preserved, VIDEO rejects ordinary mutations. After reacquiring drawing rights a client checks the generation and its independent session identity before trusting any pixels. A current or former subscription in the same hold forces destructive cleanup on yield. Ordinary drawing close, exit with live drawing rights, and abandonment of the final guard while yielded restore a clean display and advance the generation. An uncertain IRQ release or generation overflow prevents new acquisitions until reboot.
+
+
+#### A terminal implemented on graphics hardware
+
+The terminal is not a hardware character generator exposed directly to applications. It uses the V9958 bitmap and command facilities to present a character-cell interface. Character bytes are interpreted as printable glyphs or controls, and the renderer turns cells into packed VRAM pixels. A six-pixel-wide glyph in the 512-column four-bit mode occupies three whole bytes per scanline. Font and expansion data can therefore generate the cell's packed bytes without reading neighbouring pixels back from VRAM. Runs of glyphs amortize video-address setup across several cells.
+
+Scrolling is a particularly important example of hardware-aware policy. Instead of copying every visible row upward whenever a line is added, a circular bitmap can change the display origin. The renderer clears newly exposed rows and uses the VDP for the areas that must retain their position. Logical terminal coordinates and the physical scanline at which a cell resides are consequently distinct. Cursor and pointer placement must account for the origin; sprites allow those indicators to be moved without reconstructing all the pixels beneath them.
+
+The SDK validates an entire semantic stream before changing cells. It renders TEXT, INVERT, SCROLL and final STATE records locally. Serial output and mirrored sessions require ANSI instead. A fresh root resets the ordinary device before its first direct command wait, then acquires separate guard and drawing rights. A healthy invited child skips reset and restores local mode metadata only after independently validating the preserved session.
+
+### Console composition
+
+The SDK selects standard input and output separately. A local console uses INPUT for typed keyboard service and VIDEO for display. SERIAL retains the rescue gesture prefix, held byte, owner and sticky tee across processes. The foreground scanner and renderer implement policy. Serial-only presentation needs just SERIAL. See [foreground presentation](sdk.md#foreground-presentation) for launch and retirement.
+
+### Controller ports, timers and sound
+
+JOY publishes two objects served by one endpoint, an assembly handler that takes the registers directly. READ (E = the pad) returns the selected controller's active-low byte in reply E; INFO returns the pad count and the two ports in the reply words. The SDK decodes directions, buttons or keypad states; an idle byte can also indicate an absent pad.
+
+The CTC timer exposes NOW (0), INFO (1) and EVENT (2). NOW combines a tick count and down-counter, retrying if a tick changed between readings, and returns the count in reply DE (low) and BC (high). INFO writes the units needed for conversion to an 8-byte OUT buffer. EVENT programs a subscribed event period from DE (low) and HL (high), with zero stopping it. Applications that need elapsed time use unsigned differences and account for counter wrap. A notification may cover several periods.
+
+SOUND INFO writes the available backend and ports to an OUT buffer. WRITE consumes the IN buffer's target/value pairs in order and RESET requests hardware initialization. A direct holder uses the reported capabilities to choose PSG output or the DAC. Releasing exclusive ownership invokes device reset. A batch refusal after output and the player's own cached register values have separate consequences. See [audio sessions](snd-sdk.md) for foreground and tick ownership.
+
+#### Timer notifications and real-time sample deadlines
+
+The TIMER service reports elapsed time through a stable interpretation of the CTC counter and its accumulated ticks. Reading a down-counter independently of the associated tick count would be ambiguous if the counter wrapped between observations; the service uses a consistent observation before reporting NOW. A subscriber can request notifications, but a delivered event can represent multiple elapsed periods. A program that advances animation or musical time should distinguish elapsed time from the count of callback invocations.
+
+SOUND has a different need: it must communicate register updates to a finite set of physical sound sources, often at regular musical ticks. The provider handles capabilities, ownership and reset, while the sound SDK interprets songs or manual notes. A batch amortizes service overhead and preserves the ordering of output operations. Direct output is available to an exclusive holder where its capabilities permit it. PCM sample output has tighter deadlines than deferred events can provide; the IOC real-time clock and common-resident NMI path meet those deadlines without adding a general scheduler. The [audio architecture](snd-sdk.md) explains the buffering and ownership consequences.
+
+### Storage provider
+
+IOC-FAT translates FILE cursor operations and FS namespace requests into controller commands. Cached block and path entries persist across individual calls. A bulk READY authorizes movement of bytes, while a matching write completion establishes the transport result. Provider-level position, short counts and errors are reported back through FILE. See the [filesystem protocol tables](filesystem.md#transfer-semantics).
+
+## Driver state and cache storage
+
+Each driver has a prepared CODE view and a declared set of canonical DATA dependencies. The primary object holds persistent driver state, including the display provider's ownership and interrupt state. The IOCFAT listing memo lives in the extension object and requires the second DATA view. Both objects can remain active while a nested call selects another CODE group. The transport can return a pointer into its canonical DATA object. Its bytes remain usable while that object is visible and the transport has not reused the reply buffer.
+
+IOCFAT owns a cache extent of 32 × 512-byte blocks and 8 × 128-byte path records, reached through preserving block copies. The foreground application owns glyph and expansion storage. [Memory](memory.md) describes DAT apertures and the private copy stack.
+
+## Initialization, dispatch and release
+
+Reset gives the driver objects their linked backing. The recovery loader installs [binding metadata](module-format.md) and invokes initialization. Foreground calls prepare all required DATA before they publish a call owner or enter CODE. The outer call uses the fixed driver stack. Nested calls keep the active stack and restore the predecessor mappings when they return. Calls on a driver-private DATA stack may reuse required DATA that is already mapped. Admission refuses any required DATA change while that stack is live.
+
+An IRQ forces its own prepared handler mapping on the ISR stack. It restores the interrupted map and mirror state without consuming foreground activation records. NMI keeps the interrupted mappings. Applications continue to bind typed endpoints and make synchronous channel calls.
+
+### Taking over a shared peripheral
+
+Exclusive binding is useful when a sequence of operations must be performed without a second client changing the device state. VIDEO, SOUND and SERIAL are examples. The normal provider interface remains the place to acquire ownership and negotiate the direct access information; a raw port address alone does not establish a session.
+
+For example, a picture viewer acquires VIDEO, selects its mode and uploads pixels directly. The console no longer controls the display while the viewer is using it. On exit the handle release gives the VIDEO driver an opportunity to restore a blank hardware baseline. A sound player similarly acquires SOUND, sets up the output state and releases it when finished, allowing the provider to reset the hardware. A direct serial holder needs exclusive access because a rescue polling path consuming input concurrently could destroy its receive protocol.
+
+Process-owned handles make these operations part of ordinary process teardown. This is useful when a child exits with an outstanding device claim, but release is not a transaction that undoes every byte sent to hardware. Clients should finish their own pending operations, stop any active producer or clock that depends on them, and handle errors before relinquishing ownership.
+
+## Restrictions during dispatch
+
+Driver-reachable nucleus code/data stays fixed/common. Driver private stacks obey the residency policy's remap checks. A single active borrow must be retired before unrelated remaps. NMI code does not remap or depend on these foreground windows.
+
+These constraints have different checks and consequences. [`mapcheck.py`](../tools/mapcheck.py) checks driver-reachable nucleus residency and declared private-stack placement against the [residency policy](../config/residency.json). It does not prove every runtime pointer or stack use safe: replacing the page that holds live code, data or a stack can make execution use unrelated bytes rather than return an error.
+
+The [native borrow service](../kernel/ipc/ipc_call.asm) refuses to replace an outer request's loan. Only the owning request may replace or release its loan, and release runs in foreground provider context. Stop using the address as soon as the loan ends. NMI handlers must preserve the foreground mapping throughout a transition.
+
+Direct port users retain a live exclusive handle and obey the reported backend/port capabilities. VDP command completion and two-byte port sequences have distinct wait/IFF contracts; a submitted command is not necessarily complete. Sound batches can partially OUT before refusal. Timer deadline comparisons rely on half-range arithmetic and sufficiently frequent observations.
+
+## Device and transport failures
+
+A call can fail after provider output; carried structural refusals and negative signed results differ. Borrow release checks the active request depth. Its foreground precondition keeps an IRQ from altering the interrupted request's loan. Driver boot or init failure can retain pages/metadata and is fatal for required drivers.
+
+Limits that callers must account for include 16-bit driver-span addition wrap, IOC pre-copy staging bounds that remain caller obligations, IOCFAT seek overflow, timer half-range assumptions and HID initialization that latches availability failure. [Audio](snd-sdk.md) and [graphics](gfx-sdk.md) describe further direct-path cleanup/partial-effect limits.
+
+## Driver budgets
+
+Prepared CODE groups, canonical state and dedicated cache pages have [linked capacity limits](memory.md#linked-budgets). Request slots, nesting, staging and provider caches have their own limits. Accepted timing evidence applies only to its named path/configuration. MAME and source review do not prove peripheral wiring, real IRQ/NMI timing or analog output.
+
+## Implementation locator
+
+[Channel call and copies](../kernel/ipc/ipc_call.asm) · [Bulk, borrow and setup](../kernel/ipc/ipc.c) · [IRQ shim](../kernel/ipc/ipc_asm.asm) · [Loader](../kernel/driver/driver_loader.c) · [Driver API](../drivers/include/driver.h) · [IOC](../drivers/ioc/ioc_proto.c) · [HID](../drivers/hid/hid.c) · [VIDEO](../drivers/v9958/v9958_proto.c) · [Foreground terminal](../user/sdk/con/terminal.c) · [IOCFAT](../drivers/iocfat/iocfat.c) · [TIMER](../drivers/timer/timer_proto.c) · [SOUND](../drivers/sound/sound_proto.c) · [SIO](../drivers/sio/sio_proto.c) · [JOY](../drivers/joy/joy_io.asm)
+
+## Further reading
+
+[Architecture](architecture.md) · [Memory](memory.md) · [Driver images](module-format.md) · [VFS](vfs.md) · [Graphics](gfx-sdk.md) · [Audio](snd-sdk.md) · [TUI](tui-sdk.md)

@@ -2,11 +2,13 @@
 """Host-side tests for the ROM image packer and layout contract.
 
 Unit tests build synthetic Intel HEX / map inputs; integration tests check
-the real build artifacts under build/ when present (created by `make`).
+the required artifacts under build/ (created by `make`).
 Run with: make test
 """
 
+import hashlib
 import json
+from pathlib import Path
 import os
 import sys
 import tempfile
@@ -17,8 +19,10 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 
 import ihx  # noqa: E402
-import mapcheck  # noqa: E402
 import pack_image  # noqa: E402
+
+BUILD = Path(ROOT) / "build"
+MEMORY = str(Path(ROOT) / "platform/zephyr80/private/memory.inc")
 
 
 def ihx_record(addr, data, rectype=0x00):
@@ -36,64 +40,74 @@ def make_ihx(segments, eof=True):
     return "\n".join(lines) + "\n"
 
 
+class TestCommonSymbolLedger(unittest.TestCase):
+    def test_object_boundaries_prefixes_and_aliases_count_each_byte_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            first = os.path.join(tmp, "first.rel")
+            second = os.path.join(tmp, "second.rel")
+            with open(first, "w") as handle:
+                handle.write("A _COMMON size 8 flags 0 addr 0\n"
+                             "S entry Def00000002\n"
+                             "S alias Def00000002\n"
+                             "S end Def00000008\n"
+                             "A _COMMON_DATA size 4 flags 0 addr 0\n"
+                             "S state Def00000000\n")
+            with open(second, "w") as handle:
+                handle.write("A _COMMON size 3 flags 0 addr 0\n")
+            text = ("0000E000 s__COMMON\n0000000B l__COMMON\n"
+                    "0000E00B s__COMMON_DATA\n00000004 l__COMMON_DATA\n"
+                    + first + " [ first ]\n" + second + " [ second ]\n")
+            rows = pack_image.common_symbol_ledger(text)
+            self.assertEqual(sum(row["bytes"] for row in rows), 15)
+            linked_relative = pack_image.common_symbol_ledger(text.replace(tmp + os.sep, ""),
+                                                              object_directory=Path(tmp))
+            self.assertEqual([r | {"object": Path(r["object"]).name} for r in rows], linked_relative)
+            self.assertEqual([(r["address"], r["bytes"], r["symbols"])
+                              for r in rows],
+                             [(0xE000, 2, []), (0xE002, 6, ["alias", "entry"]),
+                              (0xE008, 0, ["end"]), (0xE00B, 4, ["state"]),
+                              (0xE008, 3, [])])
+            with self.assertRaisesRegex(ihx.LayoutError, "sizes disagree"):
+                pack_image.common_symbol_ledger(text.replace(
+                    "0000000B l__COMMON", "0000000C l__COMMON"))
+
+
 class MinimalImageCase:
-    """A synthetic, contract-compliant image."""
+    """A minimal checked image with distinct CODE backing at one logical address."""
+    def __init__(self):
+        self.ihx = make_ihx([(0, [0xF3]), (0x30, [0xC3, 0xF0, 0xE0]),
+                             (0x2000, [0xC9]), (0x6000, [0x42]),
+                             (0xE0F0, [0xC9]), (0xFDFF, [0x30, 0xE1])])
+        self.ihx = self.ihx.replace(':00000001FF',
+            ihx_record(0, [0, 1], 4) + '\n' + ihx_record(0x6000, [0x43]) + '\n:00000001FF')
+        self.map_text = ('00000030 _kos_rst30_vector\n00000033 _kos_rst30_end\n'
+                         '0000E0F0 kos_syscall_entry\n0000FD00 irq_vector_page\n'
+                         '0000FE00 irq_vector_guard\n0000E130 irq_ff_unexpected\n')
+        self.store = b'KRFS' + bytes(12)
 
-    def __init__(self, rst30_target=0xE0F0):
-        self.rst30_target = rst30_target
-        reset = [0xF3] + [0x00] * 5 + [0xC3, 0x00, 0xE0]  # di; ...; jp 0xE000
-        # The kernel body is cold-half code under revision 13; the fixed
-        # core carries the gates.
-        kernel = [0xC3, 0x30, 0x60]  # jp 0x6030
-        common = [0xC9]  # ret
-        irq_target = 0xE130
-        stub = [0xC3, rst30_target & 0xFF, (rst30_target >> 8) & 0xFF]
-        # ROM-access transition block: trampoline OUT (00h),A at EE00h-2,
-        # then the mirrored stub (LDIR / EX AF,AF' / OUT / JP).
-        trampoline = [0xD3, 0x00]
-        rom_stub = [0xED, 0xB0, 0x08, 0xD3, 0x00, 0xC3, 0xF0, 0xE0]
-        self.rom_stub = bytes(rom_stub)
-        self.ihx = make_ihx(
-            [
-                (0x0000, reset),
-                (0x0030, stub),
-                (0x2000, [0xC9]),   # fixed-core padding byte
-                (0x6000, kernel),
-                (0xE000, common),
-                (0xEEFE, trampoline),
-                (0xEF00, rom_stub),
-                (0xFDFF, [irq_target & 0xFF, irq_target >> 8]),
-            ]
-        )
-        self.map_text = "\n".join(
-            [
-                "     00000000  _reset                            reset",
-                "     00000026  _reset_end                        reset",
-                "     00000030  _kos_rst30_vector                 page_zero",
-                "     00000033  _kos_rst30_end                    page_zero",
-                "     0000E000  _boot_common_entry               start",
-                "     0000E010  _early_console_init              early_console",
-                "     0000E020  _early_console_putc              early_console",
-                "     0000E030  _early_console_puts              early_console",
-                "     0000E040  _panic                           panic",
-                "     0000E0F0  kos_syscall_entry                syscall_entry",
-                "     0000E110  irq_ctc0_stub                   irq_entry",
-                "     0000E130  irq_ff_unexpected               irq_entry",
-                "     0000E140  irq_common_entry                irq_entry",
-                "     0000E1A0  _irq_arch_init                  platform_irq",
-                "     0000FD00  irq_vector_page                 irq_vectors",
-                "     0000FE00  irq_vector_guard                irq_vectors",
-                "     00006000  _kernel_main                     main",
-                "     00002100  kos_syscall_dispatch             syscall_entry",
-                "     00002200  _irq_dispatch                    irq",
-                "     0000EEFE  rom_access_trampoline            rom_access",
-                "     0000EF00  rom_access_sync                  rom_access",
-                "     0000EF08  rom_access_sync_end              rom_access",
-            ]
-        )
+        self.placement = {
+            "format": "kos-kernel-check/1",
+            "areas": {"reset": [0, 0x33, "reset", "code"],
+                      "core": [0x2000, 1, "core", "code"],
+                      "policy": [0x6000, 1, "policy", "code"],
+                      "manager": [0x16000, 1, "manager", "code"],
+                      "common": [0xE0F0, 1, "common", "code"],
+                      "vectors": [0xFDFF, 2, "common", "const"]},
+            "rom_load": {name: {"slots": [slot], "pages": [page]}
+                         for name, slot, page in (("reset", 0, 0), ("core", 1, 1),
+                                                  ("policy", 3, 0x2C), ("manager", 3, 0x2E),
+                                                  ("common", 7, 7))},
+        }
 
-    def pack(self):
-        return pack_image.pack(self.ihx, self.map_text, None)
+    def pack(self, stream=None, *, refresh=True):
+        if refresh:
+            self.placement["artifacts"] = {
+                name: hashlib.sha256(value.encode()).hexdigest()
+                for name, value in (("konaos.ihx", self.ihx), ("konaos.map", self.map_text))
+            }
+        return pack_image.pack(self.ihx, self.map_text,
+                               self.store if stream is None else stream,
+                               MEMORY, placement=self.placement)[0]
 
 
 class TestSyntheticPacking(unittest.TestCase):
@@ -101,403 +115,186 @@ class TestSyntheticPacking(unittest.TestCase):
         self.case = MinimalImageCase()
 
     def test_exact_image_size(self):
-        image = self.case.pack()
-        self.assertEqual(len(image), 0x80000)
+        self.assertEqual(len(self.case.pack()), 0x80000)
 
     def test_fill_bytes(self):
         image = self.case.pack()
-        self.assertEqual(image[0x0033], 0xFF)    # page-zero reservation
-        self.assertEqual(image[0x0100], 0xFF)    # page-1 gap
-        self.assertEqual(image[0xC000], 0xFF)    # bank-7 runtime area
-        self.assertEqual(image[0xFF00], 0xFF)    # stack region
-        self.assertEqual(image[0xFFFF], 0xFF)
-        self.assertEqual(image[0x10000 + 0x0100], 0xFF)  # page-1 gap
-        # Recovery pages 2-7 carry only the ROMFS stream (absent here)
-        # and the ROM-access stub mirror at EF00h.
-        for page in range(2, 8):
-            base = page * 0x10000
-            self.assertEqual(image[base], 0xFF)
-            self.assertEqual(image[base + 0xC000], 0xFF)
-            self.assertEqual(image[base + 0xEF00 - 1], 0xFF)
-            self.assertEqual(image[base + 0xEF08], 0xFF)
-            self.assertEqual(image[base + 0xFFFF], 0xFF)
-            self.assertEqual(image[base + 0xEF00:base + 0xEF08],
-                             self.case.rom_stub)
+        for addr in (0x33, 0x100, 0x5D00, 0x8000, 0xC000, 0xFF00, 0xFFFF,
+                     0x10010, 0x57FFF, 0x58001, 0x7FFFF):
+            self.assertEqual(image[addr], 0xFF, hex(addr))
 
-    def test_rom_access_stub_is_mirrored_but_not_into_boot_pages(self):
+    def test_overlaid_groups_have_distinct_physical_pages(self):
         image = self.case.pack()
-        self.assertEqual(image[0xEF00:0xEF08], self.case.rom_stub)
-        self.assertEqual(image[0xEEFE:0xEF00], b"\xD3\x00")
-        # Page 1 (bank 7) never carries the stub; mode 00 executes it from
-        # page 0 (SRAM bank 0) and the recovery pages only.
-        self.assertEqual(image[0x10000 + 0xEF00:0x10000 + 0xEF08],
-                         b"\xFF" * 8)
-
-    def test_rom_access_stub_missing_rejected(self):
-        ihx_text = self.case.ihx.replace(
-            ihx_record(0xEF00, list(self.case.rom_stub)), "")
-        with self.assertRaisesRegex(ihx.LayoutError,
-                                    "ROM-access stub byte"):
-            pack_image.pack(ihx_text, self.case.map_text, None)
-
-    def test_rom_access_trampoline_missing_rejected(self):
-        ihx_text = self.case.ihx.replace(ihx_record(0xEEFE, [0xD3, 0x00]), "")
-        with self.assertRaisesRegex(ihx.LayoutError,
-                                    "trampoline"):
-            pack_image.pack(ihx_text, self.case.map_text, None)
-
-    def test_copier_mirroring(self):
-        image = self.case.pack()
-        page0 = image[:0x10000]
-        page1 = image[0x10000:]
-        self.assertEqual(page0[:0x30], page1[:0x30])
-        self.assertNotEqual(page0[0], 0xFF)  # reset vector present
+        self.assertEqual(image[0x58000], 0x42)
+        self.assertEqual(image[0x5C000], 0x43)
+        self.assertEqual(image[0x16000], 0xFF)
 
     def test_map_symbols_parsed(self):
-        symbols = ihx.parse_map_symbols(self.case.map_text)
-        self.assertEqual(symbols["_reset"], 0x0000)
-        self.assertEqual(symbols["_kernel_main"], 0x6000)
-        pack_image.check_symbol_regions(symbols)  # must not raise
+        syms = ihx.parse_map_symbols(self.case.map_text)
+        self.assertEqual(syms['kos_syscall_entry'], 0xE0F0)
+        self.assertEqual(syms['irq_vector_page'], 0xFD00)
 
     def test_rst30_stub_verified(self):
-        image = self.case.pack()
-        target = self.case.rst30_target
-        for page in (image[:0x10000], image[0x10000:]):
-            self.assertEqual(
-                page[0x30:0x33],
-                bytes((0xC3, target & 0xFF, (target >> 8) & 0xFF)),
-            )
+        self.assertEqual(self.case.pack()[0x30:0x33], b'\xC3\xF0\xE0')
 
     def test_rst30_stub_bad_target_rejected(self):
-        case = MinimalImageCase(rst30_target=0xE0F1)
-        # Image stub still encodes the old target; map symbol moved -> mismatch.
-        with self.assertRaises(ihx.LayoutError):
-            pack_image.pack(case.ihx, case.map_text, None)
+        self.case.ihx = self.case.ihx.replace(ihx_record(0x30, [0xC3, 0xF0, 0xE0]),
+                                             ihx_record(0x30, [0xC3, 0xF1, 0xE0]))
+        with self.assertRaisesRegex(ihx.LayoutError, 'RST 30h vector byte'):
+            self.case.pack()
 
     def test_rst30_stub_wrong_vector_rejected(self):
-        bad_map = self.case.map_text.replace(
-            "     00000030  _kos_rst30_vector", "     00000040  _kos_rst30_vector"
-        )
-        with self.assertRaises(ihx.LayoutError):
-            pack_image.pack(self.case.ihx, bad_map, None)
+        self.case.map_text = self.case.map_text.replace('00000030', '00000040')
+        with self.assertRaisesRegex(ihx.LayoutError, 'expected 0030h'):
+            self.case.pack()
 
     def test_broken_ff_guard_rejected(self):
-        bad = self.case.ihx.replace(
-            ihx_record(0xFDFF, [0x30, 0xE1]),
-            ihx_record(0xFDFF, [0x31, 0xE1]),
-        )
-        with self.assertRaises(ihx.LayoutError):
-            pack_image.pack(bad, self.case.map_text, None)
-
-    def test_symbol_out_of_region_rejected(self):
-        bad_map = self.case.map_text.replace(
-            "     00006000  _kernel_main", "     0000E000  _kernel_main"
-        )
-        with self.assertRaises(ihx.LayoutError):
-            pack_image.check_symbol_regions(ihx.parse_map_symbols(bad_map))
-
-    def test_common_symbol_out_of_region_rejected(self):
-        bad_map = self.case.map_text.replace(
-            "     0000E040  _panic", "     00002040  _panic"
-        )
-        with self.assertRaises(ihx.LayoutError):
-            pack_image.check_symbol_regions(ihx.parse_map_symbols(bad_map))
+        self.case.ihx = self.case.ihx.replace(ihx_record(0xFDFF, [0x30, 0xE1]),
+                                             ihx_record(0xFDFF, [0x31, 0xE1]))
+        with self.assertRaisesRegex(ihx.LayoutError, r'word_at\(FDFFh\)'):
+            self.case.pack()
 
 
 class TestRecoveryPlacement(unittest.TestCase):
-    """ROMFS stream placement, capacity, and boot-page preservation."""
-
-    def make_stream(self, size, fill=0x5A):
-        header = bytearray(16)
-        header[0:4] = b"KRFS"
-        header[4] = 1
-        header[5] = 36
-        header[12:16] = size.to_bytes(4, "little")
-        return bytes(header) + bytes([fill]) * (size - 16)
+    def make_stream(self, size):
+        return b'KRFS' + bytes((i * 7 + 3) & 255 for i in range(size - 4))
 
     def test_stream_is_placed_across_windows(self):
-        case = MinimalImageCase()
-        size = pack_image.ROMFS_WINDOW_SIZE + 0x40
-        stream = self.make_stream(size)
-        image = pack_image.pack(case.ihx, case.map_text, None, romfs=stream)
-        # First window fully used, second window starts at its base.
-        self.assertEqual(image[2 * 0x10000], stream[0])
-        self.assertEqual(image[2 * 0x10000 + 0xBFFF], stream[0xBFFF])
-        self.assertEqual(image[3 * 0x10000], stream[0xC000])
-        self.assertEqual(image[3 * 0x10000 + 0x3F], stream[size - 1])
-        # The C000h-FFFFh half of every recovery page stays FF apart from
-        # the ROM-access stub mirror.
-        for page in (2, 3):
-            expected = bytearray(b"\xFF" * 0x4000)
-            expected[0xEF00 - 0xC000:0xEF00 - 0xC000 + 8] = case.rom_stub
-            self.assertEqual(
-                image[page * 0x10000 + 0xC000:(page + 1) * 0x10000],
-                bytes(expected),
-                "page %d high half" % page)
-        # The next free logical byte stays FF.
-        self.assertEqual(image[3 * 0x10000 + 0x40], 0xFF)
+        stream = self.make_stream(0x48000)
+        image = MinimalImageCase().pack(stream)
+        self.assertEqual(image[0x10000:0x58000], stream)
+        for page in range(8, 0x2C):
+            offset = (page - 8) * 0x2000
+            self.assertEqual(image[page * 0x2000:(page + 1) * 0x2000],
+                             stream[offset:offset + 0x2000])
+        tail = bytearray(b"\xFF" * 0x28000)
+        tail[0], tail[0x4000] = 0x42, 0x43
+        self.assertEqual(image[0x58000:], tail)
 
     def test_boot_pages_are_independent_of_the_recovery_stream(self):
         case = MinimalImageCase()
-        without = pack_image.pack(case.ihx, case.map_text, None)
-        with_romfs = pack_image.pack(case.ihx, case.map_text, None,
-                                     romfs=self.make_stream(0x1000))
-        self.assertEqual(without[:0x20000], with_romfs[:0x20000],
-                         "ROMFS placement modified the boot pages")
+        self.assertEqual(case.pack()[:0x10000],
+                         case.pack(self.make_stream(0x3000))[:0x10000])
 
     def test_empty_or_short_stream_rejected(self):
-        case = MinimalImageCase()
-        with self.assertRaisesRegex(ihx.LayoutError, "empty"):
-            pack_image.pack(case.ihx, case.map_text, None, romfs=b"")
-        with self.assertRaisesRegex(ihx.LayoutError, "shorter"):
-            pack_image.pack(case.ihx, case.map_text, None, romfs=b"KRFS")
+        for stream, error in ((b'', 'empty'), (b'KRFS', 'shorter')):
+            with self.subTest(stream=stream), self.assertRaisesRegex(ihx.LayoutError, error):
+                MinimalImageCase().pack(stream)
 
     def test_capacity_excess_rejected(self):
-        case = MinimalImageCase()
-        too_big = self.make_stream(0x10) + b"\x00" * pack_image.ROMFS_CAPACITY
-        with self.assertRaisesRegex(ihx.LayoutError, "capacity"):
-            pack_image.pack(case.ihx, case.map_text, None, romfs=too_big)
-
-    def test_build_dir_requires_recovery_romfs(self):
-        case = MinimalImageCase()
-        with tempfile.TemporaryDirectory(prefix="kosimg-") as tmp:
-            with self.assertRaisesRegex(ihx.LayoutError,
-                                        "recovery.romfs missing"):
-                pack_image.pack(case.ihx, case.map_text, tmp)
-            with open(os.path.join(tmp, "recovery.romfs"), "wb") as fh:
-                fh.write(self.make_stream(0x100))
-            image = pack_image.pack(case.ihx, case.map_text, tmp)
-            self.assertEqual(len(image), 0x80000)
-            self.assertEqual(image[2 * 0x10000], ord("K"))
+        with self.assertRaisesRegex(ihx.LayoutError, 'capacity'):
+            MinimalImageCase().pack(self.make_stream(0x48001))
 
 
 class TestOutOfRegionContent(unittest.TestCase):
-    def pack_extra(self, addr, data):
-        case = MinimalImageCase()
-        ihx_text = make_ihx(
-            [
-                (0x0000, [0xF3, 0x00, 0xC3, 0x00, 0xE0]),
-                (0x0030, [0xC3, 0xF0, 0xE0]),
-                (0x2000, [0xC3, 0x30, 0x20]),
-                (0xE000, [0xC9]),
-                (addr, data),
-            ]
-        )
-        pack_image.pack(ihx_text, case.map_text, None)
-
-    def test_page_zero_reservation_rejected(self):
-        with self.assertRaises(ihx.LayoutError):
-            self.pack_extra(0x0033, [0x00])
-
-    def test_bank7_gap_rejected(self):
-        with self.assertRaises(ihx.LayoutError):
-            self.pack_extra(0x0100, [0x00])
-
-    def test_bank7_runtime_area_rejected(self):
-        with self.assertRaises(ihx.LayoutError):
-            self.pack_extra(0xC000, [0x00])
-
-    def test_stack_region_rejected(self):
-        with self.assertRaises(ihx.LayoutError):
-            self.pack_extra(0xFF00, [0x00])
+    def test_copy_window_content_rejected(self):
+        for address in (0xA000, 0xBFFF, 0xC000, 0xDFFF):
+            case = MinimalImageCase()
+            case.ihx = case.ihx.replace(':00000001FF',
+                ihx_record(0, [0, 0], 4) + '\n' + ihx_record(address, [0]) + '\n:00000001FF')
+            with self.subTest(address=address), self.assertRaisesRegex(ihx.LayoutError, 'no checked contribution'):
+                case.pack()
 
     def test_missing_reset_vector_rejected(self):
         case = MinimalImageCase()
-        ihx_text = make_ihx(
-            [
-                (0x2000, [0xC3, 0x30, 0x20]),
-                (0xE000, [0xC9]),
-            ]
-        )
-        with self.assertRaises(ihx.LayoutError):
-            pack_image.pack(ihx_text, case.map_text, None)
+        case.ihx = case.ihx.replace(ihx_record(0, [0xF3]), '')
+        with self.assertRaisesRegex(ihx.LayoutError, 'reset vector'):
+            case.pack()
+
+
+class TestCheckedPacking(unittest.TestCase):
+    def setUp(self):
+        self.case = MinimalImageCase()
+        self.case.pack()
+
+    def pack(self):
+        return self.case.pack(refresh=False)
+
+    def test_declared_physical_backing_preserves_recovery(self):
+        image = self.pack()
+        self.assertEqual((image[0x58000], image[0x5C000]), (0x42, 0x43))
+        self.assertEqual(image[0x10000:0x10010], self.case.store)
+
+    def test_no_placement_cannot_pack(self):
+        with self.assertRaisesRegex(ihx.LayoutError, "complete checked placement"):
+            pack_image.pack(self.case.ihx, self.case.map_text, self.case.store, MEMORY)
+
+    def test_partial_placement_audit_cannot_pack(self):
+        self.case.placement["format"] = "kos-kernel-pending/1"
+        with self.assertRaisesRegex(ihx.LayoutError, "complete checked placement"):
+            self.pack()
+
+    def test_stale_linked_identity_refused(self):
+        self.case.ihx += "\n"
+        with self.assertRaisesRegex(ihx.LayoutError, "does not identify this .ihx"):
+            self.pack()
+
+    def test_recovery_or_alias_backing_refused(self):
+        for page in (0x2B, 0x2E):
+            with self.subTest(page=page), self.assertRaisesRegex(ihx.LayoutError, "overlapping or unavailable"):
+                self.case.placement["rom_load"]["policy"]["pages"] = [page]
+                self.pack()
+
+
+def read_checked_placement():
+    return json.loads((BUILD / "konaos.checked.json").read_text())
 
 
 class TestRealArtifacts(unittest.TestCase):
-    """Integration checks against the artifacts produced by `make`."""
-
-    def setUp(self):
-        self.build = os.path.join(ROOT, "build", "konaos.bin")
-        self.mame = os.path.join(ROOT, "build", "zephyr80.bin")
-
     def test_artifacts_exist_and_match(self):
-        if not (os.path.exists(self.build) and os.path.exists(self.mame)):
-            self.skipTest("build artifacts missing; run `make` first")
-        with open(self.build, "rb") as fh:
-            primary = fh.read()
-        with open(self.mame, "rb") as fh:
-            mame_copy = fh.read()
-        self.assertEqual(len(primary), 0x80000)
-        self.assertEqual(primary, mame_copy)
-
-    def _geometry(self):
-        """The build's generated bank-7 geometry (`make` writes it)."""
-        path = os.path.join(os.path.dirname(self.build), "geometry",
-                            "memory.inc")
-        if not os.path.exists(path):
-            self.skipTest("build geometry missing; run `make` first")
-        return mapcheck.parse_memory_inc(path)
+        image, facts = pack_image.pack((BUILD / 'konaos.ihx').read_text(),
+            (BUILD / 'konaos.map').read_text(), (BUILD / 'sys/recovery.romfs').read_bytes(), MEMORY,
+            placement=read_checked_placement())
+        self.assertEqual(image, (BUILD / 'konaos.bin').read_bytes())
+        self.assertEqual(len(image), 0x80000)
+        self.assertEqual(facts['romfs_first_page'], 8)
+        self.assertEqual(facts['romfs_capacity'], 0x48000)
 
     def test_real_image_regions(self):
-        if not os.path.exists(self.build):
-            self.skipTest("build artifacts missing; run `make` first")
-        with open(self.build, "rb") as fh:
-            image = fh.read()
-        page0 = image[:0x10000]
-        page1 = image[0x10000:0x20000]
-        # Copier mirroring across the two ROM pages.
-        self.assertEqual(page0[:0x30], page1[:0x30])
-        # Reset vector is present.
-        self.assertNotEqual(page0[0], 0xFF)
-        # Forbidden regions stay FF-filled (0030h-0032h holds the RST 30h stub).
-        for addr in (0x0033, 0x00FF, 0x0100, 0x1FFF, 0xC000, 0xDFFF, 0xFF00, 0xFFFF):
-            self.assertEqual(page0[addr], 0xFF, "byte at page0+%04X" % addr)
-        for addr in (0x0100, 0x1FFF, 0xE000, 0xFFFF):
-            self.assertEqual(page1[addr], 0xFF, "byte at page1+%04X" % addr)
-        # Page 1 carries the bank-7 loadable content - the fixed core's
-        # code and the cold half's - up to the derived cold data base.
-        # Both runtime-data regions and the two stack reservations are
-        # never ROM-loaded, so the page is FF from that base to the top
-        # of the runtime region.  The boundary is derived per build: a
-        # probe at a literal address goes stale as the kernel grows.
-        geometry = self._geometry()
-        data_base = geometry["KOS_WINDOW_DATA_BASE"]
-        self.assertLess(data_base, 0xE000)
-        self.assertTrue(any(b != 0xFF for b in page1[0x2000:data_base]))
-        self.assertEqual(page1[data_base:0xE000],
-                         b"\xFF" * (0xE000 - data_base),
-                         "page 1 is not FF from the cold data base %04X"
-                         % data_base)
-        # Common region content is present.
-        self.assertTrue(any(b != 0xFF for b in page0[0xE000:0xFF00]))
-        # Recovery pages carry the ROMFS header at their window base and
-        # only the ROM-access stub mirror in the C000h-FFFFh half.
-        self.assertEqual(image[2 * 0x10000:2 * 0x10000 + 4], b"KRFS")
-        stub = page0[0xEF00:0xEF08]
-        self.assertNotEqual(stub, b"\xFF" * 8)
-        expected_tail = bytearray(b"\xFF" * 0x4000)
-        expected_tail[0xEF00 - 0xC000:0xEF00 - 0xC000 + 8] = stub
-        for page in range(2, 8):
-            self.assertEqual(
-                image[page * 0x10000 + 0xC000:(page + 1) * 0x10000],
-                bytes(expected_tail),
-                "recovery page %d high half is not FF plus "
-                "the stub mirror" % page)
-            self.assertEqual(
-                image[page * 0x10000 + 0xEF00:page * 0x10000 + 0xEF08],
-                stub, "recovery page %d stub mirror differs" % page)
+        image = (BUILD / 'konaos.bin').read_bytes()
+        linked = ihx.parse_ihx((BUILD / 'konaos.ihx').read_text(), top=0x100000)
+        geometry = pack_image.layout(MEMORY)
+        owned = pack_image.placed_rom_bytes(linked, read_checked_placement(), geometry)
+        stream = (BUILD / 'sys/recovery.romfs').read_bytes()
+        start = geometry['KOS_ROMFS_FIRST_PAGE'] * geometry['KOS_ROMFS_WINDOW_SIZE']
+        owned.update(enumerate(stream, start))
+        expected = bytearray(b'\xff' * geometry['KOS_ROM_IMAGE_SIZE'])
+        for address, value in owned.items():
+            expected[address] = value
+        self.assertEqual(image, expected)
+        self.assertEqual(image[0], 0xF3)
 
 
 class TestNucleusLedgers(unittest.TestCase):
-    """The five architecture-9 ledger lines: `driver hot`/`driver
-    boot/bulk` come from the packed driver set's plan."""
-
-    def test_ledger_lines_carry_the_driver_plan(self):
-        plan = {
-            "nucleus": {
-                "driver_hot_bytes": 22013,
-                "driver_hot_capacity_bytes": 0x8000,
-                "driver_boot_bytes": 2170,
-                "driver_boot_capacity_bytes": 0x6000,
-            },
-        }
-        symbols = {"__kernel_code_end": 0xA570, "s__WINDOW_DATA": 0xA600,
-                   "l__WINDOW_DATA": 0x6D9, "s__DATA": 0x5A00,
-                   "l__DATA": 0x40}
-        ledger = pack_image.nucleus_ledger(symbols, plan)
-        self.assertEqual(ledger["driver_hot_bytes"], 22013)
-        self.assertEqual(ledger["driver_boot_bytes"], 2170)
-        self.assertEqual(ledger["cold_code_bytes"], 0xA570 - 0x6000)
-        self.assertEqual(ledger["cold_data_bytes"], 0x6D9)
-        self.assertEqual(ledger["cold_data_base"], 0xA600)
-        self.assertEqual(ledger["cold_room_bytes"], 0xE000 - 0xA600 - 0x6D9)
-
-    def test_ledger_without_a_driver_plan_reports_zeros(self):
-        # A synthetic host map has no packed driver set: the two bank-6
-        # ledgers stay zero rather than being invented.
-        symbols = {"__kernel_code_end": 0xA570, "s__WINDOW_DATA": 0xA600,
-                   "l__WINDOW_DATA": 0x6D9, "s__DATA": 0x5A00}
-        ledger = pack_image.nucleus_ledger(symbols, None)
-        self.assertEqual(ledger["driver_hot_bytes"], 0)
-        self.assertEqual(ledger["driver_boot_bytes"], 0)
-
-    def test_ledger_without_derived_symbols_is_none(self):
-        self.assertIsNone(pack_image.nucleus_ledger({}, None))
+    def test_checked_driver_backing_has_an_owned_rom_aperture(self):
+        checked = read_checked_placement()
+        for role in ("driver_file", "driver_small", "driver_ui"):
+            row = checked["providers"][role]["code"]
+            self.assertEqual(len(row["pages"]), 2)
+            self.assertEqual(checked["rom_load"][role]["slots"], [3, 4])
 
     def test_ledger_lines_match_the_built_image(self):
-        manifest_path = os.path.join(ROOT, "build",
-                                     "konaos.manifest.json")
-        plan_path = os.path.join(ROOT, "build", "modules",
-                                 "drivers.plan.json")
-        if not all(os.path.exists(p) for p in (manifest_path, plan_path)):
-            self.skipTest("derived production build missing; run make")
-        ledger = json.load(open(manifest_path))["nucleus"]
-        plan = json.load(open(plan_path))
-        hot = plan["nucleus"]
-        # The production ledger and the packer's plan agree.
-        self.assertGreater(hot["driver_hot_bytes"], 0)
-        self.assertEqual(ledger["driver_hot_bytes"],
-                         hot["driver_hot_bytes"])
-        self.assertEqual(ledger["driver_boot_bytes"],
-                         hot["driver_boot_bytes"])
-        self.assertEqual(ledger["driver_hot_capacity_bytes"],
-                         hot["driver_hot_capacity_bytes"])
-        self.assertGreaterEqual(
-            hot["driver_hot_capacity_bytes"] - hot["driver_hot_bytes"],
-            512, "driver hot tier room")
-        text = pack_image.format_nucleus_ledger(ledger)
-        self.assertIn("driver hot: %d bytes of %d"
-                      % (hot["driver_hot_bytes"],
-                         hot["driver_hot_capacity_bytes"]), text)
-        self.assertIn("driver boot/bulk: %d bytes of %d"
-                      % (hot["driver_boot_bytes"],
-                         hot["driver_boot_capacity_bytes"]), text)
-        self.assertIn("nucleus cold: code %d bytes end %04Xh" % (
-            ledger["cold_code_bytes"], ledger["cold_code_end"]), text)
-
-    def test_driver_plan_loader_reads_the_build_directory(self):
-        plan_path = os.path.join(ROOT, "build", "modules",
-                                 "drivers.plan.json")
-        if not os.path.exists(plan_path):
-            self.skipTest("derived production build missing; run make")
-        plan = pack_image.load_driver_plan(os.path.join(ROOT, "build"))
-        self.assertIn("iocfat.mod", plan["order"])
-        self.assertIsNone(pack_image.load_driver_plan(None))
-
+        reservations = read_checked_placement()["reservations"]
+        rows = json.loads((BUILD / 'konaos.common.json').read_text())
+        self.assertEqual(sum(row['bytes'] for row in rows), reservations['common_packed'])
+        for start, end in reservations['stacks'].values():
+            self.assertLess(start, end)
 
 class TestCommonCeiling(unittest.TestCase):
-    """The pinned common-memory ceiling."""
-
     def test_pinned_values(self):
         self.assertEqual(pack_image.COMMON_CEILING, 3072)
 
     def test_common_usage_rejects_over_the_ceiling(self):
-        # 0x700 + 0x600 = 3328 bytes of packed common.
-        symbols = {"s__COMMON": 0xE000, "l__COMMON": 0x700,
-                   "s__COMMON_DATA": 0xE700, "l__COMMON_DATA": 0x600}
-        with self.assertRaisesRegex(ihx.LayoutError, "ceiling"):
+        symbols = {'s__COMMON': 0xE000, 'l__COMMON': 0x700,
+                   's__COMMON_DATA': 0xE700, 'l__COMMON_DATA': 0x600}
+        with self.assertRaisesRegex(ihx.LayoutError, 'ceiling'):
             pack_image.common_usage(symbols)
 
     def test_common_usage_accepts_at_the_ceiling(self):
-        symbols = {"s__COMMON": 0xE000, "l__COMMON": 0x600,
-                   "s__COMMON_DATA": 0xE600, "l__COMMON_DATA": 0x600}
+        symbols = {'s__COMMON': 0xE000, 'l__COMMON': 0x600,
+                   's__COMMON_DATA': 0xE600, 'l__COMMON_DATA': 0x600}
         self.assertEqual(pack_image.common_usage(symbols)[2], 3072)
 
     def test_production_ledger_carries_the_ceiling(self):
-        manifest_path = os.path.join(ROOT, "build",
-                                     "konaos.manifest.json")
-        if not os.path.exists(manifest_path):
-            self.skipTest("derived production build missing; run make")
-        ledger = json.load(open(manifest_path))["nucleus"]
-        self.assertEqual(ledger["common_ceiling_bytes"], 3072)
-        self.assertNotIn("common_m10_reservation_bytes", ledger)
-        self.assertNotIn("common_limit_bytes", ledger)
-        self.assertLessEqual(ledger["common_used_bytes"],
-                             ledger["common_ceiling_bytes"])
-        text = pack_image.format_nucleus_ledger(ledger)
-        self.assertIn("ceiling 3072", text)
-        self.assertNotIn("m10", text)
-
-
-if __name__ == "__main__":
-    unittest.main()
+        packed = read_checked_placement()["reservations"]["common_packed"]
+        self.assertLessEqual(packed, pack_image.COMMON_CEILING)

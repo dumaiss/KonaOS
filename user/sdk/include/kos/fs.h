@@ -1,23 +1,6 @@
-/* KonaOS SDK: native file wrappers (the FILE and filesystem-namespace
- * protocols on typed handles).
- *
- * `open`/`close` are the familiar FILE words built on `bind`/`unbind`
- * (architecture 4.10): `open` binds the path, requires the FILE type
- * and returns a process-owned handle; `close` unbinds it.  The other
- * FILE operations are protocol calls on that handle.
- *
- * `stat`, `mkdir`, `rmdir`, `unlink` and `rename` are filesystem-namespace
- * operations (4.10, 6.2): they bind the owning provider root and send
- * the operation with the path; they act on names, not on an open file, and
- * there is no DIRECTORY handle.  A read-only provider answers `KOS_EROFS`.
- *
- * Strings are NUL-terminated; a string over 127 bytes (or an empty/null
- * one) is rejected locally with -KOS_EINVAL before any syscall, because
- * KOS_PATH_MAX counts the terminating NUL.  The kernel owns all window,
- * handle and path validation.
- *
- * Return convention matches kos/console.h: a non-negative result, or the
- * negated native error code.
+/**
+ * fs.h: SDK implementation/contracts. Public declarations own
+ * caller-facing behavior; definitions document local state and ordering.
  */
 
 #ifndef KOS_SDK_FS_H
@@ -27,22 +10,84 @@
 #include "kos/fs.h"
 #include "kos/object.h"
 
-/* Resolve `path` (flags = KFS_O_*) and bind a FILE instance.  Returns the
- * handle (>= 1) or the negated error; a path that resolves to something
- * other than a FILE is released and reported as -KOS_EINVAL. */
+/**
+ * Bind path with supplied FILE flags and check resolved type. Return owned
+ * handle, negative bind error or EINVAL after attempted unbind of a wrong
+ * type; cleanup status ignored. Release with close or process teardown.
+ */
 int open(const char *path, unsigned char flags);
+/**
+ * Reject handle below first ordinary bound number; otherwise narrow to8bits
+ * and unbind. Return unbind result; require a real process-owned FILE handle.
+ * It does not call sync explicitly.
+ */
 int close(unsigned int handle);
+/**
+ * Require a nonnull buffer and a length of 1..4096, else -KOS_EINVAL.
+ * Narrow handle to 8 bits and send FILE READ with the buffer as the request's OUT buffer. Return the bytes read
+ * (0 at end of file, fewer than length on a short read) or a negative
+ * error; the caller owns the buffer for the synchronous call.
+ */
 int read(unsigned int handle, void *buffer, unsigned int length);
+/**
+ * Require a nonnull buffer and a length of 1..4096, else -KOS_EINVAL.
+ * Narrow handle to 8 bits and send FILE WRITE with the buffer as the request's IN buffer. Return the bytes written
+ * (fewer than length on a short write) or a negative error.
+ */
 int write(unsigned int handle, const void *buffer, unsigned int length);
-/* Returns the resulting 32-bit position (as a long) or -errno. */
+
+/**
+ * Send FILE SEEK with a five-byte IN record (origin, then the signed 32-bit
+ * offset). Return a negative error, else the new position from the reply
+ * words; positions above LONG_MAX have negative representation. Handle
+ * narrows to 8 bits; provider validates origin/range.
+ */
 long seek(unsigned int handle, long offset, unsigned char whence);
+/**
+ * Send descriptor-free FILE SYNC and return provider result. It does not flush
+ * FILE* buffers; call fflush for buffered streams.
+ */
 int sync(unsigned int handle);
+/**
+ * Send FILE TRUNCATE with the unsigned 32-bit new length in DE (low) and HL
+ * (high), no buffer.
+ * Return provider status; file position/contents effects and read-only refusal
+ * belong to provider. Handle narrows8bits.
+ */
 int  truncate(unsigned int handle, unsigned long length);
-/* Path metadata; `out` receives a `struct kfs_stat`. */
+
+/**
+ * Validate nonnull out and the path, then ask the nucleus (SYS_NS_OP STAT)
+ * for the packed metadata, which it writes to out only on success. Return 0
+ * or a negative error. The path may be absolute or CWD-relative.
+ */
 int stat(const char *path, struct kfs_stat *out);
+/**
+ * Validate the nonempty path and run the name operation through the
+ * nucleus (SYS_NS_OP), which resolves the path and asks its provider.
+ * Return 0 or a negative error. The path is borrowed for the call and may be
+ * absolute or CWD-relative.
+ */
 int mkdir(const char *path);
+/**
+ * Validate the nonempty path and run the name operation through the
+ * nucleus (SYS_NS_OP), which resolves the path and asks its provider.
+ * Return 0 or a negative error. The path is borrowed for the call and may be
+ * absolute or CWD-relative.
+ */
 int rmdir(const char *path);
+/**
+ * Validate the nonempty path and run the name operation through the
+ * nucleus (SYS_NS_OP), which resolves the path and asks its provider.
+ * Return 0 or a negative error. The path is borrowed for the call and may be
+ * absolute or CWD-relative.
+ */
 int unlink(const char *path);
+/**
+ * Validate both paths and run SYS_NS_OP RENAME. Return 0 or a negative
+ * error; destination routing and cross-provider refusal are nucleus policy.
+ * Uses the shared syscall scratch, so calls are serialized.
+ */
 int rename(const char *oldpath, const char *newpath);
 
 #endif /* KOS_SDK_FS_H */

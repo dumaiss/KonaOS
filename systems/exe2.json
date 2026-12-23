@@ -2,8 +2,7 @@
   "schema": "kos-system-1",
   "name": "exe2",
   "drivers": [
-    "sio",
-    "console-serial"
+    "sio"
   ],
   "boot": "/system/monitor.exe",
   "after_exit": "monitor",
@@ -14,6 +13,7 @@
     "exe2big.exe"
   ],
   "cflags": [
-    "-DKOS_EXE2_SELFTEST=1"
+    "-DKOS_EXE2_SELFTEST=1",
+    "-DKOS_SERIAL_STDIO=1"
   ]
 }

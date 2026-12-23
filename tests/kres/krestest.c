@@ -5,9 +5,8 @@
  *                      bytes) and DATA (1,500 bytes), then verify
  *   krestest edit      /fs/EDITED.KPR: create, write past the
  *                      capacity (growth), rename, delete, flush,
- *                      close; and the two-slot rule: a direct file
- *                      open beside the container works, a second
- *                      container is refused
+ *                      close; a direct file beside the container and
+ *                      a second container can coexist
  *   krestest edit2     reopen /fs/EDITED.KPR, rename B and flush
  *                      (the mid-flush cutoff replay's mode)
  *   krestest read      list /fs/BUILT.KPR and print each resource's
@@ -223,8 +222,7 @@ static int krestest_edit(void)
 	printf("krestest: edit-create2 %d\r\n", result);
 	result = kres_delete(&c1, "C");
 	printf("krestest: edit-delete %d\r\n", result);
-	/* The two-slot rule: EXTRA and the container hold both card
-	 * slots, so a second container is refused. */
+	/* Four provider slots allow EXTRA and both containers to coexist. */
 	result = kres_open(&c2, EDITED, KRES_OPEN_READ);
 	if (result == 0) {
 		(void)kres_close(&c2);

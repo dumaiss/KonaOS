@@ -3,7 +3,12 @@
   "name": "boot-corrupt",
   "drivers": [
     "sio",
-    "console-serial"
+    "ioc",
+    "hid",
+    "v9958",
+    "timer",
+    "joy",
+    "iocfat"
   ],
   "boot": "/system/exe-bad-magic.exe",
   "after_exit": "monitor",
@@ -11,5 +16,7 @@
     "monitor.exe",
     "exe-bad-magic.exe"
   ],
-  "cflags": []
+  "cflags": [
+    "-DKOS_SERIAL_STDIO=1"
+  ]
 }

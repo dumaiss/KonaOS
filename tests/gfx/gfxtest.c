@@ -13,6 +13,10 @@
  *   gfxtest upload           four streaming uploads in chunks of 1, 7,
  *                            256 and 4,096 bytes, the short/overlong/
  *                            nested refusals, then the result codes
+ *   gfxtest uploadlz         one LZ block (16 literals, an overlapping
+ *                            match of 4,080) into 16 full-width rows,
+ *                            the refusals outside an upload and past
+ *                            its end, then the result codes
  *   gfxtest reopen           a close during an upload, the reopen, an
  *                            upload and a pointer show, then the codes
  *   gfxtest palette          G6 palette entries, a key, the G7 refusal,
@@ -41,8 +45,8 @@
  *                            and hidden, a move inside an upload), the
  *                            refusals, one key
  *
- * While /dev/video is held the console's output to the VDP is dropped,
- * so every line is printed outside the hold.
+ * Keep local terminal output after gfx_close. Raw INFO probes report
+ * through an independently bound SERIAL handle.
  */
 
 #include "kos.h"
@@ -72,23 +76,17 @@ static void gfxtest_mark(void);
 
 static int gfxtest_direct_info(int video, struct kvideo_direct_info *info)
 {
-	struct kos_ipc_request req;
+	struct kos_msg msg;
 	int result;
 
-	req.frame.op = KVIDEO_OP_DIRECT_INFO;
-	req.frame.flags = 0u;
-	req.frame.desc = KOS_IPC_DESC_NONE;
-	req.frame.arg0 = 0u;
-	req.frame.arg1 = 0u;
-	req.buffer = (void *)0;
-	req.length = 0u;
-	req.direction = KOS_IPC_DESC_IN;
-	result = call((unsigned char)video, &req);
-	if (result < 0) {
-		return result;
-	}
-	memcpy(info, req.frame.payload, sizeof(struct kvideo_direct_info));
-	return 0;
+	msg.op = KVIDEO_OP_DIRECT_INFO;
+	msg.de = 0u;
+	msg.hl = 0u;
+	msg.buffer = info;
+	msg.word = KOS_IPC_BUF_WORD(KOS_IPC_DIR_OUT,
+				    sizeof(struct kvideo_direct_info));
+	result = kos_call((unsigned char)video, &msg);
+	return result < 0 ? result : 0;
 }
 
 static int gfxtest_info(void)
@@ -96,15 +94,16 @@ static int gfxtest_info(void)
 	struct kvideo_direct_info info;
 	unsigned char type = 0u;
 	int video;
-	int result;
+	int result, refused, lane;
+	struct kos_msg msg;
+	char report[100];
 
 	video = bind("/dev/video", 0u, &type);
 	if (video < 0) {
 		printf("gfxtest: FAIL bind %d\r\n", video);
 		return 1;
 	}
-	result = gfxtest_direct_info(video, &info);
-	printf("gfxtest: refused %d\r\n", result);
+	refused = gfxtest_direct_info(video, &info);
 	(void)unbind((unsigned char)video);
 
 	video = bind("/dev/video", KOS_BIND_EXCLUSIVE, &type);
@@ -118,11 +117,19 @@ static int gfxtest_info(void)
 		printf("gfxtest: FAIL info %d\r\n", result);
 		return 1;
 	}
-	printf("gfxtest: v%u b%u f%x r%u p%x %x %x %x %x c%x\r\n",
-	       info.version, info.backend, info.flags, info.vram_kib,
+	lane = bind("/dev/serial/0", 0u, &type);
+	if (lane < 0 || type != KOS_TYPE_SERIAL) return 1;
+	result = snprintf(report, sizeof report, "gfxtest: refused %d\r\n"
+	       "gfxtest: v%u b%u f%x r%u p%x %x %x %x %x c%x\r\n",
+	       refused, info.version, info.backend, info.flags, info.vram_kib,
 	       info.data_port, info.command_port, info.palette_port,
 	       info.indirect_port, info.config_port, info.config_initial);
-	return 0;
+	if (result <= 0 || result >= (int)sizeof report) return 1;
+	msg.op = KSIO_OP_WRITE;
+	msg.de = msg.hl = 0;
+	msg.buffer = report;
+	msg.word = KOS_IPC_BUF_WORD(KOS_IPC_DIR_IN, result);
+	return kos_call((unsigned char)lane, &msg) == result ? 0 : 1;
 }
 
 static int gfxtest_run(const char *name, enum gfx_mode mode,
@@ -131,7 +138,6 @@ static int gfxtest_run(const char *name, enum gfx_mode mode,
 	struct gfx_info info;
 	int result;
 
-	printf("gfxtest: %s\r\n", name);
 	result = gfx_open();
 	if (result < 0) {
 		printf("gfxtest: FAIL open %d\r\n", result);
@@ -167,6 +173,7 @@ static int gfxtest_run(const char *name, enum gfx_mode mode,
 	(void)getchar(); /* the key: the only blocking point */
 	if (leak == 0) {
 		gfx_close();
+		printf("gfxtest: %s\r\n", name);
 		printf("gfxtest: done\r\n");
 	}
 	return 0;
@@ -327,6 +334,69 @@ static int gfxtest_upload(void)
 		return 0;
 	}
 	printf("gfxtest: upload FAIL\r\n");
+	return 1;
+}
+
+/* gfx_upload_lz: a block of the upload pattern (one period of 16
+ * literals and a match of 4,080 bytes 16 back), decoded into the
+ * transfer buffer and streamed into 16 full-width rows from y 100. */
+static unsigned char gfxtest_lz_block[40];
+
+static int gfxtest_uploadlz(void)
+{
+	unsigned int i;
+	int outside;
+	int streamed = -1;
+	int over = 0;
+	int result;
+
+	gfxtest_lz_block[0] = 0xFFu;	/* 15+ literals, a 19+ byte match */
+	gfxtest_lz_block[1] = 1u;	/* 16 literals */
+	for (i = 0u; i < 16u; ++i) {
+		gfxtest_lz_block[2u + i] = gfxtest_upload_byte(i);
+	}
+	gfxtest_lz_block[18] = 16u;	/* offset 16 */
+	gfxtest_lz_block[19] = 0u;
+	for (i = 0u; i < 15u; ++i) {	/* 19 + 15 * 255 + 236 = 4,080 */
+		gfxtest_lz_block[20u + i] = 0xFFu;
+	}
+	gfxtest_lz_block[35] = 236u;
+	gfxtest_lz_block[36] = 0u;	/* the end: no literals, offset 0 */
+	gfxtest_lz_block[37] = 0u;
+	gfxtest_lz_block[38] = 0u;
+
+	result = gfx_open();
+	if (result < 0) {
+		printf("gfxtest: FAIL open %d\r\n", result);
+		return 1;
+	}
+	result = gfx_set_mode(GFX_MODE_512x212_16);
+	if (result < 0) {
+		gfx_close();
+		printf("gfxtest: FAIL mode %d\r\n", result);
+		return 1;
+	}
+	outside = gfx_upload_lz(gfxtest_lz_block, gfxtest_upload_buffer);
+	if (gfx_upload_begin(0u, 100u, 512u, 16u) == 0) {
+		streamed = gfx_upload_lz(gfxtest_lz_block,
+					 gfxtest_upload_buffer);
+		if (gfx_upload_end() != 0) {
+			streamed = -1;
+		}
+	}
+	/* 4,096 decoded bytes into an 8-row upload: refused whole. */
+	if (gfx_upload_begin(0u, 400u, 512u, 8u) == 0) {
+		over = gfx_upload_lz(gfxtest_lz_block, gfxtest_upload_buffer);
+		(void)gfx_upload_end();
+	}
+	gfx_close();
+	printf("gfxtest: uploadlz %d %d %d\r\n", streamed, outside, over);
+	if (streamed == 4096 && outside == -KOS_EINVAL &&
+	    over == -KOS_EINVAL) {
+		printf("gfxtest: uploadlz PASS\r\n");
+		return 0;
+	}
+	printf("gfxtest: uploadlz FAIL\r\n");
 	return 1;
 }
 
@@ -996,10 +1066,11 @@ static void gfxtest_mark(void)
 /* YJK+YAE: a YJK "picture" (A clear, a pattern in Y and the J/K bits)
  * uploaded over the whole page, then every drawing path over it:
  * fills whole and in part, XOR, a line, a point, an outline, ellipses,
- * a batch, opaque text at an odd x, transparent atlas text and the
+ * a batch, opaque text at an odd x (widened, and GFX_TEXT_CELL's
+ * glyph cells only), transparent atlas text and the
  * refusals.  Key 1 holds the result on the peer; after the close one
  * line reports every call's result in order. */
-#define YAE_CALLS 22
+#define YAE_CALLS 23
 
 static int yae_results[YAE_CALLS];
 static uint8_t yae_row[256];
@@ -1018,6 +1089,8 @@ static int gfxtest_yae(void)
 		{255, 96, 96}, {255, 96, 255}, {255, 255, 96}, {255, 255, 255}
 	};
 	static const struct gfx_text_style opaque = {15u, 1u, 0u, 0u};
+	static const struct gfx_text_style cell = {15u, 1u, GFX_TEXT_CELL,
+		0u};
 	static const struct gfx_text_style clear = {14u, 0u,
 		GFX_TEXT_TRANSPARENT, 0u};
 	static const struct gfx_text_style bad = {16u, 1u, 0u, 0u};
@@ -1026,7 +1099,6 @@ static int gfxtest_yae(void)
 	int n = 0;
 	int result;
 
-	printf("gfxtest: yae\r\n");
 	result = gfx_open();
 	if (result < 0) {
 		printf("gfxtest: FAIL open %d\r\n", result);
@@ -1062,6 +1134,8 @@ static int gfxtest_yae(void)
 	yae_results[n++] = gfx_end();
 	/* Opaque text at x 101: padded to 100..115. */
 	yae_results[n++] = gfx_text(101u, 150u, "Hi", &opaque);
+	/* The cells only, 149..160: the groups 148 and 160 in part. */
+	yae_results[n++] = gfx_text(149u, 170u, "Hi", &cell);
 	/* Transparent text: one slot is too few, two hold mask and
 	 * colour. */
 	yae_results[n++] = gfx_text_atlas(GFX_FONT_6X8, 212u, 20u, 32u, 64u);
@@ -1343,6 +1417,99 @@ static const uint8_t gfxtest_pointer_box[32] = {
 	0x01u, 0x01u, 0x01u, 0x01u, 0x01u, 0x01u, 0x01u, 0xFFu
 };
 
+/* Split an already addressed full-width upload around each pointer call.
+ * A mark after each operation exposes any immediate display side effect. */
+static int gfxtest_stream_pointer(void)
+{
+    unsigned int i;
+    int result = gfx_open();
+    result |= gfx_set_mode(GFX_MODE_512x212_16);
+    result |= gfx_display_enable(1);
+    for (i = 0; i < 256; ++i) gfxtest_upload_buffer[i] = i;
+    for (i = 0; i < 3; ++i) {
+        if (i == 1) result |= gfx_pointer_hide();
+        result |= gfx_upload_begin(0, 300 + i, 512, 1);
+        if (gfx_upload_write(gfxtest_upload_buffer, 128) != 128) result = -1;
+        gfxtest_mark();
+        if (i == 2) result |= gfx_pointer_shape(gfxtest_pointer_box, 10);
+        result |= gfx_pointer_show(16, 25);
+        gfxtest_mark();
+        if (gfx_upload_write(gfxtest_upload_buffer + 128, 128) != 128) result = -1;
+        result |= gfx_upload_end();
+        result |= gfx_pointer_show(16, 25);
+        gfxtest_mark();
+    }
+    (void)getchar();
+    gfx_close();
+    printf("gfxtest: stream %d\r\n", result);
+    return result;
+}
+
+/* Compare installed assets after lifetime and stream transitions. */
+static int gfxtest_pair(void)
+{
+    uint8_t *a = gfxtest_upload_buffer;
+    uint8_t *b = a + 32;
+    int rc = gfx_open();
+    if (gfx_pointer_shape2(a, 1, b, 2) != -KOS_EINVAL) rc = -1;
+    rc |= gfx_set_mode(GFX_MODE_512x212_16);
+    rc |= gfx_display_enable(1);
+    memset(a, 0xaa, 32);
+    memset(b, 0x55, 32);
+    rc |= gfx_pointer_shape2(a, 15, b, 3);
+    if (a[0] != 0xaa || b[31] != 0x55) rc = -1;
+    memset(a, 0, 64);
+    rc |= gfx_pointer_show(0, 0);
+    gfxtest_mark();
+    rc |= gfx_pointer_show(511, 211);
+    gfxtest_mark();
+    rc |= gfx_pointer_show(510, 211);
+    if (gfx_pointer_shape2(0, 1, b, 2) != -KOS_EINVAL ||
+        gfx_pointer_shape2(a, 1, 0, 2) != -KOS_EINVAL ||
+        gfx_pointer_shape2(a, 1, b, 1) != -KOS_EINVAL ||
+        gfx_pointer_shape2(a, 0, b, 1) != -KOS_EINVAL ||
+        gfx_pointer_shape2(a, 1, b, 0) != -KOS_EINVAL ||
+        gfx_pointer_shape2(a, 16, b, 1) != -KOS_EINVAL ||
+        gfx_pointer_shape2(a, 1, b, 16) != -KOS_EINVAL) rc = -1;
+    gfxtest_mark();
+    rc |= gfx_pointer_hide();
+    rc |= gfx_pointer_shape(0, 0);
+    gfxtest_mark();
+    rc |= gfx_pointer_show(510, 211);
+    rc |= gfx_pointer_shape2(gfxtest_pointer_box, 4, gfxtest_pointer_box, 8);
+    gfxtest_mark();
+    rc |= gfx_upload_begin(0, 300, 512, 1);
+    if (gfx_upload_write(a, 64) != 64) rc = -1;
+    gfxtest_mark();
+    rc |= gfx_pointer_shape(0, 15);
+    memset(a, 0x33, 32);
+    memset(b, 0xcc, 32);
+    rc |= gfx_pointer_shape2(a, 5, b, 6);
+    memset(a, 0, 64);
+    if (gfx_pointer_shape2(a, 0, b, 4) != -KOS_EINVAL) rc = -1;
+    rc |= gfx_pointer_show(100, 34);
+    gfxtest_mark();
+    if (gfx_upload_write(a, 64) != 64 ||
+        gfx_upload_end() != -KOS_EINVAL) rc = -1;
+    rc |= gfx_pointer_show(511, 211);
+    gfxtest_mark();
+    rc |= gfx_set_mode(GFX_MODE_256x212_256);
+    rc |= gfx_pointer_show(127, 20);
+    gfxtest_mark();
+    gfx_close();
+    rc |= gfx_open();
+    if (gfx_pointer_show(10, 20) != -KOS_EINVAL) rc = -1;
+    rc |= gfx_set_mode(GFX_MODE_512x212_16);
+    rc |= gfx_pointer_show(254, 20);
+    gfxtest_mark();
+    rc |= gfx_pointer_shape(0, 15);
+    gfxtest_mark();
+    (void)getchar();
+    gfx_close();
+    printf("gfxtest: pair %d\r\n", rc);
+    return rc;
+}
+
 static int gfxtest_pointer(void)
 {
 	unsigned long fails = 0ul;
@@ -1512,6 +1679,9 @@ int main(int argc, char **argv)
 	if (strcmp(argv[0], "upload") == 0) {
 		return gfxtest_upload();
 	}
+	if (strcmp(argv[0], "uploadlz") == 0) {
+		return gfxtest_uploadlz();
+	}
 	if (strcmp(argv[0], "reopen") == 0) {
 		return gfxtest_reopen();
 	}
@@ -1539,6 +1709,8 @@ int main(int argc, char **argv)
 	if (strcmp(argv[0], "yae") == 0) {
 		return gfxtest_yae();
 	}
+	if (strcmp(argv[0], "pair") == 0) return gfxtest_pair();
+	if (strcmp(argv[0], "stream") == 0) return gfxtest_stream_pointer();
 	if (strcmp(argv[0], "pointer") == 0) {
 		return gfxtest_pointer();
 	}

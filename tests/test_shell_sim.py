@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""Native shell session replay: the production image and a card.
+"""Shell sessions through the console lane with a card in the drive.
 
-The shell is an application, and it is the production image's boot
-program: the replays type their sessions at its prompt through the
-console lane, with a card in the drive.
+Use the production recovery shell except in the first script, which runs
+the validation image's exerciser and child program.
 
 The first session (`test_one_scripted_session`) covers the loop and the
 shell's own built-ins:
@@ -57,12 +56,12 @@ sys.path.insert(0, os.path.join(ROOT, "tools"))
 import romfspack  # noqa: E402
 from replay import STEP_LIMIT  # noqa: E402
 from test_hwtest_sim import (CHUNK, KEEP_CONTENT, KEEP_NAME,  # noqa: E402
-                             STEP_BUDGET, HwtestReplay)
+                             STEP_BUDGET, HwtestReplay, ValidationReplay)
 
-STORE_ROMFS = os.path.join(ROOT, "build", "recovery.romfs")
+STORE_ROMFS = os.path.join(ROOT, "build", "sys", "recovery.romfs")
 
 # The launcher's line when the boot program exits with a status.
-SHELL_EXIT = "boot: /system/shell.exe exit %d\n"
+SHELL_EXIT = b"boot: /system/shell.exe exit %d\r\n"
 
 # The banner the shell prints at every start (the build date follows
 # SDCC's __DATE__, so it is pinned by the compile, not the replay).  The
@@ -70,7 +69,7 @@ SHELL_EXIT = "boot: /system/shell.exe exit %d\n"
 # emulated controller's PING answer (4Bh, IOC_FW_LEVEL_PINNED).
 SHELL_BANNER_RE = (
     r"KonaOS v1\.0 \(build date: \d{4}-\d{2}-\d{2}\)\n"
-    r"ABI version 1\n"
+    r"ABI version 2\n"
     r"IOC version 76\n"
     r"Copyright \(C\) Sebastien Dumais 2026\n")
 
@@ -116,7 +115,7 @@ SESSION = (
     ("path", "/system\n/> ", "/> ", False),
     ("help",
      "built-ins: cd pwd echo path help exit reboot ls cat stat cp mv rm "
-     "mkdir rmdir\n/> ", "/> ", False),
+     "mkdir rmdir\ndesktop  restart KView from the local root shell\n/> ", "/> ", False),
     ("pwd x", "usage: pwd\n/> ", "/> ", False),
     ("cd /nope", "cd: /nope: not found\n/> ", "/> ", False),
     ("nosuchcmd", "nosuchcmd: command not found\n/> ", "/> ", False),
@@ -134,7 +133,7 @@ SESSION = (
      "fs-child: PASS\n[exit 42]\n/> ", "/> ", False),
     ("path . /BIN /system", "/> ", "/> ", False),
     ("path", ".\n/BIN\n/system\n/> ", "/> ", False),
-    ("exit 3", "boot: /system/shell.exe exit 3\n", "/> ", False),
+    ("exit 3", "KonaOS v1.0 (build date: ", "/> ", False),
 )
 
 # The file built-ins' session: one row per line.  Every write is under
@@ -144,7 +143,7 @@ def file_session():
         ("ls //", "fs/\nsystem/\ndev/\n/> ", "/> ", False),
         ("ls /", "KEEP.TXT  19\nSUB/\n/> ", "/> ", False),
         ("ls /system", store_listing() + "/> ", "/> ", False),
-        ("ls /dev", "serial/\nioc\nrtclock\ninput/\nvideo\nconsole\ntimer\n"
+        ("ls /dev", "serial/\nioc\nrtclock\ninput/\nvideo\ntimer\n"
          "sound\n/> ",
          "/> ", False),
         ("ls /dev/input", "keyboard\nmouse\njoy/\n/> ", "/> ", False),
@@ -174,7 +173,7 @@ def file_session():
         ("rmdir /SHTEST", "/> ", "/> ", False),
         ("cp /SUB/ORIG.TXT /system/X.TXT",
          "cp: /system/X.TXT: read-only\n/> ", "/> ", False),
-        ("exit 0", "boot: /system/shell.exe exit 0\n", "/> ", False),
+        ("exit 0", "KonaOS v1.0 (build date: ", "/> ", False),
     )
 
 
@@ -182,7 +181,7 @@ def file_session():
 LOGO_ROW_ADDRESSES = frozenset((10 + row) * 256 + 4 for row in range(46))
 
 class ShellSession(HwtestReplay):
-    """The production image, the shell at boot and the emulated card."""
+    """Production recovery shell with an emulated card."""
 
     def send(self, z, line, marker, limit=STEP_LIMIT):
         """Type one line and return the fresh visible output.
@@ -199,17 +198,12 @@ class ShellSession(HwtestReplay):
     def send_long(self, z, line, marker, budget=STEP_BUDGET):
         """Type one line whose child runs for tens of millions of steps.
 
-        The model is decoded once per chunk (the replay helpers decode it
-        once per step, which costs more than the emulation itself at this
-        length), exactly as the exerciser replay does."""
+        Keep the exerciser replay’s chunk size and decode once per chunk."""
         start = len("".join(z.glyphs))
         z.hid.hid_queue.extend(line.encode("ascii") + b"\r")
         steps = 0
         while steps < budget:
-            for _ in range(CHUNK):
-                self.skip_delay(z)
-                self.feed(z)
-                z.step()
+            self.drive(z, CHUNK)
             steps += CHUNK
             self.pump(z)
             if marker in "".join(z.glyphs)[start:]:
@@ -242,6 +236,8 @@ class ShellSession(HwtestReplay):
                              "logo row %d" % row)
 
     def test_one_scripted_session(self):
+        # Only this script runs hwtest and fs_child from the full store.
+        self.load_image(ValidationReplay.IMAGE_SUBDIR)
         z = self.start(card=True, extra_files={SUB_NAME: SUB_CONTENT})
         peer = z.ioc_peer
 
@@ -254,15 +250,15 @@ class ShellSession(HwtestReplay):
                           "%r: %r" % (line, fresh[-160:]))
 
         # The launcher reported the boot program's status and started it
-        # again (the production policy).
+        # again (the validation policy).
         trace = self.trace(z)
-        self.assertIn(SHELL_EXIT % 3, trace)
-        self.assertEqual(trace.count("boot: "), 1)
-        # The relaunch starts on the banner, then the prompt.
-        self.assertRegex(trace,
-                         re.escape(SHELL_EXIT % 3) + SHELL_BANNER_RE +
-                         r"/> ")
-        # One LMMC logo per shell start: the boot and the relaunch.
+        self.assertIn(SHELL_EXIT % 3, bytes(z.sio_tx))
+        self.assertEqual(bytes(z.sio_tx).count(b"boot: "), 1)
+        self.assertNotIn("boot: ", trace)
+        # Launcher records use SERIAL. The fresh local shell must paint
+        # its banner and prompt after the command that ended the last one.
+        self.assertRegex(trace, r"exit 3\n" + SHELL_BANNER_RE + r"/> ")
+        # One bitmap logo per shell start: the boot and the relaunch.
         self.assert_logo(z, 2)
         # The exerciser reached its own verdict: every nested stage ran.
         self.assertIn("hwtest: 4/4 PASS", trace)
@@ -283,7 +279,7 @@ class ShellSession(HwtestReplay):
         on the next tick."""
         from z80sim import read_symbols
         console_read = read_symbols(os.path.join(
-            ROOT, "build", "user", "shell", "shell.map"))["_console_read"]
+            ROOT, "build", "sys", "user", "shell", "shell.map"))["_console_read"]
         z = self.start(card=True)
         self.send(z, "echo ready", "ready\n/> ")
 
@@ -296,11 +292,10 @@ class ShellSession(HwtestReplay):
             z.hid.hid_queue.extend(typed)
             while z.tstates - start < seconds * 10_000_000:
                 pc = z.pc
-                self.skip_delay(z)
                 self.feed(z)
                 z.step()
                 steps += 1
-                if pc == console_read and (z.latch & 0x18) == 0x10:
+                if pc == console_read and z.mapper.map_enable and z.mapper.dat_bank == 1:
                     polls += 1
                 if steps % 0x1FF == 0:
                     self.pump(z)
@@ -333,7 +328,6 @@ class ShellSession(HwtestReplay):
             seen = len(peer.requests)
             steps = 0
             while z.tstates - start < seconds * 10_000_000:
-                self.skip_delay(z)
                 self.feed(z)
                 z.step()
                 steps += 1
@@ -405,7 +399,7 @@ class ShellSession(HwtestReplay):
         happen, and the session's end proves the card unchanged.
         """
         if not os.path.exists(STORE_ROMFS):
-            raise unittest.SkipTest("recovery.romfs has not been built")
+            raise AssertionError("recovery.romfs has not been built")
         z = self.start(card=True, extra_files={SUB_NAME: SUB_CONTENT})
         peer = z.ioc_peer
 
@@ -422,15 +416,15 @@ class ShellSession(HwtestReplay):
                             set(peer.fs2_dirs))
 
         # The launcher reported the boot program's status and started it
-        # again (the production policy).
+        # again (the production recovery policy).
         trace = self.trace(z)
-        self.assertIn(SHELL_EXIT % 0, trace)
-        self.assertEqual(trace.count("boot: "), 1)
-        # The relaunch starts on the banner, then the prompt.
-        self.assertRegex(trace,
-                         re.escape(SHELL_EXIT % 0) + SHELL_BANNER_RE +
-                         r"/> ")
-        # One LMMC logo per shell start: the boot and the relaunch.
+        self.assertIn(SHELL_EXIT % 0, bytes(z.sio_tx))
+        self.assertEqual(bytes(z.sio_tx).count(b"boot: "), 1)
+        self.assertNotIn("boot: ", trace)
+        # Launcher records use SERIAL. The fresh local shell must paint
+        # its banner and prompt after the command that ended the last one.
+        self.assertRegex(trace, r"exit 0\n" + SHELL_BANNER_RE + r"/> ")
+        # One bitmap logo per shell start: the boot and the relaunch.
         self.assert_logo(z, 2)
 
         # `cat` read the copy of the card's text file back, byte for

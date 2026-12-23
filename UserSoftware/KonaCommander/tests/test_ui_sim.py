@@ -1,7 +1,6 @@
-"""Focused KonaCommander TUI/navigation smoke on the accepted KonaOS image."""
+"""Focused KonaCommander TUI replay on the production image."""
 
 import importlib.util
-import json
 import os
 import shutil
 import sys
@@ -15,17 +14,17 @@ OS_ROOT = ROOT.parents[1]
 sys.path.insert(0, str(OS_ROOT / "tests"))
 sys.path.insert(0, str(OS_ROOT / "tools"))
 
-import pack_image  # noqa: E402
-import romfspack  # noqa: E402
-from replay import ConsoleReplay, v9958_screen  # noqa: E402
+from replay import (IMAGE_PATHS, board_replay,  # noqa: E402
+                    process_here, shell_process, v9958_screen)
 from z80sim import Ctc, SerialLink, read_symbols  # noqa: E402
 
 
-BUILD = OS_ROOT / "build"
-IMAGE = BUILD / "konaos.bin"
-MAP = BUILD / "konaos.map"
-STORE = BUILD / "store.json"
-MODULES = BUILD / "modules"
+BOARD = "zephyr80"
+BUILD = OS_ROOT / IMAGE_PATHS["subdir"]
+IMAGE = BUILD / IMAGE_PATHS["image"]
+MAP = BUILD / IMAGE_PATHS["map"]
+STORE = BUILD / IMAGE_PATHS["store"]
+MODULES = BUILD / IMAGE_PATHS["modules"]
 PROGRAM = ROOT / "build/user/kc.exe"
 PROGRAM_MAP = ROOT / "build/user/kc/kc.map"
 
@@ -106,34 +105,6 @@ class HostBridge:
             self.link.send(host.cobs_encode(answer) + b"\0", z.tstates)
 
 
-def splice_store(image, stream):
-    data = bytearray(image)
-    window = pack_image.ROMFS_WINDOW_SIZE
-    for page in range(pack_image.ROMFS_FIRST_PAGE,
-                      pack_image.ROMFS_FIRST_PAGE +
-                      pack_image.ROMFS_PAGE_COUNT):
-        base = page * pack_image.PAGE_SIZE
-        data[base:base + window] = bytes([pack_image.FILL]) * window
-    logical = 0
-    while logical < len(stream):
-        page = pack_image.ROMFS_FIRST_PAGE + logical // window
-        offset = logical % window
-        chunk = min(window - offset, len(stream) - logical)
-        base = page * pack_image.PAGE_SIZE + offset
-        data[base:base + chunk] = stream[logical:logical + chunk]
-        logical += chunk
-    return bytes(data)
-
-
-class CommanderReplay(ConsoleReplay):
-    def __init__(self, image):
-        self.root = str(OS_ROOT)
-        self.subdir = "build"
-        self.image_name = "konaos.bin"
-        self.image = image
-        self.syms = read_symbols(str(MAP))
-
-
 class CommanderTuiSmoke(unittest.TestCase):
     def setUp(self):
         for path in (IMAGE, MAP, STORE, PROGRAM, PROGRAM_MAP):
@@ -145,20 +116,7 @@ class CommanderTuiSmoke(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def make_replay(self, clock=False):
-        manifest = json.loads(STORE.read_text())
-        manifest["files"] = [
-            item for item in manifest["files"]
-            if item["name"].lower() != "kc.exe"
-        ]
-        manifest["files"].append({
-            "name": "kc.exe", "type": "EXE", "path": str(PROGRAM)
-        })
-        manifest_path = self.tmp / "store.json"
-        manifest_path.write_text(json.dumps(manifest))
-        stream, _report = romfspack.pack(
-            str(manifest_path), str(self.tmp / "store.romfs"),
-            objdir=str(MODULES))
-        replay = CommanderReplay(splice_store(IMAGE.read_bytes(), stream))
+        replay = board_replay({"kc.exe": str(PROGRAM)}, str(self.tmp), boot_only=True)
         z = replay.make_cpu()
         if clock:
             Ctc().attach(z)
@@ -166,37 +124,19 @@ class CommanderTuiSmoke(unittest.TestCase):
         z.hid.fs2_add("BETA.TXT", b"beta\n")
         replay.boot_to_shell(z)
         # The program's addresses are fixed, so a stop on one also checks
-        # the bank: the nucleus (7), the drivers (6), bank 0 and the
-        # shell's bank run other code at the same addresses.
-        self.shell_bank = z.bank_of(0x0100)
+        # the process: the OS (the nucleus, the drivers) and the shell run
+        # other code at the same addresses.
+        self.shell = shell_process(replay, z)
         return replay, z
 
-    def in_program(self, z):
-        return z.bank_of(z.pc) not in (0, 6, 7, self.shell_bank)
-
-    @staticmethod
-    def console_dispatch():
-        plan = json.loads((MODULES / "drivers.plan.json").read_text())
-        for driver in plan["drivers"]:
-            if driver["name"].startswith("console"):
-                return driver["endpoints"][0]["dispatch"]
-        raise AssertionError("production plan carries no console driver")
-
-    @staticmethod
-    def write_length(z, dispatch):
-        if z.pc != dispatch or z.bank_of(z.pc) != 6 or z.rd(z.hl) != 0:
-            return None
-        return z.rd16((z.hl + 4) & 0xFFFF)
-
-    @staticmethod
-    def render_length(z, dispatch):
-        if z.pc != dispatch or z.bank_of(z.pc) != 6 or z.rd(z.hl) != 6:
-            return None
-        return z.rd16((z.hl + 4) & 0xFFFF)
+    def in_program(self, replay, z):
+        here = process_here(replay, z)
+        return here is not None and here != self.shell
 
     def press_and_measure(self, replay, z, key):
-        dispatch = self.console_dispatch()
+        render = read_symbols(str(PROGRAM_MAP))["_console_render"]
         getkey = read_symbols(str(PROGRAM_MAP))["_tui_getkey"]
+        write = read_symbols(str(PROGRAM_MAP))["_console_write"]
         writes = []
         renders = []
         command_start = len(z.vdp.commands)
@@ -208,29 +148,33 @@ class CommanderTuiSmoke(unittest.TestCase):
         hits = {"n": 0}
 
         def hook(step):
-            length = self.write_length(z, dispatch)
-            if length is not None:
-                writes.append(length)
-            length = self.render_length(z, dispatch)
-            if length is not None:
-                renders.append(length)
-            if z.pc == getkey and step >= 1 and self.in_program(z):
+            if self.in_program(replay, z):
+                if z.pc == write:
+                    writes.append(z.de)
+                elif z.pc == render:
+                    renders.append(z.de)
+            if z.pc == getkey and step >= 1 and self.in_program(replay, z):
                 if step - 1 > hits["n"]:
                     return True
                 hits["n"] += 1
             return None
 
-        if replay.drive(z, 8_000_000, {dispatch, getkey}, hook) \
+        if replay.drive(z, 8_000_000, {render, write, getkey}, hook) \
                 is not None:
             commands = z.vdp.commands[command_start:]
-            glyphs = sum(
+            # A direct 6x8 G6 glyph writes three bytes on each scanline.
+            writes_to_page = sum(address < 0x10000 for address, _ in
+                                 z.vdp.vram_writes[vram_write_start:])
+            self.assertEqual(writes_to_page % 24, 0)
+            direct = writes_to_page // 24
+            glyphs = direct + sum(
                 1 for command in commands
                 if command.get("code") == 0xD0 and command.get("block")
                 and (command["block"][8] |
                      (command["block"][9] << 8)) == 6
                 and (command["block"][10] |
                      (command["block"][11] << 8)) == 8)
-            cells = sum(
+            cells = direct + sum(
                 (command["block"][8] |
                  (command["block"][9] << 8)) // 6
                 for command in commands
@@ -251,7 +195,7 @@ class CommanderTuiSmoke(unittest.TestCase):
                 "sat_writes": sum(
                     1 for address, _value
                     in z.vdp.vram_writes[vram_write_start:]
-                    if 0xF200 <= address < 0xF208),
+                    if 0x1F200 <= address < 0x1F208),
                 "cycles": z.cycles - cycle_start,
             }
         self.fail("Commander did not return to its input loop")
@@ -263,7 +207,7 @@ class CommanderTuiSmoke(unittest.TestCase):
         entered = {"yes": False}
 
         def hook(_step):
-            if not self.in_program(z):
+            if not self.in_program(replay, z):
                 return None
             if z.pc == ui_run:
                 entered["yes"] = True

@@ -14,7 +14,7 @@ class SoundApiTests(unittest.TestCase):
         self.assertNotIn("sound_out", source)
         self.assertIn("snd_open()", source)
         self.assertIn("snd_close()", source)
-        self.assertIn("kos_reader_from_stdio(&reader, file_stream)", source)
+        self.assertIn("kos_reader_from_handle(&reader, &file_stream)", source)
         self.assertIn("snd_zvg_open(&reader, 0u)", source)
         self.assertIn("snd_zvg_prepare()", source)
         self.assertIn("snd_zvg_play()", source)
@@ -26,7 +26,7 @@ class SoundApiTests(unittest.TestCase):
         self.assertIn("snd_timer_period(&period)", source)
         self.assertIn("notify(timer_handle, on_timer_event)", source)
         self.assertIn("timer_event(timer_handle, (unsigned int)period)", source)
-        self.assertIn("snd_tick((uint16_t)count)", source)
+        self.assertIn("snd_tick((uint16_t)count)", (ROOT / "tick.c").read_text())
 
     def test_player_does_not_hardcode_afternoon_blend_ports(self):
         source = (ROOT / "vgmplay.c").read_text()
@@ -36,7 +36,7 @@ class SoundApiTests(unittest.TestCase):
     def test_empty_console_poll_idles_until_an_interrupt(self):
         source = (ROOT / "vgmplay.c").read_text()
         self.assertIn("snd_service()", source)
-        self.assertIn("if (console_poll() > 0)", source)
+        self.assertIn("if (key_poll() != KEY_NONE)", source)
         self.assertIn("idle();", source)
         self.assertNotIn("key_poll_due", source)
         self.assertNotIn("key_poll_count", source)

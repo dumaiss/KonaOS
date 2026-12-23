@@ -6,11 +6,11 @@
  *   * a child writes through its own standard handle;
  *   * the argument tail survives the exec (crt0's startup block and the
  *     split argv agree on it);
- *   * a process that *leaks* every handle it opened - a bound `/fs`
- *     instance, a file it created on the card and a recovery-store file -
- *     leaves no trace for the next program: the replay reads the driver's
- *     handle slots and the kernel's descriptor table after this program
- *     exits.
+ *   * a process that *leaks* every channel it opened - `/fs` itself
+ *     (refused: a filesystem root is not bindable), a file it created on
+ *     the card and two recovery-store files - leaves no trace for the next
+ *     program: the replay reads the driver's file slots and the kernel's
+ *     channel table after this program exits.
  *
  * Its exit status is the value the parent compares (KOS_EXIT_STATUS).
  *
@@ -60,6 +60,7 @@ int main(int argc, char **argv)
 	unsigned char type = 0u;
 	int card_file;
 	int system_file;
+	int system_again;
 	int bound;
 	unsigned int leaked = 0u;
 	int ok = 1;
@@ -86,13 +87,12 @@ int main(int argc, char **argv)
 	printf("fs-child: tail \"%s\" argc %u\r\n", boot->tail,
 		   (unsigned int)argc);
 
-	/* Handles, none of them closed on purpose.  A card that is absent
-	 * or write-protected legitimately refuses the card file, so only the
-	 * `/fs` handle and the store handle are then leaked. */
+	/* Channels, none of them closed on purpose.  A filesystem root is
+	 * a namespace, not an object: its bind is refused.  A card that is
+	 * absent or write-protected legitimately refuses the card file, so
+	 * only the two store files are then leaked. */
 	bound = bind("/fs", 0u, &type);
-	if (bound >= (int)KOS_HANDLE_FIRST_BOUND && type == KOS_TYPE_FS) {
-		++leaked;
-	} else if (bound != -KOS_ENODEV && bound != -KOS_EROFS) {
+	if (bound != -KOS_EISDIR) {
 		printf("fs-child: FAIL bind %d\r\n", bound);
 		ok = 0;
 	}
@@ -114,6 +114,14 @@ int main(int argc, char **argv)
 		++leaked;
 	} else {
 		printf("fs-child: FAIL system %d\r\n", system_file);
+		ok = 0;
+	}
+	system_again = open("/system/drivers.man", KFS_O_READ);
+	if (system_again >= (int)KOS_HANDLE_FIRST_BOUND &&
+	    system_again != system_file) {
+		++leaked;
+	} else {
+		printf("fs-child: FAIL system again %d\r\n", system_again);
 		ok = 0;
 	}
 	if (ok) {

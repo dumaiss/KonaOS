@@ -1,24 +1,18 @@
-/* KonaOS kernel VFS internal interface (kernel-private).
- *
- * This header is never visible to drivers or applications.  It owns
- * (architecture 4.10):
- *
- *   - the global owner-tagged handle table: a bound object records its owner, its 8-bit protocol type,
- *     the endpoint that serves it, the provider-private object identity,
- *     the bind flags and the per-process handle number.  The two standard
- *     handles sit at the fixed numbers 1 and 2 of every process;
- *   - the per-process CWD pool: one canonical path per active process;
- *   - the bank-7 workspace the syscall bodies use for pathname scratch and
- *     result staging;
- *   - the one path normalizer.
- *
- * The root router (kernel/vfs/router.c) routes to three static
- * providers, and the providers answer with handles.
- *
- * Gate-stack discipline: syscall paths run on the shared common gate
- * stack, so no function here declares an automatic object larger than
- * 32 bytes.  Pathname scratch space is the static
- * fixed-core workspace owned by kernel/vfs.
+/*
+ * KonaOS kernel VFS internal interface (kernel-private). This header is never
+ * visible to drivers or applications. It owns: - binding: a path resolves to
+ * an (endpoint, object) and bind publishes it as a channel row of the
+ * channel-call core (kernel/ipc/ipc_core.h), whose tag is the handle; release
+ * and the process-exit sweep retire rows; - the per-process CWD pool: one
+ * canonical path per active process; - the nucleus workspace the syscall
+ * bodies use for pathname scratch and result staging; - the one path
+ * normalizer; - the namespace operations (NS_ENUM, NS_OP, CHDIR). The root
+ * router (kernel/vfs/router.c) routes to three static providers. No call
+ * passes through the VFS: a client calls its channel with RST 20h.
+ * Gate-stack discipline: syscall paths run on the shared common gate stack,
+ * so no function here declares an automatic object larger than 32 bytes.
+ * Pathname scratch space is the static fixed-core workspace owned by
+ * kernel/vfs.
  */
 
 #ifndef KONAOS_KERNEL_VFS_H
@@ -29,21 +23,27 @@
 #include "kos/object.h"
 #include "romfs.h"
 #include "driver.h"
-#include "kernel/ipc/ipc.h"
+#include "kernel/ipc/ipc_core.h"
 
 /* --- lifecycle -------------------------------------------------------- */
 
 #define VFS_PHASE_BOOTSTRAP 0u /* vfs_init() still running             */
 #define VFS_PHASE_READY     1u /* the providers are live               */
 
-/* One-time nucleus setup: the ROMFS reader, the handle table, the CWD
- * pool, the provider tables and the in-process FILE endpoint.  There is
- * no mount phase (architecture 4.10).  Returns 0 or a negative KOS_E*
- * value. */
+/**
+ * Initialize ROMFS first, then reset handle/CWD and publication state, install
+ * in-process FILE endpoint. Return first error or 0; publish ready only on
+ * complete success. One-time boot call; partial initialized tables persist on
+ * refusal, no rollback/repeat endpoint cleanup.
+ */
 int vfs_init(void);
+/**
+ * Return READY only after successful vfs_init publication; otherwise
+ * BOOTSTRAP. No initialization work or failure is performed.
+ */
 uint8_t vfs_phase(void);
 
-/* --- bank-7 VFS workspace ---------------------------------------------
+/* --- nucleus VFS workspace ---------------------------------------------
  *
  * One 512-byte static workspace, owned by kernel/vfs/ and kernel-private
  * (never visible to modules or applications).  It has two mutually
@@ -67,9 +67,21 @@ uint8_t vfs_phase(void);
 #define VFS_PATH_SLOT_SIZE 128u
 #define VFS_PATH_SLOTS     4u
 
+/**
+ * VFS-owned 512-byte serialized scratch. Four path slots alias the full
+ * staging view; borrowed pointers expire when view is reused.
+ */
 extern uint8_t vfs_workspace[VFS_WORKSPACE_SIZE];
 
+/**
+ * Full shared 512-byte staging view; aliases every path slot. Caller
+ * serializes view lifetime and does not retain path pointers across reuse.
+ */
 #define VFS_WS_STAGING ((uint8_t *)vfs_workspace)
+/**
+ * Borrow 128-byte path slot n from shared workspace; caller provides 0..3 and
+ * owns PATH view. No index check; aliases staging.
+ */
 #define VFS_WS_SLOT(n) ((char *)&vfs_workspace[(n) * VFS_PATH_SLOT_SIZE])
 #define VFS_WS_IN_A    VFS_WS_SLOT(0u)
 #define VFS_WS_NORM_A  VFS_WS_SLOT(1u)
@@ -81,8 +93,10 @@ _Static_assert(VFS_PATH_SLOTS * VFS_PATH_SLOT_SIZE == VFS_WORKSPACE_SIZE,
 	       "the VFS workspace views must exactly tile the buffer");
 #endif
 
-/* View guard: the debug/acceptance builds (KOS_VFS_WS_GUARD=1) fault on a
- * path-view / staging-view overlap; production compiles it out. */
+/*
+ * View guard: the debug/acceptance builds (KOS_VFS_WS_GUARD=1) fault on a
+ * path-view / staging-view overlap; production compiles it out.
+ */
 #ifndef KOS_VFS_WS_GUARD
 #define KOS_VFS_WS_GUARD 0
 #endif
@@ -91,9 +105,25 @@ _Static_assert(VFS_PATH_SLOTS * VFS_PATH_SLOT_SIZE == VFS_WORKSPACE_SIZE,
 #define VFS_WS_VIEW_DATA 2u
 
 #if KOS_VFS_WS_GUARD
+/**
+ * Optional diagnostic view byte:0 free, otherwise PATH/DATA. Same-view entry
+ * is allowed; this is not a recursive reference count or lock.
+ */
 extern uint8_t vfs_ws_view; /* 0 free, else the active view */
+/**
+ * Fatal workspace-view overlap diagnostic under KOS_VFS_WS_GUARD; panic never
+ * returns. Shared view byte is guard state, not a recursive lock.
+ */
 void vfs_ws_fault(void);    /* never returns */
 
+/**
+ * Optional workspace diagnostic: fault only when a different nonzero view owns
+ * storage, then publish view. Disabled form evaluates view and has no state
+ * effect; same-view entries are not counted. Supply a side-effect-free view
+ * expression; enabled expansion can evaluate it repeatedly. A nested same-view
+ * leave clears owner, so callers must serialize the whole live pointer
+ * lifetime.
+ */
 #define vfs_ws_enter(view) \
 	do { \
 		if (vfs_ws_view != 0u && vfs_ws_view != (view)) { \
@@ -101,6 +131,11 @@ void vfs_ws_fault(void);    /* never returns */
 		} \
 		vfs_ws_view = (view); \
 	} while (0)
+/**
+ * Optional workspace diagnostic: clear ownership only if current view equals
+ * supplied view. Disabled form evaluates view only. Caller must not retain
+ * borrowed workspace data after release.
+ */
 #define vfs_ws_leave(view) \
 	do { \
 		if (vfs_ws_view == (view)) { \
@@ -108,342 +143,352 @@ void vfs_ws_fault(void);    /* never returns */
 		} \
 	} while (0)
 #else
+/**
+ * Optional workspace diagnostic: fault only when a different nonzero view owns
+ * storage, then publish view. Disabled form evaluates view and has no state
+ * effect; same-view entries are not counted. Supply a side-effect-free view
+ * expression; enabled expansion can evaluate it repeatedly. A nested same-view
+ * leave clears owner, so callers must serialize the whole live pointer
+ * lifetime.
+ */
 #define vfs_ws_enter(view) ((void)(view))
+/**
+ * Optional workspace diagnostic: clear ownership only if current view equals
+ * supplied view. Disabled form evaluates view only. Caller must not retain
+ * borrowed workspace data after release.
+ */
 #define vfs_ws_leave(view) ((void)(view))
 #endif
 
 /* --- path normalizer --------------------------------------------------- */
 
-/* Normalize `path` into an absolute canonical path in `out`, resolving a
- * relative `path` against the canonical `base` directory (which must
- * itself be an absolute canonical path): repeated and trailing slashes
- * collapsed, `.` removed, `..` applied with traversal above `/` clamped
- * to `/`.  Preserves case.  Returns 0, or -KOS_EINVAL for a null
- * argument, an over-long path/component, or a buffer that cannot hold the
- * result.  `base` and `out` must not alias. */
+/**
+ * Normalize borrowed NUL-terminated path against absolute canonical base into
+ * distinct writable out. Preserve case, collapse separators/dot, clamp parent
+ * at root. Return 0 or EINVAL for tested null/base/path/component/capacity
+ * refusals; partial output remains. out must not overlap base or path. Caller
+ * provides capacity for separator and NUL: component guard counts one byte
+ * although nonroot append uses two, so it does not reject every one-byte-short
+ * buffer. Serialized caller workspace owns lifetime; no allocation.
+ */
 int vfs_path_normalize_at(const char *base, const char *path, char *out,
 			  uint16_t out_size);
 
-/* --- the global handle table ------------------------------------------
- *
- * One global fixed-core pool of VFS_HANDLE_MAX entries; every entry is owner
- * tagged, and the handle a process names is the per-process number `bind`
- * handed out (1 and 2 are the standard console handles).  A suspended
- * parent keeps its handles while a child runs (single-tasking), so the
- * pool is never per-process.  A full pool reports KOS_EMFILE; a
- * stale/foreign/mistyped handle reports KOS_EINVAL.
- *
- * A bound FILE instance keeps its immutable metadata (the file size the
- * provider's bind reported, and - for the in-process ROMFS provider - the
- * source metadata and the read position) inline in the entry. */
-#define VFS_HANDLE_MAX 12u
-#define VFS_FD_NONE 0xFFu
+/* --- channels (kernel/vfs/handles.c) ----------------------------------- */
 
-/* The owner id nucleus-internal instances belong to (the boot launcher's
- * executable handle, and anything else the kernel binds on a process's
- * behalf before one runs).  It is distinct from VFS_FD_NONE, which marks
- * a free slot, and from every real pid. */
-#define VFS_OWNER_KERNEL 0xFEu
-
-#define VFS_DESC_FREE 0u
-
-struct vfs_ns_file {
-	romfs_file_t romfs; /* the in-process ROMFS provider's source */
-	uint32_t offset;    /* its read position                      */
-	uint8_t flags;      /* KFS_O_* subset of the bind flags       */
+/**
+ * An opened object: the endpoint serving it, its instance, its protocol type
+ * and the provider's file kind (ROMFS: ROMFS_FLAG_*; 0 elsewhere).
+ */
+struct vfs_open {
+	uint8_t endpoint;
+	uint8_t object;
+	uint8_t type;
+	uint8_t kind;
 };
 
-struct vfs_handle_entry {
-	uint8_t owner;    /* pid, or VFS_FD_NONE when FREE       */
-	uint8_t type;     /* KOS_TYPE_*, 0 when FREE             */
-	uint8_t number;   /* per-process handle number           */
-	uint8_t endpoint; /* serving endpoint (provider marker)  */
-	uint8_t object;   /* provider-private instance identity  */
-	uint8_t flags;    /* DEVICE: VFS_HANDLE_*; FILE: KFS_O_* */
-	union {
-		struct vfs_ns_file ns;
-	} u;
-};
+/** Reset the channel cursor and the CWD pool at VFS initialization. */
+void vfs_channels_init(void);
 
-/* The one handle-entry flag a DEVICE bind records: the caller asked for
- * the object exclusively (KOS_BIND_EXCLUSIVE), so the release
- * notification tells the driver it may restore the device.  A FILE
- * handle carries the provider's own KFS_O_* bits instead. */
-#define VFS_HANDLE_EXCLUSIVE 0x80u
+/**
+ * Publish a channel row for pid naming (endpoint, object), with
+ * IPC_CH_EXCLUSIVE in exclusive for an exclusive bind. The row is the first
+ * free one at or after the allocation cursor (wrapping), the cursor moves
+ * past it, and its tag takes the next generation (1-7). Return the handle
+ * (the new tag) or -KOS_EMFILE when no row is free.
+ */
+int vfs_channel_bind(uint8_t pid, uint8_t endpoint, uint8_t object,
+		     uint8_t exclusive);
 
-extern struct vfs_handle_entry vfs_handles[VFS_HANDLE_MAX];
+/**
+ * Refuse an exclusive bind (exclusive nonzero) while another live row holds
+ * (endpoint, object) exclusively. Ordinary binds never conflict: they
+ * coexist with an exclusive holder, and the device gates what only the
+ * holder may do. Return 0 or -KOS_EBUSY.
+ */
+int vfs_channel_conflict(uint8_t endpoint, uint8_t object, uint8_t exclusive);
 
-#if defined(__SDCC)
-_Static_assert(sizeof(struct vfs_ns_file) == 15,
-	       "vfs_ns_file must be 15 packed bytes");
-_Static_assert(sizeof(struct vfs_handle_entry) == 21,
-	       "vfs_handle_entry must be 21 packed bytes");
-_Static_assert(__builtin_offsetof(struct vfs_handle_entry, endpoint) == 3,
-	       "vfs_handle_entry endpoint offset");
-_Static_assert(__builtin_offsetof(struct vfs_handle_entry, u) == 6,
-	       "vfs_handle_entry union offset");
-#endif
+/**
+ * Return pid's live row for handle (the three compares of the channel call:
+ * row in range, tag equal, owner equal), or NULL.
+ */
+struct ipc_chan_row *vfs_channel_find(uint8_t pid, uint8_t handle);
 
-/* Discard every handle and CWD slot; called once at VFS bootstrap so the
- * pools never depend on the C runtime having zeroed `_DATA`. */
-void vfs_fs_state_init(void);
+/**
+ * Release one live row: set the owner free and keep the tag; drop the event
+ * registrations keyed by (owner, handle) and, when there were any, send the
+ * endpoint KOS_OP_SUBSCRIBE with DE = 0 (unsubscribe) for the object; then
+ * send KOS_OP_RELEASE (C = object, DE = 1 for an exclusive row, else 0) when
+ * the endpoint declares MOD_EP_RELEASE and the row was exclusive or no other
+ * live row names the same (endpoint, object). Return provider status after retirement.
+ * Nonzero preserve is restricted to checked exclusive VIDEO yield
+ * and sends DE=2. Normal unbind and process exit always use preserve=0.
+ */
+int vfs_channel_release(struct ipc_chan_row *row, uint8_t preserve);
 
-/* Allocate the lowest free entry for `pid`, give it the lowest free handle
- * number >= `first`, and return the entry (owner/number set) or null when
- * the pool is full.  Type, endpoint, object, flags and the union payload
- * are the caller's to fill. */
-struct vfs_handle_entry *vfs_handle_alloc(uint8_t pid, uint8_t first);
+/**
+ * Free a row bind published moments ago whose exclusive acquisition the
+ * endpoint refused: no provider call, nothing subscribed yet.
+ */
+void vfs_channel_withdraw(uint8_t handle);
 
-/* The bound entry the process `pid` names with handle `number`, or null
- * for a free/stale/foreign handle. */
-struct vfs_handle_entry *vfs_handle_find(uint8_t pid, uint8_t number);
+/**
+ * Send KOS_OP_RELEASE for an opened object that no channel names (a bind or
+ * exec that failed after OPEN, or exec's own source), when its endpoint
+ * declares release.
+ */
+void vfs_object_release(uint8_t endpoint, uint8_t object);
 
-/* The owner id a call site resolving "the current process's" instances
- * must use: the running process's pid, or VFS_OWNER_KERNEL while the
- * nucleus itself runs (no process is RUNNING). */
-uint8_t vfs_owner_current(void);
+/**
+ * Start pid's namespace state: inherit the parent's CWD (or "/"), copy the
+ * borrowed canonical origin when present, then bind the standard channels.
+ * Write their handles (0 when absent) to
+ * std[0] (output) and std[1] (input). The child's standard rows name the
+ * parent's standard objects, or selected device publications for the kernel
+ * launcher. Return 0 or -KOS_ENOSPC (CWD pool full). A repeat start keeps
+ * the existing state and reports the existing standard handles.
+ */
+int vfs_process_start(uint8_t pid, uint8_t parent_pid, uint8_t *std,
+		      const char *origin);
 
-/* Return a bound entry to the pool.  No provider call. */
-void vfs_handle_release(struct vfs_handle_entry *entry);
+/** Copy the running process's origin to the checked EXEC_ORIGIN block. */
+int vfs_origin_query(uint16_t block);
 
-/* Number of allocated handles (acceptance/leak queries). */
-uint8_t vfs_handle_active_count(void);
-
-/* CWD lifecycle.  vfs_process_start() gives the child the parent's CWD
- * (or the constant `/` when `parent_pid` is PROCESS_KERNEL_PARENT / an
- * unknown/missing parent) and fails with -KOS_ENOSPC when no slot is
- * free.  vfs_process_exit() releases every handle owned by `pid` (through
- * the owning provider) and its CWD slot, and is idempotent; it runs on
- * every exit path.  `vfs_cwd_for()` never returns null (`/` when
- * unowned). */
-int vfs_process_start(uint8_t pid, uint8_t parent_pid);
+/**
+ * Release every row pid owns (vfs_channel_release), its remaining event
+ * rows and its CWD and origin slot.
+ */
 void vfs_process_exit(uint8_t pid);
+
+/** Return the device or FILE type, including the private VIDEO drawing row.
+ * A guard or unmatched object returns zero. */
+uint8_t vfs_channel_type(uint8_t endpoint, uint8_t object);
+
+/** Validate a live caller tag and apply one pathless BIND request. */
+int vfs_channel_control(uint8_t pid, uint16_t flags);
+
+/** Return pid's canonical CWD, or "/" when it has none. */
 const char *vfs_cwd_for(uint8_t pid);
 
-/* Store the canonical path `norm` as the running process' CWD (SYS_CHDIR,
- * after the owning provider accepted it).  Returns 0 or -KOS_EINVAL when
- * the caller owns no CWD slot. */
+/**
+ * Store a canonical CWD for the running process. Return 0 or -KOS_EINVAL
+ * when it owns no CWD slot.
+ */
 int vfs_cwd_store(const char *norm);
 
-/* The VFS root router and the static namespace providers (kernel-private).
+/* --- the root router and the static providers -------------------------
  *
- * Architecture 4.9 and 4.10: the VFS owns the global root
- * `/` and routes a normalized global path, ASCII case-insensitively, by
- * its first component to exactly three static providers:
- *
- *   /fs       -> the FS provider: nucleus routing code that forwards the
- *                remainder to the build's filesystem driver over IPC
- *                (the driver's endpoint comes from the host-built `/fs`
- *                publication; a build with no filesystem driver is
- *                ENODEV)
- *   /system   -> the ROMFS provider over kernel/romfs (available before
- *                any resident driver)
- *   /dev      -> the DEVICE provider over the host-built publication
- *                table the resident loader installs
- *
- * There is no mount table, no provider registration and no root merge; a
- * provider owns everything below its root.
- *
- * The handle side lives in kernel/vfs/handles.c;
- * this module resolves names to objects and fills or releases the pool
- * entries.  Two objects are nucleus-served: `vfs_ns_file_dispatch()` is
- * the in-process FILE endpoint the ROMFS provider binds (installed as a
- * nucleus endpoint, reached through the same handle-call path as a bank-6
- * endpoint), and the FS provider's own operations are C entry points the
- * SYS_CALL/SYS_UNBIND/SYS_NS_ENUM bodies call at the outermost call level
- * (`vfs_ns_fs_call`, `vfs_ns_release`, `vfs_ns_enum`), so a driver they
- * forward to runs on the driver stack.
+ * Architecture 4.9 and 4.10: the VFS owns the global root `/` and routes a
+ * normalized global path, ASCII case-insensitively, by its first component
+ * to exactly three static providers: /fs -> the build's filesystem driver
+ * endpoint (the host-built `/fs` publication; a build with no filesystem
+ * driver is ENODEV); /system -> the ROMFS FILE endpoint (IPC_EP_ROMFS, in
+ * the loader CODE group); /dev -> the host-built publication table the
+ * resident loader installs. There is no mount table, no provider
+ * registration and no root merge; a provider owns everything below its root.
  */
 
-/* Publication table capacity: the production build declares eight roles
- * (console, input/keyboard, input/mouse, video, serial/0, ioc, timer,
- * sound), which expand to ten rows with the grouping entries (/input,
- * /serial).  Sixteen leaves room for the game controllers' three rows
- * (/input/joy, /input/joy/0, /input/joy/1) and an acceptance set's
- * synthetic names.  The loader refuses a set that overflows the table;
- * tools/modpack.py NS_TABLE_ROWS is the packer's copy. */
+/*
+ * Publication table capacity: the production build declares eight roles
+ * (input/keyboard, input/mouse, video, serial/0, ioc, timer, sound),
+ * which expand to ten rows with the grouping entries (/input, /serial).
+ * Sixteen leaves room for the game controllers' three rows (/input/joy,
+ * /input/joy/0, /input/joy/1) and an acceptance set's synthetic names. The
+ * loader refuses a set that overflows the table; tools/modpack.py
+ * NS_TABLE_ROWS is the packer's copy.
+ */
 #define VFS_NS_PUB_MAX 16u
 
-/* Publication name field: "/input/keyboard" is the longest role above, so
- * the table stores the flat provider-relative names in 16 bytes. */
+/*
+ * Publication name field: "/input/keyboard" is the longest role above, so the
+ * table stores the flat provider-relative names in 16 bytes.
+ */
 #define VFS_NS_NAME_MAX 16u
 
-/* The in-process FILE endpoint's number: nucleus endpoints live above the
- * host-assigned driver numbers (1..N), which the packer bounds by the
- * nucleus table size.  Endpoint numbers stay nucleus-internal. */
-#define VFS_NS_FILE_ENDPOINT ((uint8_t)(IPC_EP_NUCLEUS_BASE + 1u))
-
-/* The FS provider's marker: a bound `/fs` object (the filesystem-namespace
- * handle and every `/fs` FILE instance) records it as its endpoint, and
- * the syscall bodies route such calls into this module instead of the IPC
- * endpoint table.  It is never an installed endpoint. */
-#define VFS_NS_FS_ENDPOINT   ((uint8_t)(IPC_EP_NUCLEUS_BASE + 2u))
-
-/* The `/fs` provider root and its length. */
+/* The `/fs` provider root. */
 #define VFS_NS_FS_ROOT "/fs"
 
+/**
+ * Kernel-private boot-lifetime publication row: bounded copied path, protocol
+ * type, endpoint/object and container flag. Containers have zero
+ * type/endpoint/object; count bounds initialized rows. No application ABI
+ * ownership.
+ */
 struct vfs_ns_publication {
-	char    name[VFS_NS_NAME_MAX]; /* provider-relative, e.g. "/console" */
+	char    name[VFS_NS_NAME_MAX]; /* provider-relative, e.g. "/video" */
 	uint8_t type;                  /* KOS_TYPE_*, 0 on a container       */
 	uint8_t number;                /* endpoint number, 0 on a container  */
 	uint8_t object;                /* provider object identity           */
 	uint8_t flags;                 /* KOS_NS_ENTRY_CONTAINER on a grouping row */
 };
 
-/* One-time nucleus setup (the in-process FILE endpoint) plus the empty
- * start for the provider tables; called from vfs_init().  Returns 0 or a
- * negative KOS_E* value. */
-int vfs_ns_init(void);
-
-/* Discard every host-built publication (vfs_init(), and the acceptance
- * replays that re-initialize the nucleus). */
+/**
+ * Clear publication count and selected filesystem endpoint; stale row bytes
+ * remain outside count. Bootstrap-only reset, no driver release or handle
+ * teardown.
+ */
 void vfs_ns_reset(void);
 
-/* Install one host-built publication (the resident loader, before any
- * driver code runs): a `/dev` object into the DEVICE table, or the `/fs`
- * root, which records the filesystem driver's endpoint.  The loader
- * already checked the record against the container; the checks here
- * protect the nucleus table: capacity, a bounded printable name beginning
- * with '/', a legal protocol type and a nonzero endpoint.  Returns 0 or
- * -KOS_EINVAL/-KOS_ENOSPC. */
+/**
+ * Validate printable absolute bounded name/type/nonzero number. Special exact
+ * FS /fs object 0 selects filesystem endpoint (duplicate EEXIST); other names
+ * synthesize missing parent containers then append leaf. Return 0, EINVAL,
+ * EEXIST or ENOSPC; prior synthesized rows persist on later refusal. Boot owns
+ * permanent copied rows; no endpoint existence or canonical-component
+ * validation.
+ */
 int vfs_ns_install_publication(const char *name, uint8_t type, uint8_t number,
 			       uint8_t object);
 
-/* The endpoint one installed `/dev` publication names (`rel` is the
- * provider-relative name, e.g. "/console"), or 0 when no such object was
- * published.  The nucleus's own boot console output uses it (there is no
- * runtime class lookup). */
+/**
+ * Return noncontainer published endpoint for borrowed rel,0 absent/container.
+ * Input lifetime only call; no provider lookup or ownership transfer.
+ */
 uint8_t vfs_ns_publication_endpoint(const char *rel);
 
-/* Resolve the normalized absolute path `norm` and bind an instance for
- * `pid`, storing the 8-bit protocol type in *type and returning the handle
- * number (>= 1) or a negative KOS_E* value.  `flags` is the caller's
- * 16-bit bind flags, interpreted by the selected provider. */
+/**
+ * Resolve canonical absolute norm to an opened object: /dev names a
+ * publication (flags: KOS_BIND_EXCLUSIVE only), /system and /fs files are
+ * opened with a KFS_OP_OPEN peer call (flags: KFS_O_*). Provider roots and
+ * grouping names are EISDIR, an unknown root or name ENOENT, an absent
+ * endpoint ENODEV. The caller owns the opened object: it binds a channel to
+ * it or releases it (vfs_object_release).
+ */
+int vfs_ns_open(const char *norm, uint16_t flags, struct vfs_open *out);
+
+/**
+ * Open norm and publish a channel for pid: the exclusivity check, the row,
+ * then the device acquisition for an exclusive bind (KOS_OP_ACQUIRE), so a
+ * full table refuses before any provider call. Return the handle and write
+ * type, or a negative errno with the opened object released.
+ */
 int vfs_ns_bind(uint8_t pid, const char *norm, uint16_t flags, uint8_t *type);
 
-/* Release the instance the handle names for `pid`.  Returns 0 or
- * -KOS_EINVAL.  The standard handles (1, 2) are refused. */
+/** Release pid's live channel handle; EINVAL for any other handle. */
 int vfs_ns_unbind(uint8_t pid, uint8_t handle);
 
-/* Release one bound object: the provider's release, then the entry.
- * Process teardown uses this for every descriptor the pid owns, the
- * standard handles included (vfs_process_exit); a live caller goes
- * through vfs_ns_unbind above. */
-void vfs_ns_release_entry(struct vfs_handle_entry *entry);
-
-/* The handle's endpoint and object identity for SYS_CALL, or a negative
- * KOS_E* value when the handle is not a bound object. */
-int vfs_ns_resolve(uint8_t pid, uint8_t handle, uint8_t *endpoint,
-		   uint8_t *object);
-
-/* Bind the process `pid`'s two standard handles to `/dev/console` (absent
- * when the build publishes none).  Called once at process start. */
-void vfs_ns_standard_handles(uint8_t pid);
-
-/* Namespace enumeration for SYS_NS_ENUM: write as many `struct
- * kos_ns_entry` records as fit `out_size` bytes to the caller buffer
- * (bank `bank`, address `out`) starting at `*cookie`, returning the count
- * written and updating `*cookie`, or a negative KOS_E* value.  Below
- * `/fs` the provider forwards to the filesystem driver, whose entries
- * land in the caller's buffer through the descriptor copy gate. */
+/**
+ * Enumerate the children of canonical norm into the caller's buffer at
+ * out (out_size bytes, struct kos_ns_entry records). cookie and count are
+ * in/out. Return 0 or a negative errno; completed records persist.
+ */
 int vfs_ns_enum(uint8_t bank, const char *norm, uint16_t *cookie,
 		uint16_t out, uint16_t out_size, uint16_t *count);
 
-/* --- the FS provider's dispatch (kernel/vfs/fs.c) --------------------- */
+/**
+ * Run namespace operation op (KFS_OP_MKDIR..KFS_OP_STAT) on canonical norm
+ * (and norm_b for RENAME). STAT writes a struct kfs_stat to st. /system
+ * answers STAT and refuses every mutation with EROFS; /fs forwards to the
+ * filesystem endpoint; /dev and the root are ENOTSUP for mutations.
+ */
+int vfs_ns_op(uint8_t op, const char *norm, const char *norm_b,
+	      struct kfs_stat *st);
 
-/* One SYS_CALL on a bound `/fs` object, run at the outermost call level by
- * the syscall body: FILE operations go to the filesystem driver with the
- * provider instance stamped into the frame, filesystem-namespace
- * operations carry the path (already copied and normalized by this
- * module) to the driver.  `object` is the instance the handle resolved
- * to. */
-int16_t vfs_ns_fs_call(uint8_t handle, uint8_t object,
-		       struct kos_ipc_call_args *args);
-
-/* One SYS_UNBIND of a bound `/fs` object: release the driver's instance
- * (a filesystem-namespace handle has none). */
-void vfs_ns_fs_release(uint8_t type, uint8_t object);
-
-/* The provider the normalized path `norm` belongs to is asked whether it
- * names a traversable directory (SYS_CHDIR): 0 with *ok set, or a
- * negative KOS_E* value. */
+/**
+ * Decide whether canonical norm names a directory the CWD may hold. Return 0
+ * and set *ok, or a negative errno (ENOENT, ENOTDIR, ENODEV).
+ */
 int vfs_ns_dir_check(const char *norm, uint8_t *ok);
 
-/* One nucleus-side FILE call on a bound FILE handle (the cold loader):
- * `frame` carries the operation, `object` the instance the handle
- * resolved to.  A nonzero `length` moves `length` bytes through the common
- * staging block in direction `dir` (FILE data); length 0 is the
- * descriptor-less form (metadata, seek, sync).  Returns the call status. */
-int16_t vfs_ns_file_call(uint8_t handle, uint8_t object,
-			 struct kos_ipc_frame *frame, uint16_t length,
-			 uint8_t dir);
+/* --- shared helpers -------------------------------------------------------
+ * The providers share the component helpers, the publication lookup and the
+ * enumeration emitter.
+ */
 
-/* --- the ROMFS FILE provider (kernel/vfs/system.c) ------------------- */
-
-/* Bind the ROMFS entry `name` (provider-relative, e.g. "/MONITOR.EXE") as
- * a FILE instance for `pid`, or the `/system` root (`name` empty) as the
- * filesystem-namespace handle.  Returns the handle or a negative KOS_E*
- * value; `flags` carries the KFS_O_* open flags. */
-int vfs_ns_file_bind(uint8_t pid, const char *name, uint16_t flags,
-		     uint8_t *type);
-
-/* `KFS_OP_STAT` for one `/system` path: `rel` is the provider-relative
- * remainder ("" for the ROMFS root) and the reply payload receives the
- * packed `struct kfs_stat`.  Returns 0 or a negative KOS_E* value. */
-int vfs_ns_file_meta(const char *rel, struct kos_ipc_frame *frame);
-
-/* The in-process FILE endpoint's dispatch (installed by vfs_ns_init());
- * the nucleus calls it through the ordinary handle-call path.  `handle`
- * is the caller's handle number, `object` the publication identity (unused
- * by ROMFS: the instance is the handle entry). */
-int16_t vfs_ns_file_dispatch(uint8_t handle, uint8_t object,
-			     struct kos_ipc_frame *frame);
-
-/* --- cross-file helpers --------------------------------
- *
- * Statics another part now calls: each definition is extern in the part
- * that owns it, every caller sees the declaration here.  Names keep the
- * VFS spelling the split gives them (`ns_*` helpers became `vfs_*`). */
-
-/* path.c */
+/**
+ * Fold ASCII lowercase byte to uppercase, preserving all other byte values; no
+ * locale or state.
+ */
 uint8_t vfs_fold(uint8_t c);
+/**
+ * Compare length-byte borrowed span p to exactly length bytes of
+ * NUL-terminated word with ASCII case folding. Return 1 equal else 0;
+ * word[length] must be readable.
+ */
 uint8_t vfs_component_eq(const char *p, uint16_t length, const char *word);
+/**
+ * Return length to first slash or NUL in borrowed readable path fragment; no
+ * bound is imposed here.
+ */
 uint16_t vfs_component_length(const char *p);
+/**
+ * Return whether borrowed normalized norm equals root case-insensitively or
+ * has slash immediately after it. Inputs are canonical NUL-terminated paths;
+ * no ownership/mapping change.
+ */
 uint8_t vfs_path_under(const char *norm, const char *root);
 
-/* dev.c */
+/**
+ * Return borrowed permanent publication row matching NUL-terminated rel with
+ * ASCII folding, or NULL. Serialized table count bounds scan; caller supplies
+ * nonnull readable name. No provider/mapping mutation.
+ */
 const struct vfs_ns_publication *vfs_pub_find(const char *rel);
-int vfs_device_bind(uint8_t pid, const char *rel, uint16_t flags,
-		    uint8_t *type);
-/* Tell the endpoint that owns `object` that a handle went away
- * (KOS_OP_RELEASE), with `exclusive` 1 when it was the exclusive one.
- * The driver's answer is ignored; an endpoint that did not declare the
- * release notification is never called. */
-void vfs_device_notify_release(uint8_t endpoint, uint8_t object,
-			       uint8_t exclusive);
+
+/**
+ * Resolve /dev-relative rel to its publication's (endpoint, object, type).
+ * Return 0, EINVAL for flags other than KOS_BIND_EXCLUSIVE, EISDIR for the
+ * root or a grouping name, ENOENT when absent, or ENOTSUP for an exclusive
+ * bind of an endpoint that declares no release.
+ */
+int vfs_device_open(const char *rel, uint16_t flags, struct vfs_open *out);
+
+/**
+ * Enumerate immediate publication children of borrowed rel into caller map.
+ * cookie/count are nonnull in/out; caller bounds output and initializes count.
+ * Return 0 or EFAULT; completed records/count/cookie persist on failure.
+ * Cookie is publication cursor and may repeat a scan of trailing nonchildren.
+ */
 int vfs_enum_device(uint8_t bank, const char *rel, uint16_t *cookie,
 		    uint16_t out, uint16_t out_size, uint16_t *count);
+/**
+ * VFS-owned publication count reset at bootstrap and advanced on append; prior
+ * rows remain on later installation failure.
+ */
 extern uint8_t vfs_ns_pub_count;
 
-/* fs.c */
+/** Boot publication-selected filesystem driver endpoint; 0 means unavailable. */
 extern uint8_t vfs_ns_fs_endpoint;
-int vfs_fs_alloc(uint8_t pid, uint8_t type, uint8_t object, uint16_t flags);
-int vfs_fs_bind_file(uint8_t pid, const char *rel, uint16_t flags,
-		     uint8_t *type);
-void vfs_fs_put_path(uint8_t *payload, const char *path);
-const char *vfs_fs_rel(const char *norm);
-int vfs_fs_read_path(const struct kos_ipc_call_args *args);
+
+/**
+ * Open /fs-relative rel (a file) on the filesystem endpoint with flags
+ * (KFS_O_*). Return 0 with out filled, or a negative errno.
+ */
+int vfs_fs_open(const char *rel, uint16_t flags, struct vfs_open *out);
+
+/**
+ * Forward namespace operation op on /fs-relative paths rel and rel_b to the
+ * filesystem endpoint; STAT writes st. Return the provider's status.
+ */
+int vfs_fs_op(uint8_t op, const char *rel, const char *rel_b,
+	      struct kfs_stat *st);
+
+/**
+ * Enumerate /fs-relative rel through the filesystem endpoint into the
+ * caller's buffer. Return 0 or a negative errno.
+ */
 int vfs_enum_fs(const char *rel, uint16_t *cookie, uint16_t out,
 		uint16_t out_size, uint16_t *count);
 
-/* system.c */
+/**
+ * Enumerate the flat ROMFS directory into the caller's buffer. Return 0 or a
+ * negative errno.
+ */
 int vfs_enum_romfs(uint8_t bank, uint16_t *cookie, uint16_t out,
 		   uint16_t out_size, uint16_t *count);
 
-/* router.c */
-int vfs_fs_namespace_op(uint8_t op, const char *norm, const char *norm_b,
-			struct kos_ipc_frame *frame);
+/**
+ * Describe /system-relative rel ("" for the root) in st. Return 0, EINVAL,
+ * ENOENT or EBUSY.
+ */
+int vfs_romfs_stat(const char *rel, struct kfs_stat *st);
+
+/** Return whether enumeration slot index still fits in out_size bytes. */
 uint8_t vfs_room(uint16_t slot, uint16_t out_size);
+/**
+ * Write one struct kos_ns_entry for name (name_length bytes) at slot of the
+ * caller's out buffer. Return 0 or EINVAL for a bad name length.
+ */
 int vfs_emit(uint8_t bank, uint16_t out, uint16_t slot, const char *name,
 	     uint16_t name_length, uint8_t type, uint8_t flags);
 

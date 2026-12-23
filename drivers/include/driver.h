@@ -1,95 +1,35 @@
-/* KonaOS resident-driver bootstrap interface (module-facing).
+/*
+ * Resident-driver interface: the provider side of the channel call
+ * (kernel/ipc/ipc_call.asm, DESIGN §1.2, §4 and §6).
  *
- * A resident driver image receives exactly one pointer: the init entry
- * named by its container is called with a `const struct
- * driver_boot *` in HL, naming the nucleus table the driver may use
- * and the host-resolved dependency array (architecture 5.3).  There is
- * no kernel import table: a driver is linked against its own image and
- * its host-resolved endpoints only.
+ * An endpoint is a handler.  The dispatcher enters it with the request in
+ * registers, on the driver stack, with the endpoint's CODE pair at windows
+ * 3-4 and its declared DATA pages at windows 5-6:
  *
- * There is no version field: the host packer links the driver against
- * this one table, and the packer validates on the host.
+ *   A   caller identity: a user's pid (0-6); KOS_IPC_CALLER_PROVIDER (80h)
+ *       | the calling endpoint for a driver's peer call; 80h alone for the
+ *       nucleus
+ *   B   operation        C   object (the bound instance, from the channel)
+ *   DE, HL  the caller's two argument words
+ *   IY  buffer word (KOS_IPC_BUF_*): 0 = no buffer
+ *   IX  request token: bits 13-15 the request index, bits 0-12 zero
  *
- * Every entry, and why it is in the interface (5.3 asks for the list):
+ * and returns HL = signed result (negative = -errno), DE and BC = two reply
+ * words.  An assembly handler ("abi": "register" in its manifest) takes the
+ * registers directly; it must preserve IY and may use everything else.  A C
+ * handler ("abi": "c") is `int16_t body(struct kos_request *r)`, entered
+ * through a shim the build generates from the endpoint record: the shim
+ * saves IY, builds the struct kos_request on the driver stack and returns
+ * the body's result with r->reply_de and r->reply_bc (zero unless set).
  *
- *   call            synchronous call/reply into a peer named by a
- *                   host-resolved dependency number or an application
- *                   handle; the only IPC model (4.9).  A call from one
- *                   resident driver to another is near-direct: the frame
- *                   is passed by reference and the target's window is
- *                   already open, so no frame copy and no bank switch
- *                   happen.
- *   copy_in         caller descriptor -> driver buffer, bounds checked
- *   copy_out        driver buffer -> caller descriptor, bounds checked
- *                   on every use (4.9); a driver never names a caller
- *                   address itself.
- *   move            same-domain copy between two driver-domain addresses
- *                   (the staging step of chained providers), validated
- *                   against the driver window.
- *   bulk_read       the calling driver's own bulk data -> a buffer in its
- *                   own window, bounds checked against the registered
- *                   bulk extent.  Architecture 5.2 keeps bulk data
- *                   (the V9958 font) in bank 6's boot/bulk tier
- *                   (0000h-5FFFh), which the mode-11 driver window never
- *                   shows; a run-time path that needs it - the V9958
- *                   display reset re-uploads the font atlases - reads it
- *                   through this nucleus copy.  The loader registers the
- *                   extent with each image it places, and only the
- *                   driver that owns the endpoint being dispatched may
- *                   read it.
- *   bulk_write      the mirror: a window buffer -> the calling driver's
- *                   own bulk extent, same binding and bounds (run-time
- *                   data kept there, such as the IOC-FAT block cache).
- *   console_putc    the nucleus-owned early console, polled SIO0/B, which
- *   console_poll    is usable before the console driver exists and stays
- *   console_getc    for driver diagnostics and panic-time output (3.2).
- *   irq_claim       hand the nucleus one hardware source and an in-image
- *   irq_release     handler; the nucleus keeps the IM2 vectoring, the ISR
- *                   stack and the final RETI (4.5).
- *   event_post      post one device event for the subscription id the
- *                   nucleus issued the driver through KOS_OP_SUBSCRIBE;
- *                   the nucleus delivers it to the subscriber at a safe
- *                   point, once that process runs again (4.10).
- *
- * There is no entry for paths, mounts, devices or file objects: those are
- * protocol payloads between drivers.
- *
- * Endpoint lifecycle (architecture 5.3): the host assembly resolves
- * every endpoint number and every inter-driver dependency; the loader
- * installs the host-built tables before any driver code runs, and the
- * driver's init receives its resolved dependency numbers in
- * `struct driver_boot.deps`, one byte per declared dependency in
- * manifest order (0 = an optional dependency this build does not
- * export).  A driver never looks another up at run time:
- *   - call(dependency_ref, op, frame) dispatches synchronously into the peer
- *     named by a resolved dependency number (or an application handle)
- *     and returns its status.  The frame is the caller's 32-byte
- *     envelope; the outermost application call copies it once at the
- *     gate boundary, and a driver-to-driver call passes its own frame by
- *     reference.
- *
- * Copies: a driver moves data between its own domain and the caller's
- * buffer only through copy_in/copy_out with a nucleus-issued descriptor
- * id (the frame's `desc` field) and the caller's captured length.  Both
- * length and offset are bounds-checked on every use.  The driver
- * address it names - its own I/O buffer, cache or staging block - belongs
- * in bank 6's 8000h-BFFFh, the one bank-6 range the mode-11 window and
- * the mode-10 aperture both show at the same address, so the nucleus can
- * move the run in one LDIR.  A buffer outside that range is still copied,
- * through the chunked path, and counted as slow (architecture 4.9).  move() is the same-domain primitive for
- * driver-to-driver staging inside the resident bank; both addresses
- * must lie in the driver window and are validated against it.
- *
- * IRQ ownership: a driver claims a hardware source with
- * irq_claim(source, handler, context) and releases it with
- * irq_release(source).  The handler lives in the driver image; the
- * nucleus keeps the IM2 vectoring, the ISR stack and the final RETI, and
- * enters the handler with the owner's window selected and the interrupted
- * latch saved in the IRQ gate's own slot (architecture 4.5).  A handler
- * runs under the restricted API: call, copy_in, copy_out and move are
- * refused with -KOS_EBUSY while an interrupt is being delivered.  The
- * console primitives are the nucleus-owned early console (polled SIO0/B,
- * common-resident) and stay callable.
+ * The caller's buffer is never named by address.  A handler reaches it only
+ * through the request token: kos_copy_in, kos_copy_out, kos_bulk_copy_out
+ * and kos_borrow below, or a forward of a sub-range to a peer
+ * (KOS_IPC_BUF_FORWARD).  These and kos_ipc_call are direct calls into the
+ * fixed nucleus; the remaining services travel in the driver_api table the
+ * init entry receives. A token is valid only during its request; a later
+ * request at the same depth can reuse the token value. Do not retain it
+ * after return.
  */
 
 #ifndef KONAOS_IPC_H
@@ -98,13 +38,17 @@
 #include "kos/ipc.h"
 #include "kos/types.h"
 
-/* Bound of the resolved dependency array the loader installs
- * (MOD_MAX_DEPENDENCIES, formats/include/mod.h). */
+/*
+ * Bound of the resolved dependency array the loader installs
+ * (MOD_MAX_DEPENDENCIES, formats/include/mod.h).
+ */
 #define KOS_IPC_DRIVER_MAX_DEPS 8u
 
-/* The logical IRQ sources a resident driver may claim with `irq_claim`
- * (the executive's irq_source_t numbering, kernel/include/irq_types.h).
- * A source id is not a vector byte: the platform wiring is kernel data. */
+/*
+ * The logical IRQ sources a resident driver may claim with `irq_claim` (the
+ * executive's irq_source_t numbering, kernel/include/irq_types.h). A source id
+ * is not a vector byte: the platform wiring is kernel data.
+ */
 #define KOS_IRQ_CTC0   0u
 #define KOS_IRQ_CTC1   1u
 #define KOS_IRQ_CTC2   2u
@@ -113,88 +57,226 @@
 #define KOS_IRQ_SIO1   5u
 #define KOS_IRQ_VDP_FF 6u
 
-struct driver_api {
-	/* Synchronous call/reply with a nucleus-owned frame copy. */
-	int16_t (*call)(uint8_t dependency_ref, uint8_t op,
-			struct kos_ipc_frame *frame);
-
-	/* Descriptor copies with bounds checks. */
-	int16_t (*copy_in)(uint8_t desc, uint16_t offset, uint16_t dst,
-			   uint16_t length);
-	int16_t (*copy_out)(uint8_t desc, uint16_t offset, uint16_t src,
-			    uint16_t length);
-	int16_t (*move)(uint16_t src, uint16_t dst, uint16_t length);
-
-	/* The calling driver's own bulk data (registered by the loader):
-	 * copies `length` bytes at `offset` into `dst`, a buffer in this
-	 * driver's window, and returns the length.  Refused (-KOS_EINVAL)
-	 * when the extent, the offset/length pair or the destination is out
-	 * of bounds, -KOS_EBUSY while an interrupt is delivered. */
-	int16_t (*bulk_read)(uint16_t offset, uint16_t dst, uint16_t length);
-	/* The mirror: `length` bytes of `src`, a buffer in this driver's
-	 * window, into its own bulk extent at `offset`.  Same bounds and
-	 * refusals as bulk_read. */
-	int16_t (*bulk_write)(uint16_t offset, uint16_t src, uint16_t length);
-
-	/* Nucleus-owned early console (used before the console driver
-	 * exists and for driver diagnostics). */
-	void (*console_putc)(uint8_t byte);
-	int8_t (*console_poll)(void);
-	int8_t (*console_getc)(void);
-
-	/* IRQ ownership: claim a source with a handler in this image.
-	 * One handler per source; a driver that owns more than one channel
-	 * (the timer) claims each. */
-	int8_t (*irq_claim)(uint8_t source, uint16_t handler,
-			    uint16_t context);
-	int8_t (*irq_release)(uint8_t source);
-
-	/* Device events (architecture 4.10): post one event for the
-	 * subscription id SYS_NOTIFY handed the driver.  ISR-safe, and meant
-	 * for the handler: the nucleus counts it as pending while the
-	 * subscribing process is the one the interrupted context runs for,
-	 * and drops it into that subscriber's `missed` otherwise (its child
-	 * running, another process being served).  Nothing is queued and
-	 * nothing is delivered here: the nucleus delivers on the
-	 * subscriber's next return to its own code.  An endpoint that
-	 * declared no events (MOD_EP_EVENTS) is never given a subscription
-	 * id, and a post with an id it did not issue is ignored. */
-	void (*event_post)(uint16_t sub);
-
-	/* The bulk-map span (architecture 5.2): bulk_map shows bank 6's
-	 * first 8 KiB at 0000h-1FFFh, so the driver reads and writes its
-	 * mapped segment at its linked address; bulk_unmap restores the
-	 * caller window.  bulk_map returns 0, or -KOS_EBUSY when a span is
-	 * already open or from an interrupt handler.  Inside a span the caller window is not the
-	 * caller's: the request frame and every caller buffer are out of
-	 * reach, and call, copy_in, copy_out, bulk_read and bulk_write
-	 * refuse (-KOS_EBUSY) and event_post ignores the post.  A span
-	 * never outlives the operation that opened it. */
-	int16_t (*bulk_map)(void);
-	void (*bulk_unmap)(void);
+/**
+ * One request as a C handler sees it (16 bytes on the driver stack, built by
+ * the generated shim's fixed half, kos_c_enter in kernel/ipc/ipc_call.asm).
+ * `pad` is scratch.  The handler may write any field; only reply_de and
+ * reply_bc are returned.  DE and HL are adjacent, so a 32-bit argument
+ * (DE low, HL high) reads as one little-endian value at `de`.
+ */
+struct kos_request {
+	uint8_t pad;       /* F at entry, meaningless                     */
+	uint8_t caller;    /* A: caller identity                          */
+	uint8_t object;    /* C                                           */
+	uint8_t op;        /* B                                           */
+	uint16_t token;    /* IX: the request token                       */
+	uint16_t reply_de; /* out: returned in DE                         */
+	uint16_t reply_bc; /* out: returned in BC                         */
+	uint16_t word;     /* IY: the buffer word, 0 = none               */
+	uint16_t de;       /* DE                                          */
+	uint16_t hl;       /* HL                                          */
 };
 
-/* The boot bundle the loader hands a driver's init: the nucleus table and
- * the resolved dependency numbers, one byte per declared dependency in
- * manifest order (0 = an optional dependency this build does not export).
- * Both live in the fixed core, which stays visible while the driver's
- * window shows bank 6. */
+#if defined(__SDCC)
+_Static_assert(sizeof(struct kos_request) == 16u &&
+	       __builtin_offsetof(struct kos_request, caller) == 1u &&
+	       __builtin_offsetof(struct kos_request, object) == 2u &&
+	       __builtin_offsetof(struct kos_request, op) == 3u &&
+	       __builtin_offsetof(struct kos_request, token) == 4u &&
+	       __builtin_offsetof(struct kos_request, reply_de) == 6u &&
+	       __builtin_offsetof(struct kos_request, reply_bc) == 8u &&
+	       __builtin_offsetof(struct kos_request, word) == 10u &&
+	       __builtin_offsetof(struct kos_request, de) == 12u &&
+	       __builtin_offsetof(struct kos_request, hl) == 14u,
+	       "struct kos_request is the handler shim's stack image");
+#endif
+
+/** The request's buffer direction (KOS_IPC_DIR_*), 0 when it has none. */
+#define KOS_REQ_DIR(r)    ((uint8_t)((r)->word >> 14))
+/** The request's buffer length (1-4096), 0 when it has none. */
+#define KOS_REQ_LENGTH(r) ((uint16_t)((r)->word & KOS_IPC_BUF_LENGTH_MASK))
+
+/** A message for a peer call (kos_ipc_call), and the callee's reply. */
+struct kos_ipc_msg {
+	uint8_t op;        /* B                                           */
+	uint8_t object;    /* C                                           */
+	uint16_t de;       /* DE                                          */
+	uint16_t hl;       /* HL                                          */
+	uint16_t buffer;   /* IX: buffer address, or with KOS_IPC_BUF_FORWARD
+			    * in word: the caller's own token + an offset */
+	uint16_t word;     /* IY: buffer word, 0 = none                   */
+	uint16_t reply_de; /* out: the callee's DE                        */
+	uint16_t reply_bc; /* out: the callee's BC                        */
+};
+
+/**
+ * Peer call to endpoint (a resolved dependency number) with msg's registers.
+ * Returns the callee's HL with its DE and BC in msg->reply_de/reply_bc, or
+ * -errno for a structural refusal that never reached the callee: ENODEV
+ * (absent endpoint), EBUSY (busy endpoint, or called from an IRQ handler),
+ * ENOSPC (nesting depth), EINVAL (buffer).  A direct buffer (word without
+ * KOS_IPC_BUF_FORWARD) names the caller's own memory as mapped now; a
+ * forward names a sub-range of the caller's own live request: buffer =
+ * token + offset, and the direction must be one that request grants.  The
+ * caller's windows 3-6 and IFF are restored; IX and IY are preserved.
+ */
+int16_t kos_ipc_call(uint8_t endpoint, struct kos_ipc_msg *msg);
+
+/**
+ * Copy length bytes at offset of the request's buffer into dst (provider
+ * memory).  Returns length, or -EINVAL (bad token, a buffer that does not
+ * grant IN, offset + length beyond it, a dst range that wraps or crosses
+ * C000h, or the caller's stack inside the window the copy borrows) or
+ * -EBUSY (inside an IRQ handler).  dst may lie in the driver windows, the
+ * fixed nucleus or the driver stack; the copy borrows window 6 (window 5
+ * when dst lies at C000h or above) and restores it.  The caller's SP must
+ * lie outside the borrowed window - the driver stack, fixed memory, or the
+ * window of dst itself - because the copy pushes onto that stack while the
+ * window shows the caller page.
+ */
+int16_t kos_copy_in(uint16_t token, uint16_t offset, void *dst,
+		    uint16_t length);
+
+/** As kos_copy_in, from provider memory src to the buffer (OUT). */
+int16_t kos_copy_out(uint16_t token, uint16_t offset, const void *src,
+		     uint16_t length);
+
+/**
+ * The bulk callbacks: each driver image may own one bulk extent (manifest
+ * placement in driver_cache), sized at link time.  The owner
+ * of a call is the endpoint whose request is running (the innermost live
+ * request), or the image being initialized; a driver reaches only its own
+ * extent.  All three refuse -EBUSY inside an IRQ handler, and -EINVAL for a driver without a cache extent,
+ * offset + length beyond the extent, or a hot address range outside
+ * 6000h-DFFFh (or wrapping).  They return length.
+ *
+ *   bulk_read(offset, dst, length)   cache bytes to hot driver memory
+ *   bulk_write(offset, src, length)  hot driver memory to the cache
+ *   kos_bulk_copy_out(token, offset, bulk, length)
+ *                                    cache bytes at bulk straight into the
+ *                                    request's OUT buffer at offset, with
+ *                                    the token rules of kos_copy_out
+ *
+ * The copies run on the nucleus copy stack through two copy windows and
+ * restore every window they borrow.
+ */
+int16_t kos_bulk_copy_out(uint16_t token, uint16_t offset, uint16_t bulk,
+			  uint16_t length);
+
+/**
+ * Borrow (DESIGN §4.3): map the caller page that holds offset of the
+ * request's buffer into the DATA window the running endpoint does not
+ * declare (6, else 5) and return the window address of the range, clamped
+ * to that page, with the clamped length in *len. Returns NULL for a bad
+ * token or direction, an empty or out-of-range request, an IRQ handler or
+ * an outer request's loan, or an endpoint that declares
+ * both DATA windows. A successful new borrow replaces this request's own
+ * loan. A refusal leaves that loan and *len intact.
+ *
+ * The caller owns the borrowed address until replacement, release, or
+ * return. Keep the caller's stack and *len outside the borrowed window.
+ */
+uint8_t *kos_borrow(uint16_t token, uint16_t offset, uint16_t length,
+		    uint8_t dir, uint16_t *len);
+
+/**
+ * In foreground provider context, restore this request's lent DATA window
+ * if it holds a loan. IRQ handlers must leave the foreground loan intact.
+ */
+void kos_borrow_release(void);
+
+/**
+ * Callback table for the services that do not name a request: the init
+ * entry receives it in struct driver_boot; drivers keep the pointer.
+ * Packed 16-bit function pointers in this order; no version field.
+ */
+struct driver_api {
+
+	/** Cache bytes to hot driver memory; see the bulk callbacks above. */
+	int16_t (*bulk_read)(uint16_t offset, uint16_t dst, uint16_t length);
+
+	/** Hot driver memory to the cache; see the bulk callbacks above. */
+	int16_t (*bulk_write)(uint16_t offset, uint16_t src, uint16_t length);
+
+	/**
+	 * Attempt one common-resident early-console byte; bounded transmitter
+	 * timeout can silently drop it. No result, allocation or buffer access;
+	 * independent of resident console ownership.
+	 */
+	void (*console_putc)(uint8_t byte);
+
+	/**
+	 * Sample SIO0/B RR0 and return 1 when RX data is available, else 0; no
+	 * byte is consumed. This directly accesses the early-console channel.
+	 */
+	int8_t (*console_poll)(void);
+
+	/**
+	 * Read SIO0/B data unconditionally and return its byte as int8_t.
+	 * Caller polls first; high-bit bytes appear negative in this callback
+	 * type. No readiness check.
+	 */
+	int8_t (*console_getc)(void);
+
+	/**
+	 * Claim source with a handler in 6000h..9FFFh (the claiming endpoint's
+	 * CODE pair) and an arbitrary context.  The handler runs with that
+	 * CODE pair, the driver-state page at window 5 and the endpoint's
+	 * window-6 page (else the manager page).  Invalid source/entry or no
+	 * running endpoint returns EINVAL, occupied source or executive
+	 * refusal EBUSY.  Caller keeps code/context resident; no per-process
+	 * cleanup. In IRQ context kos_copy_*, kos_bulk_copy_out, the bulk
+	 * callbacks and kos_ipc_call refuse EBUSY. kos_borrow returns NULL.
+	 * Do not call the foreground-only kos_borrow_release from the handler.
+	 */
+	int8_t (*irq_claim)(uint8_t source, uint16_t handler,
+			    uint16_t context);
+
+	/**
+	 * Release executive source and clear driver entry/context on success.
+	 * Invalid source or executive refusal returns ENOENT; no owner identity
+	 * check is added here. Handler must not be executing when its storage
+	 * is repurposed.
+	 */
+	int8_t (*irq_release)(uint8_t source);
+
+	/**
+	 * Post sub through event engine using interrupted/foreground identity.
+	 * Invalid subscription
+	 * handling belongs to event engine; no queue delivery occurs here.
+	 */
+	void (*event_post)(uint16_t sub);
+};
+
+/**
+ * Module-facing packed init bundle with stable field order. Nucleus owns
+ * permanent api table and fixed bundle. deps points to mutable manifest-order
+ * endpoint numbers, unused tail zero, overwritten for each image init; drivers
+ * copy values retained afterward. Neither pointer transfers ownership.
+ */
 struct driver_boot {
 	const struct driver_api *api;
 	const uint8_t *deps;
 };
 
-/* The container's init entry: `uint8_t init(const struct driver_boot
- * *)`, returning 0 when the driver is initialized.  A non-zero status is
- * an explicit boot failure: the loader refuses the image and the nucleus
- * stops on the early console (5.3). */
+/*
+ * The container's init entry: `uint8_t init(const struct driver_boot *)`,
+ * returning 0 when the driver is initialized. A non-zero status is an explicit
+ * boot failure: the loader refuses the image and the nucleus stops on the
+ * early console (5.3).  Init runs at depth 0 on the boot stack with the
+ * image's CODE and DATA mapped; it may call its dependencies with
+ * kos_ipc_call (the callee sees the nucleus as its caller).
+ */
 typedef uint8_t (*driver_init_fn)(const struct driver_boot *boot);
 
-/* The drivers' block copy (drivers/runtime/sdcc_indirect_calls.asm, linked
- * into every driver image): an unrolled LDI run, 16.6 T-states a byte.
- * A data path
- * copies with this, never with a C byte loop, which SDCC compiles to
- * several hundred T-states a byte.  `count` 0 copies nothing. */
+/**
+ * Copy count bytes forward from borrowed readable src to writable dst. Caller
+ * validates visible extents and avoids overlap requiring backward copy. count
+ * 0 touches no bytes; no failure/ownership transfer. SDCC helper consumes
+ * stack count and clobbers AF/BC/DE/HL, preserving IX/IY as documented in
+ * drivers/runtime/sdcc_indirect_calls.asm. No whole-call timing bound is
+ * promised.
+ */
 void kos_block_copy(void *dst, const void *src, uint16_t count);
 
 #endif /* KONAOS_IPC_H */

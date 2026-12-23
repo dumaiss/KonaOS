@@ -10,8 +10,10 @@ a status-register-0 read and holds /INT while the flag and IE0 are set.
 """
 
 import os
+import re
 import sys
 import unittest
+from tests.required import require
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
@@ -20,12 +22,12 @@ from test_hwtest_sim import KEEP_CONTENT, KEEP_NAME, HwtestReplay  # noqa: E402
 from replay import SHELL_PROMPT  # noqa: E402
 from z80sim import Ctc, IocCommandPeer  # noqa: E402
 
-VBLANK_EXE = os.path.join(ROOT, "build", "user", "vblank.exe")
+VBLANK_EXE = os.path.join(ROOT, "build", "sys", "user", "vblank.exe")
 # 60 Hz at 10 MHz.
 FRAME_TSTATES = 166667
 
 
-@unittest.skipUnless(os.path.exists(VBLANK_EXE), "run make")
+@require(os.path.exists(VBLANK_EXE), "run make")
 class TestVblankEvent(HwtestReplay):
 
     def test_a_spinning_program_receives_every_frame(self):
@@ -42,7 +44,12 @@ class TestVblankEvent(HwtestReplay):
         self.run_to_pattern(z, r"vblank: (PASS|FAIL)", since=since)
         fresh = self.trace(z, since)
         self.assertIn("vblank: PASS", fresh, fresh[-300:])
-        self.assertRegex(fresh, r"vblank: \d+ frames in \d+ calls")
+        report = re.search(r"vblank: (\d+) frames in (\d+) calls", fresh)
+        self.assertIsNotNone(report, fresh[-300:])
+        frames, calls = map(int, report.groups())
+        self.assertEqual(frames, z.vdp.frame_irqs)
+        self.assertGreaterEqual(calls, 1)
+        self.assertLessEqual(calls, frames)
         # Every frame interrupt was acknowledged once: no storm (an
         # unacknowledged level interrupt would be offered again and again).
         self.assertGreaterEqual(z.vdp.frame_irqs, 5)

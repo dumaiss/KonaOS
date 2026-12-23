@@ -1,25 +1,17 @@
 {
   "schema": "kos-driver-1",
   "name": "init_fail",
-  "objects": [
-    "init_fail.rel"
-  ],
   "init": "init_fail_init",
-  "segments": [
+  "endpoints": [
     {
-      "role": "hot",
-      "image_areas": [
-        "_CODE"
-      ]
-    },
-    {
-      "role": "io",
-      "bss_areas": [
-        "_DRIVER_IO"
-      ]
+      "class": 127,
+      "instance": 0,
+      "version": 1,
+      "dispatch": "init_fail_dispatch",
+      "flags": 0,
+      "abi": "c"
     }
   ],
-  "endpoints": [],
   "publishes": [],
   "depends": []
 }

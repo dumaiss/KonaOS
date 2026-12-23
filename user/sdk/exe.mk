@@ -23,6 +23,8 @@ KOS_INCLUDE  := $(KOS_SDK_ROOT)/include
 EXE_ABI_ROOT := abi
 KOS_MODULES  := $(MODULES)
 KOS_RULES    := $(KOS_SDK_ROOT)/exe.mk mk/kos.mk
+# The OS build's board: the SDK members and every program are built for
+# it (mk/kos.mk).
 
 EXE_SDK_BUILD := $(KOS_BUILD)/user/sdk
 EXE_CRT0      := $(EXE_SDK_BUILD)/crt0.rel
@@ -38,8 +40,9 @@ include mk/kos.mk
 # The installed headers are prerequisites: a change to an ABI or SDK
 # header (a struct layout, an inline constant such as the lookup cache
 # depth) must rebuild the archive members, or every program would keep
-# linking the previous layout.
-$(EXE_SDK_BUILD)/%.rel: $(KOS_SDK_SRC)/%.c $(EXE_HEADERS)
+# linking the previous layout. Private C headers also cross module
+# boundaries within the runtime.
+$(EXE_SDK_BUILD)/%.rel: $(KOS_SDK_SRC)/%.c $(EXE_HEADERS) $(wildcard $(KOS_SDK_SRC)/*.h)
 	@mkdir -p $(dir $@)
 	$(SDCC) $(EXE_CFLAGS) -c $< -o $@
 
@@ -47,6 +50,7 @@ $(EXE_SDK_BUILD)/%.rel: $(KOS_SDK_SRC)/%.asm $(EXE_HEADERS)
 	@mkdir -p $(dir $@)
 	$(SDASZ80) $(EXE_ASFLAGS) -o $@ $<
 
+# Startup includes the shared argument and exit runtime.
 $(EXE_CRT0): $(KOS_SDK_SRC)/crt0.asm
 	@mkdir -p $(dir $@)
 	$(SDASZ80) $(EXE_ASFLAGS) -o $@ $<
@@ -58,16 +62,17 @@ $(EXE_RUNTIME): $(KOS_SDK_SRC)/runtime.asm
 	@mkdir -p $(dir $@)
 	$(SDASZ80) $(EXE_ASFLAGS) -o $@ $<
 
-KOS_SDK_C_SRC := args.c fs.c truncate.c ipc.c exec.c console_io.c console_line.c key.c key_get.c \
-    xmem.c seg.c xload.c event.c rt.c \
-    console_proto.c console_render.c console_info.c timer.c mouse.c sound.c serial.c joy.c joy_decode.c idle.c idle_input.c stream.c \
+KOS_SDK_C_SRC := args.c fs.c truncate.c ipc.c exec.c exec_extent.c exec_origin.c console_io.c console_line.c key_state.c key.c key_get.c keyboard.c exit_flush.c \
+    xmem.c shm.c personality.c seg.c xload.c event.c rt.c \
+    console_proto.c con_route.c con_input.c con_window.c con_lifetime.c con_launch.c con_draw.c console_render.c console_info.c timer.c mouse.c firmware.c sound.c serial.c joy.c joy_decode.c idle.c idle_input.c stream.c \
     stdio.c fread.c fwrite.c fseek.c feof.c \
     reader.c reader_full.c reader_handle.c reader_stdio.c \
     klibc/strrchr.c klibc/strlcpy.c klibc/strlcat.c \
     klibc/utoa.c klibc/ultoa.c klibc/itoa.c klibc/ltoa.c \
-    klibc/printf.c klibc/sdcc_arith.c klibc/sdcc_arith_signed.c
-KOS_SDK_ASM_SRC := gate.asm ipcgate.asm diaggate.asm nsgate.asm \
-    xmemgate.asm bcall.asm vcall.asm sdcc_calls.asm event_entry.asm sound_out.asm serial_io.asm joy_read.asm idle_halt.asm \
+    klibc/printf.c klibc/sdcc_arith.c klibc/sdcc_arith_signed.c \
+    view.c
+KOS_SDK_ASM_SRC := gate.asm extent_gate.asm ipcgate.asm diaggate.asm nsgate.asm \
+    vcall.asm segstart.asm viewgate.asm bcall.asm sdcc_calls.asm event_entry.asm sound_out.asm serial_io.asm joy_read.asm idle_halt.asm \
     klibc/strlen.asm klibc/strcmp.asm klibc/strncmp.asm klibc/strchr.asm \
     klibc/memcpy.asm klibc/memmove.asm klibc/memset.asm klibc/memcmp.asm \
     klibc/divmod.asm klibc/sdcc_arith16.asm klibc/mul.asm \
@@ -179,6 +184,26 @@ $(EXE_LIBTUI_WIDGETS): $(EXE_WIDGET_OBJS) $(KOS_RULES)
 	rm -f $@
 	sdar -rcD $@ $(EXE_WIDGET_OBJS)
 
+# The UI library uses only public SDK declarations.
+EXE_LIBUI := $(EXE_SDK_BUILD)/libui.lib
+EXE_UI_OBJS := $(addprefix $(EXE_SDK_BUILD)/ui/,ui_draw.rel ui_menu.rel ui_key.rel ui_input.rel ui_window.rel ui_scroll.rel ui_edit.rel)
+
+# A second byte source for the same parser, isolated from standard input.
+$(EXE_SDK_BUILD)/ui/ui_key.rel: $(KOS_SDK_SRC)/key.c $(KOS_SDK_SRC)/key_internal.h $(EXE_HEADERS)
+	mkdir -p $(@D)
+	$(SDCC) $(EXE_CFLAGS) -DKOS_UI_DIRECT -c $< -o $@
+
+# The menu and geometry routines share the card application code budget.
+$(addprefix $(EXE_SDK_BUILD)/ui/,ui_menu.rel ui_draw.rel ui_scroll.rel ui_window.rel): EXE_CFLAGS += --opt-code-size --max-allocs-per-node 50000
+$(EXE_SDK_BUILD)/ui/%.rel: $(KOS_SDK_ROOT)/ui/src/%.c $(EXE_HEADERS)
+	@mkdir -p $(@D)
+	$(SDCC) $(EXE_CFLAGS) -c $< -o $@
+
+$(EXE_LIBUI): $(EXE_UI_OBJS) $(KOS_RULES)
+	@mkdir -p $(@D)
+	rm -f $@
+	sdar -rcD $@ $(EXE_UI_OBJS)
+
 # --- libgfx -------------------------------------------------------------
 # The graphics SDK is a separately linked archive: one member per
 # function group, so a program that calls only part of the library does
@@ -187,10 +212,12 @@ $(EXE_LIBTUI_WIDGETS): $(EXE_WIDGET_OBJS) $(KOS_RULES)
 KOS_GFX_SRC     := $(KOS_SDK_ROOT)/gfx/src
 KOS_GFX_PRIVATE := $(KOS_GFX_SRC)/gfx_internal.h
 KOS_GFX_C_SRC   := gfx.c gfx_mode.c gfx_palette.c gfx_font.c gfx_font4.c \
-	gfx_atlas.c gfx_pointer.c backends/v9958/v9958_gfx.c
+	gfx_upload_xmem.c \
+	gfx_atlas.c gfx_pointer.c backends/v9958/gfx_console.c backends/v9958/v9958_gfx.c
 KOS_GFX_ASM_SRC := backends/v9958/v9958_io.asm backends/v9958/gfx_cmd.asm \
-	backends/v9958/gfx_ellipse.asm backends/v9958/gfx_text.asm \
+	backends/v9958/gfx_ellipse.asm backends/v9958/gfx_text.asm backends/v9958/gfx_emit.asm \
 	backends/v9958/gfx_atlas_draw.asm backends/v9958/gfx_upload.asm \
+	backends/v9958/gfx_upload_lz.asm \
 	backends/v9958/gfx_pointer.asm
 EXE_GFX_OBJS    := $(addprefix $(EXE_SDK_BUILD)/gfx/,\
 	$(patsubst %.c,%.rel,$(KOS_GFX_C_SRC)) \
@@ -221,6 +248,23 @@ $(EXE_LIBGFX): $(EXE_GFX_OBJS) $(KOS_RULES)
 	rm -f $@
 	sdar -rcD $@ $(EXE_GFX_OBJS)
 
+# APP archive members stay optional for ordinary SDK clients.
+KOS_APP_SRC := $(KOS_SDK_ROOT)/app
+EXE_APP_OBJS := $(addprefix $(EXE_SDK_BUILD)/app/,preview.rel icon.rel container.rel origin.rel con_extent.rel)
+EXE_LIBAPP := $(EXE_SDK_BUILD)/libapp.lib
+
+$(EXE_SDK_BUILD)/app/%.rel: $(KOS_APP_SRC)/%.c $(EXE_HEADERS) \
+		$(KOS_SDK_ROOT)/kres/src/kres_internal.h $(KOS_SDK_ROOT)/kres/src/kres_layout.h \
+		$(KOS_SDK_ROOT)/con/terminal.h $(KOS_SDK_ROOT)/src/con_internal.h \
+		$(KOS_APP_SRC)/internal.h
+	@mkdir -p $(dir $@)
+	$(SDCC) $(EXE_CFLAGS) -I$(KOS_SDK_ROOT)/kres/src -c $< -o $@
+
+$(EXE_LIBAPP): $(EXE_APP_OBJS) $(KOS_RULES)
+	@mkdir -p $(dir $@)
+	rm -f $@
+	sdar -rcD $@ $(EXE_APP_OBJS)
+
 # --- libkres -------------------------------------------------------------
 # The portable KRES core plus the KonaOS adapter and the XMEM catalog
 # cache.  One archive member per source, so a program that only reads
@@ -235,9 +279,12 @@ KOS_KRES_PRIVATE   := $(KOS_KRES_SRC)/kres_internal.h \
 KOS_KRES_PUBLIC    := $(KOS_INCLUDE)/kos/kres.h \
 	$(KOS_INCLUDE)/kos/kres_konaos.h \
 	$(KOS_INCLUDE)/kos/reader.h
-KOS_KRES_C_SRC     := kres_state.c kres_util.c kres_stream.c kres_read.c kres_mut.c kres_build.c \
-	kres_compact.c kres_verify.c kres_extract.c kres_reader.c
-KOS_KRES_KONAOS_SRC := kres_adapter.c kres_adapter_mut.c kres_cache_xmem.c
+KOS_KRES_C_SRC     := kres_state.c kres_util.c kres_stream.c kres_records.c kres_read.c \
+	kres_mut.c kres_build.c kres_entry.c \
+	kres_compact.c kres_check.c kres_verify.c kres_extract.c kres_reader.c \
+	kres_catalog.c kres_load.c
+KOS_KRES_KONAOS_SRC := kres_adapter.c kres_adapter_mut.c kres_cache_xmem.c \
+	kres_xmem.c
 EXE_KRES_OBJS      := $(addprefix $(EXE_SDK_BUILD)/kres/,\
 	$(patsubst %.c,%.rel,$(KOS_KRES_C_SRC))) \
 	$(addprefix $(EXE_SDK_BUILD)/kres/konaos/,\
@@ -269,7 +316,7 @@ $(EXE_LIBKRES): $(EXE_KRES_OBJS) $(KOS_RULES)
 # flush.  Setup is C: the lifecycle and the note compiler.
 KOS_SND_SRC     := $(KOS_SDK_ROOT)/snd/src
 KOS_SND_PRIVATE := $(KOS_SND_SRC)/snd_private.h
-KOS_SND_C_SRC   := snd.c snd_manual.c snd_tables.c snd_zvg.c snd_ztr.c snd_service.c \
+KOS_SND_C_SRC   := snd.c snd_manual.c snd_envelope.c snd_phrase_parse.c snd_phrase_compile.c snd_phrase_play.c snd_tables.c snd_zvg.c snd_ztr.c snd_service.c \
 	snd_pcm.c snd_card.c
 KOS_SND_ASM_SRC := snd_tick.asm snd_tick_ztr.asm snd_voice.asm snd_out.asm \
 	snd_zvg_dec.asm snd_ztr_dec.asm snd_pcm_rt.asm snd_pcm_dec.asm
@@ -295,3 +342,18 @@ $(EXE_LIBSND): $(EXE_SND_OBJS) $(KOS_RULES)
 	@mkdir -p $(dir $@)
 	rm -f $@
 	sdar -rcD $@ $(EXE_SND_OBJS)
+
+# Private terminal engine and session. The borrowed-range front remains
+# in the permanent runtime. Both flat and placed links extract on demand.
+EXE_LIBCON := $(EXE_SDK_BUILD)/libcon.lib
+CON_OBJS := $(addprefix $(EXE_SDK_BUILD)/con/,terminal.rel session.rel)
+$(EXE_SDK_BUILD)/con/%.rel: user/sdk/con/%.c $(EXE_HEADERS) user/sdk/con/terminal.h user/sdk/src/con_internal.h user/sdk/src/key_internal.h user/sdk/src/kos_internal.h $(KOS_GFX_PRIVATE)
+	@mkdir -p $(dir $@)
+	$(SDCC) $(EXE_CFLAGS) -c $< -o $@
+$(EXE_LIBCON): $(CON_OBJS) $(KOS_RULES)
+	@mkdir -p $(dir $@)
+	rm -f $@
+	sdar -rcD $@ $(CON_OBJS)
+$(EXE_SDK_BUILD)/gfx/backends/v9958/gfx_console.rel: user/sdk/con/terminal.h
+
+$(addprefix $(EXE_SDK_BUILD)/,con_draw.rel con_launch.rel con_lifetime.rel console_proto.rel console_render.rel console_info.rel): user/sdk/con/terminal.h

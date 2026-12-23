@@ -1,35 +1,8 @@
 {
   "schema": "kos-driver-1",
   "name": "ioc",
-  "objects": [
-    "ioc.rel",
-    "ioc_io.rel",
-    "ioc_driver.rel",
-    "ioc_boot.rel",
-    "sdcc_indirect_calls.rel"
-  ],
+  "boot": "ioc_boot_entry",
   "init": "ioc_driver_init",
-  "segments": [
-    {
-      "role": "hot",
-      "image_areas": [
-        "_CODE"
-      ]
-    },
-    {
-      "role": "io",
-      "bss_areas": [
-        "_DRIVER_IO"
-      ]
-    },
-    {
-      "role": "boot",
-      "image_areas": [
-        "_BOOT"
-      ],
-      "entry": "ioc_boot_entry"
-    }
-  ],
   "endpoints": [
     {
       "class": 5,
@@ -37,7 +10,8 @@
       "version": 1,
       "dispatch": "ioc_driver_dispatch",
       "flags": 0,
-      "release": true
+      "release": true,
+      "abi": "c"
     }
   ],
   "publishes": [

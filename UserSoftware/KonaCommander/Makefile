@@ -1,8 +1,7 @@
 # KonaCommander for KonaOS.  The first build unpacks the standalone SDK from
 # the sibling ZephyrOS checkout and then re-enters this makefile.
 
-KOS_SDK_ARCHIVE ?= ../../build/kos-sdk-0.2.0.tar.gz
-KOS_SDK_ROOT ?= build/kos-sdk-0.2.0
+include ../sdk.mk
 KOS_SDK_HASH := $(shell sha256sum "$(KOS_SDK_ARCHIVE)" 2>/dev/null | cut -c1-64)
 KOS_SDK_STORED_HASH := $(shell sed -n '1p' build/.kos-sdk-sha256 2>/dev/null)
 KOS_SDK_READY := $(and $(wildcard $(KOS_SDK_ROOT)/mk/kos.mk),$(filter $(KOS_SDK_HASH),$(KOS_SDK_STORED_HASH)))
@@ -40,13 +39,19 @@ include $(KOS_SDK_ROOT)/mk/kos.mk
 # leaving the fixed application window room for libtui's render transaction.
 EXE_CFLAGS += --opt-code-size --max-allocs-per-node 50000
 
-# The program is larger than its bank, so the SDK places it (sdk.md 3);
-# a PLACE= option makes it placed.  libtui's mouse member is resident in
-# every placed program (the SDK declares it reached through a function
-# pointer); the pin only states it.
-KC_PLACE := PLACE=libtui.lib(tui_mouse.rel)=resident
+# Keep the logical input path permanently visible.
+# UI, remote protocol and private presentation share a CODE window.
+KC_PIN_RESIDENT := libtui.lib(tui_mouse.rel)=permanent:libtui.lib(tui_key.rel)=permanent:libkos.lib(key.rel)=permanent
+KC_PIN_FAR := kc_ui.c=ui:kc_remote.c=cold:kc_protocol.c=cold:libkos.lib(itoa.rel)=cold:libkos.lib(ltoa.rel)=cold:libkos.lib(ultoa.rel)=cold
+KC_ZONES := ZONES=exec=3+3/code
+KC_OVERLAYS := OVERLAYS=ui@exec:cold@exec:term@exec
+KC_PLACE := PLACE=$(KC_PIN_RESIDENT):$(KC_PIN_FAR)
 
-$(eval $(call exe_program,kc,src,main.c kc_protocol.c kc_serial.c kc_remote.c kc_ui.c,STACK=896,LIBS=tui_widgets:tui,$(KC_PLACE)))
+$(eval $(call exe_program,kc,src,main.c kc_protocol.c kc_serial.c kc_remote.c kc_ui.c,HEADROOM=768,STACK=896,LIBS=tui_widgets:tui,$(KC_PLACE),$(KC_ZONES),$(KC_OVERLAYS)))
+
+KC_TERM := $(foreach m,terminal session,libcon.lib($(m).rel)) $(foreach m,gfx_console gfx gfx_mode gfx_font v9958_gfx v9958_io gfx_cmd gfx_emit,libgfx.lib($(m).rel))
+kc_PRIVATE += $(KC_TERM)
+kc_PINS += $(addsuffix =term,$(KC_TERM))
 
 .PHONY: all clean test
 .DEFAULT_GOAL := all

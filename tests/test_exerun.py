@@ -15,6 +15,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
@@ -111,8 +112,22 @@ class TestInputs(unittest.TestCase):
             mame = bundle / "mamepbitz"
             mame.write_text("#!/bin/sh\nexit 0\n")
             mame.chmod(0o755)
-            code, err = self.run_main(*common)
+            (bundle / "konaos.map").write_text("map")
+            with patch.object(exerun.subprocess, "run") as launched:
+                launched.return_value.returncode = 0
+                code, err = self.run_main(*common, "--mame-args=-debug -window")
             self.assertEqual(code, 0, err)
+            cmd = launched.call_args.args[0]
+            self.assertEqual(cmd[:4], [str(mame), "zephyr80", "-flash",
+                                     str((bundle / "konaos.bin").resolve())])
+            self.assertEqual(cmd[-2:], ["-debug", "-window"])
+            self.assertEqual(cmd[cmd.index("-plugin") + 1], "konaos")
+            self.assertEqual(cmd[cmd.index("-pluginspath") + 1],
+                             str((bundle / "plugins").resolve()))
+            self.assertEqual(launched.call_args.kwargs["env"]["KONAOS_SESSION"],
+                             str((tmp / "run/session").resolve()))
+            session = (tmp / "run/session").read_text()
+            self.assertIn("command\t/fs/HELLO.EXE\n", session)
             self.assertTrue((tmp / "the card/HELLO.EXE").is_file())
             self.assertTrue((tmp / "run/session").is_file())
             (bundle / "konaos.bin").unlink()

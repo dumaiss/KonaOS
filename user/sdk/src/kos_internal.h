@@ -1,9 +1,6 @@
-/* KonaOS libkos internal: the shared argument-block overlay.
- *
- * The FS/exec wrappers and the extended-memory wrappers build every
- * packed block here and marshal it through the
- * shared low-window scratch defined in runtime.asm.  This header is
- * private to user/sdk/src and is never installed.
+/**
+ * kos_internal.h: SDK implementation/contracts. Public declarations own
+ * caller-facing behavior; definitions document local state and ordering.
  */
 
 #ifndef KOS_SRC_INTERNAL_H
@@ -17,6 +14,12 @@
 #include "kos/xmem.h"
 #include "kos/rt.h"
 
+/**
+ * SDK-private typed overlay over runtime.asm16-byte low-data scratch. Every
+ * union alternative borrows input/output buffers only during synchronous
+ * crossing; wrappers overwrite one another. Event trampoline saves the
+ * low-data section only, not arbitrary SDK globals; serialize ordinary use.
+ */
 union kos_syscall_block {
 	struct kfs_path_args    path;
 	struct kfs_open_args    open;
@@ -26,35 +29,65 @@ union kos_syscall_block {
 	struct kfs_readdir_args readdir;
 	struct kfs_getcwd_args  getcwd;
 	struct kfs_rename_args  rename;
+	struct kos_ns_op_args   ns_op;
 	struct kfs_fd_args      fd;
 	struct kos_exec_args    exec;
+	struct kos_exec_extent_args exec_extent;
+	struct kos_exec_origin_args exec_origin;
 	struct kos_notify_args  notify;
 	struct kos_xmem_alloc_args xmem_alloc;
 	struct kos_xmem_free_args  xmem_free;
 	struct kos_xmem_io_args    xmem_io;
 	struct kos_xmem_info_args  xmem_info;
-	struct kos_xmem_map_args   xmem_map;
+	struct kos_xmem_name_args  xmem_name;
+	struct kos_view_prepare_args view_prepare;
+	struct kos_view_release_args view_release;
+	struct kos_personality_args personality;
 	struct kos_seg_info_args   seg_info;
-	struct kos_seg_map_args    seg_map;
 	struct kos_rt_register_args rt_register;
 	struct kos_rt_info_args     rt_info;
 };
 
+/**
+ * runtime.asm-owned16-byte low-window union scratch overwritten by syscall
+ * wrappers; arguments/replies live only through serialized call. Event
+ * trampoline backs up marshaling section, not all SDK state.
+ */
 extern union kos_syscall_block kos_scratch;
+#if defined(__SDCC)
+_Static_assert(sizeof(union kos_syscall_block) == 16, "low syscall scratch size");
+#endif
 
-/* Low-level gate stub (ipcgate.asm): one RST 30h with the request's
- * number and block.  Carry-set nucleus errors map to -errno. */
-int kos_ipc_raw_call(struct kos_ipc_call_req *req);
+/**
+ * One RST 30h system call (gate.asm): A = number, HL = block, which must lie
+ * wholly in 0100h..1FFFh (kos_scratch or the namespace blocks).  Returns the
+ * primary result, or -errno when the gate refused with carry; EXEC uses its own gate because its status may have bit 15 set.  Serialized: the blocks are shared.
+ */
+int kos_syscall(unsigned char number, void *block);
 
-/* One raw syscall through the shared gate stub: `number` with `block` as
- * the packed argument block.  Returns the syscall result or the negated
- * error code; the block is always this program's low-window scratch. */
-int kos_ipc_raw(unsigned char number, void *block);
+/**
+ * The process's standard output and input channels: the handles the
+ * launcher wrote into the startup block (0 when absent, which every call
+ * refuses with -KOS_EINVAL).  Unbind clears the matching slot.
+ */
+#define kos_stdout_channel() (*(const unsigned char *)KOS_STARTUP_STDOUT)
+#define kos_stdin_channel()  (*(const unsigned char *)KOS_STARTUP_STDIN)
 
-/* The stream layer's exit hook, defined by the console client and set by
- * `fopen`: `exit` flushes the console and, when the stream layer is
- * linked, every open stream - while a program that never opens a stream
- * links none of the stream code.  It is NULL until the first `fopen`. */
+/** Optional permanent console callback installed when a batch starts. */
+extern int (*kos_output_flush)(void);
+
+/**
+ * Optional process-lifetime stream-exit hook kos_stream_flush:NULL until
+ * fopen, then kos_stdio_flush_all. Called after console flush; failures
+ * ignored. This row is a function-pointer variable declaration, not a callable
+ * void routine.
+ */
 extern void (*kos_stream_flush)(void);
+
+/** Permanent exit hook for a participating foreground terminal. */
+extern int (*kos_session_finish)(void);
+/** Set by the EXEC-specific gate only on carry-clear completion. */
+extern uint8_t kos_exec_ran;
+int kos_exec_gate(void);
 
 #endif /* KOS_SRC_INTERNAL_H */

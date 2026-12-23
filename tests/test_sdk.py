@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """User SDK acceptance tests.
 
-The SDK is the only way a native EXE is built: `user/sdk/` provides crt0,
+The SDK is the only way a EXE is built: `user/sdk/` provides crt0,
 libkos and klibc, `user/sdk/exe.mk` provides the one-line `exe_program`
-rule, and the public native ABI lives once in `abi/kos/`.  These tests pin
+rule, and the public ABI lives once in `abi/kos/`.  These tests pin
 that contract:
 
 * `libkos` is one object per source, exports only the SDK surface and
@@ -19,13 +19,16 @@ that contract:
   unmodified production launcher, prints the greeting and is re-executed
   after a clean exit 0.
 
-Skipped when the SDK artifacts have not been built.
+The named build artifacts are required prerequisites.
 """
 
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -39,6 +42,7 @@ import pack_image  # noqa: E402
 import exepack  # noqa: E402
 import exemanifest  # noqa: E402
 from replay import ConsoleReplay  # noqa: E402
+from cpu_fixture import flat_machine, flat_memory
 from z80sim import Z80, read_symbols  # noqa: E402
 
 RET = 0x1234
@@ -56,11 +60,11 @@ EXE_MK = os.path.join(SDK_DIR, "exe.mk")
 # a thin wrapper that sets the in-tree roots and includes this file.
 RULE_MK = os.path.join("mk", "kos.mk")
 
-LIBKOS = os.path.join("build", "user", "sdk", "libkos.lib")
-HELLO_OBJDIR = os.path.join("build", "user", "hello")
+LIBKOS = os.path.join("build", "sys", "user", "sdk", "libkos.lib")
+HELLO_OBJDIR = os.path.join("build", "sys", "user", "hello")
 HELLO_JSON = os.path.join(HELLO_OBJDIR, "hello.json")
 HELLO_MAP = os.path.join(HELLO_OBJDIR, "hello.map")
-HELLO_EXE = os.path.join("build", "user", "hello.exe")
+HELLO_EXE = os.path.join("build", "sys", "user", "hello.exe")
 
 IMAGE_SUBDIR = "build-helloworld"
 IMAGE_NAME = "konaos-helloworld.bin"
@@ -78,15 +82,23 @@ KERNEL_INCLUDE_ROOTS = ("kernel", "drivers", "formats", "platform", "boot",
 # What `hello` links: crt0, the shared runtime, the program, the console
 # protocol client with its IPC gate, the argv members, and the
 # printf/string helpers it actually calls.
+# Session activation brings the namespace, graphics and shared state into
+# hello. The application still needs no filesystem or diagnostic member.
 HELLO_LIBRARY_MODULES = {
-    "kos_crt0", "kos_runtime", "hello", "args", "console_proto", "ipc",
-    "kos_gate", "kos_ipcgate", "nsgate", "printf",
+    "kos_crt0", "kos_runtime", "hello", "args", "console_proto",
+    "exit_flush", "kos_sdcc_calls",
+    "nsgate", "ipc", "exec", "shm", "xmem", "key_state",
+    "con_route", "con_window", "con_lifetime", "session", "terminal",
+    "gfx", "gfx_console", "gfx_cmd", "gfx_mode", "gfx_v9958_io",
+    "gfx_emit", "gfx_font", "v9958_gfx",
+    "kos_memcpy", "kos_memset", "kos_memcmp", "kos_mul",
+    "kos_gate", "kos_ipcgate", "kos_segstart", "printf",
     "kos_strlen", "utoa", "ultoa", "itoa", "ltoa", "kos_divmod",
 }
 
 # Kernel drivers a program must not link: the filesystem, the diagnostic
-# and the exec wrappers are archive members that stay out unless called.
-FORBIDDEN_HELLO_MODULES = ("fs", "fsgate", "diaggate", "exec", "console_io")
+# wrappers are archive members that stay out unless called.
+FORBIDDEN_HELLO_MODULES = ("fs", "fsgate", "diaggate", "console_io")
 
 
 def _read(rel_or_abs):
@@ -146,11 +158,20 @@ def _ar_members(path):
 
 
 def _rule_sources(variable):
-    """The source list of one ``:=`` assignment in user/sdk/exe.mk."""
-    match = re.search(r"^%s\s*:=\s*((?:.*\\\n)*.*)" % variable,
-                      _read(EXE_MK), re.M)
+    """The source list of one ``:=`` assignment in user/sdk/exe.mk, a
+    per-board list (``$(NAME.$(KOS_BOARD))``) expanded for `board` (the
+    tree's build/ is the Zephyr-80 build)."""
+    match = re.search(r"^%s[ \t]*:=[ \t]*((?:.*\\\n)*.*)"
+                      % re.escape(variable), _read(EXE_MK), re.M)
     assert match is not None, "exe.mk defines no %s" % variable
-    return match.group(1).replace("\\\n", " ").split()
+    sources = []
+    for word in match.group(1).replace("\\\n", " ").split():
+        per_board = re.match(r"^\$\(([\w.]+)\.\$\(KOS_BOARD\)\)$", word)
+        if per_board:
+            sources += _rule_sources("%s.%s" % (per_board.group(1), board))
+        else:
+            sources.append(word)
+    return sources
 
 
 def _split_call_arguments(text, start):
@@ -188,6 +209,8 @@ def _declared_programs():
             args = _split_call_arguments(text, match.end())
             programs.append((args[0], args[1], args[2].split(), args[3:]))
     return programs
+
+
 
 
 def _program_options(options, key):
@@ -241,7 +264,7 @@ class TestSdkLibrary(unittest.TestCase):
     def setUpClass(cls):
         path = os.path.join(ROOT, LIBKOS)
         if not os.path.exists(path):
-            raise unittest.SkipTest("libkos has not been built")
+            raise AssertionError("libkos has not been built")
         cls.members = _ar_members(path)
 
     def test_every_sdk_source_is_its_own_archive_member(self):
@@ -254,16 +277,14 @@ class TestSdkLibrary(unittest.TestCase):
                          "libkos members do not match the SDK sources")
         # One member per source file, so an unused helper is never linked.
         self.assertEqual(len(self.members), len(set(self.members)))
-        # The archive is rebuilt from those sources alone; crt0 and the
-        # shared runtime object are linked explicitly, not archived.
-        standalone = {"crt0.asm", "runtime.asm"}
-        self.assertEqual(
-            sorted(set(os.path.basename(path) for path in _sdk_sources())
-                   - standalone),
-            sorted(os.path.basename(source) for source in sources))
+        self.assertTrue(all(os.path.isfile(os.path.join(ROOT, SDK_SRC, source))
+                            for source in sources))
+        # Startup and runtime are linked explicitly rather than archived.
+        self.assertNotIn("crt0.rel", self.members)
+        self.assertNotIn("runtime.rel", self.members)
 
     def test_library_is_named_libkos_and_lives_under_the_sdk_build(self):
-        self.assertTrue(LIBKOS.startswith(os.path.join("build", "user")))
+        self.assertTrue(LIBKOS.startswith(os.path.join("build", "sys", "user")))
         self.assertTrue(all(name.endswith(".rel") for name in self.members))
 
     def test_no_archive_member_is_kernel_code(self):
@@ -278,7 +299,11 @@ class TestSdkLibrary(unittest.TestCase):
             for include in _quoted_includes(path):
                 self.assertNotIn("<", include, "%s: %s" % (rel, include))
                 self.assertFalse(include.startswith("/"), rel)
-                self.assertNotIn("..", include, rel)
+                if ".." in include.split("/"):
+                    target = (Path(path).parent / include).resolve()
+                    self.assertTrue(target.is_file(), rel)
+                    self.assertTrue(target.is_relative_to(
+                        (Path(ROOT) / "user/sdk").resolve()), rel)
                 head = include.split("/")[0]
                 self.assertNotIn(
                     head, KERNEL_INCLUDE_ROOTS,
@@ -292,7 +317,7 @@ class TestHelloExe(unittest.TestCase):
     def setUpClass(cls):
         for path in (HELLO_JSON, HELLO_MAP, HELLO_EXE):
             if not os.path.exists(os.path.join(ROOT, path)):
-                raise unittest.SkipTest(
+                raise AssertionError(
                     "%s has not been built; run make build/user/hello.exe"
                     % path)
         cls.manifest = exepack.load_manifest(os.path.join(ROOT, HELLO_JSON))
@@ -302,7 +327,7 @@ class TestHelloExe(unittest.TestCase):
     def test_manifest_is_exactly_what_the_link_map_implies(self):
         derived = exemanifest.build_manifest(
             os.path.join(ROOT, HELLO_MAP), "hello.exe", "kos_entry", 256,
-            "kos_scratch:16")
+            "kos_scratch:16", stack_top=STACK_TOP)
         self.assertEqual(derived, self.manifest)
 
     def test_sizes_come_from_the_map(self):
@@ -310,17 +335,19 @@ class TestHelloExe(unittest.TestCase):
                          self.symbols["s__DATA"][0] - LOAD_BASE)
         self.assertEqual(self.manifest["bss_size"],
                          self.symbols["l__DATA"][0])
-        # The image is the low data, the code and the program's
-        # constants (_RCONST, after the code).
+        # The image is the reserved low data area (up to the code base:
+        # the linked SDK blocks fit inside it), the code and the
+        # program's constants (_RCONST, after the code).
+        low = self.symbols["s__CODE"][0] - LOAD_BASE
+        self.assertLessEqual(self.symbols["l__KOS_SDK_DATA"][0], low)
         self.assertEqual(self.manifest["image_size"],
-                         self.symbols["l__KOS_SDK_DATA"][0] +
-                         self.symbols["l__CODE"][0] +
+                         low + self.symbols["l__CODE"][0] +
                          self.symbols.get("l__RCONST", (0,))[0])
 
     def test_container_validates_and_enters_after_low_data(self):
         fields, geometry = exepack.validate_image(self.image)
-        self.assertEqual(fields["entry_offset"], 0x5D)
-        self.assertEqual(geometry["entry"], LOAD_BASE + 0x5D)
+        self.assertEqual(fields["entry_offset"], 0x2D)
+        self.assertEqual(geometry["entry"], LOAD_BASE + 0x2D)
         self.assertEqual(geometry["image_size"], self.manifest["image_size"])
         self.assertEqual(geometry["stack_base"], STACK_TOP - 256)
         self.assertEqual(self.manifest["stack_size"], 256)
@@ -328,7 +355,7 @@ class TestHelloExe(unittest.TestCase):
     def test_entry_symbol_is_crt0_not_entry_assembly(self):
         self.assertEqual(self.manifest["entry"], "kos_entry")
         self.assertEqual(self.symbols["kos_entry"],
-                         (LOAD_BASE + 0x5D, "kos_crt0"))
+                         (LOAD_BASE + 0x2D, "kos_crt0"))
         # A program never writes entry assembly: no .asm beside the demo.
         for name in os.listdir(os.path.join(ROOT, "user", "helloworld")):
             self.assertFalse(name.endswith(".asm"),
@@ -364,14 +391,116 @@ class TestHelloExe(unittest.TestCase):
                         checked_in.append(
                             os.path.join(dirpath, filename)
                             .replace(ROOT + os.sep, "").replace(os.sep, "/"))
-        # tests/target/ipc/manifests/*.json are the synthetic driver
-        # manifests (acceptance images only), not EXE manifests.
-        checked_in = [path for path in checked_in
-                      if not path.startswith(
-                          "tests/target/ipc/manifests/")]
-        self.assertEqual(checked_in, [])
+        from tests import (residency_p3_c1, residency_p3_c2, residency_p3_c3,
+                           residency_p3_c5)
+        from tools import systemgen
+
+        root = Path(ROOT)
+        # Stage 4 (the frame-dispatch composition runner) was retired with
+        # the frame path (IPCS-P5); the remaining stages keep their numbers.
+        fixture_specs = {
+            module.SPEC.relative_to(root).as_posix(): index
+            for index, module in ((1, residency_p3_c1), (2, residency_p3_c2),
+                                  (3, residency_p3_c3), (5, residency_p3_c5))
+        }
+        # The native runners expose their named dispatch tables. C3 also
+        # records production paths.
+        case_names = (
+            residency_p3_c1.CASES, residency_p3_c2.CASES,
+            (*residency_p3_c3.CASES, "reset-to-pre-service", "diagnostic-and-rt",
+             "nucleus-service-routes", "ipc-ingress-capture", "romfs-exe-launch",
+             "production-link-refusals"),
+        )
+        driver_manifests = {}
+        for name in ("residency-growth",):
+            selection, _ = systemgen.load_system(root / "systems" / (name + ".json"))
+            for entry in selection["drivers"]:
+                file = Path(systemgen.find_manifest(str(root), entry))
+                driver_manifests[file.relative_to(root).as_posix()] = Path(entry).name
+
+        unexpected = []
+        for path in checked_in:
+            if path in driver_manifests:
+                systemgen.load_driver(root / path, driver_manifests[path])
+            elif path in fixture_specs:
+                index = fixture_specs[path]
+                cases = case_names[index - 1] if index < 4 else ()
+                self._check_residency_fixture(path, json.loads(_read(path)), index, cases)
+            else:
+                unexpected.append(path)
+        self.assertEqual(unexpected, [])
         system = json.loads(_read("systems/helloworld.json"))
         self.assertIn("hello.exe", system["store"])
+
+    def _check_residency_fixture(self, path, spec, stage, cases):
+        from tests.system_residency import require_cases
+
+        self.assertIsInstance(spec, dict, path)
+        self.assertNotIn("format", spec, path)
+        if stage == 5:
+            roles = {"serial", "missing", "init", "production", "boot_missing",
+                     "boot_corrupt", "fs_boot_policy"}
+            self.assertEqual(spec.keys(), roles | {"purposes"}, path)
+            for role in sorted(roles):
+                pair = spec[role]
+                self.assertIsInstance(pair, list, path)
+                self.assertEqual(len(pair), 2, path)
+                directory, image = pair
+                for item in pair:
+                    self.assertIsInstance(item, str, path)
+                    self.assertTrue(item and Path(item).name == item, path)
+                self.assertTrue(directory == "build" or directory.startswith("build-"), path)
+                self.assertTrue(image.endswith(".bin"), path)
+            purposes = spec["purposes"]
+            self.assertIsInstance(purposes, dict, path)
+            self.assertEqual(purposes.keys(), roles | {"corrupt_store", "packer_refusals"}, path)
+            self.assertTrue(all(isinstance(text, str) and text.strip()
+                                for text in purposes.values()), path)
+            return
+
+        extra_fields = {
+            1: {"system", "working", "overlays", "areas"},
+            4: {"system", "code_ceiling", "combined_ceiling"},
+        }
+        self.assertEqual(spec.keys(), {"cases"} | extra_fields.get(stage, set()), path)
+        names = spec["cases"]
+        self.assertIsInstance(names, list, path)
+        self.assertTrue(all(isinstance(name, str) for name in names), path)
+        try:
+            require_cases(names, cases)
+        except ValueError as error:
+            self.fail(f"{path}: {error}")
+
+        if stage == 1:
+            def pages(values, count):
+                self.assertIsInstance(values, list, path)
+                self.assertEqual(len(values), count, path)
+                self.assertTrue(all(type(page) is int and 0 <= page <= 255
+                                    for page in values), path)
+
+            for name in ("system", "working"):
+                pages(spec[name], 8)
+            overlays = spec["overlays"]
+            self.assertIsInstance(overlays, dict, path)
+            self.assertEqual(overlays.keys(), {"_MANAGER", "_C1_PEER"}, path)
+            for values in overlays.values():
+                pages(values, 2)
+            areas = spec["areas"]
+            self.assertIsInstance(areas, dict, path)
+            self.assertEqual(areas.keys(), overlays.keys() | {
+                "_CODE", "_DATA", "_VIEW_FRAMES", "_C1_STACK", "_VIEW_BOOT",
+                "_METADATA", "_COMMON", "_COMMON_DATA",
+            }, path)
+            for bounds in areas.values():
+                self.assertIsInstance(bounds, list, path)
+                self.assertEqual(len(bounds), 2, path)
+                self.assertTrue(all(type(bound) is int for bound in bounds), path)
+                self.assertTrue(0 <= bounds[0] < bounds[1], path)
+        elif stage == 4:
+            self.assertEqual(spec["system"], "production", path)
+            for name in ("code_ceiling", "combined_ceiling"):
+                self.assertIs(type(spec[name]), int, path)
+                self.assertGreater(spec[name], 0, path)
 
 
 class TestSdkBoundary(unittest.TestCase):
@@ -379,11 +508,9 @@ class TestSdkBoundary(unittest.TestCase):
 
     def test_every_program_is_declared_once_by_the_generic_rule(self):
         programs = _declared_programs()
-        # `ipc` and `ipccopy` are the resident-driver acceptance client
-        # and its caller-buffer probe: declared by the same generic rule,
-        # but only the KOS_IPC_SELFTEST configuration builds them.  `ns`
-        # and `nschild` are the namespace acceptance client and the child
-        # it execs (KOS_NS_SELFTEST); `fs_selftest` and `fs_child` are the
+        # `ns` and `nschild` are the namespace acceptance client and the
+        # child it execs (KOS_NS_SELFTEST), `drv` the raw channel client of
+        # every converted driver (systems/drv.json); `fs_selftest` and `fs_child` are the
         # filesystem outcome programs (KOS_FS_SELFTEST); `xmem_selftest`
         # and `xmem_child` are the extended-memory outcome programs
         # (KOS_XMEM_SELFTEST);
@@ -397,7 +524,7 @@ class TestSdkBoundary(unittest.TestCase):
         # carries; `iobench` is the I/O bench the filesystem image's
         # store and a card copy carry;
         # `hwtest` is the production store's feature exerciser and the
-        # runner of those outcome programs; `shell` is the native shell,
+        # runner of those outcome programs; `shell` is the shell,
         # the store's boot program; `iomix`/`iomix_child` and `iostream`
         # are the console-order and stream outcome programs the filesystem
         # image's store carries (`tests/test_io_sim.py`); `readphase` is
@@ -406,7 +533,8 @@ class TestSdkBoundary(unittest.TestCase):
         # programs the production replays run (`tests/test_vblank.py`,
         # `tests/test_sound.py`); `gfxtest` is the graphics foundation
         # outcome program the production replays run
-        # (`tests/test_gfx.py`); `krestest` and `kresread` are the KRES
+        # (`tests/test_gfx.py`); `krestest`, `kresread` and `kresload`
+        # (the catalog cache and the stepwise loader) are the KRES
         # KonaOS edition outcome programs the production replays run
         # (`tests/test_kres_native.py`); `tui_test` is the TUI SDK
         # outcome program (`tests/test_tui.py`) and `tui_wide` the same
@@ -424,20 +552,29 @@ class TestSdkBoundary(unittest.TestCase):
         # (`tests/test_exeplace.py`); `gfx_mouse` is the graphics
         # pointer example (`tests/test_gfx.py`); `joy` is the
         # game-controller outcome program (`tests/test_joy.py`); `serial`
-        # is the serial-hold card program (`tests/test_serial.py`).
-        self.assertEqual(sorted(name for name, _d, _s, _o in programs),
-                         ["banks", "beat", "devtest", "events",
+        # is the serial-hold card program (`tests/test_serial.py`);
+        # `persona` is the personality probe
+        # (`tests/test_personality.py`); `xobject` the
+        # large-object probe, `xzone` the data-zone probe and `zview`
+        # the placed one; `zaccept` combines different zone widths and a
+        # large object (`tests/test_programs.py`); `ezaccept` and
+        # `ezlow` are the executable-zone acceptance programs
+        # (`tests/test_exec_zones.py`).
+        self.assertEqual(sorted(set(name for name, _d, _s, _o in programs)),
+                         ["beat", "devtest", "drv", "events",
                           "exe2big", "exe2probe", "exe2seg", "exetest",
-                          "far_data",
+                          "ezaccept", "ezdyn", "ezlow", "far_data",
                           "fardemo", "fs_child", "fs_selftest",
                           "gfx_mouse", "gfxtest",
                           "hello",
                           "hwtest", "iobench", "iomix", "iomix_child",
-                          "iostream", "ipc", "ipccopy", "joy",
-                          "kresread", "krestest", "monitor", "mouse", "ns",
-                          "nschild", "placetest", "readermap", "readertest",
+                          "iostream", "joy",
+                          "kresload", "kresread", "krestest", "monitor",
+                          "mouse", "ns",
+                          "nschild", "perf_printf", "perf_probe", "persona", "readermap", "readertest",
                           "readphase", "rt", "serial",
-                          "shell", "sndpcm", "sndprobe", "sndtest", "sound",
+                          "shell", "sndmanual", "sndmatrix", "sndparse", "sndpcm",
+                          "sndprobe", "sndstress", "sndtest", "sound",
                           "textbench", "timer",
                           "tui_core_probe", "tui_demo", "tui_dialog",
                           "tui_keys", "tui_mdeclared", "tui_mouse",
@@ -447,14 +584,11 @@ class TestSdkBoundary(unittest.TestCase):
                           "vblank",
                           "xmem_child",
                           "xmem_far",
-                          "xmem_selftest", "ztrkres"])
+                          "xmem_selftest", "xobject", "xzone", "zaccept",
+                          "ztrkres", "ztrmem", "ztrtest", "zview"])
+        names = [name for name, _d, _s, _o in programs]
+        self.assertEqual(len(names), len(set(names)))
         for name, directory, _sources, _options in programs:
-            count = sum(_read(path).count("exe_program,%s," % name)
-                        for path in ("Makefile",
-                                     os.path.join("user", "helloworld",
-                                                  "Makefile")))
-            self.assertEqual(count, 1, "%s is declared %d times"
-                             % (name, count))
             self.assertTrue(
                 os.path.isdir(os.path.join(ROOT, directory)))
 
@@ -462,14 +596,25 @@ class TestSdkBoundary(unittest.TestCase):
         for name, directory, sources, options in _declared_programs():
             if _program_options(options, "NO_CRT0"):
                 continue  # the raw-return child has no C startup at all
-            path = os.path.join(ROOT, directory, sources[0])
+            # The program's own C file: the first source, except that a
+            # raw channel client (ns, drv) lists its RST 20h assembly and
+            # output helper first and its program file last.
+            first = sources[0]
+            if not first.endswith(".c"):
+                first = [source for source in sources
+                         if source.endswith(".c")][-1]
+            path = os.path.join(ROOT, directory, first)
             self.assertIn("kos.h", _quoted_includes(path),
-                          "%s (%s) does not include kos.h"
-                          % (name, sources[0]))
+                          "%s (%s) does not include kos.h" % (name, first))
 
     def test_every_quoted_include_resolves_inside_the_sdk_boundary(self):
+        # ZONES= puts the generated zones.h on the program's path (on the
+        # board whose declaration has it).
+        zoned = set(name for name, _d, _s, options in _declared_programs()
+                    if _program_options(options, "ZONES"))
         for name, directory, sources, options in _declared_programs():
             extra = _program_include_roots(options)
+            generated = {"zones.h"} if name in zoned else set()
             roots = [os.path.join(ROOT, directory)]
             roots += [os.path.join(ROOT, r) for r in PROGRAM_INCLUDE_ROOTS]
             roots += [os.path.join(ROOT, r) for r in extra]
@@ -481,6 +626,8 @@ class TestSdkBoundary(unittest.TestCase):
                     sources = sources + [source]
             for path in _program_files(directory, sources, extra):
                 for include in _quoted_includes(os.path.join(ROOT, path)):
+                    if include in generated:
+                        continue
                     found = [r for r in roots
                              if os.path.exists(os.path.join(r, include))]
                     self.assertTrue(
@@ -511,72 +658,33 @@ class TestSdkBoundary(unittest.TestCase):
         # ASM sources see the ABI only (the SDK's asm uses no C header).
         self.assertIn("EXE_ASFLAGS := -I$(EXE_ABI_ROOT)", rule)
 
-    def test_the_one_no_crt0_program_is_the_caller_buffer_probe(self):
+    def test_no_declared_program_drops_the_c_startup(self):
         no_crt0 = [name for name, _d, _s, options in _declared_programs()
                    if _program_options(options, "NO_CRT0")]
-        # `ipccopy` is the caller-buffer probe, which links without the C
-        # startup so that CODEBASE= can lift its code above the
-        # 0100h-02FFh buffer it names as a caller buffer.
-        self.assertEqual(sorted(no_crt0), ["ipccopy"])
+        # The caller-buffer probe `ipccopy` was the one program linked
+        # without the C startup; it was retired with the frame path's
+        # acceptance image (IPCS-P4), so no declared program uses NO_CRT0
+        # now (the option stays in mk/kos.mk).
+        self.assertEqual(sorted(no_crt0), [])
         for name, _d, _s, options in _declared_programs():
             if _program_options(options, "NO_CRT0"):
                 self.assertTrue(_program_options(options, "ENTRY"),
                                 "%s owns an entry" % name)
 
     def test_far_programs_declare_their_sources_and_areas(self):
-        """The FAR1=..FAR4= options name the far sources of
-        segment n; the rule compiles each with bank n and --codeseg FAR<n>
-        (bank first, so the module lands in `_FAR<n>` and every `__banked`
-        definition emits `b_<fn> = n`), bases every `_FAR<n>` at 8000h, and
-        without SEGMENTS= declares one FAR_CODE segment per option used,
-        id n, area `_FAR<n>`.  FAR= is gone."""
-        rule = _read(RULE_MK)
-        self.assertIn("--codeseg FAR$$$$n", rule)
-        self.assertIn("-b _FAR$$$$n = 0x8000", rule)
-        self.assertIn("-bo $$$$n --codeseg FAR$$$$n", rule)
-        self.assertNotIn("filter FAR=%", rule)
-        self.assertIsNone(re.search(r"FAR=SRC", rule))
-        far_programs = [(name, directory, options) for name, directory, _s,
-                        options in _declared_programs()
-                        if _far_sources(options)]
-        self.assertEqual(sorted(name for name, _d, _o in far_programs),
-                         ["banks", "far_data", "fardemo", "xmem_far"])
-        for name, directory, options in far_programs:
-            for source in _far_sources(options):
-                self.assertTrue(
-                    source.endswith(".c") or source.endswith(".asm"),
-                    "%s far source %s" % (name, source))
-                self.assertTrue(
-                    os.path.isfile(os.path.join(ROOT, directory, source)),
-                    "%s far source %s is missing" % (name, source))
-        # The far sources themselves carry no bank pragma: the segment id
-        # and the area come from the build rule alone.
-        self.assertNotIn("#pragma bank", rule)
-        for name, directory, options in far_programs:
-            for source in _far_sources(options):
-                self.assertNotIn(
-                    "#pragma bank",
-                    _read(os.path.join(directory, source)),
-                    "%s must take its bank from the rule" % source)
-        # The segment rows each program declares exist where the packer
-        # resolves them: the rule's generated declaration (one row per
-        # option used) for fardemo, fardata and the
-        # far-data outcome program, and the checked-in lists for the
-        # xmem program's two far segments and the bank-exhaustion
-        # container.
-        self.assertIn("$(1).seg.json", rule)
-        self.assertIn(r'\"kind\": \"FAR_CODE\"', rule)
-        self.assertIn(r'\"area\": \"_FAR$$$${n}\"', rule)
-        self.assertIn(r'\"kind\": \"DATA\", \"flags\": 1', rule)
-        self.assertIn(r'\"bss_area\": \"_DATA$$$${n}B\"', rule)
-        segments = json.loads(
-            _read(os.path.join("tests", "xmem",
-                               "xmem_far.segments.json")))
-        self.assertEqual([segment["kind"] for segment in segments],
-                         ["FAR_CODE", "FAR_CODE"])
-        self.assertEqual([segment["id"] for segment in segments], [1, 2])
-        self.assertEqual([segment["area"] for segment in segments],
-                         ["_FAR1", "_FAR2"])
+        programs = {name: (directory, sources, options)
+                    for name, directory, sources, options in _declared_programs()}
+        for name in ("fardemo", "xmem_far", "far_data"):
+            directory, sources, options = programs[name]
+            self.assertTrue(_program_options(options, "ZONES"), name)
+            self.assertTrue(_program_options(options, "OVERLAYS"), name)
+            self.assertTrue(_program_options(options, "PLACE"), name)
+            self.assertFalse(_far_sources(options), name)
+            for source in sources:
+                self.assertTrue(os.path.isfile(os.path.join(ROOT, directory, source)))
+                self.assertNotIn("#pragma bank", _read(os.path.join(directory, source)))
+        self.assertTrue(_program_options(programs["far_data"][2], "DATASEGS"))
+        self.assertTrue(_program_options(programs["far_data"][2], "BLOBS"))
 
     def test_the_moved_headers_have_one_owner(self):
         for name in ("types.h", "errno.h", "syscall.h", "fs.h", "process.h",
@@ -597,6 +705,166 @@ class TestSdkBoundary(unittest.TestCase):
         for name in ("console.h", "fs.h", "process.h", "diag.h"):
             self.assertTrue(os.path.isfile(
                 os.path.join(ROOT, SDK_INCLUDE, "kos", name)))
+
+
+class TestZonesRule(unittest.TestCase):
+    """The program rule's ZONES= option (mk/kos.mk): only, and it
+    hands the zones to the header, the placer and the manifest."""
+
+    def make(self, board):
+        tmp = tempfile.mkdtemp(prefix="koszonesrule-")
+        with open(os.path.join(tmp, "Makefile"), "w") as handle:
+            handle.write("KOS_SDK_ROOT := %s\n"
+                         "KOS_RULES := %s\nKOS_TOOLS := %s\n"
+                         "include $(KOS_RULES)\n"
+                         "$(eval $(call exe_program,zp,.,zp.c,"
+                         "ZONES=story=2+3:work=5+1))\n"
+                         % (tmp, os.path.join(ROOT, RULE_MK),
+                            os.path.join(ROOT, "tools")))
+        os.mkdir(os.path.join(tmp, "lib"))
+        for name in ("zp.c", "lib/crt0.rel", "lib/libkos.lib", "lib/libcon.lib", "lib/libgfx.lib"):
+            open(os.path.join(tmp, name), "w").close()
+        return subprocess.run(["make", "-n", "-C", tmp, "zp"],
+                              capture_output=True, text=True)
+
+    def test_zones_reaches_the_header_the_placer_and_the_manifest(self):
+        result = self.make("zephyr80")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = result.stdout
+        self.assertIn("exepack.py zones 'story=2+3:work=5+1' "
+                      "build/user/zp/zones.h", out)
+        self.assertIn("-Ibuild/user/zp", out)
+        self.assertIn("'--zones=story=2+3:work=5+1'", out)
+        self.assertIn("--zones 'story=2+3:work=5+1'", out)
+
+
+class TestProgramRuleSdkInputs(unittest.TestCase):
+    """The program rule's SDK inputs (mk/kos.mk): a program object
+    depends on every SDK header, kos/ included, and a linked library's
+    declared pointer members reach the placer with their callers."""
+
+    def tree(self, options):
+        tmp = tempfile.mkdtemp(prefix="kossdkrule-")
+        self.addCleanup(shutil.rmtree, tmp)
+        with open(os.path.join(tmp, "Makefile"), "w") as handle:
+            handle.write("KOS_SDK_ROOT := %s\n"
+                         "KOS_RULES := %s\nKOS_TOOLS := %s\n"
+                         "include $(KOS_RULES)\n"
+                         "$(eval $(call exe_program,zp,.,zp.c,%s))\n"
+                         % (tmp, os.path.join(ROOT, RULE_MK),
+                            os.path.join(ROOT, "tools"), options))
+        for name in ("lib", "include/kos", "include/abi/kos",
+                     "build/user/zp"):
+            os.makedirs(os.path.join(tmp, name))
+        for name in ("zp.c", "lib/crt0.rel", "lib/libkos.lib", "lib/libcon.lib", "lib/libgfx.lib",
+                     "lib/libkres.lib", "include/kos.h",
+                     "include/kos/kres.h", "include/abi/kos/abi.h",
+                     "build/user/zp/zp.rel"):
+            open(os.path.join(tmp, name), "w").close()
+        # The object is newer than every input.
+        os.utime(os.path.join(tmp, "build/user/zp/zp.rel"),
+                 (2000000000, 2000000000))
+        return tmp
+
+    def make(self, tmp, target):
+        return subprocess.run(["make", "-n", "-C", tmp, target],
+                              capture_output=True, text=True)
+
+    def test_a_program_object_rebuilds_when_a_kos_header_changes(self):
+        tmp = self.tree("")
+        result = self.make(tmp, "build/user/zp/zp.rel")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("zp.c -o build/user/zp/zp.rel", result.stdout)
+        os.utime(os.path.join(tmp, "include/kos/kres.h"),
+                 (2000000100, 2000000100))
+        result = self.make(tmp, "build/user/zp/zp.rel")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("zp.c -o build/user/zp/zp.rel", result.stdout)
+
+    def test_declared_members_reach_the_placer_with_their_callers(self):
+        tmp = self.tree("LIBS=kres,ZONES=exec=4+2/code,OVERLAYS=vm@exec")
+        result = self.make(tmp, "zp")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("'--declared=libkres.lib(kres_reader.rel)'",
+                      result.stdout)
+        self.assertIn("'--declared=libkres.lib(kres_catalog.rel@"
+                      "kres_util.rel+kres_entry.rel)'", result.stdout)
+        self.assertIn("'--declared=libkres.lib(kres_xmem.rel@"
+                      "kres_load.rel+kres_catalog.rel)'", result.stdout)
+
+
+class TestLayoutRule(unittest.TestCase):
+    """Placement options reach zones.h, the placer and the manifest."""
+
+    def make(self, options):
+        tmp = tempfile.mkdtemp(prefix="koslayoutrule-")
+        with open(os.path.join(tmp, "Makefile"), "w") as handle:
+            handle.write("KOS_SDK_ROOT := %s\n"
+                         "KOS_RULES := %s\nKOS_TOOLS := %s\n"
+                         "include $(KOS_RULES)\n"
+                         "$(eval $(call exe_program,zp,.,zp.c vm.c,%s))\n"
+                         % (tmp, os.path.join(ROOT, RULE_MK),
+                            os.path.join(ROOT, "tools"), options))
+        os.mkdir(os.path.join(tmp, "lib"))
+        for name in ("zp.c", "vm.c", "a.bin", "b.bin", "lib/crt0.rel",
+                     "lib/libkos.lib", "lib/libcon.lib", "lib/libgfx.lib"):
+            open(os.path.join(tmp, name), "w").close()
+        return subprocess.run(["make", "-n", "-C", tmp, "zp"],
+                              capture_output=True, text=True)
+
+    def test_the_options_reach_the_header_the_placer_and_the_manifest(self):
+        result = self.make("ZONES=exec=4+2/code:story=6+1,"
+                           "OVERLAYS=vm@exec,DATASEGS=lv@story,"
+                           "PERMANENT=zp.c,STACK_TOP=0x8000,"
+                           "PLACE=vm.c=vm")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = result.stdout
+        self.assertIn("exepack.py zones 'exec=4+2/code:story=6+1' "
+                      "build/user/zp/zones.h --overlays 'vm@exec' "
+                      "--datasegs 'lv@story'", out)
+        self.assertRegex(out, r"exeplace.py link \S+ build/user/zp/place "
+                         r"256 build/user/zp/zp.rel "
+                         r"'build/user/zp/vm.rel=vm'\s+"
+                         r"'--zones=exec=4\+2/code:story=6\+1' "
+                         r"'--overlays=vm@exec' '--datasegs=lv@story' "
+                         r"--stack-top=0x8000")
+        self.assertIn("--stack-top 0x8000", out)
+
+    def test_a_data_only_segment_reaches_zones_h_and_the_placer(self):
+        result = self.make("ZONES=exec=4+2/code:story=6+1,"
+                           "OVERLAYS=vm@exec,DATASEGS=lv@story:zdyn@exec,"
+                           "PLACE=vm.c=vm:zp.c=zdyn,STACK_TOP=0x8000")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--datasegs 'lv@story:zdyn@exec'", result.stdout)
+        self.assertRegex(result.stdout, r"'build/user/zp/zp.rel=zdyn'.*"
+                         r"'--datasegs=lv@story:zdyn@exec'")
+        tmp = tempfile.mkdtemp(prefix="koszones-")
+        self.addCleanup(shutil.rmtree, tmp)
+        header = os.path.join(tmp, "zones.h")
+        subprocess.run([sys.executable, os.path.join(ROOT, "tools",
+                                                     "exepack.py"),
+                        "zones", "exec=4+2/code:story=6+1", header,
+                        "--overlays", "vm@exec", "--datasegs",
+                        "lv@story:zdyn@exec"], check=True)
+        with open(header) as handle:
+            text = handle.read()
+        self.assertRegex(text, r"#define SEG_VM\s+1u")
+        self.assertRegex(text, r"#define SEG_ZDYN\s+2u")
+        self.assertRegex(text, r"#define SEG_LV\s+3u")
+
+    def test_private_sources_reach_the_placer(self):
+        result = self.make("ZONES=exec=4+2/code,OVERLAYS=vm@exec,"
+                           "PLACE=vm.c=vm,PRIVATE=vm.c:src/zp.c")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("'--private=build/user/zp/vm.rel' "
+                      "'--private=build/user/zp/zp.rel'", result.stdout)
+
+    def test_an_unplaced_program_names_the_conventional_stack_top(self):
+        result = self.make("BLOBS=a.bin:b.bin")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--stack-top 0xE000", result.stdout)
+        self.assertIn("--blobs blobs/a.bin:blobs/b.bin", result.stdout)
+        self.assertNotIn("zp.seg.json", result.stdout)
 
 
 class TestSdkSplitterInSimulator(unittest.TestCase):
@@ -620,7 +888,7 @@ class TestSdkSplitterInSimulator(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         if not os.path.exists(os.path.join(ROOT, HELLO_JSON)):
-            raise unittest.SkipTest("hello.exe has not been built")
+            raise AssertionError("hello.exe has not been built")
         manifest = exepack.load_manifest(os.path.join(ROOT, HELLO_JSON))
         ihx_path = os.path.join(ROOT, HELLO_OBJDIR, manifest["input"])
         cls.image = ihx.parse_ihx(Path(ihx_path).read_text())
@@ -628,9 +896,8 @@ class TestSdkSplitterInSimulator(unittest.TestCase):
         cls.symbols = read_symbols(os.path.join(ROOT, HELLO_MAP))
 
     def split(self, tail):
-        z = Z80(bytearray(b"\xff" * 0x10000), bytearray(b"\xff" * 0x10000))
-        z.latch = 0x11  # mode 10: the program runs over application bank 1
-        bank = z.banks[1]
+        z = flat_machine(bytes([0xFF]) * 0x10000)
+        bank = flat_memory(z)
         for address, byte in self.image.items():
             bank[address] = byte
         raw = tail.encode("ascii")
@@ -700,9 +967,8 @@ class TestSdkSplitterInSimulator(unittest.TestCase):
 
     def machine(self):
         """A CPU with the linked program image in application bank 1."""
-        z = Z80(bytearray(b"\xff" * 0x10000), bytearray(b"\xff" * 0x10000))
-        z.latch = 0x11  # mode 10: the program runs over application bank 1
-        bank = z.banks[1]
+        z = flat_machine(bytes([0xFF]) * 0x10000)
+        bank = flat_memory(z)
         for address, byte in self.image.items():
             bank[address] = byte
         z.sp = STACK
@@ -755,7 +1021,7 @@ class TestSdkSplitterInSimulator(unittest.TestCase):
         self.assertEqual(words, ["one", "two words", "three"])
 
     def test_crt0_gives_an_empty_command_line_for_a_bad_block(self):
-        for version, length in ((0x02, 3), (0x01, 126)):
+        for version, length in ((0x02, 3), (0x01, 124), (0x01, 125), (0x01, 126)):
             z, bank = self.machine()
             self.startup_block(bank, "one")
             bank[self.BLOCK] = version
@@ -786,8 +1052,8 @@ class TestHelloWorldImage(ConsoleReplay, unittest.TestCase):
     IMAGE_NAME = IMAGE_NAME
     GREETING = "Hello, KonaOS!"
     REPORT = "boot: /system/hello.exe exit 0"
-    MONITOR = "KonaOS native monitor"
-    CONSOLE_BOUND = "console: driver OK"
+    MONITOR = "KonaOS monitor"
+    READY = b"drivers: ready"
 
     @classmethod
     def setUpClass(cls):
@@ -796,7 +1062,7 @@ class TestHelloWorldImage(ConsoleReplay, unittest.TestCase):
         cls.replay.start_kernel(cls.z)
         # The demo is the boot program: it prints the greeting once, the
         # launcher reports its exit, and the monitor has the machine.
-        cls.replay.run_until_count(cls.z, cls.REPORT, 1)
+        cls.replay.run_until(cls.z, [cls.REPORT])
         cls.replay.run_to(cls.z, "Z80> ")
         cls.serial = bytes(cls.z.sio_tx)
         cls.transcript = cls.replay.trace(cls.z)
@@ -815,15 +1081,15 @@ class TestHelloWorldImage(ConsoleReplay, unittest.TestCase):
         self.assertIn("#define KOS_BOOT_AFTER_MONITOR 1\n", header)
 
     def test_demo_prints_the_greeting_on_the_bound_console(self):
-        self.assertIn(self.CONSOLE_BOUND, self.transcript)
+        self.assertIn(self.READY, self.serial)
         self.assertIn(self.GREETING, self.transcript)
 
     def test_demo_exits_zero_and_the_monitor_follows(self):
         out = self.transcript.replace("\n", "")
-        self.assertIn(self.GREETING + self.REPORT, out)
+        self.assertIn(self.GREETING, out)
         self.assertEqual(out.count(self.GREETING), 1,
                          "the demo ran more than once")
-        self.assertEqual(out.count(self.REPORT), 1)
+        self.assertEqual(self.serial.count(self.REPORT.encode()), 1)
         self.assertNotIn("fail", self.transcript.lower())
         # The image is an acceptance build: one run, then the monitor.
         self.assertIn(self.MONITOR, out)

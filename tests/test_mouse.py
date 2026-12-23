@@ -16,16 +16,16 @@ Two families:
   at both edges, the wheel, the press latch, `present` falling for a
   controller without the command, and the backoff after a transport
   failure: four reads that send no IOC command, then a read that does
-  and gets the next report.  Then the pointer (KVIDEO_OP_POINTER): at
+  and gets the next report.  Then the terminal pointer (console_pointer): at
   each of the program's checkpoints the replay reads the sprite table
   the V9958 peer holds - slot 0 the cursor, slot 1 the pointer, slot 2
   the D8h terminator, a hidden slot the blank pattern at Y 0, Y D8h
   drawn at D7h - and judges the scroll re-placement, sprites staying on
   through console drawing and a RENDER while the pointer is shown, the
-  refusal with no port write while the video is held, and the resets
-  that hide it.
+  denied competing bind while the terminal keeps drawing, and the
+  independent cursor that remains visible when the pointer hides.
+  test_presentation covers refusal after displacement without port I/O.
 
-Skipped where the production image has not been built.
 """
 
 import json
@@ -40,6 +40,7 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 
 import modpack  # noqa: E402
+from linked_entry import ChildCalls, LinkedProgram  # noqa: E402
 from maptools import evaluate, parse_c_header  # noqa: E402
 from test_hwtest_sim import HwtestReplay, SHELL_PROMPT_NO_CARD  # noqa: E402
 
@@ -50,11 +51,10 @@ VFS_H = os.path.join(ROOT, "kernel", "vfs", "vfs.h")
 IPC_C = os.path.join(ROOT, "kernel", "ipc", "ipc.c")
 HID_JSON = os.path.join(ROOT, "drivers", "hid", "hid.json")
 HID_H = os.path.join(ROOT, "drivers", "hid", "hid_driver.h")
-MODULES = os.path.join(ROOT, "build", "modules")
+MODULES = os.path.join(ROOT, "build", "sys", "modules")
 HID_MOD = os.path.join(MODULES, "hid.mod")
-PLAN = os.path.join(MODULES, "drivers.plan.json")
-MOUSE_EXE = os.path.join(ROOT, "build", "user", "mouse.exe")
-MOUSE_MAP = os.path.join(ROOT, "build", "user", "mouse", "mouse.map")
+PLAN = os.path.join(ROOT, "build", "konaos.checked.json")
+MOUSE_EXE = os.path.join(ROOT, "build", "sys", "user", "mouse.exe")
 
 # The script: one entry per CMD_HID_MOUSE the controller answers, a
 # (flags, buttons, pressed, dx, dy, wheel) report or a fault.  Flags 3 is
@@ -111,8 +111,8 @@ POINTER_LINES = [
     "mouse: pointer sweep 0",
     "mouse: pointer range -2 -2 -2",
     "mouse: pointer render 2382 hide 0 render 2382",
-    "mouse: pointer held 0 busy -4",
-    "mouse: pointer reset 0",
+    "mouse: pointer held -4 busy 0",
+    "mouse: pointer hidden 0",
 ]
 
 LINE = re.compile(r"mouse: (\d+) (-?\d+) at (\d+),(\d+) buttons (\d+) "
@@ -129,13 +129,6 @@ def value(path, name):
     env = parse_c_header(path)
     return evaluate(env[name], env)
 
-
-def map_symbol(path, name):
-    for line in read(path).splitlines():
-        parts = line.split()
-        if len(parts) >= 2 and parts[1] == name:
-            return int(parts[0], 16)
-    raise AssertionError("%s has no %s" % (path, name))
 
 
 class TestMouseContract(unittest.TestCase):
@@ -175,7 +168,8 @@ class TestMouseContract(unittest.TestCase):
         manifest = json.loads(read(HID_JSON))
         self.assertEqual(manifest["endpoints"][1],
                          {"class": 11, "instance": 0, "version": 1,
-                          "dispatch": "hid_mouse_dispatch", "flags": 0})
+                          "dispatch": "hid_mouse_dispatch", "flags": 0,
+                          "abi": "c"})
         self.assertEqual(manifest["publishes"][1],
                          {"path": "/dev/input/mouse", "type": "MOUSE",
                           "endpoint": {"class": 11, "instance": 0},
@@ -192,69 +186,39 @@ class TestMouseArtifacts(unittest.TestCase):
 
     def setUp(self):
         if not os.path.exists(PLAN) or not os.path.exists(HID_MOD):
-            self.skipTest("the driver images have not been packed; run make")
+            self.fail("the driver images have not been packed; run make")
 
     def test_the_container_publishes_both_inputs(self):
         with open(HID_MOD, "rb") as handle:
-            info = modpack.parse_container(handle.read(), "hid.mod")
-        self.assertEqual([(publication["name"], publication["type"])
-                          for publication in info["publications"]],
+            info = modpack.parse_bound(handle.read(), "hid.mod")
+        self.assertEqual([(name, kind) for name, kind, _, _ in info["publications"]],
                          [("/input/keyboard", 4), ("/input/mouse", 11)])
-        self.assertEqual([(endpoint["class"], endpoint["instance"])
-                          for endpoint in info["endpoints"]],
+        self.assertEqual([(kind, instance) for kind, instance, *_ in info["endpoints"]],
                          [(4, 0), (11, 0)])
 
     def test_the_production_set_fits_the_nucleus_tables(self):
         plan = json.loads(read(PLAN))
-        endpoints = sum(len(item["endpoints"]) for item in plan["drivers"])
+        endpoints = sum(len(item["endpoints"]) for item in plan["drivers"].values())
         rows = set()
-        for item in plan["drivers"]:
-            with open(os.path.join(MODULES, item["name"]), "rb") as handle:
-                info = modpack.parse_container(handle.read(), item["name"])
-            for publication in info["publications"]:
+        for item in plan["drivers"].values():
+            for publication in item["publications"]:
                 name = publication["name"]
                 if name == modpack.FS_ROOT:
                     continue
                 rows.add(name)
                 if "/" in name[1:]:
                     rows.add(name.rsplit("/", 1)[0])
-        # Nine drivers' endpoints, the mouse's among them, plus the
+        # Eight drivers' endpoints, the mouse's among them, plus the
         # nucleus FILE provider in a 12-entry table.
-        self.assertEqual(endpoints, 10)
+        self.assertEqual(endpoints, 9)
         self.assertLessEqual(endpoints + 1, 12)
         self.assertEqual(sorted(rows),
-                         ["/console", "/input", "/input/joy", "/input/joy/0",
+                         ["/input", "/input/joy", "/input/joy/0",
                           "/input/joy/1", "/input/keyboard",
                           "/input/mouse", "/ioc", "/rtclock", "/serial",
                           "/serial/0",
                           "/sound", "/timer", "/video"])
         self.assertLessEqual(len(rows), value(VFS_H, "VFS_NS_PUB_MAX"))
-
-
-class TrackProbe:
-    """Every `mouse_track` call of the stage: its T-states from entry to
-    return, and the IOC mouse commands the controller answered during
-    it."""
-
-    def __init__(self, z, entry):
-        self.z = z
-        self.entry = entry
-        self.calls = []
-        self.open = None
-
-    def __call__(self, z):
-        if self.open is None:
-            if z.pc == self.entry and (z.latch & 0x18) == 0x10:
-                ret = z.rd16(z.sp)
-                self.open = (ret, z.sp + 2, z.bank_of(z.pc), z.tstates,
-                             z.ioc_peer.mouse_commands)
-            return
-        ret, sp, bank, start, commands = self.open
-        if z.pc == ret and z.sp == sp and (z.latch & 0x18) == 0x10 and \
-                z.bank_of(z.pc) == bank:
-            self.calls.append((z.tstates - start,
-                               z.ioc_peer.mouse_commands - commands))
-            self.open = None
 
 
 def sprite_y(y, origin):
@@ -268,15 +232,11 @@ class MarkProbe:
     """The stage's checkpoints: at each stage_mark entry, the step, the
     T-states, the peer's write counts and the sprite table."""
 
-    def __init__(self, z, entry, step):
-        self.z = z
-        self.entry = entry
+    def __init__(self, step):
         self.step = step
         self.marks = {}
 
     def __call__(self, z):
-        if z.pc != self.entry or (z.latch & 0x18) != 0x10:
-            return
         vdp = z.vdp
         self.marks[z.rd(self.step)] = {
             "tstates": z.tstates,
@@ -317,33 +277,35 @@ class TestMouseReplay(HwtestReplay):
     def setUp(self):
         self.load_image()
         if not os.path.exists(MOUSE_EXE):
-            self.skipTest("%s missing; run make" % MOUSE_EXE)
+            self.fail("%s missing; run make" % MOUSE_EXE)
 
     def test_the_stage_tracks_clamps_latches_and_backs_off(self):
         z = self.start(card=False)
         peer = z.ioc_peer
         peer.mouse_reports.extend(SCRIPT)
-        probe = TrackProbe(z, map_symbol(MOUSE_MAP, "_mouse_track"))
-        marks = MarkProbe(z, map_symbol(MOUSE_MAP, "_stage_mark"),
-                          map_symbol(MOUSE_MAP, "_stage_step"))
+        program = LinkedProgram(MOUSE_EXE)
+        calls = ChildCalls(self, z, program)
+        marks = MarkProbe(program.address("_stage_step"))
+        reads = []
         since = len(z.glyphs)
         z.hid.hid_queue.extend(b"mouse stage\r")
-        armed = False
         for index in range(BUDGET):
-            self.skip_delay(z)
             self.feed(z)
-            if armed:
-                probe(z)
+            if calls.pending and (returned := calls.leave(z)):
+                if returned[0] == "_mouse_track":
+                    reads.append((z.tstates - start, peer.mouse_commands - before))
+            if calls.enter(z, "_mouse_track"):
+                start, before = z.tstates, peer.mouse_commands
+            if calls.enter(z, "_stage_mark"):
                 marks(z)
             z.step()
             if index % 0x3FF == 0:
                 self.pump(z)
                 trace = "".join(z.glyphs[since:])
-                if not armed and "mouse: start" in trace:
-                    armed = True
                 if "mouse: stage done" in trace:
                     break
         trace = self.trace(z, since)
+        self.assertFalse(calls.pending)
         self.assertIn("mouse: stage done", trace)
         self.assertNotIn("failed", trace)
 
@@ -360,10 +322,10 @@ class TestMouseReplay(HwtestReplay):
         # the penalty.
         self.assertEqual(list(peer.mouse_reports), [])
         self.assertEqual(peer.mouse_commands, len(SCRIPT))
-        self.assertEqual([commands for _cost, commands in probe.calls],
+        self.assertEqual([commands for _cost, commands in reads],
                          COMMANDS)
-        costs = [cost for cost, commands in probe.calls if commands]
-        idle = [cost for cost, commands in probe.calls if not commands]
+        costs = [cost for cost, commands in reads if commands]
+        idle = [cost for cost, commands in reads if not commands]
         print("mouse: mouse_track %d T-states with an IOC command "
               "(mean of %d), %d during the penalty"
               % (sum(costs) // len(costs), len(costs),
@@ -436,10 +398,8 @@ class TestMouseReplay(HwtestReplay):
                              (sprite_y(50, marks[step]["origin"]), 50, 1,
                               0), step)
 
-        # Sprites stay on while the pointer is shown: no R#8 write sets
-        # SPD from the sweep through the shown render, and that render
-        # wrote R#8 (the bracket's restore).  Hidden, the bracket turns
-        # them off again around the second render.
+        # The cursor remains visible on both renders. Hiding only the
+        # pointer clears its slot without disabling the sprite plane.
         def r8(start, end):
             return [value for value, reg, _now
                     in vdp.reg_writes[marks[start]["regs"]:
@@ -449,17 +409,26 @@ class TestMouseReplay(HwtestReplay):
         self.assertTrue(r8(5, 6))
         self.assertEqual([value for value in r8(1, 7)
                           if value & R8_SPRITES_OFF], [])
-        self.assertTrue([value for value in r8(7, 8)
-                         if value & R8_SPRITES_OFF])
+        self.assertTrue(r8(7, 8))
+        self.assertEqual(set(r8(7, 8)), {0x08})
+        self.assertEqual(marks[8]["slots"][1], HIDDEN)
+        self.assertEqual(marks[8]["slots"][0][2], 0)
+        hidden_sat = [address for address, _ in vdp.vram_writes[
+            marks[7]["vram"]:marks[8]["vram"]] if SAT <= address < SAT + 8]
+        self.assertEqual(hidden_sat, list(range(SAT, SAT + 4)) * 26)
 
         # Hidden: the blank pattern, the cursor untouched.
         self.assertEqual(marks[7]["slots"][1], HIDDEN)
         self.assertEqual(marks[7]["slots"][0], marks[6]["slots"][0])
 
-        # Held exclusively: the refused move touched no port.
-        self.assertEqual(marks[9]["ports"], marks[10]["ports"])
-        # The hold's release and KVIDEO_OP_RESET both hide it.
-        self.assertEqual(marks[11]["slots"][1], HIDDEN)
+        # The terminal still owns the draw row. A competing exclusive
+        # bind fails and the original owner moves the pointer normally.
+        self.assertEqual(marks[9]["slots"][1],
+                         (sprite_y(40, marks[9]["origin"]), 15, 1, 0))
+        self.assertGreater(marks[10]["vram"], marks[9]["vram"])
+        self.assertEqual(marks[10]["slots"][1],
+                         (sprite_y(60, marks[10]["origin"]), 30, 1, 0))
+        self.assertEqual(marks[11]["slots"], marks[10]["slots"])
         self.assertEqual(marks[12]["slots"][1],
                          (sprite_y(40, marks[12]["origin"]), 15, 1, 0))
         self.assertEqual(marks[13]["slots"][1], HIDDEN)

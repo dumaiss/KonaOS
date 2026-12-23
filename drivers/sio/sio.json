@@ -1,35 +1,8 @@
 {
   "schema": "kos-driver-1",
   "name": "sio",
-  "objects": [
-    "sio.rel",
-    "sio_io.rel",
-    "sio_driver.rel",
-    "sio_boot.rel",
-    "sdcc_indirect_calls.rel"
-  ],
+  "boot": "sio_boot_entry",
   "init": "sio_driver_init",
-  "segments": [
-    {
-      "role": "hot",
-      "image_areas": [
-        "_CODE"
-      ]
-    },
-    {
-      "role": "io",
-      "bss_areas": [
-        "_DRIVER_IO"
-      ]
-    },
-    {
-      "role": "boot",
-      "image_areas": [
-        "_BOOT"
-      ],
-      "entry": "sio_boot_entry"
-    }
-  ],
   "endpoints": [
     {
       "class": 1,
@@ -37,7 +10,8 @@
       "version": 1,
       "dispatch": "sio_driver_dispatch",
       "flags": 0,
-      "release": true
+      "release": true,
+      "abi": "c"
     }
   ],
   "publishes": [

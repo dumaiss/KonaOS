@@ -13,14 +13,10 @@ build input derived from it, under the build directory:
                            then the store's files
     modules/drivers.man    the boot manifest the nucleus loader reads:
                            one 24-byte name record per driver image
-    drivers/<id>.json      one resolved copy of each selected driver
-                           manifest: the source manifest with `depends`
-                           turned back into the `{class, instance}` rows
-                           the packer consumes (`optional` where marked)
 
-The resolved copies are what `tools/modpack.py` packs.  It keeps every
-host-side decision it made before: the endpoint numbers, the tier plan,
-the in-container tables and the plan report.
+Kernel placement consumes the same system selection and dependency resolver.
+Its checked link binds executable entries and owns the metadata serialized
+by `tools/modpack.py compose`.
 
 A driver entry in `drivers` is either a bare id - `drivers/<id>/<id>.json`
 or the single `drivers/<dir>/<id>.json` - or a repo-relative path without
@@ -57,8 +53,8 @@ Usage:
     systemgen.py <system.json> <build-dir> [--omit-image DRIVER ...]
 
 `--omit-image` leaves one selected driver's image out of the store while
-its name stays in the boot manifest: the required-driver failure store
-.  Exit status: 0 success, 1 rejected input, 2 usage.
+its name stays in the boot manifest for a required-driver failure case.
+Exit status is 0 on success, 1 for rejected input and 2 for usage.
 """
 
 import argparse
@@ -79,8 +75,9 @@ SYSTEM_FIELDS = ("schema", "name", "drivers", "boot", "after_exit",
 
 # What the launcher does after the boot program exits normally.  Every
 # image states it: `monitor` ends an acceptance image at the monitor after
-# one run, `relaunch` is the production contract.
-AFTER_EXIT_CHOICES = ("relaunch", "monitor")
+# one run, `relaunch` restarts the configured root, and `desktop` falls
+# back to a shell until an explicit restart.
+AFTER_EXIT_CHOICES = ("relaunch", "monitor", "desktop")
 MONITOR_NAME = "monitor.exe"
 
 MANIFEST_ENTRY_SIZE = modpack.MANIFEST_ENTRY_SIZE
@@ -109,6 +106,10 @@ class SystemError(Exception):
 
 
 def read_json(path, what):
+    """Read path as UTF-8 JSON and return its newly parsed value.
+
+    what labels diagnostics. Translate OSError/JSONDecodeError into SystemError;
+    UnicodeDecodeError propagates. File closes on success/failure; no writes."""
     try:
         with open(path, "r", encoding="utf-8") as handle:
             return json.load(handle)
@@ -119,7 +120,13 @@ def read_json(path, what):
 
 
 def load_system(path):
-    """Return the validated system document and its name."""
+    """Return (system_document,name) after top-level system admission.
+
+    path is a readable JSON path whose basename stem must equal name. Require
+    exact schema/allowed fields, nonempty driver list, string store/flag lists
+    and recognized after_exit; reject any cflag containing '.exe'. Boot shape
+    and store membership are checked later. Raise SystemError on refusal/read/
+    JSON failure; no output writes. Returned containers belong to the caller."""
     document = read_json(path, "system file")
     if not isinstance(document, dict):
         raise SystemError("%s: a system file is a JSON object" % path)
@@ -173,7 +180,12 @@ def load_system(path):
 
 
 def find_manifest(root, entry):
-    """Resolve one `drivers` entry to the manifest file it names."""
+    """Return the selected driver manifest path beneath root.
+
+    entry containing slash is joined with root and '.json' without sandboxing;
+    otherwise search drivers recursively for entry+'.json', sorting matches.
+    Raise SystemError if explicit file is absent or search is empty/ambiguous.
+    Filesystem walking errors use os.walk's default handling; no files are changed."""
     if "/" in entry:
         path = os.path.join(root, entry + ".json")
         if not os.path.isfile(path):
@@ -195,7 +207,11 @@ def find_manifest(root, entry):
 
 
 def load_driver(path, driver_id):
-    """Return the validated source manifest of one selected driver."""
+    """Read a driver manifest and validate its service declarations.
+
+    The placement file owns object sources and spatial requirements. Boot,
+    init and dispatch name linked entry symbols. No source manifest is changed.
+    """
     manifest = read_json(path, "driver manifest")
     if not isinstance(manifest, dict):
         raise SystemError("%s: a driver manifest is a JSON object" % path)
@@ -209,18 +225,29 @@ def load_driver(path, driver_id):
     if name != driver_id:
         raise SystemError("%s: name %r is not the driver id %r"
                           % (path, name, driver_id))
-    objects = manifest.get("objects")
-    if not isinstance(objects, list) or not objects or \
-            not all(isinstance(item, str) and item for item in objects):
-        raise SystemError("%s: objects must be a non-empty list of file "
-                          "names" % path)
-    segments = manifest.get("segments")
-    if not isinstance(segments, list) or not segments:
-        raise SystemError("%s: segments must be a non-empty list" % path)
+    extra = set(manifest) - {"schema", "name", "boot", "init", "endpoints", "publishes", "depends"}
+    if extra:
+        raise SystemError(f"{path}: unknown driver fields {sorted(extra)}")
+    for field in ("boot", "init"):
+        label = manifest.get(field)
+        if label is not None and (not isinstance(label, str) or not re.fullmatch(r"[A-Za-z_]\w*", label, re.ASCII)):
+            raise SystemError(f"{path}: {field} must be a linked entry name")
     for field in ("endpoints", "publishes", "depends"):
         value = manifest.get(field, [])
         if not isinstance(value, list):
             raise SystemError("%s: %s must be a list" % (path, field))
+    for index, endpoint in enumerate(manifest.get("endpoints", [])):
+        if not isinstance(endpoint, dict):
+            raise SystemError(f"{path}: endpoints[{index}] must be a record")
+        for field in ("release", "events"):
+            if field in endpoint and type(endpoint[field]) is not bool:
+                raise SystemError(f"{path}: endpoints[{index}].{field} must be a boolean")
+        # Every endpoint is a channel-call handler (drivers/include/driver.h):
+        # an assembly handler ("register") or a C body behind a generated
+        # shim ("c").  There is no frame dispatch.
+        if endpoint.get("abi") not in modpack.ENDPOINT_ABIS:
+            raise SystemError(f"{path}: endpoints[{index}].abi must be one of "
+                              f"{', '.join(modpack.ENDPOINT_ABIS)}")
     for index, entry in enumerate(manifest.get("depends", [])):
         if not isinstance(entry, str):
             raise SystemError("%s: depends[%d] must be a string like "
@@ -235,7 +262,12 @@ def load_driver(path, driver_id):
 
 
 def dependency_key(entry, path, index):
-    """Parse one symbolic dependency into (class, instance, optional)."""
+    """Return (class_number,instance_number,optional_bool) for dependency text.
+
+    entry uses TYPE or #decimal class, optional :decimal instance and trailing ?.
+    path/index are diagnostic context. Class is 1..255; instance defaults 0 and
+    is at most 255. Resolve names through modpack.TYPES; raise SystemError for
+    syntax/name/range refusal. No state mutation or file access."""
     where = "%s: depends[%d] %r" % (path, index, entry)
     match = DEPENDENCY.match(entry)
     if match is None:
@@ -260,18 +292,32 @@ def dependency_key(entry, path, index):
 
 
 def resolve_set(system_name, drivers):
-    """Resolve every selected driver's symbolic dependencies.
+    """Resolve symbolic driver dependencies against all selected endpoint exports.
 
-    `drivers` is the load-order list of (id, manifest) pairs; each
-    manifest's `depends` is replaced by the `{class, instance}` rows the
-    packer consumes.  A name that no selected endpoint provides, or that
-    more than one provides, is an error naming the system, the driver and
-    the entry."""
+    Args:
+        system_name: Diagnostic system label.
+        drivers: Borrowed load-order list of (id,mutable manifest) pairs with
+            path/depends and endpoint class/instance fields.
+    Returns:
+        The same drivers list, with each manifest's resolved_depends assigned.
+    Raises:
+        SystemError: Ambiguous match, missing required provider or dependency syntax.
+        ValueError/KeyError: Unchecked endpoint fields cannot be converted/accessed.
+    Algorithm:
+        Collect exports across the entire set, independently of load order.
+        Resolve each declaration in its original position, retaining optional
+        missing rows for later endpoint-number zero resolution. Publish one
+        manifest's resolved list after all its rows pass; a later failure can
+        leave preceding manifests modified. Original depends strings remain intact.
+
+    No dependency topological sort or filesystem operation is performed."""
+    # Phase 1: Build the complete selected export set before resolving any row.
     exports = []
     for driver_id, manifest in drivers:
         for endpoint in manifest.get("endpoints", []):
             exports.append((int(endpoint["class"]),
                             int(endpoint["instance"]), driver_id))
+    # Phase 2: Preserve dependency positions, including unresolved optional rows.
     for driver_id, manifest in drivers:
         depends = []
         for index, entry in enumerate(manifest["depends"]):
@@ -296,6 +342,7 @@ def resolve_set(system_name, drivers):
             if optional:
                 row["optional"] = 1
             depends.append(row)
+        # Phase 3: Publish this manifest only after its complete list is admitted.
         manifest["resolved_depends"] = depends
     return drivers
 
@@ -306,11 +353,14 @@ def resolve_set(system_name, drivers):
 
 
 def validate_boot(program, store_files, system_name, missing=()):
-    """Return the validated boot program, or raise SystemError.
+    """Return program after checking its path and EXE store membership.
 
-    `missing` names store entries the caller deliberately left out
-    (`--omit-store`): a boot program naming one is accepted, because the
-    image exists to exercise the launcher's failure path."""
+    program is text: nonempty, at most 127 ASCII bytes in 21h..7Eh, one file
+    directly beneath /system/. store_files is borrowed name/type rows and
+    system_name labels errors. missing defaults empty; matching omitted names
+    are accepted before store lookup to exercise launcher failures. Raise
+    SystemError on refusal; non-string inputs may raise ordinary type errors.
+    Comparison is exact case-sensitive text; inputs remain unchanged."""
     where = "%s: boot %r" % (system_name, program)
     if not program:
         raise SystemError("%s: the boot program is empty" % system_name)
@@ -346,22 +396,25 @@ def validate_boot(program, store_files, system_name, missing=()):
 
 
 def validate_after_exit(system, store_files, system_name):
-    """Check the after-exit policy against the store.
+    """Reject inconsistent generated boot and recovery settings.
 
-    `monitor` ends the run at /system/monitor.exe, so the image must carry
-    it; `relaunch` needs nothing beyond the boot program itself."""
-    if system["after_exit"] != "monitor":
+    The desktop's recovery paths must resolve to executable store entries
+    and its first input must be local. Monitor fixtures may omit their main
+    program, but always require the monitor. Borrow all inputs unchanged.
+    """
+    policy = system["after_exit"]
+    if policy == "relaunch":
         return
-    for entry in store_files:
-        if entry["name"] == MONITOR_NAME:
-            if entry["type"] != "EXE":
-                raise SystemError(
-                    "%s: after_exit monitor, but %s is a %s in the store"
-                    % (system_name, MONITOR_NAME, entry["type"]))
-            return
-    raise SystemError(
-        "%s: after_exit monitor, but %s is not in the system's store"
-        % (system_name, MONITOR_NAME))
+    if policy == "desktop":
+        if system["boot"] != "/system/kview.exe":
+            raise SystemError(f"{system_name}: desktop requires /system/kview.exe")
+        ids = {os.path.basename(driver) for driver in system["drivers"]}
+        if not {"v9958", "hid"} <= ids or any(
+                "KOS_SERIAL_STDIO" in flag for flag in system["cflags"]):
+            raise SystemError(f"{system_name}: desktop requires local video and keyboard")
+        validate_boot(system["boot"], store_files, system_name, missing=set())
+        validate_boot("/system/shell.exe", store_files, system_name, missing=set())
+    validate_boot("/system/monitor.exe", store_files, system_name, missing=set())
 
 
 # --------------------------------------------------------------------------
@@ -370,7 +423,9 @@ def validate_after_exit(system, store_files, system_name):
 
 
 def store_type(name):
-    """The ROMFS media type of one store file entry."""
+    """Return EXE for lowercase .exe suffix, MOD for .mod, otherwise DATA.
+
+    name is borrowed text; suffix matching is case-sensitive."""
     if name.endswith(".exe"):
         return "EXE"
     if name.endswith(".mod"):
@@ -379,7 +434,11 @@ def store_type(name):
 
 
 def check_romfs_name(where, name):
-    """The ROMFS name field holds up to 23 printable ASCII bytes."""
+    """Return None if name encodes to <=23 printable ASCII bytes, else refuse.
+
+    where labels SystemError. ASCII encoding uses replacement, so non-ASCII
+    characters can pass as '?'; slash and empty names are not rejected here.
+    The ROMFS packer performs stricter actual-name validation later."""
     encoded = name.encode("ascii", "replace")
     if len(encoded) > MANIFEST_ENTRY_SIZE - 1 or \
             not all(0x20 <= byte <= 0x7E for byte in encoded):
@@ -389,7 +448,18 @@ def check_romfs_name(where, name):
 
 
 def build_store(system_name, drivers, store, omit, omit_store=()):
-    """The ROMFS manifest: the driver images, drivers.man, the store."""
+    """Return a romfs-v1 manifest in driver/boot-manifest/store declaration order.
+
+    Args:
+        system_name: Diagnostic label.
+        drivers: Borrowed ordered (id,manifest) pairs.
+        store: Borrowed file-name sequence.
+        omit: Driver IDs whose .mod payload rows are omitted.
+        omit_store: Optional names omitted from ordinary store rows.
+
+    Always include drivers.man; classify store suffixes with store_type. Reject
+    case-insensitive duplicate names or check_romfs_name failures via SystemError.
+    Return fresh row containers; no payload read or caller mutation occurs."""
     files = []
     seen = {}
     for driver_id, _manifest in drivers:
@@ -414,30 +484,13 @@ def build_store(system_name, drivers, store, omit, omit_store=()):
     return {"format": "romfs-v1", "files": files}
 
 
-def driver_manifest(build_dir, driver_id):
-    return os.path.join(build_dir, "drivers", driver_id + ".json")
-
-
-def write_resolved(build_dir, drivers):
-    for driver_id, manifest in drivers:
-        copy = {key: value for key, value in manifest.items()
-                if key not in ("path", "resolved_depends")}
-        copy["depends"] = manifest["resolved_depends"]
-        path = driver_manifest(build_dir, driver_id)
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8") as handle:
-            json.dump(copy, handle, indent=2)
-            handle.write("\n")
-
-
 def write_system_mk(build_dir, system, drivers, omit_store=()):
+    """Write build_dir/system.mk from borrowed system/driver metadata.
+
+    Preserve driver and store order, excluding omit_store. Values are emitted
+    verbatim without make/shell escaping. Return None; OSError propagates and
+    can leave a partial file. Caller must create build_dir first."""
     modules = os.path.join(build_dir, "modules")
-    objects = []
-    for _driver_id, manifest in drivers:
-        for name in manifest["objects"]:
-            path = os.path.join(modules, name)
-            if path not in objects:
-                objects.append(path)
     lines = [
         "# Generated by tools/systemgen.py from systems/%s.json."
         % system["name"],
@@ -447,7 +500,6 @@ def write_system_mk(build_dir, system, drivers, omit_store=()):
         "KOS_BOOT_PROGRAM := %s" % system["boot"],
         "KOS_BOOT_AFTER_EXIT := %s" % system["after_exit"],
         "KOS_SYSTEM_CFLAGS := %s" % " ".join(system["cflags"]),
-        "KOS_DRIVER_OBJECTS := %s" % " ".join(objects),
         "KOS_STORE_FILES := %s" % " ".join(
             os.path.join(modules, name) for name in system["store"]
             if name not in omit_store),
@@ -459,6 +511,12 @@ def write_system_mk(build_dir, system, drivers, omit_store=()):
 
 
 def write_boot_manifest(build_dir, drivers):
+    """Write modules/drivers.man as ordered zero-padded 24-byte driver-name rows.
+
+    Create modules below build_dir. drivers is borrowed (id,manifest) sequence;
+    all selected IDs are included, even images omitted from the store. Validate
+    names before opening output; strict ASCII encoding can still fail. Return
+    None; OSError propagates and a failed write can leave a partial manifest."""
     modules = os.path.join(build_dir, "modules")
     os.makedirs(modules, exist_ok=True)
     manifest = bytearray()
@@ -472,6 +530,10 @@ def write_boot_manifest(build_dir, drivers):
 
 
 def write_store(build_dir, store):
+    """Truncate/write store as indented UTF-8 build_dir/store.json; return None.
+
+    Caller creates build_dir and owns borrowed store metadata. I/O errors
+    propagate; publication is not atomic and no rollback is attempted."""
     with open(os.path.join(build_dir, "store.json"), "w",
               encoding="utf-8") as handle:
         json.dump(store, handle, indent=2)
@@ -484,6 +546,27 @@ def write_store(build_dir, store):
 
 
 def generate(system_path, build_dir, omit=(), omit_store=()):
+    """Derive selected-system build inputs and return 0 after publication.
+
+    Args:
+        system_path: systems/NAME.json path; repository root is its grandparent.
+        build_dir: Output directory, created as needed.
+        omit: Optional selected driver IDs omitted only from recovery payloads.
+        omit_store: Optional store names omitted for launcher failure scenarios.
+
+    Read/validate driver manifests, reject duplicate IDs/unknown omissions,
+    resolve dependencies and validate store/boot/after-exit before writing.
+    Then publish system.mk, store.json and drivers.man
+    in that order and print a summary. SystemError/OSError/type errors propagate.
+    Later write failure leaves earlier outputs and partial current output; no
+    transaction/rollback. Does not compile/link/pack payloads. Architecture and
+    practical selection belong to docs/boot.md and docs/development.md.
+
+    Algorithm:
+        Collect/validate selection and omission lists, resolve dependencies and
+        admit store/boot policy. Publish the Make inputs, store and boot manifest
+        manifests in order; later failure retains prior output."""
+    # Phase 1: Collect admitted system/driver selections and omission lists.
     system, system_name = load_system(system_path)
     root = os.path.dirname(os.path.dirname(os.path.abspath(system_path)))
     drivers = []
@@ -506,6 +589,7 @@ def generate(system_path, build_dir, omit=(), omit_store=()):
         if name not in system["store"]:
             raise SystemError("%s: --omit-store %r names no store entry"
                               % (system_name, name))
+    # Phase 2: Resolve dependency/store/boot policy before any output files.
     resolve_set(system_name, drivers)
     store = build_store(system_name, drivers, system["store"], set(omit),
                         set(omit_store))
@@ -513,11 +597,11 @@ def generate(system_path, build_dir, omit=(), omit_store=()):
                   missing=set(omit_store))
     validate_after_exit(system, store["files"], system_name)
 
+    # Phase 3: Publish ordered build inputs; later write failures retain earlier files.
     os.makedirs(build_dir, exist_ok=True)
     write_system_mk(build_dir, system, drivers, set(omit_store))
     write_store(build_dir, store)
     write_boot_manifest(build_dir, drivers)
-    write_resolved(build_dir, drivers)
     print("systemgen: %s: %d drivers, %d store files, boot %s after-exit %s"
           % (system_name, len(drivers), len(store["files"]),
              system["boot"], system["after_exit"]))
@@ -525,6 +609,11 @@ def generate(system_path, build_dir, omit=(), omit_store=()):
 
 
 def main(argv=None):
+    """Run generation for argv excluding program name (None uses process arguments).
+
+    Argparse exits 2 on bad CLI syntax; SystemError prints stderr and returns 1.
+    Otherwise return generate's 0. OSError/encoding/schema type errors not wrapped
+    by helpers propagate; generated files may be partially published."""
     parser = argparse.ArgumentParser(
         description="generate an image's build inputs from its system file")
     parser.add_argument("system", help="systems/<name>.json")

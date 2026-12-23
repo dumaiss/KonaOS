@@ -18,9 +18,8 @@ boot program).  Two families:
 
 The V9958 peer is the observable: `regs`, `palette`, `vram`, `commands`,
 `vram_writes` and `protocol_errors` record what the driver did to the
-device.  The driver's own drop counter and exclusive flag live in its
-bank-6 state (`build/modules/v9958.report.json` names the symbol), so the
-drop accounting is read from memory, not from the transcript.
+device.  The two-byte driver state and tagged channels identify the
+exclusive owner before and after the handoff.
 """
 
 import json
@@ -36,13 +35,14 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 
 import modpack  # noqa: E402
+from linked_entry import assert_shell_video, video_rows  # noqa: E402
 from replay import SHELL_PROMPT  # noqa: E402
 from test_hwtest_sim import HwtestReplay  # noqa: E402
-from test_mod import load_driver, pack_driver, simple_image  # noqa: E402
+from tools import systemgen
 
-DEVTEST_EXE = os.path.join(ROOT, "build", "user", "devtest.exe")
+DEVTEST_EXE = os.path.join(ROOT, "build", "sys", "user", "devtest.exe")
 DEV_NAME = "DEVTEST.EXE"
-MODULE_DIR = os.path.join(ROOT, "build", "modules")
+MODULE_DIR = os.path.join(ROOT, "build", "sys", "modules")
 V9958_JSON = os.path.join(ROOT, "drivers", "v9958", "v9958.json")
 V9958_CONTAINER = os.path.join(MODULE_DIR, "v9958.mod")
 
@@ -51,16 +51,10 @@ V9958_CONTAINER = os.path.join(MODULE_DIR, "v9958.mod")
 START = "DEVTEST.EXE"
 SHELL_EXIT = "boot: /system/shell.exe exit 0"
 
-# The lines the takeover program prints, with the lengths the drop
-# counter must grow by: five console copies, all of them while the
-# exclusive handle is held, plus the 10-byte render stream the held
-# program submits (its whole length is dropped and answered).
-TAKEN_LINES = (("dev: claim ok", 15), ("dev: hidden", 13),
-               ("dev: hold", 11), ("dev: ", 7), ("dev: leaked", 13))
-RENDER_LENGTH = 10
-TAKEN_TOTAL = sum(length for _text, length in TAKEN_LINES) + RENDER_LENGTH
-TAKEN_SUMMARY = "dev: took %s\r\n" % " ".join(
-    [str(length) for _text, length in TAKEN_LINES] + [str(RENDER_LENGTH)])
+# An already-held drawing object refuses acquisition. All subsequent
+# output through the failed session returns EIO, including RENDER.
+TAKEN_LINES = ("dev: claim ok", "dev: hidden", "dev: hold", "dev: ", "dev: leaked")
+TAKEN_SUMMARY = "dev: took -4 -10 -10 -10 -10 -10\r\n"
 DRAWN_LINE = "dev: drawn"
 POKED_LINE = "dev: poked\r\n"
 RELEASED_TRACE = "dev: drawn"
@@ -116,17 +110,7 @@ def header_value(path, name):
 
 def container_endpoints(raw):
     """(class, instance, version, flags, number, dispatch) per endpoint."""
-    magic, segments, endpoints, dependencies, publications = struct.unpack(
-        "<4sBBBB", raw[:8])
-    assert magic == modpack.MAGIC, magic
-    offset = modpack.HEADER_SIZE + segments * modpack.SEGMENT_SIZE
-    out = []
-    for index in range(endpoints):
-        record = raw[offset + index * modpack.ENDPOINT_SIZE:
-                     offset + (index + 1) * modpack.ENDPOINT_SIZE]
-        fields = struct.unpack("<BBBBHH", record)
-        out.append(fields)
-    return out
+    return modpack.parse_bound(raw)["endpoints"]
 
 
 class DeviceReleaseHost(unittest.TestCase):
@@ -141,7 +125,7 @@ class DeviceReleaseHost(unittest.TestCase):
         self.assertEqual(header_value(protocol, "KOS_OP_ACQUIRE"), 0xFE)
         self.assertEqual(header_value(protocol, "KOS_OP_RELEASE"), 0xFF)
         self.assertEqual(header_value(protocol, "KVIDEO_OP_RESET"), 3)
-        self.assertEqual(header_value(protocol, "KCONSOLE_OP_RESET"), 5)
+        self.assertEqual(header_value(protocol, "KVIDEO_OP_EPOCH"), 8)
         self.assertEqual(header_value(object_h, "KOS_BIND_EXCLUSIVE"),
                          0x8000)
         self.assertEqual(header_value(syscall_h, "KOS_SYSCALL_REBOOT"), 0x0C)
@@ -167,44 +151,33 @@ class DeviceReleaseHost(unittest.TestCase):
 
     def test_packed_store_carries_the_release_flag(self):
         if not os.path.exists(V9958_CONTAINER):
-            self.skipTest("the driver images have not been packed")
+            self.fail("the driver images have not been packed")
         with open(V9958_CONTAINER, "rb") as handle:
             endpoints = container_endpoints(handle.read())
         flags = [fields[3] for fields in endpoints]
+        # Every packed endpoint is entered as a handler (EP_REGISTER,
+        # IPCS-P4): a C body behind its generated shim here.
         self.assertEqual(flags,
-                         [modpack.EP_RELEASE | modpack.EP_EVENTS],
+                         [modpack.EP_RELEASE | modpack.EP_EVENTS |
+                          modpack.EP_REGISTER],
                          endpoints)
-        with open(os.path.join(MODULE_DIR, "v9958.report.json"),
+        with open(os.path.join(ROOT, "build", "konaos.checked.json"),
                   encoding="utf-8") as handle:
             report = json.load(handle)
-        self.assertEqual(report["endpoints"][0]["flags"],
-                         modpack.EP_RELEASE | modpack.EP_EVENTS)
+        self.assertEqual(report["drivers"]["v9958"]["endpoints"][0]["flags"],
+                         modpack.EP_RELEASE | modpack.EP_EVENTS |
+                         modpack.EP_REGISTER)
 
-    def test_release_key_validation_and_packing(self):
-        objects, manifest = simple_image()
-        manifest["endpoints"] = [{
-            "class": 2, "instance": 0, "version": 1,
-            "dispatch": "_entry", "flags": 0, "release": True}]
-        with tempfile.TemporaryDirectory() as tmp:
-            raw = pack_driver(tmp, "t", objects, manifest)
-            self.assertEqual([fields[3] for fields in
-                              container_endpoints(raw)],
-                             [modpack.EP_RELEASE])
-        objects, manifest = simple_image()
-        manifest["endpoints"] = [{
-            "class": 2, "instance": 0, "version": 1,
-            "dispatch": "_entry", "release": "yes"}]
-        with tempfile.TemporaryDirectory() as tmp:
-            with self.assertRaises(modpack.ModError):
-                load_driver(tmp, "t", objects, manifest)
-        objects, manifest = simple_image()
-        manifest["endpoints"] = [{
-            "class": 2, "instance": 0, "version": 1,
-            "dispatch": "_entry"}]
-        with tempfile.TemporaryDirectory() as tmp:
-            raw = pack_driver(tmp, "t", objects, manifest)
-            self.assertEqual([fields[3] for fields in
-                              container_endpoints(raw)], [0])
+    def test_release_key_requires_a_boolean(self):
+        manifest = json.loads(read_text(V9958_JSON))
+        with tempfile.TemporaryDirectory() as temporary:
+            path = os.path.join(temporary, "v9958.json")
+            self.assertIs(manifest["endpoints"][0]["release"], True)
+            manifest["endpoints"][0]["release"] = "yes"
+            with open(path, "w", encoding="utf-8") as handle:
+                json.dump(manifest, handle)
+            with self.assertRaisesRegex(systemgen.SystemError, "release must be a boolean"):
+                systemgen.load_driver(path, "v9958")
 
 
 class DeviceReplay(HwtestReplay):
@@ -214,42 +187,28 @@ class DeviceReplay(HwtestReplay):
     def setUp(self):
         self.load_image()
         if not os.path.exists(DEVTEST_EXE):
-            self.skipTest("%s missing; run make" % DEVTEST_EXE)
+            self.fail("%s missing; run make" % DEVTEST_EXE)
 
     def start(self, card=True, extra_files=None):
         files = dict(extra_files or {})
         with open(DEVTEST_EXE, "rb") as handle:
             files[DEV_NAME] = handle.read()
-        return super().start(card=card, extra_files=files)
+        z = super().start(card=card, extra_files=files)
+        self.wait_for_input(z)
+        return z
 
-    # -- bank-6 driver state ------------------------------------------
-    def v9958_state(self, z):
-        """The driver's state block in bank 6 (the report names the
-        symbol; the packer's plan names the tier base)."""
-        if getattr(self, "_state_address", None) is None:
-            with open(os.path.join(MODULE_DIR, "drivers.plan.json"),
-                      encoding="utf-8") as handle:
-                plan = json.load(handle)
-            entry = [item for item in plan["drivers"]
-                     if item["name"] == "v9958.mod"][0]
-            with open(os.path.join(MODULE_DIR, "v9958.report.json"),
-                      encoding="utf-8") as handle:
-                report = json.load(handle)
-            role = report["symbol_segments"]["_v9958_state"]
-            base = {"hot": entry["hot_base"], "boot": entry["boot_base"],
-                    "io": entry["io_base"] or 0,
-                    "bulk": entry["bulk_base"] or 0}[role]
-            self._state_address = base + report["symbols"]["_v9958_state"]
-        return z.banks[6][self._state_address:self._state_address + 64]
+    def wait_for_input(self, z):
+        self.assertIsNotNone(self.drive(z, EXEC_BUDGET,
+                             tick=lambda _: z.halted and z.iff1 and z.mapper.dat_bank == 1),
+                             "shell did not settle after display output")
 
-    def dropped(self, z):
-        """`dropped` sits after the exclusive flag: the struct packs one
-        byte per field, so the u16 starts at offset 21."""
-        state = self.v9958_state(z)
-        return state[21] | (state[22] << 8)
-
-    def exclusive(self, z):
-        return self.v9958_state(z)[20]
+    def assert_child_video(self, z):
+        """The child alone owns a drawing row while the shell keeps its guard."""
+        address = self.driver_physical(z, self.syms["_v9958_state"] + 1, "driver_state")
+        self.assertEqual(z.phys[address], 1)
+        rows = video_rows(self, z)
+        self.assertIn((0, 1), rows)
+        self.assertEqual([pair for pair in rows if pair[1] == 2], [(1, 2)])
 
     # -- lane and console ---------------------------------------------
     def run_lane(self, z, expect, since, limit=EXEC_BUDGET):
@@ -258,7 +217,6 @@ class DeviceReplay(HwtestReplay):
         on while a takeover is held."""
         needle = expect.encode("ascii")
         for i in range(limit):
-            self.skip_delay(z)
             self.feed(z)
             z.step()
             if i % 0x1FF == 0 and needle in bytes(z.sio_tx)[since:]:
@@ -297,9 +255,10 @@ class DeviceReplay(HwtestReplay):
             "commands": len(peer.commands),
         }
 
-    def assert_restored(self, z, before, state=None):
+    def assert_restored(self, z, before):
         """The display reset rewrote every owned register, palette entry,
         the visible page and the cursor tables."""
+        self.wait_for_input(z)
         peer = z.vdp
         for reg in OWNED_REGS:
             self.assertEqual(peer.regs[reg], before["regs"][reg],
@@ -323,10 +282,7 @@ class DeviceReplay(HwtestReplay):
                                 "pattern")
         self.assertEqual(peer.protocol_errors, [],
                          "the takeover left protocol errors behind")
-        if state is not None:
-            self.assertEqual(self.exclusive(z), 0,
-                             "the exclusive flag survived the release")
-            self.assertEqual(self.dropped(z), state["dropped"])
+        assert_shell_video(self, z)
         return uploaded
 
     def first_glyph_after(self, z, index):
@@ -406,16 +362,12 @@ class TestExclusiveTakeover(DeviceReplay):
         held = self.snapshot(z)
         self.taken_up(z)
         self.assert_no_console_vdp_traffic(z)
-        self.assertEqual(self.exclusive(z), 1,
-                         "the takeover did not hold the object")
-        self.assertEqual(self.dropped(z), TAKEN_TOTAL,
-                         "the drop counter does not match the held lines")
-        # The program got the whole length back from every dropped write.
+        self.assert_child_video(z)
         self.assertIn(TAKEN_SUMMARY, self.lane(z, lane))
         # Nothing the program wrote while holding was drawn, and the
         # display really is still in the takeover state.
         drawn = "".join(z.glyphs)[trace:]
-        for text, _length in TAKEN_LINES:
+        for text in TAKEN_LINES:
             self.assertNotIn(text, drawn, "%r reached the screen" % text)
         self.assertEqual(len(z.vdp.regs), 47)
         self.assertNotEqual(held["regs"], before["regs"],
@@ -425,9 +377,7 @@ class TestExclusiveTakeover(DeviceReplay):
         # display init, so the shell's prompt comes back on a clean
         # screen with the driver's registers, palette and atlas.
         self.run_to(z, SHELL_PROMPT, since=trace, limit=EXEC_BUDGET)
-        self.assertEqual(self.exclusive(z), 0,
-                         "the exit did not release the object")
-        self.assert_restored(z, before, state={"dropped": TAKEN_TOTAL})
+        self.assert_restored(z, before)
         # The first output the release lets through is the shell's
         # prompt, and it starts a fresh model line: the screen was cleared
         # and the cursor went home.
@@ -443,13 +393,14 @@ class TestExclusiveTakeover(DeviceReplay):
         lane = len(z.sio_tx)
         trace = len(z.glyphs)
         z.hid.hid_queue.extend((START + " release\r").encode())
-        self.run_lane(z, TAKEN_SUMMARY, lane)
+        self.run_lane(z, "dev: explicit hold\r\n", lane)
+        self.assert_child_video(z)
         self.taken_up(z)
         self.assert_no_console_vdp_traffic(z)
         self.run_lane(z, RELEASED_TRACE, lane, limit=EXEC_BUDGET)
         self.run_to(z, SHELL_PROMPT, since=trace, limit=EXEC_BUDGET)
-        self.assertEqual(self.exclusive(z), 0)
-        self.assert_restored(z, before, state={"dropped": TAKEN_TOTAL})
+        assert_shell_video(self, z)
+        self.assert_restored(z, before)
         drawn = "".join(z.glyphs)[trace:]
         self.assertIn(RELEASED_TRACE, drawn,
                       "the line after the explicit unbind was not drawn")
@@ -465,16 +416,16 @@ class TestExclusiveTakeover(DeviceReplay):
         transcript = self.lane(z, lane)
         # A second exclusive bind is refused with -KOS_EBUSY, release then
         # acquire succeeds, and a device whose driver declares no release
-        # answers -KOS_ENOTSUP (the console).
+        # answers -KOS_ENOTSUP (JOY). The console device is absent.
         for line in ("dev: first ok\r\n", "dev: second -4\r\n",
-                     "dev: third ok\r\n", "dev: console -7\r\n",
+                     "dev: third ok\r\n", "dev: console -5\r\n", "dev: joy -7\r\n",
                      "dev: busy end\r\n"):
             self.assertIn(line, transcript)
         self.assertNotIn("dev: first -", transcript)
         self.run_to(z, SHELL_PROMPT, since=trace, limit=EXEC_BUDGET)
         # The rules left no handle behind and no protocol errors in the
         # trace of the object.
-        self.assertEqual(self.exclusive(z), 0)
+        assert_shell_video(self, z)
         self.assertEqual(z.vdp.protocol_errors, [])
 
 
@@ -490,23 +441,23 @@ class TestLauncherReset(DeviceReplay):
         self.run_lane(z, POKED_LINE, lane)
         self.taken_up(z)  # no handle, no release: the display stays broken
         self.run_to(z, SHELL_PROMPT, since=trace, limit=EXEC_BUDGET)
-        self.assertEqual(self.exclusive(z), 0)
+        assert_shell_video(self, z)
 
         # `exit` ends the boot program; the launcher resets the console,
         # so the restarted shell starts on the driver's own display and a
         # line queued behind the exit never reaches the new program.
         trace = len(z.glyphs)
         z.hid.hid_queue.extend(b"exit\rR\r")
-        self.run_to(z, SHELL_EXIT, since=trace, limit=2 * EXEC_BUDGET)
+        self.run_lane(z, SHELL_EXIT, lane, limit=2 * EXEC_BUDGET)
         self.run_to(z, SHELL_PROMPT, since=trace, limit=2 * EXEC_BUDGET)
         fresh = "".join(z.glyphs)[trace:]
-        self.assertIn(SHELL_EXIT, fresh)
+        self.assertIn(SHELL_EXIT, self.lane(z, lane))
         self.assertIn(SHELL_PROMPT, fresh)
         self.assertNotIn("command not found", fresh,
                          "input typed for the old program reached the new one")
-        self.assert_restored(z, before, state={"dropped": 0})
+        self.assert_restored(z, before)
 
-    def test_console_reset_operation_restores_the_display(self):
+    def test_guard_refuses_reset_until_root_restart(self):
         z = self.start()
         before = self.snapshot(z)
         lane = len(z.sio_tx)
@@ -514,9 +465,14 @@ class TestLauncherReset(DeviceReplay):
         z.hid.hid_queue.extend((START + " creset\r").encode())
         self.run_lane(z, POKED_LINE, lane)
         self.taken_up(z)
-        self.run_lane(z, "dev: creset 0\r\n", lane)
+        self.run_lane(z, "dev: creset -4\r\n", lane)
+        self.taken_up(z)
         self.run_to(z, SHELL_PROMPT, since=trace, limit=EXEC_BUDGET)
-        self.assert_restored(z, before, state={"dropped": 0})
+        trace = len(z.glyphs)
+        z.hid.hid_queue.extend(b"exit\r")
+        self.run_lane(z, SHELL_EXIT, lane)
+        self.run_to(z, SHELL_PROMPT, since=trace, limit=EXEC_BUDGET)
+        self.assert_restored(z, before)
 
 
 class TestWarmReboot(DeviceReplay):
@@ -529,7 +485,6 @@ class TestWarmReboot(DeviceReplay):
         steps = 0
         while steps < limit:
             for _ in range(0x1FFF):
-                self.skip_delay(z)
                 self.feed(z)
                 z.step()
             steps += 0x1FFF
@@ -549,7 +504,13 @@ class TestWarmReboot(DeviceReplay):
         if command:
             z.hid.hid_queue.extend(command)
 
+        requested = False
+
         def landed():
+            nonlocal requested
+            if not requested and z.hid.host_resets == count - 1:
+                self.request_shell(z)
+                requested = True
             fresh = "".join(z.glyphs[position:])
             return (starts + fresh.count(SHELL_PROMPT) >= count and
                     SHELL_PROMPT in fresh)

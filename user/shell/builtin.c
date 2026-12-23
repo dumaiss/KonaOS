@@ -1,6 +1,6 @@
-/* KonaOS native shell: the built-ins.
+/* KonaOS shell: the built-ins.
  *
- * `cd pwd echo path help exit` run in the shell's own process.  A
+ * `cd pwd echo path help exit desktop` run in the shell's own process.  A
  * built-in returns 0 or a positive KOS_E* code and prints
  * `<builtin>: <path>: <message>` when it fails, and `usage: <synopsis>`
  * for a wrong argument count; `exit` leaves through exit() and never
@@ -138,7 +138,8 @@ static int builtin_help(int argc, char **argv)
 		return builtin_usage("help");
 	}
 	console_puts("built-ins: cd pwd echo path help exit reboot"
-		     " ls cat stat cp mv rm mkdir rmdir\r\n");
+		     " ls cat stat cp mv rm mkdir rmdir\r\n"
+		     "desktop  restart KView from the local root shell\r\n");
 	return 0;
 }
 
@@ -195,7 +196,27 @@ static int builtin_exit(int argc, char **argv)
 		       shell_strerror(KOS_EINVAL));
 		return KOS_EINVAL;
 	}
-	exit((int)status);
+	exit(shell_status((int)status));
+	return 0;
+}
+
+/** Request one fresh desktop only from the local recovery shell.
+ * A serial, nested or validation shell stays usable after refusal. */
+static int builtin_desktop(int argc)
+{
+	struct kfs_stat st;
+
+	if (argc != 1) return builtin_usage("desktop");
+	if (!shell_root ||
+	    channel_control(*(const unsigned char *)KOS_STARTUP_STDOUT,
+	                    KOS_CHANNEL_TYPE) != KOS_TYPE_VIDEO ||
+	    channel_control(*(const unsigned char *)KOS_STARTUP_STDIN,
+	                    KOS_CHANNEL_TYPE) != KOS_TYPE_INPUT ||
+	    stat("/system/kview.exe", &st) < 0) {
+		console_puts("desktop: requires the local recovery shell and KView\r\n");
+		return KOS_ENOTSUP;
+	}
+	exit(KOS_ROOT_DESKTOP);
 	return 0;
 }
 
@@ -218,6 +239,9 @@ int shell_builtin(int argc, char **argv)
 	}
 	if (strcmp(argv[0], "reboot") == 0) {
 		return builtin_reboot(argc, argv);
+	}
+	if (strcmp(argv[0], "desktop") == 0) {
+		return builtin_desktop(argc);
 	}
 	if (strcmp(argv[0], "exit") == 0) {
 		return builtin_exit(argc, argv);

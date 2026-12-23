@@ -1,16 +1,7 @@
-/* KonaOS native shell: command lookup, run and the error table.
- *
- * The kernel has no command path, so the shell owns the policy: a word
- * with a slash names a path (translated, then run); any other word is
- * searched for in the command path, first as `<dir>/<name>` and then -
- * unless the name already ends in `.exe` - as `<dir>/<name>.exe`.  A
- * missing file or a missing card moves on to the next candidate; any
- * other run result is final.  The run result is reported here too
- * (requirement 8): a failed run prints `<name>: <message>` and returns
- * the positive code, a child that exits non-zero prints `[exit <n>]`.
- */
-
+/** ZShell selects a command before handing it to the foreground console. */
 #include "shell.h"
+#include "kos/app.h"
+#include "kos/kres_konaos.h"
 
 char shell_path[SHELL_PATH_MAX][KOS_PATH_MAX];
 unsigned char shell_path_count;
@@ -23,6 +14,7 @@ void shell_path_default(void)
 	(void)strlcpy(shell_path[1], "/fs/BIN", KOS_PATH_MAX);
 	(void)strlcpy(shell_path[2], "/system", KOS_PATH_MAX);
 	shell_path_count = 3u;
+	kres_install(&kres_io_konaos_read, 0);
 }
 
 const char *shell_strerror(int code)
@@ -70,42 +62,47 @@ const char *shell_strerror(int code)
 		return "cross-device";
 	case KOS_EMFILE:
 		return "too many open";
+	case KRES_E_BAD:
+		return "invalid APP";
+	case KOS_EBOARD:
+		return "built for another board";
 	default:
 		(void)snprintf(unknown, sizeof unknown, "error %02x", code);
 		return unknown;
 	}
 }
 
-/* Print what a run result means and return the positive status. */
-static int lookup_report(const char *name, int status)
+/* Report the child status once. Only a publisher with uncertain custody
+ * has to replace the session. History belongs to the shell process. */
+static int lookup_report(const char *name, int launch, int status)
 {
-	if (status < 0) {
-		printf("%s: %s\r\n", name, shell_strerror(-status));
-		return -status;
+	if (launch < 0) {
+		printf("%s: %s\r\n", name, shell_strerror(-launch));
+		return -launch;
 	}
+	if (launch == CONSOLE_RESTART &&
+	    (console_close() < 0 || console_start() < 0)) launch = CONSOLE_LOST;
+	if (launch == CONSOLE_LOST) exit(shell_status(status));
 	if (status != 0) {
 		printf("[exit %u]\r\n", (unsigned int)status);
 	}
 	return status;
 }
 
-/* 1 when `name` ends in `.exe`, matched case-insensitively. */
-static unsigned char lookup_is_exe(const char *name)
+/** Identify an explicit native or APP suffix, ignoring ASCII case. */
+static uint8_t lookup_suffix(const char *name)
 {
 	unsigned int length = strlen(name);
-	char fold[4];
-	unsigned int i;
+	const char *end;
 
-	if (length < 4u) {
-		return 0;
-	}
-	for (i = 0; i < 4u; ++i) {
-		char c = name[length - 4u + i];
-
-		fold[i] = (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
-	}
-	return (unsigned char)(fold[0] == '.' && fold[1] == 'e' &&
-			       fold[2] == 'x' && fold[3] == 'e');
+	if (length < 4u) return 0u;
+	end = name + length - 4u;
+	if (*end != '.') return 0u;
+	if ((end[1] | 32) == 'a' && (end[2] | 32) == 'p' && (end[3] | 32) == 'p')
+		return 1u;
+	if ((end[1] | 32) == 'e' && (end[2] | 32) == 'x' && (end[3] | 32) == 'e')
+		return 2u;
+	return 0u;
 }
 
 /* <dir>/<name> into `out`; the length, or -KOS_EINVAL when it cannot
@@ -124,53 +121,77 @@ static int lookup_join(const char *dir, const char *name, char *out,
 	return (int)needed;
 }
 
+/** Return whether lookup can continue after a route's initial absence. */
+static uint8_t lookup_absent(int rc)
+{
+	return rc == -KOS_ENOENT || rc == -KOS_ENODEV;
+}
+
+/**
+ * Resolve APP before acquiring console custody. A selected container's
+ * EXEC result is final, even when its reopen reports an absent file.
+ */
+static int lookup_run(const char *path, int *status, uint8_t app, uint8_t *absent)
+{
+	int rc;
+
+	if (app) {
+		struct app_extent image;
+
+		rc = app_resolve(path, &image);
+		if (!rc) {
+			*absent = 0u;
+			return console_run_extent(path, lookup_tail, image.base, image.length, status);
+		}
+	} else {
+		rc = console_run(path, lookup_tail, status);
+	}
+	*absent = lookup_absent(rc);
+	return rc;
+}
+
+/**
+ * Implementation walkthrough:
+ * 1. Serialize arguments and handle absolute/relative paths literally.
+ * 2. In each search directory, try exact name, then EXE, then APP unless
+ *    an explicit suffix restricts that lookup.
+ * 3. Report the first outcome that represents a selected command.
+ */
 int shell_run_command(int argc, char **argv)
 {
 	const char *name = argv[0];
 	char candidate[KOS_PATH_MAX];
-	char target[KOS_PATH_MAX];
-	unsigned char path;
+	uint8_t path, absent;
+	uint8_t suffix = lookup_suffix(name);
+	int status = 0, launch;
 
 	if (argc > 1) {
-		if (shell_serialize(argv, argc, lookup_tail,
-				    sizeof lookup_tail) < 0) {
+		if (shell_serialize(argv, argc, lookup_tail, sizeof lookup_tail) < 0) {
 			console_puts("shell: argument list too long\r\n");
 			return KOS_EINVAL;
 		}
 	} else {
 		lookup_tail[0] = '\0';
 	}
-
-	if (strchr(name, '/') != (char *)0) {
-		if (shell_path_translate(name, target, sizeof target) < 0) {
-			printf("%s: %s\r\n", name,
-			       shell_strerror(KOS_EINVAL));
-			return KOS_EINVAL;
-		}
-		return lookup_report(name, run(target, lookup_tail));
+	if (strchr(name, '/')) {
+		if (shell_path_translate(name, candidate, sizeof candidate) < 0)
+			return lookup_report(name, -KOS_EINVAL, status);
+		launch = lookup_run(candidate, &status, suffix == 1u, &absent);
+		return lookup_report(name, launch, status);
 	}
-
 	for (path = 0; path < shell_path_count; ++path) {
-		int length;
-		int status;
+		int length = lookup_join(shell_path[path], name, candidate, sizeof candidate);
 
-		length = lookup_join(shell_path[path], name, candidate,
-				     sizeof candidate);
-		if (length < 0) {
-			continue;
-		}
-		status = run(candidate, lookup_tail);
-		if (status == -KOS_ENOENT || status == -KOS_ENODEV) {
-			if (lookup_is_exe(name) ||
-			    (unsigned int)length + 4u >= sizeof candidate) {
-				continue;
-			}
-			(void)strlcat(candidate, ".exe", sizeof candidate);
-			status = run(candidate, lookup_tail);
-		}
-		if (status != -KOS_ENOENT && status != -KOS_ENODEV) {
-			return lookup_report(name, status);
-		}
+		if (length < 0) continue;
+		launch = lookup_run(candidate, &status, suffix == 1u, &absent);
+		if (!absent) return lookup_report(name, launch, status);
+		if (suffix || (uint16_t)length + 4u >= sizeof candidate) continue;
+		memcpy(candidate + length, ".exe", 5);
+		launch = lookup_run(candidate, &status, 0u, &absent);
+		if (!absent) return lookup_report(name, launch, status);
+		memcpy(candidate + length, ".app", 5);
+		launch = lookup_run(candidate, &status, 1u, &absent);
+		if (!absent) return lookup_report(name, launch, status);
 	}
 	printf("%s: command not found\r\n", name);
 	return KOS_ENOENT;

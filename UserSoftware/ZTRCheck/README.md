@@ -18,7 +18,7 @@ make
 ```
 
 The Makefile extracts and links against
-`ZephyrOS/build/kos-sdk-0.2.0.tar.gz`. The executable is
+`ZephyrOS/build/kos-sdk-0.3.0.tar.gz`. The executable is
 `build/user/ztrcheck.exe`; `build/host/ztrcheck` is the host twin the test
 suites drive without the simulator. `make test` runs the host-twin checks
 and validates the packed executable.

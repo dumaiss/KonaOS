@@ -1,6 +1,6 @@
 # SNTrackerKos
 
-SNTrackerKos is the KonaOS ZTR player UI. Playback is provided by SDK 0.2.0's
+SNTrackerKos is the KonaOS ZTR player UI. Playback is provided by SDK 0.3.0's
 `libsnd`: the application wraps an ordinary `FILE *` in a `kos_reader_t`,
 validates and prepares the song, calls `snd_tick()` from its timer handler, and
 keeps the prepared-row queue filled with `snd_service()` in the foreground.
@@ -19,7 +19,7 @@ make
 ```
 
 The Makefile extracts and links against
-`ZephyrOS/build/kos-sdk-0.2.0.tar.gz`. The executable is
+`ZephyrOS/build/kos-sdk-0.3.0.tar.gz`. The executable is
 `build/user/sntrack.exe`. `make test` checks the client integration and
 validates the packed executable.
 

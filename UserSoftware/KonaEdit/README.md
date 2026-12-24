@@ -14,7 +14,7 @@ make
 make test
 ```
 
-The Makefile unpacks and uses only `../../build/kos-sdk-0.2.0.tar.gz`.  The
+The Makefile unpacks and uses only `../../build/kos-sdk-0.3.0.tar.gz`.  The
 result is `build/user/kedit.exe`.
 
 ## Starting

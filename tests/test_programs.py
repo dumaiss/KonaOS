@@ -64,8 +64,8 @@ from test_production_shell import (CARD_PROMPT, SYSTEM_DIR, SYSTEM_IMAGE,  # noq
 from z80sim import IocCommandPeer, SoundPeer, read_symbols  # noqa: E402
 
 USER = os.path.join(ROOT, SYSTEM_DIR, "sys", "user")
-SDK_TARBALL = os.path.join(ROOT, SYSTEM_DIR, "sys", "kos-sdk-0.2.0.tar.gz")
-SDK_NAME = "kos-sdk-0.2.0"
+SDK_TARBALL = os.path.join(ROOT, SYSTEM_DIR, "sys", "kos-sdk-0.3.0.tar.gz")
+SDK_NAME = "kos-sdk-0.3.0"
 PCMPLAY = os.path.join(ROOT, "UserSoftware", "PCMPlay")
 
 PAGE = 0x2000

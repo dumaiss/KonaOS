@@ -18,14 +18,14 @@ for the serial image and monitor fallback.
 
 Download the starter project, open its folder in VS Code, and reopen it in a
 Dev Container. The starter automatically pulls the prebuilt
-`ghcr.io/dumaiss/konaos-sdk:0.2.0` image, which includes SDCC, the KonaOS SDK,
+`ghcr.io/dumaiss/konaos-sdk:0.3.0` image, which includes SDCC, the KonaOS SDK,
 MAME, and the matching OS image. No local SDK or emulator build is required.
 
 1. Install **VS Code**, its **Dev Containers** extension
    (`ms-vscode-remote.remote-containers`), and **Docker**. On Windows, start
    Docker Desktop with its WSL 2 backend and Linux containers enabled.
-2. Download [konaos-starter-0.2.0.tar.gz](https://github.com/dumaiss/ZephyrOS/releases/download/sdk-container/konaos-starter-0.2.0.tar.gz)
-   from the [SDK release](https://github.com/dumaiss/ZephyrOS/releases/tag/sdk-container)
+2. Download [konaos-starter-0.3.0.tar.gz](https://github.com/dumaiss/KonaOS/releases/download/sdk-0.3.0/konaos-starter-0.3.0.tar.gz)
+   from the [SDK release](https://github.com/dumaiss/KonaOS/releases/tag/sdk-0.3.0)
    and extract it into a new, empty project folder. Keep both `.devcontainer`
    and `.vscode`, including their contents. These folders may be hidden in your
    file browser.
@@ -81,11 +81,11 @@ and the simulator library. Run these commands from the source checkout:
 
 ```sh
 make KOS_JOBS=1                         # build/konaos.bin
-make sdk KOS_JOBS=1                     # build/sys/kos-sdk-0.2.0.tar.gz
+make sdk KOS_JOBS=1                     # build/sys/kos-sdk-0.3.0.tar.gz
 ```
 
 The SDK version is selected by [config/sdk.mk](config/sdk.mk). Its unpacked
-root is `build/sys/kos-sdk-0.2.0/`. Follow the
+root is `build/sys/kos-sdk-0.3.0/`. Follow the
 [standalone tutorial](docs/tutorials.md#1-build-and-run-a-program) to build a
 program without rebuilding the OS. Emulator execution additionally needs MAME,
 a compatible image/map and the KonaOS plugin; ordinary compilation does not.

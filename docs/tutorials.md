@@ -11,7 +11,7 @@ troubleshooting and [SDK contracts](sdk.md) for reference navigation.
 Prerequisites: the supported SDCC 4.5 Z80 tools, GNU Make, Python 3 and an
 unpacked KonaOS SDK. Obtain the SDK through either path:
 
-- **From a checkout:** run `make sdk KOS_JOBS=1` at the repository root. The kit is written to `build/sys/kos-sdk-0.2.0/`.
+- **From a checkout:** run `make sdk KOS_JOBS=1` at the repository root. The kit is written to `build/sys/kos-sdk-0.3.0/`.
 - **From a release:** unpack the SDK release archive. Its extracted root is your `KOS_SDK_ROOT`.
 
 Use an absolute `KOS_SDK_ROOT` when working outside the kit's parent directory.
@@ -33,7 +33,7 @@ int main(int argc, char **argv)
 Create `Makefile` in the same directory (the `$(...)` syntax is GNU Make):
 
 ```make
-KOS_SDK_ROOT ?= ../kos-sdk-0.2.0
+KOS_SDK_ROOT ?= ../kos-sdk-0.3.0
 include $(KOS_SDK_ROOT)/mk/kos.mk
 $(eval $(call exe_program,hello,.,hello.c,STACK=256))
 .DEFAULT_GOAL := all
@@ -43,9 +43,9 @@ all: hello
 Run from that directory:
 
 ```sh
-make KOS_SDK_ROOT=/absolute/path/to/kos-sdk-0.2.0
-python3 /absolute/path/to/kos-sdk-0.2.0/tools/exepack.py validate build/user/hello.exe
-python3 /absolute/path/to/kos-sdk-0.2.0/tools/exepack.py dump build/user/hello.exe
+make KOS_SDK_ROOT=/absolute/path/to/kos-sdk-0.3.0
+python3 /absolute/path/to/kos-sdk-0.3.0/tools/exepack.py validate build/user/hello.exe
+python3 /absolute/path/to/kos-sdk-0.3.0/tools/exepack.py dump build/user/hello.exe
 ```
 
 The rule compiles, links, places and packs a format-4, ABI-4, board-1
@@ -164,7 +164,7 @@ ENTER/LEAVE operations, not fixed physical banks.
 Copy the kit's `examples/` directory to your working area, then run:
 
 ```sh
-make -C examples KOS_SDK_ROOT=/absolute/path/to/kos-sdk-0.2.0 fardemo fardata
+make -C examples KOS_SDK_ROOT=/absolute/path/to/kos-sdk-0.3.0 fardemo fardata
 ```
 
 Read [the declaration](../user/sdk/examples/Makefile) alongside

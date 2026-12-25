@@ -410,6 +410,8 @@ While the views are open, loads and stores go straight to the page without a ker
 | `HEADROOM=N` | Leaves the configured number of permanent bytes unused during placement. |
 | `STACK_TOP=address` | Sets the stack's exclusive top in permanent memory; image and BSS must fit below the stack. |
 
+Some libgfx members pass addresses of their own data or constants to other members; for example, `gfx_font` passes its tables to `v9958_io`. With either `PLACE=` or `PRIVATE=`, the receiving member must be permanent or share the owner's segment. The placer arranges this for unpinned members and refuses contradictory pins, naming both members. Segments in different zones do not conflict.
+
 Generated `zones.h` names zone ids, bases, sizes and uses, plus segment ids. The [program rule](../mk/kos.mk) defines exact accepted syntax. The [EXE format](exe-format.md) defines encoded records and entry/stack exclusions.
 
 ### Callback and view placement rules

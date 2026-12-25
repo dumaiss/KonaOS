@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from collections import OrderedDict
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -32,6 +33,7 @@ import exemanifest  # noqa: E402
 import exepack  # noqa: E402
 import exeplace  # noqa: E402
 import ihx  # noqa: E402
+from cpu_fixture import flat_machine  # noqa: E402
 from test_hwtest_sim import HwtestReplay  # noqa: E402
 
 BUILD = os.path.join(ROOT, "build", "sys", "user")
@@ -1195,6 +1197,272 @@ class TestLibraryPointers(unittest.TestCase):
         self.assertEqual(zones["tui_mouse.rel"], "permanent")
         self.assertRegex(report, r"code +libtui\.lib\(tui_mouse\.rel\) +"
                          r"the SDK declares it reached through function pointers")
+
+
+GFX_DIR = os.path.join(BUILD, "sdk")
+FONT, IO = "libgfx.lib(gfx_font.rel)", "libgfx.lib(v9958_io.rel)"
+FONT_MAIN = """
+void gfx_font_install(void);
+int term_f(int x);
+static unsigned char filler[%d];
+int main(void)
+{
+    filler[0] = 1;
+    gfx_font_install();
+    return term_f(1);
+}
+"""
+
+
+class FontProgram(ExecutableProgram):
+    """A placed program that installs the real libgfx's font.  `filler`
+    bytes of its variables decide how much permanent room is left.  run()
+    executes the packed code; only kos_vcall is a stand-in here, which
+    shows the target's segment in the zone and restores the caller's."""
+    ARGS = {"zones": "exec=4+2/code", "overlays": "term@exec:font@exec",
+            "stack_top": 0x8000}
+
+    def __init__(self, filler):
+        ExecutableProgram.__init__(self, ("crt0.asm",),
+                                   {
+            "main.c": FONT_MAIN % filler,
+            "term.c": "int term_f(int x)\n{\n    return x + 1;\n}\n"})
+        with open(self.lk) as handle:
+            lines = handle.read().splitlines()
+        lines[-1:] = ["-l " + os.path.join(GFX_DIR, name)
+                      for name in ("libgfx.lib", "libkos.lib")] + ["-e"]
+        with open(self.lk, "w") as handle:
+            handle.write("\n".join(lines) + "\n")
+
+    def obj(self, name):
+        return name if ".lib(" in name else ExecutableProgram.obj(self, name)
+
+    def run(self, report):
+        """Run main; return the 6x8 font's eight RAM pages."""
+        sym = self.symbols()
+        z = flat_machine()
+        with open(os.path.join(self.dir, "prog.ihx")) as handle:
+            for line in handle:
+                count, at, kind = (int(line[1:3], 16), int(line[3:7], 16),
+                                   int(line[7:9], 16))
+                if kind == 0 and not 0x8000 <= at < 0xC000:
+                    for i in range(count):
+                        z.wr(at + i, int(line[9 + 2 * i:11 + 2 * i], 16))
+        shown = {i: bytearray(self.payload(report, i).ljust(0x4000, b"\0"))
+                 for i in (1, 2)}
+        current, frames = None, []
+
+        def switch(segment):
+            nonlocal current
+            if current is not None:
+                shown[current][:] = bytes(z.rd(0x8000 + i)
+                                          for i in range(0x4000))
+            for i, byte in enumerate(shown.get(segment, bytes(0x4000))):
+                z.wr(0x8000 + i, byte)
+            current = segment
+
+        def pop():
+            word = z.rd(z.sp) | z.rd(z.sp + 1) << 8
+            z.sp += 2
+            return word
+
+        def push(word):
+            z.sp -= 2
+            z.wr(z.sp, word & 255)
+            z.wr(z.sp + 1, word >> 8)
+
+        done, back = 0x0040, 0x0050
+        z.sp, z.pc = 0x7FF0, sym["_main"]
+        push(done)
+        for _step in range(400000):
+            if z.pc == done:
+                break
+            if z.pc == sym["kos_vcall"]:
+                at = pop()
+                frames.append((pop(), current))
+                push(back)
+                z.pc = z.rd(at + 1) | z.rd(at + 2) << 8
+                switch(z.rd(at))
+            elif z.pc == back:
+                z.pc, segment = frames.pop()
+                switch(segment)
+            else:
+                z.step()
+        else:
+            raise AssertionError("the program did not return")
+        switch(2)
+        page = z.rd(sym["_gfx_font6_page"]) << 8
+        return bytes(z.rd(page + i) for i in range(0x800))
+
+
+class TestPointerFlows(unittest.TestCase):
+    """libgfx members pass addresses of their own data and constants to
+    other members, which the relocations do not show
+    (exeplace.POINTER_FLOWS): the receiver runs with them mapped, or the
+    placement is refused."""
+
+    NO_ROOM, ROOM = 31900, 20000
+
+    def setUp(self):
+        for name in ("libgfx.lib", "libkos.lib"):
+            if not os.path.exists(os.path.join(GFX_DIR, name)):
+                self.fail("required artifact missing; run make")
+
+    def program(self, filler):
+        program = FontProgram(filler)
+        self.addCleanup(shutil.rmtree, program.dir)
+        return program
+
+    def font(self):
+        """The built-in font as gfx_font_install lays it out."""
+        path = os.path.join(GFX_DIR, "gfx", "font_builtin.inc")
+        with open(path) as handle:
+            text = re.sub(r"/\*.*?\*/", "", handle.read(), flags=re.S)
+        rows = [int(x, 16) for x in re.findall(r"0x([0-9A-Fa-f]{2})", text)]
+        self.assertEqual(len(rows), 2048)
+        return bytes(rows[8 * code + row] & 0xFC
+                     for row in range(8) for code in range(256))
+
+    def installed(self, filler, pins, private):
+        """Build and run; the segment v9958_io.rel is in."""
+        program = self.program(filler)
+        placement, report = program.build(
+            pins=dict({"term.rel": "term", FONT: "font"}, **pins),
+            private=private,
+            **FontProgram.ARGS)
+        self.assertEqual(program.run(report), self.font())
+        return next((s["name"] for s in placement["segments"]
+                     if IO in s["modules"]), "permanent")
+
+    def test_an_unpinned_receiver_follows_without_permanent_room(self):
+        for private in ((FONT,), ()):
+            with self.subTest(private=private):
+                filler = self.NO_ROOM - (0 if private else 4354)
+                self.assertEqual(self.installed(filler, {}, private), "font")
+
+    def test_a_permanent_receiver_works(self):
+        self.assertEqual(
+            self.installed(self.ROOM, {IO: "permanent"}, (FONT,)),
+            "permanent")
+
+    def test_a_receiver_pinned_to_another_segment_is_refused(self):
+        for private in ((FONT,), ()):
+            with self.subTest(private=private):
+                with self.assertRaises(exeplace.PlaceError) as caught:
+                    self.program(self.ROOM).placed(
+                        pins={FONT: "font", IO: "term"}, private=private,
+                        **FontProgram.ARGS)
+                message = str(caught.exception)
+                self.assertIn("%s: its constants are in segment 'font', but it "
+                              "passes their address to %s in segment 'term'"
+                              % (FONT, IO), message)
+                self.assertIn("PLACE=%s=permanent" % IO, message)
+
+    # --- every declared flow, on the library's own members ---------------
+
+    def members(self):
+        out = OrderedDict()
+        for name, text in exeplace.unique_members(exeplace.read_archive(
+                os.path.join(GFX_DIR, "libgfx.lib"))):
+            origin = "libgfx.lib(%s)" % name
+            out[origin] = exeplace.Module(name, origin, text)
+        return out
+
+    def place(self, origins, pins, private=(), zones="exec=4+2/code",
+              overlays="ova@exec:ovb@exec", calls=()):
+        members = self.members()
+        zones = exepack.parse_zones(zones)
+        used = sum(members[o].data_size() for o in origins
+                   if o not in private)
+        modules = [caller("main", 0x7F00 - 0x0100 - 20100 - used, calls)] + [
+            members[o] for o in origins]
+        plan, _edges = exeplace.place(
+            modules, 256, 0x8000, zones,
+            exepack.parse_segments(overlays, "", zones), set(),
+            dict({"main.rel": "permanent"}, **pins), private=private)
+        return plan
+
+    def test_every_declared_flow_is_refused_apart_and_placed_together(self):
+        for owner, kinds, receivers, enabler in exeplace.POINTER_FLOWS:
+            calls = [enabler] if enabler else []
+            private = (owner,) if "data" in kinds else ()
+            for receiver in receivers:
+                with self.subTest(owner=owner, receiver=receiver):
+                    both = (owner, receiver)
+                    with self.assertRaisesRegex(
+                            exeplace.PlaceError,
+                            "passes their address") as caught:
+                        self.place(both, {owner: "ova", receiver: "ovb"},
+                                   private, calls=calls)
+                    # gfx_text calls gfx_atlas_draw: permanent, it would
+                    # take its owner along.
+                    alone = receiver != "libgfx.lib(gfx_text.rel)"
+                    self.assertEqual("=permanent" in str(caught.exception),
+                                     alone)
+                    for where in ("ova", "permanent")[:1 + alone]:
+                        plan = self.place(
+                            both, {owner: "ova", receiver: where}, private,
+                            calls=calls)
+                        self.assertEqual(plan.where[(receiver, "code")],
+                                         where)
+
+    def test_the_atlas_flow_counts_only_with_an_atlas(self):
+        """Every gfx_text caller links gfx_atlas_draw, which passes its
+        table on only once gfx_text_atlas has set an atlas."""
+        draw, emit = ("libgfx.lib(gfx_atlas_draw.rel)",
+                      "libgfx.lib(gfx_emit.rel)")
+        pins = {draw: "ova", emit: "ovb"}
+        plan = self.place((draw, emit), pins)
+        self.assertEqual(plan.where[(emit, "code")], "ovb")
+        with self.assertRaisesRegex(exeplace.PlaceError,
+                                    "passes their address"):
+            self.place((draw, emit), pins, calls=["_gfx_text_atlas"])
+
+    def test_a_receiver_of_two_segments_is_permanent(self):
+        console = "libgfx.lib(gfx_console.rel)"
+        plan = self.place((FONT, console, IO),
+                          {FONT: "ova", console: "ovb"}, (FONT, console))
+        self.assertEqual(plan.where[(IO, "code")], "permanent")
+        self.assertIn("is passed addresses", plan.why[(IO, "code")])
+
+    def test_segments_of_two_zones_are_mapped_together(self):
+        plan = self.place((FONT, IO), {FONT: "ova", IO: "ovb"}, (FONT,),
+                          zones="one=4+1/code:two=5+1/code",
+                          overlays="ova@one:ovb@two")
+        self.assertEqual(plan.where[(IO, "code")], "ovb")
+
+    def test_the_automatic_move_keeps_data_its_receiver_cannot_see(self):
+        """gfx's variables move into its segment only if v9958_gfx, which
+        is passed &gfx_state, sees them there."""
+        gfx, backend = "libgfx.lib(gfx.rel)", "libgfx.lib(v9958_gfx.rel)"
+        zones = exepack.parse_zones("exec=4+2/code")
+        segments = exepack.parse_segments("ova@exec:ovb@exec", "", zones)
+        members = self.members()
+        # The permanent image is over by less than gfx's 52 bytes.
+        for where, moves in (("ova", True), ("ovb", False)):
+            with self.subTest(backend=where):
+                modules = [leaf("main", 0x7E00 - 100),
+                           members[gfx], members[backend]]
+                pins = {"main.rel": "permanent", gfx: "ova", backend: where}
+                args = (modules, 256, 0x8000, zones, segments, set(), pins)
+                if moves:
+                    plan, _edges = exeplace.place(*args)
+                    self.assertEqual(plan.where[(gfx, "data")], "ova")
+                else:
+                    with self.assertRaisesRegex(exeplace.PlaceError,
+                                                "permanent"):
+                        exeplace.place(*args)
+
+    def test_the_declared_members_are_in_the_library(self):
+        members = self.members()
+        for owner, kinds, receivers, enabler in exeplace.POINTER_FLOWS:
+            for origin in (owner,) + receivers:
+                self.assertIn(origin, members)
+            if "data" in kinds:
+                self.assertTrue(members[owner].data_size(), owner)
+            if enabler:
+                self.assertTrue(any(enabler in m.defs()
+                                    for m in members.values()), enabler)
 
 
 class TestHeadroom(unittest.TestCase):

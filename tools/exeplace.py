@@ -445,11 +445,41 @@ def analyze(script):
 
 # --- placement --------------------------------------------------------
 
-# SDK libraries whose data is private: they never hand out a pointer to
-# their own state, so that state may follow their code out of the
-# resident zone.  Any other data - a program's above all, whose pointers
-# go anywhere - is resident (a pointer's flow is not in the relocations).
+# SDK libraries whose data is private: no pointer to it leaves the
+# library, so it may follow their code out of the resident zone.  Inside
+# the library members do pass such pointers to each other, which the
+# relocations do not show: POINTER_FLOWS declares every one.  Any other
+# data - a program's above all, whose pointers go anywhere - is resident.
 PRIVATE_DATA_LIBS = ("libgfx.lib(",)
+# (owner, kinds, receivers, enabler): the owner passes the address of its
+# own data ("data") or of constants linked in its code ("code") to the
+# receivers, which read or write there, or call on to one that does.  A receiver must
+# run with the owner's segment mapped: it is permanent, or in that segment.
+# enabler, if not None, is the function without which the owner never passes
+# the address: the row counts only in a program that refers to it.
+# Add a row when a member passes such an address to another member; a
+# symbol the other member names itself is in the relocations.
+POINTER_FLOWS = (
+    # &gfx_state (gfx_mode.rel and gfx_palette.rel pass it too)
+    ("libgfx.lib(gfx.rel)", ("data",), ("libgfx.lib(v9958_gfx.rel)",), None),
+    # the font table and the RAM pages, to gfx_font_transpose6
+    ("libgfx.lib(gfx_font.rel)", ("code", "data"),
+     ("libgfx.lib(v9958_io.rel)",), None),
+    # the 4x6 font table, to gfx_font_transpose4
+    ("libgfx.lib(gfx_font4.rel)", ("code",), ("libgfx.lib(v9958_io.rel)",),
+     None),
+    # the sprite tables and the SAT copy, to gfx_v9958_io_stream_vram
+    ("libgfx.lib(gfx_console.rel)", ("code", "data"),
+     ("libgfx.lib(v9958_io.rel)",), None),
+    # the arrow and the shape copy, to gfx_v9958_io_stream_vram
+    ("libgfx.lib(gfx_pointer.rel)", ("code", "data"),
+     ("libgfx.lib(v9958_io.rel)",), None),
+    # gfx_identity in gfx_e_ptr, through gfx_text_emit to gfx_opaque.
+    # Every gfx_text caller links the owner; it draws only from an atlas.
+    ("libgfx.lib(gfx_atlas_draw.rel)", ("code",),
+     ("libgfx.lib(gfx_text.rel)", "libgfx.lib(gfx_emit.rel)"),
+     "_gfx_text_atlas"),
+)
 
 LOW_BASE = 0x0100
 STACK_TOP = 0xE000
@@ -512,6 +542,91 @@ def unit_edges(modules, exact=False):
                 edges[source].setdefault(target, []).append((to_area,
                                                              "pointer"))
     return edges
+
+
+def pointer_flows(plan, modules):
+    """Return ordered (owner unit,receiver code unit) POINTER_FLOWS pairs of this link.
+
+    Borrow plan.size/modules; skip absent or empty units and rows whose enabler no
+    module refers to. Constants of an owner follow its "code" kind whether they link
+    in its code or in the constant area."""
+    referred = set(s for m in modules for s in m.undefined())
+    out = []
+    for owner, kinds, receivers, enabler in POINTER_FLOWS:
+        if enabler is not None and enabler not in referred:
+            continue
+        units = [(owner, kind) for kind in kinds]
+        if "code" in kinds:
+            units.append((owner, "const"))
+        out.extend((unit, (receiver, "code")) for unit in units
+                   for receiver in receivers
+                   if plan.size.get(unit) and plan.size.get((receiver, "code")))
+    return out
+
+
+def hides(plan, receiver_where, owner_where):
+    """Return whether running code in receiver_where unmaps segment owner_where.
+
+    A veneer maps its target over the segment shown in the same zone and leaves
+    other zones alone; permanent code runs with the caller's segments mapped."""
+    if PERMANENT in (receiver_where, owner_where) or \
+            receiver_where == owner_where:
+        return False
+    return plan.segments[receiver_where]["zone"] == \
+        plan.segments[owner_where]["zone"]
+
+
+def keep_receivers(plan, flows):
+    """Make unplaced receivers permanent when no single segment can serve their owners.
+
+    Run after pins and before optional filling. A receiver whose owners are all in
+    one segment is left to the fill or join_flows. Mutates plan; returns None."""
+    for receiver in OrderedDict((r, None) for _o, r in flows):
+        if receiver in plan.where:
+            continue
+        owners = [o for o, r in flows
+                  if r == receiver and plan.where.get(o) != PERMANENT]
+        placed = [o for o in owners if o in plan.where]
+        if placed and len(set(plan.where.get(o) for o in owners)) > 1:
+            plan.where[receiver] = PERMANENT
+            plan.why[receiver] = "is passed addresses in %s ('%s')" % (
+                placed[0][0], plan.where[placed[0]])
+
+
+def join_flows(plan, flows):
+    """Put unplaced units into the segment of a unit they share a pointer flow with.
+
+    Run after optional filling. Conflicts and overflow are left to later checks.
+    Mutates plan until nothing changes; returns None."""
+    changed = True
+    while changed:
+        changed = False
+        for pair in flows:
+            for unit, other in (pair, pair[::-1]):
+                if unit not in plan.where and \
+                        plan.where.get(other, PERMANENT) != PERMANENT:
+                    plan.where[unit] = plan.where[other]
+                    plan.why[unit] = "shares addresses with %s" % other[0]
+                    changed = True
+
+
+def check_flows(plan, flows, edges):
+    """Raise PlaceError if a receiver's segment hides an owner's; plan is complete.
+
+    The message offers a permanent receiver only if its call closure leaves the
+    owner where it is."""
+    for owner, receiver in flows:
+        if hides(plan, plan.where[receiver], plan.where[owner]):
+            reach = closure({receiver: "pinned permanent"}, edges)
+            raise PlaceError(
+                "%s: its %s in segment '%s', but it passes their address to "
+                "%s in segment '%s', which is mapped over them: place both "
+                "in one segment%s"
+                % (owner[0], "variables are" if owner[1] == "data" else
+                   "constants are", plan.where[owner], receiver[0],
+                   plan.where[receiver],
+                   "" if (owner[0], "code") in reach else
+                   ", or PLACE=%s=permanent" % receiver[0]))
 
 
 def pointed_units(modules, edges, declared):
@@ -1044,8 +1159,10 @@ def place_once(modules, stack, stack_top, zones, segments,
         while runs plus estimated veneers/margins fit. Group leftovers into CODE
         segments. Validate every private-state referrer and held caller after full
         assignment; if still over permanent capacity, move eligible single-segment
-        private-library data. Local plans may be partially assigned on failure;
-        no caller module mutation, file I/O or runtime mapping occurs."""
+        private-library data. Members that receive addresses of library data or
+        constants (POINTER_FLOWS) are kept visible with their owners, or a
+        contradictory placement is refused. Local plans may be partially assigned
+        on failure; no caller module mutation, file I/O or runtime mapping occurs."""
     # Phase 1: Size exact units, validate pins and establish permanent closure.
     plan = Plan(zones, segments, stack, stack_top, auto)
     plan.banked = banked_calls(modules)
@@ -1129,6 +1246,8 @@ def place_once(modules, stack, stack_top, zones, segments,
         for kind in ("const", "data"):
             plan.where[(origin, kind)] = where
             plan.why[(origin, kind)] = "private to %s" % where
+    flows = pointer_flows(plan, modules)
+    keep_receivers(plan, flows)
     # Phase 3: Fill optional permanent code only while veneers and margins fit.
     # Free code: permanent while it fits with its veneers and the
     # headroom, most-referenced first.
@@ -1144,6 +1263,7 @@ def place_once(modules, stack, stack_top, zones, segments,
             plan.why[unit] = "room"
         else:
             del plan.where[unit]
+    join_flows(plan, flows)
     for name, segment in plan.segments.items():
         if plan.used(name) > segment["width"]:
             units = sorted((u for u, w in plan.where.items()
@@ -1165,7 +1285,7 @@ def place_once(modules, stack, stack_top, zones, segments,
                 "%04Xh-%04Xh" % (s, e - 1) for s, e in plan.runs),
                overflow(plan, edges, 0)))
     # Phase 4: Place remaining reference groups before checking private/held visibility.
-    assign_segments(plan, edges, rest)
+    assign_segments(plan, edges, rest, flows)
     for origin in private:
         for source, targets in sorted(edges.items()):
             for target, refs in targets.items():
@@ -1208,10 +1328,14 @@ def place_once(modules, stack, stack_top, zones, segments,
             if pack_runs(plan, len(need)) is not None:
                 break
             where = next(iter(users[unit]))
+            if any(o == unit and hides(plan, plan.where[r], where)
+                   for o, r in flows):
+                continue
             if plan.used(where) + plan.size[unit] <= \
                     plan.segments[where]["width"]:
                 plan.where[unit] = where
                 plan.why[unit] = "data of %s only" % where
+    check_flows(plan, flows, edges)
     return plan, edges
 
 
@@ -1230,7 +1354,7 @@ def fill_veneers(plan, edges):
     return len(symbols)
 
 
-def assign_segments(plan, edges, rest):
+def assign_segments(plan, edges, rest, flows=()):
     """Mutate plan to group remaining code/rest into CODE segments; return None.
 
     edges/rest are borrowed; groups include same-library units and qualifying
@@ -1242,6 +1366,8 @@ def assign_segments(plan, edges, rest):
         groups with deterministic sorted ties, then place largest groups into fitting
         segments by affinity. Auto mode may add overlays up to eight rows. Assign
         group code and owned data only after selecting a segment; no file writes.
+        flows names (data unit,receiver) pairs: a nonpermanent receiver counts as
+        a user of the data.
     Affinity counts all recorded refs, including non-call edges."""
     # Phase 1: Build reference-edge weights, seed library groups and data-user ownership.
     weight = {}
@@ -1265,6 +1391,9 @@ def assign_segments(plan, edges, rest):
             if (target[1] == "data" and plan.why.get(target) == "data" and
                     target[0].startswith(PRIVATE_DATA_LIBS)):
                 data_users.setdefault(target, set()).add(source)
+    for owner, receiver in flows:
+        if owner in data_users and plan.where.get(receiver) != PERMANENT:
+            data_users[owner].add(receiver)
 
     def own_data(g):
         """Return nonempty private-data units whose captured users are entirely inside g.

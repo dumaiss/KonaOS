@@ -84,13 +84,19 @@ Between the nucleus and a filesystem provider the operations are nucleus calls (
 |---|---|---|---|
 | `KFS_OP_MKDIR` | 8 | HL = the path | 0 |
 | `KFS_OP_RMDIR` | 9 | HL = the path (must be empty) | 0 |
-| `KFS_OP_UNLINK` | 10 | HL = the file | 0 |
-| `KFS_OP_RENAME` | 11 | HL = the source path, DE = the target path | 0 |
+| `KFS_OP_UNLINK` | 10 | HL = the file | 0; [open handles](#open-files-and-their-names) on the file end |
+| `KFS_OP_RENAME` | 11 | HL = the source path, DE = the target path | 0; [open handles](#open-files-and-their-names) on the file end |
 | `KFS_OP_STAT` | 12 | HL = the path; OUT buffer of 16 bytes | 0; the buffer holds a `struct kfs_stat` |
 | `KFS_OP_OPEN` | 13 | HL = the path, DE = `KFS_O_*` flags | the provider instance identity: the provider's `bind` |
 | `KFS_OP_ENUM` | 15 | HL = the path, DE = the cookie; OUT buffer: the caller's entry array | the entry count, with the next cookie in reply DE; `ns_enum` below `/fs` |
 
 An instance closes on the provider's `KOS_OP_RELEASE` with DE = 0, sent when the last channel naming it goes. Operation 14 is unassigned.
+
+#### Open files and their names
+
+When UNLINK or RENAME succeeds on `/fs`, the handles open on that file end: every operation on them reports `KOS_ESTALE`, and the application still closes them. Data written before a RENAME stay in the renamed file. All other open files are unaffected, and an operation that fails ends no handle. To go on with a renamed file, open it by its new name.
+
+This needs IOC firmware from 2026-12-25 or later. Older firmware ends every open `/fs` file handle on any UNLINK, RENAME or RMDIR, even one that fails. A program that must also run there closes its files first.
 
 ### A complete read through the external provider
 

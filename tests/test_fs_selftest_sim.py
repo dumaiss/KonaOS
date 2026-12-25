@@ -45,7 +45,7 @@ CHILD_ABSENT = "fs-child: card absent\r\n"
 EXEC_STATUS = "fs-selftest: exec-status OK\r\n"
 
 # The outcome suite's size: every `check()` the program reaches.
-CARD_CHECKS = 37
+CARD_CHECKS = 40
 ABSENT_CHECKS = 8
 
 # kernel/ipc/ipc_layout.h: 24 channel rows of 4 bytes (tag, owner,
@@ -72,7 +72,8 @@ CARD_OUTCOMES = (
     "fs-read-tail", "fs-close-read",
     "enum-root-system", "enum-root-fs", "enum-card-file", "enum-card-subdir",
     "fs-mkdir", "fs-mkdir-stat", "fs-rename", "fs-rename-stat",
-    "fs-rename-old-gone", "fs-unlink", "fs-rmdir", "fs-unlink-gone",
+    "fs-rename-old-gone", "fs-open-two", "fs-unlink",
+    "fs-unlink-handle-stale", "fs-unlink-keeps-others", "fs-rmdir", "fs-unlink-gone",
     "system-stat", "system-open", "system-read", "system-close",
     "exec-status", "exec-card-copy", "exec-card-status",
     "exec-child-handles-released",

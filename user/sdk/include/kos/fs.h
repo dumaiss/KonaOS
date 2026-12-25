@@ -80,13 +80,16 @@ int rmdir(const char *path);
  * Validate the nonempty path and run the name operation through the
  * nucleus (SYS_NS_OP), which resolves the path and asks its provider.
  * Return 0 or a negative error. The path is borrowed for the call and may be
- * absolute or CWD-relative.
+ * absolute or CWD-relative. On success, handles open on that file answer
+ * ESTALE until closed; other open files are unaffected.
  */
 int unlink(const char *path);
 /**
  * Validate both paths and run SYS_NS_OP RENAME. Return 0 or a negative
  * error; destination routing and cross-provider refusal are nucleus policy.
- * Uses the shared syscall scratch, so calls are serialized.
+ * Uses the shared syscall scratch, so calls are serialized. On success,
+ * handles open on the renamed file answer ESTALE until closed; other open
+ * files are unaffected.
  */
 int rename(const char *oldpath, const char *newpath);
 

@@ -895,9 +895,11 @@ class IocCommandPeer:
             return self.fs2_committed[path]
         return len(self.fs2_files[path])
 
-    def _fs2_close_all(self):
-        self.fs2_slots = [None] * self.fs2_file_slots
-        self.fs2_committed = {}
+    def _fs2_close_named(self, path):
+        """UNLINK and RENAME close the handles on that file, and no others."""
+        self.fs2_slots = [None if entry is not None and entry[0] == path
+                          else entry for entry in self.fs2_slots]
+        self.fs2_committed.pop(path, None)
 
     def _build_fs2_reply(self, rtype, seq, data):
         self.fs2_counts[rtype] += 1
@@ -1256,7 +1258,7 @@ class IocCommandPeer:
             return self._fs2_reply(self.CMD_FS2_UNLINK, seq,
                                    self.ST_FS2_NOT_FOUND)
         del self.fs2_files[path]
-        self._fs2_close_all()
+        self._fs2_close_named(path)
         return self._fs2_reply(self.CMD_FS2_UNLINK, seq, self.ST_FS2_OK)
 
     def _fs2_rmdir(self, seq, data):
@@ -1293,7 +1295,7 @@ class IocCommandPeer:
         else:
             self.fs2_dirs.discard(src)
             self.fs2_dirs.add(dst)
-        self._fs2_close_all()
+        self._fs2_close_named(src)
         return self._fs2_reply(self.CMD_FS2_RENAME, seq, self.ST_FS2_OK)
 
     # -- SIO1/A bulk-lane port behaviour -------------------------------

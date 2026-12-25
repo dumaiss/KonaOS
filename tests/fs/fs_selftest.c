@@ -193,6 +193,7 @@ static void card_case(void)
 	const char *subdir = stage ? HW_SUBDIR : FS_SUBDIR;
 	const char *dir = stage ? HW_DIR : FS_DIR;
 	int handle;
+	int other;
 
 	/* create + truncate */
 	handle = card_write(file, (unsigned char)(KFS_O_WRITE | KFS_O_CREATE |
@@ -249,7 +250,22 @@ static void card_case(void)
 	check("fs-rename-stat",
 	      stat(renamed, &st) == 0 && st.size == FS_SIZE);
 	check("fs-rename-old-gone", stat(file, &st) == -KOS_ENOENT);
+
+	/* unlink with two files open: only the handle on that file ends */
+	handle = open(renamed, KFS_O_READ);
+	other = open(file, (unsigned char)(KFS_O_WRITE | KFS_O_CREATE |
+					   KFS_O_TRUNC));
+	check("fs-open-two", handle >= 0 && other >= 0 &&
+	      write((unsigned int)other, buf, 100u) == 100);
 	check("fs-unlink", unlink(renamed) == 0);
+	check("fs-unlink-handle-stale",
+	      read((unsigned int)handle, buf, 64u) == -KOS_ESTALE);
+	(void)close((unsigned int)handle);
+	check("fs-unlink-keeps-others",
+	      write((unsigned int)other, buf, 100u) == 100 &&
+	      close((unsigned int)other) == 0 &&
+	      stat(file, &st) == 0 && st.size == 200u &&
+	      unlink(file) == 0);
 	check("fs-rmdir", rmdir(subdir) == 0);
 	check("fs-unlink-gone", stat(renamed, &st) == -KOS_ENOENT);
 }

@@ -75,7 +75,7 @@ NOTE_ABSENT = b" (card absent)"
 # far program's includes the banked-call checks).
 CONSOLE_EVIDENCE = (f"xmem-selftest: {XMEM_CHECKS} checks, 0 failures",
                     "xmem-far: 33 checks, 0 failures",
-                    "fs-selftest: 37 checks, 0 failures",
+                    "fs-selftest: 40 checks, 0 failures",
                     "fs-child: PASS")
 CONSOLE_ABSENT_EVIDENCE = (f"xmem-selftest: {XMEM_CHECKS} checks, 0 failures",
                            "xmem-far: 33 checks, 0 failures",

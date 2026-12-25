@@ -1735,7 +1735,8 @@ static int iocfat_mkdir_path(const char *path)
 /**
  * Require writable media and valid nonroot absolute path (root EBUSY). Send
  * UNLINK, invalidate all caches only on success. Return provider/path error
- * unchanged; controller owns closing tokens on unlink.
+ * unchanged. The controller closes the tokens of that file only, and only on
+ * success: its handles answer ESTALE until closed, all others stay usable.
  */
 static int iocfat_unlink_path(const char *path)
 {
@@ -1755,8 +1756,9 @@ static int iocfat_unlink_path(const char *path)
 	result = iocfat_leaf_op(path, count, FS2_CMD_UNLINK);
 	if (result == 0) {
 		/*
-		 * FS2 closes every open handle on unlink; no cached byte can be trusted
-		 * afterwards.
+		 * The path may name another file later, and a cached alias of the file
+		 * is not known here: drop every cached byte.  Open files keep their
+		 * tokens and positions and read through the rings again.
 		 */
 		iocfat_cache_drop_all();
 	}
@@ -1854,7 +1856,8 @@ static uint8_t iocfat_same_parent(const char *a, uint8_t na,
  * otherwise EROFS/path error/EBUSY/EXDEV. Resolve old parent, pack both names,
  * send RENAME, invalidate cache after successful exchange even if controller
  * status refuses. Return mapped status; borrowed path bytes remain stable
- * throughout.
+ * throughout. On success the controller closes the tokens of the renamed file
+ * only: its handles answer ESTALE until closed, all others stay usable.
  *
  * Implementation walkthrough:
  * 1. Validate writable media and both complete paths before controller

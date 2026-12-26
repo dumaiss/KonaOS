@@ -13,7 +13,8 @@ unsigned long kos_modulong(unsigned long a, unsigned long b);
 
 /**
  * Convert signed operands to unsigned magnitudes, call unsigned helper,
- * restore quotient sign or dividend remainder sign. Divisor0 returns0.
+ * restore quotient sign or dividend remainder sign. Divisor0 ends the program
+ * in the unsigned helper.
  * Minimum-value overflow result follows target bit pattern, no error/exception
  * mechanism.
  */
@@ -24,9 +25,6 @@ int kos_divsint(int a, int b)
 	unsigned int q;
 	int neg;
 
-	if (b == 0) {
-		return 0;
-	}
 	neg = ((a < 0) != (b < 0));
 	ua = (a < 0) ? (unsigned int)(0u - (unsigned int)a) : (unsigned int)a;
 	ub = (b < 0) ? (unsigned int)(0u - (unsigned int)b) : (unsigned int)b;
@@ -36,7 +34,8 @@ int kos_divsint(int a, int b)
 
 /**
  * Convert signed operands to unsigned magnitudes, call unsigned helper,
- * restore quotient sign or dividend remainder sign. Divisor0 returns0.
+ * restore quotient sign or dividend remainder sign. Divisor0 ends the program
+ * in the unsigned helper.
  * Minimum-value overflow result follows target bit pattern, no error/exception
  * mechanism.
  */
@@ -46,9 +45,6 @@ int kos_modsint(int a, int b)
 	unsigned int ub;
 	unsigned int r;
 
-	if (b == 0) {
-		return 0;
-	}
 	ua = (a < 0) ? (unsigned int)(0u - (unsigned int)a) : (unsigned int)a;
 	ub = (b < 0) ? (unsigned int)(0u - (unsigned int)b) : (unsigned int)b;
 	r = kos_moduint(ua, ub);
@@ -57,7 +53,8 @@ int kos_modsint(int a, int b)
 
 /**
  * Convert signed operands to unsigned magnitudes, call unsigned helper,
- * restore quotient sign or dividend remainder sign. Divisor0 returns0.
+ * restore quotient sign or dividend remainder sign. Divisor0 ends the program
+ * in the unsigned helper.
  * Minimum-value overflow result follows target bit pattern, no error/exception
  * mechanism.
  */
@@ -68,9 +65,6 @@ long kos_divslong(long a, long b)
 	unsigned long q;
 	int neg;
 
-	if (b == 0L) {
-		return 0L;
-	}
 	neg = ((a < 0L) != (b < 0L));
 	ua = (a < 0L) ? (unsigned long)(0uL - (unsigned long)a)
 		      : (unsigned long)a;
@@ -82,7 +76,8 @@ long kos_divslong(long a, long b)
 
 /**
  * Convert signed operands to unsigned magnitudes, call unsigned helper,
- * restore quotient sign or dividend remainder sign. Divisor0 returns0.
+ * restore quotient sign or dividend remainder sign. Divisor0 ends the program
+ * in the unsigned helper.
  * Minimum-value overflow result follows target bit pattern, no error/exception
  * mechanism.
  */
@@ -92,9 +87,6 @@ long kos_modslong(long a, long b)
 	unsigned long ub;
 	unsigned long r;
 
-	if (b == 0L) {
-		return 0L;
-	}
 	ua = (a < 0L) ? (unsigned long)(0uL - (unsigned long)a)
 		      : (unsigned long)a;
 	ub = (b < 0L) ? (unsigned long)(0uL - (unsigned long)b)

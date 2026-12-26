@@ -7,11 +7,14 @@
 
 unsigned long kos_divulong(unsigned long a, unsigned long b);
 unsigned long kos_modulong(unsigned long a, unsigned long b);
+/* Ends the program. The result type is only here so that `return` makes it a
+ * jump: after a call SDCC would save its registers, 88 bytes. */
+unsigned long kos_div_zero(void);
 
 /**
  * Perform32 shift/subtract iterations without recursive compiler division.
- * Return quotient/remainder of unsigned32 operands, zero for divisor0;
- * arithmetic follows target unsigned wrap. No shared state or error flag.
+ * Return quotient/remainder of unsigned32 operands; arithmetic follows target
+ * unsigned wrap. Divisor0 ends the program with status129, as with 16 bits.
  */
 unsigned long kos_divulong(unsigned long a, unsigned long b)
 {
@@ -20,7 +23,7 @@ unsigned long kos_divulong(unsigned long a, unsigned long b)
 	unsigned char i;
 
 	if (b == 0uL) {
-		return 0uL;
+		return kos_div_zero();
 	}
 	for (i = 0; i < 32u; ++i) {
 		r = (unsigned long)((r << 1) | (a >> 31));
@@ -36,8 +39,8 @@ unsigned long kos_divulong(unsigned long a, unsigned long b)
 
 /**
  * Perform32 shift/subtract iterations without recursive compiler division.
- * Return quotient/remainder of unsigned32 operands, zero for divisor0;
- * arithmetic follows target unsigned wrap. No shared state or error flag.
+ * Return quotient/remainder of unsigned32 operands; arithmetic follows target
+ * unsigned wrap. Divisor0 ends the program with status129, as with 16 bits.
  */
 unsigned long kos_modulong(unsigned long a, unsigned long b)
 {
@@ -45,7 +48,7 @@ unsigned long kos_modulong(unsigned long a, unsigned long b)
 	unsigned char i;
 
 	if (b == 0uL) {
-		return 0uL;
+		return kos_div_zero();
 	}
 	for (i = 0; i < 32u; ++i) {
 		r = (unsigned long)((r << 1) | (a >> 31));

@@ -285,6 +285,10 @@ program can return from `main` without linking the console output buffer.
 
 The nucleus supplies a startup block at `0080h`, entry and permanent stack. The loader zeros declared BSS; startup initializes SDK runtime state, splits the counted raw tail and calls `main`. The argument vector contains supplied arguments without a synthetic program-name element. On return, SDK exit attempts buffered output then requests nonreturning teardown; ignored output errors do not change the requested status.
 
+An integer division or remainder by zero ends the program the same way, with status 129. This holds for all 16- and 32-bit
+types and also in event handlers. Programs in KonaM2 behave alike, so C and Modula-2 modules can be mixed. A real-time (NMI) handler cannot
+exit and must check its divisors itself. Division by a zero constant is reported by the compiler.
+
 `run` and the typed execution functions suspend a parent after the child is fully prepared and the source closes. Child exit restores the parent's exact context. A personality takeover uses a different, one-way lifecycle.
 
 Use `kos_exec_extent` when you already have the byte coordinates of a complete native image inside a file. Set the optional invitation or pause explicitly and finish any output before calling. The function returns zero after a completed launch and stores all 16 exit status bits separately. A negative return reports refusal with the status word unchanged. A launched program can call `kos_exec_origin` with a `char path[KOS_PATH_MAX]` buffer and reopen the source by the returned absolute path even after changing directories. Check both the query and the subsequent open. The [process declarations](../user/sdk/include/kos/process.h) give buffer and carrier rules. [VFS](vfs.md#current-directories-and-synchronous-children) describes the origin's lifetime.

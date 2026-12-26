@@ -88,7 +88,22 @@ def _source(relative):
 # `__divuint`/`__modulong` wrappers are assembly, not C.
 ARITH_ASM = [_source(os.path.join("klibc", "sdcc_arith16.asm")),
              _source(os.path.join("klibc", "sdcc_arith_entries.asm")),
-             _source(os.path.join("klibc", "sdcc_arith_signed_entries.asm"))]
+             _source(os.path.join("klibc", "sdcc_arith_signed_entries.asm")),
+             _source(os.path.join("klibc", "div_zero.asm"))]
+# A division by zero ends the program: instead of the SDK's gate, this
+# `_exit` keeps the status where a test can read it.
+EXIT_ASM = """\
+	.module sdk_probe_exit
+	.globl _exit
+	.area _DATA
+_exit_status::
+	.ds	2
+	.area _CODE
+_exit::
+	ld	(_exit_status),hl
+	halt
+"""
+ARITH_ASM.append(EXIT_ASM)
 # The 16-bit multiply `fread` and `fwrite` use for a group of items.
 MUL_ASM = [_source(os.path.join("klibc", "mul.asm"))]
 # The klibc string routines the stream probe links, in assembly.

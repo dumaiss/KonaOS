@@ -75,7 +75,7 @@ KOS_SDK_ASM_SRC := gate.asm extent_gate.asm ipcgate.asm diaggate.asm nsgate.asm 
     vcall.asm segstart.asm viewgate.asm bcall.asm sdcc_calls.asm event_entry.asm sound_out.asm serial_io.asm joy_read.asm idle_halt.asm \
     klibc/strlen.asm klibc/strcmp.asm klibc/strncmp.asm klibc/strchr.asm \
     klibc/memcpy.asm klibc/memmove.asm klibc/memset.asm klibc/memcmp.asm \
-    klibc/divmod.asm klibc/sdcc_arith16.asm klibc/mul.asm \
+    klibc/divmod.asm klibc/sdcc_arith16.asm klibc/div_zero.asm klibc/mul.asm \
     klibc/sdcc_arith_entries.asm klibc/sdcc_arith_signed_entries.asm
 
 KOS_SDK_C_OBJS   := $(addprefix $(EXE_SDK_BUILD)/,$(patsubst %.c,%.rel,$(KOS_SDK_C_SRC)))

@@ -20,7 +20,7 @@
 ; Entry:
 ;   HL/DE=signed16 operands under SDCC ABI.
 ; Exit:
-;   DE=signed quotient/remainder,zero divisor0.
+;   DE=signed quotient/remainder; zero divisor ends the program.
 ; Clobbers:
 ;   AF, BC, DE, HL per C helper
 ; Stack:
@@ -45,7 +45,7 @@ __divsint::
 ; Entry:
 ;   HL/DE=signed16 operands under SDCC ABI.
 ; Exit:
-;   DE=signed quotient/remainder,zero divisor0.
+;   DE=signed quotient/remainder; zero divisor ends the program.
 ; Clobbers:
 ;   AF, BC, DE, HL per C helper
 ; Stack:
@@ -71,7 +71,7 @@ __modsint::
 ;   SDCC32-bit arithmetic ABI arguments (first DEHL, second stacked); tail
 ;   jump keeps exact caller frame.
 ; Exit:
-;   Target C helper32-bit DEHL quotient/remainder; zero divisor0.
+;   Target C helper32-bit DEHL quotient/remainder; zero divisor ends the program.
 ; Clobbers:
 ;   AF, BC, DE, HL per C helper
 ; Stack:
@@ -97,7 +97,7 @@ __divslong::
 ;   SDCC32-bit arithmetic ABI arguments (first DEHL, second stacked); tail
 ;   jump keeps exact caller frame.
 ; Exit:
-;   Target C helper32-bit DEHL quotient/remainder; zero divisor0.
+;   Target C helper32-bit DEHL quotient/remainder; zero divisor ends the program.
 ; Clobbers:
 ;   AF, BC, DE, HL per C helper
 ; Stack:

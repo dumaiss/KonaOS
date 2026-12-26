@@ -7,8 +7,8 @@ module links the real members into one probe program, runs it in the
 simulator over a table of inputs, and checks every result against the C
 semantics computed here: unsigned 16- and 32-bit arithmetic, signed
 division truncating toward zero with the remainder's sign the
-dividend's, a zero divisor answering 0, string differences as unsigned
-chars.
+dividend's, a zero divisor ending the program with status 129, string
+differences as unsigned chars.
 
 Run with: `python3 -m unittest tests.test_klibc`.
 """
@@ -23,9 +23,9 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-from test_stdio import SdkProbe, _source  # noqa: E402
+from test_stdio import EXIT_ASM, SdkProbe, _source  # noqa: E402
 
-ASM = ["klibc/sdcc_arith16.asm", "klibc/sdcc_arith_entries.asm",
+ASM = ["klibc/div_zero.asm", "klibc/sdcc_arith16.asm", "klibc/sdcc_arith_entries.asm",
        "klibc/sdcc_arith_signed_entries.asm", "klibc/divmod.asm",
        "klibc/mul.asm", "klibc/memcpy.asm", "klibc/memmove.asm",
        "klibc/memset.asm", "klibc/memcmp.asm", "klibc/strlen.asm",
@@ -37,7 +37,7 @@ C_MEMBERS = ["klibc/sdcc_arith.c", "klibc/sdcc_arith_signed.c",
 
 def _u16_pairs():
     rng = random.Random(16)
-    fixed = [(0, 0), (1, 0), (65535, 0), (0, 1), (65535, 1), (65535, 65535),
+    fixed = [(0, 1), (65535, 1), (65535, 65535),
              (65534, 65535), (32768, 32767), (32767, 32768), (40000, 3),
              (12345, 10), (9, 10), (10, 10), (65535, 255), (65535, 256),
              (1000, 7), (60000, 40000)]
@@ -48,7 +48,7 @@ def _u16_pairs():
 def _s16_pairs():
     rng = random.Random(17)
     fixed = [(7, 2), (-7, 2), (7, -2), (-7, -2), (-32768, 1), (-32768, -1),
-             (32767, -1), (0, 5), (5, 0), (-5, 0), (-1, 3), (100, -7)]
+             (32767, -1), (0, 5), (-1, 3), (100, -7)]
     return fixed + [(rng.randrange(-32768, 32768), rng.randrange(-300, 300)
                      or 1) for _ in range(16)]
 
@@ -56,14 +56,12 @@ def _s16_pairs():
 def _u32_pairs():
     rng = random.Random(32)
     fixed = [(0, 1), (0xFFFFFFFF, 1), (0xFFFFFFFF, 10), (4000000000, 7),
-             (123456789, 1000), (5, 0), (0x80000000, 0x7FFFFFFF)]
+             (123456789, 1000), (0x80000000, 0x7FFFFFFF)]
     return fixed + [(rng.randrange(1 << 32), rng.randrange(1, 1 << 20))
                     for _ in range(10)]
 
 
 def _trunc_div(a, b):
-    if b == 0:
-        return 0, 0
     q = abs(a) // abs(b)
     if (a < 0) != (b < 0):
         q = -q
@@ -183,7 +181,8 @@ class TestKlibcRoutines(unittest.TestCase):
         ])
         cls.tmp = tempfile.mkdtemp(prefix="koslibc-")
         cls.probe = SdkProbe(cls.tmp, C_MEMBERS, probe,
-                             probe_asm=[_source(name) for name in ASM])
+                             probe_asm=[_source(name) for name in ASM]
+                             + [EXIT_ASM])
         cls.probe.build().run(limit=6000000)
 
     @classmethod
@@ -211,8 +210,7 @@ class TestKlibcRoutines(unittest.TestCase):
         quotients = self.words("_uq", len(self.u16))
         remainders = self.words("_ur", len(self.u16))
         for (a, b), q, r in zip(self.u16, quotients, remainders):
-            self.assertEqual((q, r), (a // b, a % b) if b else (0, 0),
-                             (a, b))
+            self.assertEqual((q, r), (a // b, a % b), (a, b))
 
     def test_signed_16_bit_division(self):
         quotients = self.words("_sq", len(self.s16), signed=True)
@@ -227,8 +225,7 @@ class TestKlibcRoutines(unittest.TestCase):
         quotients = self.longs("_lq", len(self.u32))
         remainders = self.longs("_lr", len(self.u32))
         for (a, b), q, r in zip(self.u32, quotients, remainders):
-            self.assertEqual((q, r), (a // b, a % b) if b else (0, 0),
-                             (a, b))
+            self.assertEqual((q, r), (a // b, a % b), (a, b))
 
     def test_multiplication(self):
         products = self.words("_mp", len(self.mul))
@@ -270,6 +267,32 @@ class TestKlibcRoutines(unittest.TestCase):
         want[40:57] = want[0:17]               # memcpy, 17 bytes
         want[58:63] = [0xAA] * 5               # memset
         self.assertEqual(got, want)
+
+
+class TestDivisionByZero(unittest.TestCase):
+    """Every division helper ends the program, with KonaM2's status."""
+
+    def test_status_129(self):
+        for kind, value in (("unsigned int", "1234u"), ("int", "-5"),
+                            ("int", "0"), ("unsigned long", "123456789uL"),
+                            ("long", "-5L")):
+            for operator in "/%":
+                with self.subTest(kind=kind, value=value, op=operator):
+                    tmp = tempfile.mkdtemp(prefix="koslibc-")
+                    self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+                    probe = SdkProbe(tmp, C_MEMBERS[:2], "\n".join([
+                        "volatile %s a, b, r;" % kind,
+                        "volatile unsigned char after;",
+                        "void probe_main(void)",
+                        "{",
+                        "\ta = %s; b = 0; after = 0u;" % value,
+                        "\tr = a %s b;" % operator,
+                        "\tafter = 1u;",
+                        "}",
+                    ]), probe_asm=[_source(name) for name in ASM]
+                        + [EXIT_ASM]).build().run()
+                    self.assertEqual(probe.word("_exit_status"), 129)
+                    self.assertEqual(probe.byte("_after"), 0)
 
 
 if __name__ == "__main__":

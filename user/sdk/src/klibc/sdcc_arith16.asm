@@ -6,6 +6,7 @@
 	.globl __moduint
 	.globl _kos_divuint
 	.globl _kos_moduint
+	.globl _kos_div_zero
 
 	.area _CODE
 
@@ -62,12 +63,12 @@ __divuint::
 ; ----------------------------------------------------------------------
 ; Routine: _kos_divuint
 ; Purpose:
-;   Return unsigned16 quotient with explicit zero-divisor result.
+;   Return unsigned16 quotient; a zero divisor ends the program.
 ; Entry:
 ;   HL=unsigned16 dividend,DE=divisor; exported compiler aliases share
 ;   address.
 ; Exit:
-;   DE=quotient/remainder,0 for zero divisor.
+;   DE=quotient/remainder; no return for zero divisor.
 ; Clobbers:
 ;   AF, BC, DE, HL
 ; Stack:
@@ -80,13 +81,13 @@ __divuint::
 ;   No local DI/EI or IM instruction; called target/service may have its own
 ;   interrupt contract. Alternate registers are not locally touched.
 ; Invariants:
-;   Validate divisor then call shared kos_divmod16; no exception or
-;   carry-error result. Normal call/return stack, no mapping/IFF change.
+;   Validate divisor then call shared kos_divmod16; zero goes to
+;   _kos_div_zero, status 129. Normal call/return stack, no mapping/IFF change.
 ; ----------------------------------------------------------------------
 _kos_divuint::
 	ld	a,d
 	or	e
-	jr	z,kos_div16_zero
+	jp	z,_kos_div_zero
 	call	kos_divmod16
 	ld	d,b
 	ld	e,c
@@ -96,12 +97,12 @@ __moduint::
 ; ----------------------------------------------------------------------
 ; Routine: _kos_moduint
 ; Purpose:
-;   Return unsigned16 remainder with explicit zero-divisor result.
+;   Return unsigned16 remainder; a zero divisor ends the program.
 ; Entry:
 ;   HL=unsigned16 dividend,DE=divisor; exported compiler aliases share
 ;   address.
 ; Exit:
-;   DE=quotient/remainder,0 for zero divisor.
+;   DE=quotient/remainder; no return for zero divisor.
 ; Clobbers:
 ;   AF, BC, DE, HL
 ; Stack:
@@ -114,17 +115,13 @@ __moduint::
 ;   No local DI/EI or IM instruction; called target/service may have its own
 ;   interrupt contract. Alternate registers are not locally touched.
 ; Invariants:
-;   Validate divisor then call shared kos_divmod16; no exception or
-;   carry-error result. Normal call/return stack, no mapping/IFF change.
+;   Validate divisor then call shared kos_divmod16; zero goes to
+;   _kos_div_zero, status 129. Normal call/return stack, no mapping/IFF change.
 ; ----------------------------------------------------------------------
 _kos_moduint::
 	ld	a,d
 	or	e
-	jr	z,kos_div16_zero
+	jp	z,_kos_div_zero
 	call	kos_divmod16
 	ex	de,hl
-	ret
-
-kos_div16_zero:
-	ld	de,#0
 	ret

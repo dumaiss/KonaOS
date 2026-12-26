@@ -17,7 +17,7 @@
 ;   SDCC32-bit arithmetic ABI arguments (first DEHL, second stacked); tail
 ;   jump keeps exact caller frame.
 ; Exit:
-;   Target C helper32-bit DEHL quotient/remainder; zero divisor0.
+;   Target C helper32-bit DEHL quotient/remainder; zero divisor ends the program.
 ; Clobbers:
 ;   AF, BC, DE, HL per C helper
 ; Stack:
@@ -43,7 +43,7 @@ __divulong::
 ;   SDCC32-bit arithmetic ABI arguments (first DEHL, second stacked); tail
 ;   jump keeps exact caller frame.
 ; Exit:
-;   Target C helper32-bit DEHL quotient/remainder; zero divisor0.
+;   Target C helper32-bit DEHL quotient/remainder; zero divisor ends the program.
 ; Clobbers:
 ;   AF, BC, DE, HL per C helper
 ; Stack:

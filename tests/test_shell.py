@@ -57,20 +57,21 @@ SHELL_MODULES = {"main", "parse", "path", "lookup", "builtin", "fscmd",
 UNUSED_MODULES = ("fsgate", "diaggate", "seg", "xload",
                   "xmemgate")
 
-# Staging buffers inside the program's bank: above the image and BSS of
-# the linked shell, below its stack (the artifact test proves the gap).
-LINE = 0xD000
-ARGV = 0xD100
-TAIL = 0xD200
-OUT = 0xD400
-WORDS = 0xD600
-RECORDS = 0xDB00
+# Staging buffers in the flat test memory: above the whole program, so
+# the shell can grow without reaching them, and below the test's return
+# address and stack (the artifact test checks both).
+LINE = 0xE000
+ARGV = 0xE100
+TAIL = 0xE200
+OUT = 0xE400
+WORDS = 0xE600
+RECORDS = 0xEB00
 # The buffered console's capture: `putchar` appends its byte here (the
 # console flushes a line at a time, so a host test cannot read the
 # messages out of a call).
-STREAM = 0xD800
-STREAM_LEN = 0xDA00
-CAPTURE = 0xDC00
+STREAM = 0xE800
+STREAM_LEN = 0xEA00
+CAPTURE = 0xEC00
 
 
 def _symbols(rel_map):
@@ -408,6 +409,7 @@ class TestShellErrorTable(ShellImage):
         (0x16, "cross-device"),
         (0x17, "too many open"),
         (0x18, "built for another board"),
+        (0x19, "not started"),
     )
 
     def test_every_code_has_its_message(self):
@@ -419,7 +421,7 @@ class TestShellErrorTable(ShellImage):
 
     def test_an_unknown_code_reports_its_hex_value(self):
         z, bank = self.load()
-        for code in (0x00, 0x19, 0x42, 0xFF):
+        for code in (0x00, 0x1F, 0x42, 0xFF):
             pointer = self.call(z, "_shell_strerror", hl=code)
             self.assertEqual(self.cstring(bank, pointer),
                              "error %02X" % code)
@@ -653,17 +655,18 @@ class TestShellArtifact(unittest.TestCase):
                              "the shell links the unused member %s" % name)
 
     def test_it_leaves_the_host_tests_their_staging_area(self):
-        # The host tests stage arguments and records inside the program's
-        # bank; a linked image that grows into them would break them in
-        # ways that look like test bugs.
+        # The host tests stage arguments and records above the program; an
+        # overlap would break them in ways that look like test bugs.
         info = self.report()
         end = 0x100 + info["header"]["image_size"] + info["bss"]["size"]
-        self.assertLess(end, LINE,
-                        "the linked image reached the staging area")
-        self.assertLess(
-            max(LINE, ARGV, TAIL, OUT, WORDS, STREAM, STREAM_LEN, RECORDS, CAPTURE),
-            info["stack"]["base"],
-            "the staging area reached the program's stack")
+        self.assertLessEqual(end, info["stack"]["base"],
+                             "the linked image reached the program's stack")
+        staged = (LINE, ARGV, TAIL, OUT, WORDS, STREAM, STREAM_LEN, RECORDS,
+                  CAPTURE)
+        self.assertLessEqual(info["stack"]["top"], min(staged),
+                             "the program reached the staging area")
+        self.assertLess(max(staged) + 0x100, RET,
+                        "the staging area reached the return address")
 
 
 class TestShellLogoAsset(unittest.TestCase):

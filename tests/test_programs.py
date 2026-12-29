@@ -107,6 +107,18 @@ class ProgramReplay(ProductionShellReplay):
         z.sound_peer = SoundPeer()
         return z
 
+    def boot_from_card(self):
+        """Patch the kernel's boot path to /fs/ZT.EXE. The desktop also
+        names the shell, so the monitor's path before it, which only the
+        kernel has there, tells the two apart."""
+        before = b"/system/monitor.exe\0"
+        self.assertEqual(self.image.count(before + BOOT_PATH + b"\0"), 1)
+        at = self.image.index(before + BOOT_PATH + b"\0") + len(before)
+        image = bytearray(self.image)
+        image[at:at + len(BOOT_PATH) + 1] = b"/fs/ZT.EXE".ljust(
+            len(BOOT_PATH) + 1, b"\0")
+        self.image = bytes(image)
+
     def boot(self, files):
         z = self.make_cpu(True, files)
         self.run_to(z, CARD_PROMPT)
@@ -178,13 +190,7 @@ class TestPrograms(ProgramCase):
         """The launcher runs exetest (the boot path patched to the
         card): BSS, image, stack window, GETINFO with the kernel-parent
         flag, console output, PASS with its page-0 page."""
-        self.assertEqual(self.image.count(BOOT_PATH + b"\0"), 1)
-        at = self.image.index(BOOT_PATH + b"\0")
-        path = b"/fs/ZT.EXE"
-        image = bytearray(self.image)
-        image[at:at + len(BOOT_PATH) + 1] = path.ljust(len(BOOT_PATH) + 1,
-                                                       b"\0")
-        self.image = bytes(image)
+        self.boot_from_card()
         z = self.make_cpu(True, {"ZT.EXE": program("exetest")})
         self.run_until(z, [b"boot: /fs/ZT.EXE exit "])
         self.assertIn("exetest: OK", self.trace(z))
@@ -383,13 +389,7 @@ class TestZones(ProgramCase):
 
     def refusal(self, name):
         """The code the boot launcher reports for the card file `name`."""
-        self.assertEqual(self.image.count(BOOT_PATH + b"\0"), 1)
-        at = self.image.index(BOOT_PATH + b"\0")
-        path = b"/fs/ZT.EXE"
-        image = bytearray(self.image)
-        image[at:at + len(BOOT_PATH) + 1] = path.ljust(len(BOOT_PATH) + 1,
-                                                       b"\0")
-        self.image = bytes(image)
+        self.boot_from_card()
         z = self.make_cpu(True, {"ZT.EXE": ZONE_REFUSALS[name]})
         self.run_until(z, [b"boot: /fs/ZT.EXE failed "])
         return bytes(z.sio_tx).decode("ascii").replace("\r\n", "\n")
@@ -761,13 +761,7 @@ class TestShortFile(ProgramCase):
     SHORT = 20
 
     def test_the_launcher_reports_the_header_error(self):
-        self.assertEqual(self.image.count(BOOT_PATH + b"\0"), 1)
-        at = self.image.index(BOOT_PATH + b"\0")
-        path = b"/fs/ZT.EXE"
-        image = bytearray(self.image)
-        image[at:at + len(BOOT_PATH) + 1] = path.ljust(len(BOOT_PATH) + 1,
-                                                       b"\0")
-        self.image = bytes(image)
+        self.boot_from_card()
         z = self.make_cpu(True, {"ZT.EXE": program("hello")[:self.SHORT]})
         self.run_until(z, [b"boot: /fs/ZT.EXE failed "])
         # EXE_EXEC_ERR_FILESIZE (formats/include/exe.h), negated.

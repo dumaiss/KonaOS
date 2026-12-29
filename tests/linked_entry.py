@@ -92,7 +92,13 @@ def video_rows(replay, z):
 
 def assert_shell_video(case, z):
     """A clean prompt has exactly the root route, guard and exclusive draw."""
-    pid = shell_process(case, z)
+    # The prompt can be visible while the kernel is between two programs
+    # and none is running (255). Let it finish that switch.
+    for _ in range(100000):
+        pid = shell_process(case, z)
+        if pid != 255:
+            break
+        z.step()
     assert pid == 0
     case.assertEqual(video_rows(case, z), [(pid, 0), (pid, 1), (pid, 2)])
     address = case.driver_physical(z, case.syms["_v9958_state"] + 1, "driver_state")

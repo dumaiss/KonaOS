@@ -559,7 +559,10 @@ class TestSdkBoundary(unittest.TestCase):
         # the placed one; `zaccept` combines different zone widths and a
         # large object (`tests/test_programs.py`); `ezaccept` and
         # `ezlow` are the executable-zone acceptance programs
-        # (`tests/test_exec_zones.py`).
+        # (`tests/test_exec_zones.py`); `zdesk`, `zdeskm` and `zlink` are
+        # the stand-in desktops and their client
+        # (`tests/test_desktop_link.py`), `zmail` the pair that wakes each
+        # other through notifications.
         self.assertEqual(sorted(set(name for name, _d, _s, _o in programs)),
                          ["beat", "devtest", "drv", "events",
                           "exe2big", "exe2probe", "exe2seg", "exetest",
@@ -585,6 +588,7 @@ class TestSdkBoundary(unittest.TestCase):
                           "xmem_child",
                           "xmem_far",
                           "xmem_selftest", "xobject", "xzone", "zaccept",
+                          "zdesk", "zdeskm", "zlink", "zmail",
                           "ztrkres", "ztrmem", "ztrtest", "zview", "zwait"])
         names = [name for name, _d, _s, _o in programs]
         self.assertEqual(len(names), len(set(names)))

@@ -5,6 +5,7 @@
  * f  the connection must be refused, status 0
  * q  connect, leave, and connect again, twenty times
  * b  break the command count: status 61 when the desktop refuses */
+#include "kos.h"
 #include "../../../user/sdk/src/kv_internal.h"
 #include "zones.h"
 

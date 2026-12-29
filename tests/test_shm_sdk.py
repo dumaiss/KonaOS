@@ -17,6 +17,8 @@ from z80sim import read_symbols
 ROOT = Path(__file__).resolve().parent.parent
 PAGE = 0x2000
 WRAPPERS = {'_xpublish', '_xopen', '_xwithdraw'}
+# Test programs whose purpose is a page shared with another program.
+SHARING = {'zdesk', 'zdeskm', 'zlink', 'zmail'}
 RST = {0xE7, 0xEF, 0xF7}  # channel call, view operation, syscall
 
 
@@ -166,7 +168,7 @@ class TestPublicationSdk(unittest.TestCase):
             text = path.read_text()
             with self.subTest(path=path.parent.name):
                 symbols = set(read_symbols(path))
-                if '_con_start' in symbols:
+                if '_con_start' in symbols or path.parent.name in SHARING:
                     self.assertLessEqual(WRAPPERS, symbols)
                     continue
                 self.assertFalse(WRAPPERS & symbols)

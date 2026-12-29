@@ -1,5 +1,6 @@
 /* A desktop without screen, keyboard or mouse: KView's own transport and an
  * echo. Status: 0 after "stop N" clients have left, else a step number. */
+#include "kos.h"
 #ifndef ZDESK_LINK
 #include "../../../UserSoftware/KView/src/link.c"
 uint8_t file_bytes[512];

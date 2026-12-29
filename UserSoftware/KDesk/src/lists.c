@@ -258,6 +258,15 @@ void list_asked(void)
     page_unmap();
 }
 
+uint8_t list_waits(uint8_t i)
+{
+    uint8_t n=window[i].focus,waits=0;
+    if (n==NONE || !window[i].records || !aim_list(i,n)) return 0;
+    if (what->kind==KV_LIST) waits=window[i].want_rows || ls->asked_rows ? 2 : 1;
+    page_unmap();
+    return waits;
+}
+
 /* --- Under the pointer ----------------------------------------------------- */
 
 static void nearest(int x, int y, struct list_hit *h)

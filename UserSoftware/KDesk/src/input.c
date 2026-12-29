@@ -9,6 +9,8 @@
 #define REPEAT 2u
 #define GRID_REPEAT 8u /* a held mouse outside of a grid */
 #define DOUBLE 19531UL /* half a second of the timer */
+#define ROWS_WAIT 3906UL /* a tenth of it */
+#define KEYS_MOST 32u
 
 uint16_t input_delay;
 uint8_t input_held;     /* LIST_UP and so on, LIST_ROW for a button, or zero */
@@ -18,6 +20,56 @@ static uint16_t dragged,began,across_at;
 static uint8_t clicked,clicked_on; /* window plus one, and record */
 static uint16_t clicked_row,clicked_column;
 static uint32_t when;
+
+static int run_key,other_key,last_key;
+static uint8_t key_times; /* of the last event */
+static uint32_t run_since;
+uint8_t keys_wait;        /* how often run_key has come */
+
+/**
+ * Implementation walkthrough:
+ * 1. Read the keyboard and count equal keys, up to the first other one.
+ * 2. In a list a repeated key waits for the rows of its last step, so that
+ *    they can be read. A program that does not answer cannot hold it long.
+ * 3. What has come of an arrow is one step there. Everything else, as in a
+ *    menu, takes its keys one by one.
+ */
+int input_next(void)
+{
+    uint32_t now;
+    uint8_t list=0;
+    int key;
+    /* Phase 1. */
+    while (!other_key && keys_wait<KEYS_MOST) {
+        key=ui_key_poll();
+        if (key<0) return key;
+        if (!key) break;
+        if (!keys_wait) {
+            run_key=key;
+            (void)timer_now(timer,&run_since);
+        }
+        if (key==run_key) ++keys_wait;
+        else other_key=key;
+    }
+    if (!keys_wait) return 0;
+    /* Phase 2. */
+    key=run_key;
+    (void)timer_now(timer,&now);
+    if ((key==KEY_UP || key==KEY_DOWN || key==KEY_PGUP || key==KEY_PGDN) &&
+        desk.count && !desk.tracking && !menu_open()) list=list_waits(desk.front);
+    if (key==last_key && list==2 && now-run_since<ROWS_WAIT) return 0;
+    last_key=key;
+    run_since=now;
+    /* Phase 3. */
+    key_times=list ? keys_wait : 1;
+    keys_wait-=key_times;
+    if (!keys_wait && other_key) {
+        run_key=other_key;
+        keys_wait=1;
+        other_key=0;
+    }
+    return key;
+}
 
 static uint8_t kind(uint8_t i, uint8_t n, uint8_t *id)
 {
@@ -256,10 +308,10 @@ static uint8_t list_key(uint8_t i, uint8_t n, uint8_t id, int key)
         return 1;
     }
     switch (key) {
-    case KEY_UP: --row; break;
-    case KEY_DOWN: ++row; break;
-    case KEY_PGUP: row-=h.whole; break;
-    case KEY_PGDN: row+=h.whole; break;
+    case KEY_UP: row-=key_times; break;
+    case KEY_DOWN: row+=key_times; break;
+    case KEY_PGUP: row-=(uint16_t)h.whole*key_times; break;
+    case KEY_PGDN: row+=(uint16_t)h.whole*key_times; break;
     case KEY_HOME: row=0; break;
     case KEY_END: row=h.count; break;
     default: return 0;

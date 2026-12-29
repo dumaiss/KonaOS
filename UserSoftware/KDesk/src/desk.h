@@ -257,6 +257,8 @@ uint8_t list_rows(uint8_t i, uint8_t n, uint16_t first, uint8_t rows, uint16_t l
  * request counts as sent only after list_asked. */
 uint8_t list_need(uint8_t i, uint8_t *id, uint16_t *first);
 void list_asked(void);
+/** Return one if a list has the focus of window i, two while it lacks rows. */
+uint8_t list_waits(uint8_t i);
 
 /** Parts of a list under the pointer. */
 enum { LIST_NOTHING, LIST_ROW, LIST_UP, LIST_DOWN, LIST_ABOVE, LIST_BELOW, LIST_THUMB, LIST_CELLS };
@@ -300,6 +302,11 @@ void input_drag(const struct ui_event *e);
 void input_repeat(void);
 void input_wheel(uint8_t i, const struct ui_event *e);
 void input_key(uint8_t i, int key);
+/** The next key, zero, or a negative error. A held key can be faster than the
+ * picture. In a list, what has come of an arrow since then is one event,
+ * which input_key handles as a whole. keys_wait: some are still to come. */
+int input_next(void);
+extern uint8_t keys_wait;
 /** The window has new widgets or is gone. */
 void input_drop(uint8_t i);
 

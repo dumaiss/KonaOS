@@ -26,7 +26,7 @@ int desk_poll(void)
 {
     int x=e.x,y=e.y,key,changed=mouse_track(&state);
     if (changed<0) return changed;
-    key=ui_key_poll();
+    key=input_next();
     if (key<0) return key;
     if (!key && !changed && !stirred) return 0;
     stirred=0;
@@ -45,6 +45,14 @@ int desk_poll(void)
     return 1;
 }
 
+/** Look at what programs have sent, without sleeping. Input that never ends
+ * must not hide it. */
+static void collect(void)
+{
+    int more=kos_wait_any(0,KOS_EV_CHILD|KOS_EV_DEATH|KV_REG|KV_MAIL|KV_SPACE,KOS_POLL,0);
+    if (more>0) work|=more;
+}
+
 /** Sleep until input, or until noted work may be done now. Programs wake
  * the desktop by the same call. Return one for an event, zero for work or
  * the next repeat, or a negative error. */
@@ -53,10 +61,12 @@ int desk_wait(int keys, uint8_t busy)
     int rc;
     for (;;) {
         rc=desk_poll();
+        if (rc>0 && !busy) collect();
         if (rc || (work && !busy)) return rc;
         rc=kos_wait_any(keys,KOS_EV_INPUT|KOS_EV_CHILD|KOS_EV_DEATH|KV_REG|KV_MAIL|KV_SPACE,
-                        busy ? KOS_FOREVER : input_delay,KOS_WAIT_WITH_POINTER);
+                        keys_wait ? 2u : busy ? KOS_FOREVER : input_delay,KOS_WAIT_WITH_POINTER);
         if (rc<0) return rc;
+        if (keys_wait) rc&=~KOS_EV_TIMEOUT;
         work|=rc&~(KOS_EV_INPUT|KOS_EV_TIMEOUT);
         if (rc & KOS_EV_TIMEOUT) {
             input_repeat();
@@ -139,6 +149,7 @@ static int session(int keys, uint8_t resume)
         rc=draw_error();
         if (rc) break;
         if (work && !shown && !menu_open() && !desk.tracking) {
+            collect();
             clients_turn();
             if (launch_due) {
                 scene_pointer(1);

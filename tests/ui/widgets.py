@@ -219,6 +219,56 @@ class Widgets(clients.Clients):
         self.check_repaint()
         picture(self.screen(), "list")
 
+    def hold(self, key, times):
+        """A key every 33 ms, as the keyboard repeats it."""
+        for _ in range(times):
+            self.z.hid.hid_queue.extend(key)
+            self.run_ms(33)
+
+    def test_held_key(self):
+        """The program gets its events while keys go on arriving. The list
+        stops with the key, and no press is lost."""
+        p = self.begin()
+        self.form(p)
+        self.feed(p)
+        self.log(p)
+        self.hold(desktop.DOWN, 20)
+        early = self.log(p)
+        rows = [w for w in early if w[0] == NEED_ROWS]
+        self.assertTrue(rows, early)
+        self.assertTrue([w for w in early if w[0] == WIDGET], early)
+        n = rows[0][2] >> 8
+        self.assertEqual(self.rows(p, 1, 10, rows[0][3], [b"Row"] * n)[0], OK)
+        # Nobody answers the next request, and still the keys act.
+        self.hold(desktop.DOWN, 20)
+        self.run_ms(400)
+        self.assertEqual([w[3] for w in self.log(p) if w[0] == WIDGET][-1], 40)
+        self.run_ms(300)
+        self.assertEqual([w for w in self.log(p) if w[0] == WIDGET], [])
+        self.feed(p)
+        self.check_repaint()
+        # Another key behind a repeated one keeps its place.
+        self.z.hid.hid_queue.extend(b"\x1b[A" * 10 + b"m" + desktop.DOWN * 3)
+        self.run_ms(800)
+        log = [w for w in self.log(p) if w[0] in (WIDGET, KEY)]
+        at = log.index((KEY, 1, 10 | 1 << 8, ord("m")))
+        self.assertEqual((log[at - 1][3], log[-1][3]), (30, 33))
+        # A menu takes every press, also when they come at once.
+        self.feed(p)
+        self.e(F6)
+        before = self.screen()
+        self.z.hid.hid_queue.extend(F10 + desktop.DOWN * 3)
+        self.run_ms(500)
+        quick = self.screen()
+        self.e(b"\x1b")
+        self.run_ms(300)
+        self.assertEqual(self.screen(), before)
+        self.e(F10)
+        for _ in range(3):
+            self.e(desktop.DOWN)
+            self.run_ms(100)
+        self.assertEqual(self.screen(), quick)
+
     def test_buttons(self):
         p = self.begin()
         self.form(p)

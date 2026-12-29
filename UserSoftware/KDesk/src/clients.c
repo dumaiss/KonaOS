@@ -355,12 +355,15 @@ static void tell(void)
         }
 }
 
-/** Keys for the same place travel together, four in a packet. */
+/** Keys for the same place travel together, four in a packet. A selection or
+ * place waits until the program has read the one before, so that only the
+ * latest one reaches a slow program. One request for rows may be there. */
 static void deliver(uint8_t n)
 {
     struct note *t=notes[n];
     uint8_t used;
     while (noted[n]) {
+        if ((t->reason==KV_CHANGED || t->reason==KV_DRAG) && !link_room(n,2)) return;
         out.data.b[2]=t->id;
         used=1;
         if (t->op==KV_KEY) {
@@ -403,7 +406,7 @@ static void deliver(uint8_t n)
     }
 }
 
-/** What may be answered late comes last: rows and closing. */
+/** Rows come before the other events, because the user sees their gap. */
 static void ask(void)
 {
     uint8_t i,id=0,rows;
@@ -411,7 +414,6 @@ static void ask(void)
     struct program_window *w;
     for (i=0,w=window; i<WINDOWS; ++i,++w) {
         if (!w->owner) continue;
-        if (w->close && event(w,KV_CLOSE_REQUEST,2)) w->close=0;
         while (w->want_rows) {
             if (!w->records) rows=0;
             else rows=list_need(i,&id,&first);
@@ -436,7 +438,7 @@ static void ask(void)
  *    program. All drawing happens here.
  *    Wake the client at once, it is waiting for the answer.
  * 3. Events last. A client therefore reads its RESULT before the events that
- *    the command caused.
+ *    the command caused. A request to close comes after everything else.
  */
 void clients_turn(void)
 {
@@ -455,8 +457,10 @@ void clients_turn(void)
         }
     /* Phase 3. */
     tell();
+    ask();
     for (n=0; n<KV_CLIENTS; ++n)
         if (client[n].used) deliver(n);
-    ask();
+    for (n=0; n<WINDOWS; ++n)
+        if (window[n].owner && window[n].close && event(window+n,KV_CLOSE_REQUEST,2)) window[n].close=0;
     for (n=0; n<KV_CLIENTS; ++n) link_finish(n);
 }

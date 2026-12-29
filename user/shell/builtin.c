@@ -1,6 +1,6 @@
 /* KonaOS shell: the built-ins.
  *
- * `cd pwd echo path help exit desktop` run in the shell's own process.  A
+ * `cd pwd echo path jobs help exit desktop` run in the shell's own process.  A
  * built-in returns 0 or a positive KOS_E* code and prints
  * `<builtin>: <path>: <message>` when it fails, and `usage: <synopsis>`
  * for a wrong argument count; `exit` leaves through exit() and never
@@ -131,13 +131,22 @@ static int builtin_path(int argc, char **argv)
 	return builtin_path_set(argc - 1, argv + 1);
 }
 
+static int builtin_jobs(int argc)
+{
+	if (argc > 1) {
+		return builtin_usage("jobs");
+	}
+	shell_jobs_list();
+	return 0;
+}
+
 static int builtin_help(int argc, char **argv)
 {
 	(void)argv;
 	if (argc > 1) {
 		return builtin_usage("help");
 	}
-	console_puts("built-ins: cd pwd echo path help exit reboot"
+	console_puts("built-ins: cd pwd echo path jobs help exit reboot"
 		     " ls cat stat cp mv rm mkdir rmdir\r\n"
 		     "bg PROGRAM  start a job     exclusive PROGRAM  park other jobs\r\n"
 		     "desktop  restart KView from the local root shell\r\n");
@@ -242,6 +251,9 @@ int shell_builtin(int argc, char **argv)
 	}
 	if (strcmp(argv[0], "path") == 0) {
 		return builtin_path(argc, argv);
+	}
+	if (strcmp(argv[0], "jobs") == 0) {
+		return builtin_jobs(argc);
 	}
 	if (strcmp(argv[0], "help") == 0) {
 		return builtin_help(argc, argv);

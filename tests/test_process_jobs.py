@@ -1,6 +1,9 @@
 """Observe the production serial ZShell, IOC-FAT launcher, CTC and user code."""
 from pathlib import Path
 import statistics
+import subprocess
+import sys
+import tempfile
 import unittest
 
 from replay import ProductionConsoleReplay
@@ -318,7 +321,7 @@ class JobReplay(unittest.TestCase):
 
     def test_background_search(self):
         self.search_boot()
-        self.until(b"not supported", b"bg FOO.APP\r", limit=60_000_000)
+        self.until(b"command not found", b"bg FOO.APP\r", limit=60_000_000)
         self.until(b"/> ")
         self.until(b"[job 1]", b"bg LATER\r", limit=60_000_000)
         self.until(b"/> ")
@@ -326,12 +329,60 @@ class JobReplay(unittest.TestCase):
         self.z.run(150_000)
         self.assertNotEqual(self.progress(), before)
 
+    def test_background_app(self):
+        """A sealed APP starts from its extent, by bare name and by path."""
+        spin = ROOT / "build/sys/user/spin.exe"
+        packer = next((ROOT / "build/sys").glob("kos-sdk-*/tools/apppack.py"))
+        with tempfile.TemporaryDirectory() as folder:
+            packed = Path(folder) / "SPIN.APP"
+            subprocess.run([sys.executable, str(packer), str(spin),
+                            str(packed), "--name", "Spin", "--version", "1.0"],
+                           check=True, capture_output=True)
+            app = packed.read_bytes()
+        bad = app[:600] + bytes(len(app) - 600)
+        for command in (b"bg LATER\r", b"bg /fs/BIN/LATER.APP\r"):
+            with self.subTest(command=command):
+                self.z = self.r.make_cpu(files={"BIN/LATER.APP": app, "BAD.APP": bad})
+                self.until(b"/> ", limit=60_000_000)
+                self.until(b"BAD.APP: invalid APP", b"bg BAD.APP\r", limit=60_000_000)
+                self.until(b"/> ")
+                self.until(b"[job 1]", command, limit=60_000_000)
+                self.until(b"/> ")
+                self.until(b"[job 1] running LATER.", b"jobs\r", limit=60_000_000)
+                self.until(b"/> ")
+                self.z.run(3_000_000)
+                before = self.progress()
+                self.z.run(150_000)
+                self.assertNotEqual(self.progress(), before)
+
+    def test_jobs_list(self):
+        """Names follow their jobs when an earlier one is collected."""
+        user = ROOT / "build/sys/user"
+        self.z = self.r.make_cpu(files={"WAIT.EXE": (user / "zwait.exe").read_bytes(),
+                                        "SPIN.EXE": (user / "spin.exe").read_bytes()})
+        self.until(b"/> ", limit=60_000_000)
+        self.until(b"no jobs\r\n", b"jobs\r", limit=60_000_000)
+        self.until(b"usage: jobs\r\n", b"jobs x\r", limit=60_000_000)
+        self.until(b"/> ")
+        self.until(b"[job 1]", b"bg /fs/WAIT.EXE\r", limit=60_000_000)
+        self.until(b"/> ")
+        self.until(b"[job 2]", b"bg SPIN\r", limit=60_000_000)
+        self.until(b"[job 1 exit 0]", limit=60_000_000)
+        self.until(b"/> ")
+        offset = len(self.z.sio_tx)
+        self.until(b"/> ", b"jobs\r", limit=60_000_000)
+        text = bytes(self.z.sio_tx[offset:])
+        self.assertRegex(text, rb"(?i)\[job 2\] running SPIN\.EXE\r\n")
+        self.assertNotIn(b"WAIT", text)
+
     def test_exclusive_shell_discards_held_on_exit(self):
         self.until(b"/> ", limit=60_000_000)
         self.until(b"/> ", b"exclusive /system/shell.exe\r", limit=60_000_000)
         self.until(b"[job 2]", b"bg /fs/SPIN.EXE\r", limit=60_000_000)
         self.until(b"/> ")
         self.assertEqual(self.z.phys[self.table()+512+49], 6)
+        self.until(b"[job 2] held    SPIN.EXE\r\n", b"jobs\r", limit=60_000_000)
+        self.until(b"/> ")
         self.until(b"/> ", b"exit\r", limit=60_000_000)
         self.assertEqual(self.read("_process_running_pid"), 0)
         self.assertEqual([self.z.phys[self.table()+pid*256+49] for pid in (1, 2)], [0, 0])

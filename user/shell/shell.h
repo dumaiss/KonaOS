@@ -82,4 +82,7 @@ int shell_serialize(char **argv, int argc, char *out, unsigned int cap);
  * A null pointer means no input line needs restoring. */
 unsigned char shell_jobs(unsigned char *reported);
 
+/** Print each outstanding job's number, state and program name. */
+void shell_jobs_list(void);
+
 #endif /* SHELL_H */

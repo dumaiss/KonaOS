@@ -22,6 +22,12 @@
  * APP unchanged throughout starting. Loading retains an open FILE. */
 int kos_start(const char *path, const char *args, uint8_t flags,
               uint8_t output, uint8_t input, struct kos_pid *id);
+/** As kos_start, for a native image inside a byte extent of one file, such
+ * as the range that app_resolve reports. Bounds follow kos_exec_extent.
+ * Pass the same flags as kos_start; the extent option is implied. */
+int kos_start_extent(const char *path, const char *args, uint32_t base,
+                     uint32_t length, uint8_t flags, uint8_t output,
+                     uint8_t input, struct kos_pid *id);
 /** Wait or poll a direct child and consume all 16 status bits exactly once.
  * A poll returns -KOS_EAGAIN while running, -KOS_EHELD for an exclusive
  * parent's unadmitted child. A late load failure consumes the result with

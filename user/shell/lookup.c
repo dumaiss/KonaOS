@@ -7,21 +7,29 @@ char shell_path[SHELL_PATH_MAX][KOS_PATH_MAX];
 unsigned char shell_path_count;
 
 static uint8_t background, launch_flags;
-static struct kos_pid jobs[KOS_PROCESS_SLOTS];
+/** One uncollected child. A long name is shown truncated. */
+struct job {
+	struct kos_pid id;
+	uint8_t held;
+	char name[14];
+};
+static struct job jobs[KOS_PROCESS_SLOTS];
 static uint8_t job_count;
 
 /** Collect completed children once, preserving running job identities. */
 uint8_t shell_jobs(uint8_t *reported)
 {
-	uint8_t i = 0, active = 0;
+	uint8_t active = 0;
 	uint16_t status;
+	struct job *job = jobs;
 	if (reported) *reported = 0;
-	while (i < job_count) {
-		int rc = kos_wait(&jobs[i], 1, &status);
+	while (job != jobs + job_count) {
+		int rc = kos_wait(&job->id, 1, &status);
+		job->held = rc == -KOS_EHELD;
 		/* A held job has never run. Only a blocking wait can admit
 		 * it. Allow exclusive shell exit to discard it safely. */
-		if (rc == -KOS_EAGAIN) { ++active; ++i; }
-		else if (rc == -KOS_EHELD) ++i;
+		if (rc == -KOS_EAGAIN) { ++active; ++job; }
+		else if (job->held) ++job;
 		else {
 			if (!rc || rc == -KOS_ELOAD) {
 				/* Leave the edit line once for the entire batch. */
@@ -29,14 +37,26 @@ uint8_t shell_jobs(uint8_t *reported)
 					console_write("\r\n", 2u);
 					*reported = 1;
 				}
-				if (rc) printf("[job %u load failed]\r\n", (unsigned)jobs[i].slot);
-				else printf("[job %u exit %u]\r\n", (unsigned)jobs[i].slot, status);
+				if (rc) printf("[job %u load failed]\r\n", (unsigned)job->id.slot);
+				else printf("[job %u exit %u]\r\n", (unsigned)job->id.slot, status);
 			}
 			--job_count;
-			jobs[i] = jobs[job_count];
+			*job = jobs[job_count];
 		}
 	}
 	return active;
+}
+
+/** Report completions first so that only outstanding jobs are listed. */
+void shell_jobs_list(void)
+{
+	struct job *job;
+
+	(void)shell_jobs(0);
+	if (!job_count) console_puts("no jobs\r\n");
+	for (job = jobs; job != jobs + job_count; ++job)
+		printf("[job %u] %s %s\r\n", (unsigned)job->id.slot,
+		       job->held ? "held   " : "running", job->name);
 }
 
 static char lookup_tail[KOS_STARTUP_TAIL_MAX + 1u];
@@ -170,32 +190,41 @@ static uint8_t lookup_absent(int rc)
  */
 static int lookup_run(const char *path, int *status, uint8_t app, uint8_t *absent)
 {
+	/* Static, because a foreground child starts from this stack frame. */
+	static struct app_extent image;
+	struct job *job;
 	int rc;
 
 	*absent = 0;
+	if (background && job_count >= KOS_PROCESS_SLOTS) return -KOS_ENOSPC;
+	if (app) {
+		rc = app_resolve(path, &image);
+		if (rc) {
+			*absent = lookup_absent(rc);
+			return rc;
+		}
+	}
 	/* Each attempted START consumes the SDK option, including an
 	 * absent candidate. Reapply the command's policy on every try. */
 	if (!background) kos_next_launch = launch_flags;
 	if (background) {
-		if (app) return -KOS_ENOTSUP;
-		if (job_count >= KOS_PROCESS_SLOTS) return -KOS_ENOSPC;
-		rc = kos_start(path, lookup_tail, KOS_START_BACKGROUND, 0, 0, &jobs[job_count]);
+		job = jobs + job_count;
+		rc = app ? kos_start_extent(path, lookup_tail, image.base, image.length,
+					    KOS_START_BACKGROUND, 0, 0, &job->id)
+			 : kos_start(path, lookup_tail, KOS_START_BACKGROUND, 0, 0, &job->id);
 		if (!rc) {
-			printf("[job %u]\r\n", (unsigned)jobs[job_count].slot);
+			const char *name = strrchr(path, '/');
+
+			(void)strlcpy(job->name, name ? name + 1 : path, sizeof job->name);
+			printf("[job %u]\r\n", (unsigned)job->id.slot);
 			++job_count;
 		}
 	} else if (app) {
-		struct app_extent image;
-
-		rc = app_resolve(path, &image);
-		if (!rc) {
-			*absent = 0u;
-			return console_run_extent(path, lookup_tail, image.base, image.length, status);
-		}
+		rc = console_run_extent(path, lookup_tail, image.base, image.length, status);
 	} else {
 		rc = console_run(path, lookup_tail, status);
 	}
-	*absent = lookup_absent(rc);
+	if (!app) *absent = lookup_absent(rc);
 	return rc;
 }
 
@@ -247,7 +276,6 @@ int shell_run_command(int argc, char **argv)
 		memcpy(candidate + length, ".exe", 5);
 		launch = lookup_run(candidate, &status, 0u, &absent);
 		if (!absent) return lookup_report(name, launch, status);
-		if (background) continue;
 		memcpy(candidate + length, ".app", 5);
 		launch = lookup_run(candidate, &status, 1u, &absent);
 		if (!absent) return lookup_report(name, launch, status);

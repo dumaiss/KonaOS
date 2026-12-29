@@ -5,14 +5,15 @@
 extern int kos_wait_gate(void);
 
 /** Clear the invitation before validating caller-provided native arguments.
- * Publish the returned identity only after the kernel commits the child. */
-int kos_start(const char *path, const char *args, uint8_t flags,
+ * Publish the returned identity only after the kernel commits the child.
+ * For KOS_START_EXTENT the public caller has staged the extent pointer. */
+int kos_start_staged(const char *path, const char *args, uint8_t flags,
               uint8_t output, uint8_t input, struct kos_pid *id)
 {
 	int rc;
 	uint16_t n, an;
 	memset((void *)KOS_EXEC_OUT, 0, KOS_EXEC_BYTES);
-	if (!path || !id || (flags & KOS_START_EXTENT)) return -KOS_EINVAL;
+	if (!path || !id) return -KOS_EINVAL;
 	n = kos_launch_length(path, KOS_PATH_MAX - 1u);
 	an = kos_launch_length(args, KOS_STARTUP_TAIL_MAX);
 	if (!n || n == 0xffffu || an == 0xffffu) return -KOS_EINVAL;
@@ -26,6 +27,13 @@ int kos_start(const char *path, const char *args, uint8_t flags,
 	rc = kos_syscall(KOS_SYSCALL_START, &kos_scratch);
 	if (!rc) *id = kos_scratch.wait.id;
 	return rc;
+}
+
+int kos_start(const char *path, const char *args, uint8_t flags,
+              uint8_t output, uint8_t input, struct kos_pid *id)
+{
+	if (flags & KOS_START_EXTENT) return -KOS_EINVAL;
+	return kos_start_staged(path, args, flags, output, input, id);
 }
 
 /** Carry is independent of status, including successful FFFFh. */

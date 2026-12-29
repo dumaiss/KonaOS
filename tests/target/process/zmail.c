@@ -1,7 +1,9 @@
 /* Two programs share a page and wake each other only through reasons.
  * No console, timer or handler. "serve" publishes the page, a client opens
  * it. The first word of the client's tail is a letter: b sends a burst
- * through a ring that is much too small, i stays idle until it is killed. */
+ * through a ring that is much too small, i stays idle until it is killed,
+ * w watches the registered client and ends once that client has ended,
+ * n naps twice for a known time. */
 #include "kos.h"
 #include "kos/xmem.h"
 
@@ -81,8 +83,34 @@ static int client(uint8_t idle)
 	return 0;
 }
 
+/** Started by the shell, like the client: they are not related. Register
+ * nothing, but check once before sleeping on DEATH. */
+static int watch(void)
+{
+	struct kos_pid other;
+	uint8_t ends = 0;
+	int rc;
+	page = xopen("ZMAIL");
+	if (page < 0) return 31;
+	if (xread(page, AT(client), &other, sizeof other) < 0) return 32;
+	while ((rc = kos_alive(&other)) == 1) {
+		rc = kos_wait_any(0, KOS_EV_DEATH, 3000u, 0);
+		if (rc != KOS_EV_DEATH) return 33;
+		++ends;
+	}
+	return rc ? 34 : ends ? 0 : 35;
+}
+
+static int nap(void)
+{
+	if (kos_wait_any(0, 0, 100u, 0) != KOS_EV_TIMEOUT) return 41;
+	return kos_wait_any(0, MAIL, 400u, 0) == KOS_EV_TIMEOUT ? 0 : 42;
+}
+
 int main(int argc, char **argv)
 {
 	if (argc < 1) return 20;
+	if (argv[0][0] == 'w') return watch();
+	if (argv[0][0] == 'n') return nap();
 	return argv[0][0] == 's' ? serve() : client(argv[0][0] == 'i');
 }

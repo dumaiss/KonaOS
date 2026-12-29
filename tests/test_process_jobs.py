@@ -420,6 +420,28 @@ class JobReplay(unittest.TestCase):
         self.assertIn(b"[job 1 exit 0]", self.z.sio_tx[offset:])
         self.assertIn(b"[job 2 exit 0]", self.z.sio_tx[offset:])
 
+    def test_mail_death_of_an_unrelated_program(self):
+        self.mail_boot()
+        for job, mode in enumerate((b"serve", b"idle", b"watch"), 1):
+            self.until(b"[job %d]" % job, b"bg /fs/ZMAIL.EXE " + mode + b"\r", limit=60_000_000)
+            self.until(b"/> ")
+            self.z.run(12_000_000)
+        offset = len(self.z.sio_tx)
+        self.z.sio_rx.extend(b"kill 2\r")
+        self.z.run(60_000_000)
+        out = bytes(self.z.sio_tx[offset:])
+        self.assertIn(b"[job 2 killed]", out)
+        self.assertIn(b"[job 3 exit 0]", out)
+        self.until(b"[job 1 killed]", b"kill 1\r", limit=60_000_000)
+
+    def test_mail_naps(self):
+        self.mail_boot()
+        self.until(b"[job 1]", b"bg /fs/ZMAIL.EXE nap\r", limit=60_000_000)
+        spent = self.until(b"[job 1 exit 0]", limit=60_000_000) * 1000 / CPU_HZ
+        print("500 ticks of naps", spent, "ms")
+        # 3.2 s, the loading and one keyboard deadline of the shell.
+        self.assertTrue(3190 < spent < 4000, spent)
+
     def test_mail_sleepers_get_no_turn(self):
         """Count a compute loop alone, then beside two armed programs."""
         counts = []

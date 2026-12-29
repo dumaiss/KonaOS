@@ -53,6 +53,8 @@ void input_release(uint8_t pid, uint8_t tag);
 #define INPUT_SHORT 32u
 /* Aggregate only. At least one HID-related retry exceeds 16 ticks. */
 #define INPUT_LONG 64u
+/** Free-running CTC2 count. The interrupt writes both bytes in one store. */
+extern volatile uint16_t process_clock;
 extern volatile uint8_t process_age;
 extern uint8_t process_limit;
 /** Return non-consuming hints for the selected route bits. System home,

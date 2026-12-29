@@ -45,6 +45,10 @@ int kos_kill(const struct kos_pid *id);
 /** Get this program's own identity, for example to publish it in shared
  * memory so that others can notify it. */
 int kos_self(struct kos_pid *id);
+/** Return one while this program exists, including while it loads, and zero
+ * once it has ended, even if its status is not collected yet. A later
+ * program in the same slot is a different one. -KOS_EINVAL for a bad slot. */
+int kos_alive(const struct kos_pid *id);
 /** Tell another program to look. Set any of its four KOS_EV_USER bits,
  * whose meaning it defines. Bits stay set until it selects them, and
  * setting one again adds nothing, so put the messages in shared memory and
@@ -56,8 +60,12 @@ int kos_notify(const struct kos_pid *id, uint8_t bits);
  * INPUT is a hint that can precede an empty read. Input is a keyboard
  * channel tag or zero for standard input. KOS_WAIT_WITH_POINTER adds the
  * selected mouse as for kos_wait_pointer. CHILD can remain from a child
- * already collected. KOS_POLL looks once and can return zero. KOS_FOREVER
- * sleeps without a limit. Other limits give -KOS_ENOTSUP for now.
+ * already collected. DEATH says that some program ended, related or not:
+ * check each identity you know with kos_alive. KOS_POLL looks once and can
+ * return zero. From 1 to KOS_TICKS_MAX ticks of 6.4 ms, the wait also ends
+ * with KOS_EV_TIMEOUT, which cannot be selected. An empty selection with a
+ * limit is a plain sleep. KOS_FOREVER sleeps without a limit. The limit
+ * stands still while an exclusive program has parked this one.
  * A device callback does not end this wait: use the token waits for a flag
  * set by a handler. With INPUT the call needs enabled interrupts and no
  * active handler, else -KOS_EBUSY. Check input that the SDK already

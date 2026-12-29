@@ -307,7 +307,9 @@ ZShell's ordinary external command path uses synchronous SDK execution. `bg /fs/
 
 The [policy service](../kernel/syscall/process_state.c) keeps two bytes for each slot: the latched reasons and the selection of a sleeping WAIT_MASK. Publishing a process clears both. A post sets bits and wakes the target only if it sleeps on one of them. The selected reasons are consumed and written to the saved HL before the process becomes ready, so no kernel call chain waits.
 
-A child's exit posts CHILD to its living parent in the same visit that wakes a child wait. INPUT comes from the ordinary input list and its recovery deadlines. It is never latched. Device callbacks give no credit to a masked wait, because it has no notification sequence to detect a callback that ran just before arming.
+A child's exit posts CHILD to its living parent in the same visit that wakes a child wait. That visit also posts DEATH to every slot. It is the last step of the common exit, so the resources are free by then. KILL alone posts nothing. INPUT comes from the ordinary input list and its recovery deadlines. It is never latched. Device callbacks give no credit to a masked wait, because it has no notification sequence to detect a callback that ran just before arming.
+
+A limit is stored as a 16-bit deadline against the free-running CTC2 count. A limited wait joins the ordinary input list without a route. It keeps the per-tick check active and shortens the next policy visit to at most 255 ticks. Input retries do not move it. Parking turns the deadline into the ticks left, and the end of the exclusive chain turns it back.
 
 ### Ending another program
 

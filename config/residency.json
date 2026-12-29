@@ -588,9 +588,9 @@
         "gates": [
           {"object": "view_ops", "area": "_COMMON", "site": 32, "target": "_CODE", "entry": "working", "transfer": "system", "return": "working", "identity": "cf1ecccecb9131670197d6c9d6fa86ae44bc4255c05ed8d2860d37f72be991da", "contract": "Public RST gate pivots to a common stack and selects system before the tail jump. Common return reselects working.", "stack": "common", "clobbers": "AF BC DE HL", "data": [], "select": 29},
           {"object": "entry", "area": "_COMMON", "site": 128, "target": "_CODE", "entry": "working", "transfer": "system", "return": "working", "identity": "efdd62a44a16a384def0d2cb74d31bc5955dde5dd767e6d7819bb6a1ac8c8b5b", "contract": "Syscall crossing captures the app stack, enters common, selects system and restores via the common exit.", "stack": "common", "clobbers": "syscall ABI registers", "data": [], "select": 116},
-          {"object": "irq_entry", "area": "_COMMON", "site": 113, "target": "_irq_dispatch", "entry": "working", "transfer": "system", "return": "working", "identity": "4d6d430442ba4f7cd3ed19fdab736544938f0eb872d260bcdf6fc3b4c5d7629e", "contract": "IRQ entry stores the selected bank, selects system and installs the fixed ISR stack before dispatch.", "stack": "isr_stack", "clobbers": "saved IRQ frame", "data": [], "select": 96},
+          {"object": "irq_entry", "area": "_COMMON", "site": 113, "target": "_irq_dispatch", "entry": "working", "transfer": "system", "return": "working", "identity": "a459e0cc55bfb892c08e9b654fe419757a1f5248bcfd171ccc9870df93945771", "contract": "IRQ entry stores the selected bank, selects system and installs the fixed ISR stack before dispatch.", "stack": "isr_stack", "clobbers": "saved IRQ frame", "data": [], "select": 96},
           {"object": "ipc_call", "area": "_COMMON", "site": 57, "target": "_CODE", "entry": "working", "transfer": "system", "return": "working", "identity": "5bf0382a31bfbd4e5e26baec9ef78df20456c1736be95bd94ba6f16cfbaf7419", "contract": "RST 20h channel crossing: saves the handle and IFF, moves SP to the common gate stack, selects system and continues in the fixed dispatcher; kos_call_exit reselects working before the common exit tail.", "stack": "common", "clobbers": "channel-call ABI registers", "data": [], "select": 54},
-          {"object": "irq_entry", "area": "_COMMON", "site": 250, "target": "process_switch", "entry": "working", "transfer": "system", "identity": "4d6d430442ba4f7cd3ed19fdab736544938f0eb872d260bcdf6fc3b4c5d7629e", "contract": "Acknowledge IRQ before moving to the empty gate stack. Software captures share this tail with no interrupt to acknowledge.", "stack": "common gate", "clobbers": "detached continuation", "data": [], "return": "working", "select": 96},
+          {"object": "irq_entry", "area": "_COMMON", "site": 253, "target": "process_switch", "entry": "working", "transfer": "system", "identity": "a459e0cc55bfb892c08e9b654fe419757a1f5248bcfd171ccc9870df93945771", "contract": "Acknowledge IRQ before moving to the empty gate stack. Software captures share this tail with no interrupt to acknowledge.", "stack": "common gate", "clobbers": "detached continuation", "data": [], "return": "working", "select": 96},
           {"object": "process_launch", "area": "_COMMON", "site": 113, "target": "_CODE", "entry": "system", "transfer": "system", "identity": "8bd7d2f9eb5f57c781a829922e3d4850aeb874a6668a2757e4229a601a8f850a", "contract": "Retirement enters in system context and discards the completed gate before fixed selection.", "stack": "common gate", "clobbers": "detached continuation", "data": [], "return": "system"},
           {"object": "process_launch", "area": "_COMMON", "site": 100, "target": "_process_abort",
            "entry": "working", "transfer": "system", "return": "working", "select": 97,
@@ -639,7 +639,7 @@
         ],
         "data_sites": {
           "mapping:_COMMON:0xaf": {"target": "_DATA", "context": "system", "identity": "74131ba39ea11c09346d1c120253ba8e036bff0cba8ebb92bdf42351ea275808", "contract": "System selected by gate entry before reading the running-image pointer."},
-          "irq_entry:_COMMON:0x67": {"target": "_IRQ_ISR_STACK1", "context": "system", "identity": "4d6d430442ba4f7cd3ed19fdab736544938f0eb872d260bcdf6fc3b4c5d7629e", "contract": "IRQ establishes system context before loading the fixed ISR stack."},
+          "irq_entry:_COMMON:0x67": {"target": "_IRQ_ISR_STACK1", "context": "system", "identity": "a459e0cc55bfb892c08e9b654fe419757a1f5248bcfd171ccc9870df93945771", "contract": "IRQ establishes system context before loading the fixed ISR stack."},
           "start:_COMMON:0x2f": {"target": "_kos_boot_inputs", "context": "bootstrap", "identity": "4a5da38c20986bfdb4f5cd0e93b0dcf6f64d6c4813836679ae625b60df8bd80b", "contract": "Read boot constants after establishing the shared loader home map."},
           "start:_COMMON:0x3c": {"target": "_BOOT_CONST", "context": "bootstrap", "identity": "4a5da38c20986bfdb4f5cd0e93b0dcf6f64d6c4813836679ae625b60df8bd80b", "contract": "Read boot constants after establishing the shared loader home map."},
           "start:_COMMON:0x41": {"target": "_BOOT_CONST", "context": "bootstrap", "identity": "4a5da38c20986bfdb4f5cd0e93b0dcf6f64d6c4813836679ae625b60df8bd80b", "contract": "Read boot constants after establishing the shared loader home map."}
@@ -760,7 +760,7 @@
           "ipc_call:_COMMON:0x44": {"identity": "5bf0382a31bfbd4e5e26baec9ef78df20456c1736be95bd94ba6f16cfbaf7419", "port": 32783, "operand": -2, "slots": [], "contract": "Bank select writes KOS_DAT_CONTROL mirror before OUT; both banks share the common page."},
           "event_common:_COMMON:0x7e": {"identity": "098094b1f51911763be78c6425d6205934fba3e0a11ff745228044166da04848", "port": 32783, "operand": -2, "slots": [], "contract": "Select system before reading bindings in the process page."},
           "event_common:_COMMON:0xaa": {"identity": "098094b1f51911763be78c6425d6205934fba3e0a11ff745228044166da04848", "port": 32783, "operand": -2, "slots": [], "contract": "Restore the interrupted bank before event dispatch."},
-          "irq_entry:_COMMON:0x60": {"identity": "4d6d430442ba4f7cd3ed19fdab736544938f0eb872d260bcdf6fc3b4c5d7629e", "port": 32783, "operand": -2, "slots": [], "contract": "Bank select writes KOS_DAT_CONTROL mirror before OUT; both banks share the common page."},
+          "irq_entry:_COMMON:0x60": {"identity": "a459e0cc55bfb892c08e9b654fe419757a1f5248bcfd171ccc9870df93945771", "port": 32783, "operand": -2, "slots": [], "contract": "Bank select writes KOS_DAT_CONTROL mirror before OUT; both banks share the common page."},
           "start:_COMMON:0x11": {"identity": "4a5da38c20986bfdb4f5cd0e93b0dcf6f64d6c4813836679ae625b60df8bd80b", "form": "boot-mirrored", "boot": true, "seed": "kos_boot_final_dat", "slots": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], "contract": "Stackless reset publishes both DAT banks from its linked seed table with a mirror-first slot write."},
           "start:_COMMON:0x23": {"identity": "4a5da38c20986bfdb4f5cd0e93b0dcf6f64d6c4813836679ae625b60df8bd80b", "port": 32783, "operand": -2, "slots": [], "contract": "Boot selects a bank or remaps copy/CODE windows from stable reset ROM or common CODE."},
           "start:_COMMON:0x5b": {"identity": "4a5da38c20986bfdb4f5cd0e93b0dcf6f64d6c4813836679ae625b60df8bd80b", "port": 3, "operand": -2, "slots": [3], "contract": "Boot selects a bank or remaps copy/CODE windows from stable reset ROM or common CODE."},
@@ -970,7 +970,7 @@
             "data": [],
             "select": 116
           },
-          {"object": "irq_entry", "area": "_COMMON", "site": 250, "target": "process_switch", "entry": "working", "transfer": "system", "identity": "4d6d430442ba4f7cd3ed19fdab736544938f0eb872d260bcdf6fc3b4c5d7629e", "contract": "Acknowledge IRQ before moving to the empty gate stack. Software captures share this tail with no interrupt to acknowledge.", "stack": "common gate", "clobbers": "detached continuation", "data": [], "return": "working", "select": 96},
+          {"object": "irq_entry", "area": "_COMMON", "site": 253, "target": "process_switch", "entry": "working", "transfer": "system", "identity": "a459e0cc55bfb892c08e9b654fe419757a1f5248bcfd171ccc9870df93945771", "contract": "Acknowledge IRQ before moving to the empty gate stack. Software captures share this tail with no interrupt to acknowledge.", "stack": "common gate", "clobbers": "detached continuation", "data": [], "return": "working", "select": 96},
           {
             "object": "irq_entry",
             "area": "_COMMON",
@@ -979,7 +979,7 @@
             "entry": "working",
             "transfer": "system",
             "return": "working",
-            "identity": "4d6d430442ba4f7cd3ed19fdab736544938f0eb872d260bcdf6fc3b4c5d7629e",
+            "identity": "a459e0cc55bfb892c08e9b654fe419757a1f5248bcfd171ccc9870df93945771",
             "contract": "IRQ entry stores the selected bank, selects system and installs the fixed ISR stack before dispatch.",
             "stack": "isr_stack",
             "clobbers": "saved IRQ frame",
@@ -1012,7 +1012,7 @@
           "irq_entry:_COMMON:0x67": {
             "target": "_IRQ_ISR_STACK1",
             "context": "system",
-            "identity": "4d6d430442ba4f7cd3ed19fdab736544938f0eb872d260bcdf6fc3b4c5d7629e",
+            "identity": "a459e0cc55bfb892c08e9b654fe419757a1f5248bcfd171ccc9870df93945771",
             "contract": "IRQ establishes system context before loading the fixed ISR stack."
           }
         },
@@ -1313,7 +1313,7 @@
             "contract": "Bank select writes KOS_DAT_CONTROL mirror before OUT; both banks share the common page."
           },
           "irq_entry:_COMMON:0x60": {
-            "identity": "4d6d430442ba4f7cd3ed19fdab736544938f0eb872d260bcdf6fc3b4c5d7629e",
+            "identity": "a459e0cc55bfb892c08e9b654fe419757a1f5248bcfd171ccc9870df93945771",
             "port": 32783,
             "operand": -2,
             "slots": [],

@@ -16,7 +16,6 @@
 
 extern void kos_map_data5(uint8_t page);
 extern uint8_t sr_home[4];
-extern volatile uint8_t process_clock;
 extern uint8_t kos_proc_page0;
 extern uint16_t kos_proc_entry, kos_proc_stack_top;
 
@@ -134,7 +133,8 @@ int process_init(void)
 	/* Phase 3: restore metadata and start with no active session. */
 	kos_map_data6(old);
 	process_running_pid = PROCESS_NO_PROCESS;
-	process_clock = process_forced = process_due = process_input = process_peers = 0;
+	process_clock = 0;
+	process_forced = process_due = process_input = process_peers = 0;
 	return 0;
 }
 

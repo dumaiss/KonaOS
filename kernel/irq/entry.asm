@@ -325,8 +325,9 @@ irq_save_regs:
 	ld	a,(_irq_active_source)
 	cp	#2
 	jr	nz,irq_check
-	ld	hl,#_process_clock
-	inc	(hl)
+	ld	hl,(_process_clock)
+	inc	hl
+	ld	(_process_clock),hl
 	; Age saturates so a long kernel visit cannot wrap past a retry.
 	ld	a,(_process_input)
 	or	a
@@ -588,7 +589,7 @@ process_boundary::
 	jp	irq_save_regs
 
 	.area _COMMON_DATA
-_process_clock::	.ds	1
+_process_clock::	.ds	2
 process_ticks::	.ds	1
 _process_due::	.ds	1
 _process_forced::	.ds	1

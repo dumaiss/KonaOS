@@ -29,6 +29,9 @@ static uint8_t turns, exclusive, live;
  * INPUT is a level and never latched. Publication clears both. Global
  * only for the map. */
 uint8_t ev_pending[PROCESS_TABLE_SIZE], ev_wait_mask[PROCESS_TABLE_SIZE];
+/* Valid while the stored selection has TIMEOUT: a process_clock value on
+ * the active list, the ticks still to wait on the parked one. */
+uint16_t ev_deadline[PROCESS_TABLE_SIZE];
 static char spelling[KOS_PATH_MAX];
 extern uint8_t kos_gate_saved_iff;
 
@@ -81,11 +84,21 @@ static uint8_t take(uint8_t pid, uint8_t mask, uint8_t input)
 	return bits | (input & mask);
 }
 
-/** Complete a sleeping WAIT_MASK in its saved HL before it becomes ready. */
+/** Ticks left of an active limit, zero once it has passed. */
+static uint16_t remaining(uint8_t pid)
+{
+	uint16_t left = ev_deadline[pid] - process_clock;
+	return left > KOS_TICKS_MAX ? 0 : left;
+}
+
+/** Complete a sleeping WAIT_MASK in its saved HL before it becomes ready.
+ * A limit that passed at the same time is reported with the other reasons. */
 static void complete(uint8_t pid, uint8_t input)
 {
 	struct process *p = &PROCESS(pid);
 	if (p->wait != KOS_WAIT_MASK) return;
+	if ((ev_wait_mask[pid] & KOS_EV_TIMEOUT) && eligible(p) && !remaining(pid))
+		input |= KOS_EV_TIMEOUT;
 	p->regs[12] = take(pid, ev_wait_mask[pid], input);
 	p->regs[13] = 0;
 	ev_wait_mask[pid] = 0;
@@ -175,19 +188,29 @@ static void input_tick(uint8_t hints)
 		struct process *p = &PROCESS(pid);
 		uint8_t retry = (uint8_t)p->retry;
 		uint8_t route = p->target, source = input_source(route, available, hints);
+		uint8_t timed = p->wait == KOS_WAIT_MASK && (ev_wait_mask[pid] & KOS_EV_TIMEOUT);
+		uint16_t left = timed ? remaining(pid) : 0;
 		next = p->next;
 		/* Phase 2. Retire eligibility before publishing a runnable owner.
 		 * Pending posts survive parking. Mere misses never satisfy WAIT. */
-		if (source || (route && retry <= elapsed &&
+		uint8_t input = source || (route && retry <= elapsed &&
 		    (!(route & INPUT_MOUSE) || input_legacy || input_delay ||
-		     input_visited || (hints & INPUT_SHORT))) ||
-		    (credited(p) && subscriptions(pid, 1))) {
+		     input_visited || (hints & INPUT_SHORT)));
+		if (input || (timed && !left) || (credited(p) && subscriptions(pid, 1))) {
 			available &= ~source;
 			if (p->bindings_used) subscriptions(pid, 0);
 			unlink(INPUT, pid);
-			complete(pid, KOS_EV_INPUT);
+			complete(pid, input);
 			ready(pid);
-		} else if (route) {
+			continue;
+		}
+		/* A limit has no route. It keeps the tick checked and may need
+		 * several visits, since the age holds at most 255 ticks. */
+		if (timed) {
+			if (left < limit) limit = left;
+			routes |= INPUT_RETRY;
+		}
+		if (route) {
 			/* An empty, healthy POINTER expiry needs only the existing
 			 * mask reconciliation. Leave this subscription published
 			 * until the detached service rechecks causes and posts. */
@@ -253,8 +276,11 @@ static void move_queues(uint8_t dst, uint8_t src)
 	/* Physical repair survives either transfer, independent of owner. */
 	if (process_input) input_tick(0);
 	if (src == READY) {
-		for (i = queues[INPUT].head; i != NONE; i = PROCESS(i).next)
+		for (i = queues[INPUT].head; i != NONE; i = PROCESS(i).next) {
 			if (PROCESS(i).bindings_used) subscriptions(i, 0);
+			/* Time stands still for a parked limit too. */
+			ev_deadline[i] -= process_clock;
+		}
 	}
 	for (i = 0; i < 2u; ++i)
 		transfer(&queues[dst+i], &queues[src+i]);
@@ -266,7 +292,10 @@ static void move_queues(uint8_t dst, uint8_t src)
 	if (input_delay || (src == PARKED && queues[INPUT].head != NONE)) {
 		uint8_t routes = 0;
 		for (i = queues[INPUT].head; i != NONE; i = PROCESS(i).next)
+{
 			routes |= PROCESS(i).target;
+			if (src == PARKED) ev_deadline[i] += process_clock;
+		}
 		input_tick(routes ? input_sample(routes) : 0);
 	}
 	irq_arch_unlock(token);
@@ -436,10 +465,19 @@ static int finish(uint8_t pid)
 	}
 	/* Phase 3: caller saves precede any child execution. Patch the saved
 	 * result before callback delivery or direct restoration. */
-	if (parent < PROCESS_TABLE_SIZE && PROCESS(parent).generation == p->parent_gen) {
+	if (parent < PROCESS_TABLE_SIZE && PROCESS(parent).generation != p->parent_gen)
+		parent = NONE;
+	/* Every process learns of every end, and a parent of both reasons at
+	 * once. This serialized visit completes before anyone can test the
+	 * identity. */
+	for (i = 0; i < PROCESS_TABLE_SIZE; ++i) {
+		uint8_t bits = i == parent ? KOS_EV_DEATH | KOS_EV_CHILD : KOS_EV_DEATH;
+		ev_pending[i] |= bits;
+		if (ev_wait_mask[i] & bits) post(i, bits);
+	}
+	if (parent != NONE) {
 		struct process *owner = &PROCESS(parent);
 		signal_process(parent);
-		post(parent, KOS_EV_CHILD);
 		if (owner->state == PROCESS_WAITING && owner->wait == KOS_WAIT_CHILD &&
 		    owner->target == pid && owner->target_gen == p->generation) {
 			if (p->load_failed) wait_load_error(owner);
@@ -485,9 +523,8 @@ static int mask_request(const struct kos_wait_mask_args *a)
 	if (!kos_syscall_block_ok((uint16_t)a, sizeof(*a)) || a->reserved ||
 	    (mask & KOS_EV_TIMEOUT) || (a->flags & ~KOS_WAIT_WITH_POINTER) ||
 	    (!(mask & KOS_EV_INPUT) && (a->flags || tag)) ||
-	    (!mask && a->ticks == KOS_FOREVER)) return -KOS_EINVAL;
-	if (a->ticks != KOS_POLL && a->ticks != KOS_FOREVER)
-		return a->ticks < 0x8000u ? -KOS_ENOTSUP : -KOS_EINVAL;
+	    (!mask && a->ticks == KOS_FOREVER) ||
+	    (a->ticks > KOS_TICKS_MAX && a->ticks != KOS_FOREVER)) return -KOS_EINVAL;
 	p->target = 0;
 	/* Phase 2. The same admission rules as the token waits. */
 	if (mask & KOS_EV_INPUT) {
@@ -541,7 +578,12 @@ static int wait_request(uint16_t block)
 		int rc = mask_request(m);
 		if (rc < 0) return rc;
 		if (!rc && m->ticks) {
-			ev_wait_mask[process_running_pid] = m->mask;
+			pid = m->mask;
+			if (m->ticks != KOS_FOREVER) {
+				pid |= KOS_EV_TIMEOUT;
+				ev_deadline[process_running_pid] = process_clock + m->ticks;
+			}
+			ev_wait_mask[process_running_pid] = pid;
 			goto arm;
 		}
 		result = rc;
@@ -569,9 +611,16 @@ static int wait_request(uint16_t block)
 	} else {
 		/* Phase 2: validate full identity and parent before consuming. */
 		if ((op > KOS_WAIT_POLL && op != KOS_WAIT_NOTIFY && op != KOS_WAIT_KILL &&
-		     op != KOS_WAIT_NOTIFY_MASK) ||
+		     op != KOS_WAIT_NOTIFY_MASK && op != KOS_WAIT_ALIVE) ||
 		    pid >= PROCESS_TABLE_SIZE) return -KOS_EINVAL;
 		c = &PROCESS(pid);
+		if (op == KOS_WAIT_ALIVE) {
+			/* Loading and held programs have not ended. */
+			result = c->state && c->state != PROCESS_PREPARED &&
+				c->state != PROCESS_DONE && c->generation == a->id.generation;
+			kos_syscall_success(result);
+			return 0;
+		}
 		if (!c->state || c->state == PROCESS_PREPARED ||
 		    c->generation != a->id.generation) return -KOS_ESTALE;
 		if (op == KOS_WAIT_NOTIFY) {
@@ -632,7 +681,7 @@ arm:
 static void detach_wait(uint8_t pid)
 {
 	struct process *p = &PROCESS(pid);
-	uint8_t hint, retry;
+	uint8_t hint, retry, timed;
 	/* Phase 1. The original INPUT and SIGNAL rules include enabled
 	 * pending events at detach, with no off-CPU subscription credit.
 	 * A masked wait leaves such an event for its next return. */
@@ -644,12 +693,20 @@ static void detach_wait(uint8_t pid)
 	if (p->wait == KOS_WAIT_SIGNAL) return;
 	if (credited(p)) subscriptions(pid, 1);
 	append(INPUT, pid);
-	if (!p->target) return;
+	timed = p->wait == KOS_WAIT_MASK && (ev_wait_mask[pid] & KOS_EV_TIMEOUT);
+	if (!p->target && !timed) return;
 	/* Phase 2. An existing epoch is below the first deadline after the
 	 * safe-boundary probe. The first owner starts a new epoch. */
 	if (!process_input) {
 		process_age = 0;
 		process_limit = 255;
+	}
+	if (timed) {
+		/* An age beyond the byte only brings the first check forward. */
+		uint16_t left = remaining(pid) + process_age;
+		process_input |= INPUT_RETRY;
+		if (left < process_limit) process_limit = left;
+		if (!p->target) return;
 	}
 	process_input |= p->target;
 	hint = input_sample(process_input);

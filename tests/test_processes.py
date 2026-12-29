@@ -1128,7 +1128,7 @@ class TestScheduling(ViewCase):
                 (self.any_block(0x10, flags=1), EINVAL), (self.any_block(0x10, tag=5), EINVAL),
                 (self.any_block(1, flags=2), EINVAL), (self.any_block(1, reserved=256), EINVAL),
                 (self.any_block(1, tag=33), EINVAL), (self.any_block(1, flags=1), EINVAL),
-                (self.any_block(0x10, 1), ENOTSUP), (self.any_block(0x10, 0x7fff), ENOTSUP),
+                (b"\x20" + token[1:] + b"\x0e", EINVAL),
                 (self.any_block(0x10, 0x8000), EINVAL), (self.any_block(0x10, 0xfffe), EINVAL),
                 (token + b"\x0f\0", EINVAL), (token + b"\x0f\x18", EINVAL),
                 (token[:1] + b"\x07" + token[2:] + b"\x0f\x10", ESTALE),
@@ -1276,6 +1276,189 @@ class TestScheduling(ViewCase):
                 self.assertEqual((self.pending(z, 1), self.pending(z, 1, "_ev_wait_mask")),
                                  (0, 0))
                 self.fails(z, WAIT, token + b"\x0f\x10", ESTALE)
+
+    def alive(self, z, token):
+        return self.ok(z, WAIT, token + b"\x0e")
+
+    def test_alive_and_death(self):
+        z = self.boot()
+        owners = self.owners(z)
+        watcher = self.start_job(z)
+        self.assertEqual(self.turn(z), 1)
+        self.sleep_any(z, 4)
+        client = self.start_job(z)
+        self.assertEqual((self.alive(z, client), self.alive(z, watcher)), (1, 1))
+        self.assertEqual(self.alive(z, client[:1] + b"\x77" + client[2:]), 0)
+        self.ok(z, WAIT, client + KILL)
+        # Marked is not ended: it still owns its resources.
+        self.assertEqual((self.alive(z, client), self.states(z)[1]), (1, 4))
+        while self.running(z) != 1:
+            self.turn(z)
+        self.assertEqual((z.f & 1, z.hl), (0, 4))
+        self.assertEqual(self.states(z)[2], 5)      # status not collected yet
+        self.assertEqual(self.alive(z, client), 0)
+        self.sleep_any(z, 4)
+        self.assertEqual(self.ok(z, WAIT, client + b"\1"), KILLED)
+        self.assertEqual(self.states(z)[1], 4)      # collecting is no second end
+        # The next program in the same slot is another one, without old mail.
+        again = self.start_job(z)
+        self.assertEqual(again[0], client[0])
+        self.assertEqual((self.alive(z, client), self.alive(z, again)), (0, 1))
+        self.assertEqual(self.pending(z, again[0]), 0)
+        self.ok(z, WAIT, again + KILL)
+        self.ok(z, WAIT, watcher + KILL)
+        while self.states(z)[1] != 5 or self.states(z)[2] != 5:
+            self.turn(z)
+        while self.running(z):
+            self.turn(z)
+        self.assertEqual(self.ok(z, WAIT, self.any_block(6, 0)), 6)
+        self.ok(z, WAIT, again + b"\1")
+        self.ok(z, WAIT, watcher + b"\1")
+        self.assertEqual(self.owners(z), owners)
+
+    def test_death_reaches_parent_with_child_and_parked(self):
+        z = self.boot()
+        token = self.start_job(z)
+        self.sleep_any(z, 6)
+        self.exit(z, 9)
+        self.assertEqual((self.running(z), z.hl), (0, 6))
+        self.assertEqual(self.ok(z, WAIT, token + b"\1"), 9)
+        watcher = self.start_job(z)
+        self.assertEqual(self.turn(z), 1)
+        self.sleep_any(z, 4)
+        self.start_job(z, 4)
+        self.assertEqual(self.running(z), 2)
+        self.exit(z, 0)
+        while self.running(z) != 1:
+            self.turn(z)
+        self.assertEqual(z.hl, 4)
+
+    def clock(self, z, value=None):
+        at = kphys(self.sym("_process_clock"))
+        if value is not None:
+            z.phys[at:at + 2] = le16(value)
+        return int.from_bytes(z.phys[at:at + 2], "little")
+
+    def test_limits_end_on_their_tick(self):
+        for start in (0, 0xff80, 0x7ff0):
+            for limit in (1, 2, 64, 255, 256, 300, 700):
+                for selected in (0, 0x11):
+                    with self.subTest(start=start, limit=limit, selected=selected):
+                        z = self.boot()
+                        token = self.start_job(z)
+                        self.assertEqual(self.turn(z), 1)
+                        self.clock(z, start)
+                        self.sleep_any(z, selected & 0xf0, ticks=limit)
+                        armed = self.clock(z)
+                        for i in range(limit - 1):
+                            self.tick(z)
+                        self.assertEqual(self.states(z)[1], 4)
+                        if selected:
+                            self.mail(z, token, 0x20)       # not selected
+                            self.assertEqual(self.states(z)[1], 4)
+                        self.tick(z)
+                        self.assertEqual((self.clock(z) - armed) & 0xffff, limit)
+                        self.assertIn(self.states(z)[1], (1, 3))
+                        self.assertEqual(self.kbytes(z, "_process_input", 1), b"\0")
+                        while self.running(z) != 1:
+                            self.turn(z)
+                        self.assertEqual((z.f & 1, z.hl), (0, 8))
+
+    def test_limit_beside_mail_input_and_other_limits(self):
+        z = self.boot()
+        a, b = self.start_job(z), self.start_job(z)
+        self.assertEqual(self.turn(z), 1)
+        self.sleep_any(z, 0x10, ticks=40)
+        while self.running(z) != 2:
+            self.turn(z)
+        self.sleep_any(z, 0x10, ticks=0x7fff)
+        self.assertEqual(self.running(z), 0)
+        self.mail(z, a, 0x10)
+        self.assertEqual(self.states(z)[1:3], bytes([3, 4]))
+        while self.running(z) != 1:
+            self.turn(z)
+        self.assertEqual(z.hl, 0x10)                # in time, no TIMEOUT
+        self.sleep_any(z, 0x10, ticks=0xffff)       # the old limit is gone
+        for _ in range(600):
+            self.tick(z)
+        self.assertEqual(self.states(z)[1:3], bytes([4, 4]))
+        # The recovery deadline of a keyboard wait leaves the limit alone.
+        self.mail(z, a, 0x10)
+        while self.running(z) != 1:
+            self.turn(z)
+        self.wait_route(z, 1, 2, 4)
+        self.sleep_any(z, 1, ticks=30)
+        for _ in range(29):
+            self.tick(z)
+        self.assertEqual(self.states(z)[1], 4)
+        self.tick(z)
+        while self.running(z) != 1:
+            self.turn(z)
+        self.assertEqual(z.hl, 8)
+        self.sleep_any(z, 1, ticks=64)              # both on the same tick
+        for _ in range(64):
+            self.tick(z)
+        while self.running(z) != 1:
+            self.turn(z)
+        self.assertEqual(z.hl, 9)
+
+    def test_longest_limit_and_mail_after_a_late_tick(self):
+        z = self.boot()
+        token = self.start_job(z)
+        self.assertEqual(self.turn(z), 1)
+        self.sleep_any(z, 0x10, ticks=0x7fff)
+        armed = self.clock(z)
+        # Skip whole ticks as a long kernel visit would saturate the age.
+        for passed in (300, 0x4000, 0x7ffd):
+            self.clock(z, armed + passed & 0xffff)
+            z.phys[kphys(self.sym("_process_age"))] = 255
+            self.tick(z)
+            self.assertEqual(self.states(z)[1], 4, passed)
+        # The limit passes unnoticed until the mail: both are reported.
+        self.clock(z, armed + 0x7fff & 0xffff)
+        self.mail(z, token, 0x10)
+        while self.running(z) != 1:
+            self.turn(z)
+        self.assertEqual(z.hl, 0x18)
+
+    def test_parked_limit_stands_still(self):
+        for mailed in (False, True):
+            with self.subTest(mailed=mailed):
+                z = self.boot()
+                token = self.start_job(z)
+                self.assertEqual(self.turn(z), 1)
+                self.sleep_any(z, 0x10, ticks=50)
+                for _ in range(20):
+                    self.tick(z)
+                self.start_job(z, 4)
+                self.assertEqual(self.running(z), 2)
+                for _ in range(200):
+                    self.tick(z)
+                self.clock(z, self.clock(z) + 0x9000 & 0xffff)   # an hour of play
+                if mailed:
+                    self.mail(z, token, 0x10)
+                self.assertEqual(self.states(z)[1], 3 if mailed else 4)
+                self.exit(z, 0)
+                if not mailed:
+                    # The start and exit calls themselves hold back no tick here.
+                    for _ in range(29):
+                        self.tick(z)
+                    self.assertEqual(self.states(z)[1], 4)
+                    self.tick(z)
+                while self.running(z) != 1:
+                    self.turn(z)
+                self.assertEqual(z.hl, 0x10 if mailed else 8)
+
+    def test_kill_ends_a_limit(self):
+        z = self.boot()
+        owners = self.owners(z)
+        token = self.start_job(z)
+        self.assertEqual(self.turn(z), 1)
+        self.sleep_any(z, 0, ticks=500)
+        self.assertNotEqual(self.kbytes(z, "_process_input", 1), b"\0")
+        self.ok(z, WAIT, token + KILL)
+        self.assertEqual(self.kbytes(z, "_process_input", 1), b"\0")
+        self.killed(z, token, owners)
 
     def post_at_wait(self, z, block, owner, context):
         self.call(z, WAIT, block, stops=("_kos_syscall_success",))
@@ -1714,7 +1897,7 @@ class TestScheduling(ViewCase):
             self.assertEqual(self.tick(z), 2)
             self.assertEqual(self.states(z)[:3], bytes([4, 4, 1]))
         self.assertEqual(self.tick(z), 1)
-        self.assertEqual(self.kbytes(z, "_process_clock", 1), bytes([1]))
+        self.assertEqual(self.kbytes(z, "_process_clock", 2), bytes([1, 1]))
         self.assertEqual(self.kbytes(z, "_process_limit", 1), bytes([60]))
         self.assertEqual(self.states(z)[:3], bytes([4, 1, 3]))
 

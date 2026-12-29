@@ -325,6 +325,8 @@ Use [kos_start, kos_wait and kos_process_event](../user/sdk/include/kos/process.
 
 Put the message in [shared memory](../user/sdk/include/kos/xmem.h) and use `kos_notify` to tell the other program to look. Get your own identity with `kos_self` and publish it in the shared page. The receiver sleeps in `kos_wait_any`, which can also select input and ended children. Bits do not count: drain the whole queue before sleeping again. Publish the queue position last, then notify.
 
+A server that keeps something for its clients selects `KOS_EV_DEATH` too and then asks `kos_alive` about each registered client. This also covers a client that was killed, and it need not be a child. Register a client first and check `kos_alive` afterwards, so that an end in between is not missed. For a limit, pass 1 to `KOS_TICKS_MAX` ticks of 6.4 ms and expect `KOS_EV_TIMEOUT`.
+
 ### Wait for work without polling
 
 Use a local [wait token](../user/sdk/include/kos/process.h) in the main flow of a foreground or background job. Observe first, test application state and pass that **same** token when arming. For example, a program with a subscribed timer and a callback that sets a volatile byte can use the following loop, even without standard channels.

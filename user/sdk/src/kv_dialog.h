@@ -29,6 +29,9 @@ int kv_d_open(const char *title, uint16_t width, uint16_t height, uint8_t flags,
 int kv_d_event(uint16_t window, const struct kv_packet *e);
 /** Wait for an answer. */
 int kv_d_wait(uint16_t window);
+/** The next alert offers Cancel first, because the other answer destroys
+ * something. */
+extern uint8_t kv_d_careful;
 /** Called for NEED_ROWS of the dialog itself. */
 extern void (*kv_d_rows)(const struct kv_packet *e);
 #endif

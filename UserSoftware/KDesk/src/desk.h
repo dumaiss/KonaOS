@@ -225,17 +225,29 @@ uint8_t widget_default(uint8_t i);
 extern uint8_t pressed_window,pressed;
 void widget_press(uint8_t i, uint8_t n, uint8_t down);
 
-/* --- more.c: use of the other widgets ------------------------------------- */
+/* --- more.c and use.c: use of the other widgets --------------------------- */
 
 /** Return zero if the widget has no use for the key. */
 uint8_t more_key(uint8_t i, uint8_t n, int key);
 void more_press(uint8_t i, uint8_t n, int x, int y);
+/** The same for all but fields. */
+uint8_t use_key(uint8_t i, uint8_t n, int key);
+void use_press(uint8_t i, uint8_t n, int x, int y);
+/** This item of a cycle has been chosen. */
+void use_item(uint8_t i, uint8_t n, uint8_t item);
+/** Open the items of a cycle as a menu. popup_due holds the window plus one
+ * until the loop can do it. */
+extern uint8_t popup_due,popup_widget;
+void menu_popup(void);
 
 /** Select a row, or KV_NO_ROW. show scrolls until it is visible. Return one
  * if the selection has changed. */
 uint8_t list_select(uint8_t i, uint8_t n, uint16_t row, uint8_t show);
-/** The first visible row becomes pos, or the nearest one possible. */
-void list_scroll(uint8_t i, uint8_t n, int32_t pos);
+/** The first visible row, or the value of a scrollbar, becomes pos or the
+ * nearest one possible. Return one if it has changed. */
+uint8_t list_scroll(uint8_t i, uint8_t n, int32_t pos);
+/** Move the cursor of a grid. show scrolls until it is visible. */
+void grid_move(uint8_t i, uint8_t n, uint16_t column, uint16_t line, uint8_t show);
 void list_forget(uint8_t i, uint8_t n, uint16_t from);
 /** The window has another size. Fill the lists up to their ends. */
 void list_resized(uint8_t i);
@@ -247,18 +259,21 @@ uint8_t list_need(uint8_t i, uint8_t *id, uint16_t *first);
 void list_asked(void);
 
 /** Parts of a list under the pointer. */
-enum { LIST_NOTHING, LIST_ROW, LIST_UP, LIST_DOWN, LIST_ABOVE, LIST_BELOW, LIST_THUMB };
+enum { LIST_NOTHING, LIST_ROW, LIST_UP, LIST_DOWN, LIST_ABOVE, LIST_BELOW, LIST_THUMB, LIST_CELLS };
 struct list_hit {
-    uint8_t part,whole;
-    uint16_t row;   /* of LIST_ROW */
+    uint8_t part;
+    uint16_t whole; /* rows of a page */
+    uint16_t row,column; /* of LIST_ROW. LIST_CELLS: the nearest of a grid */
     uint16_t pos,count,selected;
     int grab;       /* pointer below the top of the thumb */
 };
 void list_hit(uint8_t i, uint8_t n, int x, int y, struct list_hit *h);
+/** The same, always as a place in the grid. It may be a line above or below. */
+void grid_hit(uint8_t i, uint8_t n, int x, int y, struct list_hit *h);
 /** Show the thumb elsewhere while it is dragged. Return its position. */
-uint16_t list_drag(uint8_t i, uint8_t n, int top);
+uint16_t list_drag(uint8_t i, uint8_t n, int x, int y, int grab);
 
-/* --- check.c -------------------------------------------------------------- */
+/* --- check.c and update.c -------------------------------------------------------------- */
 
 /** One copy of what a program has sent, so it cannot change any more. */
 extern uint8_t block[KV_BLOCK_BYTES];
@@ -266,6 +281,7 @@ extern uint16_t result_value;
 uint8_t check_widgets(uint8_t i, uint16_t length, uint8_t count);
 uint8_t check_update(uint8_t i, const struct kv_packet *p);
 uint8_t check_text(uint8_t i, uint8_t id, uint16_t length);
+uint8_t check_cursor(uint8_t i, const struct kv_packet *p);
 uint8_t check_rows(uint8_t i, uint8_t id, uint8_t rows, uint16_t first, uint16_t length);
 uint8_t check_menus(uint8_t i, uint16_t length);
 uint8_t check_item(uint8_t i, uint16_t command, uint8_t flags);

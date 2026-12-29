@@ -1,12 +1,13 @@
 /** The menu bar and its menus. A menu is not stored as a whole: entry()
  * makes one line of it at a time, from tables, names or window titles. */
-#include "desk.h"
+#include "widgets.h"
 #include "kos/keyboard.h"
 
 /** Cup, menus of the front window, Window. APPS opens beside the cup. */
 #define HEADS (KV_MENUS_EACH+2u)
 #define CUP 0
 #define APPS HEADS
+#define ITEMS (HEADS+1u) /* of a cycle, not in the bar */
 struct head {
     int x;
     uint8_t span;
@@ -26,6 +27,8 @@ static struct {
 static uint8_t kind[LINES]; /* 0 rule, 1 usable, 2 gray */
 static uint8_t open_head,lines,row; /* open_head is NONE without a menu */
 static uint8_t held;
+static uint8_t armed,lit; /* of the panel */
+extern struct ui_event e;
 uint8_t menu_suppress;
 static struct ui_rect box;
 static struct ui_rect under; /* the cup menu below APPS */
@@ -136,6 +139,24 @@ uint16_t menu_key(int key)
     return found;
 }
 
+uint8_t popup_due,popup_widget;
+static uint8_t popup_window;
+
+/** An item of the cycle. Its command is only a number. */
+static uint8_t item_line(uint8_t i)
+{
+    uint8_t ok;
+    if (page_map(popup_window)) return 0;
+    aim(popup_window,popup_widget);
+    ok=i<what->count;
+    if (ok) {
+        line(label(i),i+1,0);
+        if (i==what->pos) it.flags=KV_MARKED;
+    }
+    page_unmap();
+    return ok;
+}
+
 /** Make line i of a menu in it. Return zero after the last one. */
 static uint8_t entry(uint8_t head, uint8_t i)
 {
@@ -150,6 +171,7 @@ static uint8_t entry(uint8_t head, uint8_t i)
         }
         return i<6;
     }
+    if (head==ITEMS) return item_line(i);
     if (head==last) return window_line(i);
     if (head!=APPS) return program_line(head-1,i);
     if (i>=programs+2) return 0;
@@ -329,6 +351,15 @@ static void popup(uint8_t head)
         box.left=under.right;
         box.top+=10;
         if (box.top+h>UI_HEIGHT) box.top=UI_HEIGHT-h;
+    } else if (head==ITEMS) {
+        /* Below the cycle, above it, or where there is room. here is still
+         * that of the last item_line. */
+        if (w<here.r.right-here.r.left) w=here.r.right-here.r.left;
+        box.left=here.r.left<0 ? 0 : here.r.left;
+        if (box.left+w>UI_WIDTH) box.left=UI_WIDTH-w;
+        box.top=here.r.bottom-1;
+        if (box.top+h>UI_HEIGHT) box.top=here.r.top+1-h;
+        if (box.top<0) box.top=UI_HEIGHT-h;
     } else {
         box.left=heads[head].x;
         if (box.left+w>UI_WIDTH) box.left=UI_WIDTH-w;
@@ -361,7 +392,7 @@ static void leave_apps(void)
 static void put_away(void)
 {
     if (open_head==APPS) leave_apps();
-    head_invert();
+    if (open_head!=ITEMS) head_invert();
     restore();
     open_head=NONE;
     held=0;
@@ -370,6 +401,11 @@ static void put_away(void)
 static uint16_t finish(uint8_t i)
 {
     uint16_t command=MENU_CONSUMED;
+    if (open_head==ITEMS) {
+        put_away();
+        if (i!=NONE) use_item(popup_window,popup_widget,i);
+        return command;
+    }
     if (i!=NONE && entry(open_head,i)) command=it.command;
     put_away();
     return command;
@@ -397,10 +433,25 @@ static void step(uint8_t up)
     }
 }
 
+void menu_popup(void)
+{
+    popup_window=popup_due-1;
+    popup_due=0;
+    clip=&screen;
+    popup(ITEMS);
+    held=e.buttons & MOUSE_LEFT;
+    if (!page_map(popup_window)) {
+        aim(popup_window,popup_widget);
+        lit=what->pos;
+        page_unmap();
+        choose(lit);
+    }
+}
+
 static uint8_t head_at(int x, int y)
 {
     uint8_t i;
-    if (y<10)
+    if (y<10 && open_head!=ITEMS)
         for (i=0; i<=last; ++i)
             if (x>=heads[i].x && x<heads[i].x+heads[i].span) return i;
     return NONE;
@@ -450,6 +501,7 @@ uint16_t menu_event(const struct ui_event *e)
             if (row!=1 || open_head!=CUP) return row==NONE ? MENU_CONSUMED : finish(row);
             popup(APPS);
         }
+        else if (open_head==ITEMS && (key==KEY_LEFT || key==KEY_RIGHT)) return MENU_CONSUMED;
         else if (key==KEY_LEFT) {
             if (open_head==APPS) {
                 leave_apps();
@@ -508,14 +560,16 @@ uint16_t menu_event(const struct ui_event *e)
         menu_suppress=e->buttons;
         return finish(NONE);
     }
-    if (held && !down) return finish(i);
+    if (held && !down) {
+        /* Released where it was opened: the items stay. */
+        if (i!=NONE || open_head!=ITEMS) return finish(i);
+        held=0;
+    }
     choose(i);
     return MENU_CONSUMED;
 }
 
 /* --- The desktop's own panel ------------------------------------------------ */
-
-static uint8_t armed,lit;
 
 static void panel_button(void)
 {

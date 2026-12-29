@@ -185,6 +185,8 @@ OWNER_FILES = (
     "user/sdk/src/klibc/sdcc_arith.c",
     "user/sdk/src/klibc/sdcc_arith_signed.c",
     "user/sdk/src/klibc/sdcc_arith16.asm",
+    "user/sdk/src/klibc/sdcc_arith8.asm",
+    "user/sdk/src/klibc/sdcc_arith8_signed.asm",
     "user/sdk/src/klibc/div_zero.asm",
     "user/sdk/src/klibc/divmod.asm",
     "user/sdk/src/klibc/mul.asm",

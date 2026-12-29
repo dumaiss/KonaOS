@@ -62,7 +62,7 @@ $(EXE_RUNTIME): $(KOS_SDK_SRC)/runtime.asm
 	@mkdir -p $(dir $@)
 	$(SDASZ80) $(EXE_ASFLAGS) -o $@ $<
 
-KOS_SDK_C_SRC := args.c fs.c fs_ns.c truncate.c ipc.c exec.c jobs.c start_extent.c kill.c self.c alive.c notify_mask.c wait_any.c kv_state.c kv_connect.c kv_call.c kv_wait.c kv_window.c kv_widget.c kv_menu.c kv_dialog.c kv_alert.c kv_prompt.c kv_choice.c kv_progress.c waits.c exec_extent.c exec_origin.c console_io.c console_line.c key_state.c key.c key_get.c keyboard.c exit_flush.c \
+KOS_SDK_C_SRC := args.c fs.c fs_ns.c truncate.c ipc.c exec.c jobs.c start_extent.c kill.c self.c alive.c notify_mask.c wait_any.c kv_state.c kv_connect.c kv_call.c kv_wait.c kv_window.c kv_widget.c kv_menu.c kv_dialog.c kv_alert.c kv_prompt.c kv_choice.c kv_file.c kv_progress.c waits.c exec_extent.c exec_origin.c console_io.c console_line.c key_state.c key.c key_get.c keyboard.c exit_flush.c \
     xmem.c shm.c personality.c seg.c xload.c event.c rt.c \
     console_proto.c con_route.c con_input.c con_window.c con_lifetime.c con_launch.c con_draw.c console_render.c console_info.c timer.c mouse.c firmware.c sound.c serial.c joy.c joy_decode.c idle.c idle_input.c stream.c \
     stdio.c fread.c fwrite.c fseek.c feof.c \
@@ -75,7 +75,7 @@ KOS_SDK_ASM_SRC := gate.asm ipcgate.asm diaggate.asm nsgate.asm \
     vcall.asm segstart.asm viewgate.asm bcall.asm sdcc_calls.asm event_entry.asm sound_out.asm serial_io.asm joy_read.asm idle_halt.asm \
     klibc/strlen.asm klibc/strcmp.asm klibc/strncmp.asm klibc/strchr.asm \
     klibc/memcpy.asm klibc/memmove.asm klibc/memset.asm klibc/memcmp.asm \
-    klibc/divmod.asm klibc/sdcc_arith16.asm klibc/div_zero.asm klibc/mul.asm \
+    klibc/divmod.asm klibc/sdcc_arith16.asm klibc/sdcc_arith8.asm klibc/sdcc_arith8_signed.asm klibc/div_zero.asm klibc/mul.asm \
     klibc/sdcc_arith_entries.asm klibc/sdcc_arith_signed_entries.asm
 
 KOS_SDK_C_OBJS   := $(addprefix $(EXE_SDK_BUILD)/,$(patsubst %.c,%.rel,$(KOS_SDK_C_SRC)))

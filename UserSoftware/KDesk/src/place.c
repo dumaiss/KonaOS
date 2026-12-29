@@ -82,26 +82,37 @@ uint8_t *row_at(const struct list_state *s, uint16_t row)
     return (uint8_t *)records+s->at+(uint8_t)(row%s->rows)*(uint16_t)(s->cols+1);
 }
 
-/** The scrollbar takes ten pixels, its right line is the frame. */
+/** The scrollbar takes ten pixels, its right line is the frame. A picture has
+ * none. */
 void list_measure(uint8_t n, const struct ui_rect *r, struct list_place *l)
 {
     const struct kv_widget *w=records+n;
     uint8_t border=(w->flags & KV_BORDER)!=0;
     int rows,cols;
     l->font=w->flags & KV_SMALL ? GFX_FONT_4X6 : GFX_FONT_6X8;
-    l->height=w->flags & KV_SMALL ? 8 : 10;
+    l->height=w->flags & KV_SMALL || w->kind==KV_GRID ? 8 : 10;
     l->r.left=r->left+(border<<1);
     l->r.top=r->top+border;
     l->r.right=r->right-10;
     l->r.bottom=r->bottom-border;
     l->text=l->r.left+2;
+    if (w->kind==KV_IMAGE) {
+        l->height=1;
+        l->text=l->r.left;
+        l->r.right=r->right-(border<<1);
+    }
     rows=l->r.bottom-l->r.top;
     cols=l->r.right-l->text;
     if (rows<0) rows=0;
     if (cols<0) cols=0;
     l->whole=rows/l->height;
     l->rows=(rows+l->height-1)/l->height;
-    l->cols=cols/char_width(l->font);
+    if (w->kind==KV_IMAGE) {
+        cols>>=w->state & KV_DEEP ? 1 : 2;
+        l->cols=cols>254 ? 254 : cols;
+    }
+    else l->cols=(uint16_t)cols/char_width(l->font);
+    if (w->kind==KV_GRID) l->cols<<=1; /* bytes, a character and its colours */
 }
 
 struct place here;            /* of the widget being drawn */
@@ -120,23 +131,51 @@ uint8_t in_front(void)
 
 struct track track;
 
+uint8_t across(void)
+{
+    return what->kind==KV_SCROLLBAR && ((what->state & KV_SLIDER) ||
+                                        here.r.right-here.r.left>here.r.bottom-here.r.top);
+}
+
+static uint16_t page(void)
+{
+    if (what->kind!=KV_SCROLLBAR) return lp.whole;
+    return what->state & KV_SLIDER ? 0 : what->text;
+}
+
 uint16_t last_top(void)
 {
-    return what->count>lp.whole ? what->count-lp.whole : 0;
+    uint16_t n=page();
+    return what->count>n ? what->count-n : 0;
 }
 
 void measure_track(uint16_t pos)
 {
     uint16_t room;
+    uint8_t wide=across(),least=wide ? 12 : 6;
     track.top=here.r.top+10;
     track.bottom=here.r.bottom-10;
+    if (wide) {
+        room=what->state & KV_SLIDER ? 2 : 14;
+        track.top=here.r.left+room;
+        track.bottom=here.r.right-room;
+    }
     track.most=last_top();
     track.size=0;
-    if (!track.most || track.bottom-track.top<12) return;
+    if (!track.most || track.bottom-track.top<(least<<1)) return;
     room=track.bottom-track.top;
-    track.size=scale(room,lp.whole,what->count);
-    if (track.size<6) track.size=6;
-    track.thumb=track.top+scale(room-track.size,pos,track.most);
+    track.size=scale(room,page(),what->count) & ~1;
+    if (track.size<least) track.size=least;
+    track.thumb=scale(room-track.size,pos,track.most);
+    if (wide) track.thumb&=~1;
+    track.thumb+=track.top;
+}
+
+const char *label(uint8_t n)
+{
+    const char *s=(const char *)(records+window[window_of].records)+what->text;
+    for (; n; --n) while (*s++) ;
+    return s;
 }
 
 /** Get ready for one widget of the mapped page. */
@@ -146,7 +185,7 @@ void aim(uint8_t i, uint8_t n)
     which=n;
     what=records+n;
     widget_place(n,&here);
-    if (what->kind==KV_LIST) {
+    if (ROWED(what->kind)) {
         ls=list_of(n);
         list_measure(n,&here.r,&lp);
         if (lp.rows>ls->rows) lp.rows=ls->rows;

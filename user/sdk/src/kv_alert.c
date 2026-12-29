@@ -7,7 +7,7 @@
 int kv_alert(const char *title, const char *text, const char *accept,
 	     const char *decline, const char *cancel)
 {
-	char line[LINE + 1];
+	static char line[LINE + 1]; /* small stacks */
 	struct kv_widget *w;
 	uint16_t window;
 	uint8_t n, lines = 0;
@@ -23,12 +23,14 @@ int kv_alert(const char *title, const char *text, const char *accept,
 		++lines;
 	}
 	w = kv_d_button(KV_ACCEPT, 0, accept);
-	if (w) w->flags |= KV_DEFAULT | KV_FOCUSED;
+	if (w && !kv_d_careful) w->flags |= KV_DEFAULT | KV_FOCUSED;
 	if (decline) (void)kv_d_button(KV_DECLINE, 1, decline);
 	if (cancel) {
 		w = kv_d_button(KV_CANCEL, decline ? 2 : 1, cancel);
 		if (w && decline) w->x = KV_D_EDGE; /* on its own at the left */
+		if (w && kv_d_careful) w->flags |= KV_DEFAULT | KV_FOCUSED;
 	}
+	kv_d_careful = 0;
 	rc = kv_d_open(title, 264, 37 + 9 * lines, KV_MODAL, &window);
 	if (rc) return rc;
 	rc = kv_d_wait(window);

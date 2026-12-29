@@ -3,6 +3,7 @@
 
 void (*kv_others)(const struct kv_packet *event);
 void (*kv_d_rows)(const struct kv_packet *event);
+uint8_t kv_d_careful;
 
 static uint8_t block[KV_D_BYTES];
 static uint8_t records, number;

@@ -5,7 +5,7 @@
 uint8_t pressed_window,pressed;
 /* --- Looks ----------------------------------------------------------------- */
 
-static uint8_t ink(uint8_t colour)
+uint8_t ink(uint8_t colour)
 {
     return what->flags & KV_ENABLED ? colour : UI_DARK;
 }
@@ -100,9 +100,14 @@ static void draw_button(void)
 /** Draw a row from this character on, over its whole height. */
 static void draw_row(uint16_t row, uint8_t from)
 {
-    int y=lp.r.top+(int)(row-what->pos)*lp.height,x=lp.r.left;
+    int y,x=lp.r.left;
     uint8_t fg=ink(UI_BLACK),bg=UI_WHITE,n=0;
     const uint8_t *p=0;
+    if (what->kind==KV_GRID) {
+        grid_row(row,from);
+        return;
+    }
+    y=lp.r.top+(int)(row-what->pos)*lp.height;
     if (row<what->count) {
         p=row_at(ls,row);
         n=*p++;
@@ -128,9 +133,14 @@ static void draw_bar(void)
     static const char arrows[2]={0x1e,0x1f};
     int x=here.r.right-10,y=here.r.top,h=here.r.bottom-y;
     uint8_t fg;
+    if (what->kind==KV_IMAGE) return;
+    if (across()) {
+        looks();
+        return;
+    }
     fill(x,y,2,h,UI_BLACK);
     fill(x+8,y,2,h,UI_BLACK);
-    if (what->flags & KV_BORDER) {
+    if ((what->flags & KV_BORDER) || what->kind==KV_SCROLLBAR) {
         fill(x,y,10,1,UI_BLACK);
         fill(x,y+h-1,10,1,UI_BLACK);
         ++y;
@@ -167,7 +177,12 @@ static void draw_rows(uint8_t first, uint8_t end, uint8_t from)
     if (end>lp.rows) end=lp.rows;
     if (ui_intersect(&inside,all,&lp.r)) {
         clip=&inside;
-        for (; first<end; ++first) {
+        if (what->kind==KV_IMAGE) {
+            /* All of them at once, as far as they lie inside. */
+            if (inside.top<lp.r.top+first) inside.top=lp.r.top+first;
+            if (inside.bottom>lp.r.top+end) inside.bottom=lp.r.top+end;
+            if (inside.top<inside.bottom) image_rows();
+        } else for (; first<end; ++first) {
             int y=lp.r.top+first*lp.height;
             if (y+lp.height>inside.top && y<inside.bottom) draw_row(what->pos+first,from);
         }
@@ -182,6 +197,7 @@ static void draw_list(void)
         fill(x,y,w,1,UI_BLACK);
         fill(x,here.r.bottom-1,w,1,UI_BLACK);
         fill(x,y,2,here.r.bottom-y,UI_BLACK);
+        if (what->kind==KV_IMAGE) fill(here.r.right-2,y,2,here.r.bottom-y,UI_BLACK);
     }
     draw_rows(0,lp.rows,0);
     draw_bar();
@@ -193,8 +209,10 @@ static void look(void)
     case KV_PANEL: draw_panel(); break;
     case KV_LABEL: draw_label(); break;
     case KV_BUTTON: draw_button(); break;
-    case KV_LIST: draw_list(); break;
-    default: more_look();
+    case KV_LIST: case KV_GRID: case KV_IMAGE: draw_list(); break;
+    case KV_SCROLLBAR: draw_bar(); break;
+    case KV_INPUT: more_look(); break;
+    default: looks();
     }
 }
 
@@ -215,6 +233,7 @@ void widget_all(uint8_t i)
 /* --- Changes on the screen ------------------------------------------------- */
 
 static uint8_t part_kind,part_first,part_end,part_from;
+uint16_t part_cell;
 
 /** Draw the chosen part where no other window covers it. */
 static void visible(uint8_t above, const struct ui_rect *r)
@@ -237,6 +256,8 @@ static void visible(uint8_t above, const struct ui_rect *r)
         break;
     case PART_ROWS: draw_rows(part_first,part_end,part_from); break;
     case PART_BAR: draw_bar(); break;
+    case PART_CURSOR: grid_cursor(); break;
+    case PART_CELL: invert_cell(part_cell); break;
     case PART_PRESS:
         invert(here.r.left,here.r.top,here.r.right-here.r.left,here.r.bottom-here.r.top);
         break;
@@ -297,16 +318,12 @@ void widget_active(uint8_t i)
     uint8_t n;
     if (!window[i].records || page_map(i)) return;
     for (n=0; n<window[i].records; ++n) {
-        if (records[n].kind!=KV_LIST) {
-            if (window[i].focus==n && records[n].kind!=KV_BUTTON) {
-                aim(i,n);
-                show(PART_WIDGET);
-            }
-            continue;
-        }
         aim(i,n);
+        if (what->kind==KV_INPUT && window[i].focus==n) show(PART_WIDGET);
+        if (what->kind==KV_SCROLLBAR) show(PART_BAR);
+        if (!ROWED(what->kind)) continue;
         show(PART_BAR);
-        if (window[i].focus==n && what->state<what->count) show_row(what->state,0);
+        if (window[i].focus==n && mark()<what->count) show_row(mark(),0);
     }
     page_unmap();
 }
@@ -336,8 +353,8 @@ static void refocus(uint8_t i, uint8_t n)
 {
     if (n==NONE) return;
     aim(i,n);
-    if (what->kind==KV_LIST) {
-        if (what->state<what->count) show_row(what->state,0);
+    if (ROWED(what->kind)) {
+        if (mark()<what->count) show_row(mark(),0);
     } else show(PART_WIDGET);
 }
 
@@ -362,7 +379,8 @@ uint8_t widget_next(uint8_t i, uint8_t n)
     for (; left; --left) {
         if (++n>=window[i].records) n=0;
         aim(i,n);
-        if (usable()) break;
+        /* A scrollbar is for the mouse, but a slider is not. */
+        if (usable() && (what->kind!=KV_SCROLLBAR || (what->state & KV_SLIDER))) break;
     }
     page_unmap();
     return left ? n : NONE;

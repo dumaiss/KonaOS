@@ -26,6 +26,7 @@ sys.path.insert(0, HERE)
 from test_stdio import EXIT_ASM, SdkProbe, _source  # noqa: E402
 
 ASM = ["klibc/div_zero.asm", "klibc/sdcc_arith16.asm", "klibc/sdcc_arith_entries.asm",
+       "klibc/sdcc_arith8.asm", "klibc/sdcc_arith8_signed.asm",
        "klibc/sdcc_arith_signed_entries.asm", "klibc/divmod.asm",
        "klibc/mul.asm", "klibc/memcpy.asm", "klibc/memmove.asm",
        "klibc/memset.asm", "klibc/memcmp.asm", "klibc/strlen.asm",
@@ -33,6 +34,9 @@ ASM = ["klibc/div_zero.asm", "klibc/sdcc_arith16.asm", "klibc/sdcc_arith_entries
 C_MEMBERS = ["klibc/sdcc_arith.c", "klibc/sdcc_arith_signed.c",
              "klibc/utoa.c", "klibc/ultoa.c", "klibc/itoa.c",
              "klibc/ltoa.c"]
+
+
+BYTE_KINDS = [(x, y) for x in ("unsigned", "signed") for y in ("unsigned", "signed")]
 
 
 def _u16_pairs():
@@ -102,6 +106,9 @@ class TestKlibcRoutines(unittest.TestCase):
                                                  (3, 21845), (65535, 65535)]
         cls.schar = [(-128, -128), (-128, 127), (127, 127), (-1, 1), (0, -5),
                      (-7, 9), (100, -100)]
+        # Bytes as they are in memory. Each kind of operand reads them its way.
+        cls.bytes = [(0, 1), (255, 1), (255, 255), (200, 7), (7, 200), (128, 255), (128, 1),
+                     (249, 2), (100, 246), (127, 128), (9, 9)]
         cls.fmts = [(0, 10, 0, " "), (65535, 10, 0, " "), (42, 10, 5, " "),
                     (42, 10, 5, "0"), (255, 16, 4, "0"), (51966, 16, 0, " ")]
         cls.sfmts = [(-32768, 10, 0, " "), (-42, 10, 6, " "), (-42, 10, 6, "0"),
@@ -123,6 +130,9 @@ class TestKlibcRoutines(unittest.TestCase):
             _c_table("unsigned int", "mb", [b for _, b in cls.mul]),
             _c_table("signed char", "ca", [a for a, _ in cls.schar]),
             _c_table("signed char", "cb", [b for _, b in cls.schar]),
+            _c_table("unsigned char", "ba", [a for a, _ in cls.bytes]),
+            _c_table("unsigned char", "bb", [b for _, b in cls.bytes]),
+            "int bq[4][%d], br[4][%d];" % (len(cls.bytes), len(cls.bytes)),
             "unsigned int uq[%d], ur[%d];" % (len(cls.u16), len(cls.u16)),
             "int sq[%d], sr[%d];" % (len(cls.s16), len(cls.s16)),
             "unsigned long lq[%d], lr[%d];" % (len(cls.u32), len(cls.u32)),
@@ -146,7 +156,10 @@ class TestKlibcRoutines(unittest.TestCase):
             % len(cls.mul),
             "\tfor (i = 0u; i < %du; ++i) { cp[i] = ca[i] * cb[i]; }"
             % len(cls.schar),
-        ] + ["\tutoa(fmt_out[k++], %du, %d, %d, '%s');" % f
+            "\tfor (i = 0u; i < %du; ++i) {" % len(cls.bytes),
+        ] + ["\t\tb%s[%d][i] = (%s char)ba[i] %s (%s char)bb[i];" % (to, n, x, op, y)
+             for n, (x, y) in enumerate(BYTE_KINDS) for to, op in (("q", "/"), ("r", "%"))]
+          + ["\t}"] + ["\tutoa(fmt_out[k++], %du, %d, %d, '%s');" % f
              for f in cls.fmts]
           + ["\titoa(fmt_out[k++], %d, %d, %d, '%s');" % f
              for f in cls.sfmts]
@@ -221,6 +234,18 @@ class TestKlibcRoutines(unittest.TestCase):
             want_q = ((want_q + 0x8000) & 0xFFFF) - 0x8000
             self.assertEqual((q, r), (want_q, want_r), (a, b))
 
+    def test_8_bit_division(self):
+        """Both operands signed or not, in all four mixtures."""
+        size = len(self.bytes)
+        quotients = self.words("_bq", 4 * size, signed=True)
+        remainders = self.words("_br", 4 * size, signed=True)
+        for n, kinds in enumerate(BYTE_KINDS):
+            for i, pair in enumerate(self.bytes):
+                a, b = (v - 256 if kind == "signed" and v > 127 else v
+                        for kind, v in zip(kinds, pair))
+                self.assertEqual((quotients[n * size + i], remainders[n * size + i]),
+                                 _trunc_div(a, b), (kinds, a, b))
+
     def test_unsigned_32_bit_division(self):
         quotients = self.longs("_lq", len(self.u32))
         remainders = self.longs("_lr", len(self.u32))
@@ -274,6 +299,7 @@ class TestDivisionByZero(unittest.TestCase):
 
     def test_status_129(self):
         for kind, value in (("unsigned int", "1234u"), ("int", "-5"),
+                            ("unsigned char", "200u"), ("signed char", "-5"),
                             ("int", "0"), ("unsigned long", "123456789uL"),
                             ("long", "-5L")):
             for operator in "/%":

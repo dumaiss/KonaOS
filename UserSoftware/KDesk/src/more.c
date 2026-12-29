@@ -1,4 +1,4 @@
-/** Looks and use of the widgets that are neither buttons nor lists. */
+/** Looks and use of fields. */
 #include "widgets.h"
 #include "kos/keyboard.h"
 
@@ -6,7 +6,7 @@
 
 /** pos is the caret, state the first visible character, with KV_SELECTED if
  * the next letter replaces everything. */
-static uint8_t cells(void)
+static uint8_t visible(void)
 {
     int w=here.r.right-here.r.left-8;
     return w<6 ? 1 : (uint16_t)w/6;
@@ -15,7 +15,7 @@ static uint8_t cells(void)
 /** Keep the caret visible. */
 static void reveal(struct kv_widget *w)
 {
-    uint8_t first=w->state,n=cells();
+    uint8_t first=w->state,n=visible();
     if (w->pos<first) first=w->pos;
     if (w->pos>first+n) first=w->pos-n;
     w->state=(w->state & 0xff00) | first;
@@ -25,7 +25,7 @@ static void draw_input(void)
 {
     char *s=(char *)(records+window[window_of].records)+what->text;
     int x=here.r.left,y=here.r.top,w=here.r.right-x,h=here.r.bottom-y;
-    uint8_t first=what->state,n=strlen(s),room=cells(),caret;
+    uint8_t first=what->state,n=strlen(s),room=visible(),caret;
     uint8_t fg=what->flags & KV_ENABLED ? UI_BLACK : UI_DARK;
     int end;
     n=n>first ? n-first : 0;
@@ -84,8 +84,6 @@ done:
     show(PART_WIDGET);
     return 1;
 }
-
-/* --- All of them ------------------------------------------------------------ */
 
 void more_look(void)
 {

@@ -127,6 +127,10 @@ static int session(int keys, uint8_t resume)
             about=0;
             shown=1;
         }
+        if (popup_due) {
+            if (!shown && !menu_open() && !desk.tracking) menu_popup();
+            popup_due=0;
+        }
         if (bar_stale && !shown && !menu_open() && !desk.tracking) {
             bar_update();
             bar_stale=0;

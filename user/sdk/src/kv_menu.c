@@ -41,6 +41,17 @@ int kv_get_text(uint16_t window, uint8_t id, char *text, uint16_t room)
 	return KV_OK;
 }
 
+int kv_cursor(uint16_t window, uint8_t id, uint8_t show, uint16_t column, uint16_t line)
+{
+	struct kv_packet packet;
+
+	packet.data.b[2] = id;
+	packet.data.b[3] = show;
+	packet.data.w[2] = column;
+	packet.data.w[3] = line;
+	return kv_command(&packet, KV_CURSOR, 8, window);
+}
+
 int kv_start(const char *path, const char *args)
 {
 	struct kv_packet packet;

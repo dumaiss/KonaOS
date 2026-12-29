@@ -31,12 +31,14 @@ int scene_init(void)
     static const uint8_t down[8]={0x00,0x00,0x3e,0x3e,0x1c,0x08,0x00,0x00};
     /* Folders in lists, and menus that open beside another. */
     static const uint8_t right[8]={0x20,0x30,0x38,0x3c,0x38,0x30,0x20,0x00};
+    static const uint8_t left[8]={0x04,0x0c,0x1c,0x3c,0x1c,0x0c,0x04,0x00};
     static const uint8_t small[6]={0x08,0x0c,0x0e,0x0c,0x08,0x00};
     int rc=ui_palette();
     if (!rc) rc=gfx_set_palette(4,4,accents);
     if (!rc) rc=gfx_font_set_glyph(GFX_FONT_6X8,0x1e,up);
     if (!rc) rc=gfx_font_set_glyph(GFX_FONT_6X8,0x1f,down);
     if (!rc) rc=gfx_font_set_glyph(GFX_FONT_6X8,0x10,right);
+    if (!rc) rc=gfx_font_set_glyph(GFX_FONT_6X8,0x11,left);
     if (!rc) rc=gfx_font_set_glyph(GFX_FONT_4X6,0x10,small);
     return rc;
 }
@@ -248,14 +250,19 @@ static void raise(uint8_t i)
     else depth(i);
 }
 
-/** Windows of the same program cannot be used below a modal one. */
+/** Windows of the same program cannot be used below a modal one. Several of
+ * those keep their order, and a new one comes above all. */
 void scene_raise(uint8_t i)
 {
-    uint8_t k;
+    uint8_t order[WINDOWS],n=desk.count,j,k;
+    uint8_t fresh=!desk.slot[i].open && (window[i].flags & KV_MODAL);
+    memcpy(order,desk.order,sizeof order);
     raise(i);
-    for (k=0; k<WINDOWS; ++k)
-        if (k!=i && desk.slot[k].open && window[k].owner==window[i].owner &&
-            (window[k].flags & KV_MODAL)) raise(k);
+    if (fresh) return;
+    for (j=0; j<n; ++j) {
+        k=order[j];
+        if (k!=i && window[k].owner==window[i].owner && (window[k].flags & KV_MODAL)) raise(k);
+    }
 }
 
 void scene_back(uint8_t close)

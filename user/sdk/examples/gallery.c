@@ -1,4 +1,5 @@
-/** Widget Gallery: every widget that the KView desktop knows so far.
+/** Widget Gallery: every widget of the KView desktop. The first window has
+ * the simple ones, controls.c and editor.c have the others.
  *
  * The desktop draws and scrolls everything by itself. This program hands
  * over rows when asked, and says in the last line what the user did. Press
@@ -11,36 +12,38 @@
 #include "kos/desktop.h"
 #include "zones.h"
 #include "kos/process.h"
+#include "gallery.h"
 
-#define WINDOW 1u
 enum { STEP = 1, HIDE, BUSY, OFF, FIRST, LAST, GAUGE, SAID, LABELS, MANY, FEW, FIELD };
 
 /** Menus as one string: how many, then title, number of lines, lines. */
 /* The commands of the lines, in the order of their numbers. */
-enum { QUIT = 1, SHOW_LABELS, ALERT, QUESTION, PROMPT, CHOICE, PROGRESS };
+enum { QUIT = 1, SHOW_LABELS, ALERT, QUESTION, PROMPT, CHOICE, PROGRESS, CONTROL_WINDOW, EDITOR_WINDOW,
+       FILE_OPEN, FILE_SAVE, FILE_FOLDER };
 static const char menus[] = "\3"
 	"File\0" "\1"
 	KV_ITEM("\1\0", "\0", KV_CTRL("\21"), "Quit")
-	"View\0" "\1"
+	"View\0" "\4"
 	KV_ITEM("\2\0", "\2", KV_CTRL("\14"), "Labels")
-	"Dialogs\0" "\6"
+	KV_LINE
+	KV_ITEM("\10\0", "\0", KV_CTRL("\13"), "More widgets")
+	KV_ITEM("\11\0", "\0", KV_CTRL("\5"), "Text editor")
+	"Dialogs\0" "\12"
 	KV_ITEM("\3\0", "\0", KV_NO_KEY, "Alert...")
 	KV_ITEM("\4\0", "\0", KV_NO_KEY, "Question...")
 	KV_ITEM("\5\0", "\0", KV_CTRL("\20"), "Prompt...")
 	KV_ITEM("\6\0", "\0", KV_NO_KEY, "Choice...")
 	KV_LINE
-	KV_ITEM("\7\0", "\0", KV_NO_KEY, "Progress...");
+	KV_ITEM("\7\0", "\0", KV_NO_KEY, "Progress...")
+	KV_LINE
+	KV_ITEM("\12\0", "\0", KV_CTRL("\17"), "Open a file...")
+	KV_ITEM("\13\0", "\0", KV_NO_KEY, "Save a file...")
+	KV_ITEM("\14\0", "\0", KV_NO_KEY, "Choose a folder...");
 
-#define SHOWN (KV_VISIBLE | KV_ENABLED)
 #define MANY_ROWS 1000u
 #define FEW_ROWS 60u
 #define SAID_ROOM 60u
 
-/** A record and its text. The program turns these into one block. */
-struct item {
-	struct kv_widget w;
-	const char *text;
-};
 /** Panels are parents by their place in this table. */
 #define LEFT 0u
 #define SMALL 1u
@@ -83,29 +86,41 @@ static const struct item items[] = {
 };
 #define ITEMS (sizeof items / sizeof *items)
 
-static uint8_t block[KV_BLOCK_BYTES];
+uint8_t block[KV_BLOCK_BYTES];
+
+/** How many texts a widget has. */
+static uint16_t texts_of(const struct kv_widget *w)
+{
+	if (w->kind == KV_TABS || w->kind == KV_CYCLE) return w->count;
+	return w->kind == KV_MATRIX ? (uint8_t)w->count * (w->count >> 8) : 1;
+}
 
 /** Records first, then the texts. A text that can change gets its room. */
-static int build(void)
+int build(uint16_t window, const struct item *items, uint8_t count)
 {
 	struct kv_widget *w = (struct kv_widget *)block;
-	char *texts = (char *)(w + ITEMS);
-	uint16_t at = 1;
-	uint8_t i, n;
+	char *texts = (char *)(w + count);
+	const char *from;
+	uint16_t at = 1, n, many;
+	uint8_t i;
 
-	for (i = 0; i < ITEMS; ++i, ++w) {
+	for (i = 0; i < count; ++i, ++w) {
 		*w = items[i].w;
 		if (!items[i].text) continue;
 		w->text = at;
-		n = strlen(items[i].text);
-		memcpy(texts + at, items[i].text, n + 1u);
-		at += (w->count > n ? w->count : n) + 1u;
+		many = texts_of(w);
+		for (from = items[i].text; many--; from += strlen(from) + 1u) ;
+		n = from - items[i].text;
+		memcpy(texts + at, items[i].text, n);
+		if ((w->kind == KV_LABEL || w->kind == KV_BUTTON || w->kind == KV_INPUT) && w->count >= n)
+			n = w->count + 1u;
+		at += n;
 	}
-	return kv_widgets(WINDOW, block, ITEMS * sizeof *w + at, ITEMS);
+	return kv_widgets(window, block, count * sizeof *w + at, count);
 }
 
 /** Write a number with leading blanks. Return the place after it. */
-static char *number(char *to, uint16_t value, uint8_t digits)
+char *number(char *to, uint16_t value, uint8_t digits)
 {
 	char *end = to + digits;
 	uint8_t i;
@@ -197,6 +212,19 @@ static void progress(void)
 	say(stop ? "Stopped at" : "Finished at", i - 1u);
 }
 
+/** Room for the names of a folder. */
+static char names[2048];
+
+static void file(uint8_t mode)
+{
+	static char path[KOS_PATH_MAX];
+	int rc = kv_file(mode, mode == KV_FILE_OPEN ? "TXT MOD C" : 0, path, names, sizeof names);
+
+	/* The line has less room than a path can need. */
+	if (rc == KV_ACCEPT && strlen(path) <= SAID_ROOM) (void)kv_text(WINDOW, SAID, path);
+	else if (rc < 0) say("File dialog, error", -rc);
+}
+
 /** Return one to end. */
 static uint8_t chosen(uint8_t command)
 {
@@ -234,6 +262,11 @@ static uint8_t chosen(uint8_t command)
 	case PROGRESS:
 		progress();
 		break;
+	case CONTROL_WINDOW: controls_open(); break;
+	case EDITOR_WINDOW: editor_open(); break;
+	case FILE_OPEN: file(KV_FILE_OPEN); break;
+	case FILE_SAVE: file(KV_FILE_SAVE); break;
+	case FILE_FOLDER: file(KV_FILE_FOLDER); break;
 	}
 	return 0;
 }
@@ -243,6 +276,14 @@ static void handle(const struct kv_packet *e)
 {
 	static uint8_t sized;
 
+	if (e->data.w[0] == CONTROLS) {
+		controls_event(e);
+		return;
+	}
+	if (e->data.w[0] == EDITOR) {
+		editor_event(e);
+		return;
+	}
 	switch (e->op) {
 	case KV_NEED_ROWS:
 		rows(e->data.b[2], e->data.w[2], e->data.b[3]);
@@ -274,11 +315,11 @@ int main(void)
 	if (rc == -KOS_EHELD) return KV_RESTART;
 	if (rc) return 1;
 	if (kv_create(WINDOW, 36, 22, 440, 178) || kv_title(WINDOW, "Widget Gallery") ||
-	    kv_menu(WINDOW, menus, sizeof menus - 1u) || build() || kv_show(WINDOW)) return 2;
+	    kv_menu(WINDOW, menus, sizeof menus - 1u) || build(WINDOW, items, ITEMS) || kv_show(WINDOW)) return 2;
 	kv_others = handle;
 	while ((rc = kv_wait(0, KOS_FOREVER)) > 0) {
 		while (kv_event(&e) > 0) {
-			if (e.op == KV_CLOSE_REQUEST) return 0;
+			if (e.op == KV_CLOSE_REQUEST && e.data.w[0] == WINDOW) return 0;
 			if (e.op != KV_MENU) handle(&e);
 			else if (chosen(e.data.b[2])) return 0;
 		}

@@ -34,13 +34,14 @@ void client_forget(uint8_t i)
         if (notes[n][k].window==i) discard(n,k,1);
 }
 
-/** A new selection replaces the last note if that was the same list. */
+/** A new selection or place replaces the last note if that was of the same
+ * widget. */
 void client_note(uint8_t i, uint8_t op, uint8_t id, uint8_t reason, uint16_t a, uint16_t b)
 {
     uint8_t n=window[i].owner-1;
     struct note *t=notes[n]+noted[n];
     work|=WORK_EVENTS;
-    if (reason==KV_CHANGED && noted[n] && t[-1].reason==KV_CHANGED && t[-1].id==id &&
+    if ((reason==KV_CHANGED || reason==KV_DRAG) && noted[n] && t[-1].reason==reason && t[-1].id==id &&
         t[-1].window==i && t[-1].op==op) --t;
     else if (noted[n]==NOTES) {
         if (!lost[n]) lost[n]=window[i].id;
@@ -228,7 +229,7 @@ static uint8_t perform(uint8_t n, const struct kv_packet *p)
     static const uint8_t known[][2]={
         {KV_CREATE_WINDOW,12},{KV_SET_TITLE,4},{KV_SHOW,2},{KV_CLOSE,2},
         {KV_SET_WIDGETS,8},{KV_UPDATE,11},{KV_SET_TEXT,8},{KV_ROWS_COMMAND,10},
-        {KV_GET_TEXT,8},{KV_SET_MENU,6},{KV_SET_ITEM,5},{KV_START,4}
+        {KV_GET_TEXT,8},{KV_CURSOR,8},{KV_SET_MENU,6},{KV_SET_ITEM,5},{KV_START,4}
     };
     uint8_t i;
     for (i=0; known[i][0]!=p->op; )
@@ -252,6 +253,7 @@ static uint8_t perform(uint8_t n, const struct kv_packet *p)
     case KV_CLOSE: destroy(i); return KV_OK;
     case KV_SET_WIDGETS: return set_widgets(n,i,p);
     case KV_UPDATE: return check_update(i,p);
+    case KV_CURSOR: return check_cursor(i,p);
     case KV_SET_MENU:
         if (!fetch(n,p->data.w[1],p->data.w[2])) return KV_BAD;
         return check_menus(i,p->data.w[2]);

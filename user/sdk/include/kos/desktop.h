@@ -88,6 +88,7 @@ _Static_assert(KV_TEXT == KV_EVENTS + 16u + KV_EVENT_PLACES * 16u, "event ring")
 #define KV_SET_TEXT 0x22u      /* window, id b[2], offset, length */
 #define KV_GET_TEXT 0x23u      /* window, id b[2], offset, room; value is the length */
 #define KV_ROWS_COMMAND 0x24u  /* window, id b[2], rows b[3], first, offset, length */
+#define KV_CURSOR 0x25u        /* window, id b[2], show b[3], column, line */
 #define KV_SET_MENU 0x28u      /* window, offset, length */
 #define KV_SET_ITEM 0x29u      /* window, command, flags b[4] */
 #define KV_START 0x2Au         /* offset, length */
@@ -144,9 +145,28 @@ struct kv_widget {
 /** kind, and the use of state, count and pos. */
 #define KV_PANEL 0u  /* colours; KV_GAUGE with maximum and value */
 #define KV_LABEL 1u  /* colours and alignment; greatest length or 0; - */
+#define KV_TABS 2u   /* active tab; tabs, at most 16; -. 13 high */
 #define KV_BUTTON 3u /* -; greatest length or 0; - */
+#define KV_TOGGLE 4u /* KV_ON, and a group from 1 to 127 for radio buttons; -; - */
 #define KV_INPUT 5u  /* first visible character, KV_SELECTED; greatest length; caret */
+#define KV_CYCLE 6u  /* -; items, at most 20; selected item. 12 high */
+#define KV_SCROLLBAR 7u /* KV_SLIDER; range; value. text is the size of a page */
 #define KV_LIST 8u   /* selected row or KV_NO_ROW; rows; first visible row */
+#define KV_GRID 9u   /* column of the cursor or KV_NO_ROW; lines; first visible line.
+		      * text is the line of the cursor */
+#define KV_MATRIX 10u /* colours; KV_CELLS(columns, rows); selected cell or KV_NO_ROW */
+#define KV_IMAGE 11u /* KV_DEEP; rows; first visible row */
+/* Tabs, cycles and matrices have several texts, one directly after the other.
+ * A matrix goes line by line, with at most 256 cells.
+ *
+ * A bar lies across if it is wider than high, a slider always does. The value
+ * goes from 0 to the range less a page, that of a slider to the range. kv_update
+ * with KV_STATE changes the size of a page.
+ *
+ * A row of a grid is for kv_rows the number of its characters, then for each
+ * the character and its colours: 0, or KV_COLOURS >> 8. A row of an image is
+ * the number of its bytes, at most 254, then pixels from the left: four in a
+ * byte of colours 0 to 3, or two of colours 0 to 14 with KV_DEEP. */
 
 #define KV_VISIBLE 0x01u
 #define KV_ENABLED 0x02u
@@ -160,6 +180,10 @@ struct kv_widget {
 #define KV_CENTRE 1u    /* state of a label */
 #define KV_ALIGN_RIGHT 2u
 #define KV_NO_ROW 0xFFFFu
+#define KV_ON 0x80u     /* state of a toggle */
+#define KV_SLIDER 1u    /* state of a scrollbar */
+#define KV_DEEP 1u      /* state of an image */
+#define KV_CELLS(columns, rows) ((uint16_t)((columns) | (rows) << 8))
 #define KV_SELECTED 0x8000u /* state of an input: the next letter replaces all */
 /** Colours for state. Both zero means black on white. 0 to 3 are black, dark
  * and light grey, white. 4 is red, 5 blue, for a light ground. 6 is light
@@ -174,10 +198,15 @@ struct kv_widget {
 #define KV_FORGET 0x10u /* all rows of a list have new contents */
 
 /** Reasons of KV_WIDGET. */
-#define KV_PRESSED 1u /* a button */
-#define KV_CHANGED 2u /* value is the new selected row, or the length of an input */
+#define KV_PRESSED 1u /* a button, or value is the cell of a matrix */
+#define KV_CHANGED 2u /* value is the new row, tab, item, cell or position, KV_ON or 0,
+		       * or the length of an input */
 #define KV_OPENED 3u  /* value is the row: double click or Enter */
 #define KV_LEFT 4u    /* an input has lost the focus */
+#define KV_DOWN 5u    /* a grid: values are column and line under the mouse,
+		       * also for KV_OPENED and KV_RIGHT_CLICK */
+#define KV_DRAG 6u    /* the same while the button is held */
+#define KV_UP 7u
 #define KV_RIGHT_CLICK 8u /* second value is the row */
 
 #if defined(__SDCC)
@@ -284,6 +313,11 @@ int kv_text(uint16_t window, uint8_t id, const char *text);
 int kv_rows(uint16_t window, uint8_t id, uint16_t first, uint8_t rows,
 	    const void *bytes, uint16_t length);
 
+/** Set the cursor of a grid, column KV_NO_ROW for none. It shows while the grid
+ * has the focus. show scrolls until it is visible. A grid with the focus hands
+ * every key to the program as KV_KEY. */
+int kv_cursor(uint16_t window, uint8_t id, uint8_t show, uint16_t column, uint16_t line);
+
 /** Read an input. Copies at most room - 1 characters and a zero byte. */
 int kv_get_text(uint16_t window, uint8_t id, char *text, uint16_t room);
 
@@ -352,6 +386,17 @@ int kv_prompt(const char *title, const char *label, char *text, uint8_t most);
 /** Choose one of up to 255 rows. Returns its index, or KV_NO_CHOICE. */
 #define KV_NO_CHOICE 256
 int kv_choice(const char *title, const char *const *rows, uint8_t count, uint8_t selected);
+/** Let the user choose an existing file, a name for saving, or a folder.
+ * path has room for KOS_PATH_MAX characters. It holds the proposal, a file or
+ * a folder or nothing, and after KV_ACCEPT the complete path. A file to be
+ * replaced has already been confirmed. filter is a list of endings such as
+ * "MOD DEF", or null for all files. memory, at least 256 bytes, is used only
+ * during the call. It decides how many names are listed, about 70 in 1 KB.
+ * Others can still be typed. */
+#define KV_FILE_OPEN 0u
+#define KV_FILE_SAVE 1u
+#define KV_FILE_FOLDER 2u
+int kv_file(uint8_t mode, const char *filter, char *path, void *memory, uint16_t bytes);
 /** Show progress up to most while you work. Call kv_progress often: it
  * changes value and text, handles waiting events and returns KV_CANCEL once
  * the user has asked for it, else zero. */

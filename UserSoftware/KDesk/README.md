@@ -13,8 +13,9 @@ The desktop of the local image, `/system/kview.exe`. It has the screen, keyboard
 | `menu.c` | menu bar, menus, the panel |
 | `windows.c` | order of the windows, moving and sizing |
 | `clients.c`, `link.c` | commands and events of programs |
-| `check.c` | checks everything a program sends |
-| `place.c`, `widgets.c`, `lists.c`, `more.c` | places, looks, lists, and the other widgets |
-| `input.c` | mouse and keys for widgets |
+| `check.c`, `update.c` | check everything a program sends: whole blocks, then single changes and menus |
+| `place.c`, `widgets.c`, `lists.c` | places, looks, and everything with rows: lists, grids, pictures |
+| `more.c`, `looks.c`, `cells.c` | looks of fields; tabs, toggles and cycles; bars, matrices, grids and pictures |
+| `input.c`, `use.c` | mouse and keys for widgets |
 | `scene.c`, `draw.c`, `pages.c` | windows, clipped drawing, private pages |
 | `launch.c` | starting programs |

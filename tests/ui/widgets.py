@@ -15,7 +15,10 @@ UNSUPPORTED = 5
 SET_WIDGETS, UPDATE, SET_TEXT, ROWS = 0x20, 0x21, 0x22, 0x24
 WIDGET, KEY, NEED_ROWS, SIZE, MENU, INPUT_LOST = 0x90, 0x91, 0x92, 0x93, 0x94, 0x95
 PRESSED, CHANGED, OPENED = 1, 2, 3
-PANEL, LABEL, BUTTON, LIST = 0, 1, 3, 8
+DOWN, DRAG, UP = 5, 6, 7
+CURSOR = 0x25
+PANEL, LABEL, TABS, BUTTON, TOGGLE = 0, 1, 2, 3, 4
+CYCLE, BAR, LIST, GRID, MATRIX, IMAGE = 6, 7, 8, 9, 10, 11
 VISIBLE, ENABLED, FOCUSED, DEFAULT, BORDER, SMALL = 1, 2, 4, 8, 32, 64
 ON = VISIBLE | ENABLED
 ROOT = 255
@@ -480,8 +483,208 @@ class Widgets(clients.Clients):
         self.e(b"\x1b")
         self.run_ms(300)
         self.assertEqual([w for w in self.log(p) if w[0] == WIDGET], [(WIDGET, 9, 2 | PRESSED << 8, 0, 0)])
+        # A question above the dialog. It stays there, and closing it returns.
+        self.assertEqual(self.do(p, "x", 1), OK)
+        self.assertEqual(create(10, 12), OK)
+        self.do(p, "s", 10)
+        front = lambda: self.kview("window", 14 * 83)[83 * self.kview("desk", 300)[14 * 18 + 15]]
+        self.assertEqual(front(), 10)
+        self.do(p, "s", 9)
+        self.assertEqual(front(), 10)
+        self.do(p, "s", 2)
+        self.assertEqual(front(), 10)
+        self.assertEqual(self.do(p, "x", 10), OK)
+        self.assertEqual(front(), 9)
         self.assertEqual(self.do(p, "x", 9), OK)
         self.check_repaint()
+
+    def reasons(self, pid):
+        return [w[2:] for w in self.log(pid) if w[0] == WIDGET]
+
+    def test_grid(self):
+        """Rows with colours, the cursor, and every key and place for the program."""
+        p = self.begin()
+        self.assertEqual(self.do(p, "c", 1, 100, 30, 240, 100), OK)
+        grid = rec(7, GRID, ROOT, ON | BORDER | FOCUSED, 8, 6, -8, 60, 0, 0, 100)
+        self.assertEqual(self.widgets(p, 1, [grid]), (OK, 0))
+        self.do(p, "s", 1)
+
+        def rows(first, texts, colour=0):
+            data = b"".join(bytes([len(t)]) + b"".join(bytes([c, colour]) for c in t) for t in texts)
+            return self.raw(p, ROWS, 1, 7 | len(texts) << 8, first, 0xe0, len(data), data=data)[0]
+
+        def feed():
+            for _ in range(6):
+                self.run_ms(150)
+                asked = [w for w in self.log(p) if w[0] == NEED_ROWS]
+                if not asked:
+                    return
+                for _, window, idrows, first in asked:
+                    for k in range(first, first + (idrows >> 8)):
+                        self.assertEqual(rows(k, [b"Line %d of the text" % k], 0x53 if k % 3 else 0), OK)
+        feed()
+        self.check_repaint()
+        self.log(p)
+        cursor = lambda column, line, show=0: self.raw(p, CURSOR, 1, 7 | show << 8, column, line)[0]
+        plain = self.screen()
+        self.assertEqual(cursor(3, 2), OK)
+        self.assertNotEqual(self.screen(), plain)
+        self.check_repaint()
+        self.assertEqual(rows(2, [b"Lime 2"]), OK)
+        self.check_repaint()
+        self.assertEqual(rows(2, [b"Line 2 of the text"], 0x53), OK)
+        self.assertEqual(cursor(0, 0), OK)
+        self.assertEqual(self.screen(), plain)
+        self.assertEqual(cursor(5, 60, 1), OK)
+        feed()
+        self.check_repaint()
+        self.assertEqual(cursor(5, 61, 1), OK)
+        feed()
+        self.check_repaint()
+        self.assertEqual(cursor(0xffff, 0, 0), OK)
+        self.assertEqual(self.update(p, 1, 7, 4, pos=0), (OK, 0))
+        feed()
+        self.log(p)
+        for key in b"a\t\r":
+            self.e(bytes([key]))
+        self.run_ms(100)
+        self.assertEqual([w[2:4] for w in self.log(p)], [(7 | 1 << 8, k) for k in b"a\t\r"])
+        # The text begins at x=100+2+8+4, y=30+12+6+1.
+        self.gesture((114 + 6 * 4 + 2, 49 + 3), (114 + 6 * 9 + 2, 49 + 8 * 3 + 3))
+        self.run_ms(100)
+        self.assertEqual(self.reasons(p), [(7 | DOWN << 8, 4, 0), (7 | DRAG << 8, 9, 3), (7 | UP << 8, 9, 3)])
+        self.assertEqual(rows(0, [b"x" * 128]), BAD)
+        self.assertEqual(self.raw(p, CURSOR, 1, 7 | 2 << 8, 0, 0)[0], BAD)
+        self.assertEqual(self.raw(p, CURSOR, 1, 8, 0, 0)[0], BAD)
+
+    def test_settings(self):
+        """Tabs, toggles, cycles, bars and a matrix, by keys and mouse."""
+        p = self.begin()
+        self.assertEqual(self.do(p, "c", 1, 60, 30, 400, 150), OK)
+        text, at = b"\0", {}
+        for name, t in (("tabs", b"One\0Two\0Three\0"), ("a", b"Check\0"), ("b", b"Left\0"), ("c", b"Right\0"),
+                        ("few", b"Slow\0Fast\0"), ("many", b"a\0b\0c\0d\0e\0f\0"),
+                        ("cells", b"".join(b"%d\0" % k for k in range(12)))):
+            at[name] = len(text)
+            text += t
+        records = [rec(1, TABS, ROOT, ON | FOCUSED, 0, 2, 0, 13, 0, at["tabs"], 3),
+                   rec(2, TOGGLE, ROOT, ON, 8, 20, 80, 9, 0, at["a"]),
+                   rec(3, TOGGLE, ROOT, ON, 8, 32, 80, 9, 0x81, at["b"]),
+                   rec(4, TOGGLE, ROOT, ON, 8, 44, 80, 9, 1, at["c"]),
+                   rec(5, CYCLE, ROOT, ON, 100, 20, 100, 12, 0, at["few"], 2, 9),
+                   rec(6, CYCLE, ROOT, ON, 100, 40, 100, 12, 0, at["many"], 6, 1),
+                   rec(7, BAR, ROOT, ON, 100, 60, 100, 9, 1, 0, 10, 99),
+                   rec(8, BAR, ROOT, ON, 100, 80, 100, 10, 0, 20, 100, 99),
+                   rec(9, BAR, ROOT, ON, 210, 20, 10, 80, 0, 20, 100, 0),
+                   rec(10, MATRIX, ROOT, ON, 240, 20, 122, 46, 0, at["cells"], 4 | 3 << 8, 99)]
+        self.assertEqual(self.widgets(p, 1, records, text), (OK, 0))
+        self.do(p, "s", 1)
+        self.run_ms(300)
+        self.check_repaint()
+        picture(self.screen(), "settings")
+        self.log(p)
+        right, left, up, down = b"\x1b[C", b"\x1b[D", b"\x1b[A", b"\x1b[B"
+
+        def keys(*all):
+            for k in all:
+                self.e(k)
+            self.run_ms(150)
+            return self.reasons(p)
+        c = lambda id, value: (id | CHANGED << 8, value, 0)
+        self.assertEqual(keys(right), [c(1, 1)])
+        self.assertEqual(keys(left), [c(1, 0)])
+        self.assertEqual(keys(left), [])
+        self.assertEqual(keys(b"\t", b" "), [c(2, 128)])
+        self.assertEqual(keys(b" "), [c(2, 0)])
+        self.assertEqual(keys(b"\t", b" "), [])
+        self.assertEqual(keys(b"\t", b" "), [c(4, 128)])
+        self.check_repaint()
+        self.log(p)
+        self.assertEqual(keys(b"\t", b" "), [c(5, 1)])
+        self.assertEqual(keys(down), [])
+        self.assertEqual(keys(b"\t", down), [c(6, 2)])
+        before = self.screen()
+        self.assertEqual(keys(b" "), [])
+        picture(self.screen(), "popup")
+        self.assertEqual(keys(b"\x1b"), [])
+        self.assertEqual(self.screen(), before)
+        self.assertEqual(keys(b" ", down, down, b"\r"), [c(6, 4)])
+        self.assertEqual(keys(b"\t", left), [c(7, 9)])
+        self.assertEqual(keys(b"\x1b[H"), [c(7, 0)])
+        # Tab passes over the bars, which are for the mouse.
+        self.assertEqual(keys(b"\t", down), [c(10, 0)])
+        self.assertEqual(keys(down, right, b"\r")[-2:], [c(10, 5), (10 | PRESSED << 8, 5, 0)])
+        self.check_repaint()
+        self.log(p)
+        # Inside begins at x=62, y=42. The bar across: arrow, track, thumb.
+        self.gesture((62 + 104, 42 + 85))
+        self.assertEqual(self.reasons(p), [c(8, 79)])
+        self.gesture((62 + 118, 42 + 85))
+        self.assertEqual(self.reasons(p), [c(8, 59)])
+        self.gesture((62 + 160, 42 + 85), (62 + 105, 42 + 85))
+        self.assertEqual(self.reasons(p)[-1], c(8, 0))
+        self.gesture((62 + 214, 42 + 95))
+        self.assertEqual(self.reasons(p), [c(9, 1)])
+        self.gesture((62 + 240 + 95, 42 + 25))
+        self.assertEqual(self.reasons(p), [c(10, 3), (10 | PRESSED << 8, 3, 0)])
+        self.gesture((62 + 70, 42 + 8))
+        self.assertEqual(self.reasons(p), [c(1, 2)])
+        self.gesture((62 + 120, 42 + 45), (62 + 120, 42 + 65))
+        self.run_ms(200)
+        self.assertEqual(self.reasons(p), [c(6, 1)])
+        self.check_repaint()
+        # What the program changes itself is not reported. Wrong values.
+        self.log(p)
+        self.assertEqual(self.update(p, 1, 8, 7, state=50, count=200, pos=999), (OK, 0))
+        self.assertEqual(self.update(p, 1, 1, 1, state=1), (OK, 0))
+        self.assertEqual(self.update(p, 1, 10, 4, pos=0xffff), (OK, 0))
+        self.check_repaint()
+        self.assertEqual(self.reasons(p), [])
+        self.assertEqual(self.update(p, 1, 6, 2, count=3)[0], BAD)
+        for wrong in (rec(1, TABS, ROOT, ON, 0, 0, 0, 13, 0, 1, 17), rec(1, CYCLE, ROOT, ON, 0, 0, 80, 12, 0, 1, 0),
+                      rec(1, MATRIX, ROOT, ON, 0, 0, 80, 12, 0, 1, 5), rec(1, TABS, ROOT, ON, 0, 0, 0, 13, 0, 0, 2),
+                      rec(1, CYCLE, ROOT, ON, 0, 0, 80, 12, 0, 1, 3)):
+            self.assertEqual(self.widgets(p, 1, [wrong], b"\0a\0b\0")[0], BAD)
+
+    def test_image(self):
+        p = self.begin()
+        self.assertEqual(self.do(p, "c", 1, 60, 30, 300, 100), OK)
+        images = [rec(1, IMAGE, ROOT, ON | BORDER, 8, 6, 68, 42, 0, 0, 100),
+                  rec(2, IMAGE, ROOT, ON, 100, 6, 64, 40, 1, 0, 40)]
+        self.assertEqual(self.widgets(p, 1, images), (OK, 0))
+        self.do(p, "s", 1)
+
+        def feed():
+            for _ in range(8):
+                self.run_ms(150)
+                asked = [w for w in self.log(p) if w[0] == NEED_ROWS]
+                if not asked:
+                    return
+                for _, window, idrows, first in asked:
+                    id, n = idrows & 255, idrows >> 8
+                    self.assertLessEqual(n, 40)
+                    while n:
+                        k = min(n, 16)
+                        wide = 16 if id == 1 else 32
+                        texts = [bytes([(first + j) * 7 + i & 255 if id == 1 else (first + j) % 15 * 17
+                                        for i in range(wide)]) for j in range(k)]
+                        self.assertEqual(self.rows(p, 1, id, first, texts)[0], OK)
+                        first, n = first + k, n - k
+            self.fail("asks for ever")
+        feed()
+        picture(self.screen(), "image")
+        # A row of colour 7 in the deep picture: x=60+2+100, y=30+12+6.
+        line = self.screen()[256 * (48 + 7) + 81:][:32]
+        self.assertEqual(line, b"\x77" * 32)
+        self.check_repaint()
+        self.log(p)
+        for pos in (3, 60, 59, 0):
+            self.assertEqual(self.update(p, 1, 1, 4, pos=pos), (OK, 0))
+            feed()
+            self.check_repaint()
+            self.log(p)
+        self.assertEqual(self.update(p, 1, 1, 1, state=1)[0], BAD)
+        self.assertEqual(self.widgets(p, 1, [rec(1, IMAGE, ROOT, ON, 0, 0, 200, 150, 1, 0, 9)]), (NO_ROOM, 0))
 
 
 def load_tests(loader, tests, pattern):

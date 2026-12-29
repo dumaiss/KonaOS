@@ -163,6 +163,7 @@ SDK_FILES = {
     "examples/tui_dialog.c",
     "examples/tui_mouse.c",
     "examples/gfx_mouse.c", "examples/ui_menu.c", "examples/notes.c", "examples/gallery.c",
+    "examples/gallery.h", "examples/controls.c", "examples/editor.c",
     "examples/app/signal.c", "examples/app/icon.txt",
     "examples/app/resources/ARENA.TXT", "examples/app/resources/NOTES.TXT",
     "docs/app-sdk.md",

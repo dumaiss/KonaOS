@@ -36,16 +36,23 @@ static void draw_panel(void)
     uint8_t n,ground,fg=colours(&ground);
     const char *s=text_of(&n);
     int x=here.r.left,y=here.r.top,w=here.r.right-x,h=here.r.bottom-y;
+    int done=0;
     if (n) { y+=4; h-=4; }
-    fill(x,y,w,h,ground);
+    /* A gauge changes often. Nothing in it is painted twice, or it flickers. */
+    if ((what->state & KV_GAUGE) && what->count) {
+        uint16_t pos=what->pos>what->count ? what->count : what->pos;
+        done=scale(w-4,pos,what->count) & ~1;
+        fill(x+2,y+1,done,h-2,UI_DARK);
+        fill(x,y,2,h,ground);
+        fill(x+2,y,done,1,ground);
+        fill(x+2,y+h-1,done,1,ground);
+        done+=2;
+    }
+    fill(x+done,y,w-done,h,ground);
     if (what->flags & KV_BORDER) frame(x,y,w,h,1,ink(fg));
     if (n) {
         fill(x+10,y-4,6*n+4,8,ground);
         text(x+12,y-4,s,n,ink(fg),ground,GFX_FONT_6X8);
-    }
-    if ((what->state & KV_GAUGE) && what->count) {
-        uint16_t pos=what->pos>what->count ? what->count : what->pos;
-        fill(x+2,y+1,scale(w-4,pos,what->count) & ~1,h-2,UI_DARK);
     }
 }
 

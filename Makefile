@@ -806,14 +806,24 @@ $(KOS_SDK_TARBALL): $(EXE_LIBCON) $(EXE_SDK_RELEASE_LIB) $(EXE_LIBTUI) $(EXE_LIB
 
 # Use the same standalone project as a manual KView build. Each image
 # unpacks its own kit and owns its own object tree, even under parallel make.
-# KVIEW_DIR chooses the desktop. Use another BUILD for the other one.
-KVIEW_DIR ?= UserSoftware/KView
+# KVIEW_DIR=UserSoftware/KView builds the earlier desktop. Use another BUILD
+# and SYSTEM_DIR for it.
+KVIEW_DIR ?= UserSoftware/KDesk
 KVIEW_BUILD := $(abspath $(BUILD)/kview)
 $(MODULES)/kview.exe: $(KOS_SDK_TARBALL) UserSoftware/sdk.mk \
 		$(KVIEW_DIR)/Makefile $(wildcard $(KVIEW_DIR)/src/*) | $(MODULES)
 	$(MAKE) -C $(KVIEW_DIR) KOS_BUILD="$(KVIEW_BUILD)" \
 		KOS_SDK_ARCHIVE="$(abspath $<)" KOS_SDK_ROOT="$(KVIEW_BUILD)/$(KOS_SDK_NAME)" all
 	cp "$(KVIEW_BUILD)/user/kview.exe" $@
+
+# The file browser that the desktop starts, built the same way.
+KFILES_DIR := UserSoftware/KFiles
+KFILES_BUILD := $(abspath $(BUILD)/kfiles)
+$(MODULES)/files.exe: $(KOS_SDK_TARBALL) UserSoftware/sdk.mk \
+		$(KFILES_DIR)/Makefile $(wildcard $(KFILES_DIR)/src/*) | $(MODULES)
+	$(MAKE) -C $(KFILES_DIR) KOS_BUILD="$(KFILES_BUILD)" \
+		KOS_SDK_ARCHIVE="$(abspath $<)" KOS_SDK_ROOT="$(KFILES_BUILD)/$(KOS_SDK_NAME)" all
+	cp "$(KFILES_BUILD)/user/files.exe" $@
 
 # --- ROMFS recovery store (ROM pages 08h-2Bh) ------------------------------------
 # Every image packs the store tools/systemgen.py wrote for its system file:

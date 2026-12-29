@@ -3,7 +3,7 @@ import subprocess
 import unittest
 from pathlib import Path
 from tests import test_gfx
-from tests.ui.desktop import Desktop as TestDesktop  # expose mapped cases to discovery
+from tests.ui import files, widgets
 
 
 class TestUi(test_gfx.GfxReplay):
@@ -62,3 +62,10 @@ class TestUiEvents(unittest.TestCase):
                             sdk / "ui/src/ui_draw.c", sdk / "ui/src/ui_window.c", sdk / "ui/src/ui_scroll.c",
                             "-o", exe], check=True)
             subprocess.run([exe], check=True)
+
+
+def load_tests(loader, tests, pattern):
+    """Add the desktop and its file browser to the normal discovery."""
+    for module in (widgets, files):
+        tests.addTests(module.load_tests(loader, None, pattern))
+    return tests

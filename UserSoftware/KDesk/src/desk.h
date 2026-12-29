@@ -86,6 +86,7 @@ uint8_t track_event(const struct ui_event *e);
 #define DO_CLOSE 0xf008u
 #define DO_NEXT 0xf009u
 #define DO_APPS 0xf00au
+#define DO_FILES 0xf00bu
 #define DO_WINDOW 0xf010u   /* and its index */
 #define DO_START 0xf020u    /* the shell, then the programs */
 #define MENU_PASS 0u
@@ -171,6 +172,9 @@ void scene_damage(const struct ui_rect *r);
 void scene_title(uint8_t i);
 /** Copy the front window from its old place and repair what it left. */
 void scene_move(const struct ui_rect *old);
+/** Icon under a point of the background, or NONE. */
+#define ICONS 2u
+uint8_t scene_icon(int x, int y);
 /** The front window has another size than here. */
 void scene_size(const struct ui_rect *old);
 /** Maximize or restore the front window. */
@@ -301,9 +305,22 @@ extern char names[PROGRAMS][NAME_BYTES];
 extern uint8_t programs;
 /** Programs of the menu. */
 void launch_scan(void);
-/** Start the chosen program. Return LAUNCH if it needs the screen, else
+/** Start a program of the menu. Return LAUNCH if it needs the screen, else
  * zero. alert says why it could not start. */
 int launch(uint8_t n);
+/** Note the request of a program in block: path and arguments, each with its
+ * zero. Return its status. */
+uint8_t launch_request(uint16_t length);
+extern uint8_t launch_due;
+/** Start what was noted. Result as for launch. */
+int launch_go(void);
+/** The file browser runs all the time. Start it, or let it show a folder. */
+void browser_start(void);
+void browser_open(uint8_t n);
+/** The folder that it still has to be told about, or an empty text. */
+extern char folder[KOS_PATH_MAX];
+extern uint8_t folder_due;
+extern struct kos_pid browser;
 /** Run the frozen program on the whole screen. */
 void launch_run(void);
 void launch_collect(void);

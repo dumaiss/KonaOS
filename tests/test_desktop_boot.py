@@ -14,6 +14,8 @@ from replay import (ROOT, STEP_LIMIT, ProductionConsoleReplay, read_symbols,
 
 LOCAL = Path(ROOT) / "build/sys"
 PROMPT = "/system> "
+# The cup menu of the desktop, down to ZShell.
+ZSHELL = b"\x1b[21~" + b"\x1b[B" * 3 + b"\r"
 DESKTOP, FAILED = 0x4B56, 0x4B45
 
 
@@ -109,6 +111,25 @@ class TestDesktopBoot(unittest.TestCase):
             self.assertEqual(z.mapper.entries[8], rows[pid][21])
         return rows[0][21]
 
+    def desktop(self, z, nested=False):
+        """KView, its file browser, and perhaps a shell. Return KView's page."""
+        def alive(_=None):
+            return [r for r in (self.r.process_bytes(z, i, 0, 54) for i in range(32)) if r[49]]
+        self.assertIsNotNone(self.r.drive(
+            z, STEP_LIMIT, tick=lambda _: len(alive()) >= 2 + nested, every=1023))
+        rows = alive()
+        self.assertEqual(len(rows), 2 + nested)
+        root = [r for r in rows if r[53] == 0xff]
+        self.assertEqual(len(root), 1)
+        if nested:
+            self.assertEqual(root[0][49], 4)
+        return root[0][21]
+
+    def root(self, z):
+        """The browser has ended, only one program is left."""
+        rows = [r for r in (self.r.process_bytes(z, i, 0, 54) for i in range(32)) if r[49]]
+        self.assertEqual([r[53] for r in rows], [0xff])
+
     def line(self, z, text, prompt=PROMPT):
         since = len(z.glyphs)
         z.hid.hid_queue.extend(text.encode() + b"\r")
@@ -119,18 +140,18 @@ class TestDesktopBoot(unittest.TestCase):
         for card in (False, True):
             with self.subTest(card=card):
                 z = self.start(card=card)
-                self.reach(z, "kview", "ui_poll")
-                self.identity(z)
+                self.reach(z, "kview", "desk_wait")
+                self.desktop(z)
                 self.assertNotIn(b"boot: ", bytes(z.sio_tx))
                 prompt = "/> " if card else PROMPT
                 z.hid.hid_queue.append(27)
                 self.r.run_to(z, prompt)
-                self.identity(z)
+                self.root(z)
                 self.assertIn("owned\n", self.line(z, "echo owned", prompt))
                 self.assertIn(b"boot: /system/kview.exe exit 0", bytes(z.sio_tx))
                 z.hid.hid_queue.extend(b"desktop\r")
-                self.reach(z, "kview", "ui_poll")
-                self.identity(z)
+                self.reach(z, "kview", "desk_wait")
+                self.desktop(z)
                 self.assertIn(b"boot: /system/shell.exe exit 19286", bytes(z.sio_tx))
                 self.assertEqual(bytes(z.sio_tx).count(b"boot: "), 2)
 
@@ -139,21 +160,15 @@ class TestDesktopBoot(unittest.TestCase):
             with self.subTest(card=card):
                 z = self.start(card=card)
                 self.reach(z, "kview", "desk_wait")
-                page = self.identity(z)
-                # A clean desktop starts with no open windows. Click System,
-                # the second mounted tile when /fs is present and first otherwise.
-                z.hid.mouse_reports.append((3, 1, 1, 470 - 256, (70 if card else 34) - 106, 0))
-                z.step()
-                self.reach(z, "kview", "desk_wait")
-                # The eight MODs and drivers.man precede shell.
-                z.hid.hid_queue.extend(b"lf" + b"\x1b[B" * 10 + b"\r")
+                page = self.desktop(z)
+                z.hid.hid_queue.extend(ZSHELL)
                 prompt = "/> " if card else PROMPT
                 self.r.run_to(z, prompt)
-                self.assertEqual(self.identity(z, nested=True), page)
+                self.assertEqual(self.desktop(z, nested=True), page)
                 self.assertIn("desktop:", self.line(z, "desktop", prompt))
                 z.hid.hid_queue.extend(b"exit\r")
                 self.reach(z, "kview", "desk_wait")
-                self.assertEqual(self.identity(z), page)
+                self.assertEqual(self.desktop(z), page)
                 self.assertNotIn(b"boot: ", bytes(z.sio_tx))
 
     def test_armed_desktop_releases_and_recovers_mouse_across_launch(self):
@@ -180,14 +195,11 @@ class TestDesktopBoot(unittest.TestCase):
                                          (owner, peer.notify_mask, z.pc))
 
                 self.reach(z, "kview", "desk_wait")
-                page = self.identity(z)
+                page = self.desktop(z)
                 idle(1)
                 tag = self.r.read(z, "_input_mouse_tag")
                 self.assertNotEqual(tag, 0)
-                peer.mouse_event(1, 470 - 256, 70 - 106)
-                self.reach(z, "kview", "desk_wait")
-                peer.mouse_event()
-                peer.hid_queue.extend(b"lf" + b"\x1b[B" * 10 + b"\r")
+                peer.hid_queue.extend(ZSHELL)
                 self.reach(z, "kview", "kos_exec_options")
                 self.assertEqual(self.r.read(z, "_input_mouse_owner"), 0)
 
@@ -202,26 +214,30 @@ class TestDesktopBoot(unittest.TestCase):
                     self.assertEqual(message(), b"/system/shell.exe")
                     z.wr(request + 8, ord("x"))
                     self.reach(z, "kview", "desk_wait")
-                    self.assertIn(b"Refused - Not found", message())
+                    at = read_symbols(LOCAL / "kview/user/kview/kview.map")["_alert"]
+                    said = bytes(z.rd(at + i) for i in range(17))
+                    self.assertEqual(said, b"ZShell: Not found")
+                    peer.hid_queue.append(13)
+                    self.reach(z, "kview", "desk_wait")
                 else:
                     self.r.run_to(z, "/> ")
                     idle(0)
                     peer.hid_queue.extend(b"/fs/TUI.EXE\r")
-                    idle(3)
+                    idle(4)
                     peer.mouse_event(1, -231, -80)
-                    idle(3)
+                    idle(4)
                     peer.mouse_event()
-                    idle(3)
+                    idle(4)
                     peer.hid_queue.append(27)
                     self.r.run_to(z, "example?")
-                    idle(3)
+                    idle(4)
                     peer.hid_queue.append(13)
                     self.r.run_to(z, "TUI MOUSE PASS mouse=1 checked=1")
                     idle(0)
                     peer.hid_queue.extend(b"exit\r")
                     self.reach(z, "kview", "desk_wait")
 
-                self.assertEqual(self.identity(z), page)
+                self.assertEqual(self.desktop(z), page)
                 idle(1)
                 self.assertEqual(self.r.read(z, "_input_mouse_tag"), tag)
                 peer.mouse_event(0, 5, 0)

@@ -21,7 +21,8 @@
     "beat.exe",
     "mouse.exe",
     "joy.exe",
-    "kview.exe"
+    "kview.exe",
+    "files.exe"
   ],
   "cflags": []
 }

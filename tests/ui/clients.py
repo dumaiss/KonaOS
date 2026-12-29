@@ -348,7 +348,7 @@ class Clients(unittest.TestCase):
 
     def test_reconnect_balance(self):
         audit = test_shm_app.TestShmIntegratedApps()
-        memory = ProductionShellReplay.open("build", "konaos.bin", "konaos.map")
+        memory = ProductionShellReplay.open(desktop.OLD, "konaos.bin", "konaos.map")
         p = self.begin()
 
         def books():

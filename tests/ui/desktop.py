@@ -1,4 +1,4 @@
-"""Mapped, unmodified root KView. All file, key and mouse input uses the board peers."""
+"""Mapped, unmodified root of the earlier KView. All file, key and mouse input uses the board peers."""
 from pathlib import Path
 import unittest
 
@@ -6,7 +6,9 @@ from tests.test_gfx import g6_text_row4, load_font4
 from replay import ProductionConsoleReplay, read_symbols, STEP_LIMIT, romfspack, splice_store
 
 ROOT = Path(__file__).resolve().parents[2]
-USER = ROOT / "build/sys/kview/user"
+# These checks belong to the earlier desktop. See tests/README.md.
+OLD = "build/old"
+USER = ROOT / OLD / "sys/kview/user"
 DOWN = b"\x1b[B"
 
 
@@ -14,7 +16,7 @@ class Desktop(unittest.TestCase):
     """Wait at permanent input boundaries using the PID, mapped page and linked bytes."""
 
     def start(self, count, extra=None, *, files=None, ready="desk_wait"):
-        self.r = ProductionConsoleReplay.open("build", "konaos.bin")
+        self.r = ProductionConsoleReplay.open(OLD, "konaos.bin")
         self.exe = (USER / "kview.exe").read_bytes()
         self.assertEqual(self.r.romfs_entries()["kview.exe"]["payload"], self.exe)
         self.symbols = read_symbols(USER / "kview/kview.map")
@@ -199,7 +201,7 @@ class Desktop(unittest.TestCase):
     def test_last_program_in_both_layouts(self):
         self.start(63)
         z, e = self.z, self.event
-        z.hid.fs2_add("ZZEND.EXE", (ROOT / "build/sys/modules/shell.exe").read_bytes())
+        z.hid.fs2_add("ZZEND.EXE", (ROOT / OLD / "sys/modules/shell.exe").read_bytes())
         z.hid.fs2_add("ROW00.TXT", directory=True)
         z.hid.fs2_files.pop(("ROW00.TXT",))
         z.hid.fs2_bump_generation()
@@ -248,7 +250,7 @@ class Desktop(unittest.TestCase):
         self.check_text(20, 24+9*idx, name)
 
     def test_cyclic_system_list(self):
-        self.start(1, extra=[f"record-number-{i:02}.exe" for i in range(47)])
+        self.start(1, extra=[f"record-number-{i:02}.exe" for i in range(46)])
         self.event(b"\t")
         self.event(b"f")
         slot = self.slot(0)

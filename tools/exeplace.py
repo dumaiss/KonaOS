@@ -889,9 +889,10 @@ def closure(roots, edges):
 
 
 def run_areas(index, last):
-    """Return code/constant/data area names for run index; last run uses _DATA BSS.
+    """Return code/constant/data area names for run index; run last uses _DATA BSS.
 
-    index and last are caller-valid indices; no range checking."""
+    last is the last run with file bytes (last_image_run). Later runs hold only
+    zeroed data and belong to the BSS. Indices are caller-valid; no range check."""
     if index == 0:
         code, const, data = "_CODE", CONST_AREA, "_RDATA"
     else:
@@ -945,9 +946,12 @@ def pack_runs(plan, nveneers, reserve=0):
     (default 0). No plan mutation or files.
     Algorithm:
         Compute free interval bytes and deduct generated/reserved run-0 storage.
-        Place runtime-labelled nonempty units in run 0 first. Sort remaining units
-        by descending size then unit identity and first-fit across runs. Return
-        None immediately if any placement fails; partial local assignments vanish."""
+        Place runtime-labelled nonempty units in run 0 first, then code and
+        constants, then zeroed data: the image file ends after the last code or
+        constant, so data behind it takes no file bytes. Each group goes by
+        descending size then unit identity, first-fit across runs. When that
+        order leaves a unit without room, sort both groups together, which packs
+        tighter. None if that fails too; partial local assignments vanish."""
     # Phase 1: Deduct generated and reserved bytes before placing any unit.
     free = [end - start for start, end in plan.runs]
     if not free:
@@ -957,12 +961,21 @@ def pack_runs(plan, nveneers, reserve=0):
         return None
     units = [u for u, w in plan.where.items()
              if w == PERMANENT and plan.size[u]]
-    # Phase 2: Order runtime first, then largest remaining permanent units.
+    # Phase 2: Order runtime first, then by file bytes and size, or size alone.
     first = [u for u in units if plan.why.get(u) == "runtime"]
-    rest = sorted((u for u in units if u not in first),
-                  key=lambda u: (-plan.size[u], u))
+    rest = [u for u in units if u not in first]
+    return (first_fit(plan, free, first, sorted(
+                rest, key=lambda u: (u[1] == "data", -plan.size[u], u))) or
+            first_fit(plan, free, first, sorted(
+                rest, key=lambda u: (-plan.size[u], u))))
+
+
+def first_fit(plan, room, first, rest):
+    """Return unit->run map with first in run 0 and rest in order, or None.
+
+    room holds free bytes per run and is copied; plan supplies sizes."""
+    free = list(room)
     out = {}
-    # Phase 3: First-fit runtime only in run zero, other units across all runs.
     for unit in first + rest:
         for index in range(1 if unit in first else len(free)):
             if plan.size[unit] <= free[index]:
@@ -972,6 +985,11 @@ def pack_runs(plan, nveneers, reserve=0):
         else:
             return None
     return out
+
+
+def last_image_run(runs_of):
+    """Return the last run of a unit->run map with code or constants, else 0."""
+    return max([r for u, r in runs_of.items() if u[1] != "data"] or [0])
 
 
 def veneers(plan, edges):
@@ -1732,7 +1750,8 @@ def _placed_link(script, outdir, stack, permanent_sources, pins,
         raise PlaceError("\n".join(describe_bad(b) for b in bad))
     # Phase 4: Assign permanent and segment image/BSS bases from admitted plan.
     runs_of = pack_runs(plan, len(need))
-    last = max([r for r in runs_of.values()] or [0])
+    last = last_image_run(runs_of)
+    used = max([last] + list(runs_of.values()))
     # Run bases: each run's code, then its constants, then its data.
     bases = OrderedDict()
     run_info = []
@@ -1755,7 +1774,7 @@ def _placed_link(script, outdir, stack, permanent_sources, pins,
             ("data_area", data_a), ("code", code_total), ("const", const),
             ("data", data), ("room", end - start - low -
                                      code_total - const - data)]))
-        if index == last:
+        if index == used:
             break
     seg_info = []
     for name, segment in plan.segments.items():

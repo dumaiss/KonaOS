@@ -31,7 +31,7 @@ int scene_init(void)
     static const uint8_t down[8]={0x00,0x00,0x3e,0x3e,0x1c,0x08,0x00,0x00};
     /* Folders in lists, and menus that open beside another. */
     static const uint8_t right[8]={0x20,0x30,0x38,0x3c,0x38,0x30,0x20,0x00};
-    static const uint8_t small[6]={0x40,0x60,0x70,0x60,0x40,0x00};
+    static const uint8_t small[6]={0x08,0x0c,0x0e,0x0c,0x08,0x00};
     int rc=ui_palette();
     if (!rc) rc=gfx_set_palette(4,4,accents);
     if (!rc) rc=gfx_font_set_glyph(GFX_FONT_6X8,0x1e,up);
@@ -104,6 +104,49 @@ static void paint(uint8_t i, const struct ui_rect *r)
     }
 }
 
+/* --- Icons ------------------------------------------------------------------ */
+
+#define ICON_X 474
+static const int icon_y[ICONS]={18,48};
+
+uint8_t scene_icon(int x, int y)
+{
+    uint8_t i;
+    for (i=0; i<ICONS; ++i)
+        if (x>=ICON_X-8 && x<ICON_X+34 && y>=icon_y[i] && y<icon_y[i]+22) return i;
+    return NONE;
+}
+
+/** The card and the chip with the system, below each its name. */
+static void icons(void)
+{
+    static const char *const label[ICONS]={"/fs","/system"};
+    uint8_t i,k,n;
+    int x=ICON_X,y;
+    for (i=0; i<ICONS; ++i) {
+        y=icon_y[i];
+        if (clip->right<=x-8 || clip->bottom<=y || clip->top>=y+22) continue;
+        frame(x,y,26,14,1,UI_BLACK);
+        fill(x+2,y+1,22,12,i ? UI_DARK : UI_WHITE);
+        if (i) {
+            for (k=0; k<3; ++k) {
+                fill(x-4,y+3+3*k,4,1,UI_BLACK);
+                fill(x+26,y+3+3*k,4,1,UI_BLACK);
+            }
+            fill(x+6,y+3,4,2,UI_WHITE);
+        } else {
+            fill(x+2,y+1,22,5,UI_DARK);
+            for (k=0; k<4; ++k) fill(x+4+4*k,y+2,2,3,UI_WHITE);
+            fill(x+22,y,4,2,UI_LIGHT);
+            fill(x+20,y+1,2,1,UI_BLACK);
+            fill(x+6,y+8,14,1,UI_BLACK);
+            fill(x+6,y+10,10,1,UI_BLACK);
+        }
+        n=strlen(label[i]);
+        text(x+13-2*n+1 & ~1,y+16,label[i],n,UI_BLACK,UI_LIGHT,GFX_FONT_4X6);
+    }
+}
+
 /** Paint background and all open windows at or below this place in the
  * order, each only where it is visible. */
 static void repair(int8_t k, const struct ui_rect *r)
@@ -114,6 +157,7 @@ static void repair(int8_t k, const struct ui_rect *r)
         if (k<0) {
             clip=r;
             fill(r->left,r->top,r->right-r->left,r->bottom-r->top,UI_LIGHT);
+            icons();
             return;
         }
         if (ui_intersect(&overlap,r,&desk.slot[desk.order[k]].bounds)) break;

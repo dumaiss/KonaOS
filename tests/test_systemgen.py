@@ -407,7 +407,7 @@ class TestTheRealSystems(unittest.TestCase):
                          [driver + ".mod" for driver in PRODUCTION_DRIVERS] +
                          ["drivers.man", "shell.exe", "monitor.exe",
                           "hwtest.exe", "timer.exe", "beat.exe",
-                          "mouse.exe", "joy.exe", "kview.exe"])
+                          "mouse.exe", "joy.exe", "kview.exe", "files.exe"])
 
     def test_production_routes_are_independent_publications(self):
         self.assertEqual(self.generate("production"), 0)

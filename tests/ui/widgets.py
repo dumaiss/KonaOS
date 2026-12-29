@@ -1,12 +1,10 @@
-"""Widgets on the new desktop, build/kdesk:
-
-    make image KVIEW_DIR=UserSoftware/KDesk BUILD=build/kdesk/sys \\
-        SYSTEM_DIR=build/kdesk build/kdesk/konaos.bin
+"""Windows and widgets on the desktop in build/konaos.bin.
 
 How they look is for a person to judge, so pictures are only written to
 tests/ui/build. The tests check what programs are told, that nothing wrong is
 accepted, and that a partial repaint equals a complete one."""
 import struct
+import subprocess
 import unittest
 
 from replay import ProductionConsoleReplay, read_symbols
@@ -31,8 +29,8 @@ class NewDesktop(desktop.Desktop):
         pass
 
     def start(self, files):
-        built = desktop.ROOT / "build/kdesk/sys/kview/user"
-        self.r = ProductionConsoleReplay.open("build/kdesk", "konaos.bin")
+        built = desktop.ROOT / "build/sys/kview/user"
+        self.r = ProductionConsoleReplay.open("build", "konaos.bin")
         self.exe = (built / "kview.exe").read_bytes()
         self.assertEqual(self.r.romfs_entries()["kview.exe"]["payload"], self.exe)
         self.symbols = read_symbols(built / "kview/kview.map")
@@ -51,6 +49,11 @@ def rec(id, kind, parent, flags, x, y, w, h, state=0, text=0, count=0, pos=0):
 
 
 class Widgets(clients.Clients):
+    @classmethod
+    def setUpClass(cls):
+        subprocess.run(["make", "-C", str(USER.parents[1]), "build/user/window.exe"], check=True,
+                       stdout=subprocess.DEVNULL)
+
     def setUp(self):
         self.d = NewDesktop()
         exe = (USER / "window.exe").read_bytes()
@@ -72,7 +75,9 @@ class Widgets(clients.Clients):
         return (self.r.process_bytes(self.z, pid, 21 + (a >> 13), 1)[0] << 13) | (a & 0x1fff)
 
     def begin(self):
-        """Applications in the cup menu, first entry."""
+        """Applications in the cup menu, first entry. The file browser, which
+        starts with the desktop, comes first."""
+        self.until(lambda: any(self.used()), 8000)
         before = [self.state(p) for p in range(32)]
         for at in ((20, 5), (40, 27), (140, 27)):
             self.gesture(at)
@@ -313,7 +318,7 @@ class Widgets(clients.Clients):
 
     def test_overlap_and_pages(self):
         audit = clients.test_shm_app.TestShmIntegratedApps()
-        memory = clients.ProductionShellReplay.open("build/kdesk", "konaos.bin", "konaos.map")
+        memory = clients.ProductionShellReplay.open("build", "konaos.bin", "konaos.map")
         p = self.begin()
         clean = self.screen()
         first = audit.ledger(memory, self.z)

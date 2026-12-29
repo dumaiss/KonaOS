@@ -1,5 +1,4 @@
-# KView with widgets. It takes the place of ../KView once it has a file
-# browser, and until then goes into an image with KVIEW_DIR.
+# KView, the desktop. The file browser is ../KFiles.
 include ../sdk.mk
 KOS_BUILD ?= build
 .DEFAULT_GOAL := all
@@ -21,15 +20,16 @@ EXE_CFLAGS += --opt-code-size --max-allocs-per-node 50000
 # The loop, the pages and clipped drawing stay resident. Everything they
 # call lies in one window of code: a window or widget is drawn through the
 # letters of libgfx, which borrow text from the page that is mapped.
-SOURCES := main.c pages.c draw.c link.c scene.c windows.c menu.c place.c more.c widgets.c lists.c check.c input.c clients.c launch.c
-PINS := scene.c=frames:widgets.c=widgets:more.c=input:lists.c=lists:check.c=lists:windows.c=frames:menu.c=menu:input.c=input:clients.c=clients
+SOURCES := main.c act.c pages.c draw.c link.c scene.c windows.c menu.c place.c more.c widgets.c lists.c check.c input.c clients.c launch.c
+PINS := act.c=input:scene.c=frames:widgets.c=widgets:more.c=input:lists.c=lists:check.c=lists:windows.c=frames:menu.c=menu:input.c=input:clients.c=clients
 PINS += PLACE=link.c=clients:launch.c=package
 PINS += $(foreach m,gfx_font gfx_font4 gfx_emit gfx_atlas gfx_atlas_draw,PLACE=libgfx.lib($(m).rel)=glyphs)
-PINS += $(foreach m,ui_key,PLACE=libui.lib($(m).rel)=frames)
+PINS += PLACE=libui.lib(ui_key.rel)=input
+PINS += $(foreach m,gfx_upload gfx_mode gfx_palette,PLACE=libgfx.lib($(m).rel)=menu)
 PINS += $(foreach m,container preview,PLACE=libapp.lib($(m).rel)=package)
 PINS += $(foreach m,kres_util kres_verify,PLACE=libkres.lib($(m).rel)=package)
 $(eval $(call exe_program,kview,src,$(SOURCES),STACK=1024,LIBS=ui:gfx:app:kres,\
     ZONES=paint=5+1/code:page=4+1/data,OVERLAYS=widgets@paint:lists@paint:menu@paint:input@paint:frames@paint:clients@paint:glyphs@paint:package@paint,PLACE=$(PINS)))
-$(addprefix $(kview_OBJDIR)/,$(SOURCES:.c=.rel)): $(KOS_BUILD)/.sdk src/desk.h src/widgets.h src/link.h
+$(addprefix $(kview_OBJDIR)/,$(SOURCES:.c=.rel)): $(KOS_BUILD)/.sdk src/desk.h src/widgets.h src/link.h src/act.h
 all: kview
 endif

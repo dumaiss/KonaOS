@@ -267,7 +267,7 @@ class TestDriverArtifact(unittest.TestCase):
         self.assertEqual(system["store"],
                          ["shell.exe", "monitor.exe",
                           "hwtest.exe", "timer.exe", "beat.exe",
-                          "mouse.exe", "joy.exe", "kview.exe"])
+                          "mouse.exe", "joy.exe", "kview.exe", "files.exe"])
         self.assertEqual(systemgen.store_type("v9958.mod"), "MOD")
         # Applications link their own font asset.
         self.assertNotIn("v9958-6x8.font", system["store"])

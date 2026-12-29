@@ -7,6 +7,8 @@ No size is ever hand-entered:
 
     image_size = s__DATA - LOAD_BASE     (the image ends where BSS begins)
     bss_size   = l__DATA                 (the linker's zero-fill length)
+                 or, for a placed program with zeroed data in later permanent
+                 runs, up to the end of that data
     entry_offset = <entry symbol> - LOAD_BASE
 
 The stack size and scratch symbol come from the rule's options or the
@@ -182,6 +184,15 @@ def build_manifest(map_path, name, entry, stack_size, scratch, input_name=None,
                                          s["id"] for s in
                                          placement["segments"]
                                          if s.get("data_only")]}
+            # Zeroed data in runs behind the image is BSS too. The loader
+            # clears the span; a zone page inside it is home storage.
+            for run in placement["runs"]:
+                area = run["data_area"]
+                size = symbols.get("l_" + area, 0)
+                if size and symbols["s_" + area] >= s_data:
+                    manifest["bss_size"] = max(
+                        manifest["bss_size"],
+                        symbols["s_" + area] + size - s_data)
             manifest["zones"] = placement["zones"]
             manifest["stack_top"] = placement["stack_top"]
             zones = None

@@ -28,7 +28,7 @@ class Launch(unittest.TestCase):
         self.scene = self.d.event(desktop.DOWN)
         self.assertTrue(self.d.slot(1)[139:].startswith(b"GUEST.EXE\0"))
         self.audit = test_shm_app.TestShmIntegratedApps()
-        self.memory = ProductionShellReplay.open("build", "konaos.bin", "konaos.map")
+        self.memory = ProductionShellReplay.open(desktop.OLD, "konaos.bin", "konaos.map")
         self.baseline = self.audit.ledger(self.memory, self.z)
 
     def install(self, name, content=b"", **kwargs):

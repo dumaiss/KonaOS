@@ -574,6 +574,26 @@ class TestLayouts(unittest.TestCase):
         image = data[40:40 + report["image"]["size"]]
         self.assertEqual(image[0x8000 - 0x100:0xC000 - 0x100], bytes(0x4000))
 
+    def test_zeroed_data_behind_the_code_takes_no_file_bytes(self):
+        """Code goes before data whatever their sizes. A later run with only
+        data belongs to the BSS, which spans the zone between them."""
+        program = make_program(self, ("crt0.asm",), {
+            "main.c": "int f1(int x);\nextern unsigned char low[15000];\n"
+                      "extern unsigned char high[6000];\nint main(void)\n"
+                      "{\n    return f1(low[0] + high[1]);\n}\n",
+            "big.c": big("p1", 9000) + "unsigned char low[15000];\n",
+            "hi.c": big("p2", 5000) + "unsigned char high[6000];\n",
+            "f1.c": big("f1", 4000)})
+        placement, report = program.build(
+            zones="exec=4+2/code", overlays="one@exec",
+            pins={"f1.rel": "one"})
+        self.assertEqual([(r["data_area"], r["code"] > 0)
+                          for r in placement["runs"]],
+                         [("_DATA", True), ("_PDATA1", False)])
+        end = 0x100 + report["image"]["size"]
+        self.assertLess(end, 0x8000 - 15000)
+        self.assertEqual(end + report["bss"]["size"], 0xC000 + 6000)
+
     def test_a_plain_program_that_fits_links_as_written(self):
         program = make_program(self, ("crt0.asm",), {
             "main.c": "int main(void)\n{\n    return 0;\n}\n"})

@@ -103,7 +103,7 @@ Fields are packed little-endian. Offsets restart at zero in each row.
 
 A zone byte encodes first page in bits 0–2, count in 3–5 and DATA/CODE use in 6–7. Use 1 denotes DATA and 2 denotes CODE. An unused zone byte is zero. Active runs lie wholly in pages 1–6 and are disjoint. Neither entry nor any stack byte may lie in a zone. A bound segment links at its zone base and fits its width.
 
-The primary image loads at `0100h`; its BSS follows. The stack is `[stack_top-stack_size, stack_top)`, with at least ten declared bytes and top at most `E000h`. The initial trap needs two bytes, an immediate IRQ can push PC and AF, and an overlapping NMI can consume four more. This minimum protects entry only. Provide room for the program, its calls and any callback frames. Seven primary pages provide home backing, including unused/zone space. Only declared BSS/startup regions are zeroed; unrelated allocation contents are undefined.
+The primary image loads at `0100h`; its BSS follows. The placer puts code and constants before zeroed data, so the image ends early. If only data lies above a zone, the BSS spans that zone: the loader clears its home pages, which nothing else uses. The stack is `[stack_top-stack_size, stack_top)`, with at least ten declared bytes and top at most `E000h`. The initial trap needs two bytes, an immediate IRQ can push PC and AF, and an overlapping NMI can consume four more. This minimum protects entry only. Provide room for the program, its calls and any callback frames. Seven primary pages provide home backing, including unused/zone space. Only declared BSS/startup regions are zeroed; unrelated allocation contents are undefined.
 
 ## Admission and loading
 

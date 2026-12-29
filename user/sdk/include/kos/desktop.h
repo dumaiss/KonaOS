@@ -90,6 +90,7 @@ _Static_assert(KV_TEXT == KV_EVENTS + 16u + KV_EVENT_PLACES * 16u, "event ring")
 #define KV_ROWS_COMMAND 0x24u  /* window, id b[2], rows b[3], first, offset, length */
 #define KV_SET_MENU 0x28u      /* window, offset, length */
 #define KV_SET_ITEM 0x29u      /* window, command, flags b[4] */
+#define KV_START 0x2Au         /* offset, length */
 #define KV_RESULT 0x80u        /* id, original operation b[2], status b[3], value */
 #define KV_CLOSE_REQUEST 0x81u /* id */
 #define KV_MOVED 0x82u         /* id, x, y */
@@ -99,6 +100,7 @@ _Static_assert(KV_TEXT == KV_EVENTS + 16u + KV_EVENT_PLACES * 16u, "event ring")
 #define KV_KEY 0x91u           /* window, id b[2], keys b[3], up to four keys */
 #define KV_NEED_ROWS 0x92u     /* window, id b[2], rows b[3], first */
 #define KV_MENU 0x94u          /* window, command */
+#define KV_OPEN 0x96u          /* length: see kv_start */
 #define KV_INPUT_LOST 0x95u    /* window */
 
 /** Status of a window command. */
@@ -315,6 +317,18 @@ int kv_get_text(uint16_t window, uint8_t id, char *text, uint16_t room);
 int kv_menu(uint16_t window, const void *block, uint16_t length);
 /** Set the flags of one item. */
 int kv_item(uint16_t window, uint16_t command, uint8_t flags);
+
+/* --- Programs -------------------------------------------------------- */
+
+/** Let the desktop start an EXE or APP by its complete path. The folder of
+ * the file becomes the current one. args may be empty, at most 123
+ * characters. The answer comes before the start: if that fails, the user
+ * gets a message. A program that needs the whole screen takes it, and calls
+ * here then wait until it has ended.
+ *
+ * KV_OPEN goes only to the desktop's own file browser. It reads the folder
+ * that the user wants to see with kv_get_text(0, 0, ...). */
+int kv_start(const char *path, const char *args);
 
 /* --- Dialogs --------------------------------------------------------- */
 

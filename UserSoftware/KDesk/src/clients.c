@@ -184,21 +184,41 @@ static uint8_t set_widgets(uint8_t n, uint8_t i, const struct kv_packet *p)
     return status;
 }
 
-/** Copy a field's text into the slot, without a zero. */
-static uint8_t field(uint8_t n, uint8_t i, const struct kv_packet *p)
+/** Copy a text into the slot, without a zero. */
+static uint8_t give(uint8_t n, const char *from, uint16_t length, const struct kv_packet *p)
 {
-    uint16_t at=p->data.w[2],room=p->data.w[3],length;
-    uint8_t status;
+    uint16_t at=p->data.w[2],room=p->data.w[3];
     if (p->data.b[3] || at<KV_TEXT || at>KV_SLOT_BYTES || room>KV_SLOT_BYTES-at) return KV_BAD;
-    status=check_field(i,p->data.b[2],&length);
-    if (status) return status;
     result_value=length;
     if (length>room) return KV_NO_ROOM;
     if (length) {
-        memcpy(link_map()+KV_SLOT(n)+at,block,length);
+        memcpy(link_map()+KV_SLOT(n)+at,from,length);
         link_unmap();
     }
     return KV_OK;
+}
+
+static uint8_t field(uint8_t n, uint8_t i, const struct kv_packet *p)
+{
+    uint16_t length;
+    uint8_t status=check_field(i,p->data.b[2],&length);
+    return status ? status : give(n,(const char *)block,length,p);
+}
+
+static uint8_t is_browser(uint8_t n)
+{
+    return browser.slot && client[n].id.slot==browser.slot &&
+           client[n].id.generation==browser.generation;
+}
+
+/** The folder of an OPEN event, once. */
+static uint8_t opened(uint8_t n, const struct kv_packet *p)
+{
+    uint8_t status;
+    if (p->data.b[2] || !folder[0] || !is_browser(n)) return KV_UNKNOWN;
+    status=give(n,folder,strlen(folder),p);
+    if (!status) folder[0]=0;
+    return status;
 }
 
 /** Operations and their lengths. An operation that is not in the list may
@@ -208,12 +228,18 @@ static uint8_t perform(uint8_t n, const struct kv_packet *p)
     static const uint8_t known[][2]={
         {KV_CREATE_WINDOW,12},{KV_SET_TITLE,4},{KV_SHOW,2},{KV_CLOSE,2},
         {KV_SET_WIDGETS,8},{KV_UPDATE,11},{KV_SET_TEXT,8},{KV_ROWS_COMMAND,10},
-        {KV_GET_TEXT,8},{KV_SET_MENU,6},{KV_SET_ITEM,5}
+        {KV_GET_TEXT,8},{KV_SET_MENU,6},{KV_SET_ITEM,5},{KV_START,4}
     };
     uint8_t i;
     for (i=0; known[i][0]!=p->op; )
         if (++i==sizeof known/2) return KV_UNSUPPORTED;
-    if (p->length!=known[i][1] || !p->data.w[0]) return KV_BAD;
+    if (p->length!=known[i][1]) return KV_BAD;
+    if (p->op==KV_START) {
+        if (!fetch(n,p->data.w[0],p->data.w[1])) return KV_BAD;
+        return launch_request(p->data.w[1]);
+    }
+    if (p->op==KV_GET_TEXT && !p->data.w[0]) return opened(n,p);
+    if (!p->data.w[0]) return KV_BAD;
     if (p->op==KV_CREATE_WINDOW) return make(n,p->data.w);
     i=find(n,p->data.w[0]);
     if (i==NONE) return KV_UNKNOWN;
@@ -356,6 +382,14 @@ static void deliver(uint8_t n)
         memset(&out,0,sizeof out);
         if (!used) return;
         discard(n,0,used);
+    }
+    if (folder_due && is_browser(n) && link_room(n,LINK_EVENT)) {
+        out.op=KV_OPEN;
+        out.length=2;
+        out.data.w[0]=strlen(folder);
+        link_send(n,&out);
+        memset(&out,0,sizeof out);
+        folder_due=0;
     }
     if (lost[n] && link_room(n,LINK_EVENT)) {
         out.op=KV_INPUT_LOST;

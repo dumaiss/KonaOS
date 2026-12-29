@@ -5,6 +5,7 @@
 
 #define FOLDER "/fs/apps"
 #define ZSHELL "/system/shell.exe"
+#define BROWSER "/system/files.exe"
 
 char names[PROGRAMS][NAME_BYTES];
 uint8_t programs;
@@ -13,13 +14,16 @@ static const char shell_name[]="ZShell";
 
 /** What will run, chosen while the desktop still has the screen. */
 static struct {
-    char path[KOS_PATH_MAX],cwd[KOS_PATH_MAX];
+    char path[KOS_PATH_MAX],cwd[KOS_PATH_MAX],args[KOS_STARTUP_TAIL_MAX+1];
     const char *name;
     uint8_t app,resolved;
     struct app_extent image;
 } job;
 /** Programs that KView started and must collect. Slot zero is never one. */
 static struct kos_pid started[WINDOWS];
+struct kos_pid browser;
+char folder[KOS_PATH_MAX];
+uint8_t folder_due,launch_due;
 
 void launch_scan(void)
 {
@@ -64,9 +68,14 @@ static void complain(int rc)
 /** Programs find their own folder as the current one. */
 static int enter(void)
 {
+    char *slash=strrchr(job.path,'/');
     int rc=getcwd(job.cwd,sizeof job.cwd);
-        if (rc<0) return rc;
-    return job.name==shell_name ? chdir("/fs") : chdir(FOLDER);
+    if (rc<0) return rc;
+    if (job.name==shell_name) return chdir("/fs") ? chdir("/system") : 0;
+    *slash=0;
+    rc=chdir(job.path);
+    *slash='/';
+    return rc;
 }
 
 /** Beside the desktop. The program gets no console and no input, only what
@@ -79,27 +88,21 @@ static int beside(void)
     if (i==WINDOWS) return -KOS_EMFILE;
     rc=enter();
     if (rc) return rc;
-    rc=job.app ? kos_start_extent(job.path,"",job.image.base,job.image.length,
+    rc=job.app ? kos_start_extent(job.path,job.args,job.image.base,job.image.length,
                                   KOS_START_BACKGROUND,0,0,started+i)
-               : kos_start(job.path,"",KOS_START_BACKGROUND,0,0,started+i);
+               : kos_start(job.path,job.args,KOS_START_BACKGROUND,0,0,started+i);
     if (rc) started[i].slot=0;
     (void)chdir(job.cwd);
     return rc;
 }
 
-int launch(uint8_t n)
+/** job.path is an EXE or an APP. */
+int launch_go(void)
 {
     int rc=0;
     const char *s;
-    memset(&job,0,sizeof job);
-    if (!n) {
-        job.name=shell_name;
-        (void)strlcpy(job.path,ZSHELL,sizeof job.path);
-        return LAUNCH;
-    }
-    job.name=names[n-1];
-    (void)strlcpy(job.path,FOLDER "/",sizeof job.path);
-    (void)strlcpy(job.path+sizeof FOLDER,job.name,sizeof job.path-sizeof FOLDER);
+    launch_due=0;
+    job.name=strrchr(job.path,'/')+1;
     s=job.name+strlen(job.name)-3;
     job.app=(*s|32)=='a';
     if (job.app) rc=app_resolve(job.path,&job.image);
@@ -111,14 +114,62 @@ int launch(uint8_t n)
     return 0;
 }
 
+int launch(uint8_t n)
+{
+    memset(&job,0,sizeof job);
+    if (!n) {
+        job.name=shell_name;
+        (void)strlcpy(job.path,ZSHELL,sizeof job.path);
+        return LAUNCH;
+    }
+    (void)strlcpy(job.path,FOLDER "/",sizeof job.path);
+    (void)strlcpy(job.path+sizeof FOLDER,names[n-1],sizeof job.path-sizeof FOLDER);
+    return launch_go();
+}
+
+uint8_t launch_request(uint16_t length)
+{
+    uint8_t *args;
+    uint16_t n;
+    if (launch_due) return KV_NO_ROOM;
+    if (length<6 || length>sizeof job.path+sizeof job.args || block[length-1] ||
+        block[0]!='/') return KV_BAD;
+    n=strlen((char *)block)+1;
+    args=block+n;
+    if (n>sizeof job.path || n<6 || n==length || n+strlen((char *)args)+1!=length ||
+        length-n>sizeof job.args || !strrchr((char *)block,'/')[1]) return KV_BAD;
+    memset(&job,0,sizeof job);
+    memcpy(job.path,block,n);
+    memcpy(job.args,args,length-n);
+    launch_due=1;
+    return KV_OK;
+}
+
+/** It has a place of its own, so that all others stay for programs. */
+void browser_start(void)
+{
+    uint16_t status;
+    if (browser.slot && kos_alive(&browser)==1) return;
+    if (browser.slot) (void)kos_wait(&browser,1,&status);
+    if (kos_start(BROWSER,"",KOS_START_BACKGROUND,0,0,&browser)) browser.slot=0;
+}
+
+void browser_open(uint8_t n)
+{
+    (void)strlcpy(folder,n ? "/system" : "/fs",sizeof folder);
+    folder_due=1;
+    work|=WORK_EVENTS;
+    browser_start();
+}
+
 void launch_run(void)
 {
     uint16_t status=0;
     int rc=enter();
     if (!rc) {
         if (job.image.type==APP_EXCLUSIVE) kos_next_launch=KOS_START_EXCLUSIVE;
-        rc=job.app ? kos_exec_extent(job.path,"",job.image.base,job.image.length,&status,0,0)
-                   : kos_exec_options(job.path,"",&status,0);
+        rc=job.app ? kos_exec_extent(job.path,job.args,job.image.base,job.image.length,&status,0,0)
+                   : kos_exec_options(job.path,job.args,&status,0);
         kos_next_launch=0;
         (void)chdir(job.cwd);
     }
@@ -145,5 +196,9 @@ void launch_collect(void)
         if (!started[i].slot) continue;
         rc=kos_wait(started+i,1,&status);
         if (rc!=-KOS_EAGAIN && rc!=-KOS_EHELD) started[i].slot=0;
+    }
+    if (browser.slot) {
+        rc=kos_wait(&browser,1,&status);
+        if (rc!=-KOS_EAGAIN && rc!=-KOS_EHELD) browser.slot=0;
     }
 }

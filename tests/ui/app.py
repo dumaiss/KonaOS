@@ -227,7 +227,7 @@ class Packages(unittest.TestCase):
         runner = launch.Launch()
         runner.d, runner.z, runner.r = d, z, d.r
         runner.audit = test_shm_app.TestShmIntegratedApps()
-        runner.memory = ProductionShellReplay.open("build", "konaos.bin", "konaos.map")
+        runner.memory = ProductionShellReplay.open(desktop.OLD, "konaos.bin", "konaos.map")
         native = (self.kit.example / "build/user/signal.exe").read_bytes()
         symbols = read_symbols(self.kit.example / "build/user/signal/signal.map")
 

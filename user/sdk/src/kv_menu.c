@@ -40,3 +40,22 @@ int kv_get_text(uint16_t window, uint8_t id, char *text, uint16_t room)
 	text[kv_value] = 0;
 	return KV_OK;
 }
+
+int kv_start(const char *path, const char *args)
+{
+	struct kv_packet packet;
+	uint16_t n = strlen(path) + 1u, length = n + strlen(args) + 1u;
+	uint8_t *to;
+	int rc;
+
+	if (!kv.on) return -KOS_ENODEV;
+	if (length > KV_BLOCK_BYTES) return KV_BAD;
+	rc = vopen(&kv.view);
+	if (rc) return rc;
+	to = (uint8_t *)kv.view.ptr + (KV_SLOT(kv.slot) + KV_TEXT);
+	memcpy(to, path, n);
+	memcpy(to + n, args, length - n);
+	(void)vclose(&kv.view);
+	packet.data.w[1] = length;
+	return kv_command(&packet, KV_START, 4, KV_TEXT);
+}

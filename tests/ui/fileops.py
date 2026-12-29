@@ -19,7 +19,7 @@ class Workflows(unittest.TestCase):
         self.d.start(0, files=files)
         self.h = self.d.z.hid
         self.audit = test_shm_app.TestShmIntegratedApps()
-        self.memory = ProductionShellReplay.open("build", "konaos.bin", "konaos.map")
+        self.memory = ProductionShellReplay.open(desktop.OLD, "konaos.bin", "konaos.map")
         self.before = self.audit.ledger(self.memory, self.d.z)
 
     def key(self, key):

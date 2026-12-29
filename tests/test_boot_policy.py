@@ -85,7 +85,7 @@ class TestSystemFiles(unittest.TestCase):
         validation, diagnostic = systems["validation"], systems["console-serial"]
         self.assertEqual(serial["drivers"], local["drivers"])
         self.assertEqual(validation["drivers"], local["drivers"])
-        self.assertEqual(local["store"], serial["store"] + ["kview.exe"])
+        self.assertEqual(local["store"], serial["store"] + ["kview.exe", "files.exe"])
         self.assertEqual(serial["cflags"], ["-DKOS_SERIAL_STDIO=1"])
         self.assertIn("-DKOS_SMOKE_HOST_SYNC=1", diagnostic["cflags"])
         exerciser_shell_store = [name for name in serial["store"] if name != "beat.exe"]

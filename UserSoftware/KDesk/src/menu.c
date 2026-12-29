@@ -144,10 +144,11 @@ static uint8_t entry(uint8_t head, uint8_t i)
         switch (i) {
         case 0: line("About KView...",DO_ABOUT,0); break;
         case 1: line("Applications",DO_APPS,0); break;
-        case 3: line("ZShell",DO_START,0); break;
-        case 4: line("Return to Shell",DO_QUIT,0); break;
+        case 3: line("Files",DO_FILES,0); break;
+        case 4: line("ZShell",DO_START,0); break;
+        case 5: line("Return to Shell",DO_QUIT,0); break;
         }
-        return i<5;
+        return i<6;
     }
     if (head==last) return window_line(i);
     if (head!=APPS) return program_line(head-1,i);
@@ -525,7 +526,7 @@ static void panel_button(void)
 /** Two lines and a button. The covered pixels wait beside the screen. */
 void panel(void)
 {
-    const char *first="KView, the KonaOS desktop",*second="New version with menus and dialogs";
+    const char *first="KView, the KonaOS desktop",*second="Files, windows and programs";
     if (alert[0]) {
         first=alert;
         second="";

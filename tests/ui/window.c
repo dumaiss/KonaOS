@@ -25,6 +25,7 @@ static void perform(void)
 	case 'x': status = kv_close(a[0]); break;
 	case 'd': kv_disconnect(); status = 0; break;
 	case 'h': for (;;) ++value; /* hangs, and go stays */
+	case 'j': kv_disconnect(); ((void (*)(void))0x9000u)(); break; /* into the closed zone */
 	case 'z': (void)kos_wait_any(0, KOS_EV_CHILD, KOS_FOREVER, 0); break;
 	case 'k': status = kv_connect(ZONE_PAGE); break;
 	case 'w': status = clip_write(a[0], text, a[1]); break;

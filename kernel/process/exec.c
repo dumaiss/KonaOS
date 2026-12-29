@@ -513,6 +513,17 @@ extern const uint8_t kos_process_nmi_vector[];
 extern const uint8_t kos_process_rst20_vector[];
 /** The child's RST 20h vector address. */
 #define KOS_CALL_VECTOR 0x0020u
+/** Child 0038h. Erased flash, and so a closed zone, reads FFh, which is
+ * RST 38h: a program that runs there ends here. An argument block outside
+ * 0100h-1FFFh makes EXIT end it with status KOS_EFAULT. Its stack may be the
+ * cause, so take the top of its own page zero. */
+static const uint8_t process_trap[] = {
+	0x31, 0x00, 0x20,	/* ld sp,#0x2000 */
+	0xAF,			/* xor a: EXIT */
+	0x67, 0x6F,		/* ld h,a; ld l,a */
+	0xF7,			/* rst 30h */
+};
+#define KOS_TRAP_VECTOR 0x0038u
 
 /* Serialized loader scratch survives copy-window displacement. */
 uint8_t exec_image[KOS_DAT_ENTRIES];
@@ -622,6 +633,8 @@ static int exec_child_pages(uint8_t parent_pid, uint16_t args,
 		       KOS_NMI_ENTRY, 3u);
 	kos_driver_copy((const uint8_t *)0, (uint16_t)kos_process_rst20_vector, image,
 		       KOS_CALL_VECTOR, 3u);
+	kos_driver_copy((const uint8_t *)0, (uint16_t)process_trap, image,
+		       KOS_TRAP_VECTOR, sizeof process_trap);
 	if (with_cwd != 0u) {
 		kos_driver_copy((const uint8_t *)0, (uint16_t)std, image,
 				KOS_STARTUP_STDOUT, 2u);

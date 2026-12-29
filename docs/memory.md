@@ -236,6 +236,8 @@ Each process has an eight-byte home image: seven primary pages and common. Up to
 
 A closed zone must not be used as storage. Reads there return ROM bytes and writes are lost. They cannot alter the flash, because its unlock writes need address bits that no address of page `3Fh` has. A system or channel call whose buffer touches such a page is refused with `KOS_EINVAL` and transfers nothing. The same holds for the pages of an open zone beyond the end of a short object.
 
+**A program that runs into a closed zone ends** with status 12 (`EFAULT`). The bytes there are `FFh`, which is `RST 38h`, and every program has a short routine at `0038h` of its page zero that ends it. This catches jumps, not reads and writes. A jump into empty RAM meets zeros and is not caught.
+
 The addresses below locate the reserved state and stacks. [DAT write ordering](#dat-write-ordering) explains the mapping state; [Reachability during interruptions](#reachability-during-interruptions) explains the RT vector and interrupt paths.
 
 | Reservation | Extent/size |

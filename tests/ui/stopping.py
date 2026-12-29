@@ -85,6 +85,14 @@ class Stopping(widgets.Widgets):
         self.run_ms(500)
         self.assertEqual((self.windows(), self.free()), (0, self.before))
 
+    def test_program_that_runs_into_a_closed_zone(self):
+        """KonaOS ends it, its windows go and the desktop stays."""
+        p = self.program(b"j")
+        self.until(lambda: not self.state(p), 1000)
+        self.run_ms(500)
+        self.assertEqual((self.windows(), self.free()), (0, self.before))
+        self.check_repaint()
+
     def test_program_without_a_window(self):
         """Also the file browser is in the list, and starts again by itself."""
         p = self.begin()

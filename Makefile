@@ -374,6 +374,7 @@ $(eval $(call exe_program,ezaccept,tests/target/process,\
 	PLACE=ezaccept_a.c=ova:ezaccept_b.c=ovb:ezaccept_c.c=ovc))
 $(eval $(call exe_program,ezlow,tests/target/process,\
 	ezlow.c,STACK=512,STACK_TOP=0x4000,ZONES=story=2+5))
+$(eval $(call exe_program,wild,tests/target/process,wild.c,STACK=256,ZONES=hole=4+1/data))
 # A data-only CODE segment ENTERed by permanent code.
 $(eval $(call exe_program,ezdyn,tests/target/process,\
 	ezdyn.c ezdyn_d.c,STACK=512,ZONES=dz=4+2/code,\
@@ -644,21 +645,21 @@ $(eval $(call exe_program,iomix_child,tests/io,\
 $(eval $(call exe_program,iostream,tests/io,\
 	iostream.c,STACK=384,STAGE=1))
 
-# The hardware exerciser: the production store's
+# The hardware exerciser: the validation store's
 # `/system/hwtest.exe` runner, started from the monitor's X command.  It
 # drives the programs above and the xmem family below from the store, so
 # it carries no checks of its own beyond the namespace stage.
 $(eval $(call exe_program,hwtest,tests/hwtest,\
 	hwtest.c,STACK=256,STAGE=1))
 
-# The monotonic-clock outcome program: the production store's
+# The monotonic-clock outcome program: the validation store's
 # `/system/timer.exe`.  Run bare it is the owner's stopwatch check (one
 # elapsed-second line per second); the `stage` tail runs the acceptance
 # replay's checks.
 $(eval $(call exe_program,timer,tests/timer,\
 	timer.c,STACK=256,STAGE=1))
 
-# The mouse outcome program: the production store's
+# The mouse outcome program: the validation store's
 # `/system/mouse.exe`.  Run bare it is the owner's check with a dongle
 # (the pointer follows the mouse and each press prints its text cell,
 # until a key); the `stage` tail runs the acceptance replay's scripted
@@ -666,14 +667,14 @@ $(eval $(call exe_program,timer,tests/timer,\
 $(eval $(call exe_program,mouse,tests/mouse,\
 	mouse.c,STACK=256,STAGE=1))
 
-# The game-controller outcome program: the production store's
+# The game-controller outcome program: the validation store's
 # `/system/joy.exe`.  Run bare it is the owner's check with the pads (each
 # pad's latch byte and its bits whenever it changes, until a key); the
 # `stage` tail runs the acceptance replay's checks.
 $(eval $(call exe_program,joy,tests/joy,\
 	joy.c,STACK=256,STAGE=1))
 
-# The device-event board check: the production store's
+# The device-event board check: the serial store's
 # `/system/beat.exe`.  Run bare it subscribes to the timer's event source
 # at 500 ms, toggles a 440 Hz PSG0 tone at every delivery for ten seconds
 # and prints `count/missed` per second - the ear-and-stopwatch check of
@@ -681,6 +682,9 @@ $(eval $(call exe_program,joy,tests/joy,\
 $(eval $(call exe_program,beat,tests/beat,\
 	beat.c,STACK=384,STAGE=1,\
 	INCLUDES=user/sdk/include/kos))
+
+# In no production store. On the board they run from a card.
+all: $(foreach name,hwtest timer mouse joy beat,$(EXE_USER_ROOT)/$(name).exe)
 
 # XMEM allocation/view checks, nested child, and CODE-segment call fixtures.
 # xmem_far declares two CODE segments in exec; DATA views use win.
@@ -1314,7 +1318,7 @@ SYSTEM_LINK_NAME := konaos
 # personality probe, the large-object probe and the data-zone probes).
 SYSTEM_PROGRAMS := $(addprefix $(EXE_USER_ROOT)/,hello.exe exetest.exe \
 	exe2probe.exe exe2seg.exe exe2big.exe persona.exe \
-	xobject.exe xzone.exe zview.exe zaccept.exe ezaccept.exe ezlow.exe \
+	xobject.exe xzone.exe zview.exe zaccept.exe ezaccept.exe ezlow.exe wild.exe \
 	ezdyn.exe kresload.exe)
 
 image: $(SYSTEM_IMAGE) $(SYSTEM_PROGRAMS) $(SIM_CORE_LIB)

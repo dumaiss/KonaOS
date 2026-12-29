@@ -21,6 +21,7 @@ KonaOS has one general syscall entry, **RST 30h**, one channel-call entry, **RST
 | `RST 30h` | General services: binding and releasing channels, namespace operations, processes, allocation and preparation or release of view descriptors. | A selects the service; most calls use a packed argument block in low memory. Dispatch can select prepared service CODE with the caller's saved interrupt state. |
 | `RST 20h` | A call on a bound channel: file and device operations including SERIAL output. | A names the channel; B, DE and HL carry the operation and two argument words; IX and IY name at most one caller buffer. A fixed dispatcher validates the handle and the buffer and enters the provider. |
 | `RST 28h` | Change visibility using prepared DATA views or enter/leave a CODE segment. | H selects the operation; L carries a view id or activation cookie, with E also used by REPLACE. A short fixed-code path changes the selected zone with maskable interrupts disabled, then restores the caller's interrupt state. |
+| `RST 38h` | Not a call. It ends the program with status `EFAULT`, and is what a jump into a [closed zone](memory.md) runs into. | none |
 
 The channel call is separate from RST 30h because it is the hot path: a file read or a SERIAL write is a register message, not an argument block, so the crossing lends no page and copies no record. The handle was checked once at BIND; each call compares the handle's row, generation and owner, captures the buffer and enters the provider. [Channel calls](#channel-calls) gives the registers.
 

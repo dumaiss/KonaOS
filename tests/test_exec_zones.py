@@ -139,6 +139,19 @@ class TestExecZones(ProgramCase):
         self.assertEqual(self.free_pages(z), free)
         self.assertEqual(self.pools(z), before)
 
+    def test_running_into_a_closed_zone_ends_the_program(self):
+        """FFh is RST 38h, whatever the stack and the interrupts are. The
+        shell and all memory are as before, also after many times."""
+        z = self.boot({"wild.exe": program("wild")})
+        free = None
+        for how in "jsde" * 3:
+            fresh = self.run_line(z, "/fs/wild.exe " + how)
+            self.assertEqual(self.status(fresh), 12, (how, fresh))
+            now = self.kword(z, "_kos_page_free") & 0xff
+            self.assertIn(free, (None, now), how)
+            free = now
+        self.assertEqual(self.status(self.run_line(z, "/fs/wild.exe n")), 3)
+
     def test_the_low_stack_layout(self):
         data = program("ezlow")
         header = exepack.parse_header(data)

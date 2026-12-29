@@ -97,6 +97,36 @@ struct core_prof {
 	int32_t pad;
 };
 
+/* The board's flash chip, an SST39SF040: erased and programmed by the
+ * command sequences of its data sheet, which decode A14-A0 only.  The chip
+ * sees writes in mapped mode alone: the decoder holds /WR in pass mode.
+ * While it is busy every read returns the status bits (DQ7 the complement of
+ * the byte's, DQ6 changing at each read) and every write is ignored, so code
+ * that runs from the flash is lost.  A program only clears bits.
+ * The times are the data sheet's maxima, in T-states of 10 MHz. */
+#define FLASH_SIZE 0x80000
+#define FLASH_BLOCK 0x1000
+#define FLASH_PROGRAM_T 200         /* 20 us */
+#define FLASH_ERASE_T 250000        /* 25 ms */
+#define FLASH_CHIP_ERASE_T 1000000  /* 100 ms */
+
+enum { FLASH_IDLE, FLASH_PROGRAM, FLASH_ERASE };
+
+struct core_flash {
+	int32_t step;       /* writes of a command sequence seen */
+	int32_t id;         /* nonzero: reads give the identification */
+	int32_t busy;       /* FLASH_IDLE, or what runs until `until` */
+	int32_t toggle;     /* DQ6 */
+	int32_t dq7;        /* DQ7 while busy */
+	int32_t addr;       /* the bytes the running command changes */
+	int32_t len;
+	int32_t old;        /* the byte before the running program */
+	int64_t until;
+	int64_t programs;
+	int64_t erases;
+	int64_t faults;     /* programs that asked for a 1 over a 0 */
+};
+
 struct core {
 	/* registers */
 	int32_t a, f, b, c, d, e, h, l;
@@ -148,6 +178,7 @@ struct core {
 	uint8_t *phys;
 	int64_t phys_len;
 	struct core_prof *prof;     /* NULL: no profile */
+	struct core_flash flash;
 };
 
 int core_step(struct core *c);

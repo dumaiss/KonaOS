@@ -57,6 +57,15 @@ class CtcState(ctypes.Structure):
                 ("expiries", ctypes.c_int64 * 4)]
 
 
+class FlashState(ctypes.Structure):
+    """The SST39SF040 (z80core.h, struct core_flash)."""
+    _fields_ = ([(name, ctypes.c_int32) for name in
+                 ("step", "id", "busy", "toggle", "dq7", "addr", "len",
+                  "old")] +
+                [(name, ctypes.c_int64) for name in
+                 ("until", "programs", "erases", "faults")])
+
+
 class CoreState(ctypes.Structure):
     _fields_ = ([(name, ctypes.c_int32) for name in REGISTERS] +
                 [(name, ctypes.c_int32) for name in
@@ -95,7 +104,8 @@ class CoreState(ctypes.Structure):
                  ("dat", ctypes.c_int32 * 16),
                  ("phys", ctypes.c_void_p),
                  ("phys_len", ctypes.c_int64),
-                 ("prof", ctypes.c_void_p)])
+                 ("prof", ctypes.c_void_p),
+                 ("flash", FlashState)])
 
 
 # The optional profiler (z80core.h, struct core_prof): only.
@@ -449,6 +459,25 @@ def make_core_class(Machine, Ctc, tables):
                         int(v) & 0xFF)
             if self._c.err:
                 self._raise(self._c.err)
+
+        @property
+        def flash(self):
+            """The flash chip's state: `programs`, `erases`, `faults`."""
+            return self._c.flash
+
+        def power_cut(self, noise=0x5A):
+            """The flash contents after the power fails now.  A command
+            that is still running leaves its bytes undefined: here a mix
+            of what was asked for and `noise`."""
+            rom = bytearray(self.phys[:self.Mapper.PMA_BASE])
+            f = self._c.flash
+            if f.busy and self.tstates < f.until:
+                if f.busy == 1:
+                    rom[f.addr] = (f.old & noise) | rom[f.addr]
+                else:
+                    for index in range(f.addr, f.addr + f.len):
+                        rom[index] = noise if index % 3 else 0xFF
+            return rom
 
         def _bind_memory(self):
             c = self._c

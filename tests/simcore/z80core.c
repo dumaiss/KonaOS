@@ -94,6 +94,87 @@ static int absent(struct core *c, int pa, const char *access)
 	}
 	return 1;
 }
+
+/** Whether the flash is still busy; a finished command ends here. */
+static int flash_busy(struct core *c)
+{
+	if (c->flash.busy && c->tstates >= c->flash.until)
+		c->flash.busy = FLASH_IDLE;
+	return c->flash.busy;
+}
+
+static int flash_read(struct core *c, int pa)
+{
+	struct core_flash *f = &c->flash;
+
+	if (flash_busy(c)) {
+		f->toggle ^= 0x40;
+		return f->dq7 | f->toggle;
+	}
+	if (f->id) return (pa & 1) ? 0xB7 : 0xBF;
+	return c->phys[pa];
+}
+
+static void flash_start(struct core *c, int what, int addr, int len, int time)
+{
+	struct core_flash *f = &c->flash;
+
+	f->busy = what;
+	f->addr = addr;
+	f->len = len;
+	f->until = c->tstates + time;
+}
+
+/** One write cycle: the command sequences of the SST39SF040. */
+static void flash_write(struct core *c, int pa, int v)
+{
+	struct core_flash *f = &c->flash;
+	int cmd = pa & 0x7FFF;
+	int step = f->step;
+
+	if (flash_busy(c)) return;
+	f->step = 0;
+	switch (step) {
+	case 0:
+	case 3:
+		if (cmd == 0x5555 && v == 0xAA) f->step = step + 1;
+		else if (v == 0xF0) f->id = 0;
+		return;
+	case 1:
+	case 4:
+		if (cmd == 0x2AAA && v == 0x55) f->step = step + 1;
+		return;
+	case 2:
+		if (cmd != 0x5555) return;
+		if (v == 0xA0) f->step = 6;
+		else if (v == 0x80) f->step = 3;
+		else if (v == 0x90) f->id = 1;
+		else if (v == 0xF0) f->id = 0;
+		return;
+	case 5:
+		if (v == 0x30) {
+			pa &= ~(FLASH_BLOCK - 1);
+			flash_start(c, FLASH_ERASE, pa, FLASH_BLOCK, FLASH_ERASE_T);
+		} else if (v == 0x10 && cmd == 0x5555) {
+			flash_start(c, FLASH_ERASE, 0, FLASH_SIZE,
+				    FLASH_CHIP_ERASE_T);
+		} else {
+			return;
+		}
+		memset(c->phys + f->addr, 0xFF, (size_t)f->len);
+		f->dq7 = 0;
+		f->erases++;
+		return;
+	default:
+		f->old = c->phys[pa];
+		if (v & ~f->old) f->faults++;
+		c->phys[pa] = (uint8_t)(f->old & v);
+		f->dq7 = ~v & 0x80;
+		f->programs++;
+		flash_start(c, FLASH_PROGRAM, pa, 1, FLASH_PROGRAM_T);
+	}
+}
+
 static int rd(struct core *c, int addr)
 {
 	int pa = core_translate(c, addr);
@@ -106,6 +187,8 @@ static int rd(struct core *c, int addr)
 		return 0;
 	}
 	if (absent(c, pa, "read")) return 0xFF;
+	if (pa < FLASH_SIZE && (c->flash.busy | c->flash.id))
+		return flash_read(c, pa);
 	return c->phys[pa];
 }
 
@@ -131,6 +214,7 @@ static void wr(struct core *c, int addr, int v)
 	}
 	if (absent(c, pa, "write")) return;
 	if (pa >= 0x100000) c->phys[pa] = (uint8_t)(v & 0xFF);
+	else if (c->map_enable) flash_write(c, pa, v & 0xFF);
 }
 
 /* DatMapper.io_write: address aliases do not constrain the data byte. */

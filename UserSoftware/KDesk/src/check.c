@@ -1,6 +1,6 @@
 /** Everything a program sends about widgets is checked here, in KView's own
  * copy, before anything changes. */
-#include "desk.h"
+#include "widgets.h"
 
 uint8_t block[KV_BLOCK_BYTES];
 uint16_t result_value;
@@ -53,8 +53,7 @@ uint8_t check_widgets(uint8_t i, uint16_t length, uint8_t count)
     for (n=0; n<count; ++n,++w) {
         /* Phase 1. */
         result_value=n;
-        if (w->kind!=KV_PANEL && w->kind!=KV_LABEL && w->kind!=KV_BUTTON &&
-            w->kind!=KV_LIST) return KV_UNSUPPORTED;
+        if (w->kind>KV_PANEL+1 && !USED(w->kind)) return KV_UNSUPPORTED;
         if (w->x & 1 || w->w & 1 || w->flags & 0x10) return KV_BAD;
         if (w->x<-1024 || w->x>1024 || w->y<-1024 || w->y>1024 ||
             w->w<-1024 || w->w>1024 || w->h<-1024 || w->h>1024) return KV_BAD;
@@ -67,11 +66,11 @@ uint8_t check_widgets(uint8_t i, uint16_t length, uint8_t count)
             for (v=(struct kv_widget *)block; v<w; ++v)
                 if (v->id==w->id) return KV_BAD;
         if (w->flags & KV_FOCUSED) {
-            if (focused++ || !w->id || (w->kind!=KV_BUTTON && w->kind!=KV_LIST)) return KV_BAD;
+            if (focused++ || !w->id || !USED(w->kind)) return KV_BAD;
         }
         if ((w->flags & KV_DEFAULT) && (first_choice++ || w->kind!=KV_BUTTON)) return KV_BAD;
         if (w->kind!=KV_LIST) {
-            if (!text_fits(w,texts,size,&end)) return KV_BAD;
+            if (!text_fits(w,texts,size,&end) || (w->kind==KV_INPUT && !w->count)) return KV_BAD;
             continue;
         }
         /* Phase 2. */
@@ -92,6 +91,14 @@ uint8_t check_widgets(uint8_t i, uint16_t length, uint8_t count)
     return KV_OK;
 }
 
+/** Caret and first character of a field after its text has changed. */
+static void field_ends(const struct program_window *w, struct kv_widget *r)
+{
+    uint8_t n=strlen((char *)(records+w->records)+r->text);
+    if (r->pos>n) r->pos=n;
+    r->state&=KV_SELECTED;
+}
+
 uint8_t widgets_set(uint8_t i, uint16_t length, uint8_t count)
 {
     struct program_window *w=window+i;
@@ -102,7 +109,7 @@ uint8_t widgets_set(uint8_t i, uint16_t length, uint8_t count)
     w->records=count;
     w->focus=NONE;
     if (!count) {
-        page_free(i);
+        if (!w->menus) page_free(i);
         return KV_OK;
     }
     if (page_map(i)) {
@@ -118,6 +125,7 @@ uint8_t widgets_set(uint8_t i, uint16_t length, uint8_t count)
     }
     for (n=0,r=records; n<count; ++n,++r) {
         if (r->flags & KV_FOCUSED) w->focus=n;
+        if (r->kind==KV_INPUT) field_ends(w,r);
         if (r->kind==KV_LIST) {
             struct place q;
             struct list_place l;
@@ -172,8 +180,7 @@ uint8_t check_update(uint8_t i, const struct kv_packet *p)
     if (w.kind==KV_LIST) {
         if ((what & KV_COUNT) && count>0xff00u) return KV_BAD;
     } else if ((what & KV_FORGET) || ((what & KV_COUNT) && w.kind!=KV_PANEL)) return KV_BAD;
-    if ((what & KV_FLAGS) && (flags & KV_FOCUSED) && w.kind!=KV_BUTTON && w.kind!=KV_LIST)
-        return KV_BAD;
+    if ((what & KV_FLAGS) && (flags & KV_FOCUSED) && !USED(w.kind)) return KV_BAD;
     result_value=0;
     was=w.flags;
     old=w.count;
@@ -188,6 +195,10 @@ uint8_t check_update(uint8_t i, const struct kv_packet *p)
         if (what & KV_POS) w.pos=p->data.w[4];
     }
     store(i,n,&w);
+    if (w.kind==KV_INPUT && !page_map(i)) {
+        field_ends(window+i,records+n);
+        page_unmap();
+    }
     if ((was^w.flags) & KV_VISIBLE) widget_area(i,n);
     /* Phase 3. */
     if (w.kind==KV_LIST) {
@@ -210,15 +221,101 @@ uint8_t check_text(uint8_t i, uint8_t id, uint16_t length)
     char *to;
     if (n==NONE) return KV_BAD;
     result_value=n;
-    if ((w.kind!=KV_LABEL && w.kind!=KV_BUTTON) || !w.text || length>w.count) return KV_BAD;
+    if ((w.kind!=KV_LABEL && w.kind!=KV_BUTTON && w.kind!=KV_INPUT) || !w.text || length>w.count) return KV_BAD;
     result_value=0;
     if (page_map(i)) return KV_NO_ROOM;
     to=(char *)(records+window[i].records)+w.text;
     memcpy(to,block,length);
     to[length]=0;
+    if (w.kind==KV_INPUT) {
+        records[n].pos=length;
+        records[n].state=0;
+    }
     page_unmap();
     widget_draw(i,n);
     return KV_OK;
+}
+
+uint8_t check_field(uint8_t i, uint8_t id, uint16_t *length)
+{
+    struct kv_widget w;
+    uint8_t n=find(i,id,&w);
+    if (n==NONE || w.kind!=KV_INPUT || page_map(i)) return KV_BAD;
+    *length=strlen((char *)(records+window[i].records)+w.text);
+    memcpy(block,(char *)(records+window[i].records)+w.text,*length);
+    page_unmap();
+    return KV_OK;
+}
+
+/* --- Menus ------------------------------------------------------------------ */
+
+/** Length of a text with its zero, or zero if it is empty or too long. */
+static uint8_t text_length(const uint8_t *p, const uint8_t *end, uint8_t most)
+{
+    uint8_t n=0;
+    while (p<end && *p++) if (++n>most) return 0;
+    return n && !p[-1] ? n+1 : 0;
+}
+
+uint8_t check_menus(uint8_t i, uint16_t length)
+{
+    const uint8_t *p=block,*end=block+length;
+    uint8_t menus=0,m,k,n;
+    if (length) {
+        menus=*p++;
+        if (menus>KV_MENUS_EACH) return KV_BAD;
+        for (m=0; m<menus; ++m) {
+            result_value=m;
+            n=text_length(p,end,KV_MENU_TITLE_MAX);
+            if (!n) return KV_BAD;
+            p+=n;
+            if (p==end) return KV_BAD;
+            k=*p++;
+            if (!k || k>KV_ITEMS_EACH) return KV_BAD;
+            for (; k; --k) {
+                if (end-p<2) return KV_BAD;
+                p+=2;
+                if (!(p[-2]|p[-1])) continue;
+                if (p[-1]>=KV_COMMANDS_END>>8 || end-p<5 || p[0]>3) return KV_BAD;
+                p+=3;
+                n=text_length(p,end,KV_ITEM_MAX);
+                if (!n) return KV_BAD;
+                p+=n;
+            }
+        }
+        if (p!=end) return KV_BAD;
+        result_value=0;
+        if (page_new(i)<0 || page_map(i)) return KV_NO_ROOM;
+        memcpy((uint8_t *)records+PAGE_MENUS,block,length);
+        page_unmap();
+    }
+    window[i].menus=menus;
+    if (!menus && !window[i].records) page_free(i);
+    if (desk.count && desk.front==i) bar_stale=2;
+    return KV_OK;
+}
+
+uint8_t check_item(uint8_t i, uint16_t command, uint8_t flags)
+{
+    uint8_t *p,m,k,found=0;
+    if (flags>3 || !command || !window[i].menus || page_map(i)) return KV_BAD;
+    p=(uint8_t *)records+PAGE_MENUS+1;
+    for (m=window[i].menus; m; --m) {
+        while (*p++) ;
+        for (k=*p++; k; --k) {
+            uint16_t c=p[0]|p[1]<<8;
+            p+=2;
+            if (!c) continue;
+            if (c==command) {
+                *p=flags;
+                found=1;
+            }
+            p+=3;
+            while (*p++) ;
+        }
+    }
+    page_unmap();
+    return found ? KV_OK : KV_BAD;
 }
 
 uint8_t check_rows(uint8_t i, uint8_t id, uint8_t rows, uint16_t first, uint16_t length)

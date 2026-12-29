@@ -187,6 +187,7 @@ static void look(void)
     case KV_LABEL: draw_label(); break;
     case KV_BUTTON: draw_button(); break;
     case KV_LIST: draw_list(); break;
+    default: more_look();
     }
 }
 
@@ -289,7 +290,13 @@ void widget_active(uint8_t i)
     uint8_t n;
     if (!window[i].records || page_map(i)) return;
     for (n=0; n<window[i].records; ++n) {
-        if (records[n].kind!=KV_LIST) continue;
+        if (records[n].kind!=KV_LIST) {
+            if (window[i].focus==n && records[n].kind!=KV_BUTTON) {
+                aim(i,n);
+                show(PART_WIDGET);
+            }
+            continue;
+        }
         aim(i,n);
         show(PART_BAR);
         if (window[i].focus==n && what->state<what->count) show_row(what->state,0);
@@ -300,7 +307,7 @@ void widget_active(uint8_t i)
 /** Only these react. A widget without a number never does. */
 static uint8_t usable(void)
 {
-    return what->id && (what->kind==KV_BUTTON || what->kind==KV_LIST) &&
+    return what->id && USED(what->kind) &&
            (what->flags & KV_ENABLED) && !empty(&here.seen);
 }
 
@@ -335,6 +342,8 @@ void widget_focus(uint8_t i, uint8_t n)
     if (n!=NONE) records[n].flags|=KV_FOCUSED;
     window[i].focus=n;
     refocus(i,old);
+    if (old!=NONE && what->kind==KV_INPUT)
+        client_note(i,KV_WIDGET,what->id,KV_LEFT,0,0);
     refocus(i,n);
     page_unmap();
 }

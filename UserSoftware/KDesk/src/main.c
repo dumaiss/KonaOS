@@ -74,7 +74,7 @@ static uint8_t part(uint8_t i)
     const struct ui_rect *r=&desk.slot[i].bounds;
     int x=e.x-r->left,y=e.y-r->top,right=r->right-e.x;
     if (desk.slot[i].full || y>=TITLE_HEIGHT) return AT_CONTENTS;
-    if (y<1 || y>=11) return AT_TITLE;
+    if ((window[i].flags & KV_DIALOG) || y<1 || y>=11) return AT_TITLE;
     if (x>=8 && x<28) return AT_BOX;
     return right>8 && right<=28 && (window[i].flags & KV_SIZABLE) ? AT_ZOOM : AT_TITLE;
 }
@@ -105,6 +105,10 @@ static int act(uint16_t command)
     uint8_t i=desk.front;
     if (command>=DO_START) return launch(command-DO_START);
     work|=WORK_EVENTS;
+    if (command<KV_COMMANDS_END) {
+        client_note(i,KV_MENU,0,0,command,0);
+        return 0;
+    }
     if (command>=DO_WINDOW) {
         raise(command-DO_WINDOW);
         return 0;
@@ -123,6 +127,7 @@ static int act(uint16_t command)
         scene_full();
         break;
     case DO_MINIMIZE:
+        if (window[i].flags & KV_DIALOG) break;
         input_drop(i);
         window[i].minimized=window[i].tell_size=1;
         scene_back(1);
@@ -215,8 +220,8 @@ static int session(int keys, uint8_t resume)
             shown=1;
         }
         if (bar_stale && !shown && !menu_open() && !desk.tracking) {
+            bar_update();
             bar_stale=0;
-            bar_title();
         }
         /* Phase 2. */
         rc=draw_error();
@@ -265,6 +270,7 @@ static int session(int keys, uint8_t resume)
             if (e.key==KEY_F6) rc=act(DO_NEXT);
             else if (e.key==CTRL_W) rc=act(DO_CLOSE);
             else if (e.key==CTRL_R) rc=act(DO_FULL);
+            else if ((cmd=menu_key(e.key))!=0) rc=act(cmd);
             else if (desk.count) input_key(desk.front,e.key);
             else if (e.key==KEY_ESC) break;
         } else if (e.present && (e.pressed || e.wheel)) rc=pointer();

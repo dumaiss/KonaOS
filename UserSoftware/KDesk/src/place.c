@@ -15,6 +15,13 @@ void window_inside(uint8_t i, uint8_t largest, struct ui_rect *r)
         return;
     }
     *r=desk.slot[i].bounds;
+    if (window[i].flags & KV_DIALOG) {
+        r->left+=4;
+        r->top+=TITLE_HEIGHT+1;
+        r->right-=4;
+        r->bottom-=2;
+        return;
+    }
     r->left+=2;
     r->top+=TITLE_HEIGHT;
     r->right-=2;

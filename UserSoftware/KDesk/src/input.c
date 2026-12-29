@@ -82,6 +82,10 @@ void input_press(uint8_t i, const struct ui_event *e)
     widget_focus(i,n);
     in=i;
     on=n;
+    if (k!=KV_BUTTON && k!=KV_LIST) {
+        more_press(i,n,e->x,e->y);
+        return;
+    }
     /* Phase 2. A click too short to be seen as held counts as well. */
     if (k==KV_BUTTON) {
         if (e->buttons & MOUSE_LEFT) {
@@ -173,6 +177,23 @@ static void press(uint8_t i, uint8_t n)
     client_note(i,KV_WIDGET,id,KV_PRESSED,0,0);
 }
 
+/** The button for Escape: Cancel, or No, or the only one. */
+static uint8_t escape(uint8_t i)
+{
+    uint8_t n,best=NONE,rank=0,k;
+    if (page_map(i)) return NONE;
+    for (n=0; n<window[i].records; ++n) {
+        if (records[n].kind!=KV_BUTTON || !(records[n].flags & KV_ENABLED)) continue;
+        k=records[n].id==KV_CANCEL ? 3 : records[n].id==KV_DECLINE ? 2 : 1;
+        if (k>rank) {
+            rank=k;
+            best=n;
+        } else if (k==1 && rank==1) best=NONE;
+    }
+    page_unmap();
+    return best;
+}
+
 static uint8_t list_key(uint8_t i, uint8_t n, uint8_t id, int key)
 {
     struct list_hit h;
@@ -212,6 +233,7 @@ void input_key(uint8_t i, int key)
         press(i,n);
         return;
     }
+    if (k!=KV_BUTTON && k!=KV_LIST && k!=NONE && more_key(i,n,key)) return;
     if (key=='\t' && window[i].records) {
         n=widget_next(i,n);
         if (n!=NONE) {
@@ -225,6 +247,15 @@ void input_key(uint8_t i, int key)
             press(i,n);
             return;
         }
+        if (k==KV_INPUT) {
+            client_note(i,KV_WIDGET,id,KV_OPENED,0,0);
+            return;
+        }
+    }
+    if (key==KEY_ESC && (window[i].flags & KV_DIALOG)) {
+        n=escape(i);
+        if (n!=NONE) press(i,n);
+        return;
     }
     client_note(i,KV_KEY,id,0,key,0);
 }

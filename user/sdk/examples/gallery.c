@@ -13,7 +13,23 @@
 #include "kos/process.h"
 
 #define WINDOW 1u
-enum { STEP = 1, HIDE, BUSY, OFF, FIRST, LAST, GAUGE, SAID, LABELS, MANY, FEW };
+enum { STEP = 1, HIDE, BUSY, OFF, FIRST, LAST, GAUGE, SAID, LABELS, MANY, FEW, FIELD };
+
+/** Menus as one string: how many, then title, number of lines, lines. */
+/* The commands of the lines, in the order of their numbers. */
+enum { QUIT = 1, SHOW_LABELS, ALERT, QUESTION, PROMPT, CHOICE, PROGRESS };
+static const char menus[] = "\3"
+	"File\0" "\1"
+	KV_ITEM("\1\0", "\0", KV_CTRL("\21"), "Quit")
+	"View\0" "\1"
+	KV_ITEM("\2\0", "\2", KV_CTRL("\14"), "Labels")
+	"Dialogs\0" "\6"
+	KV_ITEM("\3\0", "\0", KV_NO_KEY, "Alert...")
+	KV_ITEM("\4\0", "\0", KV_NO_KEY, "Question...")
+	KV_ITEM("\5\0", "\0", KV_CTRL("\20"), "Prompt...")
+	KV_ITEM("\6\0", "\0", KV_NO_KEY, "Choice...")
+	KV_LINE
+	KV_ITEM("\7\0", "\0", KV_NO_KEY, "Progress...");
 
 #define SHOWN (KV_VISIBLE | KV_ENABLED)
 #define MANY_ROWS 1000u
@@ -58,8 +74,10 @@ static const struct item items[] = {
 	  0, 0, 0, 0}, "First row"},
 	{{LAST, KV_BUTTON, KV_ROOT, SHOWN | KV_SMALL, KV_RIGHT(70), KV_BOTTOM(44), 62, 12,
 	  0, 0, 0, 0}, "Last row"},
-	{{GAUGE, KV_PANEL, KV_ROOT, SHOWN | KV_BORDER, 8, KV_BOTTOM(25), KV_RIGHT(8), 9,
+	{{GAUGE, KV_PANEL, KV_ROOT, SHOWN | KV_BORDER, 8, KV_BOTTOM(26), 200, 10,
 	  KV_GAUGE, 0, 10, 0}, 0},
+	{{FIELD, KV_INPUT, KV_ROOT, SHOWN, 216, KV_BOTTOM(27), KV_RIGHT(8), 12,
+	  0, 0, 80, 0}, "A field for text"},
 	{{SAID, KV_LABEL, KV_ROOT, SHOWN, 8, KV_BOTTOM(12), KV_RIGHT(8), 9,
 	  0, 0, SAID_ROOM, 0}, "Use the mouse, the arrows, Tab, Enter"},
 };
@@ -131,9 +149,11 @@ static void rows(uint8_t list, uint16_t first, uint8_t count)
 	(void)kv_rows(WINDOW, list, first, count, block, p - block);
 }
 
+static uint8_t hidden; /* zero at the start */
+
 static void pressed(uint8_t id)
 {
-	static uint8_t gauge, hidden; /* zero at the start */
+	static uint8_t gauge;
 	struct kv_widget w;
 
 	memset(&w, 0, sizeof w);
@@ -149,6 +169,7 @@ static void pressed(uint8_t id)
 		w.flags = hidden ? KV_ENABLED | KV_BORDER : SHOWN | KV_BORDER;
 		(void)kv_update(WINDOW, LABELS, KV_FLAGS, &w);
 		(void)kv_text(WINDOW, HIDE, hidden ? "Show" : "Hide");
+		(void)kv_item(WINDOW, SHOW_LABELS, hidden ? 0 : KV_MARKED);
 		break;
 	case BUSY:
 		(void)kv_text(WINDOW, SAID, "This program does not listen for five seconds");
@@ -163,39 +184,103 @@ static void pressed(uint8_t id)
 	}
 }
 
+static void progress(void)
+{
+	uint8_t i, stop = 0;
+
+	if (kv_progress_open("Copying", 20)) return;
+	for (i = 1; i <= 20 && !stop; ++i) {
+		stop = kv_progress(i, "Nothing is really copied") != 0;
+		(void)kos_wait_any(0, 0, 40u, 0); /* the work: a quarter of a second */
+	}
+	kv_progress_close();
+	say(stop ? "Stopped at" : "Finished at", i - 1u);
+}
+
+/** Return one to end. */
+static uint8_t chosen(uint8_t command)
+{
+	static const char *const pages[] = {
+		"CP437  US", "CP850  Latin-1", "CP852  Central Europe", "CP866  Cyrillic",
+		"ASCII  7-bit", "KOI8-R Cyrillic", "MSX    International", "ATASCII", "PETSCII"
+	};
+	static char name[31]; /* the last answer comes back as the proposal */
+	static uint8_t page;
+	int rc;
+
+	switch (command) {
+	case QUIT:
+		return kv_alert("Widget Gallery", "Leave the gallery?", "Yes", 0, "Cancel") == KV_ACCEPT;
+	case SHOW_LABELS:
+		pressed(HIDE);
+		break;
+	case ALERT:
+		(void)kv_alert("File error", "No room left on /fs.", "OK", 0, 0);
+		break;
+	case QUESTION:
+		say("Button", kv_alert("KEdit", "Save changes to MAIN.MOD\nbefore closing?",
+				       "Yes", "No", "Cancel"));
+		break;
+	case PROMPT:
+		if (kv_prompt("Prompt", "Your name", name, sizeof name - 1u) == KV_ACCEPT)
+			(void)kv_text(WINDOW, SAID, name);
+		break;
+	case CHOICE:
+		rc = kv_choice("Select encoding", pages, sizeof pages / sizeof *pages, page);
+		if (rc < 0 || rc == KV_NO_CHOICE) break;
+		page = rc;
+		(void)kv_text(WINDOW, SAID, pages[page]);
+		break;
+	case PROGRESS:
+		progress();
+		break;
+	}
+	return 0;
+}
+
+/** What also has to go on behind a dialog. */
+static void handle(const struct kv_packet *e)
+{
+	static uint8_t sized;
+
+	switch (e->op) {
+	case KV_NEED_ROWS:
+		rows(e->data.b[2], e->data.w[2], e->data.b[3]);
+		break;
+	case KV_SIZE:
+		/* Nothing to arrange: the widgets follow the edges. */
+		if (sized) say(e->data.b[6] ? "Maximized, width" : "Restored, width", e->data.w[1]);
+		sized = 1;
+		break;
+	case KV_KEY:
+		say("Key", e->data.w[2]);
+		break;
+	case KV_WIDGET:
+		if (e->data.b[3] == KV_PRESSED) pressed(e->data.b[2]);
+		else if (e->data.b[3] == KV_LEFT) break;
+		else if (e->data.b[2] == FIELD) say("Letters in the field", e->data.w[2]);
+		else if (e->data.b[3] == KV_CHANGED) say("Selected row", e->data.w[2] + 1u);
+		else if (e->data.b[3] == KV_OPENED) say("Opened row", e->data.w[2] + 1u);
+		else say("Right button on row", e->data.w[3] + 1u);
+		break;
+	}
+}
+
 int main(void)
 {
 	struct kv_packet e;
-	uint8_t sized = 0;
 	int rc = kv_connect(ZONE_PAGE);
 
 	if (rc == -KOS_EHELD) return KV_RESTART;
 	if (rc) return 1;
 	if (kv_create(WINDOW, 36, 22, 440, 178) || kv_title(WINDOW, "Widget Gallery") ||
-	    build() || kv_show(WINDOW)) return 2;
+	    kv_menu(WINDOW, menus, sizeof menus - 1u) || build() || kv_show(WINDOW)) return 2;
+	kv_others = handle;
 	while ((rc = kv_wait(0, KOS_FOREVER)) > 0) {
 		while (kv_event(&e) > 0) {
-			switch (e.op) {
-			case KV_CLOSE_REQUEST:
-				return 0;
-			case KV_NEED_ROWS:
-				rows(e.data.b[2], e.data.w[2], e.data.b[3]);
-				break;
-			case KV_SIZE:
-				/* Nothing to arrange: the widgets follow the edges. */
-				if (sized++) say(e.data.b[6] ? "Maximized, width" : "Restored, width",
-						 e.data.w[1]);
-				break;
-			case KV_KEY:
-				say("Key", e.data.w[2]);
-				break;
-			case KV_WIDGET:
-				if (e.data.b[3] == KV_PRESSED) pressed(e.data.b[2]);
-				else if (e.data.b[3] == KV_CHANGED) say("Selected row", e.data.w[2] + 1u);
-				else if (e.data.b[3] == KV_OPENED) say("Opened row", e.data.w[2] + 1u);
-				else say("Right button on row", e.data.w[3] + 1u);
-				break;
-			}
+			if (e.op == KV_CLOSE_REQUEST) return 0;
+			if (e.op != KV_MENU) handle(&e);
+			else if (chosen(e.data.b[2])) return 0;
 		}
 	}
 	return rc == -KOS_ESTALE ? 0 : 3;

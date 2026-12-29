@@ -15,6 +15,10 @@ extern struct list_state *ls;
 extern uint8_t dragging;
 extern uint16_t drag_pos;
 void aim(uint8_t i, uint8_t n);
+/** Draw the chosen widget if it is one of more.c. */
+void more_look(void);
+/** Widgets that keys and clicks reach. */
+#define USED(kind) ((1u<<(kind)) & (1u<<KV_BUTTON|1u<<KV_LIST|1u<<KV_INPUT))
 
 #define empty(r) ((r)->left>=(r)->right || (r)->top>=(r)->bottom)
 /** a * b / c. The SDK has no 32-bit multiplication. */

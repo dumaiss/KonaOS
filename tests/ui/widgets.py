@@ -15,7 +15,7 @@ from tests.ui.clients import BAD, FOCUS, MS, NO_ROOM, OK, UNKNOWN, USER, picture
 
 UNSUPPORTED = 5
 SET_WIDGETS, UPDATE, SET_TEXT, ROWS = 0x20, 0x21, 0x22, 0x24
-WIDGET, KEY, NEED_ROWS, SIZE, INPUT_LOST = 0x90, 0x91, 0x92, 0x93, 0x95
+WIDGET, KEY, NEED_ROWS, SIZE, MENU, INPUT_LOST = 0x90, 0x91, 0x92, 0x93, 0x94, 0x95
 PRESSED, CHANGED, OPENED = 1, 2, 3
 PANEL, LABEL, BUTTON, LIST = 0, 1, 3, 8
 VISIBLE, ENABLED, FOCUSED, DEFAULT, BORDER, SMALL = 1, 2, 4, 8, 32, 64
@@ -72,13 +72,10 @@ class Widgets(clients.Clients):
         return (self.r.process_bytes(self.z, pid, 21 + (a >> 13), 1)[0] << 13) | (a & 0x1fff)
 
     def begin(self):
-        """Programs menu, third entry: the shell, a line, the program."""
+        """Applications in the cup menu, first entry."""
         before = [self.state(p) for p in range(32)]
-        self.e(pos=(60, 5), pressed=1, buttons=1)
-        self.e(pos=(60, 5))
-        self.e(pos=(70, 31))
-        self.e(pos=(70, 31), pressed=1, buttons=1)
-        self.e(pos=(70, 31))
+        for at in ((20, 5), (40, 27), (140, 27)):
+            self.gesture(at)
         self.until(lambda: any(not before[p] and self.state(p) for p in range(1, 32)))
         self.until(lambda: any(self.used()[n] and not before[self.owner(n)] for n in range(6)),
                    8000)
@@ -90,7 +87,7 @@ class Widgets(clients.Clients):
         """Send one packet. Return its status, and the value of the result."""
         if data is not None:
             self.poke_page(pid, at, data)
-        length = {UPDATE: 11}.get(op, 2 * len(words))
+        length = {UPDATE: 11, 0x29: 5}.get(op, 2 * len(words))
         status = self.do(pid, "r", op, length, *words, settle=0)
         return status, self.peek(pid, "value", 2)
 
@@ -119,14 +116,14 @@ class Widgets(clients.Clients):
 
     def windows(self):
         size = 64 + 19
-        w = self.kview("window", 8 * size)
-        return sum(1 for i in range(8) if w[size * i + 2])
+        w = self.kview("window", 14 * size)
+        return sum(1 for i in range(14) if w[size * i + 2])
 
     def check_repaint(self):
         """F6 through all windows paints each one again."""
         self.run_ms(100)
         before = self.screen()
-        count = self.kview("desk", 300)[12 * 18 + 12]
+        count = self.kview("desk", 300)[14 * 18 + 14]
         for _ in range(count):
             self.e(F6)
         self.run_ms(500)
@@ -383,8 +380,8 @@ class Widgets(clients.Clients):
             self.log(p)
         # Window menu, Size, with the arrows. Then Minimize and back.
         def command(y):
-            self.gesture((130, 5))
-            self.gesture((150, y))
+            self.gesture((60, 5))
+            self.gesture((70, y))
         command(46)
         for key in (b"\x1b[C", b"\x1b[C", b"\x1b[B", b"\r"):
             self.e(key)
@@ -399,6 +396,86 @@ class Widgets(clients.Clients):
         command(76)
         self.run_ms(400)
         self.assertEqual(sizes(), [(1, 212, 91, 0)])
+        self.check_repaint()
+
+
+    def item(self, command, text, flags=0, key=0):
+        return struct.pack("<HBH", command, flags, key) + text + b"\0"
+
+    def test_menus(self):
+        p = self.begin()
+        self.form(p)
+        self.feed(p)
+        self.log(p)
+        item = self.item
+        block = (b"\2File\0\3" + item(1, b"Open...", key=15) + b"\0\0" + item(0x1234, b"Quit", key=17)
+                 + b"Edit\0\1" + item(3, b"Gray", 1, 5))
+        put = lambda data: self.raw(p, 0x28, 1, 0xe0, len(data), data=data)[0]
+        self.assertEqual(put(block), OK)
+        for wrong in (block[:-1], block + b"x", b"\7" + block[1:], b"\1\0\1" + item(1, b"x"),
+                      b"\1File\0\0", b"\1File\0\1" + item(0xf001, b"x"), b"\1File\0\1" + item(1, b""),
+                      b"\1File\0\1" + item(1, b"x" * 33), b"\1File\0\1" + item(1, b"x", 4)):
+            self.assertEqual(put(wrong), BAD, wrong)
+        # Shortcuts, but not the gray one, and the mouse. File starts at 40.
+        self.e(b"\x0f"), self.e(b"\x11"), self.e(b"\x05")
+        self.run_ms(100)
+        self.assertEqual(self.log(p), [(MENU, 1, 1), (MENU, 1, 0x1234), (KEY, 1, 10 | 1 << 8, 5)])
+        before = self.screen()
+        self.gesture((50, 5))
+        picture(self.screen(), "menu")
+        self.gesture((60, 32))
+        self.run_ms(100)
+        self.assertEqual(self.log(p), [(MENU, 1, 0x1234)])
+        self.assertEqual(self.screen(), before)
+        # Enable the gray one. Then by keys: F10, twice right, Enter.
+        self.assertEqual(self.raw(p, 0x29, 1, 3, 0)[0], OK)
+        self.assertEqual(self.raw(p, 0x29, 1, 9, 0)[0], BAD)
+        for key in (F10, b"\x1b[B", b"\x1b[A", b"\x1b[C", b"\x1b[C", b"\r"):
+            self.e(key)
+        self.run_ms(100)
+        self.assertEqual(self.log(p)[-1:], [(MENU, 1, 3)])
+        self.assertEqual(put(b""), OK)
+        self.check_repaint()
+
+    def test_dialog(self):
+        p = self.begin()
+        for n in range(1, 5):
+            self.assertEqual(self.do(p, "c", n, 40 * n, 20 * n, 200, 100), OK)
+            self.do(p, "s", n)
+        self.assertEqual(self.do(p, "c", 5, 40, 20, 200, 100), NO_ROOM)
+        create = lambda id, flags: self.raw(p, 0x10, id, 0xffff, 0xffff, 200, 80, flags)[0]
+        self.log(p)
+        self.assertEqual(create(9, 5), BAD)
+        self.assertEqual(create(9, 12), OK)
+        self.assertEqual(create(10, 12), NO_ROOM)
+        ok, cancel = rec(1, BUTTON, ROOT, ON | DEFAULT, 8, 40, 64, 15, 0, 22), rec(2, BUTTON, ROOT, ON, 80, 40, 64, 15, 0, 25)
+        field = rec(7, 5, ROOT, ON | FOCUSED, 8, 20, 60, 12, 0x8000, 1, 20, 99)
+        text = b"\0old" + bytes(18) + b"OK\0Cancel\0"
+        self.assertEqual(self.widgets(p, 9, [field, ok, cancel], text), (OK, 0))
+        self.do(p, "s", 9)
+        print("dialog SHOW", round(self.spent), "ms")
+        self.assertIn((0x82, 9, 160, 90), self.log(p))
+        # The other windows stay below, even when one is asked for.
+        self.do(p, "s", 1)
+        front = self.kview("desk", 300)[14 * 18 + 15]
+        self.assertEqual(self.kview("window", 14 * 83)[83 * front], 9)
+        self.gesture((50, 25))
+        self.log(p)
+        self.e(b"Kona coffeex")
+        self.e(b"\x7f")
+        self.e(b"\x1b[H"), self.e(b"My "), self.e(b"\x1b[F"), self.e(b"!")
+        self.run_ms(200)
+        self.assertEqual(self.log(p)[-1], (WIDGET, 9, 7 | CHANGED << 8, 15, 0))
+        get = lambda room: self.raw(p, 0x23, 9, 7, 0xe0, room)
+        self.assertEqual(get(14), (NO_ROOM, 15))
+        self.assertEqual(get(40), (OK, 15))
+        self.e(b"\r")
+        self.run_ms(100)
+        self.assertEqual([w for w in self.log(p) if w[0] == WIDGET], [(WIDGET, 9, 1 | PRESSED << 8, 0, 0)])
+        self.e(b"\x1b")
+        self.run_ms(300)
+        self.assertEqual([w for w in self.log(p) if w[0] == WIDGET], [(WIDGET, 9, 2 | PRESSED << 8, 0, 0)])
+        self.assertEqual(self.do(p, "x", 9), OK)
         self.check_repaint()
 
 

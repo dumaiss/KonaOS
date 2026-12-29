@@ -79,28 +79,50 @@ void link_closed(uint8_t n)
     lost[n]=0;
 }
 
+static uint16_t limit(int v)
+{
+    return v<0 ? 0 : v;
+}
+
 /** Validate everything, then claim a hidden window. The program knows the
  * position it asked for, so a corrected one becomes a MOVED event. */
 static uint8_t make(uint8_t n, const uint16_t *w)
 {
-    uint8_t i,room=NONE,own=0;
+    uint8_t i,room=NONE,own=0,all=0,reserved=(w[5] & KV_DIALOG)!=0;
     uint16_t x=w[1],y=w[2];
-    struct ui_window *s;
-    if ((w[5] & ~(KV_MAXIMIZED|KV_SIZABLE)) || (w[3]&1) || w[3]<KV_MIN_WIDTH || w[3]>UI_WIDTH ||
+    struct frame *s;
+    if (w[5]>15 || ((w[5] & KV_DIALOG) && (w[5] & 3)) || (w[3]&1) || w[3]<KV_MIN_WIDTH || w[3]>UI_WIDTH ||
         w[4]<KV_MIN_HEIGHT || w[4]>UI_HEIGHT-UI_BAR_HEIGHT) return KV_BAD;
     if (find(n,w[0])!=NONE) return KV_DUPLICATE;
     for (i=0; i<WINDOWS; ++i)
         if (!window[i].owner) room=i;
-        else if (window[i].owner==n+1) ++own;
-    if (own>=KV_WINDOWS_EACH || room==NONE) return KV_NO_ROOM;
+        else {
+            if (window[i].reserved) {
+                if (window[i].owner==n+1) reserved=0;
+                continue;
+            }
+            ++all;
+            if (window[i].owner==n+1) ++own;
+        }
+    if (room==NONE || (!reserved && (own>=KV_WINDOWS_EACH || all>=KV_WINDOWS_ALL)))
+        return KV_NO_ROOM;
+    if (x==KV_CENTRED && y==KV_CENTRED) {
+        /* Over the program's front window, or in the middle. */
+        const struct ui_rect *r=&desktop;
+        for (i=0; i<desk.count; ++i)
+            if (window[desk.order[i]].owner==n+1) r=&desk.slot[desk.order[i]].bounds;
+        x=limit((r->left+r->right-(int)w[3])/2);
+        y=limit((r->top+r->bottom-(int)w[4])/2);
+    }
     memset(window+room,0,sizeof *window);
     window[room].id=w[0];
     window[room].owner=n+1;
-    window[room].x=x;
-    window[room].y=y;
+    window[room].x=w[1];
+    window[room].y=w[2];
     window[room].page=-1;
     window[room].focus=NONE;
     window[room].flags=w[5];
+    window[room].reserved=reserved;
     if (x>UI_WIDTH-w[3]) x=UI_WIDTH-w[3];
     if (y<UI_BAR_HEIGHT) y=UI_BAR_HEIGHT;
     if (y>UI_HEIGHT-w[4]) y=UI_HEIGHT-w[4];
@@ -162,13 +184,31 @@ static uint8_t set_widgets(uint8_t n, uint8_t i, const struct kv_packet *p)
     return status;
 }
 
+/** Copy a field's text into the slot, without a zero. */
+static uint8_t field(uint8_t n, uint8_t i, const struct kv_packet *p)
+{
+    uint16_t at=p->data.w[2],room=p->data.w[3],length;
+    uint8_t status;
+    if (p->data.b[3] || at<KV_TEXT || at>KV_SLOT_BYTES || room>KV_SLOT_BYTES-at) return KV_BAD;
+    status=check_field(i,p->data.b[2],&length);
+    if (status) return status;
+    result_value=length;
+    if (length>room) return KV_NO_ROOM;
+    if (length) {
+        memcpy(link_map()+KV_SLOT(n)+at,block,length);
+        link_unmap();
+    }
+    return KV_OK;
+}
+
 /** Operations and their lengths. An operation that is not in the list may
  * come from a newer library. */
 static uint8_t perform(uint8_t n, const struct kv_packet *p)
 {
     static const uint8_t known[][2]={
         {KV_CREATE_WINDOW,12},{KV_SET_TITLE,4},{KV_SHOW,2},{KV_CLOSE,2},
-        {KV_SET_WIDGETS,8},{KV_UPDATE,11},{KV_SET_TEXT,8},{KV_ROWS_COMMAND,10}
+        {KV_SET_WIDGETS,8},{KV_UPDATE,11},{KV_SET_TEXT,8},{KV_ROWS_COMMAND,10},
+        {KV_GET_TEXT,8},{KV_SET_MENU,6},{KV_SET_ITEM,5}
     };
     uint8_t i;
     for (i=0; known[i][0]!=p->op; )
@@ -186,6 +226,11 @@ static uint8_t perform(uint8_t n, const struct kv_packet *p)
     case KV_CLOSE: destroy(i); return KV_OK;
     case KV_SET_WIDGETS: return set_widgets(n,i,p);
     case KV_UPDATE: return check_update(i,p);
+    case KV_SET_MENU:
+        if (!fetch(n,p->data.w[1],p->data.w[2])) return KV_BAD;
+        return check_menus(i,p->data.w[2]);
+    case KV_SET_ITEM: return check_item(i,p->data.w[1],p->data.b[4]);
+    case KV_GET_TEXT: return field(n,i,p);
     case KV_SET_TEXT:
         if (p->data.b[3] || !fetch(n,p->data.w[2],p->data.w[3])) return KV_BAD;
         return check_text(i,p->data.b[2],p->data.w[3]);
@@ -210,7 +255,7 @@ static uint8_t serve(uint8_t n)
             memset(p.data.b+4,0,KV_DATA_BYTES-4);
             p.data.b[2]=p.op;
             p.data.b[3]=status;
-            p.data.w[2]=status ? result_value : 0;
+            p.data.w[2]=result_value;
             p.op=KV_RESULT;
             p.length=6;
         }
@@ -237,7 +282,7 @@ static uint8_t event(const struct program_window *w, uint8_t op, uint8_t length)
 }
 
 /** The place is that of the normal size. */
-static void tell_place(struct program_window *w, const struct ui_window *s)
+static void tell_place(struct program_window *w, const struct frame *s)
 {
     struct ui_rect r;
     if (w->x!=s->saved.left || w->y!=s->saved.top) {
@@ -299,6 +344,9 @@ static void deliver(uint8_t n)
             }
             out.data.b[3]=used;
             used=event(window+t->window,KV_KEY,4+2*used) ? used : 0;
+        } else if (t->op==KV_MENU) {
+            out.data.w[1]=t->a;
+            used=event(window+t->window,KV_MENU,4);
         } else {
             out.data.b[3]=t->reason;
             out.data.w[2]=t->a;

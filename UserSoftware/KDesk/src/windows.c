@@ -3,7 +3,7 @@
 #include "desk.h"
 #include "kos/keyboard.h"
 
-struct ui_windows desk;
+struct desk desk;
 
 static void unlist(uint8_t id)
 {
@@ -126,7 +126,7 @@ uint8_t track_title(const struct ui_event *e, uint32_t now)
  */
 uint8_t track_event(const struct ui_event *e)
 {
-    struct ui_window *w=desk.slot+desk.front;
+    struct frame *w=desk.slot+desk.front;
     uint8_t title=desk.tracking==TRACK_TITLE,done;
     int dx,dy;
     /* Phase 1. */

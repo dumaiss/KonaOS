@@ -55,6 +55,6 @@ void page_free(uint8_t i)
         if (pool[k].owner==i+1) drop(k);
     if (window[i].page>=0) (void)xfree(window[i].page);
     window[i].page=-1;
-    window[i].records=0;
+    window[i].records=window[i].menus=0;
     window[i].focus=NONE;
 }

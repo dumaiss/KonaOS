@@ -29,10 +29,15 @@ int scene_init(void)
     static const struct gfx_rgb accents[4]={{146,0,0},{0,36,182},{146,219,255},{255,182,146}};
     static const uint8_t up[8]={0x00,0x08,0x1c,0x3e,0x3e,0x00,0x00,0x00};
     static const uint8_t down[8]={0x00,0x00,0x3e,0x3e,0x1c,0x08,0x00,0x00};
+    /* Folders in lists, and menus that open beside another. */
+    static const uint8_t right[8]={0x20,0x30,0x38,0x3c,0x38,0x30,0x20,0x00};
+    static const uint8_t small[6]={0x40,0x60,0x70,0x60,0x40,0x00};
     int rc=ui_palette();
     if (!rc) rc=gfx_set_palette(4,4,accents);
     if (!rc) rc=gfx_font_set_glyph(GFX_FONT_6X8,0x1e,up);
     if (!rc) rc=gfx_font_set_glyph(GFX_FONT_6X8,0x1f,down);
+    if (!rc) rc=gfx_font_set_glyph(GFX_FONT_6X8,0x10,right);
+    if (!rc) rc=gfx_font_set_glyph(GFX_FONT_4X6,0x10,small);
     return rc;
 }
 
@@ -45,11 +50,21 @@ static void title(uint8_t i)
     const char *s=window[i].title;
     uint8_t n=strlen(s),front=i==desk.front,k,room=(uint16_t)(w-76)/6;
     int end=r->right-4;
+    uint8_t dialog=(window[i].flags & KV_DIALOG)!=0;
+    if (dialog) {
+        ++y;
+        end-=2;
+    }
     if (n>room) n=room;
     half=(3*n+1) & ~1;
     centre=x+((w>>1) & ~1);
     fill(x+2,y+1,w-4,TITLE_HEIGHT-2,UI_WHITE);
-    if (front) {
+    if (front && dialog) {
+        for (k=3; k<=9; k+=3) {
+            fill(x+6,y+k,(n ? centre-half-4 : end)-(x+6),1,UI_DARK);
+            if (n) fill(centre+half+4,y+k,end-(centre+half+4),1,UI_DARK);
+        }
+    } else if (front) {
         frame(x+10,y+2,16,8,1,UI_BLACK);
         if (window[i].flags & KV_SIZABLE) {
             end-=26;
@@ -71,16 +86,17 @@ static void paint(uint8_t i, const struct ui_rect *r)
 {
     const struct ui_rect *b=&desk.slot[i].bounds;
     int x=b->left,y=b->top,w=b->right-x,h=b->bottom-y;
+    uint8_t side=window[i].flags & KV_DIALOG ? 2 : 1,title_end=TITLE_HEIGHT+side-1;
     clip=r;
     if (desk.slot[i].full) fill(x,y,w,h,UI_WHITE);
     else {
-        frame(x,y,w,h,1,UI_BLACK);
-        if (r->top<y+TITLE_HEIGHT) {
+        if (r->top<y+title_end) {
             title(i);
-            fill(x,y+TITLE_HEIGHT-1,w,1,UI_BLACK);
+            fill(x,y+title_end-1,w,1,UI_BLACK);
         }
-        fill(x+2,y+TITLE_HEIGHT,w-4,h-TITLE_HEIGHT-1,UI_WHITE);
-        if (r->bottom<=y+TITLE_HEIGHT) return;
+        frame(x,y,w,h,side,UI_BLACK);
+        fill(x+(side<<1),y+title_end,w-(side<<2),h-title_end-side,UI_WHITE);
+        if (r->bottom<=y+title_end) return;
     }
     if (window[i].records && !page_map(i)) {
         widget_all(i);
@@ -121,9 +137,9 @@ void scene_title(uint8_t i)
 {
     struct ui_rect r=desk.slot[i].bounds;
     if (!desk.slot[i].open) return;
-    bar_stale=1;
+    if (!bar_stale) bar_stale=1;
     if (desk.slot[i].full) return;
-    r.bottom=r.top+TITLE_HEIGHT;
+    r.bottom=r.top+TITLE_HEIGHT+((window[i].flags & KV_DIALOG)!=0);
     scene_damage(&r);
 }
 
@@ -144,7 +160,7 @@ void scene_size(const struct ui_rect *old)
     struct ui_rect parts[4];
     uint8_t n=exposed(parts,old,r);
     window[desk.front].tell_size=1;
-    bar_stale=1;
+    if (!bar_stale) bar_stale=1;
     list_resized(desk.front);
     while (n) scene_damage(&parts[--n]);
     scene_damage(r);
@@ -152,7 +168,7 @@ void scene_size(const struct ui_rect *old)
 
 void scene_full(void)
 {
-    struct ui_window *s=desk.slot+desk.front;
+    struct frame *s=desk.slot+desk.front;
     struct ui_rect old=s->bounds;
     s->full^=1;
     s->bounds=s->full ? desktop : s->saved;
@@ -166,12 +182,13 @@ static void depth(uint8_t i)
     widget_active(i);
 }
 
-void scene_raise(uint8_t i)
+static void raise(uint8_t i)
 {
     uint8_t old=desk.front,any=desk.count,k,covered=0;
     struct ui_rect r;
     if (!desk.slot[i].open) {
         window_front(i);
+        if (window[i].menus) bar_stale=2;
         window[i].minimized=0;
         window[i].tell_size=1;
         covered=1;
@@ -181,17 +198,27 @@ void scene_raise(uint8_t i)
             covered|=ui_intersect(&r,&desk.slot[i].bounds,&desk.slot[desk.order[k]].bounds);
         window_front(i);
     }
-    bar_stale=1;
+    if (!bar_stale) bar_stale=1;
     if (any && !desk.slot[i].full) depth(old);
     if (covered) scene_damage(&desk.slot[i].bounds);
     else depth(i);
+}
+
+/** Windows of the same program cannot be used below a modal one. */
+void scene_raise(uint8_t i)
+{
+    uint8_t k;
+    raise(i);
+    for (k=0; k<WINDOWS; ++k)
+        if (k!=i && desk.slot[k].open && window[k].owner==window[i].owner &&
+            (window[k].flags & KV_MODAL)) raise(k);
 }
 
 void scene_back(uint8_t close)
 {
     uint8_t i=desk.front;
     window_back(close);
-    bar_stale=1;
+    if (!bar_stale) bar_stale=1;
     scene_damage(&desk.slot[i].bounds);
     if (desk.count && desk.front!=i) depth(desk.front);
 }

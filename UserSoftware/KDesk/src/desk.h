@@ -9,8 +9,9 @@
 #include "link.h"
 
 #define NONE 255u
-#define WINDOWS KV_WINDOWS_ALL
-#define TITLE_HEIGHT 12         /* with its rule */
+/** Each program has one place for a dialog beside the common ones. */
+#define WINDOWS (KV_WINDOWS_ALL+KV_CLIENTS)
+#define TITLE_HEIGHT 12         /* with its rule, one more in a dialog */
 extern const struct ui_rect desktop; /* below the menu bar */
 
 /** One window of a connected program, beside desk.slot[i] with its place. x,
@@ -28,10 +29,23 @@ struct program_window {
     uint8_t flags;    /* KV_MAXIMIZED and so on, from its creation */
     uint8_t minimized;
     uint8_t tell_size;
+    uint8_t reserved; /* takes the program's place for a dialog */
+    uint8_t menus;    /* in its page */
     char title[KV_TITLE_MAX+1];
 };
 extern struct program_window window[WINDOWS];
-extern struct ui_windows desk;
+struct frame {
+    struct ui_rect bounds,saved;
+    uint8_t open,full;
+};
+/** order goes from back to front. The rest belongs to windows.c. */
+extern struct desk {
+    struct frame slot[WINDOWS];
+    uint8_t order[WINDOWS],count,front,tracking,outline,clicked;
+    int x,y;
+    struct ui_rect pending;
+    uint32_t when;
+} desk;
 
 /** Reasons that still need a turn: the KOS_EV_* and KV_* bits plus this one
  * in the place of INPUT. */
@@ -71,13 +85,17 @@ uint8_t track_event(const struct ui_event *e);
 #define DO_SIZE 0xf007u
 #define DO_CLOSE 0xf008u
 #define DO_NEXT 0xf009u
+#define DO_APPS 0xf00au
 #define DO_WINDOW 0xf010u   /* and its index */
 #define DO_START 0xf020u    /* the shell, then the programs */
 #define MENU_PASS 0u
 #define MENU_CONSUMED 0xffffu
 /** Draw the bar. No menu is open afterwards. */
 void bar_draw(void);
-void bar_title(void);
+/** Its right end, or all of it if other menus belong there now. */
+void bar_update(void);
+/** The command of a shortcut in the menus of the front window, or zero. */
+uint16_t menu_key(int key);
 uint8_t menu_open(void);
 /** A command after its menu has gone, MENU_CONSUMED, or MENU_PASS if the
  * event is for the windows. */
@@ -90,8 +108,9 @@ uint8_t panel_event(const struct ui_event *e);
 
 /* --- pages.c: the private page of a window ----------------------------- */
 
-/** Records and texts at 0000h, state of the lists at 0640h, their rows at
- * 0680h. 0320h is free for menus. */
+/** Records and texts at 0000h, menus at 0320h, state of the lists at 0640h,
+ * their rows at 0680h. */
+#define PAGE_MENUS 0x0320u
 #define LISTS 8u
 #define PAGE_LISTS 0x0640u
 #define PAGE_ROWS 0x0680u
@@ -156,9 +175,10 @@ void scene_move(const struct ui_rect *old);
 void scene_size(const struct ui_rect *old);
 /** Maximize or restore the front window. */
 void scene_full(void);
-/** The bar shows an old title. */
+/** The bar is out of date: 1 maybe, 2 certainly. */
 extern uint8_t bar_stale;
-/** Bring window i to the front. Draw as little as possible. */
+/** Bring window i to the front, and above it a modal one of its program.
+ * Draw as little as possible. */
 void scene_raise(uint8_t i);
 /** Send the front window back, or take it away. */
 void scene_back(uint8_t close);
@@ -201,6 +221,12 @@ uint8_t widget_default(uint8_t i);
 extern uint8_t pressed_window,pressed;
 void widget_press(uint8_t i, uint8_t n, uint8_t down);
 
+/* --- more.c: use of the other widgets ------------------------------------- */
+
+/** Return zero if the widget has no use for the key. */
+uint8_t more_key(uint8_t i, uint8_t n, int key);
+void more_press(uint8_t i, uint8_t n, int x, int y);
+
 /** Select a row, or KV_NO_ROW. show scrolls until it is visible. Return one
  * if the selection has changed. */
 uint8_t list_select(uint8_t i, uint8_t n, uint16_t row, uint8_t show);
@@ -237,6 +263,10 @@ uint8_t check_widgets(uint8_t i, uint16_t length, uint8_t count);
 uint8_t check_update(uint8_t i, const struct kv_packet *p);
 uint8_t check_text(uint8_t i, uint8_t id, uint16_t length);
 uint8_t check_rows(uint8_t i, uint8_t id, uint8_t rows, uint16_t first, uint16_t length);
+uint8_t check_menus(uint8_t i, uint16_t length);
+uint8_t check_item(uint8_t i, uint16_t command, uint8_t flags);
+/** Copy the text of a field to block. Return NONE or its status. */
+uint8_t check_field(uint8_t i, uint8_t id, uint16_t *length);
 /** Take over the block that check_widgets has accepted. */
 uint8_t widgets_set(uint8_t i, uint16_t length, uint8_t count);
 

@@ -86,7 +86,10 @@ _Static_assert(KV_TEXT == KV_EVENTS + 16u + KV_EVENT_PLACES * 16u, "event ring")
 #define KV_SET_WIDGETS 0x20u   /* window, offset, length, records b[6] */
 #define KV_UPDATE 0x21u        /* window, id b[2], what b[3], state, count, pos, flags b[10] */
 #define KV_SET_TEXT 0x22u      /* window, id b[2], offset, length */
+#define KV_GET_TEXT 0x23u      /* window, id b[2], offset, room; value is the length */
 #define KV_ROWS_COMMAND 0x24u  /* window, id b[2], rows b[3], first, offset, length */
+#define KV_SET_MENU 0x28u      /* window, offset, length */
+#define KV_SET_ITEM 0x29u      /* window, command, flags b[4] */
 #define KV_RESULT 0x80u        /* id, original operation b[2], status b[3], value */
 #define KV_CLOSE_REQUEST 0x81u /* id */
 #define KV_MOVED 0x82u         /* id, x, y */
@@ -95,6 +98,7 @@ _Static_assert(KV_TEXT == KV_EVENTS + 16u + KV_EVENT_PLACES * 16u, "event ring")
 #define KV_WIDGET 0x90u        /* window, id b[2], reason b[3], value, second value */
 #define KV_KEY 0x91u           /* window, id b[2], keys b[3], up to four keys */
 #define KV_NEED_ROWS 0x92u     /* window, id b[2], rows b[3], first */
+#define KV_MENU 0x94u          /* window, command */
 #define KV_INPUT_LOST 0x95u    /* window */
 
 /** Status of a window command. */
@@ -139,6 +143,7 @@ struct kv_widget {
 #define KV_PANEL 0u  /* colours; KV_GAUGE with maximum and value */
 #define KV_LABEL 1u  /* colours and alignment; greatest length or 0; - */
 #define KV_BUTTON 3u /* -; greatest length or 0; - */
+#define KV_INPUT 5u  /* first visible character, KV_SELECTED; greatest length; caret */
 #define KV_LIST 8u   /* selected row or KV_NO_ROW; rows; first visible row */
 
 #define KV_VISIBLE 0x01u
@@ -153,6 +158,7 @@ struct kv_widget {
 #define KV_CENTRE 1u    /* state of a label */
 #define KV_ALIGN_RIGHT 2u
 #define KV_NO_ROW 0xFFFFu
+#define KV_SELECTED 0x8000u /* state of an input: the next letter replaces all */
 /** Colours for state. Both zero means black on white. 0 to 3 are black, dark
  * and light grey, white. 4 is red, 5 blue, for a light ground. 6 is light
  * blue, 7 light orange, for a dark ground. */
@@ -167,8 +173,9 @@ struct kv_widget {
 
 /** Reasons of KV_WIDGET. */
 #define KV_PRESSED 1u /* a button */
-#define KV_CHANGED 2u /* value is the new selected row */
+#define KV_CHANGED 2u /* value is the new selected row, or the length of an input */
 #define KV_OPENED 3u  /* value is the row: double click or Enter */
+#define KV_LEFT 4u    /* an input has lost the focus */
 #define KV_RIGHT_CLICK 8u /* second value is the row */
 
 #if defined(__SDCC)
@@ -224,6 +231,12 @@ int kv_wait(uint8_t mask, uint16_t ticks);
 /** Flags of kv_create_flags. Without any the window keeps its size. */
 #define KV_MAXIMIZED 1u /* opens over the whole desktop, without a frame */
 #define KV_SIZABLE 2u   /* the user can maximize, restore and size it */
+#define KV_DIALOG 4u    /* thick frame, no boxes, Escape presses KV_CANCEL */
+#define KV_MODAL 8u     /* your other windows wait until this one is closed */
+/** As x and y: in the middle of the program's front window. */
+#define KV_CENTRED 0xFFFFu
+/** Numbers of windows from here on belong to the library. */
+#define KV_WINDOW_LIBRARY 0xFF00u
 
 /** Mode of KV_SIZE. The size is that inside the frame. The event comes after
  * a window is shown and after every change. Only the latest size is sent. */
@@ -268,5 +281,68 @@ int kv_text(uint16_t window, uint8_t id, const char *text);
  * KV_BLOCK_BYTES in several calls. */
 int kv_rows(uint16_t window, uint8_t id, uint16_t first, uint8_t rows,
 	    const void *bytes, uint16_t length);
+
+/** Read an input. Copies at most room - 1 characters and a zero byte. */
+int kv_get_text(uint16_t window, uint8_t id, char *text, uint16_t room);
+
+/* --- Menus ----------------------------------------------------------- */
+
+/** Menus of a window, shown in the bar while it is in front. A block, up to
+ * KV_BLOCK_BYTES, is their number, then for each menu its title, the number
+ * of its lines, and the lines. Write it as one string:
+ *
+ *	static const char menus[] = "\1"
+ *		"File\0" "\3"
+ *		KV_ITEM("\1\0", "\0", KV_CTRL("\17"), "Open...")
+ *		KV_LINE
+ *		KV_ITEM("\2\0", "\0", KV_CTRL("\21"), "Quit");
+ *	kv_menu(WINDOW, menus, sizeof menus - 1);
+ *
+ * The numbers are octal: a command as two bytes, low byte first, from 1 to
+ * EFFFh, then flags, then a shortcut, "\0\0" for none. KView writes its
+ * name. A choice arrives as KV_MENU. Length zero removes the menus. */
+#define KV_ITEM(command, flags, key, text) command flags key text "\0"
+#define KV_CTRL(letter) letter "\0"
+#define KV_LINE "\0\0"
+#define KV_NO_KEY "\0\0"
+#define KV_GRAY 1u   /* flags */
+#define KV_MARKED 2u
+#define KV_MENUS_EACH 6u
+#define KV_ITEMS_EACH 16u
+#define KV_MENU_TITLE_MAX 16u
+#define KV_ITEM_MAX 32u
+#define KV_COMMANDS_END 0xF000u
+int kv_menu(uint16_t window, const void *block, uint16_t length);
+/** Set the flags of one item. */
+int kv_item(uint16_t window, uint16_t command, uint8_t flags);
+
+/* --- Dialogs --------------------------------------------------------- */
+
+/** These open a window, wait for the answer and close it. Your other windows
+ * cannot be used meanwhile. Their events, such as KV_NEED_ROWS, go to
+ * kv_others if you have set it. It may answer them, but not open a dialog.
+ * All return a negative error if the window cannot be opened or the desktop
+ * has gone. The numbers are also those of the buttons. */
+#define KV_ACCEPT 1
+#define KV_CANCEL 2
+#define KV_DECLINE 3
+extern void (*kv_others)(const struct kv_packet *event);
+
+/** Up to four lines, separated by \n, of at most 40 characters. A null
+ * decline or cancel leaves that button out. Returns the button. */
+int kv_alert(const char *title, const char *text, const char *accept,
+	     const char *decline, const char *cancel);
+/** Let the user edit text, at most most characters, 1 to 200. It needs one
+ * byte more. It changes only if the result is KV_ACCEPT. */
+int kv_prompt(const char *title, const char *label, char *text, uint8_t most);
+/** Choose one of up to 255 rows. Returns its index, or KV_NO_CHOICE. */
+#define KV_NO_CHOICE 256
+int kv_choice(const char *title, const char *const *rows, uint8_t count, uint8_t selected);
+/** Show progress up to most while you work. Call kv_progress often: it
+ * changes value and text, handles waiting events and returns KV_CANCEL once
+ * the user has asked for it, else zero. */
+int kv_progress_open(const char *title, uint16_t most);
+int kv_progress(uint16_t value, const char *text);
+void kv_progress_close(void);
 
 #endif

@@ -3,7 +3,7 @@
 
 /** Put bytes into this client's part of the page. It belongs to the program
  * between two commands. */
-static int put(const void *from, uint16_t length)
+int kv_put(const void *from, uint16_t length)
 {
 	int rc;
 
@@ -20,7 +20,7 @@ static int put(const void *from, uint16_t length)
 int kv_widgets(uint16_t window, const void *block, uint16_t length, uint8_t records)
 {
 	struct kv_packet packet;
-	int rc = put(block, length);
+	int rc = kv_put(block, length);
 
 	if (rc) return rc;
 	packet.data.w[1] = KV_TEXT;
@@ -46,7 +46,7 @@ int kv_text(uint16_t window, uint8_t id, const char *text)
 {
 	struct kv_packet packet;
 	uint16_t length = strlen(text);
-	int rc = put(text, length);
+	int rc = kv_put(text, length);
 
 	if (rc) return rc;
 	packet.data.w[1] = id;
@@ -59,7 +59,7 @@ int kv_rows(uint16_t window, uint8_t id, uint16_t first, uint8_t rows,
 	    const void *bytes, uint16_t length)
 {
 	struct kv_packet packet;
-	int rc = put(bytes, length);
+	int rc = kv_put(bytes, length);
 
 	if (rc) return rc;
 	packet.data.b[2] = id;

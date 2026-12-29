@@ -3,13 +3,17 @@
 #include "desk.h"
 #include "kos/keyboard.h"
 
-enum { CUP, PROGRAM_LIST, WINDOW_MENU, HEADS };
+/** Cup, menus of the front window, Window. APPS opens beside the cup. */
+#define HEADS (KV_MENUS_EACH+2u)
+#define CUP 0
+#define APPS HEADS
 struct head {
     int x;
     uint8_t span;
 };
 static struct head heads[HEADS];
-static const char *const titles[HEADS]={0,"Programs","Window"};
+static uint8_t last;    /* number of the Window menu */
+static uint8_t shown;   /* window whose menus are in the bar, or NONE */
 
 /** One line of a menu. Command zero is a rule. */
 static struct {
@@ -18,14 +22,13 @@ static struct {
     uint8_t flags;
     char text[ENTRY_TEXT+1];
 } it;
-enum { GRAY=1, MARKED=2 };
-
 #define LINES 24u /* of one menu */
 static uint8_t kind[LINES]; /* 0 rule, 1 usable, 2 gray */
 static uint8_t open_head,lines,row; /* open_head is NONE without a menu */
 static uint8_t held;
 uint8_t menu_suppress;
 static struct ui_rect box;
+static struct ui_rect under; /* the cup menu below APPS */
 
 uint8_t menu_open(void)
 {
@@ -58,15 +61,79 @@ static uint8_t window_line(uint8_t i)
             if (window[k].owner && (desk.slot[k].open || window[k].minimized) &&
                 (found=1,!i--)) {
                 line(window[k].title[0] ? (const char *)window[k].title : "(no title)",DO_WINDOW+k,0);
-                if (any && k==f) it.flags=MARKED;
+                if (any && k==f) it.flags=KV_MARKED;
                 return 1;
             }
         if (i || found) return 0;
         line("(no windows)",DO_WINDOW,0);
         any=0;
     }
-    if (!any) it.flags=GRAY;
+    if (!any) it.flags=KV_GRAY;
     return 1;
+}
+
+/** Go to menu m of the front window, whose page is mapped. Return its title,
+ * which the number of its lines follows. */
+static const uint8_t *menu_at(uint8_t m)
+{
+    const uint8_t *p=(const uint8_t *)records+PAGE_MENUS+1;
+    uint8_t k;
+    while (m--) {
+        while (*p++) ;
+        for (k=*p++; k; --k) {
+            p+=2;
+            if (!(p[-2]|p[-1])) continue;
+            p+=3;
+            while (*p++) ;
+        }
+    }
+    return p;
+}
+
+/** Read the line at p. Return the place after it. */
+static const uint8_t *read_line(const uint8_t *p)
+{
+    memset(&it,0,sizeof it);
+    it.command=p[0]|p[1]<<8;
+    p+=2;
+    if (!it.command) return p;
+    it.flags=p[0];
+    it.key=p[1]|p[2]<<8;
+    p+=3;
+    (void)strlcpy(it.text,(const char *)p,sizeof it.text);
+    while (*p++) ;
+    return p;
+}
+
+static uint8_t program_line(uint8_t m, uint8_t i)
+{
+    const uint8_t *p;
+    uint8_t ok;
+    if (page_map(shown)) return 0;
+    p=menu_at(m);
+    while (*p++) ;
+    ok=i<*p++;
+    if (ok) do p=read_line(p); while (i--);
+    page_unmap();
+    return ok;
+}
+
+uint16_t menu_key(int key)
+{
+    const uint8_t *p;
+    uint8_t m,k;
+    uint16_t found=0;
+    if (shown==NONE || shown!=desk.front || page_map(shown)) return 0;
+    for (m=0; m<window[shown].menus && !found; ++m) {
+        p=menu_at(m);
+        while (*p++) ;
+        for (k=*p++; k && !found; --k) {
+            p=read_line(p);
+            if (it.command && it.key==key && !(it.flags & KV_GRAY)) found=it.command;
+        }
+    }
+    page_unmap();
+    return found;
 }
 
 /** Make line i of a menu in it. Return zero after the last one. */
@@ -74,15 +141,19 @@ static uint8_t entry(uint8_t head, uint8_t i)
 {
     memset(&it,0,sizeof it);
     if (head==CUP) {
-        if (!i) line("About KView...",DO_ABOUT,0);
-        else if (i==2) line("Return to Shell",DO_QUIT,0);
-        return i<3;
+        switch (i) {
+        case 0: line("About KView...",DO_ABOUT,0); break;
+        case 1: line("Applications",DO_APPS,0); break;
+        case 3: line("ZShell",DO_START,0); break;
+        case 4: line("Return to Shell",DO_QUIT,0); break;
+        }
+        return i<5;
     }
-    if (head==WINDOW_MENU) return window_line(i);
-    if (i>=programs+4) return 0;
-    if (!i) line("ZShell",DO_START,0);
-    else if (i==programs+3) line("Read the folder again",DO_RESCAN,0);
-    else if (i>1 && i<programs+2) line(names[i-2],DO_START+i-1,0);
+    if (head==last) return window_line(i);
+    if (head!=APPS) return program_line(head-1,i);
+    if (i>=programs+2) return 0;
+    if (i<programs) line(names[i],DO_START+1+i,0);
+    else if (i>programs) line("Read the folder again",DO_RESCAN,0);
     return 1;
 }
 
@@ -120,26 +191,39 @@ static const uint8_t cup[]={
     0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
 };
 
-/** The title of a maximized window stands at the right end of the bar. */
+/** The title of a maximized window stands at the right end of the bar, as far
+ * as there is room. */
 void bar_title(void)
 {
     const char *s;
-    uint8_t n;
-    int left=heads[HEADS-1].x+heads[HEADS-1].span;
+    uint8_t n,room;
+    int left=heads[last].x+heads[last].span;
     clip=&screen;
     fill(left,0,UI_WIDTH-left,10,UI_WHITE);
     if (!desk.count || !desk.slot[desk.front].full) return;
     s=window[desk.front].title;
     n=strlen(s);
+    room=(uint16_t)(UI_WIDTH-16-left)>>2;
+    if (n>room) n=room;
     text(UI_WIDTH-8-4*n,2,s,n,UI_DARK,UI_WHITE,GFX_FONT_4X6);
+}
+
+/** Return the place after a title. */
+static int head(uint8_t i, int x, const char *title)
+{
+    uint8_t n=strlen(title);
+    heads[i].x=x;
+    heads[i].span=6*n+12;
+    text(x+6,1,title,n,UI_BLACK,UI_WHITE,GFX_FONT_6X8);
+    return x+heads[i].span;
 }
 
 void bar_draw(void)
 {
-    uint8_t i,n;
-    int x=4;
+    uint8_t i=1;
+    int x=40;
     open_head=NONE;
-    held=menu_suppress=0;
+    held=0;
     clip=&screen;
     fill(0,0,UI_WIDTH,10,UI_WHITE);
     fill(0,10,UI_WIDTH,1,UI_BLACK);
@@ -147,22 +231,31 @@ void bar_draw(void)
         (void)gfx_upload_write(cup,sizeof cup);
         (void)gfx_upload_end();
     }
-    for (i=0; i<HEADS; ++i) {
-        heads[i].x=x;
-        heads[i].span=36;
-        if (titles[i]) {
-            n=strlen(titles[i]);
-            heads[i].span=6*n+12;
-            text(x+6,1,titles[i],n,UI_BLACK,UI_WHITE,GFX_FONT_6X8);
-        }
-        x+=heads[i].span;
+    heads[CUP].x=4;
+    heads[CUP].span=36;
+    shown=desk.count && window[desk.front].menus ? desk.front : NONE;
+    if (shown!=NONE && !page_map(shown)) {
+        /* Leave room for Window, whatever a program calls its menus. */
+        for (; i<=window[shown].menus && x<UI_WIDTH-160; ++i)
+            x=head(i,x,(const char *)menu_at(i-1));
+        page_unmap();
     }
+    last=i;
+    (void)head(last,x,"Window");
     bar_title();
+}
+
+void bar_update(void)
+{
+    if (bar_stale==2 || shown!=(desk.count && window[desk.front].menus ? desk.front : NONE))
+        bar_draw();
+    else bar_title();
 }
 
 static void head_invert(void)
 {
-    invert(heads[open_head].x,0,heads[open_head].span,10);
+    uint8_t i=open_head==APPS ? CUP : open_head;
+    invert(heads[i].x,0,heads[i].span,10);
 }
 
 /** Line i, whose top is y. */
@@ -178,9 +271,13 @@ static void draw_line(uint8_t i, int y, uint8_t lit)
     }
     if (kind[i]==2) fg=UI_DARK;
     fill(x+2,y,w-4,10,bg);
-    if (it.flags & MARKED) fill(x+6,y+3,4,4,fg);
+    if (it.flags & KV_MARKED) fill(x+6,y+3,4,4,fg);
     text(x+14,y+1,it.text,strlen(it.text),fg,bg,GFX_FONT_6X8);
     n=key_name(name);
+    if (it.command==DO_APPS) {
+        name[0]=0x10;
+        n=1;
+    }
     if (n) text(box.right-8-6*n,y+1,name,n,fg,bg,GFX_FONT_6X8);
 }
 
@@ -200,41 +297,71 @@ static void choose(uint8_t i)
     if (row!=NONE) draw_line(row,top(row),1);
 }
 
-/** Measure, save what is below, then draw. */
-static void popup(uint8_t head)
+/** Learn the lines of a menu. Return its width in characters. */
+static uint8_t measure(uint8_t head, int *height)
 {
     uint8_t i,n,widest=0;
     char name[4];
-    int h=2,w;
     open_head=head;
     row=NONE;
+    *height=2;
     for (i=0; i<LINES && entry(head,i); ++i) {
-        kind[i]=!it.command ? 0 : it.flags & GRAY ? 2 : 1;
-        h+=kind[i] ? 10 : 5;
+        kind[i]=!it.command ? 0 : it.flags & KV_GRAY ? 2 : 1;
+        *height+=kind[i] ? 10 : 5;
         n=key_name(name);
+        if (it.command==DO_APPS) n=1;
         n=strlen(it.text)+(n ? n+2 : 0);
         if (n>widest) widest=n;
     }
     lines=i;
-    w=6*widest+22;
+    return widest;
+}
+
+/** Save what is below, then draw. APPS starts beside its line. */
+static void popup(uint8_t head)
+{
+    uint8_t i;
+    int h,w=6*measure(head,&h)+22;
     if (w<100) w=100;
-    box.left=heads[head].x;
-    if (box.left+w>UI_WIDTH) box.left=UI_WIDTH-w;
-    box.top=UI_BAR_HEIGHT;
+    if (head==APPS) {
+        under=box;
+        box.left=under.right;
+        box.top+=10;
+        if (box.top+h>UI_HEIGHT) box.top=UI_HEIGHT-h;
+    } else {
+        box.left=heads[head].x;
+        if (box.left+w>UI_WIDTH) box.left=UI_WIDTH-w;
+        box.top=UI_BAR_HEIGHT;
+        head_invert();
+    }
     box.right=box.left+w;
     box.bottom=box.top+h;
-    clip=&screen;
-    head_invert();
     copy_raw(box.left,box.top,box.left,256,w,h);
     fill(box.left,box.top,w,h,UI_WHITE);
     frame(box.left,box.top,w,h,1,UI_BLACK);
     for (i=0; i<lines; ++i) draw_line(i,top(i),0);
 }
 
+static void restore(void)
+{
+    copy_raw(box.left,256,box.left,box.top,box.right-box.left,box.bottom-box.top);
+}
+
+/** From the applications back to the cup menu. */
+static void leave_apps(void)
+{
+    int h;
+    restore();
+    box=under;
+    (void)measure(CUP,&h);
+    row=1; /* its line is still inverted */
+}
+
 static void put_away(void)
 {
+    if (open_head==APPS) leave_apps();
     head_invert();
-    copy_raw(box.left,256,box.left,box.top,box.right-box.left,box.bottom-box.top);
+    restore();
     open_head=NONE;
     held=0;
 }
@@ -273,7 +400,7 @@ static uint8_t head_at(int x, int y)
 {
     uint8_t i;
     if (y<10)
-        for (i=0; i<HEADS; ++i)
+        for (i=0; i<=last; ++i)
             if (x>=heads[i].x && x<heads[i].x+heads[i].span) return i;
     return NONE;
 }
@@ -318,9 +445,20 @@ uint16_t menu_event(const struct ui_event *e)
         menu_suppress=e->buttons || (blocked && !e->present);
         if (!menu_open()) popup(CUP);
         else if (key==KEY_ESC || key==KEY_F10) return finish(NONE);
-        else if (key=='\r') return row==NONE ? MENU_CONSUMED : finish(row);
-        else if (key==KEY_LEFT) change(open_head ? open_head-1 : HEADS-1);
-        else if (key==KEY_RIGHT) change(open_head+1==HEADS ? 0 : open_head+1);
+        else if (key=='\r') {
+            if (row!=1 || open_head!=CUP) return row==NONE ? MENU_CONSUMED : finish(row);
+            popup(APPS);
+        }
+        else if (key==KEY_LEFT) {
+            if (open_head==APPS) {
+                leave_apps();
+                return MENU_CONSUMED;
+            }
+            change(open_head ? open_head-1 : last);
+        } else if (key==KEY_RIGHT) {
+            if (row==1 && open_head==CUP) popup(APPS);
+            else change(open_head>=last ? CUP : open_head+1);
+        }
         step(key==KEY_UP);
         return MENU_CONSUMED;
     }
@@ -343,11 +481,28 @@ uint16_t menu_event(const struct ui_event *e)
     if (left) held=MOUSE_LEFT;
     if (i!=NONE) {
         held=down;
+        if (i==CUP && open_head==APPS) leave_apps();
         if (i==open_head) choose(NONE);
         else change(i);
         return MENU_CONSUMED;
     }
+    /* The cup menu stays usable beside the applications. */
+    if (open_head==APPS && e->x<box.left && e->y>=under.top && e->y<under.bottom &&
+        e->x>=under.left) {
+        if (e->y>=under.top+11 && e->y<under.top+21) {
+            choose(NONE);
+            held=down;
+            return MENU_CONSUMED;
+        }
+        leave_apps();
+    }
     i=line_at(e->x,e->y);
+    if (i==1 && open_head==CUP) {
+        held=down;
+        choose(i);
+        popup(APPS);
+        return MENU_CONSUMED;
+    }
     if (left && i==NONE) {
         menu_suppress=e->buttons;
         return finish(NONE);
@@ -370,7 +525,7 @@ static void panel_button(void)
 /** Two lines and a button. The covered pixels wait beside the screen. */
 void panel(void)
 {
-    const char *first="KView, the KonaOS desktop",*second="New version with window sizes, step 2";
+    const char *first="KView, the KonaOS desktop",*second="New version with menus and dialogs";
     if (alert[0]) {
         first=alert;
         second="";

@@ -666,7 +666,7 @@ class ConsoleReplay(Replay):
 
 IMAGE_PATHS = {"subdir": "build", "image": "konaos.bin",
                "map": "konaos.map", "store": "sys/store.json",
-               "modules": "sys/modules", "sdk": "kos-sdk-0.6.0"}
+               "modules": "sys/modules", "sdk": "kos-sdk-0.6.1"}
 SYSTEM_MEMORY_INC = os.path.join(ROOT, "platform", "zephyr80", "private",
                               "memory.inc")
 

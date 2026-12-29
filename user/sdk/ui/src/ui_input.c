@@ -21,7 +21,8 @@ int ui_poll(struct mouse *m, struct ui_event *e)
     e->present = m->present;
     e->pressed = m->pressed;
     e->buttons = m->buttons;
-    e->released = (buttons | m->pressed) & ~m->buttons;
+    e->released = m->released | ((buttons | m->pressed) & ~m->buttons);
+    m->released = 0;
     e->wheel = m->wheel;
     m->pressed = 0;
     m->wheel = 0;
@@ -31,7 +32,10 @@ int ui_poll(struct mouse *m, struct ui_event *e)
 int ui_wait(struct mouse *m, struct ui_event *e)
 {
     int rc;
-    while (!(rc = ui_poll(m, e))) idle();
+    while (!(rc = ui_poll(m, e))) {
+        rc = ui_key_wait(1);
+        if (rc < 0) break;
+    }
     return rc;
 }
 

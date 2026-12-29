@@ -37,7 +37,7 @@ class TestUiEvents(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             work = Path(folder)
             (work / "kos.h").write_text(
-                '#include "kos/types.h"\n#include "kos/errno.h"\nvoid idle(void);\n')
+                '#include "kos/types.h"\n#include "kos/errno.h"\nint kos_input_wait(uint8_t, uint8_t);\n')
             cc = ["cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
                   "-I" + folder, "-I" + str(sdk / "kres/host"),
                   "-I" + str(root / "abi"), "-I" + str(sdk / "include")]

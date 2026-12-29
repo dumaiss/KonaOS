@@ -327,6 +327,15 @@ int16_t ioc_driver_dispatch(struct kos_request *r)
 	 * Phase 1 — Route command/reply and bulk operations to their admission-owning
 	 * implementations.
 	 */
+	/* Both IOC publications share this dispatcher. An ordinary raw
+	 * command must not replace the mask, consume a claimed mouse, or
+	 * bypass the same rule by naming the combined bulk-read operation. */
+	if ((r->op == KIOC_OP_COMMAND || r->op == KIOC_OP_COMMAND_READ) &&
+	    r->caller < KOS_IPC_CALLER_PROVIDER) {
+		if ((uint8_t)r->de == IOC_CMD_HID_SERVICE) return -KOS_EINVAL;
+		if ((uint8_t)r->de == IOC_CMD_HID_MOUSE && input_mouse_owner)
+			return -KOS_EBUSY;
+	}
 	switch (r->op) {
 	case KIOC_OP_COMMAND:
 		result = ioc_driver_command_request(r);

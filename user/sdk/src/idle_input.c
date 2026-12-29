@@ -1,45 +1,24 @@
-/**
- * idle_input.c: SDK implementation/contracts. Public declarations own
- * caller-facing behavior; definitions document local state and ordering.
- */
-
+/** Input waits share WAIT's notification race check and low-window scratch. */
 #include "kos.h"
 
-#define KOS_IDLE_INPUT_WAKES  16u
-#define KOS_IDLE_INPUT_WINDOW 156u
-
-/**
- * Shared count of future fast idle_input calls, refreshed to156 on input and
- * decremented once per call. It is not an independently measured IRQ/timer
- * count.
- */
-static unsigned char idle_input_fast; /* wakes left at the per-tick rate */
-
-/**
- *  When fast counter nonzero, decrement once per call and invoke idle once;
- * otherwise invoke idle16times.
- * @see user/sdk/include/kos/process.h for caller contract.
- */
-void idle_input(void)
+/** Hardware and driver buffers are level predicates. A key arriving before
+ * WATCH still survives until the locked recheck or a competing read. */
+int kos_input_wait(uint8_t keyboard, uint8_t pointer)
 {
-	unsigned char wakes;
-
-	if (idle_input_fast != 0u) {
-		--idle_input_fast;
-		idle();
-		return;
-	}
-	for (wakes = 0u; wakes < KOS_IDLE_INPUT_WAKES; ++wakes) {
-		idle();
-	}
+	struct kos_pid token;
+	int rc = kos_process_event(KOS_WAIT_WATCH_KEYS, &token);
+	if (rc < 0) return rc;
+	token.slot = keyboard;
+	return kos_process_event(pointer ? KOS_WAIT_POINTER : KOS_WAIT_KEYS, &token);
 }
 
-/**
- *  Set singleton fast-call budget to156 for later idle_input calls; does not
- * inspect timer or drain input.
- * @see user/sdk/include/kos/process.h for caller contract.
- */
+/** The standard route belongs to the current process. */
+void idle_input(void)
+{
+	(void)kos_input_wait(0, 0);
+}
+
+/** Readiness sampling is independent of prior keyboard traffic. */
 void idle_input_ready(void)
 {
-	idle_input_fast = KOS_IDLE_INPUT_WINDOW;
 }

@@ -30,6 +30,8 @@ Use Copy File and explicit Delete as separate commands when relocating a file. M
 
 Double-click an EXE or APP, select it and press Enter, or choose **File → Open** to run it with an empty command line. Choose **File → Open with Arguments** or press **A** to enter up to 123 bytes. Type quotation marks and spaces as you would at the command line. Backspace corrects the draft, Enter launches and Escape cancels. Other documents stay closed. **Open in New Window** is a folder command.
 
+KView releases mouse notifications when it gives up the display, so a child can use the mouse. Its next pointer wait reclaims the same channel after a return or a refused launch.
+
 Each launch starts in the folder containing the file. Opening an [APP package](../../docs/app-sdk.md) verifies its current catalog and runs the included executable in place. KView restores its own working directory on return, refreshes both windows and retains selections that still match by name and kind. An hourglass appears before the program takes the display and input. Release the mouse buttons when the desktop returns before clicking again.
 
 In **Open with Arguments**, press **F2** to request a console pause for this launch. The option starts off each time. A program built with the pause-aware console can keep its local output visible at close or exit. Press Space then a period to return. See the [SDK launch contract](../../docs/sdk.md#synchronous-launch-without-a-terminal-invitation) for which programs and routes can pause.

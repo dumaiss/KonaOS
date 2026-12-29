@@ -640,7 +640,7 @@ class TestKresCache(KresReplay, CacheChecks):
         z = self.start({"CACHE.KPR": image, "KRESLOAD.EXE": program})
         since = len(z.glyphs)
         shell_map = os.path.join(SYSTEM_USER, "shell", "shell.map")
-        idle = read_symbols(shell_map)["_kos_idle_halt"]
+        idle = read_symbols(shell_map)["_kos_process_event"]
         slot, offset = divmod(idle, 8192)
         physical = z.mapper.entries[8 + slot] * 8192 + offset
         z.hid.hid_queue.extend(b"/fs/kresload.exe cache %d\r" % CACHE_N)
@@ -709,9 +709,7 @@ class TestKresCacheNative(ProductionShellReplay, unittest.TestCase, CacheChecks)
         self.run_to_pattern(z, r"\n/> $", limit=1_500_000_000,
                             since=since)
         self.check_cache_trace(self.trace(z, since))
-        pool = self.nucleus(self.syms["_kos_views"])
-        self.assertEqual([z.phys[pool + 13 * i] & 7 for i in range(16)],
-                         [0] * 16, "no view left prepared")
+        self.assertEqual(self.live_views(z), {}, "no view left prepared")
         self.assertEqual(bytes(z.ioc_peer.fs2_files[("CACHE.KPR",)]),
                          image)
 

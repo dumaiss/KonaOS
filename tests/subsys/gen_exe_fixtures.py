@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate format4 loader fixtures with exact refusal codes.
 
-build_fixtures returns47 named positive/negative containers.
+build_fixtures returns 58 named positive/negative containers.
 The CLI writes these and a magic-corrupted boot-program fixture.
 The foreign-format fixture exists only to prove format refusal.
 """
@@ -168,6 +168,8 @@ def build_fixtures(image=None):
     entries = [
         ("zones.exe", container(image, zones, segs), None),
         ("plain.exe", container(image), None),
+        *(("stack-%d.exe" % n, container(image, stack_size=n),
+           "EXE_EXEC_ERR_STACK" if n < 10 else None) for n in range(11)),
         ("low-stack.exe",
          container(image, (0, zone(2, 4, "data"), 0, 0),
                        stack_top=0x4000, stack_size=0x200),

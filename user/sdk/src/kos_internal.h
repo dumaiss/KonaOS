@@ -21,6 +21,7 @@
  * low-data section only, not arbitrary SDK globals; serialize ordinary use.
  */
 union kos_syscall_block {
+	uint8_t storage[16];
 	struct kfs_path_args    path;
 	struct kfs_open_args    open;
 	struct kfs_io_args      io;
@@ -32,7 +33,8 @@ union kos_syscall_block {
 	struct kos_ns_op_args   ns_op;
 	struct kfs_fd_args      fd;
 	struct kos_exec_args    exec;
-	struct kos_exec_extent_args exec_extent;
+	struct kos_start_args start;
+	struct kos_wait_args wait;
 	struct kos_exec_origin_args exec_origin;
 	struct kos_notify_args  notify;
 	struct kos_xmem_alloc_args xmem_alloc;
@@ -89,5 +91,8 @@ extern int (*kos_session_finish)(void);
 /** Set by the EXEC-specific gate only on carry-clear completion. */
 extern uint8_t kos_exec_ran;
 int kos_exec_gate(void);
+extern uint8_t kos_next_launch;
+/** Bounded length for any START path or tail. Null is empty, FFFFh is overlong. */
+uint16_t kos_launch_length(const char *text, uint8_t limit);
 
 #endif /* KOS_SRC_INTERNAL_H */

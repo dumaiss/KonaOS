@@ -17,7 +17,6 @@ from z80sim import read_symbols
 ROOT = Path(__file__).resolve().parent.parent
 PAGE = 0x2000
 WRAPPERS = {'_xpublish', '_xopen', '_xwithdraw'}
-ROWS, ROW = 32, 26
 RST = {0xE7, 0xEF, 0xF7}  # channel call, view operation, syscall
 
 
@@ -61,13 +60,7 @@ class TestPublicationSdk(unittest.TestCase):
         """Owner tags, live object rows and the registry's names and links."""
         owner = r.nucleus(r.syms['_kos_page_owner'])
         # The manager's data sits at its linked address in its own page.
-        page, = r.linked_object_pages('metadata')
-        table = page * PAGE + (r.syms['_xmem_table'] & (PAGE - 1))
-        names = page * PAGE + (r.syms['_shm_names'] & (PAGE - 1))
-        rows = [bytes(z.phys[table + ROW * i:table + ROW * (i + 1)]) for i in range(ROWS)]
-        return (bytes(z.phys[owner:owner + 128]),
-                {i: row for i, row in enumerate(rows) if row[0]},
-                bytes(z.phys[names:names + 144]))
+        return (bytes(z.phys[owner:owner + 128]), r.live_objects(z), r.publication_state(z))
 
     def reach(self, r, z, name, symbol):
         """Stop at a client's marker in that client's own page zero."""
@@ -112,8 +105,8 @@ class TestPublicationSdk(unittest.TestCase):
         r, z = self.start(('shmpub', 'shmuse'))
         before = self.ledger(r, z)
         self.assertEqual(before[2][:8], b'KOS.TERM')
-        self.assertEqual(before[2][18:], bytes(126))
-        self.assertEqual(len(before[1]), 2)
+        self.assertEqual(before[2][14:], bytes(722))
+        self.assertEqual(len(before[1]), 1)
         since = len(z.glyphs)
         z.hid.hid_queue.extend(b'/fs/shmpub.exe\r')
         self.reach(r, z, 'shmpub', '_pub_ready')
@@ -123,12 +116,12 @@ class TestPublicationSdk(unittest.TestCase):
         self.assertEqual(payload, bytes((i ^ (i >> 8) ^ 0xA5) & 255 for i in range(PAGE)))
         self.reach(r, z, 'shmpub', '_pub_named')
         named = self.ledger(r, z)
-        # Publication takes one more row and no page, and leaves the bytes.
+        # Publication binds the existing row and page, and leaves the bytes.
         self.assertEqual(named[0].count(0), ready[0].count(0))
-        self.assertEqual(len(named[1]), len(ready[1]) + 1)
-        self.assertEqual(named[2][:18], ready[2][:18])
-        self.assertEqual(named[2][18:26], b'A_B.1234')
-        self.assertEqual(named[2][36:], bytes(108))
+        self.assertEqual(len(named[1]), len(ready[1]))
+        self.assertEqual(named[2][:14], ready[2][:14])
+        self.assertEqual(named[2][14:22], b'A_B.1234')
+        self.assertEqual(named[2][28:], bytes(708))
         self.assertEqual(bytes(z.phys[page * PAGE:(page + 1) * PAGE]), payload)
 
         self.reach(r, z, 'shmuse', '_use_native')

@@ -17,7 +17,7 @@ without executing target code:
     no port/status constants, no IN/OUT or register access), the exact
     input-only descriptor, fetch-on-doorbell only, exact
     request sizing, strict reply validation before any ring commit, and
-    the stuck-doorbell penalty (4 calls, doubling to 128 on repeated
+    the stuck-doorbell penalty (4 calls, growing to 252 on repeated
     failures);
   - the fake-IOC fixture and the no-IOC/malformed images that prove
     dependency failure, interface verification and rollback;

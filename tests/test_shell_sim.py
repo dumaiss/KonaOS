@@ -115,7 +115,8 @@ SESSION = (
     ("path", "/system\n/> ", "/> ", False),
     ("help",
      "built-ins: cd pwd echo path help exit reboot ls cat stat cp mv rm "
-     "mkdir rmdir\ndesktop  restart KView from the local root shell\n/> ", "/> ", False),
+     "mkdir rmdir\nbg PROGRAM  start a job     exclusive PROGRAM  park other jobs\n"
+     "desktop  restart KView from the local root shell\n/> ", "/> ", False),
     ("pwd x", "usage: pwd\n/> ", "/> ", False),
     ("cd /nope", "cd: /nope: not found\n/> ", "/> ", False),
     ("nosuchcmd", "nosuchcmd: command not found\n/> ", "/> ", False),
@@ -272,11 +273,10 @@ class ShellSession(HwtestReplay):
                           ("CHILD.TMP",): b""})
         self.assertEqual(peer.fs2_dirs, {(), ("SUB",)})
 
-    def test_idle_prompt_polls_about_ten_times_a_second(self):
-        """An idle prompt polls the console about 10 times a second (the
-        poll is bus activity the sound card picks up); a key after a
-        pause is still read within about 100 ms, and keys while typing
-        on the next tick."""
+    def test_idle_prompt_retries_and_responds_to_keys(self):
+        """Count foreground console reads during a quiet healthy wait.
+        A 64-tick retry is nominally 409.6 ms. A real input level must
+        still reach the display well before the next retry is due."""
         from z80sim import read_symbols
         console_read = read_symbols(os.path.join(
             ROOT, "build", "sys", "user", "shell", "shell.map"))["_console_read"]
@@ -303,10 +303,9 @@ class ShellSession(HwtestReplay):
                     echo = (z.tstates - start) / 10_000
             return polls / seconds, echo
 
-        run(1.2)  # past the fast window that `echo ready` opened
+        run(1.2)  # settle after the command and its output
         rate, _ = run(2)
-        self.assertGreaterEqual(rate, 8, "idle polls per second")
-        self.assertLessEqual(rate, 12, "idle polls per second")
+        self.assertIn(rate, (2, 2.5), "four or five reads across two seconds")
         _, first = run(0.5, b"e")
         self.assertIsNotNone(first)
         self.assertLessEqual(first, 110, "first key after a pause, ms")
@@ -316,7 +315,7 @@ class ShellSession(HwtestReplay):
 
     def test_a_stuck_doorbell_backs_off_and_a_glitch_recovers_fast(self):
         """A doorbell held with nothing to fetch: the HID driver backs
-        off (4 polls, doubling to 128), so a dead controller costs a
+        off for 4, 12, 28, 60, 124 then 252 foreground calls. Expect a
         handful of fetches over 20 s; a single empty fetch (a glitch)
         delays the next key by about half a second at most."""
         z = self.start(card=True)
@@ -339,7 +338,7 @@ class ShellSession(HwtestReplay):
                           if item[0] == peer.CMD_HID_INPUT)
             return fetches, (z.tstates - start) / 10_000
 
-        run(1.2)  # past the fast window
+        run(1.2)  # settle after the command and its output
         peer.doorbell = True
         fetches, _ = run(20)
         peer.doorbell = False

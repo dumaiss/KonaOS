@@ -9,10 +9,6 @@
 #include "kernel/event/event.h"
 
 #if defined(__SDCC)
-_Static_assert(sizeof(struct kos_zone_state) == 2u * KOS_ZONES_MAX,
-	       "a zone row is the plan and the open-view tops");
-_Static_assert(sizeof(kos_zone_state) == 8u * PROCESS_TABLE_SIZE,
-	       "one zone row per pid");
 _Static_assert(sizeof(struct kos_view) == 13u, "view_ops.asm KOS_VIEW_SIZE");
 _Static_assert(__builtin_offsetof(struct kos_view, below) == 3u &&
 	       __builtin_offsetof(struct kos_view, entry) == 5u &&
@@ -44,7 +40,7 @@ static const uint8_t no_zones[KOS_ZONES_MAX];
  */
 void kos_zone_plan_set(uint8_t pid, const uint8_t *zones)
 {
-	struct kos_zone_state *row = &kos_zone_state[pid];
+	struct process *row = &PROCESS(pid);
 	uint8_t i;
 
 	/* Phase 1: substitute immutable empty plan when caller supplies NULL. */
@@ -68,8 +64,8 @@ void kos_view_home(void)
 	if (process_running_pid >= PROCESS_TABLE_SIZE) {
 		return;
 	}
-	kos_view_tops = kos_zone_state[process_running_pid].top;
-	kos_view_handler = &kos_event_in_handler[process_running_pid];
+	kos_view_tops = PROCESS(process_running_pid).top;
+	kos_view_handler = &kos_event_in_handler;
 }
 
 /**
@@ -81,11 +77,11 @@ void kos_view_home(void)
  */
 void kos_act_release_process(uint8_t pid)
 {
-	struct kos_act *act = kos_acts;
+	struct local_act *act = (struct local_act *)(((uint16_t)(0xC0u + pid) << 8) + 192u);
 	uint8_t i;
 
 	for (i = 0u; i < KOS_ACT_MAX; ++i, ++act) {
-		if ((act->gen & KOS_VIEW_GEN_MASK) != 0u && act->pid == pid) {
+		if ((act->gen & KOS_VIEW_GEN_MASK) != 0u) {
 			act->gen = (uint8_t)((act->gen & KOS_VIEW_GEN_MASK) <<
 					     KOS_VIEW_LAST_SHIFT);
 		}

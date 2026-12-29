@@ -16,6 +16,7 @@ from tests.test_sdk_package import _sdk_version
 from tests.test_sdk import _symbols, _linked_modules
 from tests import test_shm_app
 from z80sim import SoundPeer, read_symbols
+from replay import process_here, shell_process
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -59,6 +60,7 @@ class StandaloneInput(unittest.TestCase):
         self.since = len(z.glyphs)
         self.base = self.ledger()
         self.parent = tuple(z.mapper.entries[8:])
+        self.parent_pid = shell_process(r, z)
         self.std = self.data(0xFE, 2)
         self.at = self.sym["_marker"]
         offset = report["header"]["primary_payload_offset"] + self.at - 0x100
@@ -68,7 +70,20 @@ class StandaloneInput(unittest.TestCase):
         self.assertIsNotNone(r.drive(z, 80000000, watch={self.at},
                                      hook=lambda _: True if self.here() else None))
         self.pages = tuple(z.mapper.entries[8:])
-        self.assertTrue(set(self.std).isdisjoint(self.data(0xFE, 2)))
+        self.child_pid = process_here(r, z)
+        self.assertIsNotNone(self.child_pid)
+        self.assertNotEqual(self.child_pid, self.parent_pid)
+        # The same tag is safe only with independent rows and a suspended lender.
+        live = self.ledger()[-1]
+        child_std = self.data(0xFE, 2)
+        self.assertEqual(len(set(child_std)), 2)
+        for old, new in zip(self.std, child_std):
+            lender = (self.parent_pid, old & 31)
+            borrower = (self.child_pid, new & 31)
+            source = self.base[-1][lender]
+            self.assertEqual(source[:2], bytes((old, self.parent_pid)))
+            self.assertEqual(live[lender], bytes((old, 64 + self.child_pid)) + source[2:])
+            self.assertEqual(live[borrower], bytes((new, self.child_pid)) + source[2:])
         print(name, "parent / child map", self.parent, self.pages,
               "standard channels", list(self.std), list(self.data(0xFE, 2)))
 
@@ -121,16 +136,20 @@ class StandaloneInput(unittest.TestCase):
         rows = ledger[-1].copy()
         index, = (i for i, row in rows.items() if row[2] & 0x80)
         video = rows.pop(index)
-        self.assertEqual(video[0] & 31, index)
+        self.assertEqual((self.parent_pid, video[0] & 31), index)
         return ledger[:-1], rows, video[1:]
 
     def assert_child_channels(self, extra):
         _, parent, _ = self.separate_video(self.base)
         live = self.ledger()[-1]
-        self.assertEqual({i: live[i] for i in parent}, parent)
+        # The two live standard tags are inaccessible to the parent
+        # during its foreground loan. Endpoint and object stay unchanged.
+        for index, row in parent.items():
+            expected = row[:1] + bytes([64 + self.child_pid]) + row[2:] if row[0] in self.std else row
+            self.assertEqual(live[index], expected)
         children = [v for i, v in live.items() if i not in parent]
         self.assertEqual(len(children), extra)
-        self.assertTrue(all(row[1] != 0 for row in children))
+        self.assertTrue(all(row[1] == self.child_pid for row in children))
 
     def finish(self):
         self.r.run_to(self.z, CARD_PROMPT, since=self.since)

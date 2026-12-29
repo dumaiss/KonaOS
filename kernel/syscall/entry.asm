@@ -5,7 +5,7 @@
 ; system context and lends the caller page zero at system entry 0.
 ; Return restores the caller's exact image, SP and IFF, preserves BC/DE/IX/IY
 ; and publishes A/error, HL/result and carry. Enabled return uses EI; RET.
-; SYS_EXIT instead tears down the child and resumes its saved parent.
+; EXIT retires its caller. Policy resumes an eligible process or idles.
 ; All crossing instructions and state remain in common memory.
 
 	.module syscall_entry
@@ -133,7 +133,7 @@ entry_iff1:
 
 	; Mask again before touching the gate's saved state: the body ran with
 	; the caller's interrupt state, so this is where the crossing takes
-	; interrupts away again (the caller gets them back at 002$).
+	; interrupts away again (the caller gets them back at gate_masked).
 	di
 
 	; Stash the results in common state so the return path can rebuild
@@ -181,6 +181,7 @@ entry_iff1:
 ; Interrupts:
 ;   Masked until the final EI; RET of the enabled path.
 ; ----------------------------------------------------------------------
+	.globl process_boundary, _process_forced, _process_due
 kos_gate_exit_tail::
 	ld	hl,(kos_gate_saved_sp)
 	ld	sp,hl
@@ -190,22 +191,45 @@ kos_gate_exit_tail::
 	; before the result registers are rebuilt.  The check either returns
 	; here - nothing deliverable - or never returns: it builds the frame
 	; below the caller's RST return address, puts the syscall's result in
-	; it and hands off through RETI to the libkos trampoline.
+	; it and hands off through EI/RET to the libkos trampoline.
+	ld	a,(_process_forced)
+	or	a
+	jr	nz,gate_schedule
 	call	_kos_event_syscall_exit
+	ld	a,(kos_gate_saved_iff)
+	or	a
+	jr	z,gate_masked
+	ld	a,(_process_due)
+	or	a
+	jr	z,gate_fast
+gate_schedule:
+	; The RST return word is already on the permanent stack. Save the
+	; completed result exactly as an interrupt would, then leave the gate.
+	ld	a,(kos_gate_result_c)
+	rra
+	ld	a,(kos_gate_result_a)
+	ld	hl,(kos_gate_result_hl)
+	push	af
+	ld	a,(kos_gate_saved_iff)
+	xor	#3
+	; IFF 1 -> kind 1, IFF 0 -> kind 2.
+	dec	a
+	jp	process_boundary
+gate_fast:
 
 	; Restore the prior interrupt state immediately before returning.  The
 	; result setup is duplicated so testing saved IFF cannot alter carry.
 	; Phase 5: reconstruct results on both IFF paths; enabled exit ends EI/RET.
 	ld	a,(kos_gate_saved_iff)
 	or	a
-	jr	z,002$
+	jr	z,gate_masked
 	ld	a,(kos_gate_result_c)
 	rra
 	ld	a,(kos_gate_result_a)
 	ld	hl,(kos_gate_result_hl)
 	ei
 	ret
-002$:
+gate_masked:
 	ld	a,(kos_gate_result_c)
 	rra
 	ld	a,(kos_gate_result_a)

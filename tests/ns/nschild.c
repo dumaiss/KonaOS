@@ -5,7 +5,7 @@
  * parent's stdout handle and the parent's pid.  It checks that:
  *
  *   * it starts with its own two standard channels in the startup block,
- *     not the parent's, naming the same serial object;
+ *     local to the child, naming the same serial object as the parent;
  *   * it starts in the parent's CWD and its own `chdir` moves only its own;
  *   * the parent's channel is foreign here: call, unbind and NOTIFY on it
  *     are KOS_EINVAL while the parent is suspended;
@@ -94,8 +94,9 @@ int main(int argc, char **argv)
 	parent_stdout = (unsigned char)ns_number(argv[1]);
 	parent_pid = (unsigned char)ns_number(argv[2]);
 
-	/* Its own standard channels, on the same serial object. */
-	if (!NS_HANDLE_OK(out) || !NS_HANDLE_OK(in) || out == in || out == parent_stdout) {
+	/* First child and parent both received the first local stdout tag.
+	 * The later PID and foreign-channel checks distinguish their custody. */
+	if (!NS_HANDLE_OK(out) || !NS_HANDLE_OK(in) || out == in || out != parent_stdout) {
 		return fail("standard handles");
 	}
 	if (ns_simple(out, KSIO_OP_RESCUE_GET, 0u) != 0 ||

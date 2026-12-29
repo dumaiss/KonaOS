@@ -5,8 +5,8 @@
  * crossings can reuse page zero, then parses it. The block's last two bytes
  * carry the process's standard output and input channel handles (0 when the
  * launch bound none). GETINFO six-byte record uses
- * process slot pid and physical page-zero identity. Synchronous exec nesting and
- * record layouts below are stable ABI values.
+ * process slot and physical page-zero identity. START returns an identity
+ * for WAIT. Application nesting consumes the ordinary process resources.
  */
 
 #ifndef KOS_PROCESS_H
@@ -52,11 +52,12 @@ struct kos_startup {
  * kernel launcher (no user parent process). */
 #define KOS_GETINFO_SIZE 6u
 #define KOS_GETINFO_ABI  1u
+#define KOS_PROCESS_SLOTS 32u
 #define KOS_PROCESS_FLAG_KERNEL_PARENT 0x0001u
 
 /**
  * Six-byte GETINFO v1 snapshot: size/ABI/pid, physical page-zero identity, and parent flag bits. Caller owns
- * writable copy; pid is slot0..6, page0 is not a free-page allocator result.
+ * writable copy; pid is slot0..31, page0 is not a free-page allocator result.
  * SDCC layout is packed without inserted field padding; multibyte
  * fields are little-endian. Size/offset assertions pin the layout where
  * present. This record owns no allocation.
@@ -64,7 +65,7 @@ struct kos_startup {
 struct kos_info_record {
 	uint8_t  size;  /* = KOS_GETINFO_SIZE  */
 	uint8_t  abi;   /* = KOS_GETINFO_ABI   */
-	uint8_t  pid;   /* process slot 0-6    */
+	uint8_t  pid;   /* process slot 0-31    */
 	uint8_t  page0;  /* process page-zero identity */
 	uint16_t flags; /* KOS_PROCESS_FLAG_*  */
 };
@@ -79,11 +80,32 @@ struct kos_info_record {
  * A shell launcher attempts the recovery monitor instead of retrying. */
 #define KOS_ROOT_SHELL_FAILED 0x4B45u
 
-/* Nesting geometry.  KOS_EXEC_MAX_DEPTH user processes may
- * form one synchronous exec chain; the kernel launcher sits at depth 0.
- * The private frame-save geometry derived from this value lives in
- * kernel/include/process.h. */
-#define KOS_EXEC_MAX_DEPTH 4u
+/** A slot plus nonzero incarnation. Invalid after collection. */
+struct kos_pid {
+	uint8_t slot;
+	uint32_t generation;
+};
+
+/* Default level is inherited. No route bits means no standard channels.
+ * Independent handles must name compatible, non-exclusive objects. */
+#define KOS_START_INTERACTIVE 1u
+#define KOS_START_BACKGROUND 2u
+#define KOS_START_EXCLUSIVE 4u
+#define KOS_START_FOREGROUND 8u
+#define KOS_START_HANDLES 16u
+#define KOS_START_EXTENT 32u
+#define KOS_WAIT_CHILD 0u
+#define KOS_WAIT_POLL 1u
+#define KOS_WAIT_SIGNAL 2u
+#define KOS_WAIT_INPUT 3u
+#define KOS_WAIT_OBSERVE 4u
+#define KOS_WAIT_NOTIFY 5u
+#define KOS_WAIT_YIELD 6u
+#define KOS_WAIT_KEYS 7u
+#define KOS_WAIT_POINTER 8u
+#define KOS_WAIT_EVENTS 9u
+#define KOS_WAIT_WATCH_KEYS 10u
+#define KOS_WAIT_WATCH_EVENTS 11u
 
 #if defined(__SDCC)
 _Static_assert(KOS_STARTUP_BASE + 2u + KOS_STARTUP_TAIL_MAX + 1u + 2u == 0x0100u,

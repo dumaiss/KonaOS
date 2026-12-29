@@ -16,7 +16,7 @@ containers, the IOC peer serving a card, and the client booting as
   identity and object id);
 * the channel matrix: an out-of-range, a released, a stale and a foreign
   handle are refused; a released row is rebound under a new generation;
-  all 24 rows fill and the next bind reports -KOS_EMFILE, and an exclusive
+  all 16 local rows fill and the next bind reports -KOS_EMFILE, and an exclusive
   bind refused by the full table reaches no ACQUIRE or RELEASE; the last
   channel naming an object releases it while a shared one does not; an
   exclusive bind acquires the device, is refused only by another exclusive
@@ -86,7 +86,7 @@ TRANSCRIPT = [
     "ns: call /dev/video whoami -> 4E53 object 0\r\n",
     "ns: call ping -> 4E53 1234\r\n",
     "ns: /dev/serial/0 -> 1\r\n",
-    "ns: channels 22 bound, refuse -23\r\n",
+    "ns: channels 14 bound, refuse -23\r\n",
     "ns: stale ",
     "ns: exclusive ",
     "ns: notify -> 0 object 0\r\n",
@@ -111,7 +111,7 @@ TRANSCRIPT = [
     "ns: cwd /system\r\n",
     "ns: cwd /dev\r\n",
     "nschild: start\r\n",
-    "nschild: standard handles ",
+    "nschild: standard handles 0020 0021\r\n",
     "nschild: cwd /dev\r\n",
     "nschild: cwd /system\r\n",
     "nschild: parent channel refused\r\n",

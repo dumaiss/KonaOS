@@ -652,9 +652,10 @@ enum {
 int tui_key_pending(void);
 
 /**
- * @brief Wait for a key or mouse event, polling keys each idle wake and mouse initially/every
- * third wake. Uninitialized returns NONE; persistent swallowed input errors can wait forever. No
- * independent wall-clock polling bound is proved.
+ * @brief Wait for a key or mouse event, checking keyboard first and sleeping in
+ * the kernel between empty polls. Mouse-enabled waits retry after three
+ * ticks or on an earlier wake. Requires enabled IRQs and a running timer.
+ * Uninitialized or refused wait returns NONE. Poll errors can persist.
  * @return Decoded key/mouse sentinel or TUI_KEY_NONE as described above.
  * @note Shared library state is serialized foreground state except explicitly resident tick/NMI
  * entries; callbacks must not reenter it.
@@ -662,8 +663,8 @@ int tui_key_pending(void);
 tui_key_t tui_getkey(void);
 
 /**
- * @brief Return SDK key first, else poll enabled mouse once unless blocking-loop pacing
- * suppresses it. Uninitialized/no key/read error returns NONE; mouse event returns MOUSE. Shared
+ * @brief Return SDK key first, else poll enabled mouse once.
+ * Uninitialized/no key/read error returns NONE; mouse event returns MOUSE. Shared
  * decoder/hook state is nonreentrant.
  * @return Decoded key/mouse sentinel or TUI_KEY_NONE as described above.
  * @note Shared library state is serialized foreground state except explicitly resident tick/NMI

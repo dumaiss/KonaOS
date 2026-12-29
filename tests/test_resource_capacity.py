@@ -170,7 +170,7 @@ class TestSharedFour(rings.TestHandleRings):
         def execute(path):
             self.put(self.z, 7552, path.encode() + b'\x00')
             self.put(self.z, 7520, b'tail-42\x00')
-            self.put(self.z, 7424, struct.pack('<HHHH', 7552, len(path), 7520, 7))
+            self.put(self.z, 7424, struct.pack('<HHHHBHH', 7552, len(path), 7520, 7, 8, 0, 0))
             z = self.z
             physical = z.mapper.physical(self.CODE + 1)
             self.put(z, self.CODE, b'\xf7\x00')
@@ -179,6 +179,10 @@ class TestSharedFour(rings.TestHandleRings):
             z.pc, z.a, z.hl = (self.CODE, 5, 7424)
             before = z.tstates
             self.step(lambda m: m.pc == self.CODE + 1 and m.mapper.physical(m.pc) == physical)
+            if not z.f & 1:
+                z.wr(7424 + 5, 0)  # WAIT for the returned five-byte identity.
+                z.pc, z.a, z.hl = (self.CODE, 0x16, 7424)
+                self.step(lambda m: m.pc == self.CODE + 1 and m.mapper.physical(m.pc) == physical)
             return (z.hl, z.f & 1, z.tstates - before)
         for i, h in enumerate(hs):
             self.step_read(h, i * 4096)
@@ -212,9 +216,8 @@ class TestSharedFour(rings.TestHandleRings):
             self.close(h)
 
     def bound_rows(self):
-        """Read the nucleus channel table from its fixed physical backing."""
-        base = self.nucleus(self.syms["_ipc_chan"])
-        return [bytes(self.z.phys[base + i * 4:base + (i + 1) * 4]) for i in range(24)]
+        """Read the shell's channel slice from the allocated process page."""
+        return [self.process_bytes(self.z, 0, 156 + 4*i, 4) for i in range(16)]
 
     def bind_result(self, path):
         self.put(self.z, 0x1d80, path.encode() + b'\0')
@@ -228,12 +231,12 @@ class TestSharedFour(rings.TestHandleRings):
                          [(0, 5, 0), (0, 3, 0), (0, 5, 1), (0, 0x85, 2),
                           (0, 1, 0), (0, 8, 0), (0, 7, 0)])
         card = [self.open_ro('/fs/S.EXE') for _ in range(3)]
-        rom = [self.open_ro('/system/shell.exe') for _ in range(24 - len(original) - len(card))]
+        rom = [self.open_ro('/system/shell.exe') for _ in range(16 - len(original) - len(card))]
         rows = self.bound_rows()
-        self.assertEqual(sum(row[1] != 255 for row in rows), 24)
+        self.assertEqual(sum(row[1] != 255 for row in rows), 16)
         _, carry, _ = self.bind_result('/system/shell.exe')
         self.assertEqual((carry, self.z.a), (1, 23))
-        # A failed global allocation must close the newly acquired fourth controller token.
+        # A failed local allocation must close the newly acquired fourth controller token.
         _, carry, _ = self.bind_result('/fs/S.EXE')
         self.assertEqual((carry, self.z.a), (1, 23))
         self.assertEqual(sum(slot is not None for slot in self.z.hid.fs2_slots), 3)
@@ -243,12 +246,12 @@ class TestSharedFour(rings.TestHandleRings):
             self.assertEqual(self.raw_call(handle, shell.KFILE_OP_READ, 0x2000, 128, shell.DESC_OUT), (128, 0))
             self.assertEqual(self.bytes_at(0x2000, 128), self.want[index * 4096 + 256:index * 4096 + 384])
             self.assert_user_return(before)
-        self.close(rom[8])
+        self.close(rom[-1])
         replacement = self.open_ro('/system/shell.exe')
-        self.assertEqual(replacement & 31, rom[8] & 31)
-        self.assertNotEqual(replacement, rom[8])
-        rom[8] = replacement
-        # Handle numbers separated by eight collide in the memo; all retain independent cursors.
+        self.assertEqual(replacement & 31, rom[-1] & 31)
+        self.assertNotEqual(replacement, rom[-1])
+        rom[-1] = replacement
+        # Rewind each remaining ROMFS handle and check read length and mapping restoration.
         for handle in rom:
             self.seek(handle, 0)
             self.assertEqual(self.raw_call(handle, shell.KFILE_OP_READ, 0x2000, 16, shell.DESC_OUT), (16, 0))
@@ -262,7 +265,7 @@ class TestSharedFour(rings.TestHandleRings):
         self.assertEqual([row for row in self.bound_rows() if row[1] != 255], original)
 
     def test_suspended_parent_retains_many_romfs_rows_through_fourth_slot_loader(self):
-        retained = [self.open_ro('/system/shell.exe') for _ in range(10)]
+        retained = [self.open_ro('/system/shell.exe') for _ in range(5)]
         self.test_three_retained_plus_fourth_loader_and_cleanup()
         for handle in retained:
             self.seek(handle, 0)

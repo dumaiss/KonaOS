@@ -25,12 +25,9 @@
 #define KHID_RING_SIZE 16u
 
 /*
- * The stuck-doorbell guard: after a fetch that produced no data, the semantic
- * doorbell is ignored for KHID_STUCK_PENALTY console calls, and the next
- * consecutive failure doubles it, up to KHID_STUCK_PENALTY_MAX. A glitch (a
- * live controller's empty reply) costs about 0.4 s at the paced input wait's
- * 10 polls a second; a dead controller, whose fetch runs to the full reply
- * timeout (about 2.6 s), backs off to one attempt per 128 calls.
+ * Empty asserted fetches suppress further keyboard commands for 4, 12,
+ * 28, 60, 124 and finally 252 foreground calls. The MAX constant is the
+ * threshold for further growth. Mouse backoff doubles up to 128 calls.
  */
 #define KHID_STUCK_PENALTY     4u
 #define KHID_STUCK_PENALTY_MAX 128u
@@ -49,8 +46,8 @@
 
 /**
  * Driver-private ring/backoff record; head/tail masked by ring size, count
- * tracks committed translated bytes; ioc_request is the HID_INPUT command's
- * one DATA byte (the IOC direct form's block, so it lives in the shared
+ * tracks committed translated bytes; ioc_request holds HID_INPUT or the
+ * three-byte service request (the IOC direct form's block, so it lives in the shared
  * driver state). Layout is internal and mutable, not a wire ABI.
  */
 struct khid_state {
@@ -63,8 +60,12 @@ struct khid_state {
 	uint8_t mouse_penalty; /* mouse reads left without a command */
 	uint8_t mouse_backoff; /* the next mouse penalty, 0 = first  */
 	uint8_t ring[KHID_RING_SIZE];
-	uint8_t ioc_request;   /* HID_INPUT's DATA: the bytes wanted */
+	uint8_t ioc_request[3]; /* HID_INPUT count or HID_SERVICE request */
 	uint8_t read_buffer[KHID_READ_BATCH];
+	uint8_t failed; /* Keep the short retry until a healthy foreground poll. */
+	uint8_t level;  /* Validated PING result. Zero denotes unknown. */
+	uint8_t pending; /* Controller causes inhibited until a service. */
+	uint8_t uncertain; /* A failed service may have changed mask or data. */
 };
 
 /**

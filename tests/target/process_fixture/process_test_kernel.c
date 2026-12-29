@@ -1,15 +1,11 @@
 /* Zephyr-80 processes image: the kernel side (test-only;
  * tests/test_processes.py).
  *
- * The role of kernel/main.c and kernel/syscall.c for the image: the
- * kernel launcher, a syscall dispatcher for EXIT, EXEC, EVENT_RETURN and
- * the extended-memory family, the dispatcher's result and window
- * helpers, and empty hooks for the subsystems the image does not build
- * (the VFS, IPC, the real-time interrupt).  The process lifecycle, the
- * page loader, the page allocator, the extended-memory bodies and the
- * event syscalls are the kernel's own sources built for; the tests
- * write a subscription row into the event table themselves (NOTIFY
- * needs a driver).
+ * This image combines a small dispatcher and test FILE endpoint with
+ * production lifecycle, page, view, namespace, event and process-service
+ * bodies. Policy calls execute directly in the fixture's static mapping.
+ * The booted images exercise displaced CODE and DATA. Endpoint 2 supports
+ * NOTIFY when a test publishes its channel. Other tests seed pending rows.
  *
  * EXEC keeps the ABI block {path, length, args, args_length}; the path is
  * not read.  The image has one program (process_test_program, in ROM), which
@@ -21,8 +17,7 @@
  * kos_ipc_call_pages: a read lands straight in the slot image's pages),
  * and a test can make the n-th request fail or return short, refuse the
  * child's CWD slot, and read back the objects open and the CWD slots held.
- * Not modelled: the namespace (any path names the store), ROMFS EXE
- * entries and channel rows (none is live, so NOTIFY refuses).
+ * Any path names the store. This fixture omits ROMFS and real drivers.
  */
 
 #include "kos/syscall.h"
@@ -44,6 +39,7 @@
 #include "kernel/ipc/ipc_core.h"
 #include "kernel/event/event.h"
 #include "romfs.h"
+#include "mod.h"
 
 extern const struct process_program process_test_program;
 extern const uint8_t process_test_nucleus[];
@@ -97,7 +93,7 @@ uint8_t kos_syscall_buffer_ok(uint16_t addr, uint16_t len)
 uint8_t process_test_store_pages[16];  /* the container's pages, offset >> 13 */
 uint32_t process_test_store_size;      /* its bytes; 0: EXEC loads the program */
 uint8_t process_test_calls;            /* FILE calls made, counted from 1      */
-uint8_t process_test_ops[32];          /* the first calls' KFILE_OP_* values   */
+uint8_t process_test_ops[160];          /* the first calls' KFILE_OP_* values   */
 uint8_t process_test_fail_at;          /* the call that fails; 0: none         */
 int16_t process_test_fail_result;      /* what it returns                      */
 uint8_t process_test_cwd_fail;         /* nonzero: the CWD slot is refused     */
@@ -107,14 +103,30 @@ int16_t process_test_exec_result;      /* the last process_prepare() result    *
 static uint32_t process_test_pos;
 uint8_t vfs_workspace[VFS_WORKSPACE_SIZE];
 
-/* The channel-call tables (kernel/ipc/ipc_call.asm in the kernel): no
- * endpoint row and no live channel. */
+/* The channel-call tables (kernel/ipc/ipc_call.asm in the kernel): tests can
+ * supply a live endpoint and channel. */
+uint8_t sr_home[4];
+struct ipc_ep_meta ipc_ep_meta[IPC_EP_META_ROWS];
 struct ipc_ep_row ipc_ep[IPC_EP_ROWS];
-struct ipc_chan_row ipc_chan[IPC_CH_ROWS];
+extern void fixture_manager(uint8_t enter);
 
-void vfs_process_exit(uint8_t pid)
+/* Test-only publications are normally absent, matching a headless launcher. */
+uint8_t process_test_publish;
+static struct vfs_ns_publication standard;
+
+/* Only the test's independent VIDEO object has a published type.
+ * Real ROMFS queries are exercised on the complete production image. */
+uint8_t vfs_channel_type(uint8_t endpoint, uint8_t object)
 {
-	process_test_cwd_live &= (uint8_t)~(uint8_t)(1u << pid);
+	return endpoint == 9u && object == 17u ? KOS_TYPE_VIDEO : 0u;
+}
+
+const struct vfs_ns_publication *vfs_pub_find(const char *rel)
+{
+	if (!process_test_publish) return 0;
+	standard.number = 2u;
+	standard.object = (uint8_t)rel[1];
+	return &standard;
 }
 
 /* Isolated process image links lifecycle and its manager without a driver
@@ -133,15 +145,21 @@ int kos_xmem_system_invoke(struct kos_xmem_system_request *request)
 {
 	if (request->op != KOS_XMEM_MANAGER_PROCESS_RELEASE &&
 	    request->op != KOS_XMEM_MANAGER_SEGMENT_ALLOC &&
-	    request->op != KOS_XMEM_MANAGER_CODE_VIEW &&
+	    request->op != KOS_XMEM_MANAGER_CODE_COMMIT &&
 	    request->op != KOS_XMEM_MANAGER_HANDLER_CLOSE) {
 		return -KOS_EINVAL;
 	}
-	return kos_xmem_system_manage(request);
+	fixture_manager(1);
+	{
+		int result = kos_xmem_system_manage(request);
+		fixture_manager(0);
+		return result;
+	}
 }
 
 int kos_vfs_invoke(uint8_t selector, uint16_t argument)
 {
+	if (selector == PROCESS_LOAD_STEP) return process_load_step();
 	if (selector == KOS_VFS_POLICY_PROCESS_EXIT) {
 		vfs_process_exit((uint8_t)argument);
 		return 0;
@@ -149,10 +167,28 @@ int kos_vfs_invoke(uint8_t selector, uint16_t argument)
 	return -KOS_EINVAL;
 }
 
+/* No drivers linked here. Route and pending-level inputs are fixture
+ * controls. Production tests exercise the actual mapped status leaves. */
+uint8_t process_test_hints;
+uint8_t process_test_mouse_level, process_test_visits, process_test_fail_visit;
+uint8_t input_sample(uint8_t routes)
+{
+	if (routes & INPUT_CONSOLE)
+		routes |= INPUT_SERIAL | INPUT_HID | INPUT_OWNER;
+	if (routes & INPUT_HID) routes |= INPUT_SHORT;
+	return process_test_hints & routes;
+}
+
 int kos_service_invoke(uint8_t selector, uint16_t argument)
 {
-	(void)argument;
-	return selector == KOS_SERVICE_RT_RELEASE_PROCESS ? 0 : -KOS_EINVAL;
+	int result;
+	if (selector == KOS_SERVICE_ORIGIN_SET && process_test_cwd_fail) return -KOS_ENOSPC;
+	result = kos_process_service(selector, argument);
+	if (!result && selector == KOS_SERVICE_ORIGIN_SET)
+		process_test_cwd_live |= (uint8_t)(1u << argument);
+	if (!result && selector == KOS_SERVICE_RT_RELEASE_PROCESS)
+		process_test_cwd_live &= (uint8_t)~(uint8_t)(1u << argument);
+	return result;
 }
 
 /* The EXE container loader's VFS and store calls (kernel/process/exec.c):
@@ -176,15 +212,6 @@ int vfs_ns_open(const char *norm, uint16_t flags, struct vfs_open *out)
 	return 0;
 }
 
-void vfs_object_release(uint8_t endpoint, uint8_t object)
-{
-	(void)endpoint;
-	(void)object;
-	if (process_test_bound != 0u) {
-		--process_test_bound;
-	}
-}
-
 /* Count the request and apply the injected failure; nonzero: return it. */
 static int16_t process_test_request(uint8_t op, int16_t *result)
 {
@@ -204,7 +231,16 @@ int16_t kos_ipc_call(uint8_t endpoint, struct kos_ipc_msg *msg)
 {
 	int16_t result;
 
-	(void)endpoint;
+	if (endpoint == 11u && msg->op == KMOUSE_OP_SERVICE) {
+		++process_test_visits;
+		if (process_test_fail_visit) return -KOS_EIO;
+		return process_test_mouse_level < 77u;
+	}
+	if (endpoint == 1u && msg->op == KOS_OP_RELEASE) {
+		if (process_test_bound) --process_test_bound;
+		return 0;
+	}
+	if (endpoint == 2u && msg->op == KOS_OP_SUBSCRIBE) return 0;
 	if (msg->op != KFILE_OP_META && msg->op != KFILE_OP_SEEK) {
 		return -KOS_EINVAL;
 	}
@@ -259,7 +295,7 @@ int16_t kos_ipc_call_pages(uint8_t endpoint, struct kos_ipc_msg *msg)
 		map[slot + 1u] = image->page1;
 	}
 	if (length != 0u) {
-		kos_pages_copy(&process_test_store_pages[(uint8_t)(process_test_pos >> 13)],
+		kos_driver_copy(&process_test_store_pages[(uint8_t)(process_test_pos >> 13)],
 			       (uint16_t)process_test_pos & 0x1FFFu, map, image->addr,
 			       length);
 	}
@@ -273,20 +309,6 @@ void kos_map_code(uint16_t pages)
 	(void)pages;
 }
 
-int vfs_process_start(uint8_t pid, uint8_t parent_pid, uint8_t *std,
-		      const char *origin)
-{
-	(void)parent_pid;
-	(void)origin;
-	if (process_test_cwd_fail != 0u) {
-		return -KOS_ENOSPC;
-	}
-	process_test_cwd_live |= (uint8_t)(1u << pid);
-	std[0] = 0u;
-	std[1] = 0u;
-	return 0;
-}
-
 void kos_rt_release_process(uint8_t pid)
 {
 	(void)pid;
@@ -294,8 +316,7 @@ void kos_rt_release_process(uint8_t pid)
 
 uint8_t ipc_endpoint_flags(uint8_t number)
 {
-	(void)number;
-	return 0u;
+	return number == 1u ? MOD_EP_RELEASE : MOD_EP_EVENTS;
 }
 
 static uint16_t read_le16(uint16_t addr)
@@ -305,8 +326,8 @@ static uint16_t read_le16(uint16_t addr)
 	return (uint16_t)(p[0] | ((uint16_t)p[1] << 8));
 }
 
-/* SYS_EXEC: kernel/syscall.c's preflight (depth, frame, tail), then the
- * page loader and the launch. */
+/* Private fixture EXEC composes the same production START publication
+ * and blocking WAIT. Public START returns without waiting. */
 static void process_test_exec(uint16_t block)
 {
 	struct process_child child;
@@ -319,10 +340,7 @@ static void process_test_exec(uint16_t block)
 		kos_syscall_error(KOS_EINVAL);
 		return;
 	}
-	if (pid >= PROCESS_TABLE_SIZE ||
-	    process_active_count() >= KOS_EXEC_MAX_DEPTH ||
-	    kos_process_continuation_size() >
-		    KOS_EXEC_FRAME_SAVE - KOS_EXEC_FRAME_SLACK) {
+	if (pid >= PROCESS_TABLE_SIZE) {
 		kos_syscall_error(KOS_EBUSY);
 		return;
 	}
@@ -334,6 +352,8 @@ static void process_test_exec(uint16_t block)
 		kos_syscall_error(KOS_EINVAL);
 		return;
 	}
+	process_start_flags = kos_syscall_number == KOS_SYSCALL_START ?
+		((struct kos_start_args *)block)->flags : KOS_START_FOREGROUND;
 	if (process_test_store_size != 0u) {
 		result = process_prepare("x", pid, args, args_length, &child, 0);
 		process_test_exec_result = (int16_t)result;
@@ -345,23 +365,50 @@ static void process_test_exec(uint16_t block)
 		kos_syscall_error((uint8_t)(uint16_t)(0u - (uint16_t)result));
 		return;
 	}
-	process_launch(&child);
-	kos_syscall_success(process_last_status);
+	result = process_launch(&child);
+	if (!result) {
+		struct kos_wait_args *wait = (struct kos_wait_args *)block;
+		wait->id.slot = child.pid;
+		wait->id.generation = PROCESS(child.pid).generation;
+		wait->operation = KOS_WAIT_CHILD;
+		if (kos_syscall_number == KOS_SYSCALL_START) kos_syscall_success(0);
+		else result = kos_process_service(KOS_SYSCALL_WAIT, block);
+	}
+	if (result) kos_syscall_error((uint8_t)-result);
 }
 
-void kernel_syscall_dispatch(void)
+void kernel_syscall_body(void)
 {
 	uint16_t block = kos_syscall_args;
 
 	kos_syscall_error(KOS_ENOSYS);
+	if (kos_syscall_number == PROCESS_LOAD_STEP) {
+		process_load();
+		return;
+	}
 	if (kos_syscall_number == KOS_SYSCALL_EXIT) {
 		if (!kos_syscall_block_ok(block, 2)) {
 			process_exit(KOS_EFAULT);
 		}
 		process_exit(read_le16(block));
 	}
-	if (kos_syscall_number == KOS_SYSCALL_EXEC) {
+	if (kos_syscall_number == KOS_SYSCALL_WAIT) {
+		int result = kos_process_service(KOS_SYSCALL_WAIT, block);
+		if (result < 0) kos_syscall_error((uint8_t)-result);
+		return;
+	}
+	if (kos_syscall_number == KOS_SYSCALL_START || kos_syscall_number == 0x7du) {
 		process_test_exec(block);
+		return;
+	}
+	if (kos_syscall_number == KOS_SYSCALL_NOTIFY) {
+		kos_event_notify(block);
+		return;
+	}
+	if (kos_syscall_number == KOS_SYSCALL_EXEC_ORIGIN) {
+		int result = kos_service_invoke(kos_syscall_number, block);
+		if (result < 0) kos_syscall_error((uint8_t)-result);
+		else kos_syscall_success((uint16_t)result);
 		return;
 	}
 	if (kos_syscall_number == KOS_SYSCALL_EVENT_RETURN) {
@@ -372,7 +419,9 @@ void kernel_syscall_dispatch(void)
 	     kos_syscall_number <= KOS_SYSCALL_SEG_INFO) ||
 	    kos_syscall_number == KOS_SYSCALL_VIEW_PREPARE ||
 	    kos_syscall_number == KOS_SYSCALL_VIEW_RELEASE) {
+		fixture_manager(1);
 		kos_xmem_dispatch(kos_syscall_number, block);
+		fixture_manager(0);
 	}
 }
 
@@ -384,6 +433,8 @@ void process_test_main(void)
 	int result;
 
 	kos_pages_init(process_test_nucleus);
+	if (process_init()) { process_test_launcher_error = KOS_ENOSPC; return; }
+	process_start_flags = KOS_START_FOREGROUND;
 	result = process_prepare_program(&process_test_program,
 					 PROCESS_KERNEL_PARENT, 0u, 0u, &child);
 	if (result != 0) {

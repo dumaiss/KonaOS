@@ -1,5 +1,7 @@
 # Register ABI
 
+KEX2 format 4 programs require EXE ABI 6. Rebuild earlier applications and all contained executables with the matching SDK. ABI 5 executables may assume that handles from different processes are distinct. Resource numbers now resolve in the caller’s own tables. START returns KOS_EABI (1Ah) before allocating child resources. See [executable identity](exe-format.md).
+
 ## The assembly interface
 
 This is the assembly-facing register/crossing reference for programs. [Public ABI headers](../abi/kos/syscall.h) own selectors and packed records; SDK headers own C signatures. The C compiler's private calling convention is not the syscall ABI.
@@ -107,7 +109,7 @@ Fields are listed in increasing address order. The widths are in bits. A field o
 |---|---|---|---| --- |
 | `00h` | `EXIT` | `{status:u16}` | does not return | [Process exit](architecture.md#5-from-shell-to-child-and-back) |
 | `04h` | `GETINFO` | Writable 6-byte record at the input HL address | `HL` = 6 bytes written | [Returned record](#returned-records), [process identity](memory.md#working-images-and-stack-reservations) |
-| `05h` | `EXEC` | `{path:u16, length:u16, args:u16, args_length:u16}` | Carry clear: `HL` = the child's 16-bit exit status, not signed provider status. Refusal: carry set, A = errno. | [Loading an EXE](exe-format.md#admission-and-loading), [parent and child](architecture.md#5-from-shell-to-child-and-back) |
+| `05h` | `START` | Four u16 path, length, tail, length fields, three bytes for flags, output and input, then a u16 extent pointer | On success HL = 0 and the first six bytes become a WAIT request. | [Loading an EXE](exe-format.md#admission-and-loading) |
 | `06h` | `BIND` | `{path:u16, length:u16, flags:u16, type:u8 out, reserved:u8}` | `HL` = handle and `type` written, or [pathless control result](../abi/kos/object.h) when both path fields are zero | [Paths and bindings](vfs.md#paths-and-bindings) |
 | `07h` | Reserved | — | `ENOSYS` | Unassigned; returns `ENOSYS`. Channel calls use [RST 20h](#channel-calls). |
 | `08h` | `UNBIND` | `{handle:u8}` | `HL` = 0 | [Releasing bindings](vfs.md#from-bind-to-exit) |
@@ -122,8 +124,9 @@ Fields are listed in increasing address order. The widths are in bits. A field o
 | `11h` | `RT_RELEASE` | none | Carry clear: `HL` = 0, including when the caller owns nothing. Leaves another owner unchanged; does not stop the clock. No operation-specific error. | [RT release](snd-sdk.md#stopping-playback-is-an-ownership-transition) |
 | `12h` | `RT_INFO` | `{buffer:u16}` | Carry clear: `HL` = 0 and an 8-byte record at `buffer`. Carry set: A = `EINVAL` for an invalid block/output range, or `EFAULT` if the copy fails. | [Returned record](#returned-records), [PCM region](snd-sdk.md#pcm-common-region) |
 | `13h` | `NS_OP` | `{op:u8, reserved:u8, path:u16, length:u16, path2:u16, length2:u16}` | `HL` = 0. RENAME names the new path in `path2`/`length2`; STAT writes a 16-byte `struct kfs_stat` at `path2`. | [Namespace operations](vfs.md#namespace-operations) |
-| `14h` | `EXEC_EXTENT` | The eight-byte `EXEC` prefix followed by `{base:u32, length:u32}` | Same carry and full child status as `EXEC`. | [Source extent](exe-format.md#admission-and-loading) |
+| `14h` | Unassigned | — | ENOSYS | — |
 | `15h` | `EXEC_ORIGIN` | `{buffer:u16, capacity:u16}` | `HL` = canonical origin length excluding the NUL. Copies the entire path plus NUL on success. | [Origin lifetime](vfs.md#current-directories-and-synchronous-children), [output rules](../abi/kos/syscall.h) |
+| `16h` | `WAIT` | Slot byte, u32 generation or sequence, operation byte | A collected child returns its entire 16-bit status in HL. | [Process operations](#process-operations) |
 | `20h` | `XMEM_ALLOC` | `{size:u16, flags:u16}` | `HL` = object handle | [Objects and allocation](memory.md#object-and-view-admission) |
 | `21h` | `XMEM_FREE` | `{handle:u16}` | `HL` = 0 | [Object and view lifetimes](memory.md#changing-visibility), [acquired pages](memory.md#whole-page-publication) |
 | `22h` | `XMEM_READ` | `{handle:u16, offset:u16, buffer:u16, length:u16, offset_high:u8, reserved:u8}` | HL = bytes moved | [Copying object data](memory.md#allocating-storage-versus-displaying-storage), [copy windows](memory.md#copy-windows-accessing-two-physical-pages-without-moving-the-cpu) |
@@ -146,7 +149,7 @@ Fields are listed in increasing address order. The widths are in bits. A field o
 | 2 OPEN | 0 | Positive handle | Adds one acquisition for the caller |
 | 3 WITHDRAW | Object published under this name | 0 | Removes the name |
 
-Release an acquisition with `XMEM_FREE`, once per successful OPEN. Errors are tested in this order, after the checks common to the XMEM calls. A refusal changes nothing.
+Repeated OPEN returns the same handle while the caller holds the publication. Each successful OPEN requires one successful `XMEM_FREE`. On `EBUSY`, close the open views and retry with the same handle. Errors are tested in this order, after the checks common to the XMEM calls. A refusal changes nothing.
 
 | Error | Condition |
 |---|---|
@@ -155,11 +158,11 @@ Release an acquisition with `XMEM_FREE`, once per successful OPEN. Errors are te
 | `EINVAL` | Unknown operation, nonzero reserved byte or invalid name |
 | `EINVAL` | Source is unknown, foreign or not eligible, or nonzero for OPEN |
 | `EEXIST` | PUBLISH: the name is in use |
-| `ENOSPC` | OPEN: the caller already holds 255 acquisitions of this page |
+| `ENOSPC` | OPEN: the caller already holds 255 acquisitions of this page or the first acquisition cannot obtain a local slot and backing |
 | `EINVAL` | WITHDRAW: the name belongs to another object |
 | `ENOENT` | OPEN, WITHDRAW: no such name |
 | `EBUSY` | PUBLISH: the source has a publication, or a withdrawn one still has acquisitions |
-| `ENOSPC` | PUBLISH: no free name or object row |
+| `ENOSPC` | PUBLISH: all 16 publication slots are occupied |
 
 Inconsistent kernel records also give `EINVAL`.
 
@@ -217,13 +220,13 @@ Startup at `0080h` is [process ABI data](../abi/kos/process.h). Program low stub
 
 HL points at 0080h. Byte 0 is version 1, byte 1 is the raw tail length (0–123), and byte 2 begins the tail followed by NUL. Bytes 00FEh and 00FFh hold the standard output and input channel handles, or 0 where the parent established none. An empty tail still gets a valid block. The loader supplies a return trap on the permanent stack. Returning directly to that trap reports EFAULT. Use EXIT to return an application status. Copy low startup bytes into ordinary caller storage before naming them as a syscall buffer.
 
-The [page-zero ABI](../abi/kos/process.h) also reserves two private 12-byte spans below the NMI vector. EXEC copies a user launcher's outgoing bytes at 0050h to its child's incoming span at 0040h. The loader clears every new outgoing span and both spans for a kernel launch. It never interprets the bytes. This leaves the full argument tail and both standard channels independent of the [SDK invitation](sdk.md#cooperative-launch).
+The [page-zero ABI](../abi/kos/process.h) also reserves two private 12-byte spans below the NMI vector. START copies a user launcher's outgoing bytes at 0050h to its child's incoming span at 0040h. The loader clears every new outgoing span and both spans for a kernel launch. It never interprets the bytes. This leaves the full argument tail and both standard channels independent of the [SDK invitation](sdk.md#cooperative-launch).
 
 ### Startup is a separate ABI boundary
 
 The loader supplies a new program with a permanent stack, an entry point and a startup block containing its raw argument tail. It does not call the program's C main as if it were a linked nucleus function. The SDK startup code interprets that block and establishes the C application environment before transferring control to the application's entry routine.
 
-An ordinary return instruction is not the process-exit protocol. Returning into the loader's trap is a fault; the EXIT operation provides the status that the retained parent continuation expects. This is what allows the shell to resume the EXEC operation that created the child without requiring the shell and child to share a C stack.
+Returning into the loader trap reports EFAULT. EXIT releases the application and publishes its 16-bit result for its direct parent. The root launcher receives the root result after all surviving applications have drained.
 
 ## Entry, dispatch and return
 
@@ -231,7 +234,30 @@ After the CPU pushes the RST return PC, the gate captures SP without further pus
 
 RST 28h accepts the DATA open/close/replace and CODE enter/leave operations documented in [XMEM](../abi/kos/xmem.h). It preserves permanent execution/stack and changes only the selected zone through the fixed map body. It does not allocate a prepared descriptor.
 
-A child launch is synchronous; exit returns status through the retained parent continuation. Valid EVENT_RETURN unwinds/redelivers through its retained event frame; an invalid invocation returns `EINVAL`. Personality takeover is explicitly nonreturning.
+### Process operations
+
+The [process constants](../abi/kos/process.h) and [packed requests](../abi/kos/syscall.h) define START and WAIT. The entire 13-byte START block must be writable in the low window. An optional KOS_START_EXTENT pointer selects eight readable bytes in the caller's current map, a u32 base and u32 length. The ordinary request ignores this pointer. Flags select inherited (zero), interactive (1) or background (2) service, exclusive execution (4), foreground custody (8), explicit channels (16), and bounded loading (32). The two route modes are mutually exclusive. No route bits means both startup handles are zero.
+
+START commits resources and a child identity before the child finishes [loading](exe-format.md#admission-and-loading). Keep the source unchanged throughout starting. A loading child is subject to the ordinary scheduling and exclusion rules.
+
+WAIT operations 0 and 1 block or poll for a specific child. If loading failed after admission, either operation consumes the result once with carry set, A = `KOS_ELOAD` and HL = 0. This also applies when the caller was already waiting. A complete result is collected once, with carry clear and every status bit preserved, including FFFFh. An incomplete poll reports EAGAIN, or EHELD when only a blocking wait can admit the child. A foreign child is invalid and a stale identity reports ESTALE. OBSERVE (4) returns the caller's slot and notification sequence. SIGNAL (2) waits for that sequence to change. INPUT (3) also wakes for input readiness or the slow retry. NOTIFY (5) uses an actual target identity, not an observation token. YIELD (6) offers the current turn to another eligible process.
+
+To wait on input and job completion together, observe the sequence before collecting jobs. If no work is pending, submit INPUT with the saved observation. The check and arm run in one kernel visit. A concurrent completion either changes the comparison or wakes an armed waiter. Recheck the predicates after every wake. Valid EVENT_RETURN resumes or redelivers through its retained event frame.
+
+The SDK's additional waits use the same six-byte block in foreground and background jobs. All epoch arithmetic wraps at 32 bits.
+
+| Observe operation | Arm operation | Predicate |
+|---|---|---|
+| OBSERVE (4) | SIGNAL (2), INPUT (3) | A notification or child completion advances the sequence. INPUT adds standard input and the keyboard retry. |
+| WATCH_KEYS (10) | KEYS (7) | Sum of notification sequence and delivered callback count. Also wakes on keyboard readiness or the keyboard retry. |
+| WATCH_KEYS (10) | POINTER (8) | KEYS plus the selected mouse. At level 77 an empty healthy retry restores the mask without returning to the caller. Earlier firmware polls every three ticks. |
+| WATCH_EVENTS (11) | EVENTS (9) | Delivered callback count alone. A live subscription is required. No channel or periodic wake. |
+
+INPUT and KEYS use a 64-tick retry on healthy keyboards. After a HID failure, during backoff or without a probeable route, they use 16 ticks. A ready level can wake a caller at the next safe 6.4 ms sample. The retry only makes it eligible to run. See [input buffering and polling policy](devices.md#input-buffering-and-polling-policy).
+
+WATCH writes the slot and epoch before returning. Keep the observed epoch while testing application state. KEYS and POINTER take zero in the slot byte for standard input or a live direct keyboard channel tag. The kernel validates the owner's tag and HID endpoint before sleeping. EVENTS ignores the slot. A changed epoch returns success immediately, even when a single callback has already consumed the pending count on WATCH's own return. Use a fresh token for each iteration and keep the check shorter than 2^32 relevant changes.
+
+KEYS, POINTER and EVENTS require enabled interrupts and a caller outside an active callback (EBUSY). EVENTS without a subscription fails with ENOENT. All waits return hints and leave device data for the caller to read. EVENT_RETURN preserves the interrupted result and prevents nested callback delivery.
 
 ### Worked crossing: reading into a DATA view from a CODE segment
 
@@ -299,11 +325,14 @@ Diagnostic public constants and monitor guards do not all describe the implement
 | `15h` | `KOS_ESTALE` | stale object identity |
 | `16h` | `KOS_EXDEV` | across providers |
 | `17h` | `KOS_EMFILE` | handle table or open-file limit reached |
-| `18h` | `KOS_EBOARD` | `EXEC` of a program built for another CPU board |
+| `18h` | `KOS_EBOARD` | START for another CPU board |
+| `19h` | `KOS_EHELD` | Direct child requires admission by blocking WAIT |
+| `1Ah` | `KOS_EABI` | Incompatible executable ABI |
+| `1Bh` | `KOS_ELOAD` | WAIT consumed a child that failed during loading |
 
 ### Handling a refusal
 
-For EXEC and EXEC_EXTENT, an invalid argument block, inadmissible tail or malformed executable source returns carry set with A = EINVAL. A mismatched board returns EBOARD through the same channel. Missing source, exhausted resources and an execution-depth refusal use ENOENT, ENOSPC and EBUSY. Once the child runs and exits, EXEC returns carry clear and its 16-bit exit status in HL. A value such as `FF80h` is a child-supplied status, not a refusal or a negative channel-call result; check carry before interpreting it. A failed EXIT block instead synthesizes EFAULT for the terminating process. EXEC reads exactly its eight-byte block. EXEC_EXTENT checks the full 16-byte block before reading the extent fields.
+START reports EINVAL for malformed blocks, tails and images, EBOARD for a mismatched board, ENOENT for an absent source and ENOSPC for exhausted backing. A conflicting exclusive launch or channel loan reports EBUSY. Check carry before interpreting a WAIT result. A malformed EXIT block terminates its caller with EFAULT.
 
 For a channel call, check carry before the reply. A stale handle, a buffer outside `0100h–DFFFh`, a zero or oversized length, a buffer word without a direction or with the forward bit set refuse with carry and EINVAL before dispatch; an absent endpoint, a busy non-reentrant endpoint or a full call depth refuse with ENODEV, EBUSY or ENOSPC. A buffer the operation cannot use (the wrong direction or too short) and a provider I/O error surface as a negative HL. Check the result before consuming reply words or assuming the provider filled an OUT buffer.
 

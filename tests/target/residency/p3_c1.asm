@@ -98,6 +98,7 @@ _kos_syscall_success::
 	xor	a
 	ld	(c1_sys_status),a
 	ret
+
 	.area _COMMON
 _kos_event_syscall_exit::
 _kos_event_irq_exit::
@@ -177,3 +178,21 @@ _kos_syscall_result_hl::
 	.ds	2
 _kos_user_copy_staging::
 	.ds	64
+_kos_view_page::	.ds 1
+
+
+; This image never admits a process. Keep the scheduling owner absent.
+	.area _CODE
+process_switch::
+	di
+	halt
+
+	.globl sr_map_data6
+_kos_map_data6::
+	ld	e,a
+	jp	sr_map_data6
+
+	.area _COMMON_DATA
+_kos_event_owner::	.ds	1
+kos_proc_page0::	.ds	1
+_kos_event_maybe::	.ds	1

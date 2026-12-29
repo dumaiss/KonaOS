@@ -247,5 +247,7 @@ int16_t sio_driver_dispatch(struct kos_request *r)
 uint8_t sio_driver_init(const struct driver_boot *boot)
 {
 	(void)boot;
+	input_serial_hold = &sio0b_state.exclusive;
+	input_serial_rescue = &rescue;
 	return 0u;
 }

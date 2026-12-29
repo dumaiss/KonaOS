@@ -373,6 +373,12 @@ static int key_decode(void)
 }
 
 #ifdef KOS_UI_DIRECT
+/** Keep the borrowed channel local to the private decoder. */
+int ui_key_wait(uint8_t pointer)
+{
+	return kos_input_wait((uint8_t)ui_keyboard, pointer);
+}
+
 int ui_key_poll(void)
 {
 	int result;

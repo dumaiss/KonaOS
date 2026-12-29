@@ -121,7 +121,7 @@ int object_normalize_path(uint16_t addr, uint16_t length)
 	if (result != 0) {
 		return result;
 	}
-	return vfs_path_normalize_at(vfs_cwd_for(process_current_pid()),
+	return vfs_path_normalize_at(VFS_WS_IN_A[0] == '/' ? "/" : vfs_cwd_for(process_current_pid()),
 				     VFS_WS_IN_A, VFS_WS_NORM_A,
 				     KOS_PATH_MAX);
 }
@@ -263,7 +263,7 @@ static void object_ns_op(uint16_t block)
 	if (result == 0 && op == KFS_OP_RENAME) {
 		result = kos_object_copy_path(args->path2, args->length2, VFS_WS_IN_B);
 		if (result == 0) {
-			result = vfs_path_normalize_at(vfs_cwd_for(process_current_pid()),
+			result = vfs_path_normalize_at(VFS_WS_IN_B[0] == '/' ? "/" : vfs_cwd_for(process_current_pid()),
 						       VFS_WS_IN_B, VFS_WS_NORM_B,
 						       KOS_PATH_MAX);
 		}

@@ -1079,7 +1079,8 @@ class TestSndZtr(SndCase):
         z, since = self.start(
             {"ZTRTEST.EXE": program, "STOP.ZTR": fixture},
             b"/fs/ztrtest.exe ztr /fs/stop.ztr\r")
-        self.run_to_pattern(z, "ztr PASS", since=since)
+        # The renderer may have published the prefix before the state fields.
+        self.run_to_pattern(z, r"sndtest: ztr PASS [^\n]*\n", since=since)
         transcript = self.trace(z, since)
         self.assertIn("sndtest: ztr PASS state 5 ticks 3 underruns 0 "
                       "order 0 row 1", transcript)
@@ -1335,7 +1336,8 @@ class TestSndZvg(SndCase):
                 ("/fs/sndtest.exe zvg /fs/%s 0 step\r" %
                  short[name].lower()).encode())
             if stage == "refused":
-                self.run_to_pattern(z, "refused", since=since)
+                # A pump can stop between the minus sign and the digits.
+                self.run_to_pattern(z, r"sndtest: zvg refused -?\d+\n", since=since)
                 self.assertIn("sndtest: zvg refused %d" % expected,
                               self.trace(z, since), name)
             else:

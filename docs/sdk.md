@@ -166,11 +166,15 @@ Every nonnegative result means the child ran, even when its 16-bit status is FFF
 
 The permanent output front keeps a 128-byte pending batch and an independent 128-byte transfer stage. It validates the complete semantic stream in the caller's map and borrows visible spans directly. Raw spans stop at either edge of the terminal CODE zone. A single straddling semantic record or packed bitmap row is copied whole. Each synchronous call restores the caller map before reading another header. For a private three-page CODE placement as in [KonaEdit](../UserSoftware/KonaEdit/Makefile), define `const uint16_t console_window[2] = {0x6000, 0xc000}` permanently, using the actual zone bounds. Keep the front, its helpers, exit target, decoder and all callback closures permanently visible. The terminal, its graphics state and fonts may occupy private storage together. Verify the final placement report.
 
-### Migrating to EXE ABI 4
+### Migrating to EXE ABI 6
 
-Rebuild applications, test fixtures and card copies using the matching SDK. The executable format remains KEX2 format 4. Device class and type 6 are reserved. Replace direct console binding and operation messages with the public SDK above. Standard input and output are independent inherited channels. A keyboard-only program can read logical keys without activating the renderer. Serial and redirected output need no display lease. The recovery monitor alone opts into secondary serial command bytes with `console_aux_read`.
+Rebuild applications, test fixtures and card copies using the matching SDK. The executable format remains KEX2 format 4. An ABI 5 binary fails before launch with KOS_EABI (1Ah). ZShell reports “incompatible EXE ABI”. Selector 05h takes the 13-byte START record. Extent launch uses an option on START, and 14h is no longer a launch operation. The SDK still provides synchronous EXEC through START followed by WAIT. Device class and type 6 are reserved. Replace direct console binding and operation messages with the public SDK above. Standard input and output are independent inherited channels. A keyboard-only program can read logical keys without activating the renderer. Serial and redirected output need no display lease. The recovery monitor alone opts into secondary serial command bytes with `console_aux_read`.
 
-Use `console_run` for foreground text children. An ordinary `run` does not invite another renderer. One root publication occupies one XMEM page, one name and two object records. Each cooperating child opens the existing alias. A private graphics client opens the display before starting text presentation. After its own successful destructive close it can show final diagnostics on a fresh local screen until exit. The parent starts a fresh display when it returns, so that local report is transient. A configured serial copy remains on the serial lane. Epoch loss or a quarantined provider cannot authorize stale display import.
+Each process has 32 XMEM object slots including loaded segments, 16 prepared views, 16 CODE activations and 16 channels including its standard channels. A numeric handle resolves only in the calling process. Equal values in different programs can denote different resources. Never pass a handle as a shared identity. Use a publication name for a shared page or START for standard-channel transfer. A child receives its own channel numbers. Discard local handles after successful final release because generations wrap. A failed `xfree` preserves ownership. If it reports `EBUSY`, close the open views and retry.
+
+There are 16 publication slots across the machine. Publishing uses no additional XMEM object. The first open of a publication uses one local object. Further opens in that process return the same handle, up to 255 outstanding acquisitions. Release each acquisition separately. Withdrawal prevents discovery while existing holders keep access until their last release or exit. XMEM capacity failures report `KOS_ENOSPC`, exhausted local channels report `KOS_EMFILE`, and provider limits apply independently.
+
+Use `console_run` for foreground text children. An ordinary `run` does not invite another renderer. One root publication occupies one XMEM page, one name and the source object. Each cooperating child opens the name to obtain its own local acquisition handle. A private graphics client opens the display before starting text presentation. After its own successful destructive close it can show final diagnostics on a fresh local screen until exit. The parent starts a fresh display when it returns, so that local report is transient. A configured serial copy remains on the serial lane. Epoch loss or a quarantined provider cannot authorize stale display import.
 
 ### Synchronous launch without a terminal invitation
 
@@ -240,9 +244,13 @@ The OS handles transport and backoff. Never repeat a consuming request
 on the assumption that a failed transfer left the original data intact.
 
 Use `kos/mouse.h` for independent input. Open with `mouse_open()`, then
-choose either `mouse_read()` for a report or `mouse_track()` for a tracker
-initialized with `mouse_init()`. Each reads once. Clear accumulated press
-edges and wheel motion after handling them. Release the channel with
+choose `mouse_read()` for the original nine-byte report, `mouse_read_edges()`
+for the same report plus released buttons in its return value, or
+`mouse_track()` for a tracker initialized with `mouse_init()`. Each reads
+once. Negative results indicate errors. A press and release may both be
+present for the same button. The sets record neither order nor count.
+Older firmware returns zero for the release set. Clear accumulated
+`pressed`, `released` and wheel motion after handling them. Release the channel with
 `unbind()`. Mouse and explicit keyboard reads need no console setup,
 graphics lease or visible pointer. Pointer drawing links separately.
 
@@ -311,7 +319,28 @@ Use a raw FILE handle for a bounded, unbuffered transfer and check its returned 
 
 ### Resource ownership across process execution
 
-A synchronous child is prepared before the parent is suspended. It receives its own process resources and a copy of the CWD, with input and output inherited independently when available. The parent's file cursors and objects remain its own. On exit the kernel reclaims the child's resources and restores the saved parent continuation. A program using the SDK should not rely on a child having inherited a parent handle simply because the numerical values in the two programs look alike.
+Use [kos_start, kos_wait and kos_process_event](../user/sdk/include/kos/process.h) for asynchronous work. Save the entire five-byte identity. START returns after reservation. Keep the executable or containing APP unchanged throughout starting. Poll reports `-KOS_EAGAIN` while running or `-KOS_EHELD` if a blocking wait is required. A successful collection writes an unsigned status exactly once. A later loading failure consumes the result with `-KOS_ELOAD` and leaves status untouched. Do not poll that identity again. Both synchronous EXEC and extent helpers propagate this error. A loading or parked child can hold one of the four IOC-FAT open files. A plain background start has no standard handles. The SDK's ordinary EXEC and extent helpers use START with foreground custody followed by a blocking WAIT. The kernel returns the lender's tags when the child retires. Use exclusive launch for sustained polled serial input. See [process operations](abi.md#process-operations) and [scheduling](architecture.md#scheduling-and-ownership).
+
+### Wait for work without polling
+
+Use a local [wait token](../user/sdk/include/kos/process.h) in the main flow of a foreground or background job. Observe first, test application state and pass that **same** token when arming. For example, a program with a subscribed timer and a callback that sets a volatile byte can use the following loop, even without standard channels.
+
+```c
+struct kos_wait_token token;
+for (;;) {
+    int rc = kos_observe_events(&token);
+    if (rc < 0) return rc;
+    if (fired) break;
+    rc = kos_wait_events(&token);
+    if (rc < 0) return rc;
+}
+```
+
+A callback that runs after observation invalidates this arm, even when it has already returned and the timer has stopped. EVENTS sleeps indefinitely until a subscribed post. It requires a live subscription and enabled interrupts. Call outside callbacks. Stop the producer and unsubscribe before releasing its handle. See the [headless timer example](../tests/target/process/zwait.c).
+
+Use `kos_observe_keys` and `kos_wait_keys` to include notifications, callbacks and input. Pass zero for standard input or a borrowed live direct keyboard tag. For a mouse client, use the same observation with `kos_wait_pointer`. Select a live mouse channel using `mouse_notify(handle, 1)` or let the first arm select the process's sole ordinary mouse channel. A missing or ambiguous selection gives `-KOS_EINVAL`. A competing claim or another process's read gives `-KOS_EBUSY`. Opening a channel alone does not request notification. To stop, call `mouse_notify(handle, 0)` and switch to keyboard waits, or close the channel. A later POINTER arm can claim it again. Success acknowledges the logical claim even when hardware service needs a retry. Observe before testing the application predicate, then arm with the unchanged token. After every wake, sample the mouse in the calling program. A wait leaves controller input intact.
+
+A level-77 controller signals movement, wheel activity and button changes. Earlier controllers require a three-tick (19.2 ms) mouse poll. The shared keyboard and level-77 recovery policy retries after 64 ticks (409.6 ms), or 16 ticks (102.4 ms) after a HID failure, during backoff or without a probeable route. A healthy POINTER retry restores controller notification settings and can leave the caller asleep. Input readiness is checked every eligible 6.4 ms tick. These intervals exclude scheduling and driver delays. On a wake, check the decoder again. A competing reader can take the byte. For notifications alone pair `kos_observe` with `kos_wait_signal`, or use `kos_wait_input` to add standard input and the same keyboard retry. Program-level `idle()` still halts the current runnable process. The [ABI table](abi.md#process-operations) lists the matching pairs and token lifetime.
 
 Within a process, the application should still explicitly close resources in a useful order. A reader borrows its backing file or resource; a view depends on its object; a player may retain a reader and callback closure; an exclusive graphics or sound session controls a shared peripheral. Close dependents before owners and stop asynchronous delivery before retiring its state. Process teardown is a final ownership boundary, not a replacement for checking errors at the point that the application can still report or recover from them.
 
@@ -396,7 +425,7 @@ if (shared > 0) {
 }
 ```
 
-While the views are open, loads and stores go straight to the page without a kernel call, IPC or mapper update. The programs must agree on the record layout, validate version/length/sequence/completion, and commit completion last. Call `xfree` once for each successful `xopen`, and do not pass the handle to a child. A missing name gives `ENOENT` both before publication and after the publisher has gone, so a client needs its own retry or exit rule. Publication has no effect on standard channels or redirection. The [memory manual](memory.md#whole-page-publication) describes withdrawal, reuse and limits. Programs that do not call these functions link none of their code.
+While the views are open, loads and stores go straight to the page without a kernel call, IPC or mapper update. The programs must agree on the record layout, validate version/length/sequence/completion, and commit completion last. Repeated `xopen` calls return the same live handle for that publication. Each successful open requires one successful `xfree`. A failed release consumes no acquisition. Discard the handle after the last successful release. A child must open the name itself. A missing name gives `ENOENT` both before publication and after the publisher has gone, so a client needs its own retry or exit rule. Publication has no effect on standard channels or redirection. The [memory manual](memory.md#whole-page-publication) describes withdrawal, reuse and limits. Programs that do not call these functions link none of their code.
 
 ## Placement and callbacks
 

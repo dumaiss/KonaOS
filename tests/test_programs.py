@@ -64,8 +64,8 @@ from test_production_shell import (CARD_PROMPT, SYSTEM_DIR, SYSTEM_IMAGE,  # noq
 from z80sim import IocCommandPeer, SoundPeer, read_symbols  # noqa: E402
 
 USER = os.path.join(ROOT, SYSTEM_DIR, "sys", "user")
-SDK_TARBALL = os.path.join(ROOT, SYSTEM_DIR, "sys", "kos-sdk-0.3.0.tar.gz")
-SDK_NAME = "kos-sdk-0.3.0"
+SDK_TARBALL = os.path.join(ROOT, SYSTEM_DIR, "sys", "kos-sdk-0.6.0.tar.gz")
+SDK_NAME = "kos-sdk-0.6.0"
 PCMPLAY = os.path.join(ROOT, "UserSoftware", "PCMPlay")
 
 PAGE = 0x2000
@@ -330,14 +330,14 @@ class TestZones(ProgramCase):
         free = self.free_pages(z)
         pid, since = self.at_launch(z, "/fs/plain.exe")
         plain = self.pages_owned(z, pid)
-        row = self.nucleus(self.syms["_kos_zone_state"]) + 8 * pid
+        row = self.process_address(z, pid, 37)
         self.assertEqual(bytes(z.phys[row:row + 8]), bytes(8))
         self.run_to_pattern(z, r"\n/> $", since=since)
         self.assertIn("Hello, KonaOS!", self.trace(z, since))
         self.assertEqual(self.free_pages(z), free)
 
         pid, since = self.at_launch(z, "/fs/zoned.exe")
-        row = self.nucleus(self.syms["_kos_zone_state"]) + 8 * pid
+        row = self.process_address(z, pid, 37)
         # The plan is the header's four bytes; every zone is on its
         # default backing.
         self.assertEqual(bytes(z.phys[row:row + 8]),
@@ -346,7 +346,7 @@ class TestZones(ProgramCase):
         # zone is one of the process's own, at the entry it names.
         owned = self.pages_owned(z, pid)
         self.assertEqual(len(owned), len(plain))
-        images = self.nucleus(self.syms["_kos_dat_images"]) + 8 * pid
+        images = self.process_address(z, pid, 21)
         working = list(z.phys[images:images + 8])
         self.assertEqual(working[:7], owned)
         for byte in HELLO_ZONES:
@@ -363,7 +363,7 @@ class TestZones(ProgramCase):
         self.run_to_pattern(z, r"\n/> $", since=since)
         again, since = self.at_launch(z, "/fs/plain.exe")
         self.assertEqual(again, pid)
-        row = self.nucleus(self.syms["_kos_zone_state"]) + 8 * pid
+        row = self.process_address(z, pid, 37)
         self.assertEqual(bytes(z.phys[row:row + 8]), bytes(8))
 
     def test_every_check_refuses_before_a_slot_or_a_page_is_taken(self):
@@ -372,13 +372,13 @@ class TestZones(ProgramCase):
         files["HELLO.EXE"] = program("hello")
         z = self.boot(files)
         free = self.free_pages(z)
-        row = self.nucleus(self.syms["_kos_zone_state"])
-        plans = bytes(z.phys[row:row + 56])
+        row = lambda: b"".join(self.process_bytes(z, i, 37, 8) for i in range(32))
+        plans = row()
         for name in ZONE_REFUSALS:
             fresh = self.run_line(z, "/fs/%s.exe" % name.lower())
             self.assertIn("invalid argument", fresh, name)
             self.assertEqual(self.free_pages(z), free, name)
-            self.assertEqual(bytes(z.phys[row:row + 56]), plans, name)
+            self.assertEqual(row(), plans, name)
         self.assertIn("Hello, KonaOS!", self.run_line(z, "/fs/hello.exe"))
 
     def refusal(self, name):
@@ -427,12 +427,10 @@ class TestZones(ProgramCase):
             self.assertIn("xzone: %s OK" % label, fresh, label)
         self.assertIn("xzone: PASS", fresh)
         self.assertEqual(self.free_pages(z), free)
-        pool = self.nucleus(self.syms["_kos_views"])
-        self.assertEqual([z.phys[pool + 13 * i] & 7 for i in range(16)],
-                         [0] * 16)
-        rows = self.nucleus(self.syms["_kos_zone_state"])
+        self.assertEqual(self.live_views(z), {})
+        rows = self.process_address(z, 0, 37)
         self.assertNotIn(bytes(XZONE_ZONES),
-                         bytes(z.phys[rows:rows + 56]))
+                         b"".join(self.process_bytes(z, i, 37, 8) for i in range(32)))
 
     @require(built("zview"), "make builds zview")
     def test_a_placed_program_with_a_zone_links_and_runs(self):
@@ -466,9 +464,7 @@ class TestZones(ProgramCase):
         self.assertIn("zview: PASS", fresh)
         self.assertEqual(self.status(fresh), 0, fresh)
         self.assertEqual(self.free_pages(z), free)
-        pool = self.nucleus(self.syms["_kos_views"])
-        self.assertEqual([z.phys[pool + 13 * i] & 7 for i in range(16)],
-                         [0] * 16)
+        self.assertEqual(self.live_views(z), {})
 
     @require(built("zview"), "make builds zview")
     def test_vopen_and_vclose_are_register_only_vector_calls(self):
@@ -528,8 +524,7 @@ class TestZoneWorkload(ProgramCase):
         self.idle(z)
         shell_page = z.mapper.entries[8]
         syms = read_symbols(os.path.join(USER, "zaccept", "zaccept.map"))
-        pool = self.nucleus(self.syms["_kos_views"])
-        rows = self.nucleus(self.syms["_kos_zone_state"])
+        rows = self.process_address(z, 0, 37)
         entries = {syms[name]: name for name in
                    ("_xview", "_vopen", "_vclose", "_xinfo")}
         base_watch = set(entries) | {VIEW_VECTOR, 0x0030}
@@ -567,8 +562,8 @@ class TestZoneWorkload(ProgramCase):
             if z.pc in entries and not sdk:
                 name = entries[z.pc][1:]
                 pid = self.kword(z, "_process_running_pid") & 255
-                if name == "xinfo" and any(z.phys[rows + 8 * pid + 4:
-                                                       rows + 8 * pid + 8]):
+                if name == "xinfo" and any(z.phys[rows + 256 * pid + 4:
+                                                       rows + 256 * pid + 8]):
                     name += "-views-open"
                 # SDCC xview pops its nine stack-argument bytes; the
                 # other measured SDK calls take register arguments.
@@ -582,18 +577,19 @@ class TestZoneWorkload(ProgramCase):
                             start=z.tstates)
             if z.pc == VIEW_VECTOR and not vector:
                 view, op = z.hl & 255, z.hl >> 8
-                at = pool + 13 * (view >> 3)
-                zone, below = z.phys[at + 2], z.phys[at + 3]
-                first, count = z.phys[at + 5], z.phys[at + 6]
                 pid = self.kword(z, "_process_running_pid") & 255
-                top = z.phys[rows + 8 * pid + 3 + zone]
+                pool = self.view_address(z, pid)
+                at = pool + 12 * (view >> 3)
+                zone, below = z.phys[at + 1], z.phys[at + 2]
+                first, count = z.phys[at + 4], z.phys[at + 5]
+                top = z.phys[rows + 256 * pid + 3 + zone]
                 carry = int(op == 2 and top != view)
                 want = list(z.mapper.entries[8:16])
                 if not carry:
                     if op == 1:
-                        pages = z.phys[at + 7:at + 7 + count]
+                        pages = z.phys[at + 6:at + 6 + count]
                     elif below:
-                        a = pool + 13 * (below >> 3) + 7
+                        a = pool + 12 * (below >> 3) + 6
                         pages = z.phys[a:a + count]
                     else:
                         pages = self.running_image(z)[first - 8:
@@ -624,8 +620,7 @@ class TestZoneWorkload(ProgramCase):
         self.assertIn("zaccept: PASS", fresh)
         self.assertEqual(self.status(fresh), 0)
         self.assertEqual(self.free_pages(z), free)
-        self.assertEqual([z.phys[pool + 13 * i] & 7 for i in range(16)],
-                         [0] * 16)
+        self.assertEqual(self.live_views(z), {})
         for key in ("xview", "vopen", "vclose", "xinfo-views-open",
                     "rst-open", "rst-close", "syscall-views-open"):
             self.assertIn(key, costs)

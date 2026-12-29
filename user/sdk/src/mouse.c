@@ -35,7 +35,7 @@ int mouse_open(void)
  * as the request's OUT buffer, which the driver fills.
  * @see user/sdk/include/kos/mouse.h for caller contract.
  */
-int mouse_read(int handle, struct mouse_report *r)
+static int mouse_request(int handle, struct mouse_report *r, uint8_t op)
 {
 	struct kos_msg msg;
 	int result;
@@ -43,13 +43,33 @@ int mouse_read(int handle, struct mouse_report *r)
 	if (handle <= 0 || handle > 255 || r == (struct mouse_report *)0) {
 		return -KOS_EINVAL;
 	}
-	msg.op = KMOUSE_OP_READ;
+	msg.op = op;
 	msg.de = 0u;
 	msg.hl = 0u;
 	msg.buffer = r;
 	msg.word = KOS_IPC_BUF_WORD(KOS_IPC_DIR_OUT, KMOUSE_REPORT_LEN);
 	result = kos_call((unsigned char)handle, &msg);
-	return result < 0 ? result : 0;
+	return result;
+}
+
+/** Preserve the original nine-byte operation and zero success result. */
+int mouse_read(int handle, struct mouse_report *r)
+{
+	return mouse_request(handle, r, KMOUSE_OP_READ);
+}
+
+/** Return the released edge set separately from the original report. */
+int mouse_read_edges(int handle, struct mouse_report *r)
+{
+	return mouse_request(handle, r, KMOUSE_OP_READ_EDGES);
+}
+
+/** Select the concrete live tag for subsequent mixed waits. */
+int mouse_notify(int handle, uint8_t enable)
+{
+	if (handle <= 0 || handle > 255) return -KOS_EINVAL;
+	return channel_control((uint8_t)handle, enable ? KOS_MOUSE_NOTIFY_ON :
+			       KOS_MOUSE_NOTIFY_OFF);
 }
 
 /**
@@ -65,7 +85,7 @@ void mouse_init(struct mouse *m, int handle, int width, int height)
 	m->y = (int)((unsigned int)height >> 1);
 	m->wheel = 0;
 	m->buttons = 0u;
-	m->pressed = 0u;
+	m->pressed = m->released = 0u;
 	m->present = 0u;
 }
 
@@ -100,7 +120,7 @@ static int mouse_clamp(int at, int delta, int size)
 int mouse_track(struct mouse *m)
 {
 	struct mouse_report r;
-	int result = mouse_read(m->handle, &r);
+	int result = mouse_read_edges(m->handle, &r);
 	int x;
 	int y;
 	uint8_t present;
@@ -122,7 +142,7 @@ int mouse_track(struct mouse *m)
 	}
 	present = (r.flags & MOUSE_PRESENT) != 0u ? 1u : 0u;
 	changed = (uint8_t)(x != m->x || y != m->y || r.wheel != 0 ||
-			    r.pressed != 0u || r.buttons != m->buttons ||
+			    result != 0 || r.pressed != 0u || r.buttons != m->buttons ||
 			    present != m->present);
 	/* Phase 3 — Commit coordinates and accumulated wheel/pressed
 	 * together in foreground order; caller prevents reentry. */
@@ -130,6 +150,7 @@ int mouse_track(struct mouse *m)
 	m->y = y;
 	m->wheel += r.wheel;
 	m->pressed |= r.pressed;
+	m->released |= (uint8_t)result;
 	m->buttons = r.buttons;
 	m->present = present;
 	return changed;

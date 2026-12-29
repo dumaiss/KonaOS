@@ -36,8 +36,7 @@ REPORT = "boot: /system/xmem_selftest.exe exit 0\r\n"
 
 # struct process: state, bank, parent, flags:u16.
 # The table is linked kernel state, read from fixed nucleus memory.
-PROCESS_STRUCT = 5
-PROCESS_TABLE = 7          # PROCESS_TABLE_SIZE
+PROCESS_TABLE = 32          # PROCESS_TABLE_SIZE
 PRIMARY_BANKS = 6          # PROCESS_BANK_COUNT
 PROCESS_FREE = 0           # PROCESS_FREE
 
@@ -128,22 +127,10 @@ class TestXmemSelftest(XmemSelftestReplay):
         constants = placement["constants"]
         row_size, row_count = constants["SR_OBJECT_SIZE"], constants["SR_APPLICATION_OBJECTS"]
         self.assertEqual((row_size, row_count), (26, 32))
-        metadata = placement["zones"]["metadata"]
-        page_size = placement["page"]
-        # The first application rows are compiled into the serialized
-        # manager's DATA view. Read that linked physical owner while the
-        # application is active, regardless of the current DAT selection.
-        table = self.syms["_xmem_table"]
-        start, stop = metadata["range"]
-        self.assertLessEqual(start, table)
-        self.assertLessEqual(table + row_size * row_count, stop)
-        table_page, offset = divmod(table - start, page_size)
-        self.assertLessEqual(offset + row_size * row_count, page_size)
-        table_start = metadata["pages"][table_page] * page_size + offset
-
         def application_rows(z):
-            return [bytes(z.phys[at:at + row_size])
-                    for at in range(table_start, table_start + row_size * row_count, row_size)]
+            rows = self.live_objects(z)
+            pid = self.nucleus_bytes(z, self.syms["_process_running_pid"], 1)[0]
+            return [rows.get((pid, i), bytes(row_size)) for i in range(row_count)]
 
         z = self.make_cpu()
         self.start_kernel(z)
@@ -153,6 +140,9 @@ class TestXmemSelftest(XmemSelftestReplay):
             before = self.nucleus_bytes(z, self.syms["_kos_page_owner"], 128)
             free = {0x80+i for i, owner in enumerate(before) if owner == 0}
             rows = application_rows(z)
+            self.assertEqual(sum(row[0] == 2 for row in rows), 1)
+            self.assertEqual(sum(row[0] == 1 for row in rows), 2)
+            self.assertEqual(sum(row[0] == 0 for row in rows), 29)
             self.assertGreaterEqual(sum(row[0] == 0 for row in rows),
                                     (len(free)+15)//16+1)
             for marker in ("live", "fragmented"):
@@ -161,17 +151,14 @@ class TestXmemSelftest(XmemSelftestReplay):
                 self.assertTrue(all(after[p-0x80] for p in free))
                 self.assertTrue(all(after[i] == owner for i, owner in enumerate(before) if owner))
                 rows = application_rows(z)
-                # The foreground page has one publisher and one alias.
-                # Only the alias holds the lifecycle tag, with the source
-                # retaining its original reference to the same page.
-                aliases = [(i, r) for i, r in enumerate(rows) if r[0] and r[5] == 3]
-                sources = [r for r in rows if r[0] == 2]
-                self.assertEqual((len(aliases), len(sources)), (1, 1))
-                alias, shared = aliases[0]
-                self.assertEqual((shared[3], shared[8]), (1, sources[0][8]))
+                # Direct publication retains the source, with no acquisition
+                # row until a successful open. The tag identifies its slot.
+                self.assertFalse([r for r in rows if r[0] and r[5] == 3])
+                shared, = [r for r in rows if r[0] == 2]
+                self.assertEqual(shared[3], 1)
                 self.assertNotIn(shared[8], free)
                 self.assertEqual(after[shared[8]-0x80],
-                                 constants["SR_LIFECYCLE_TAG_FIRST"] + alias)
+                                 constants["SR_LIFECYCLE_TAG_FIRST"] + shared[25] - 1)
                 owned = []
                 scattered = False
                 for row in rows:
@@ -293,12 +280,11 @@ class TestXmemSelftest(XmemSelftestReplay):
         slot names a primary bank any more."""
         z, sio = self.boot_to_report()
         self.assertIn(REPORT, sio)
-        table = self.syms["_process_table"]
         live = {}
         for slot in range(PROCESS_TABLE):
-            state = self.nucleus_bytes(z, table + PROCESS_STRUCT * slot, 1)[0]
+            state = self.process_bytes(z, slot, 49, 1)[0]
             if state != PROCESS_FREE:
-                live[slot] = self.nucleus_bytes(z, table + PROCESS_STRUCT * slot + 1, 1)[0]
+                live[slot] = self.process_bytes(z, slot, 21, 1)[0]
         self.assertEqual(live, {},
                          "process slots stayed live: %r (banks: %r)"
                          % (live, sorted(set(live.values()))))

@@ -38,8 +38,8 @@ MAP = os.path.join(BUILD, "process_test.map")
 LIMIT = 6000000
 
 PAGE = 0x2000
-KERNEL_PAGES = {1: 0x81, 2: 0x82, 3: 0x83, 7: 0xFF}
-NUCLEUS = (0x80, 0x81, 0x82, 0x83, 0x84, 0xFF)
+KERNEL_PAGES = {1: 0x81, 2: 0x82, 3: 0x83, 4: 0x84, 6: 0x86, 7: 0xFF, 11: 0x8B, 12: 0x8C}
+NUCLEUS = (0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8B, 0x8C, 0xFF)
 SYSTEM_PAGE0 = 0x80
 COMMON_PAGE = 0xFF
 OWNER_FREE, OWNER_NUCLEUS = 0x00, 0x80
@@ -50,7 +50,8 @@ ARGS = 0x0400                         # argument blocks, process page 0
 NMI_STUB = bytes([0xC3, 0x08, 0xEF])  # JP KOS_RT_VECTOR
 PROGRAM_BSS = 0x100
 
-EXIT, EXEC = 0x00, 0x05
+EXIT, EXEC = 0x00, 0x7D  # Fixture-only START + WAIT for nested return exercises
+START, WAIT = 0x05, 0x16
 ALLOC, FREE, READ, WRITE, INFO = 0x20, 0x21, 0x22, 0x23, 0x24
 SEG_INFO = 0x26
 UNASSIGNED_CALLS = (0x27, 0x2C)  # return KOS_ENOSYS
@@ -67,7 +68,7 @@ UNITS = 0x0002
 # and its blocks) and the stack (page 6).
 ZONE1 = 0x40 | (2 << 3) | 1
 ZONE2 = 0x40 | (1 << 3) | 3
-VIEW_SIZE, VIEW_MAX = 13, 16
+VIEW_SIZE, VIEW_MAX = 12, 16
 UNKNOWN_FLAG = 0x0004
 HIGH = bytes(2)                       # offset_high, reserved: the 10-byte block
 
@@ -114,7 +115,7 @@ class ProcessFixtureCase(unittest.TestCase):
         cls.syms = z80sim.read_symbols(MAP)
 
     def sym(self, name):
-        return self.syms[name]
+        return self.syms[name] & 0xFFFF
 
     # ---- the machine ---------------------------------------------------
     def boot(self):
@@ -140,11 +141,47 @@ class ProcessFixtureCase(unittest.TestCase):
     def running(self, z):
         return self.kbytes(z, "_process_running_pid", 1)[0]
 
+    def slot(self, z, pid):
+        return hardware(z)[5] * PAGE + pid * 256
+
+    def view_base(self, z, pid=None):
+        if pid is None:
+            pid = self.running(z)
+        return self.kbytes(z, "_kos_view_page", 1)[0] * PAGE + pid * 256
+
+    def object_base(self, z, pid):
+        page, slot = self.field(z, pid, 253, 2)
+        self.assertTrue(page >= 128 and slot < 9)
+        return page * PAGE + slot * 832
+
+    def object_snapshot(self, z):
+        pages = self.kbytes(z, "_private_objects", 40)[::10]
+        return (self.kbytes(z, "_private_objects", 1064), self.kbytes(z, "_shm_links", 512),
+                self.kbytes(z, "_xmem_table", 15 * 26),
+                tuple(bytes(z.phys[p * PAGE:(p+1) * PAGE]) for p in pages if p))
+
+    def channel(self, z, pid, slot, tag, endpoint, obj):
+        """Inject one ordinary test binding together with its counted reference."""
+        row = self.slot(z, pid) + 156 + 4 * slot
+        if z.phys[row+1] == 255:
+            at = self.kbytes(z, "_ipc_refs_page", 1)[0] * PAGE + 512 * endpoint + 2 * obj
+            z.phys[at] += 1
+        z.phys[row:row+4] = bytes([tag, pid, endpoint, obj])
+        return row
+
+    def field(self, z, pid, offset, length):
+        at = self.slot(z, pid) + offset
+        return bytes(z.phys[at:at+length])
+
     def image(self, z, pid):
-        return self.kbytes(z, "_kos_dat_images", 8, 8 * pid)
+        return self.field(z, pid, 21, 8)
+
+    def states(self, z):
+        return bytes(self.field(z, pid, 49, 1)[0] for pid in range(32))
 
     def image_addr(self, pid):
-        return self.sym("_kos_dat_images") + 8 * pid
+        # Only the installed running-home copy has a resident identity.
+        return self.sym("_process_home")
 
     def owners(self, z):
         return self.kbytes(z, "_kos_page_owner", 128)
@@ -262,6 +299,31 @@ class ProcessFixtureCase(unittest.TestCase):
 
 
 class TestPages(ProcessFixtureCase):
+    def test_view_and_reference_pages_clear_before_first_bind(self):
+        z = Z80(self.rom, b"")
+        self.run_to(z, ("_process_init",))
+        back = z.rd16(z.sp)
+        owners = self.owners(z)
+        self.run_to(z, ("_process_namespace_open",))
+        # All four pages belong to the nucleus now. Only the two new,
+        # uninitialized pages are poisoned, before the first clear.
+        pages = [self.kbytes(z, name, 1)[0] for name in
+                 ("_kos_view_page", "_ipc_refs_page")]
+        startup = [hardware(z)[5], self.kbytes(z, "_process_namespace_page", 1)[0], *pages]
+        self.assertEqual(len(set(startup)), 4)
+        for page in startup:
+            self.assertGreaterEqual(page, 0x80)
+            self.assertEqual(owners[page - 0x80], OWNER_FREE)
+        for page in pages:
+            self.assertEqual(self.owners(z)[page - 0x80], OWNER_NUCLEUS)
+            z.phys[page*PAGE:(page+1)*PAGE] = b"\xa5" * PAGE
+        reason, _ = z.run(LIMIT, stops=StopSet([back]), check_first=False)
+        self.assertEqual(reason, "stop")
+        for page in pages:
+            self.assertEqual(bytes(z.phys[page*PAGE:(page+1)*PAGE]), bytes(PAGE))
+        self.run_to(z, ("p_idle",))
+        self.assertEqual(self.running(z), 0)
+
     def test_the_program_runs_on_its_own_pages(self):
         z = self.boot()
         owners = self.owners(z)
@@ -328,14 +390,18 @@ class TestExec(ProcessFixtureCase):
         """Every exec writes the child's zone row (the program loader's
         EXE zone bytes, none here), whatever the slot held before."""
         z = self.boot()
-        row = kphys(self.sym("_kos_zone_state"))
-        z.phys[row:row + 56] = bytes([0xFF]) * 56
+        for pid in range(32):
+            row = self.slot(z, pid) + 37
+            z.phys[row:row+8] = bytes([0xff]) * 8
+        # A raw-ROM program has no header. Never take its plan from the
+        # first four bytes of the borrowed caller page.
+        self.put(z, 0, bytes([ZONE1, ZONE2, 0, 0]))
         self.exec_child(z)
         child = self.running(z)
-        self.assertEqual(bytes(z.phys[row + 8 * child:row + 8 * child + 8]),
+        self.assertEqual(self.field(z, child, 37, 8),
                          bytes(8))
         # The parent's row is not the child's to touch.
-        self.assertEqual(bytes(z.phys[row:row + 8]), bytes([0xFF]) * 8)
+        self.assertEqual(self.field(z, 0, 37, 8), bytes([0xFF]) * 8)
 
     def test_a_child_that_returns_from_its_entry_exits_with_efault(self):
         z = self.boot()
@@ -372,9 +438,9 @@ class TestExec(ProcessFixtureCase):
         self.assert_program_context(z, 0)
 
     def test_nested_children_keep_every_open_crossing(self):
-        """Three levels of EXEC: every parent's suspended crossing (its
-        gate DAT block, kept per depth) comes back with its exact bank,
-        its objects and its registers; the fourth level is refused.  The
+        """Three levels of EXEC: each completed parent return
+        restores its exact bank,
+        its objects and its registers; a fifth level is also admitted.  The
         zones' part is TestViewBoundaries'."""
         z = self.boot()
         b = self.alloc(z, 0x4000)
@@ -391,12 +457,15 @@ class TestExec(ProcessFixtureCase):
         self.write(z, d, 0x1FF0, 0x1F00, pattern(3, 0x40))
         self.assertEqual(self.read(z, d, 0x1FF0, 0x4000, 0x40),
                          pattern(3, 0x40))
-        # Depth 4 is the last one: its EXEC is refused, nothing allocated.
+        # Enter a fifth application, past the retired depth-four limit.
         self.exec_child(z, seed=5)
         self.assertEqual(self.running(z), 3)
         owners = self.owners(z)
-        self.fails(z, EXEC, le16(0x0600) + le16(1) + le16(0) + le16(0),
-                   EBUSY)
+        self.exec_child(z, seed=6)
+        self.assertEqual(self.running(z), 4)
+        self.exit(z, 0x5555)
+        self.assertEqual(self.running(z), 3)
+        self.assertEqual(z.hl, 0x5555)
         self.assertEqual(self.owners(z), owners)
         self.exit(z, 0x4444)
         self.assertEqual(self.running(z), grandchild)
@@ -428,13 +497,11 @@ class TestExec(ProcessFixtureCase):
         while self.free_pages(z) >= 7:
             self.alloc(z, 0xE000)
         owners = self.owners(z)
-        states = self.kbytes(z, "_process_table", 7 * PROCESS_SIZE)[
-            0::PROCESS_SIZE]
+        states = self.states(z)
         self.fails(z, EXEC, le16(0x0600) + le16(1) + le16(0) + le16(0),
                    ENOSPC)
         self.assertEqual(self.owners(z), owners)
-        self.assertEqual(self.kbytes(z, "_process_table", 7 * PROCESS_SIZE)[
-            0::PROCESS_SIZE], states)
+        self.assertEqual(self.states(z), states)
         # All or none: a larger object than what is free takes nothing.
         free = self.free_pages(z)
         self.fails(z, ALLOC, le16((free + 1) * PAGE) + le16(0), ENOSPC)
@@ -510,7 +577,7 @@ class ViewCase(ProcessFixtureCase):
 
     def plan(self, z, pid, zones=(ZONE1, ZONE2, 0, 0)):
         """Give `pid` a zone plan (the loader's row, written here)."""
-        row = kphys(self.sym("_kos_zone_state") + 8 * pid)
+        row = self.slot(z, pid) + 37
         z.phys[row:row + 4] = bytes(zones)
 
     def zoned(self):
@@ -530,11 +597,13 @@ class ViewCase(ProcessFixtureCase):
         self.assertTrue(0 < view < 0x80)
         return view, out[0] | out[1] << 8, out[2] | out[3] << 8
 
-    def pool(self, z):
-        return self.kbytes(z, "_kos_views", VIEW_SIZE * VIEW_MAX)
+    def pool(self, z, pid=None):
+        at = self.view_base(z, pid)
+        return bytes(z.phys[at:at + VIEW_SIZE * VIEW_MAX])
 
-    def record(self, z, view):
-        return self.kbytes(z, "_kos_views", VIEW_SIZE, VIEW_SIZE * (view >> 3))
+    def record(self, z, view, pid=None):
+        at = self.view_base(z, pid) + VIEW_SIZE * (view >> 3)
+        return bytes(z.phys[at:at+VIEW_SIZE])
 
     def vector(self, z, op, view):
         """RST 28h with H = op, L = view: (carry, A, HL)."""
@@ -565,14 +634,13 @@ class ViewCase(ProcessFixtureCase):
                 le16(buffer) + le16(len(data)) + bytes([offset >> 16, 0]))
 
     def tops(self, z, pid):
-        return self.kbytes(z, "_kos_zone_state", 4, 8 * pid + 4)
+        return self.field(z, pid, 41, 4)
 
     def live(self, z, pid):
         """The live records of `pid`: {index: generation and flags}."""
-        pool = self.pool(z)
+        pool = self.pool(z, pid)
         return {i: pool[i * VIEW_SIZE] for i in range(VIEW_MAX)
-                if pool[i * VIEW_SIZE] & 7 and
-                pool[i * VIEW_SIZE + 1] == pid}
+                if pool[i * VIEW_SIZE] & 7}
 
     def bank(self, z):
         """The working bank as the program sees it, and its mirrors."""
@@ -595,8 +663,9 @@ class ViewCase(ProcessFixtureCase):
         leaves it) delivered to p_event."""
         row = kphys(self.sym("_kos_event_table"))
         t = self.sym("p_event")
-        z.phys[row:row + 12] = bytes([pid, self.image(z, pid)[0], 1, 0, 0, 0,
-                                      t & 0xFF, t >> 8, 0, 0, 0, 0])
+        z.phys[row:row + 6] = bytes([pid + 1, 1, 1, 0, 0, 0])
+        binding = self.slot(z, pid) + 99
+        z.phys[binding:binding+6] = le16(t) + bytes([0, 0, self.image(z, pid)[0], 0])
         z.phys[kphys(self.sym("_kos_event_maybe"))] = 1
 
     def event_return(self, z, stops):
@@ -604,6 +673,1401 @@ class ViewCase(ProcessFixtureCase):
         z.pc = self.sym("p_call")
         z.iff1 = z.iff2 = True
         return self.run_to(z, stops)
+
+
+class TestScheduling(ViewCase):
+    """Drive the linked production queue and capture code from real RSTs."""
+
+    def start_job(self, z, flags=0):
+        pid = self.running(z)
+        request = le16(0x600) + le16(1) + bytes(4) + bytes([flags]) + bytes(4)
+        self.call(z, START, request, stops=("p_idle", "p_return"))
+        if pid == self.running(z):
+            self.assertFalse(z.f & 1, z.a)
+            return self.get(z, ARGS, 5)
+        child = self.running(z)
+        self.assertTrue(flags & 4)
+        return bytes([child]) + self.field(z, child, 58, 4)
+
+    def turn(self, z):
+        self.call(z, WAIT, bytes(5) + b"\x06", stops=("p_idle", "p_return"))
+        return self.running(z)
+
+    def tick(self, z):
+        # The interrupt response must issue a RETI even on a switch.
+        original = z.pc
+        z.iff1 = z.iff2 = True
+        z.ei_delay = 0
+        z.assert_int(4)
+        # As in take_irq(), the 40 kHz NMI may have priority over IM2.
+        # Allow only that handler to intervene before accepting this tick.
+        for _ in range(16):
+            z.step()
+            if not z.int_pending:
+                break
+        self.assertFalse(z.int_pending)
+        self.assertEqual(z.pc, self.sym("irq_ctc2_stub"))
+        reti = 0
+        for _ in range(8000):
+            if z.pc in (original, self.sym("p_idle"), self.sym("p_return")) and z.mapper.dat_bank:
+                break
+            ack = z.rd(z.pc) == 0xed and z.rd(z.pc+1) == 0x4d
+            nmi = z.nmi_count
+            z.step()
+            if ack and z.nmi_count == nmi:
+                reti += 1
+        else:
+            self.fail(f"timer never resumed at {z.pc:04x}")
+        self.assertEqual(reti, 1)
+        self.assertTrue(z.iff1)
+        return self.running(z)
+
+    def test_publication_poll_collection_and_reuse(self):
+        z = self.boot()
+        owners = self.owners(z)
+        token = self.start_job(z)
+        self.assertEqual(token, bytes([1, 1, 0, 0, 0]))
+        self.assertEqual(self.field(z, 1, 81, 2), bytes(2))
+        self.fails(z, WAIT, token + b"\1", 9)
+        self.assertEqual(self.turn(z), 1)
+        self.fails(z, WAIT, token + b"\1", EINVAL)
+        self.exit(z, 0xffff)
+        self.assertEqual(self.owners(z), owners)
+        self.assertEqual(self.states(z)[1], 5)
+        self.assertEqual(self.ok(z, WAIT, token + b"\1"), 65535)
+        self.fails(z, WAIT, token + b"\0", 0x15)
+        fresh = self.start_job(z)
+        self.assertEqual(token[0], fresh[0])
+        self.assertNotEqual(token, fresh)
+        self.fails(z, WAIT, token + b"\1", 0x15)
+
+    def test_armed_and_already_advanced_sequence(self):
+        for arm in (False, True):
+            z = self.boot()
+            self.ok(z, WAIT, bytes(5) + b"\4")
+            observed = self.get(z, ARGS, 5)
+            token = self.start_job(z)
+            if arm:
+                self.call(z, WAIT, observed + b"\3", stops=("p_idle",))
+            else:
+                self.assertEqual(self.turn(z), 1)
+            self.exit(z, 23)
+            if not arm:
+                self.ok(z, WAIT, observed + b"\3")
+            self.assertEqual(self.running(z), 0)
+            self.assertEqual(self.kbytes(z, "_process_input", 1), bytes(1))
+            self.assertEqual(self.ok(z, WAIT, token + b"\0"), 23)
+            self.ok(z, WAIT, bytes(5) + b"\4")
+            self.assertEqual(self.get(z, ARGS, 5), bytes([0, 1, 0, 0, 0]))
+
+    def test_root_loss_drains_survivor_and_abandoned_completion(self):
+        z = self.boot()
+        self.start_job(z)
+        self.assertEqual(self.turn(z), 1)
+        self.exit(z, 23)
+        self.assertEqual(self.states(z)[1], 5)
+        self.start_job(z)
+        self.call(z, EXIT, le16(0xa512), stops=("p_idle", "_t_launcher_done"))
+        self.assertEqual(self.running(z), 2)
+        self.assertEqual(self.states(z)[:3], bytes([0, 0, 1]))
+        self.assertEqual(self.field(z, 2, 53, 1), b"\xff")
+        self.assertEqual(self.kword(z, "_process_last_status"), 0xa512)
+        self.assertEqual(self.tick(z), 2)
+        child = self.start_job(z)
+        self.assertIn(child[0], (0, 1))
+        self.assertEqual(self.turn(z), child[0])
+        self.exit(z, 7)
+        self.assertEqual(self.ok(z, WAIT, child + b"\1"), 7)
+        self.call(z, EXIT, le16(42), stops=("_t_launcher_done",))
+        self.assertEqual(self.kword(z, "_process_test_launcher_status"), 0xa512)
+        self.assertFalse(any(self.states(z)))
+
+    def test_exclusive_entry_fault_restores_peers(self):
+        from simcore.core import Profile
+        z = self.boot()
+        peer = self.start_job(z)
+        owners = self.owners(z)
+        leader = self.start_job(z, 4)
+        self.assertEqual((leader[0], self.running(z)), (2, 2))
+        for _ in range(3):
+            self.start_job(z)
+        self.assertEqual(self.running(z), leader[0])
+        self.assertEqual(self.tick(z), leader[0])
+        z.pc = self.sym("p_ret")
+        profile = Profile(z, 1).attach()
+        profile.state.enabled = 1
+        start = z.tstates
+        self.run_to(z, ("_process_abort",))
+        z.assert_int(4)
+        self.run_to(z, ("irq_ctc2_stub",))
+        during_cleanup = self.running(z) == 255
+        self.run_to(z, ("p_return", "p_idle"))
+        print("exclusive entry fault", z.tstates-start, "T, longest mask",
+              profile.state.mask_worst, "T, IRQs", profile.state.irq_takes)
+        self.assertTrue(during_cleanup)
+        self.assertLess(profile.state.mask_worst, 64000)
+        self.assertEqual(profile.state.irq_takes, 1)
+        self.assertEqual(self.owners(z), owners)
+        self.assertFalse(any(self.states(z)[3:]))
+        self.assertEqual(self.tick(z), self.running(z))
+        if self.running(z) == peer[0]:
+            self.assertEqual(self.turn(z), 0)
+        self.assertEqual(self.ok(z, WAIT, leader + b"\1"), EFAULT)
+        self.assertEqual(self.turn(z), peer[0])
+
+    def post_at_wait(self, z, block, owner, context):
+        self.call(z, WAIT, block, stops=("_kos_syscall_success",))
+        self.assertEqual(self.states(z)[0], 4)
+        self.arm_event(z, owner)
+        z.wr16(self.sym("_kos_event_table")+2, 0)
+        z.wr(self.sym("_kos_event_maybe"), 0)
+        self.post_once(z, context)
+
+    def post_once(self, z, context):
+        # Interrupt the armed gate before it can restore the caller. Run
+        # the real post body, then restore registers like the IRQ exit.
+        saved = {r: getattr(z, r) for r in REGS + ("a", "f", "h", "l", "sp", "pc")}
+        z.sp -= 1
+        z.wr(z.sp, context)
+        z.push16(0x5ef0)
+        z.pc, z.hl = self.sym("_kos_event_post"), 1
+        self.assertEqual(z.run(3000, StopSet([0x5ef0]))[0], "stop")
+        for reg, value in saved.items():
+            setattr(z, reg, value)
+
+    def subscribe_waiter(self, z, pid):
+        self.arm_event(z, pid)
+        z.phys[self.slot(z, pid) + 147] = 1
+        z.phys[kphys(self.sym("_kos_event_table")) + 2] = 0
+        z.phys[kphys(self.sym("_kos_event_maybe"))] = 0
+
+    def test_one_shot_delivered_between_observe_and_arm(self):
+        # A single callback must invalidate the token, even if the callback
+        # ran on WATCH's own return. No CTC, peer or repeated post can rescue
+        # a stale arm in this machine.
+        for watch, wait in ((10, 7), (10, 8), (11, 9)):
+            for during_watch in (False, True):
+                z = self.boot()
+                self.subscribe_waiter(z, 0)
+                epoch = self.slot(z, 0) + 70
+                z.phys[epoch:epoch+4] = b"\xff" * 4
+                if during_watch:
+                    self.call(z, WAIT, bytes(5)+bytes([watch]), stops=("_kos_syscall_success",))
+                else:
+                    self.ok(z, WAIT, bytes(5)+bytes([watch]))
+                    self.call(z, 0x27, stops=("_kernel_syscall_dispatch",))
+                observed = bytes([0]) + b"\xff" * 4
+                if during_watch:
+                    self.assertEqual(self.get(z, ARGS, 5), observed)
+                self.post_once(z, 1)
+                self.run_to(z, ("p_event",))
+                self.assertEqual((z.hl, z.de), (1, 0))
+                self.event_return(z, ("p_return",))
+                self.assertEqual(self.get(z, ARGS, 5), observed)
+                self.assertEqual(self.kword(z, "_kos_event_table", 2), 0)
+                self.assertEqual(self.field(z, 0, 70, 4), bytes(4))
+                self.assertEqual(self.field(z, 0, 148, 4), bytes(4))
+                self.assertEqual(self.ok(z, WAIT, observed + bytes([wait])), 0)
+                self.assertEqual((self.running(z), self.states(z)[0]), (0, 1))
+
+    def test_events_sleep_without_routes_or_periodic_policy(self):
+        z = self.boot()
+        self.fails(z, WAIT, bytes(5)+b"\x0c", EINVAL)
+        self.fails(z, WAIT, bytes(5)+b"\x09", 5)
+        self.subscribe_waiter(z, 0)
+        self.assertFalse(any(self.field(z, 0, 81, 2)))
+        self.put(z, ARGS, bytes(5)+b"\x09")
+        z.pc, z.a, z.hl = self.sym("p_call"), WAIT, ARGS
+        self.assertEqual(z.run(LIMIT, halt=True)[0], "halt")
+        self.assertEqual(self.kbytes(z, "_kos_event_sleeping", 4), bytes([1, 0, 0, 0]))
+        stops = StopSet([self.sym(s) for s in ("_kos_service_invoke", "_input_sample", "p_return")])
+        for _ in range(260):
+            z.assert_int(4)
+            z.step()
+            self.assertEqual(z.run(LIMIT, stops, halt=True)[0], "halt")
+        self.assertEqual(self.kbytes(z, "_process_input", 1), bytes(1))
+        self.assertEqual(self.kbytes(z, "_process_age", 1), bytes(1))
+        self.assertEqual((self.running(z), self.states(z)[0]), (255, 4))
+        z.assert_int(6)
+        self.run_to(z, ("_irq_dispatch",))
+        self.post_once(z, 0)
+        self.run_to(z, ("p_event",))
+        self.assertEqual((self.running(z), z.hl, z.de), (0, 1, 0))
+        self.assertEqual(self.kbytes(z, "_kos_event_sleeping", 4), bytes(4))
+        self.event_return(z, ("p_return",))
+
+    def test_saturated_input_age_skips_events_only_head(self):
+        z = self.boot()
+        self.start_job(z)
+        self.start_job(z)
+        self.subscribe_waiter(z, 0)
+        self.call(z, WAIT, bytes(5)+b"\x09", stops=("p_idle",))
+        self.call(z, WAIT, bytes(5)+b"\x07", stops=("p_idle",))
+        self.assertEqual(self.states(z)[:3], bytes([4, 4, 1]))
+        # Model a long unsafe gate. Only the keyboard owner has a deadline.
+        z.phys[kphys(self.sym("_process_age"))] = 255
+        self.assertEqual(self.tick(z), 2)
+        self.assertEqual(self.states(z)[:3], bytes([4, 3, 1]))
+        self.assertEqual(self.kbytes(z, "_process_input", 1), b"\0")
+        self.assertEqual(self.kbytes(z, "_kos_event_sleeping", 1), b"\1")
+        self.call(z, WAIT, bytes(5)+b"\4", stops=("_kos_syscall_success",))
+        self.post_once(z, 3)
+        self.run_to(z, ("p_return",))
+        self.assertEqual(self.states(z)[:3], bytes([3, 3, 1]))
+        self.assertEqual(self.kbytes(z, "_kos_event_sleeping", 1), b"\0")
+
+    def test_child_completion_cannot_wake_events_only_parent(self):
+        z = self.boot()
+        child = self.start_job(z)
+        self.start_job(z)
+        self.subscribe_waiter(z, 0)
+        self.call(z, WAIT, bytes(5)+b"\x09", stops=("p_idle",))
+        self.assertEqual(self.running(z), 1)
+        self.call(z, EXIT, le16(42), stops=("p_idle",))
+        self.assertEqual(self.states(z)[:3], bytes([4, 5, 1]))
+        self.assertEqual(self.field(z, 0, 148, 4), b"\1\0\0\0")
+        self.assertEqual(self.kbytes(z, "_kos_event_sleeping", 1), b"\1")
+        self.call(z, WAIT, bytes(5)+b"\4", stops=("_kos_syscall_success",))
+        self.post_once(z, 3)
+        self.run_to(z, ("p_return",))
+        self.call(z, WAIT, bytes(5)+b"\6", stops=("p_event",))
+        self.assertEqual((self.running(z), z.hl, z.de), (0, 1, 0))
+        self.event_return(z, ("p_return",))
+        self.assertEqual(self.ok(z, WAIT, child+b"\1"), 42)
+
+    def test_event_only_park_unpark_and_notify(self):
+        z = self.boot()
+        sleeper = self.start_job(z)
+        self.assertEqual(self.turn(z), 1)
+        self.subscribe_waiter(z, 1)
+        self.call(z, WAIT, bytes(5)+b"\x09")
+        self.assertEqual(self.kbytes(z, "_kos_event_sleeping", 1), b"\2")
+        self.ok(z, WAIT, sleeper+b"\5")
+        self.assertEqual(self.states(z)[1], 4)
+        self.assertEqual(self.field(z, 1, 148, 4), b"\1\0\0\0")
+        leader = self.start_job(z, 4)
+        self.assertEqual(leader[0], 2)
+        self.assertEqual(self.kbytes(z, "_kos_event_sleeping", 1), b"\0")
+        self.call(z, WAIT, bytes(5)+b"\4", stops=("_kos_syscall_success",))
+        self.post_once(z, 3)
+        self.run_to(z, ("p_return",))
+        self.assertEqual(self.kword(z, "_kos_event_table", 4), 1)
+        self.exit(z, 0)
+        self.assertEqual(self.kbytes(z, "_kos_event_sleeping", 1), b"\2")
+        self.assertEqual(self.kbytes(z, "_process_input", 1), b"\0")
+        self.call(z, WAIT, bytes(5)+b"\4", stops=("_kos_syscall_success",))
+        self.post_once(z, 1)
+        self.run_to(z, ("p_return",))
+        self.assertEqual((self.running(z), self.states(z)[1]), (0, 3))
+        self.call(z, WAIT, bytes(5)+b"\6", stops=("p_event",))
+        self.assertEqual((self.running(z), z.hl, z.de), (1, 1, 1))
+        self.event_return(z, ("p_return",))
+        self.exit(z, 0)
+        self.assertEqual(self.kbytes(z, "_kos_event_sleeping", 4), bytes(4))
+
+    def test_sleeping_credits_end_on_ready_and_reuse(self):
+        for op in (7, 8, 9):
+            z = self.boot()
+            sleeper = self.start_job(z)
+            self.assertEqual(self.turn(z), 1)
+            self.subscribe_waiter(z, 1)
+            if op == 8:
+                self.mouse_row(z, 1)
+            self.call(z, WAIT, bytes(5)+bytes([op]))
+            self.assertEqual(self.kbytes(z, "_kos_event_sleeping", 1), b"\2")
+            for expected in ((1, 0), (1, 1)):
+                self.call(z, WAIT, bytes(5)+b"\4", stops=("_kos_syscall_success",))
+                self.post_once(z, 1)
+                self.run_to(z, ("p_return",))
+                self.assertEqual(self.states(z)[1], 3)
+                self.assertEqual(self.kbytes(z, "_kos_event_sleeping", 1), b"\0")
+                self.assertEqual((self.kword(z, "_kos_event_table", 2),
+                                  self.kword(z, "_kos_event_table", 4)), expected)
+            self.call(z, WAIT, bytes(5)+b"\6", stops=("p_event",))
+            self.assertEqual((z.hl, z.de), (1, 1))
+            self.event_return(z, ("p_return",))
+            self.exit(z, 0)
+            self.ok(z, WAIT, sleeper+b"\0")
+            fresh = self.start_job(z)
+            self.assertEqual(fresh[0], sleeper[0])
+            self.assertNotEqual(fresh, sleeper)
+            self.assertEqual(self.field(z, 1, 70, 4), bytes(4))
+            self.assertEqual(self.kbytes(z, "_kos_event_sleeping", 4), bytes(4))
+
+    def test_event_debt_preserves_expiring_turn_in_gate(self):
+        z = self.boot()
+        self.start_job(z)
+        self.subscribe_waiter(z, 0)
+        self.call(z, WAIT, bytes(5)+b"\x09", stops=("p_idle",))
+        self.assertEqual([self.tick(z), self.tick(z)], [1, 1])
+        self.assertEqual(self.kbytes(z, "_process_input", 1), b"\0")
+        self.call(z, WAIT, bytes(5)+b"\4", stops=("_kos_syscall_success",))
+        self.post_once(z, 2)
+        self.assertEqual(self.kbytes(z, "_process_due", 1), b"\1")
+        # One CTC2 charge while the gate is unsafe. The subscriber is
+        # still waiting and no other process has entered a ready list.
+        z.iff1 = z.iff2 = True
+        z.ei_delay = 0
+        z.assert_int(4)
+        z.step()
+        self.run_to(z, ("_kos_syscall_success",))
+        self.assertEqual(self.states(z)[:2], bytes([4, 1]))
+        self.run_to(z, ("p_event", "p_return"))
+        self.assertEqual((self.running(z), z.pc), (0, self.sym("p_event")))
+        self.event_return(z, ("p_return",))
+
+    def mouse_row(self, z, pid, slot=7, level=77):
+        """An ordinary row with a real generation tag and the mouse class."""
+        tag = slot + 32
+        row = self.channel(z, pid, slot, tag, 11, 0)
+        z.phys[kphys(self.sym("_ipc_ep_meta")) + 7 * 11] = 11
+        z.phys[kphys(self.sym("_process_test_mouse_level"))] = level
+        return row, tag
+
+    def test_pointer_requires_selection_after_epoch_check(self):
+        z = self.boot()
+        request = bytes(5) + b"\x08"
+        self.fails(z, WAIT, request, EINVAL)
+        self.ok(z, WAIT, bytes([0, 1, 0, 0, 0, 8]))
+        self.mouse_row(z, 0)
+        self.mouse_row(z, 0, 8)
+        self.fails(z, WAIT, request, EINVAL)
+        self.assertEqual(self.kbytes(z, "_input_mouse_tag", 1), b"\0")
+        self.assertEqual(self.kbytes(z, "_process_test_visits", 1), b"\0")
+
+    def test_pointer_detaches_before_interruptible_visit(self):
+        z = self.boot()
+        self.start_job(z)
+        _, tag = self.mouse_row(z, 0)
+        self.mouse_row(z, 1, 8)
+        request = bytes(5) + b"\x08"
+        original = self.call(z, WAIT, request, stops=("_input_visit",))
+        self.assertTrue(z.iff1)
+        self.assertEqual(z.mapper.dat_bank, 0)
+        self.assertEqual(self.running(z), 255)
+        self.assertEqual(self.kbytes(z, "_kos_event_owner", 1), b"\0")
+        self.assertEqual(self.kbytes(z, "_input_mouse_tag", 1), bytes([tag]))
+        self.assertEqual(self.kbytes(z, "_process_input", 1), bytes([192]))
+        self.assertEqual(self.states(z)[:2], bytes([4, 3]))
+        z.assert_int(4)
+        self.run_to(z, ("irq_ctc2_stub",))
+        self.run_to(z, ("p_idle",))
+        self.assertEqual(self.running(z), 1)
+        self.assertEqual(self.kbytes(z, "_process_limit", 1), bytes([63]))
+        self.assertEqual(self.kbytes(z, "process_ticks", 1), b"\0")
+        self.assertEqual(self.kbytes(z, "_process_test_visits", 1), b"\1")
+        self.fails(z, WAIT, request, EBUSY)
+        z.phys[kphys(self.sym("_process_test_hints"))] = 128
+        self.assertEqual(self.tick(z), 1)
+        self.assertEqual(self.states(z)[:2], bytes([3, 1]))
+        self.assertEqual(self.turn(z), 0)
+        self.assertEqual({k: getattr(z, k) for k in ABI_REGS},
+                         {k: original[k] for k in ABI_REGS})
+        self.assertTrue(z.iff1)
+
+    def test_one_shot_post_inside_detached_service(self):
+        z = self.boot()
+        self.mouse_row(z, 0)
+        self.subscribe_waiter(z, 0)
+        self.call(z, WAIT, bytes(5) + b"\x08", stops=("_input_visit",))
+        self.assertTrue(z.iff1)
+        self.assertEqual(self.kbytes(z, "_kos_event_owner", 1), b"\0")
+        self.assertEqual(self.kbytes(z, "_kos_event_sleeping", 1), b"\1")
+        self.post_once(z, 1)
+        self.run_to(z, ("p_event",))
+        self.assertEqual((self.running(z), z.hl, z.de), (0, 1, 0))
+        self.event_return(z, ("p_return",))
+        self.assertEqual(self.kbytes(z, "_kos_event_sleeping", 1), b"\0")
+        self.assertEqual(self.kbytes(z, "_process_input", 1), b"\0")
+        self.assertEqual(self.kbytes(z, "_process_test_visits", 1), b"\1")
+
+    def test_pointer_parked_retains_tag_and_filters_until_return(self):
+        z = self.boot()
+        self.start_job(z)
+        self.assertEqual(self.turn(z), 1)
+        _, tag = self.mouse_row(z, 1)
+        self.call(z, WAIT, bytes(5) + b"\x08")
+        self.assertEqual(self.running(z), 0)
+        self.assertEqual(self.kbytes(z, "_process_limit", 1), bytes([64]))
+        leader = self.start_job(z, 4)
+        self.assertEqual(self.kbytes(z, "_input_mouse_parked", 1), b"\1")
+        self.assertEqual(self.kbytes(z, "_input_mouse_tag", 1), bytes([tag]))
+        self.assertEqual(self.kbytes(z, "_process_test_visits", 1), b"\2")
+        self.mouse_row(z, leader[0], 8)
+        self.fails(z, WAIT, bytes(5) + b"\x08", EBUSY)
+        z.phys[kphys(self.sym("_process_test_hints"))] = 128
+        for _ in range(4):
+            self.assertEqual(self.tick(z), leader[0])
+            self.assertEqual(self.states(z)[1], 4)
+            self.assertEqual(self.kbytes(z, "_process_input", 1), b"\0")
+        self.exit(z, 0)
+        self.assertEqual(self.kbytes(z, "_input_mouse_parked", 1), b"\0")
+        self.assertEqual(self.kbytes(z, "_input_mouse_tag", 1), bytes([tag]))
+        self.assertEqual(self.kbytes(z, "_process_test_visits", 1), b"\3")
+        self.assertIn(self.states(z)[1], (1, 3))
+
+    def test_healthy_pointer_retry_services_without_a_client_turn(self):
+        z = self.boot()
+        self.mouse_row(z, 0)
+        self.subscribe_waiter(z, 0)
+        self.put(z, ARGS, bytes(5) + b"\x08")
+        z.pc, z.a, z.hl = self.sym("p_call"), WAIT, ARGS
+        z.iff1 = z.iff2 = True
+        self.assertEqual(z.run(LIMIT, halt=True)[0], "halt")
+        # Two complete periods. The first expiry sees no pending source.
+        # An event arriving during the next retry still wakes this client.
+        for i in range(1, 128):
+            z.assert_int(4)
+            z.step()
+            self.assertEqual(z.run(LIMIT, StopSet([self.sym("p_return")]), halt=True)[0], "halt")
+            self.assertEqual(self.kbytes(z, "_process_test_visits", 1), bytes([1 + i // 64]))
+            self.assertEqual(self.kbytes(z, "_process_age", 1), bytes([i % 64]))
+            self.assertEqual(self.kbytes(z, "_kos_event_sleeping", 1), b"\1")
+            self.assertEqual((self.running(z), self.states(z)[0]), (255, 4))
+        z.assert_int(4)
+        z.step()
+        self.run_to(z, ("_input_visit",))
+        self.assertTrue(z.iff1)
+        self.assertEqual(self.kbytes(z, "_kos_event_owner", 1), b"\0")
+        self.post_once(z, 1)
+        self.run_to(z, ("p_event",))
+        self.assertEqual((self.running(z), z.hl, z.de), (0, 1, 0))
+        self.event_return(z, ("p_return",))
+        self.assertEqual(self.kbytes(z, "_process_test_visits", 1), b"\3")
+        self.assertEqual(self.kbytes(z, "_kos_event_sleeping", 1), b"\0")
+
+    def test_pointer_idle_work_without_application_wake(self):
+        z = self.boot()
+        self.mouse_row(z, 0)
+        self.put(z, ARGS, bytes(5) + b"\x08")
+        z.pc, z.a, z.hl = self.sym("p_call"), WAIT, ARGS
+        z.iff1 = z.iff2 = True
+        self.assertEqual(z.run(LIMIT, halt=True)[0], "halt")
+        self.assertEqual(self.kbytes(z, "_process_test_visits", 1), b"\1")
+        # An unclassified level is work even when no PID is ready.
+        z.phys[kphys(self.sym("_input_work"))] = 1
+        z.assert_int(4)
+        z.step()
+        self.run_to(z, ("_input_visit",))
+        self.assertEqual((self.running(z), self.states(z)[0]), (255, 4))
+        self.assertTrue(z.iff1)
+        self.assertEqual(z.run(LIMIT, halt=True)[0], "halt")
+        self.assertEqual(self.kbytes(z, "_process_test_visits", 1), b"\2")
+        self.assertEqual(self.states(z)[0], 4)
+        z.phys[kphys(self.sym("_process_test_hints"))] = 128
+        z.assert_int(4)
+        z.step()
+        self.run_to(z, ("p_return",))
+        self.assertEqual(self.running(z), 0)
+        self.assertEqual(self.kbytes(z, "_process_test_visits", 1), b"\2")
+
+    def test_failed_disable_repair_follows_exclusive_world(self):
+        z = self.boot()
+        self.start_job(z)
+        self.assertEqual(self.turn(z), 1)
+        self.mouse_row(z, 1)
+        z.phys[kphys(self.sym("_process_test_hints"))] = 128
+        self.call(z, WAIT, bytes(5) + b"\x08")
+        if not self.running(z):
+            self.assertEqual(self.turn(z), 1)
+        failure = kphys(self.sym("_process_test_fail_visit"))
+        z.phys[failure] = 1
+        self.exit(z, 0)
+        z.phys[failure] = 0
+        for _ in range(4):
+            self.assertEqual(self.tick(z), 0)
+        leader = self.start_job(z, 4)
+        self.assertEqual(self.kbytes(z, "_process_input", 1), b"\1")
+        self.assertEqual(self.kbytes(z, "_process_limit", 1), bytes([12]))
+        for _ in range(4):
+            self.assertEqual(self.tick(z), leader[0])
+        self.exit(z, 0)
+        self.assertEqual(self.kbytes(z, "_process_limit", 1), bytes([8]))
+        for _ in range(7):
+            self.assertEqual(self.tick(z), 0)
+        self.assertEqual(self.kbytes(z, "_process_test_visits", 1), b"\2")
+        for _ in range(3):
+            self.assertEqual(self.tick(z), 0)
+        self.assertEqual(self.kbytes(z, "_process_test_visits", 1), b"\3")
+        self.assertEqual(self.kbytes(z, "_process_input", 1), b"\0")
+
+    def test_pointer_normal_and_fault_cleanup_and_failed_disable(self):
+        for fault in (False, True):
+            z = self.boot()
+            child = self.start_job(z)
+            self.assertEqual(self.turn(z), 1)
+            row, tag = self.mouse_row(z, 1)
+            self.mouse_row(z, 0, 8)
+            z.phys[kphys(self.sym("_process_test_hints"))] = 128
+            self.call(z, WAIT, bytes(5) + b"\x08")
+            self.assertEqual(self.kbytes(z, "_input_mouse_owner", 1), b"\2")
+            if not self.running(z):
+                self.assertEqual(self.turn(z), 1)
+            failure = kphys(self.sym("_process_test_fail_visit"))
+            z.phys[failure] = 1
+            if fault:
+                z.pc = self.sym("p_ret")
+                self.run_to(z, ("_process_abort",))
+                self.run_to(z, ("p_return",))
+            else:
+                self.exit(z, 0)
+            self.assertEqual(self.running(z), 0)
+            self.assertEqual(self.kbytes(z, "_input_mouse_owner", 1), b"\0")
+            self.assertEqual(self.kbytes(z, "_input_mouse_tag", 1), b"\0")
+            self.assertEqual(z.phys[row+1], 255)
+            self.assertEqual(self.kbytes(z, "_process_input", 1), b"\1")
+            self.assertEqual(self.kbytes(z, "_process_limit", 1), bytes([16]))
+            self.assertEqual(self.kbytes(z, "_process_test_visits", 1), b"\2")
+            z.phys[failure] = 0
+            for _ in range(15):
+                self.assertEqual(self.tick(z), 0)
+            self.assertEqual(self.kbytes(z, "_process_test_visits", 1), b"\2")
+            for _ in range(3):
+                self.assertEqual(self.tick(z), 0)
+            self.assertEqual(self.kbytes(z, "_process_test_visits", 1), b"\3")
+            self.assertEqual(self.kbytes(z, "_process_input", 1), b"\0")
+            self.ok(z, WAIT, child + b"\1")
+            self.assertEqual(self.start_job(z)[0], 1)
+            self.mouse_row(z, 1)
+            self.assertEqual(self.kbytes(z, "_input_mouse_owner", 1), b"\0")
+
+    def test_pointer_retry_behind_keyboard_across_clock_wrap(self):
+        z = self.boot()
+        self.start_job(z)
+        self.start_job(z)
+        self.wait_route(z, 0, 2, 4)
+        _, tag = self.wait_route(z, 1, 2, 4, standard=False)
+        self.call(z, WAIT, bytes(5)+b"\7", stops=("p_idle",))
+        self.assertEqual(self.tick(z), 1)
+        self.assertEqual(self.kbytes(z, "_process_limit", 1), bytes([64]))
+        self.mouse_row(z, 1, level=76)
+        # Head was armed a tick earlier. A direct pointer wait with the
+        # same keyboard must shorten the shared deadline, even on wrap.
+        self.call(z, WAIT, bytes([tag])+bytes(4)+b"\x08", stops=("p_idle",))
+        # The detached visit reconciles the earlier tick before selection.
+        self.assertEqual(self.kbytes(z, "_process_limit", 1), bytes([3]))
+        self.assertEqual(self.kbytes(z, "_process_age", 1), bytes(1))
+        z.phys[kphys(self.sym("_process_clock"))] = 254
+        for _ in range(2):
+            self.assertEqual(self.tick(z), 2)
+            self.assertEqual(self.states(z)[:3], bytes([4, 4, 1]))
+        self.assertEqual(self.tick(z), 1)
+        self.assertEqual(self.kbytes(z, "_process_clock", 1), bytes([1]))
+        self.assertEqual(self.kbytes(z, "_process_limit", 1), bytes([60]))
+        self.assertEqual(self.states(z)[:3], bytes([4, 1, 3]))
+
+    def test_mixed_deadlines_and_saturated_age_before_new_arm(self):
+        z = self.boot()
+        for _ in range(3):
+            self.start_job(z)
+        self.wait_route(z, 0, 2, 4)
+        self.mouse_row(z, 2, level=76)
+        for op, limit in ((7, 64), (7, 16), (8, 3)):
+            self.call(z, WAIT, bytes(5)+bytes([op]), stops=("p_idle",))
+            self.assertEqual(self.kbytes(z, "_process_limit", 1), bytes([limit]))
+        for _ in range(3):
+            self.tick(z)
+        self.assertEqual(self.states(z)[:2], bytes([4, 4]))
+        self.assertEqual(self.kbytes(z, "_process_limit", 1), bytes([13]))
+        for _ in range(13):
+            self.tick(z)
+        self.assertEqual(self.states(z)[0], 4)
+        self.assertNotEqual(self.states(z)[1], 4)
+        self.assertEqual(self.kbytes(z, "_process_limit", 1), bytes([48]))
+
+        # A saturated debt in an unsafe gate is serviced before insertion.
+        # The second healthy arm starts a fresh full deadline.
+        z = self.boot()
+        self.start_job(z)
+        self.start_job(z)
+        self.wait_route(z, 0, 2, 4)
+        self.wait_route(z, 1, 3, 1)
+        self.call(z, WAIT, bytes(5)+b"\7", stops=("p_idle",))
+        self.call(z, WAIT, bytes(5)+b"\7", stops=("_kos_syscall_success",))
+        z.phys[kphys(self.sym("_process_age"))] = 255
+        z.phys[kphys(self.sym("_process_due"))] = 1
+        self.run_to(z, ("p_idle", "p_return"))
+        self.assertNotEqual(self.states(z)[0], 4)
+        self.assertEqual(self.states(z)[1], 4)
+        self.assertEqual(self.kbytes(z, "_process_age", 1), bytes(1))
+        self.assertEqual(self.kbytes(z, "_process_limit", 1), bytes([64]))
+        for _ in range(63):
+            self.tick(z)
+            self.assertEqual(self.states(z)[1], 4)
+        self.tick(z)
+        self.assertNotEqual(self.states(z)[1], 4)
+
+    def test_longest_live_epoch_plus_another_full_retry(self):
+        z = self.boot()
+        self.start_job(z)
+        self.start_job(z)
+        self.wait_route(z, 0, 2, 4)
+        self.wait_route(z, 1, 3, 1)
+        self.call(z, WAIT, bytes(5)+b"\7", stops=("p_idle",))
+        z.phys[kphys(self.sym("_process_age"))] = 63
+        self.call(z, WAIT, bytes(5)+b"\7", stops=("p_idle",))
+        self.assertEqual(self.field(z, 1, 152, 4), bytes([127, 0, 0, 0]))
+        self.assertEqual(self.tick(z), 2)
+        self.assertEqual(self.states(z)[:3], bytes([3, 4, 1]))
+        self.assertEqual(self.kbytes(z, "_process_limit", 1), bytes([63]))
+
+    def test_rescue_owner_excludes_only_inherited_hid(self):
+        for hints, expected in ((4, (3, 4)), (4 | 16, (4, 3)),
+                                (8 | 16, (3, 4)), (2, (3, 4)), (2 | 4 | 16, (3, 3))):
+            with self.subTest(hints=hints):
+                z = self.boot()
+                self.start_job(z)
+                self.start_job(z)
+                self.wait_route(z, 0, 2, 4)
+                _, tag = self.wait_route(z, 1, 2, 4, standard=False)
+                for route in (0, tag):
+                    self.call(z, WAIT, bytes([route])+bytes(4)+b"\7", stops=("p_idle",))
+                z.phys[kphys(self.sym("_process_test_hints"))] = hints
+                self.assertEqual(self.tick(z), 2)
+                self.assertEqual(self.states(z)[:2], bytes(expected))
+
+    def test_parked_pointer_keeps_only_remaining_retry(self):
+        z = self.boot()
+        self.start_job(z)
+        self.assertEqual(self.turn(z), 1)
+        self.mouse_row(z, 1, level=76)
+        self.call(z, WAIT, bytes(5)+b"\x08")
+        self.assertEqual(self.tick(z), 0)
+        self.assertEqual(self.start_job(z, 4)[0], 2)
+        self.assertEqual(self.kbytes(z, "_input_mouse_parked", 1), b"\1")
+        self.assertEqual(self.kbytes(z, "_process_test_visits", 1), b"\2")
+        for _ in range(4):
+            self.assertEqual(self.tick(z), 2)
+        self.assertEqual(self.kbytes(z, "_process_input", 1), bytes(1))
+        self.exit(z, 0)
+        self.assertEqual(self.kbytes(z, "_process_limit", 1), bytes([2]))
+        self.assertEqual(self.tick(z), 0)
+        self.assertEqual(self.states(z)[1], 4)
+        self.assertEqual(self.tick(z), 0)
+        self.assertEqual(self.states(z)[1], 3)
+        self.assertEqual(self.kbytes(z, "_process_input", 1), bytes(1))
+        self.assertEqual(self.tick(z), 1)
+
+    def test_simultaneous_fallback_at_physical_process_limit(self):
+        # Production reserves 24 bootstrap pages plus four for process,
+        # namespace, view and reference data. This upper bound is only for
+        # bare seven-page images without private tables or payloads. The
+        # fixture has spare RAM and uses actual linked launches.
+        from simcore.core import Profile
+        count = (128 - 24 - 4) // 7
+        self.assertEqual(count, 14)
+        z = self.boot()
+        for pid in range(1, count):
+            self.assertEqual(self.start_job(z)[0], pid)
+        for pid in range(count):
+            self.assertEqual(self.running(z), pid)
+            self.assertEqual(len(self.owned(z, pid)), 7)
+            if pid < 4:
+                row = kphys(self.sym("_kos_event_table")) + 6 * pid
+                z.phys[row:row+6] = bytes([pid + 1, 1, 0, 0, 0, 0])
+                z.phys[self.slot(z, pid) + 147] = 1 << pid
+            self.put(z, ARGS, bytes(5)+b"\7")
+            z.pc, z.a, z.hl = self.sym("p_call"), WAIT, ARGS
+            result, _ = z.run(LIMIT, StopSet([self.sym("p_idle")]), halt=True)
+            self.assertEqual(result, "halt" if pid == count-1 else "stop")
+        self.assertEqual(self.states(z).count(4), count)
+        self.assertEqual(self.kbytes(z, "_kos_event_sleeping", 4), bytes(range(1, 5)))
+        profile = Profile(z, 1).attach()
+        profile.state.enabled = 1
+        for tick in range(16):
+            start = z.tstates
+            z.assert_int(4)
+            z.step()
+            result, _ = z.run(LIMIT, StopSet([self.sym("p_return")]), halt=True)
+            self.assertEqual(result, "stop" if tick == 15 else "halt")
+        profile.detach()
+        self.assertEqual(self.states(z).count(3), count-1)
+        self.assertEqual(self.running(z), 0)
+        self.assertEqual(self.kbytes(z, "_kos_event_sleeping", 4), bytes(4))
+        print("simultaneous fallbacks", count, "last IRQ to return T", z.tstates-start,
+              "longest mask T", profile.state.mask_worst)
+        self.assertLess(profile.state.mask_worst, 64000)
+
+    def test_sdk_wait_requires_enabled_nonhandler(self):
+        for op in (7, 8, 9):
+            for nested in (False, True):
+                z = self.boot()
+                self.subscribe_waiter(z, 0)
+                if nested:
+                    self.arm_event(z, 0)
+                    self.call(z, 0x27, stops=("p_event",))
+                self.put(z, ARGS, bytes(5) + bytes([op]))
+                z.pc, z.a, z.hl = self.sym("p_call"), WAIT, ARGS
+                z.iff1 = z.iff2 = nested
+                self.run_to(z, ("p_return",))
+                self.assertEqual((z.f & 1, z.a), (1, EBUSY))
+                self.assertEqual(self.states(z)[0], 1)
+
+    def wait_route(self, z, pid, endpoint, device, standard=True):
+        tag = 32 + pid
+        row = self.channel(z, pid, pid, tag, endpoint, 0)
+        z.phys[kphys(self.sym("_ipc_ep_meta")) + 7 * endpoint] = device
+        if standard:
+            z.phys[self.slot(z, pid) + 82] = tag
+        return row, tag
+
+    def test_readiness_before_arm_and_per_route_fifo(self):
+        # With two active causes, an inherited reader may claim either
+        # lane. A direct second keyboard leaves serial for its oldest reader.
+        for direct in (True, False):
+            z = self.boot()
+            hint = kphys(self.sym("_process_test_hints"))
+            self.wait_route(z, 0, 2, 4)
+            z.phys[hint] = 4
+            self.ok(z, WAIT, bytes(5)+b"\7")
+            self.assertEqual(self.kbytes(z, "_process_input", 1), b"\0")
+            z.phys[hint] = 0
+            for _ in range(3):
+                self.start_job(z)
+            _, tag = self.wait_route(z, 1, 2, 4, standard=not direct)
+            self.wait_route(z, 2, 3, 1)
+            both = 76 if direct else 72
+            for pid, routes in ((0, 72), (1, both), (2, both | 2)):
+                self.assertEqual(self.running(z), pid)
+                channel = tag if pid == 1 and direct else 0
+                self.call(z, WAIT, bytes([channel])+bytes(4)+b"\7", stops=("p_idle",))
+                self.assertEqual(self.kbytes(z, "_process_input", 1), bytes([routes]))
+            z.phys[hint] = 6
+            self.assertEqual(self.tick(z), 3)
+            expected = [3, 4, 3, 1] if direct else [3, 3, 4, 1]
+            self.assertEqual(self.states(z)[:4], bytes(expected))
+            self.assertEqual(self.kbytes(z, "_process_input", 1), bytes([68 if direct else 2]))
+            self.assertEqual(self.tick(z), 3)
+            self.assertEqual(self.states(z)[:4], bytes([3, 3, 3, 1]))
+            self.assertEqual(self.kbytes(z, "_process_input", 1), b"\0")
+            self.assertEqual(self.tick(z), 0)
+
+    def test_software_post_never_acknowledges_hardware(self):
+        z = self.boot()
+        self.arm_event(z, 0)
+        z.pc, z.a, z.hl = self.sym("p_call"), 0x27, ARGS
+        for _ in range(6000):
+            if z.pc == self.sym("p_event"):
+                break
+            self.assertNotEqual(z.rd16(z.pc), 0x4ded)
+            z.step()
+        self.assertEqual(z.pc, self.sym("p_event"))
+        self.event_return(z, ("p_return",))
+        self.assertEqual((z.f & 1, z.a), (1, ENOSYS))
+
+    def test_pending_owner_at_wait_boundary(self):
+        for op in (2, 3, 7, 8, 9):
+            with self.subTest(op=op):
+                z = self.boot()
+                if op in (7, 8, 9):
+                    self.subscribe_waiter(z, 0)
+                if op == 8:
+                    self.mouse_row(z, 0)
+                self.post_at_wait(z, bytes(5) + bytes([op]), 0, 1)
+                self.run_to(z, ("p_event", "p_return"), limit=50000)
+                self.assertEqual(z.pc, self.sym("p_event"))
+                self.assertEqual((z.hl, z.de), (1, 0))
+                self.assertEqual(self.kbytes(z, "_process_input", 1), bytes(1))
+                self.assertEqual(self.field(z, 0, 148, 4), bytes(4))
+                self.event_return(z, ("p_return",))
+                self.assertEqual((z.hl, z.f & 1), (0, 0))
+
+    def test_delivery_must_match_owner_and_wait_kind(self):
+        for owner, context in ((0, 0), (1, 2)):
+            z = self.boot()
+            self.start_job(z)
+            self.post_at_wait(z, bytes(5) + b"\2", owner, context)
+            self.run_to(z, ("p_idle", "p_event"))
+            self.assertEqual(self.running(z), 1)
+            self.assertEqual(self.states(z)[0], 4)
+        z = self.boot()
+        token = self.start_job(z)
+        self.post_at_wait(z, token + b"\0", 0, 1)
+        self.run_to(z, ("p_idle", "p_event"))
+        self.assertEqual(self.running(z), 1)
+        self.assertEqual(self.states(z)[0], 4)
+        self.call(z, EXIT, le16(0xa511), stops=("p_event", "p_return"))
+        self.assertEqual(z.pc, self.sym("p_event"))
+        self.event_return(z, ("p_return",))
+        self.assertEqual(z.hl, 0xa511)
+
+    def test_masked_and_nested_handlers_do_not_satisfy_signal(self):
+        for active in (False, True):
+            z = self.boot()
+            self.start_job(z)
+            if active:
+                self.arm_event(z, 0)
+                self.call(z, 0x27, stops=("p_event",))
+            self.put(z, ARGS, bytes(5) + b"\2")
+            z.pc, z.a, z.hl = self.sym("p_call"), WAIT, ARGS
+            z.iff1 = z.iff2 = active
+            self.run_to(z, ("kos_gate_exit_tail",))
+            self.arm_event(z, 0)
+            self.run_to(z, ("p_idle", "p_event"))
+            self.assertEqual(self.running(z), 1)
+            self.assertEqual(self.states(z)[0], 4)
+            self.assertEqual(self.kword(z, "_kos_event_table", 2), 1)
+            self.assertEqual(self.field(z, 0, 20, 1), bytes([1 if active else 2]))
+
+    def test_acknowledged_input_probe_delivers_timer_event(self):
+        z = self.boot()
+        self.start_job(z)
+        self.call(z, WAIT, bytes(5) + b"\3", stops=("p_idle",))
+        self.assertEqual(self.running(z), 1)
+        self.arm_event(z, 1)
+        z.assert_int(4)
+        acknowledgements = 0
+        for _ in range(12000):
+            if z.pc == self.sym("p_event"):
+                break
+            if z.rd(z.pc) == 0xed and z.rd(z.pc+1) == 0x4d:
+                acknowledgements += 1
+            z.step()
+        self.assertEqual(z.pc, self.sym("p_event"))
+        self.assertEqual(acknowledgements, 1)
+        self.assertEqual((z.hl, z.de), (1, 0))
+        self.event_return(z, ("p_idle",))
+        self.assertEqual(self.states(z)[0], 4)
+
+    def test_exclusive_hold_admit_and_discard(self):
+        for admit in (False, True):
+            z = self.boot()
+            old = self.owners(z)
+            leader = self.start_job(z, 4)
+            self.assertEqual(self.running(z), 1)
+            held = self.start_job(z)
+            self.assertEqual(self.states(z)[2], 6)
+            self.fails(z, WAIT, held + b"\1", 0x19)
+            self.assertEqual(self.turn(z), 1)
+            if admit:
+                self.call(z, WAIT, held + b"\0", stops=("p_idle",))
+                self.assertEqual(self.running(z), 2)
+                self.exit(z, 42)
+                self.assertEqual((self.running(z), z.hl), (1, 42))
+            self.exit(z, 18)
+            self.assertEqual(self.running(z), 0)
+            self.assertEqual(self.states(z)[2], 0)
+            self.assertEqual(self.owners(z), old)
+            self.assertEqual(self.ok(z, WAIT, leader + b"\0"), 18)
+
+    def test_exclusive_parks_unrelated_input_and_keeps_notifications(self):
+        for notify in (False, True):
+            z = self.boot()
+            sleeper = self.start_job(z)
+            self.assertEqual(self.turn(z), 1)
+            self.call(z, WAIT, bytes(5) + b"\3")
+            self.assertEqual((self.running(z), self.states(z)[1]), (0, 4))
+            leader = self.start_job(z, 4)
+            self.assertEqual(leader[0], 2)
+            self.assertEqual(self.kbytes(z, "_process_input", 1), bytes(1))
+            for _ in range(18):
+                self.assertEqual(self.tick(z), 2)
+            self.assertEqual(self.states(z)[1], 4)
+            if notify:
+                self.ok(z, WAIT, sleeper + b"\5")
+                self.assertEqual(self.states(z)[1], 3)
+            # Only this domain's own input may arm timer probes. Exactly
+            # sixteen empty ticks resume the leader, never the parked child.
+            self.put(z, ARGS, bytes(5) + b"\3")
+            z.pc, z.a, z.hl = self.sym("p_call"), WAIT, ARGS
+            self.assertEqual(z.run(LIMIT, halt=True)[0], "halt")
+            self.assertEqual(self.kbytes(z, "_process_input", 1), b"\1")
+            for n in range(16):
+                z.assert_int(4)
+                z.step()
+                result, _ = z.run(LIMIT, StopSet([self.sym("p_return")]), halt=True)
+                self.assertEqual(result, "stop" if n == 15 else "halt", n)
+            self.assertEqual(self.running(z), 2)
+            self.exit(z, 0)
+            self.assertEqual(self.running(z), 0)
+            self.assertEqual(self.kbytes(z, "_process_input", 1), bytes([not notify]))
+            if not notify:
+                self.ok(z, WAIT, sleeper + b"\5")
+            self.assertEqual(self.turn(z), 1)
+            self.exit(z, 0)
+            self.assertEqual(self.ok(z, WAIT, sleeper + b"\0"), 0)
+            self.assertEqual(self.ok(z, WAIT, leader + b"\0"), 0)
+
+    def test_gate_tick_debt_and_masked_wait(self):
+        z = self.boot()
+        token = self.start_job(z)
+        self.assertEqual([self.tick(z) for _ in range(2)], [0, 0])
+        self.call(z, WAIT, bytes(5) + b"\4", stops=("_kernel_syscall_dispatch",))
+        original = z.sp
+        z.iff1 = z.iff2 = True
+        z.ei_delay = 0
+        z.assert_int(4)
+        z.step()
+        self.run_to(z, ("_kernel_syscall_dispatch",))
+        self.assertEqual((z.sp, self.running(z), z.mapper.dat_bank), (original, 0, 0))
+        self.assertEqual(self.kbytes(z, "_process_due", 1), b"\1")
+        self.run_to(z, ("p_idle",))
+        self.assertEqual(self.running(z), 1)
+        self.assertEqual(self.turn(z), 0)
+        # A voluntary wait can detach with interrupts disabled. Executing
+        # an unrelated process must not enable the waiting caller on return.
+        self.put(z, ARGS, token + b"\0")
+        z.pc, z.a, z.hl = self.sym("p_call"), WAIT, ARGS
+        z.iff1 = z.iff2 = False
+        self.run_to(z, ("p_return",))
+        self.assertEqual(self.running(z), 1)
+        self.exit(z, 63)
+        self.assertEqual((self.running(z), z.hl, z.iff1), (0, 63, False))
+
+    def test_foreground_and_redirected_custody(self):
+        def launch(z, flags, output=0, stdin=0):
+            return le16(0x600) + le16(1) + bytes(4) + bytes([flags, output, stdin, 0, 0])
+
+        z = Z80(self.rom, b"")
+        self.run_to(z, ("_process_test_main",))
+        z.wr(self.sym("_process_test_publish"), 1)
+        self.run_to(z, ("p_idle",))
+        table = self.slot(z, 0) + 156
+        std = self.field(z, 0, 81, 2)
+        self.assertTrue(all(std))
+        def row(tag):
+            return table + 4 * (tag & 31)
+        def owners():
+            return tuple(z.phys[row(tag)+1] for tag in std)
+        self.ok(z, START, launch(z, 8))
+        self.assertEqual(owners(), (65, 65))
+        self.fails(z, START, launch(z, 8), EBUSY)
+        self.assertEqual(self.turn(z), 1)
+        self.exit(z, 0)
+        self.assertEqual(owners(), (0, 0))
+        harness = TestProcessOwnership()
+        harness.syms = self.syms
+        def bind(ep, obj):
+            harness.enter_gate(z)
+            result = harness.invoke(z, "_vfs_channel_bind", 0, ep, extra=bytes([obj, 0]))
+            harness.leave_gate(z)
+            self.assertTrue(32 <= result < 256)
+            return result
+        def close(tag):
+            harness.enter_gate(z)
+            self.assertEqual(harness.invoke(z, "_vfs_channel_release",
+                                           hl=0xa09c + (tag & 31)*4, extra=bytes(1)), 0)
+            harness.leave_gate(z)
+        tag = bind(*z.phys[row(std[0])+2:row(std[0])+4])
+        self.fails(z, START, launch(z, 16, tag), EBUSY)
+        close(tag)
+        at = self.kbytes(z, "_ipc_refs_page", 1)[0]*PAGE + 512*9 + 2*17
+        def count(n):
+            self.assertEqual(bytes(z.phys[at:at+2]), le16(n))
+        count(0)
+        tag = bind(9, 17)
+        count(1)
+        self.fails(z, START, launch(z, 16, 0, tag), EINVAL)
+        self.fails(z, START, launch(z, 16, tag, 255), EBUSY)
+        self.assertEqual(z.phys[row(tag)+1], 0)
+        count(1)
+        self.ok(z, START, launch(z, 16, tag))
+        self.assertEqual(owners(), (0, 0))
+        borrower = self.turn(z)
+        self.assertEqual(z.phys[row(tag)+1], 64 + borrower)
+        self.assertEqual(self.field(z, borrower, 82, 1), bytes(1))
+        count(2)
+        self.exit(z, 0)
+        self.assertEqual(z.phys[row(tag)+1], 0)
+        count(1)
+        close(tag)
+        count(0)
+
+    def test_weighted_round_robin(self):
+        z = self.boot()
+        for flags in (1, 2, 2):
+            self.start_job(z, flags)
+        selected = [self.turn(z) for _ in range(12)]
+        self.assertEqual(selected, [1, 2, 0, 1, 3, 0] * 2)
+
+    def test_preempted_registers_open_view_and_active_handler(self):
+        z = self.zoned()
+        h = self.alloc(z, PAGE)
+        v, _, _ = self.prepare(z, h, 0, 1, PAGE)
+        self.shows(z, OPEN, v, (9,))
+        self.start_job(z)
+        self.arm_event(z, 0)
+        self.take_irq(z)
+        self.run_to(z, ("p_event",))
+        self.assertEqual(self.kbytes(z, "_kos_event_in_handler", 1), b"\1")
+        z.pc = self.sym("p_idle")
+        self.set_regs(z, 97)
+        z.a, z.f, z.hl = 0xb7, 0x43, 0xae44
+        names = REGS + ("a", "f", "hl", "sp", "pc")
+        before = tuple(getattr(z, name) for name in names)
+        mapping = hardware(z)[8:]
+        self.assertEqual([self.tick(z) for _ in range(3)], [0, 0, 1])
+        self.assertEqual(self.kbytes(z, "_kos_event_in_handler", 1), b"\0")
+        self.assertEqual([self.tick(z) for _ in range(3)], [1, 1, 0])
+        self.assertEqual(tuple(getattr(z, name) for name in names), before)
+        self.assertEqual(hardware(z)[8:], mapping)
+        self.assertEqual(self.kbytes(z, "_kos_event_in_handler", 1), b"\1")
+        self.event_return(z, ("p_idle",))
+
+
+class TestProcessOwnership(ViewCase):
+    """Use one launched fixture application, even with all 32 allocated slots."""
+
+    def enter_gate(self, z, enabled=False):
+        z.pc, z.a, z.hl = self.sym("p_call"), 0x27, ARGS
+        z.iff1 = z.iff2 = enabled
+        self.run_to(z, ("_kernel_syscall_dispatch",))
+        self.assertEqual(z.mapper.dat_bank, 0)
+        self.saved = z.sp, z.pc, z.ix, z.iy
+
+    def invoke(self, z, name, a=0, hl=0, de=0, extra=b""):
+        """Call a private SDCC entry with the real gate's page-zero loan."""
+        z.sp = self.saved[0] - 8 - len(extra)
+        for i, byte in enumerate(extra):
+            z.wr(z.sp + i, byte)
+        z.push16(0x5EF0)
+        z.pc, z.a, z.hl, z.de = self.sym(name), a, hl, de
+        self.assertEqual(z.run(LIMIT, stops=StopSet([0x5EF0]))[0], "stop", name)
+        self.assertGreaterEqual(z.sp, self.sym("kos_gate_stack"))
+        return z.de
+
+    def leave_gate(self, z, stop="p_return"):
+        z.sp, z.pc, z.ix, z.iy = self.saved
+        self.run_to(z, (stop,))
+
+    def test_direct_reference_word_at_full_provisioned_capacity(self):
+        # Provision every scheduler identity without inventing 32 physical
+        # program images. Drive the actual 512 bind and release operations.
+        z = self.boot()
+        self.enter_gate(z)
+        counter = self.kbytes(z, "_ipc_refs_page", 1)[0] * PAGE + PAGE - 2
+        def check(n):
+            self.assertEqual(bytes(z.phys[counter:counter+2]), le16(n | (0x8000 if n else 0)))
+        def bind(pid, flags=0):
+            return self.invoke(z, "_vfs_channel_bind", pid, 15, extra=bytes([255, flags]))
+        check(0)
+        for pid in range(32):
+            if pid:
+                self.assertEqual(self.invoke(z, "_process_slot_alloc"), pid)
+            for i in range(16):
+                self.assertEqual(bind(pid, 128 if pid == i == 0 else 0), i + 32)
+                check(pid*16 + i + 1)
+        def all_rows():
+            return tuple((self.field(z, pid, 156, 64), self.field(z, pid, 255, 1))
+                         for pid in range(32))
+        full = all_rows()
+        self.assertEqual(bind(31), 0xffe9)
+        self.assertEqual(all_rows(), full)
+        check(512)
+        for n in reversed(range(512)):
+            pid, i = divmod(n, 16)
+            self.assertEqual(self.invoke(z, "_vfs_channel_release",
+                                         hl=0xa09c + 256*pid + 4*i, extra=bytes(1)), 0)
+            check(n)
+        self.assertTrue(all(rows[1::4] == bytes([255])*16 for rows, _ in all_rows()))
+        self.leave_gate(z)
+
+    def test_private_channel_saturation_and_release_identity(self):
+        z = self.boot()
+        self.enter_gate(z)
+        self.assertEqual(self.invoke(z, "_process_slot_alloc"), 1)
+        refs = self.kbytes(z, "_ipc_refs_page", 1)[0] * PAGE
+        original = hardware(z), mirror(z)
+        def counted(ep):
+            at = refs + 512 * ep + 510
+            return int.from_bytes(z.phys[at:at+2], "little")
+        def bind(pid, ep=1, exclusive=0):
+            result = self.invoke(z, "_vfs_channel_bind", pid, ep, extra=bytes([255, exclusive]))
+            self.assertEqual((hardware(z), mirror(z)), original)
+            return result
+        def close(pid, tag, expected):
+            z.sp = self.saved[0] - 9
+            z.wr(z.sp, 0)
+            z.push16(0x5ef0)
+            z.pc = self.sym("_vfs_channel_release")
+            z.hl = 0xa09c + 256 * pid + (tag & 31) * 4
+            call = self.sym("_kos_ipc_call")
+            while True:
+                self.assertEqual(z.run(LIMIT, stops=StopSet([call, 0x5ef0]),
+                                       check_first=False)[0], "stop")
+                if z.pc != call:
+                    break
+                self.assertIsNotNone(expected)
+                self.assertEqual((z.a, z.rd16(z.de), z.rd16(z.de + 2)), (1, 0xffff, expected))
+                expected = None
+            self.assertIsNone(expected)
+            self.assertEqual(z.de, 0)
+            self.assertEqual((hardware(z), mirror(z)), original)
+        # The exclusive claim carries a release duty even while an ordinary
+        # user remains. The ordinary release duty belongs to the last row.
+        first = bind(0, exclusive=128)
+        self.assertEqual(first, 32)
+        self.assertEqual(counted(1), 0x8001)
+        tail = [bind(0, 15) for _ in range(15)]
+        self.assertEqual(tail, list(range(33, 48)))
+        self.assertEqual(bind(0), 0xffe9)
+        self.assertEqual(counted(15), 15)
+        self.assertEqual(bind(1), first)
+        second = bind(1)
+        self.assertEqual(counted(1), 0x8003)
+        close(0, first, 1)
+        self.assertEqual(counted(1), 2)
+        close(1, first, None)
+        self.assertEqual(counted(1), 1)
+        close(1, second, 0)
+        self.assertEqual(counted(1), 0)
+        for tag in tail:
+            close(0, tag, None)
+        self.assertEqual(counted(15), 0)
+        self.assertEqual(bind(0), first + 32)
+        close(0, first + 32, 0)
+        self.leave_gate(z)
+
+    def test_mouse_unbind_invalidates_the_selected_generation(self):
+        z = self.boot()
+        row, tag = TestScheduling.mouse_row(self, z, 0, 0)
+        z.phys[kphys(self.sym("_process_test_hints"))] = 128
+        self.ok(z, WAIT, bytes(5) + b"\x08")
+        self.assertEqual(self.kbytes(z, "_input_mouse_tag", 1), bytes([tag]))
+        # A different live row still names this endpoint, so an endpoint
+        # RELEASE callback alone could not enforce this retirement.
+        TestScheduling.mouse_row(self, z, 0, 1)
+        self.enter_gate(z)
+        self.assertEqual(self.invoke(z, "_vfs_channel_release",
+                                     hl=0xA09C, extra=b"\0"), 0)
+        self.assertEqual(z.phys[row+1], 255)
+        self.assertEqual(self.kbytes(z, "_input_mouse_tag", 1), b"\0")
+        replacement = self.invoke(z, "_vfs_channel_bind", 0, 11, extra=bytes(2))
+        self.assertEqual(replacement, tag + 32)
+        self.leave_gate(z)
+        self.assertEqual(self.kbytes(z, "_input_mouse_owner", 1), b"\0")
+        self.assertEqual(self.kbytes(z, "_process_test_visits", 1), b"\2")
+        self.fails(z, WAIT, bytes(5) + b"\x08", EINVAL)
+
+    def test_direct_keyboard_identity_and_reuse(self):
+        z = self.boot()
+        row, tag = TestScheduling.wait_route(self, z, 0, 2, 4, standard=False)
+        request = bytes([tag, 0, 0, 0, 0, 7])
+        # Invalid before arm, including a fresh generation in the same row.
+        for owner, replacement in ((255, tag), (0, tag+32), (1, tag)):
+            z.phys[row:row+2] = bytes([replacement, owner])
+            self.fails(z, WAIT, request, EINVAL)
+            self.assertEqual(self.kbytes(z, "_process_input", 1), b"\0")
+        z.phys[row:row+2] = bytes([tag, 0])
+        TestScheduling.start_job(self, z)
+        self.call(z, WAIT, request, stops=("p_idle",))
+        self.assertEqual(self.kbytes(z, "_process_input", 1), bytes([68]))
+        # Only the owner can release the tag. By its next instruction the
+        # matching sleeper is already unlinked. Reusing the slot for serial
+        # cannot leave any subscription to that slot or its new endpoint.
+        z.phys[kphys(self.sym("_process_test_hints"))] = 4
+        self.assertEqual(TestScheduling.tick(self, z), 1)
+        self.assertEqual(self.states(z)[0], 3)
+        self.assertEqual(self.kbytes(z, "_process_input", 1), b"\0")
+        self.assertEqual(TestScheduling.turn(self, z), 0)
+        self.enter_gate(z)
+        table = 0xA09C
+        self.assertEqual(self.invoke(z, "_vfs_channel_release", hl=table, extra=b"\0"), 0)
+        self.assertEqual(z.phys[row+1], 255)
+        z.phys[kphys(self.sym("_ipc_ep_meta")) + 21] = 1
+        replacement = self.invoke(z, "_vfs_channel_bind", 0, 3, extra=bytes(2))
+        self.assertEqual(replacement, tag+32)
+        self.leave_gate(z)
+        self.fails(z, WAIT, request, EINVAL)
+        self.fails(z, WAIT, bytes([tag+32]) + request[1:], EINVAL)
+        self.assertEqual(self.kbytes(z, "_process_input", 1), b"\0")
+
+    def test_all_slots_share_real_policy_queues(self):
+        # Exercise the serialized selector without allocating 224 pages.
+        z = self.boot()
+        self.enter_gate(z)
+        z.wr(self.sym("_process_start_flags"), 1)
+        for pid in range(1, 32):
+            self.assertEqual(self.invoke(z, "_process_slot_alloc"), pid)
+            self.assertEqual(self.field(z, pid, 156, 64), b"".join(
+                bytes((i, 255, 0, 0)) for i in range(16)))
+            self.assertEqual(self.field(z, pid, 220, 36), bytes(36))
+            self.put(z, ARGS, bytes([pid, 0]) + le16(0x100) + le16(0xdfff))
+            self.assertEqual(self.invoke(z, "_kos_process_service", 0xfc, de=ARGS), 0)
+        self.assertEqual(self.invoke(z, "_process_slot_alloc"), 0xfffa)
+        for pid in list(range(1, 32)) + list(range(32)) + [0]:
+            self.assertEqual(self.invoke(z, "_kos_process_service", 0xfa), pid)
+            z.wr(self.sym("_process_running_pid"), pid)
+            self.assertEqual(self.states(z).count(1), 1)
+            self.assertEqual(self.states(z).count(3), 31)
+
+    def test_all_real_namespace_rows(self):
+        z = self.boot()
+        self.enter_gate(z)
+        text, out, std, block = 0x1800, 0x1900, 0x1A00, 0x1B00
+        def call(*args, **kwargs):
+            return self.invoke(z, *args, **kwargs)
+
+        def select(pid):
+            z.wr(self.sym("_process_running_pid"), pid)
+
+        def start(pid, parent, origin, expected=0):
+            self.put(z, text, origin + b"\0")
+            self.put(z, std, b"\xAA\xBB")
+            self.assertEqual(call("_vfs_process_start", pid, parent,
+                                  extra=le16(std) + le16(text if origin else 0)), expected)
+            return self.get(z, std, 2)
+
+        def cwd(pid):
+            ptr = call("_vfs_cwd_for", pid)
+            return bytes(z.rd(ptr + i) for i in range(128)).split(b"\0")[0]
+
+        def change(pid, path):
+            select(pid)
+            self.put(z, text, path + b"\0")
+            base = call("_vfs_cwd_for", pid)
+            self.assertEqual(call("_vfs_path_normalize_at", hl=base, de=text,
+                                  extra=le16(out) + le16(128)), 0)
+            self.assertEqual(call("_vfs_cwd_store", hl=out), 0)
+
+        def query(pid, origin):
+            select(pid)
+            self.put(z, block, le16(out) + le16(128))
+            self.put(z, out, b"?" * 128)
+            self.assertEqual(call("_kos_service_invoke", 0x15, de=block),
+                             len(origin) if origin else 0xFFFB)
+            result = origin + b"\0" if origin else b"?" * 128
+            self.assertEqual(self.get(z, out, len(result)), result)
+
+        paths, origins, standards = [], [], []
+        z.wr(self.sym("_process_test_publish"), 1)
+        for pid in range(32):
+            if pid:
+                self.assertEqual(call("_process_slot_alloc"), pid)
+            if pid == 7:
+                z.wr(self.sym("_process_start_flags"), 0)
+            parent = pid - 1 if pid >= 2 else 255
+            origin = ("/fs/P%d.EXE" % pid).encode()
+            origins.append(origin)
+            standards.append(start(pid, parent, origin))
+            if 0 < pid < 7:
+                self.assertTrue(all(standards[-1]))
+            elif pid >= 7:
+                self.assertEqual(standards[-1], bytes(2))
+            self.assertEqual(cwd(pid), paths[-1] if pid >= 2 else b"/")
+            change(pid, ("/fs/./D%d/../D%d" % (pid, pid)).encode())
+            paths.append(("/fs/D%d" % pid).encode())
+        self.assertEqual(call("_process_slot_alloc"), 0xFFFA)
+        for invalid in (32, 255):
+            self.assertEqual(start(invalid, 0, b"/bad", 0xFFFE), b"\xAA\xBB")
+            self.assertEqual(cwd(invalid), b"/")
+            query(invalid, b"")
+            call("_process_slot_release", invalid)
+        for pid in range(32):
+            self.assertEqual(cwd(pid), paths[pid])
+            query(pid, origins[pid])
+        change(6, b"../LAST")
+        paths[6] = b"/fs/LAST"
+        self.assertEqual(start(6, 0, b""), standards[6])
+        query(6, b"")
+        origins[6] = b"/" + b"x" * 126
+        self.assertEqual(start(6, 0, origins[6]), standards[6])
+        z.wr(self.sym("_process_test_cwd_fail"), 1)
+        self.assertEqual(start(6, 0, b"/wrong", 0xFFFA), b"\xAA\xBB")
+        z.wr(self.sym("_process_test_cwd_fail"), 0)
+        self.assertEqual(cwd(6), paths[6])
+        query(6, origins[6])
+        select(0)
+        call("_process_slot_release", 3)
+        self.assertEqual(cwd(3), b"/")
+        query(3, b"")
+        self.assertEqual(call("_process_slot_alloc"), 3)
+        self.assertEqual(start(3, 0, b""), bytes(2))
+        paths[3], origins[3] = paths[0], b""
+        for pid in range(32):
+            self.assertEqual(cwd(pid), paths[pid])
+            query(pid, origins[pid])
+        select(0)
+        for pid in range(1, 32):
+            call("_process_slot_release", pid)
+        self.assertEqual(z.rd(self.sym("_process_test_cwd_live")), 1)
+        self.leave_gate(z)
+
+    def notify(self, z, pid, handler):
+        self.channel(z, pid, 0, 32, 2, 0)
+        z.phys[kphys(self.sym("_ipc_ep")) + 16] = 1
+        return bytes([32, 0]) + le16(handler) + le16(self.sym("p_event"))
+
+    def test_zero_and_last_subscribers(self):
+        for pid in (0, 31):
+            z = self.boot()
+            if pid:
+                self.enter_gate(z)
+                for slot in range(1, 31):
+                    self.assertEqual(self.invoke(z, "_process_slot_alloc"), slot)
+                self.leave_gate(z)
+                self.exec_child(z)
+            self.assertEqual(self.running(z), pid)
+            self.fails(z, 0x0D, self.notify(z, pid, 0), 5)
+            self.ok(z, 0x0D, self.notify(z, pid, 0x1400))
+            self.ok(z, 0x0D, self.notify(z, pid, 0x1500))
+            row = self.sym("_kos_event_table")
+            self.assertEqual(self.kbytes(z, "_kos_event_table", 1), bytes([pid + 1]))
+            self.assertEqual(int.from_bytes(self.field(z, pid, 101, 2), "little"), 0x1500)
+            self.enter_gate(z, enabled=True)
+            for bank in (0, pid + 1):
+                self.invoke(z, "_kos_event_post", hl=1, extra=bytes([bank]))
+            self.assertEqual((z.rd16(row + 2), z.rd16(row + 4)), (1, 1))
+            self.leave_gate(z, "p_event")
+            before = self.bank(z)
+            if not pid:
+                self.exec_child(z)
+                self.exit(z, 0xFE01)
+                self.assertEqual((z.f & 1, z.hl), (0, 0xFE01))
+                self.assertEqual(self.bank(z), before)
+            self.event_return(z, ("p_return",))
+            self.ok(z, 0x0D, self.notify(z, pid, 0))
+            self.assertEqual(self.kbytes(z, "_kos_event_table", 1), bytes(1))
+            self.fails(z, 0x0D, self.notify(z, pid, 0), 5)
+            if pid:
+                self.ok(z, 0x0D, self.notify(z, pid, 0x1400))
+                self.exit(z, 0xFEDC)
+                self.assertEqual((self.running(z), z.hl), (0, 0xFEDC))
+                self.assertEqual(self.kbytes(z, "_kos_event_table", 1), bytes(1))
+                self.exec_child(z)
+                self.fails(z, 0x0D, self.notify(z, pid, 0), 5)
+
+    def test_return_save_refusal_unwinds_inherited_channels_and_namespace(self):
+        z = Z80(self.rom, b"")
+        self.run_to(z, ("_process_test_main",))
+        z.wr(self.sym("_process_test_publish"), 1)
+        self.run_to(z, ("p_idle",))
+
+        def live():
+            channels = b"".join(self.field(z, p, 156, 64) for p in range(32))
+            return tuple(channels[i:i + 4] for i in range(0, len(channels), 4)
+                         if channels[i + 1] != 255)
+
+        before = live(), self.owners(z), self.bank(z)
+        self.assertEqual(len(live()), 2)
+        self.call(z, EXEC, le16(0x0600) + le16(1) + bytes(4),
+                  stops=("_kos_service_invoke",))
+        self.assertEqual(z.a, 0xFB)
+        self.run_to(z, ("_kos_service_invoke",))
+        self.assertEqual(z.a, 0xFC)
+        self.assertEqual(len(live()), 4)
+        self.assertEqual(z.rd(self.sym("_process_test_cwd_live")), 3)
+        # Inject admission failure at the actual save edge after allocation.
+        z.de, z.pc, z.sp = 0xFFFA, z.rd16(z.sp), z.sp + 2
+        self.run_to(z, ("p_return",))
+        self.assertEqual((z.f & 1, z.a, self.running(z)), (1, ENOSPC, 0))
+        self.assertEqual((live(), self.owners(z), self.bank(z)), before)
+        self.assertEqual(self.kbytes(z, "_process_test_cwd_live", 1), b"\x01")
+        self.exec_child(z)
+        self.assertEqual((self.running(z), len(live())), (1, 4))
+        self.exit(z, 0xFEDC)
+        self.assertEqual((z.hl, live(), self.owners(z)), (0xFEDC, *before[:2]))
+
+    def test_masked_exec_returns_masked(self):
+        z = self.boot()
+        self.put(z, ARGS, le16(0x0600) + le16(1) + bytes(4))
+        z.a, z.hl, z.pc = EXEC, ARGS, self.sym("p_call")
+        z.iff1 = z.iff2 = False
+        self.run_to(z, ("p_idle",))
+        self.assertEqual(self.running(z), 1)
+        self.exit(z, 0xFFFF)
+        self.assertEqual((self.running(z), z.hl, z.a, z.f & 1), (0, 0xFFFF, 0, 0))
+        self.assertFalse(z.iff1 or z.iff2)
 
 
 class TestMappingRules(ViewCase):
@@ -733,7 +2197,7 @@ class TestViews(ViewCase):
         self.assertEqual((address, span), (0x2100, 0x3F00))
         self.assertEqual(hardware(z)[8:], own[8:])              # nothing mapped
         self.shows(z, OPEN, view, (9, 10))
-        self.assertEqual(hardware(z)[9:11], tuple(self.record(z, view)[7:9]))
+        self.assertEqual(hardware(z)[9:11], tuple(self.record(z, view)[6:8]))
         self.assertEqual(self.get(z, 0x2100, 0x100), pattern(1, 0x100))
         self.assertEqual(self.get(z, 0x4100, 0x100), pattern(2, 0x100))
         self.assertEqual(cached(z) >> 8, 0)
@@ -983,7 +2447,7 @@ class TestViewBoundaries(ViewCase):
         self.assertEqual(flags[ours >> 3] & 0xC0, 0x80)
         for view in (stacked, other, left):
             self.assertEqual(flags[view >> 3] & 0xC0, 0, view)
-        self.assertEqual(self.kbytes(z, "_kos_event_in_handler", 1, pid)[0],
+        self.assertEqual(self.kbytes(z, "_kos_event_in_handler", 1)[0],
                          0)
         self.assertNotEqual(cached(z), self.image_addr(pid))  # ours shows
         self.shows(z, CLOSE, ours, (9, 10))
@@ -1009,21 +2473,24 @@ class TestViewBoundaries(ViewCase):
         pool = self.pool(z)
         before = self.exec_child(z)
         child = self.running(z)
-        self.assertEqual(self.kbytes(z, "_kos_zone_state", 8, 8 * child),
+        self.assertEqual(self.field(z, child, 37, 8),
                          bytes(8))
         self.plan(z, child)
+        self.refused(z, OPEN, view, EINVAL)  # parent has no authority here
         c = self.alloc(z, 0x2000)
         ids = [self.prepare(z, c, 0, zone, 1)[0] for zone in (1, 2, 2)]
         self.shows(z, OPEN, ids[0], (9, 10))
         self.shows(z, OPEN, ids[1], (11,))
-        self.refused(z, OPEN, view, EINVAL)         # the parent's
+        self.assertEqual(ids[:2], [view, second])
+        self.refused(z, OPEN, view, EBUSY)  # the child has its own open row
+        self.assertEqual(self.pool(z, 0), pool)
         self.assertEqual(len(self.live(z, child)), 3)
         self.exit(z, 0x5151)
         self.assert_preserved(z, before)
         self.assertEqual(z.h << 8 | z.l, 0x5151)
         self.assertEqual((self.bank(z), self.tops(z, 0)), (bank, tops))
         self.assertEqual(self.live(z, child), {})
-        self.assertEqual(self.kbytes(z, "_kos_zone_state", 8, 8 * child),
+        self.assertEqual(self.field(z, child, 37, 8),
                          bytes(8))
         self.assertEqual(self.get(z, 0x2000, 0x40), pattern(4, 0x40))
         self.assertEqual(self.get(z, 0x6000, 0x40), pattern(5, 0x40))
@@ -1032,7 +2499,7 @@ class TestViewBoundaries(ViewCase):
         pool_now = self.pool(z)
         for i in range(VIEW_MAX):
             record = pool[i * VIEW_SIZE:(i + 1) * VIEW_SIZE]
-            if record[1] == 0 and record[0] & 7:
+            if record[0] & 7:
                 self.assertEqual(pool_now[i * VIEW_SIZE:(i + 1) * VIEW_SIZE],
                                  record)
         # The next child on that pid: the old ids are dead.
@@ -1077,14 +2544,14 @@ class TestViewBoundaries(ViewCase):
         while self.free_pages(z) >= 7:
             self.alloc(z, 0xE000)
         pid = 1
-        record = bytes([0x83, pid, 1, 0, 0, 9, 2, 0x50, 0x51, 0, 0, 0, 0])
-        at = kphys(self.sym("_kos_views"))
+        record = bytes([0x83, 1, 0, 0, 9, 2, 0x50, 0x51, 0, 0, 0, 0])
+        at = self.view_base(z, pid)
         z.phys[at:at + VIEW_SIZE] = record
         self.plan(z, pid)
         self.fails(z, EXEC, le16(0x0600) + le16(1) + le16(0) + le16(0),
                    ENOSPC)
         self.assertEqual(self.live(z, pid), {})
-        self.assertEqual(self.kbytes(z, "_kos_zone_state", 8, 8 * pid),
+        self.assertEqual(self.field(z, pid, 37, 8),
                          bytes(8))
 
 
@@ -1109,7 +2576,7 @@ class TestViewPrepareRange(ViewCase):
                                                           offset, 1, 1)
                         record = self.record(z, view)
                         page = offset >> 13
-                        self.assertEqual(record[7], self.object_page(
+                        self.assertEqual(record[6], self.object_page(
                             z, handle, page))
                         self.ok(z, RELEASE, bytes([view, 0]))
                     else:
@@ -1162,14 +2629,14 @@ class TestViewReplace(ViewCase):
         self.assertEqual(changed, {9, 10})
         self.assertEqual(self.record(z, va)[0], va & 7)          # closed
         self.assertEqual(self.record(z, vb)[0], 0x80 | (vb & 7))
-        self.assertEqual(self.record(z, vb)[3], 0)               # below
-        self.assertEqual(self.kbytes(z, "_kos_zone_state", 1, 4)[0], vb)
+        self.assertEqual(self.record(z, vb)[2], 0)               # below
+        self.assertEqual(self.field(z, 0, 41, 1)[0], vb)
         self.assertEqual(cached(z) >> 8, 0)
         # Over a view below: the below link is the replaced view's.
         self.shows(z, OPEN, va, (9, 10))
         z.e = va
         self.shows(z, REPLACE, vc, (9, 10))
-        self.assertEqual(self.record(z, vc)[3], vb)
+        self.assertEqual(self.record(z, vc)[2], vb)
         self.shows(z, CLOSE, vc, (9, 10))
         self.assertEqual(self.get(z, 0x2000, 0x40), pattern(2, 0x40))
         self.shows(z, CLOSE, vb, (9, 10))
@@ -1227,7 +2694,7 @@ class TestViewReplace(ViewCase):
         z.e = vb
         self.shows(z, REPLACE, vc, (9, 10))
         self.assertEqual(self.record(z, vc)[0] & 0xC0, 0xC0)
-        self.assertEqual(self.record(z, vc)[3], va)
+        self.assertEqual(self.record(z, vc)[2], va)
         self.assertEqual(self.event_return(z, ("p_event", "p_idle")),
                          self.sym("p_idle"))
         self.assertEqual(self.bank(z), bank)
@@ -1235,11 +2702,11 @@ class TestViewReplace(ViewCase):
         self.assertEqual(self.record(z, va)[0] & 0xC0, 0x80)
 
 
-PROCESS_SIZE = 5                      # kernel/include/process.h struct process
+PROCESS_SIZE = 256                    # generated process page stride
 XMEM_ENTRY, XMEM_OBJECTS = 26, 32     # kernel/syscall/xmem.c
 SEG_INFO_SIZE = 12                    # abi/kos/seg.h,
 VIEW_CODE = 0x08                      # view.h KOS_VIEW_CODE
-STORE_PAGES = 4
+STORE_PAGES = 9    # a maximal primary or 65535-byte segment plus metadata
 
 
 class LoaderCase(ViewCase):
@@ -1282,9 +2749,14 @@ class LoaderCase(ViewCase):
     def objects(self, z):
         """The live xmem entries: (pid, count, type, seg, zone, pages)."""
         out = []
-        for i in range(XMEM_OBJECTS):
-            e = self.kbytes(z, "_xmem_table", XMEM_ENTRY, XMEM_ENTRY * i)
-            if e[0]:
+        for pid in range(32):
+            states = self.kbytes(z, "_private_objects", 32, 40 + 32 * pid)
+            for i, state in enumerate(states):
+                if not state & 128:
+                    continue
+                start = self.object_base(z, pid) + XMEM_ENTRY * i
+                e = bytes(z.phys[start:start + XMEM_ENTRY])
+                self.assertEqual((e[1], e[2]), (pid, state & 7))
                 out.append((i, e[1], e[2], e[3], e[5], e[24], e[25],
                             e[8:8 + e[3]]))
         return out
@@ -1297,19 +2769,19 @@ class LoaderCase(ViewCase):
         it reserved anything); else the slot states, the running process's
         table entry and image and the live view records (a released record
         keeps its generation, a free slot its last image)."""
-        table = self.kbytes(z, "_process_table", PROCESS_SIZE * 7)
+        table = self.field(z, 0, 0, PROCESS_SIZE * 32)
         pool = self.pool(z)
-        images = self.kbytes(z, "_kos_dat_images", 56)
+        images = tuple(self.image(z, i) for i in range(32))
         if not exact:
             images = self.image(z, self.running(z))
             running = self.running(z)
-            table = (bytes(table[i * PROCESS_SIZE] for i in range(7)),
+            table = (self.states(z),
                      table[running * PROCESS_SIZE:
                            (running + 1) * PROCESS_SIZE])
             pool = [pool[i * VIEW_SIZE:(i + 1) * VIEW_SIZE]
                     for i in range(VIEW_MAX) if pool[i * VIEW_SIZE] & 7]
         return (table, self.owners(z), self.objects(z), pool,
-                self.kbytes(z, "_kos_zone_state", 56),
+                tuple(self.field(z, i, 37, 8) for i in range(32)),
                 self.kbytes(z, "_process_test_cwd_live", 1),
                 self.kbytes(z, "_process_test_bound", 1), images, self.state(z))
 
@@ -1370,7 +2842,17 @@ class TestExeLoader(LoaderCase):
                     self.load(z, name)
                     self.exit(z, 0x1234)
                     self.assertEqual(z.h << 8 | z.l, 0x1234)
-                    self.assertEqual(self.everything(z, False), before)
+                    after = self.everything(z, False)
+                    # A successful collection advances the notification
+                    # sequence and consumes the saved CPU and wait cells.
+                    # Preserve the exact checks on every refused launch.
+                    old, new = before[0][1], after[0][1]
+                    seq = lambda row: int.from_bytes(row[148:152], "little")
+                    self.assertEqual(seq(new), seq(old) + 1)
+                    for a, b in ((21,29), (37,62), (74,148), (152,256)):
+                        self.assertEqual(old[a:b], new[a:b])
+                    self.assertEqual(before[0][0], after[0][0])
+                    self.assertEqual(before[1:], after[1:])
 
     def test_segments_load_at_their_bytes_with_one_code_view_each(self):
         z = self.boot()
@@ -1413,9 +2895,9 @@ class TestExeLoader(LoaderCase):
                 first, width = byte & 7, (byte >> 3) & 7
                 own = list(image[first:first + width])
                 self.assertEqual(record[0], 0x80 | VIEW_CODE | (view & 7))
-                self.assertEqual(record[1:7], bytes(
-                    [pid, zone, 0, index, 8 + first, width]))
-                self.assertEqual(list(record[7:7 + width]),
+                self.assertEqual(record[1:6], bytes(
+                    [zone, 0, index, 8 + first, width]))
+                self.assertEqual(list(record[6:6 + width]),
                                  list(pages) + own[len(pages):])
                 views[ident] = view
                 # Reusable: the same id every time it is asked for.
@@ -1427,7 +2909,7 @@ class TestExeLoader(LoaderCase):
         self.assertEqual(self.free_pages(z), free)
         self.assertEqual([o for o in self.objects(z) if o[1] == pid], [])
         for view in views.values():
-            self.assertEqual(self.record(z, view)[0] & 0xC7, 0)
+            self.assertEqual(self.record(z, view, pid)[0] & 0xC7, 0)
 
     def test_code_views_and_segment_handles_refuse_the_data_operations(self):
         z = self.boot()
@@ -1506,10 +2988,178 @@ class TestExeLoader(LoaderCase):
                     code_of("EXE_EXEC_ERR_BOARD"))
 
 
+class TestChildLoad(LoaderCase):
+    """Observe only the actual loaded process and its permanent home mapping."""
+
+    def start_load(self, z, image):
+        self.install(z, image)
+        self.ok(z, START, self.exec_block() + bytes(5))
+        token = self.get(z, ARGS, 5)
+        self.assertEqual(self.running(z), 0)
+        self.assertEqual(self.kbytes(z, "_process_test_bound", 1), b"\1")
+        self.assertEqual(self.field(z, token[0], 251, 1), b"\1")
+        return token
+
+    def test_start_returns_before_any_payload_and_reserves_closed_views(self):
+        z = self.boot()
+        free = self.free_pages(z)
+        token = self.start_load(z, self.fixtures["zones.exe"]["data"])
+        self.assertEqual(free - self.free_pages(z), 15)
+        self.assertEqual(self.kbytes(z, "_process_test_calls", 1)[0], 5)
+        views = self.pool(z, token[0])
+        live = [views[i] for i in range(0, len(views), VIEW_SIZE) if views[i] & 7]
+        self.assertEqual(len(live), 3)
+        self.assertTrue(all(0 < value < 8 for value in live))
+        base = self.image(z, token[0])[0] * PAGE
+        self.assertEqual(bytes(z.phys[base+0x1c0:base+0x1c5]), b"\x3e\xf6\xf7\x18\xfb")
+        self.fails(z, 0xf6, b"", ENOSYS)
+        self.call(z, WAIT, token + b"\0", stops=("p_idle",))
+        self.assertEqual(self.running(z), token[0])
+        self.assertEqual(self.kbytes(z, "_process_test_bound", 1), b"\0")
+        self.fails(z, 0xf6, b"", ENOSYS)
+        self.exit(z, 0xffff)
+        self.assertEqual((z.f & 1, z.h, z.l), (0, 255, 255))
+        self.fails(z, WAIT, token + b"\0", 0x15)
+
+    def test_interrupted_bootstrap_and_final_transfer(self):
+        z = self.boot()
+        token = self.start_load(z, self.fixtures["zones.exe"]["data"])
+        # Yield instead of blocking so the timer can switch to a live peer.
+        self.put(z, ARGS, bytes(5) + b"\6")
+        z.a, z.hl, z.pc = WAIT, ARGS, self.sym("p_call")
+        reason, _ = z.run(LIMIT, StopSet([0x1c0]), check_first=False)
+        self.assertEqual((reason, z.pc, z.sp, self.running(z)), ("stop", 0x1c0, 0x1fe, token[0]))
+        self.set_regs(z, 113)
+        names = REGS + ("a", "f", "hl", "sp", "pc", "iff1")
+        for target in (0x1c0, 0x1c2, 0x1c3):
+            if z.pc != target:
+                self.assertEqual(z.run(LIMIT, StopSet([target]))[0], "stop")
+            saved = tuple(getattr(z, n) for n in names)
+            working = hardware(z)[8:]
+            z.nmi_pending = True
+            z.step()
+            self.assertEqual((z.pc, z.sp), (0x66, 0x1fc))
+            self.assertEqual(z.run(256, StopSet([target]))[0], "stop")
+            self.assertEqual(tuple(getattr(z, n) for n in names), saved)
+            for _ in range(4):
+                TestScheduling.tick(self, z)
+                if self.running(z) == 0:
+                    break
+            self.assertEqual(self.running(z), 0)
+            # Resume after an actual switch. Tick() normally expects an idle
+            # application peer, so stop explicitly on the saved loop PC.
+            self.put(z, ARGS, bytes(5) + b"\6")
+            z.a, z.hl, z.pc = WAIT, ARGS, self.sym("p_call")
+            self.assertEqual(z.run(LIMIT, StopSet([target]))[0], "stop")
+            self.assertEqual(self.running(z), token[0])
+            self.assertEqual(tuple(getattr(z, n) for n in names), saved)
+            self.assertEqual(hardware(z)[8:], working)
+        self.run_to(z, ("_kos_process_load_finish",))
+        top = self.sym("kos_gate_stack_top")
+        for sp in (top-12, top):
+            self.assertEqual((z.sp, z.mapper.dat_bank, bool(z.iff1)), (sp, 0, False))
+            mapping = hardware(z), mirror(z)
+            resume = z.pc
+            z.nmi_pending = True
+            z.step()
+            self.assertEqual((z.pc, z.sp), (0x66, sp-2))
+            self.assertEqual(z.run(256, StopSet([resume]))[0], "stop")
+            self.assertEqual((z.sp, bool(z.iff1), hardware(z), mirror(z)),
+                             (sp, False, *mapping))
+            z.step()
+        self.assertEqual((z.pc, z.sp), (self.sym("_kos_process_launch"), top))
+        self.assertEqual(self.field(z, token[0], 251, 1), b"\0")
+        self.assertEqual(self.kbytes(z, "_process_test_bound", 1), b"\0")
+        self.run_to(z, ("p_idle",))
+        self.assertEqual(self.running(z), token[0])
+
+    def test_exclusive_abandons_held_source_and_segment_reservations(self):
+        z = self.boot()
+        before = self.owners(z), self.objects(z)
+        self.install(z, self.fixtures["plain.exe"]["data"])
+        leader = TestScheduling.start_job(self, z, 4)
+        self.assertEqual((leader[0], self.running(z)), (1, 1))
+        self.install(z, self.fixtures["zones.exe"]["data"])
+        held = TestScheduling.start_job(self, z)
+        self.assertEqual((held[0], self.states(z)[2]), (2, 6))
+        self.assertEqual(self.field(z, 2, 251, 1), b"\1")
+        self.assertEqual(self.kbytes(z, "_process_test_bound", 1), b"\1")
+        self.exit(z, 0x7123)
+        self.assertEqual(self.states(z)[2], 0)
+        self.assertEqual(self.ok(z, WAIT, leader + b"\0"), 0x7123)
+        self.assertEqual(self.kbytes(z, "_process_test_bound", 1), b"\0")
+        self.assertEqual((self.owners(z), self.objects(z)), before)
+        self.assertFalse(any(self.pool(z)[i] & 7 for i in range(0, len(self.pool(z)), VIEW_SIZE)))
+
+    def test_full_size_segment_and_bss(self):
+        for length in (1, 0xffff):
+            with self.subTest(length=length):
+                z = self.boot()
+                before = self.owners(z)
+                data = fixtures.payload(13, length)
+                body = fixtures.container(self.image_bytes,
+                                          segments=[({"bss_size": 0xffff-length}, data)])
+                token = self.start_load(z, body)
+                self.call(z, WAIT, token + b"\0", stops=("p_idle",))
+                info = self.seg_info(z, 1)
+                self.assertEqual(info["size"], 0xffff)
+                pages, = [o[7] for o in self.objects(z) if o[1] == token[0]]
+                self.assertEqual(len(pages), 8)
+                actual = b"".join(bytes(z.phys[p*PAGE:(p+1)*PAGE]) for p in pages)
+                self.assertEqual(actual[:0xffff], data + bytes(0xffff-length))
+                self.exit(z, 7)
+                self.assertEqual(self.owners(z), before)
+
+    def test_terminal_read_fault_done_and_blocked_cross_page(self):
+        for mode in ("done", "blocked", "callback", "masked"):
+            with self.subTest(mode=mode):
+                z = self.boot()
+                before = self.owners(z)
+                token = self.start_load(z, self.fixtures["plain.exe"]["data"])
+                # Short image fits entirely in the final prefix read.
+                self.poke(z, "_process_test_fail_at", 4)
+                self.poke(z, "_process_test_fail_result", 0, 0)
+                if mode == "done":
+                    self.ok(z, WAIT, bytes(5) + b"\6")
+                    self.assertEqual(self.states(z)[token[0]], 5)
+                # RST PC then AF puts the two AF bytes at 3FFFh and 4000h.
+                z.sp = 0x4003
+                self.put(z, ARGS, token + bytes([mode == "done"]))
+                z.a, z.h, z.l, z.pc = WAIT, ARGS >> 8, 0, self.sym("p_call")
+                z.iff1 = z.iff2 = mode != "masked"
+                if mode == "callback":
+                    self.run_to(z, ("_process_load_step",))
+                    self.arm_event(z, 0)
+                    self.run_to(z, ("p_event",))
+                    self.event_return(z, ("p_return",))
+                else:
+                    self.run_to(z, ("p_return",))
+                self.assertEqual((z.f & 1, z.a, z.h, z.l), (1, 0x1b, 0, 0))
+                self.assertEqual((z.sp, bool(z.iff1)), (0x4003, mode != "masked"))
+                self.assertEqual(self.owners(z), before)
+                self.assertEqual(self.kbytes(z, "_process_test_bound", 1), b"\0")
+                self.fails(z, WAIT, token + b"\0", 0x15)
+
+    def test_primary_prefix_crossings_and_highest_admitted_byte(self):
+        for length, bss in ((1, 0), (1, 256), (255, 1), (255, 2), (256, 2080),
+                            (257, 0), (8191, 8194), (0xdf00-10, 0)):
+            with self.subTest(length=length, bss=bss):
+                z = self.boot()
+                image = b"\xc9" + pattern(9, length-1)
+                body = fixtures.container(image, bss_size=bss, stack_size=10)
+                token = self.start_load(z, body)
+                self.call(z, WAIT, token + b"\0", stops=("p_entry",))
+                self.assertEqual((self.running(z), hardware(z)[-1]), (token[0], CTL_WORKING))
+                self.assertEqual((z.h, z.l, z.sp, bool(z.iff1)), (0, 0x80, 0xdffe, True))
+                self.assertEqual(self.get(z, 0x100, length+bss), image + bytes(bss))
+                self.assertEqual(self.get(z, z.sp, 2), le16(self.sym("kos_process_return_trap")))
+                self.run_to(z, ("p_return",))
+                self.assertEqual((z.f & 1, z.h, z.l), (0, 0, EFAULT))
+
+
 class TestExeLoaderRollback(LoaderCase):
-    """Every acquisition of a load fails in turn; each refusal leaves the
-    slot, pages, objects, views, CWD slots, source handle and the parent's
-    mapping exactly as they were, before the child ever runs."""
+    """Refusal rolls back before publication. A late failure consumes one
+    child result and restores all resource ownership and parent mappings."""
 
     NAME = "zones.exe"
 
@@ -1520,11 +3170,15 @@ class TestExeLoaderRollback(LoaderCase):
         ops = self.kbytes(z, "_process_test_ops", calls)
         self.exit(z, 0)
         self.assertGreater(calls, 10)
+        self.assertLessEqual(calls, 160)
+        # META, SEEK, header, SEEK, table. All subsequent reads and seeks
+        # belong to the admitted child, including final prefix restoration.
+        self.assertEqual(ops[:5], bytes([3, 2, 0, 2, 0]))
         data = self.fixtures[self.NAME]["data"]
         for n in range(1, calls + 1):
             results = [(0x10000 - EIO, EIO)]
             if ops[n - 1] == 0:                  # KFILE_OP_READ: short
-                results.append((1, code_of("EXE_EXEC_ERR_READ")))
+                results.extend((count, code_of("EXE_EXEC_ERR_READ")) for count in (0, 1))
             for value, error in results:
                 with self.subTest(call=n, op=ops[n - 1], value=value):
                     self.install(z, data)
@@ -1534,14 +3188,24 @@ class TestExeLoaderRollback(LoaderCase):
                     before = self.everything(z, False)
                     self.call(z, EXEC, self.exec_block())
                     # The header's short read is a short file.
-                    if value == 1 and n - 1 == ops.index(0):
+                    if value in (0, 1) and n - 1 == ops.index(0):
                         error = code_of("EXE_EXEC_ERR_FILESIZE")
-                    self.assertEqual((z.f & 1, z.a), (1, error))
-                    self.assertEqual(self.everything(z, False), before)
+                    if n <= 5:
+                        self.assertEqual((z.f & 1, z.a), (1, error))
+                        self.assertEqual(self.everything(z, False), before)
+                    else:
+                        self.assertEqual((z.f & 1, z.a, z.h, z.l), (1, 0x1B, 0, 0))
+                        after = self.everything(z, False)
+                        self.assertEqual(after[1:], before[1:])
+                        self.assertEqual(after[0][0], before[0][0])
+                        old, new = before[0][1], after[0][1]
+                        for a, b in ((21, 29), (37, 62), (74, 148), (152, 256)):
+                            self.assertEqual(old[a:b], new[a:b])
+                        self.assertEqual(int.from_bytes(new[148:152], "little"),
+                                         int.from_bytes(old[148:152], "little") + 1)
 
     def test_a_refused_cwd_slot_rolls_back(self):
-        """The slot comes first; with KOS_EXEC_MAX_DEPTH below the table
-        size the EXEC preflight (EBUSY) keeps a slot free for it."""
+        """Namespace refusal follows reservation and releases every resource."""
         z = self.boot()
         data = self.fixtures[self.NAME]["data"]
         self.poke(z, "_process_test_cwd_fail", 1)
@@ -1569,33 +3233,69 @@ class TestExeLoaderRollback(LoaderCase):
                     self.install(z, data)
                     self.load(z, self.NAME)
 
+    def child_refusal(self, z, data, target, spare, error):
+        """Inject a refused child reservation after exactly spare successes.
+
+        A format-4 image cannot request 32 segments or 16 CODE views.
+        Simulate the unavailable reservation at the actual manager call.
+        Physical page allocation, unwind and all earlier rows run normally.
+        """
+        self.install(z, data)
+        before = self.everything(z, False)
+        self.call(z, EXEC, self.exec_block(), stops=(target,))
+        for i in range(spare + 1):
+            if i:
+                self.run_to(z, (target,))
+            self.assertEqual(z.mapper.physical(z.pc), 0x88 * PAGE + z.pc)
+            self.assertEqual(z.a, 1)
+        if target == "_private_create":
+            self.assertEqual(len([o for o in self.objects(z) if o[1] == 1]), spare)
+            # Refuse the call with SDCC's signed int return. The actual
+            # caller still owns the reserved payload and must release it.
+            z.de = (-ENOSPC) & 65535
+            z.pc = z.rd16(z.sp)
+            z.sp += 2
+        else:
+            self.assertEqual(len(self.live(z, 1)), spare)
+            # Mark the child's remaining descriptors live temporarily.
+            at = self.view_base(z, 1)
+            for slot in range(spare, VIEW_MAX):
+                z.phys[at + slot * VIEW_SIZE] = 1
+        self.run_to(z, ("p_idle", "p_return"))
+        self.assertEqual((z.pc, z.f & 1, z.a), (self.sym("p_return"), 1, error))
+        self.assertEqual(self.everything(z, False), before)
+        self.assertEqual(self.live(z, 1), {})
+        self.assertEqual(self.field(z, 1, 253, 2), bytes(2))
+
     def test_object_table_exhaustion_at_every_segment_rolls_back(self):
-        data = self.fixtures[self.NAME]["data"]
-        for spare in range(0, 6):
+        for spare in range(6):
             with self.subTest(spare=spare):
                 z = self.boot()
-                while XMEM_OBJECTS - len(self.objects(z)) > spare:
+                for _ in range(XMEM_OBJECTS - 1):  # the fixture's FILE store occupies one
                     self.alloc(z, 1)
+                self.fails(z, ALLOC, le16(1) + bytes(2), ENOSPC)
                 if spare < 5:
-                    self.refuse(z, data, code_of("EXE_EXEC_ERR_NOSPACE"),
-                                False)
+                    self.child_refusal(z, self.fixtures[self.NAME]["data"], "_private_create",
+                                       spare, code_of("EXE_EXEC_ERR_NOSPACE"))
                 else:
                     self.load(z, self.NAME)
+                    self.assertEqual(len([o for o in self.objects(z) if o[1] == 1]), 5)
 
     def test_view_pool_exhaustion_at_every_code_view_rolls_back(self):
-        data = self.fixtures[self.NAME]["data"]
-        for spare in range(0, 4):
+        for spare in range(4):
             with self.subTest(spare=spare):
                 z = self.zoned()
-                handle = self.alloc(z, 0x2000)
-                while sum(1 for i in range(VIEW_MAX)
-                          if self.pool(z)[i * VIEW_SIZE] & 7) < \
-                        VIEW_MAX - spare:
+                handle = self.alloc(z, PAGE)
+                for _ in range(VIEW_MAX):
                     self.prepare(z, handle, 0, 1, 1)
+                self.fails(z, PREPARE, self.prepare_block(handle, 0, 1, 1), ENOSPC)
                 if spare < 3:
-                    self.refuse(z, data, ENOSPC, False)
+                    self.child_refusal(z, self.fixtures[self.NAME]["data"],
+                                       "_kos_xmem_code_view", spare, ENOSPC)
                 else:
                     self.load(z, self.NAME)
+                    self.assertEqual(len(self.live(z, 1)), 3)
+                self.assertEqual(len(self.live(z, 0)), VIEW_MAX)
 
 
 ENTER, LEAVE = 0x03, 0x04             # RST 28h: EXEC ENTER / LEAVE
@@ -1614,13 +3314,13 @@ class TestExecBoundaries(LoaderCase):
         z.rt_hz = 40000
         return z
 
-    def acts(self, z):
-        return self.kbytes(z, "_kos_acts", 4 * 16)
+    def acts(self, z, pid=None):
+        at = self.view_base(z, pid) + VIEW_SIZE * VIEW_MAX
+        return bytes(z.phys[at:at+48])
 
     def live_acts(self, z, pid):
-        pool = self.acts(z)
-        return [pool[i:i + 4] for i in range(0, 64, 4)
-                if pool[i] & 7 and pool[i + 1] == pid]
+        pool = self.acts(z, pid)
+        return [pool[i:i+3] for i in range(0, 48, 3) if pool[i] & 7]
 
     def enter(self, z, view):
         carry, a, cookie = self.vector(z, ENTER, view)
@@ -1632,7 +3332,35 @@ class TestExecBoundaries(LoaderCase):
         self.assertEqual(self.vector(z, LEAVE, cookie)[::2], (0, 0))
 
     def code_pages(self, z, view, width):
-        return tuple(self.record(z, view)[7:7 + width])
+        return tuple(self.record(z, view)[6:6 + width])
+
+    def test_timer_switch_with_code_data_and_active_handler(self):
+        z = self.boot()
+        pid = self.load(z, "zones.exe")
+        code = self.seg_info(z, 1)["view"]
+        obj = self.alloc(z, PAGE)
+        data = self.prepare(z, obj, 0, 3, 1)[0]
+        cookie = self.enter(z, code)
+        self.shows(z, OPEN, data, (13,))
+        self.poke(z, "_process_test_store_size", 0, 0, 0, 0)
+        child = TestScheduling.start_job(self, z)[0]
+        self.arm_event(z, pid)
+        self.take_irq(z)
+        self.run_to(z, ("p_event",))
+        self.set_regs(z, 41)
+        z.pc = self.sym("p_idle")
+        names = REGS + ("a", "f", "sp", "pc", "hl")
+        def snapshot():
+            return (tuple(getattr(z, n) for n in names), self.bank(z), self.acts(z),
+                    self.tops(z, pid), self.kbytes(z, "_kos_event_in_handler", 4))
+        before = snapshot()
+        start = z.nmi_count
+        self.assertEqual([TestScheduling.tick(self, z) for _ in range(6)],
+                         [pid, pid, child, child, child, pid])
+        self.assertEqual(snapshot(), before)
+        self.assertGreater(z.nmi_count, start)
+        self.event_return(z, ("p_idle",))
+        self.leave(z, cookie)
 
     def test_an_event_over_a_live_activation_and_view(self):
         """The interrupted code runs inside a CODE activation (zone 1)
@@ -1679,15 +3407,15 @@ class TestExecBoundaries(LoaderCase):
         self.refused(z, CLOSE, ours, EINVAL)            # not the handler's
         self.shows(z, OPEN, theirs, (13,))
         self.assertEqual(self.get(z, 0xA000, 0x40), pattern(2, 0x40))
-        self.assertEqual(self.acts(z)[(cookie >> 3 & 15) * 4:][:4],
-                         bytes([cookie & 7, pid, code, 0]))
+        self.assertEqual(self.acts(z)[(cookie >> 3 & 15) * 3:][:3],
+                         bytes([cookie & 7, code, 0]))
         self.assertEqual(z.sp, frame)
         self.assertEqual(self.event_return(z, ("p_event", "p_idle")),
                          self.sym("p_idle"))
         self.assert_preserved(z, regs)
         self.assertEqual((self.bank(z), self.tops(z, pid)), (bank, tops))
         self.assertEqual(self.live(z, pid)[theirs >> 3] & 0xC0, 0)
-        self.assertEqual(self.kbytes(z, "_kos_event_in_handler", 1, pid)[0],
+        self.assertEqual(self.kbytes(z, "_kos_event_in_handler", 1)[0],
                          0)
         self.assertEqual(self.get(z, 0xA000, 0x40), pattern(1, 0x40))
         self.shows(z, CLOSE, ours, (13,))
@@ -1712,13 +3440,15 @@ class TestExecBoundaries(LoaderCase):
         bank, tops = self.bank(z), self.tops(z, parent)
         records = self.live_acts(z, parent)
         self.assertEqual(len(records), 3)
-        self.assertEqual(records[2][3], first)          # below: zone 1's
+        self.assertEqual(records[2][2], first)          # below: zone 1's
         child = self.load(z, "zones.exe")
         self.assertEqual(self.tops(z, child), bytes(4))
         self.assertEqual(hardware(z)[8:15], tuple(self.image(z, child)[:7]))
+        self.refused(z, LEAVE, first, EINVAL)  # no local activation yet
         dead = [self.enter(z, self.seg_info(z, 1)["view"]),
                 self.enter(z, self.seg_info(z, 2)["view"])]
-        self.refused(z, LEAVE, first, EINVAL)           # the parent's
+        self.assertEqual(dead, [first, second])
+        self.assertEqual(self.live_acts(z, parent), records)
         self.exit(z, 0x6161)
         self.assertEqual(z.h << 8 | z.l, 0x6161)
         self.assertEqual(self.running(z), parent)
@@ -1770,7 +3500,7 @@ class TestExecBoundaries(LoaderCase):
         launch = self.sym("_kos_process_launch")
         trap = self.sym("kos_process_return_trap")
         resume = self.sym("_kos_process_resume")
-        resume_end = self.sym("_kos_process_continuation_size")
+        resume_end = self.sym("kos_process_resume_end")
 
         def start(z, phase):
             if phase == "exec":

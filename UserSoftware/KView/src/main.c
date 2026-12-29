@@ -520,7 +520,11 @@ static int sessions(int keys,int mouse)
         if (hide) return hide;
         /* Phase 3. No live activation crosses EXEC. Keep its outcome
          * independent of CWD restoration and never dispatch it again. */
-        error=prepare();
+        /* Keep the channel, release its notification claim for the
+         * child. The next desktop POINTER wait reclaims it on every
+         * return path, including a refused launch. */
+        error=mouse_notify(mouse,0);
+        if (!error) error=prepare();
         if (!error) {
             if (job.kind==APP_TILE) {
                 struct app_extent image;

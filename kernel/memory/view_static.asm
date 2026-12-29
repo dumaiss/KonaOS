@@ -506,5 +506,6 @@ sr_pinned_open::
 	.ds	1
 sr_runtime_end::
 sr_runtime_size == sr_runtime_end - sr_runtime_state
+_sr_home::
 sr_home::
 	.ds	4

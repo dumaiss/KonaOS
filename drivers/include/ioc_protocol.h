@@ -105,4 +105,14 @@
 #define IOC_HID_MOUSE_MOUNTED     0x01u
 #define IOC_HID_MOUSE_DECODED     0x02u
 
+/* Level 77: one mask byte, or mask, free key capacity and mouse-take.
+ * Reply to a service is pending sources, remaining keys, drops, then
+ * optional nine-byte mouse + releases, then translated bytes. Pending
+ * sources are inhibited at the controller until the host takes them. */
+#define IOC_HID_SERVICE_LEVEL 77u
+#define IOC_CMD_HID_SERVICE 0x13u
+#define IOC_RSP_HID_SERVICE 0x93u
+#define IOC_HID_KEYS 1u
+#define IOC_HID_POINTER 2u
+
 #endif /* KONAOS_IOC_PROTOCOL_H */

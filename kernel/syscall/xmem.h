@@ -37,8 +37,8 @@ struct xmem_object {
 	uint8_t zone;
 };
 
-/** Serialized object rows in manager DATA, including the system slot range. */
-extern struct xmem_object xmem_table[SR_OBJECT_MAX];
+/** Only system rows occupy permanent manager DATA. Logical indices start at 32. */
+extern struct xmem_object xmem_table[SR_OBJECT_MAX - SR_APPLICATION_OBJECTS];
 
 /** Borrow the fixed prepared descriptors from serialized management CODE. */
 struct kos_view *kos_system_views(void);
@@ -52,7 +52,7 @@ enum {
 	KOS_XMEM_MANAGER_DISPATCH,
 	KOS_XMEM_MANAGER_PROCESS_RELEASE,
 	KOS_XMEM_MANAGER_SEGMENT_ALLOC,
-	KOS_XMEM_MANAGER_CODE_VIEW,
+	KOS_XMEM_MANAGER_CODE_COMMIT,
 	KOS_XMEM_MANAGER_PERSONALITY_MAP,
 	KOS_XMEM_MANAGER_HANDLER_CLOSE,
 };
@@ -128,9 +128,9 @@ int kos_xmem_segment_alloc(uint8_t pid, uint8_t id, uint8_t kind,
 /**
  * Resolve owned CODE segment, validate declared CODE zone/width and obtain
  * free view. Build zone-width pages from segment followed by home backing;
- * publish pinned OPEN|CODE generation and return view id. Return
- * -EINVAL/-ENOSPC before publication on refusal. This is a persistent
- * descriptor pin, not an active CODE invocation or immediate DAT remap.
+ * reserve a closed generation and return view id. Return
+ * -EINVAL/-ENOSPC before publication on refusal. The live generation excludes
+ * reuse until commit marks it OPEN|CODE or process teardown clears it.
  */
 int kos_xmem_code_view(uint8_t pid, uint8_t id);
 
@@ -154,10 +154,9 @@ uint8_t kos_xmem_page(uint16_t handle, uint8_t page, uint8_t pid);
 void kos_personality_enter(uint16_t block);
 
 /**
- * Drop every live object owned by pid, leaving other pids untouched. Teardown
- * must first invalidate that pid views/activations and arrange that its
- * mapping is abandoned. No live-map restoration or provider/device close is
- * performed. A negative result requires terminal containment before PID sweep.
+ * Check all object custody, then invalidate views and activations before
+ * returning backing pages. The caller abandons the working map and handles
+ * provider cleanup. A negative result requires containment before PID sweep.
  */
 int kos_xmem_release_process(uint8_t pid);
 

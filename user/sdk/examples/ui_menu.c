@@ -38,7 +38,7 @@ int main(void)
         while (!rc) {
             event.key = ui_key_poll();
             if (event.key < 0) { rc = event.key; break; }
-            if (!event.key) { idle(); continue; }
+            if (!event.key) { rc = ui_key_wait(0); continue; }
             command = ui_menu_event(&menu, &event, 0);
             if (command < 0) rc = command;
             if (command == QUIT || (!command && event.key == KEY_ESC)) break;

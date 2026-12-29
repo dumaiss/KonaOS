@@ -148,6 +148,7 @@ OWNER_FILES = (
     "user/sdk/src/diaggate.asm",
     "user/sdk/src/args.c",
     "user/sdk/src/fs.c",
+    "user/sdk/src/fs_ns.c",
     "user/sdk/src/truncate.c",
     "user/sdk/src/exec.c",
     "user/sdk/src/console_io.c",

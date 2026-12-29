@@ -52,7 +52,7 @@ uint8_t vfs_phase(void);
  *   path view      four 128-byte slots, in this order:
  *                    slot 0  copy-in A     caller path (NUL-terminated)
  *                    slot 1  normalized A  canonical path
- *                    slot 2  copy-in B     rename target only
+ *                    slot 2  copy-in B     rename target or EXEC origin transfer
  *                    slot 3  normalized B  rename target only
  *   staging view   all 512 bytes; result assembly for the gate.
  *
@@ -187,8 +187,6 @@ struct vfs_open {
 	uint8_t kind;
 };
 
-/** Reset the channel cursor and the CWD pool at VFS initialization. */
-void vfs_channels_init(void);
 
 /**
  * Publish a channel row for pid naming (endpoint, object), with
@@ -230,7 +228,7 @@ int vfs_channel_release(struct ipc_chan_row *row, uint8_t preserve);
  * Free a row bind published moments ago whose exclusive acquisition the
  * endpoint refused: no provider call, nothing subscribed yet.
  */
-void vfs_channel_withdraw(uint8_t handle);
+void vfs_channel_withdraw(uint8_t pid, uint8_t handle);
 
 /**
  * Send KOS_OP_RELEASE for an opened object that no channel names (a bind or
@@ -245,18 +243,16 @@ void vfs_object_release(uint8_t endpoint, uint8_t object);
  * Write their handles (0 when absent) to
  * std[0] (output) and std[1] (input). The child's standard rows name the
  * parent's standard objects, or selected device publications for the kernel
- * launcher. Return 0 or -KOS_ENOSPC (CWD pool full). A repeat start keeps
- * the existing state and reports the existing standard handles.
+ * launcher. The caller holds PATH and leaves IN_B available. Return 0,
+ * -KOS_EINVAL for an invalid slot or the service admission error.
+ * Repeat starts refresh origin and preserve CWD and standard handles.
  */
 int vfs_process_start(uint8_t pid, uint8_t parent_pid, uint8_t *std,
 		      const char *origin);
 
-/** Copy the running process's origin to the checked EXEC_ORIGIN block. */
-int vfs_origin_query(uint16_t block);
-
 /**
  * Release every row pid owns (vfs_channel_release), its remaining event
- * rows and its CWD and origin slot.
+ * rows and its CWD. Lifecycle releases origin with the RT service visit.
  */
 void vfs_process_exit(uint8_t pid);
 

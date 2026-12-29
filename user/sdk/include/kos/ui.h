@@ -64,6 +64,11 @@ void ui_keys_begin(int handle);
  * key_pending, including possible loss of Escape on lookahead error. */
 int ui_key_poll(void);
 
+/** Suspend after an empty poll on the borrowed ui_keys_begin channel.
+ * Pass nonzero for the selected mouse as well, zero for keyboard alone.
+ * Poll again on zero and propagate negative errors as for kos_input_wait. */
+int ui_key_wait(uint8_t pointer);
+
 /** One caller-owned sample. Keyboard-only clients zero the other fields.
  * pressed includes collapsed clicks, released includes their up edge.
  * Coordinates retain single-pixel precision. Wheel is the signed delta. */
@@ -152,8 +157,9 @@ int ui_menu_event(struct ui_menu *m, const struct ui_event *event,
  * the session on input errors, which need not be safe to retry. */
 int ui_poll(struct mouse *m, struct ui_event *e);
 
-/** Same ownership and result as ui_poll. Idle between empty polls and
- * return only on an event or error. Requires a live timer for HALT pacing. */
+/** Same ownership and result as ui_poll. Suspend between empty polls on
+ * keyboard and mouse readiness as for kos_wait_pointer. Return on an event or error. Requires
+ * enabled IRQs, a live timer and foreground context. */
 int ui_wait(struct mouse *m, struct ui_event *e);
 
 /** Confine one event to a modal default button after menu closure.

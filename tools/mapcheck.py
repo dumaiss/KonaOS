@@ -140,23 +140,6 @@ def check_symbol_exclusions(symbols, production=False, *, located_drivers=()):
                     % (what, name, addr))
 
 
-# The asm-sized tables of kernel/memory/{mapping,view_ops}.asm against
-# the C constants that size their users: (first symbol, end symbol,
-# header, constant, bytes per row).
-SYSTEM_TABLES = (
-    ("_kos_dat_images", "_kos_dat_images_end", "kernel/include/process.h",
-     "PROCESS_TABLE_SIZE", 8),
-    ("kos_dat_gate_shadow", "kos_dat_gate_shadow_end", "abi/kos/process.h",
-     "KOS_EXEC_MAX_DEPTH", 12),
-    ("_kos_views", "_kos_views_end", "kernel/memory/view.h",
-     "KOS_VIEW_MAX", 13),
-    ("_kos_zone_state", "_kos_zone_state_end", "kernel/include/process.h",
-     "PROCESS_TABLE_SIZE", 8),
-    ("_kos_acts", "_kos_acts_end", "kernel/memory/view.h",
-     "KOS_ACT_MAX", 4),
-)
-
-
 def c_constant(path, name):
     """Return first simple #define name integer from path, stripping u/U suffix.
 
@@ -209,7 +192,7 @@ def stack_ranges(symbols):
 # not change banks and are deliberately outside this list.
 SYSTEM_COMMON_ENTRIES = (
     "kos_syscall_entry", "kos_dat_restore", "kos_dat_load_working",
-    "kos_dat_enter", "kos_dat_gate_suspend", "kos_dat_gate_resume",
+    "kos_dat_enter", "kos_dat_gate_close", "_kos_process_launch", "_kos_process_resume",
     "kos_view_entry", "kos_map_back",
 )
 
@@ -286,11 +269,19 @@ def check_reservations(areas, symbols, values, irq):
 
 def check_table_sizes(symbols, root):
     """Reconcile the linked application DAT, view and activation table widths."""
-    for first, end, header, constant, row in SYSTEM_TABLES:
-        if first not in symbols or end not in symbols:
-            raise MapError("map has no %s/%s" % (first, end))
-        want = c_constant(os.path.join(root, header), constant) * row
-        have = symbols[end] - symbols[first]
-        if have != want:
-            raise MapError("%s is %d bytes; %s %s gives %d"
-                           % (first, have, header, constant, want))
+    for first, end in (("_kos_gate_abi", "kos_gate_stack_top"),
+                       ("_process_home", "_process_home_end")):
+        if first not in symbols or end not in symbols or symbols[end] - symbols[first] != 8:
+            raise MapError("%s must cover eight ABI bytes" % first)
+    for name in ("_kos_views", "_kos_acts", "_ipc_chan"):
+        if name in symbols:
+            raise MapError("obsolete global application pool " + name)
+    for name in ("_kos_view_page", "_ipc_refs_page"):
+        if name not in symbols:
+            raise MapError("missing movable resource page " + name)
+    header = os.path.join(root, "kernel/memory/view_layout.h")
+    width = lambda key: c_constant(header, key)
+    if (width("SR_PROCESSES") * 256 != 8192 or
+            width("SR_APPLICATION_VIEWS") * width("LOCAL_VIEW_SIZE") +
+            width("SR_APPLICATION_ACTIVATIONS") * width("LOCAL_ACT_SIZE") != 240):
+        raise MapError("application view and activation slices must fit one page")

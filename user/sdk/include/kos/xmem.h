@@ -10,6 +10,9 @@
 #include "kos/xmem.h"
 
 /**
+ * A process has 32 local slots for runtime objects, segments and acquired
+ * publications. Names provide access across processes. Equal numeric handles
+ * resolve independently in each process.
  * Allocate undefined-content process-owned object using shared scratch; size
  * counts bytes or8KiB units under UNITS. Return positive handle or negative
  * errno; EINVAL bad zero/flags, ENOSPC exhausted size/pages/table. Caller
@@ -19,9 +22,9 @@
 int xalloc(unsigned int size, unsigned int flags);
 
 /**
- * Release owned runtime object; return0 or negative EINVAL for
- * stale/foreign/segment handle, EBUSY while any referring view is open. EBUSY
- * preserves object/descriptors. Success invalidates closed prepared views
+ * Release owned runtime object. Return 0 or negative EINVAL for
+ * invalid/stale/segment handle, EBUSY while any referring view is open. EBUSY
+ * preserves ownership, acquisitions and descriptors. Success invalidates closed prepared views
  * before freeing pages; generations wrap, no permanent uniqueness guarantee.
  * On a handle from xopen, release one acquisition. EBUSY then applies only to
  * the caller's last one. Freeing a published source removes its name, while
@@ -76,19 +79,21 @@ int xinfo(unsigned int handle, struct kos_xmem_info *out);
  *
  * Return 0 or a negative errno: EINVAL for a bad name or source, EEXIST when
  * the name is in use, EBUSY when the source already has a publication or a
- * withdrawn one has not drained, ENOSPC when no room is left. There are eight
- * names, and each publication uses two of the 32 object rows, counting the
- * source. This call, xopen and xwithdraw give EBUSY in an event handler.
+ * withdrawn one has not drained, ENOSPC when no room is left. There are 16
+ * publication slots. Publishing uses only the source object. This call, xopen and xwithdraw give EBUSY in an event handler.
  */
 int xpublish(const char *name, unsigned int source);
 /**
  * Acquire the page published under a name. Return a positive handle or a
  * negative errno: ENOENT for no such name, EINVAL for a bad one, ENOSPC after
- * 255 acquisitions, EBUSY in an event handler. The handle works with xread,
+ * 255 acquisitions or when the first open lacks a local object slot or
+ * storage, EBUSY in an event handler. The handle works with xread,
  * xwrite, xinfo and xview. It cannot be published or used by personality.
  * It belongs to this process and is not inherited by a child, which opens the
- * name itself. Every xopen of one publication returns the same handle and
- * needs its own xfree. Exit releases what remains.
+ * name itself. While the caller holds an acquisition, repeated opens of
+ * that publication return its live handle. Each successful open requires
+ * one successful xfree. A failed release consumes no acquisition. After
+ * final release discard the handle. Exit releases what remains.
  */
 int xopen(const char *name);
 /**

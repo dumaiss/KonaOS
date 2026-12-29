@@ -29,12 +29,11 @@
  */
 #define KOS_SYSCALL_GETINFO       0x04u
 /**
- * RST30 selector for exec; syscall input/output blocks and
+ * RST30 selector for asynchronous child start; syscall input/output blocks and
  * carry/primary-result rules are documented in this header. This is the current selector; it allocates no storage.
  */
-#define KOS_SYSCALL_EXEC          0x05u
-/** Execute the native image inside a checked byte extent of one source file. */
-#define KOS_SYSCALL_EXEC_EXTENT   0x14u
+#define KOS_SYSCALL_START         0x05u
+#define KOS_SYSCALL_WAIT          0x16u
 /** Copy the running process’s canonical executable source path. */
 #define KOS_SYSCALL_EXEC_ORIGIN   0x15u
 /**
@@ -69,7 +68,7 @@
 
 /**
  * Two-byte low-window exit status. Termination releases child resources and
- * resumes parent; malformed exit block synthesizes EFAULT. Block does not
+ * reports completion. A malformed exit block gives EFAULT. Block does not
  * survive process lifetime. SDCC layout is packed without inserted
  * field padding; multibyte fields are little-endian. Size/offset assertions pin layout where present. This record owns no allocation.
  */
@@ -80,8 +79,8 @@ struct kos_exit_args {
 /**
  * Eight-byte low-window borrowed path/length and raw tail/length. Tail0
  * ignores pointer, otherwise at most 123 bytes; path is 1..127 bytes. Kernel validates
- * geometry, prepares child and resumes parent synchronously after exit; no
- * child handle ownership in this record. SDCC layout is packed without
+ * geometry before reserving a slot. START returns an identity for WAIT.
+ * SDCC layout is packed without
  * inserted field padding; multibyte fields are little-endian. Size/offset assertions pin layout where present. This record owns no allocation.
  */
 struct kos_exec_args {
@@ -91,18 +90,27 @@ struct kos_exec_args {
 	uint16_t args_length; /* 0..KOS_STARTUP_TAIL_MAX                     */
 };
 
-/**
- * Sixteen-byte EXEC_EXTENT request. The first eight bytes use the EXEC path
- * and tail layout. Base and length select a positive byte range in the open
- * source with exclusive end <= 7FFFFFFFh. All words are little-endian.
- * Carry and the complete child status follow EXEC.
- */
-struct kos_exec_extent_args {
-	struct kos_exec_args exec;
-	uint32_t base;
-	uint32_t length;
+/** START returns a wait block in place of the input. The flags select
+ * level, standard routes, exclusivity and optional bounded loading. With
+ * KOS_START_EXTENT, [base, base+length) must be a positive range ending
+ * at or below 7FFFFFFFh in the opened source. Otherwise ignore both fields.
+ * Output and input handles are read only for KOS_START_HANDLES. The
+ * optional extent pointer borrows eight bytes in the actual caller map. */
+struct kos_start_extent {
+	uint32_t base, length;
 };
-
+struct kos_start_args {
+	struct kos_exec_args exec;
+	uint8_t flags, output, input;
+	uint16_t extent;
+};
+/** The operation selects a child token or a durable observed sequence.
+ * A completed child returns all 16 status bits in HL. A late load failure
+ * consumes the same identity once with carry set, A=KOS_ELOAD and HL=0. */
+struct kos_wait_args {
+	struct kos_pid id;
+	uint8_t operation;
+};
 /**
  * Four-byte EXEC_ORIGIN request. Borrow the writable buffer in the current
  * working mapping. Capacity includes the terminating NUL. With carry clear,
@@ -148,10 +156,11 @@ _Static_assert(sizeof(struct kos_exit_args) == 2,
 	       "exit argument block must be 2 packed bytes");
 _Static_assert(sizeof(struct kos_exec_args) == 8,
 	       "exec argument block must be 8 packed bytes");
-_Static_assert(sizeof(struct kos_exec_extent_args) == 16 &&
-	       __builtin_offsetof(struct kos_exec_extent_args, base) == 8 &&
-	       __builtin_offsetof(struct kos_exec_extent_args, length) == 12,
-	       "extent follows the unmodified eight-byte EXEC prefix");
+_Static_assert(sizeof(struct kos_start_args) == 13 &&
+	       __builtin_offsetof(struct kos_start_args, extent) == 11 &&
+	       sizeof(struct kos_start_extent) == 8,
+	       "START extent follows flags and routes");
+_Static_assert(sizeof(struct kos_wait_args) == 6, "WAIT token and operation");
 _Static_assert(sizeof(struct kos_exec_origin_args) == 4,
 	       "origin argument block must be four packed bytes");
 _Static_assert(sizeof(struct kos_notify_args) == 6,

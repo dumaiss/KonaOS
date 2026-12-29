@@ -60,6 +60,9 @@ endef
 $(eval $(call snd_program,snd-notes,snd))
 $(eval $(call snd_program,snd-ztr-file,snd))
 $(eval $(call snd_program,snd-ztr-kres,snd:kres))
+# Keep catalog helpers beside kres_read in the work overlay. Automatic
+# permanent fill can otherwise consume the example's 512-byte reserve.
+snd-ztr-kres_PINS += libkres.lib(kres_entry.rel)=work
 $(eval $(call snd_program,snd-zvg,snd))
 all: snd-notes snd-ztr-file snd-ztr-kres snd-zvg
 

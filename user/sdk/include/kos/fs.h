@@ -23,16 +23,19 @@ int open(const char *path, unsigned char flags);
  */
 int close(unsigned int handle);
 /**
- * Require a nonnull buffer and a length of 1..4096, else -KOS_EINVAL.
- * Narrow handle to 8 bits and send FILE READ with the buffer as the request's OUT buffer. Return the bytes read
- * (0 at end of file, fewer than length on a short read) or a negative
- * error; the caller owns the buffer for the synchronous call.
+ * Read 1..4096 bytes into the caller's buffer. The entire span must be
+ * within 0100h..DFFFh or the call fails with -KOS_EINVAL before transfer.
+ * The handle narrows to eight bits. FILE requests use at most 512 bytes
+ * each, so peers can run between requests. Keep the buffer, mapping and
+ * handle valid until return. Stop at a short count, EOF or error. Return
+ * bytes read, zero at initial EOF, or a negative initial error.
  */
 int read(unsigned int handle, void *buffer, unsigned int length);
 /**
- * Require a nonnull buffer and a length of 1..4096, else -KOS_EINVAL.
- * Narrow handle to 8 bits and send FILE WRITE with the buffer as the request's IN buffer. Return the bytes written
- * (fewer than length on a short write) or a negative error.
+ * Write 1..4096 bytes with the same span, handle and lifetime rules as
+ * read(). FILE requests use at most 512 bytes each. Return progress up to
+ * the first short count or error, or a negative error if none succeeded.
+ * Completed writes remain visible. The entire operation is not atomic.
  */
 int write(unsigned int handle, const void *buffer, unsigned int length);
 

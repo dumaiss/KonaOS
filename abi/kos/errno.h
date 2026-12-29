@@ -44,8 +44,13 @@
 #define KOS_EXDEV     0x16 /* cross-filesystem operation          */
 #define KOS_EMFILE    0x17 /* descriptor/handle table exhausted   */
 
-/* SYS_EXEC of a program built for another CPU board (the EXE header's
+/* START of a program built for another CPU board (the EXE header's
  * board field, docs/exe-format.md). */
 #define KOS_EBOARD    0x18 /* program built for another board     */
+
+#define KOS_EHELD     0x19 /* exclusive parent must wait before this child can run */
+#define KOS_EABI      0x1A /* incompatible EXE ABI, rebuild with the matching SDK */
+
+#define KOS_ELOAD     0x1B /* WAIT consumed a child that failed before entry */
 
 #endif /* KOS_ERRNO_H */

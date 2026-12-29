@@ -6,6 +6,39 @@
 char shell_path[SHELL_PATH_MAX][KOS_PATH_MAX];
 unsigned char shell_path_count;
 
+static uint8_t background, launch_flags;
+static struct kos_pid jobs[KOS_PROCESS_SLOTS];
+static uint8_t job_count;
+
+/** Collect completed children once, preserving running job identities. */
+uint8_t shell_jobs(uint8_t *reported)
+{
+	uint8_t i = 0, active = 0;
+	uint16_t status;
+	if (reported) *reported = 0;
+	while (i < job_count) {
+		int rc = kos_wait(&jobs[i], 1, &status);
+		/* A held job has never run. Only a blocking wait can admit
+		 * it. Allow exclusive shell exit to discard it safely. */
+		if (rc == -KOS_EAGAIN) { ++active; ++i; }
+		else if (rc == -KOS_EHELD) ++i;
+		else {
+			if (!rc || rc == -KOS_ELOAD) {
+				/* Leave the edit line once for the entire batch. */
+				if (reported && !*reported) {
+					console_write("\r\n", 2u);
+					*reported = 1;
+				}
+				if (rc) printf("[job %u load failed]\r\n", (unsigned)jobs[i].slot);
+				else printf("[job %u exit %u]\r\n", (unsigned)jobs[i].slot, status);
+			}
+			--job_count;
+			jobs[i] = jobs[job_count];
+		}
+	}
+	return active;
+}
+
 static char lookup_tail[KOS_STARTUP_TAIL_MAX + 1u];
 
 void shell_path_default(void)
@@ -64,6 +97,10 @@ const char *shell_strerror(int code)
 		return "too many open";
 	case KRES_E_BAD:
 		return "invalid APP";
+	case KOS_ELOAD:
+		return "program load failed";
+	case KOS_EABI:
+		return "incompatible EXE ABI";
 	case KOS_EBOARD:
 		return "built for another board";
 	default:
@@ -129,13 +166,25 @@ static uint8_t lookup_absent(int rc)
 
 /**
  * Resolve APP before acquiring console custody. A selected container's
- * EXEC result is final, even when its reopen reports an absent file.
+ * launch result is final, even when its reopen reports an absent file.
  */
 static int lookup_run(const char *path, int *status, uint8_t app, uint8_t *absent)
 {
 	int rc;
 
-	if (app) {
+	*absent = 0;
+	/* Each attempted START consumes the SDK option, including an
+	 * absent candidate. Reapply the command's policy on every try. */
+	if (!background) kos_next_launch = launch_flags;
+	if (background) {
+		if (app) return -KOS_ENOTSUP;
+		if (job_count >= KOS_PROCESS_SLOTS) return -KOS_ENOSPC;
+		rc = kos_start(path, lookup_tail, KOS_START_BACKGROUND, 0, 0, &jobs[job_count]);
+		if (!rc) {
+			printf("[job %u]\r\n", (unsigned)jobs[job_count].slot);
+			++job_count;
+		}
+	} else if (app) {
 		struct app_extent image;
 
 		rc = app_resolve(path, &image);
@@ -159,7 +208,16 @@ static int lookup_run(const char *path, int *status, uint8_t app, uint8_t *absen
  */
 int shell_run_command(int argc, char **argv)
 {
-	const char *name = argv[0];
+	const char *name;
+	launch_flags = kos_next_launch;
+	background = !strcmp(argv[0], "bg");
+	if (background && launch_flags) return KOS_EINVAL;
+	if (background) {
+		if (argc < 2) return KOS_EINVAL;
+		--argc;
+		++argv;
+	}
+	name = argv[0];
 	char candidate[KOS_PATH_MAX];
 	uint8_t path, absent;
 	uint8_t suffix = lookup_suffix(name);
@@ -189,6 +247,7 @@ int shell_run_command(int argc, char **argv)
 		memcpy(candidate + length, ".exe", 5);
 		launch = lookup_run(candidate, &status, 0u, &absent);
 		if (!absent) return lookup_report(name, launch, status);
+		if (background) continue;
 		memcpy(candidate + length, ".app", 5);
 		launch = lookup_run(candidate, &status, 1u, &absent);
 		if (!absent) return lookup_report(name, launch, status);

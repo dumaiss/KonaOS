@@ -132,6 +132,7 @@
 #define KHID_OP_POLL      1u
 #define KHID_OP_GETC      2u
 #define KHID_OP_READY     3u
+#define KHID_OP_HINT      4u /* buffered byte or usable doorbell, no fetch */
 
 /* --- mouse (class KOS_CLASS_MOUSE, type KOS_TYPE_MOUSE) -----------------
  *
@@ -149,13 +150,18 @@
  *                         bytes 3-4 dx, 5-6 dy (+dy is down), 7-8 wheel:
  *                                   signed 16-bit little-endian motion
  *                                   since the last read
- *                       or a negative error (-KOS_EIO for a malformed
- *                       controller reply).  A controller that does not
+ *                       or a negative error. A malformed legacy reply gives
+ *                       -KOS_EIO. A failed service may instead yield
+ *                       an empty report. A controller that does not
  *                       serve the mouse, a down link, and the backoff
  *                       after a transport failure answer 0 with an
  *                       all-zero report.
  */
+/* READ_EDGES keeps the nine-byte OUT buffer and returns the coalesced
+ * released-button bits in the nonnegative result. Old firmware returns
+ * zero. Other users cannot consume a claimed mouse (EBUSY). */
 #define KMOUSE_OP_READ     0u
+#define KMOUSE_OP_READ_EDGES 1u
 #define KMOUSE_REPORT_LEN  9u
 #define KMOUSE_FLAG_MOUNTED 0x01u /* a second HID interface is mounted   */
 #define KMOUSE_FLAG_DECODED 0x02u /* its reports decode as the mouse     */
@@ -304,6 +310,10 @@
  * DATA length, DE/HL words) and data in the request's buffer (IY).  A
  * provider caller without a buffer may instead name a driver-domain block
  * at HL (the direct form, below).
+ *
+ *   Applications cannot send 13h through COMMAND or COMMAND_READ.
+ *   Both IOC publications refuse it with EINVAL and refuse a raw 12h
+ *   with EBUSY during a live mouse claim.
  *
  *   KIOC_OP_COMMAND     (0)  E = request type, D = request DATA length
  *                            (0..24); the DATA is the IN buffer's first D

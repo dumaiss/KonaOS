@@ -79,13 +79,13 @@ A RENAME from `/fs` to a name outside `/fs` is `EXDEV` before any provider runs.
 
 ## Process handles and CWD
 
-A single table of **24 channel rows serves the whole system** (`IPC_CH_ROWS` in [the channel-call layout](../kernel/ipc/ipc_layout.h)). Each row holds a tag, an owner, an endpoint with the exclusive flag, and an object. A handle is the row's tag: a generation from 1 to 7 in bits 5–7 above the row number, so no handle is below 20h and 0 never names a channel. Bind takes the first free row at or after an allocation cursor, moves the cursor past it and gives the tag the next generation, so a released and rebound row returns a different handle and the stale one is refused. A free row has owner FFh and keeps its tag.
+Each process owns **16 channel rows** (`IPC_CH_ROWS` in [the channel-call layout](../kernel/ipc/ipc_layout.h)). Each row holds a tag, an owner, an endpoint with the exclusive flag and an object. The tag combines a generation from 1 to 7 in bits 5–7 with a row number from 0 to 15. Values below 20h never identify channels. Bind searches from the local allocation cursor and advances the chosen row's generation. A free row has owner FFh and keeps its tag. Equal tags in different processes resolve independently.
 
-There is no per-process quota: one process can occupy all 24 rows, but standard channels and suspended parents' channels draw from the same pool. With one process holding its two standard channels, 22 rows remain for ordinary binds. BIND reports `EMFILE` when the pool is exhausted.
+With two standard channels, 14 local rows remain for other binds. BIND reports `EMFILE` when that process runs out. Suspended parents keep their own rows. A separate 8 KiB page provides a 16-bit word for every combination of 16 endpoints and 256 object numbers. Its low bits count live rows including loans, up to 512. Bit 15 records an exclusive holder. Binding and release update this word directly. Ordinary calls resolve the local row without updating the count. The mouse claim compares both the process and the tag.
 
 The standard channels are created at launch and reported in the startup block (`KOS_STARTUP_STDOUT` and `KOS_STARTUP_STDIN` in [process.h](../abi/kos/process.h)); a zero byte means the channel is absent. The kernel's first process gets rows naming the `/console` publication's endpoint and object. Each child gets independent ordinary rows for its parent's live standard objects. Unbinding a standard row clears both the current startup slot and its inheritance reference. A closed slot stays absent in descendants even if another binding reuses the same tag. Applications must discard their own saved handles on close because generations repeat. Standard rows do not acquire the device. If the publication is missing or the pool fills, startup continues with absent standard channels.
 
-CWD has one canonical-path slot for each execution-depth owner, with four slots under `KOS_EXEC_MAX_DEPTH` in [process.h](../abi/kos/process.h). A child receives a copied CWD and its standard channels, not inherited FILE cursors or arbitrary parent handles. See [channel startup](../kernel/vfs/handles.c) and [From shell to child and back](architecture.md#5-from-shell-to-child-and-back).
+VFS indexes 32 namespace slices by [process slot](../kernel/include/process.h). Each contains a 128-byte CWD and 128-byte origin. An empty CWD marks an unused row. The kernel and absent slots resolve against root. Ordinary child launch copies the directory. [Channel startup](../kernel/vfs/handles.c) separately chooses absent, foreground or explicitly redirected standard handles.
 
 ### Resolving a relative name
 
@@ -106,11 +106,11 @@ Completion also has provider-specific limits. Recovery enumeration treats a fail
 
 ### Current directories and synchronous children
 
-A file-launched process inherits its CWD and receives a separate, immutable canonical origin. The VFS copies the resolved absolute source path into the child's owner slot during preparation. A later CWD change affects relative lookups and leaves the origin intact. `EXEC_ORIGIN` copies that path into caller storage for reopening. Rollback and exit retire the slot. The path does not hold the source open. Normal open and format checks apply to missing or replaced media, including the possibility of a compatible file replacing the source at the same path.
+A file-launched process inherits its CWD and receives a separate, immutable canonical origin. Before changing windows, VFS stages the resolved path in fixed PATH input B. [Services](../kernel/syscall/process_state.c) copies it into one of 32 128-byte origin rows indexed by slot. A start without a source clears that row. A repeated internal start refreshes the origin and retains the existing CWD and standard handles. A refused services visit changes none of them. A later CWD change affects relative lookups and leaves the origin intact. `EXEC_ORIGIN` copies that path into caller storage for reopening. Rollback and exit retire the slot. The path does not hold the source open. Normal open and format checks apply to missing or replaced media, including the possibility of a compatible file replacing the source at the same path.
 
 The CWD is process state rather than mutable global state of the external filesystem. A relative path is normalized against that state before selecting a root provider. The namespace can therefore represent a recovery or device directory as well as an external one.
 
-When the shell starts a child, the child begins with a copy of the shell's location. The child may change its CWD without changing the shell's saved location. It does not receive the shell's open files or device claims by virtue of having the same directory. The two computations are suspended and restored according to execution, and their bindings belong to their respective owners. Fresh standard console handles, when available, provide ordinary input/output for the new process.
+Changing a child's CWD leaves its parent's directory intact. A foreground start gives the child fresh tags for available standard objects, temporarily disabling use of the lender's tags. An explicit redirection accepts compatible, independently bound, non-exclusive objects. A duplicate tag for the same foreground object is refused. During a loan the parent's row carries temporary owner 40h plus borrower slot, retaining its last-user reference. Rollback or borrower exit restores custody. Lender exit releases its own loaned rows. Other file cursors and device claims remain with their owner.
 
 ## From bind to exit
 
@@ -147,7 +147,7 @@ Path normalization and provider mediation require temporary memory. A provider c
 
 The [workspace](../kernel/vfs/workspace.c) is one 512-byte buffer: four 128-byte path slots alias the same bytes used for data staging. Callers must finish using temporary pointers before another operation reuses those bytes. A persistent binding records provider identity in the channel table instead.
 
-Serialization is a control-flow requirement, **not a blocking workspace lock**. Ordinary calls run synchronously, and a suspended parent does not run VFS calls alongside its child. Separate CWD slots preserve process state; they do not provide separate scratch buffers. A provider callback must not re-enter the router while an outer operation still depends on that workspace: the nested call can overwrite live data rather than wait. Driver dependency calls have their own [dispatch restrictions](devices.md#restrictions-during-dispatch), which do not grant router reentrancy.
+Serialization is a control-flow requirement, **not a blocking workspace lock**. Ordinary calls run synchronously, and dispatch cannot change process during a VFS operation. Separate CWD slots preserve process state; they do not provide separate scratch buffers. A provider callback must not re-enter the router while an outer operation still depends on that workspace: the nested call can overwrite live data rather than wait. Driver dependency calls have their own [dispatch restrictions](devices.md#restrictions-during-dispatch), which do not grant router reentrancy.
 
 The optional `KOS_VFS_WS_GUARD` diagnostic panics on overlapping PATH and DATA views. It is disabled by default, allows same-view entry, and is neither a lock nor a complete reentrancy check. Callers must respect workspace lifetimes in either build.
 
@@ -175,7 +175,7 @@ Path and arithmetic limits are concrete:
 
 ## Finite tables and workspace
 
-Channel rows, endpoint rows, CWD slots, publications and workspace are finite independent resources. The channel pool has 24 global rows, the endpoint table 16 rows and CWD four owner slots. The publication registry has 16 global rows (`VFS_NS_PUB_MAX`), shared by device publications and grouping nodes; publishing objects does not allocate a separate registry per process. These limits are defined in [vfs.h](../kernel/vfs/vfs.h).
+Channel rows, endpoint rows, CWD slots, publications and workspace are finite independent resources. Each process has 16 channel rows, the endpoint table 16 rows and CWD 32 owner slots. The publication registry has 16 global rows (`VFS_NS_PUB_MAX`), shared by device publications and grouping nodes; publishing objects does not allocate a separate registry per process. These limits are defined in [vfs.h](../kernel/vfs/vfs.h).
 
 A channel call's buffer is at most 4096 bytes; application stream libraries split larger operations. Callers can use successive synchronous operations once the previous operation has finished with shared scratch memory. Nested router calls must follow the [workspace lifetime rules](#why-the-router-needs-fixed-workspace); there is no queue or lock that makes them safe automatically.
 

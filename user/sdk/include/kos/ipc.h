@@ -95,6 +95,8 @@ int bind(const char *path, unsigned int flags, unsigned char *type);
  * Operate on an owned live channel without resolving a path. Serialized,
  * uses the low BIND scratch. Invalid tags, kinds or operations give -EINVAL.
  * KOS_CHANNEL_TYPE returns a KOS_TYPE_* value without provider traffic.
+ * KOS_MOUSE_NOTIFY_ON and KOS_MOUSE_NOTIFY_OFF select or drop one
+ * ordinary mouse tag. See mouse_notify for ownership and errors.
  * KOS_VIDEO_GUARD takes an ordinary VIDEO row and returns an unpublished
  * lifetime tag for unbind or exit. Duplicate gives -EBUSY, full table
  * -EMFILE. It grants neither drawing nor event rights.

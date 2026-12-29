@@ -158,21 +158,17 @@ class TestEventContract(unittest.TestCase):
     def test_the_event_table_matches_the_nucleus_view(self):
         env = parse_c_header(EVENT_H)
         self.assertEqual(evaluate(env["KOS_EVENT_MAX"], env), 4)
-        self.assertEqual(evaluate(env["KOS_EVENT_ROW_SIZE"], env), 12)
-        self.assertEqual(evaluate(env["KOS_EVENT_IN_HANDLER_SIZE"], env), 7)
+        self.assertEqual(evaluate(env["KOS_EVENT_ROW_SIZE"], env), 6)
         asm = asm_constants(EVENT_ASM, (
-            "EVENT_MAX", "EVENT_ROW", "EVENT_SLOTS", "EVENT_OFF_BANK",
-            "EVENT_OFF_PENDING", "EVENT_OFF_TRAMPOLINE",
-            "EVENT_OFF_HANDLER", "EVENT_FRAME_SIZE"))
+            "EVENT_MAX", "EVENT_ROW", "EVENT_OFF_HANDLE",
+            "EVENT_OFF_PENDING", "EVENT_FRAME_SIZE"))
         self.assertEqual(asm["EVENT_MAX"], 4)
-        self.assertEqual(asm["EVENT_ROW"], 12)
-        self.assertEqual(asm["EVENT_SLOTS"], 7)
-        # The row carries the owner's bank at +1, the counters at +2, and
-        # the trampoline and handler the nucleus hands over through it.
-        self.assertEqual(asm["EVENT_OFF_BANK"], 1)
+        self.assertEqual(asm["EVENT_ROW"], 6)
+        self.assertEqual(asm["EVENT_OFF_HANDLE"], 1)
         self.assertEqual(asm["EVENT_OFF_PENDING"], 2)
-        self.assertEqual(asm["EVENT_OFF_TRAMPOLINE"], 6)
-        self.assertEqual(asm["EVENT_OFF_HANDLER"], 8)
+        self.assertEqual(evaluate(env["KOS_EVENT_OFF_MISSED"], env), 4)
+        self.assertIn("PROCESS(pid).bindings", read(EVENT_H))
+        self.assertIn("PROC_BINDINGS", read(EVENT_ASM))
 
     def test_the_frame_is_the_layout_the_unwind_pops(self):
         sizes = re.findall(r"^EVENT_FRAME_SIZE = (\d+)",
@@ -192,7 +188,7 @@ class TestEventContract(unittest.TestCase):
             "_kos_event_syscall_exit::", 1)[1]
         self.assertEqual(re.findall(r"^\tpush\t(\w+)", body, re.MULTILINE),
                          ["af", "bc", "de", "hl", "ix", "iy",
-                          "af", "bc", "de", "hl", "hl"])
+                          "af", "bc", "de", "hl"])
         self.assertIn("\tpop\thl\n", body)
 
         # The IRQ path instead completes the same layout with the pair the
@@ -283,80 +279,45 @@ class TestEventRules(unittest.TestCase):
         names, with pending events and no handler of that process active."""
         if context == 0:
             return None
-        bank = context
         for index, row in enumerate(rows):
-            if row["owner"] == 0 or row["bank"] != bank:
+            if row["owner"] != context or handler.get(context, 0):
                 continue
-            if handler.get(row["owner"], 0) != 0:
-                continue
-            if pending.get(row["owner"], 0) == 0:
-                continue
-            return index
+            if pending.get(context, 0):
+                return index
         return None
 
-    def post(self, row, contexts):
-        """`kos_event_post_context` + `kos_event_post`: an event is pending
-        exactly while the post runs for the subscriber's own process -
-        inside its own code (the interrupted page identity names it) or inside one
-        of its syscalls (the gate's saved page identity does)."""
-        irq, gate = contexts
-        if irq != 0:
-            bank = irq
-        else:
-            bank = gate
-        if row["bank"] == bank:
-            row["pending"] += 1
-        else:
-            row["missed"] += 1
+    def post(self, row, owner):
+        """An encoded active owner spans its program, gate and IPC calls."""
+        if row["owner"]:
+            key = "pending" if row["owner"] == owner else "missed"
+            row[key] = min(row[key] + 1, 0xffff)
 
     def test_the_delivery_rules(self):
-        rows = [{"owner": 1, "bank": 0x50}]
-        handler = {}
-        pending = {1: 1}
+        for owner in (1, 32):
+            rows = [{"owner": owner}]
+            pending = {owner: 1}
+            self.assertEqual(self.deliverable(rows, owner, {}, pending), 0)
+            self.assertIsNone(self.deliverable(rows, self.OS, {}, pending))
+            self.assertIsNone(self.deliverable(rows, owner, {owner: 1}, pending))
+            self.assertIsNone(self.deliverable(rows, 2, {}, pending))
+            self.assertIsNone(self.deliverable(rows, owner, {}, {}))
+            rows[0]["owner"] = 0
+            self.assertIsNone(self.deliverable(rows, owner, {}, pending))
 
-        # Its own code running: delivered.
-        self.assertEqual(self.deliverable(rows, 0x50, handler, pending), 0)
-        # The nucleus is running (a syscall of its own, an IPC, a driver
-        # body): nothing yet - that is the "held" row.
-        self.assertIsNone(self.deliverable(rows, self.OS, handler,
-                                           pending))
-        # Inside its own handler: never nested.
-        handler[1] = 1
-        self.assertIsNone(self.deliverable(rows, 0x50, handler, pending))
-        handler[1] = 0
-        # A child running: its bank is not the subscriber's.
-        self.assertIsNone(self.deliverable(rows, 0x51, handler, pending))
-        # Nothing pending.
-        self.assertIsNone(self.deliverable(rows, 0x50, handler, {}))
-        # Exited or unbound: the row is free.
-        rows[0]["owner"] = 0
-        self.assertIsNone(self.deliverable(rows, 0x50, handler, pending))
+    def test_pending_against_missed_uses_encoded_owner(self):
+        row = {"owner": 1, "pending": 0, "missed": 0}
+        for owner in (1, 32, 0, 1, 0):
+            self.post(row, owner)
+        self.assertEqual((row["pending"], row["missed"]), (2, 3))
+        row["owner"] = 0
+        self.post(row, 0)
+        self.assertEqual((row["pending"], row["missed"]), (2, 3))
 
-    def test_pending_against_missed_is_the_posted_bank(self):
-        row = {"owner": 1, "bank": 0x50, "pending": 0, "missed": 0}
-        # The owner's own code interrupted: pending, and counted.
-        self.post(row, (0x50, 0x00))
-        # A child (page 51h), another process, or the nucleus: missed.
-        self.post(row, (0x51, 0x00))
-        self.post(row, (self.OS, 0x00))
-        # The owner is inside a syscall or an IPC call: the gate's saved
-        # context names it, so the event is pending and waits for the call
-        # to return.
-        self.post(row, (self.OS, 0x50))
-        # Boot, before any process runs: a driver posting by hand is
-        # dropped rather than kept for a process that does not exist.
-        self.post(row, (0x00, 0x00))
-        self.assertEqual(row["pending"], 2)
-        self.assertEqual(row["missed"], 3)
-
-        # Isolation on the delivery side is the same comparison: the scan
-        # only picks a row whose bank is the one the delivery runs under
-        # (`kos_event_pick_core`), so a suspended owner's backlog can never
-        # be handed to whatever program happens to hold the machine - the
-        # child in `events run` gets its own bank and must not be entered.
+        # The common scan picks only a row belonging to this owner.
         scan = block(read(EVENT_ASM), "_kos_event_pick_core:",
                      "\nevent_pick_next:")
-        self.assertIn("EVENT_OFF_BANK(ix)", scan)
+        self.assertIn("ld\ta,(_kos_event_owner)", scan)
+        self.assertIn("ld\ta,0(ix)", scan)
         self.assertIn("cp\tc", scan)
 
     def test_the_nucleus_counts_a_delivery_once(self):
@@ -393,7 +354,7 @@ class TestEventRules(unittest.TestCase):
 
     def test_the_return_is_masked_before_it_reads_the_latch(self):
         """EVENT_RETURN runs as a syscall body, with the caller's interrupt
-        state, and every interrupt exit check rewrites kos_event_context.  An
+        state. An IRQ exit with an event hint can rewrite kos_event_context. An
         interrupt between loading the frame's context and the unwind (or a
         re-entry) would hand the program the nucleus's mapping and leave
         in_handler set - every later delivery then blocks while the clock
@@ -402,9 +363,9 @@ class TestEventRules(unittest.TestCase):
         body = body[body.index("void kos_event_return(void)"):]
         body = body[:body.index("\n}")]
         lock = body.index("irq_arch_lock()")
-        self.assertLess(lock, body.index("kos_event_in_handler[pid] = 0u;"))
+        self.assertLess(lock, body.index("kos_event_in_handler = 0u;"))
         self.assertLess(lock, body.index(
-            "kos_event_context = kos_event_frame_context[pid];"))
+            "kos_event_context = kos_event_frame_context;"))
         self.assertLess(lock, body.index("kos_event_enter();"))
 
     def test_every_iff_read_is_repeated(self):
@@ -730,12 +691,12 @@ class EventsReplayMixin:
         Ctc().attach(z)
         return z
 
-    def command(self, z, text, stops=(PASS, FAIL, PROMPT)):
+    def command(self, z, text, stops=(PASS, FAIL, PROMPT), observe=None):
         """Type one monitor command and return its fresh transcript."""
         start = len(z.sio_tx)
         z.sio_rx.extend(text.encode("ascii") + b"\r")
         self.run_until(z, list(stops), limit=REPLAY_LIMIT, since=start,
-                       halt_ok=True, panic=None)
+                       halt_ok=True, panic=None, on_step=observe)
         return bytes(z.sio_tx)[start:].decode("ascii", "replace")
 
     def watch_fields(self, transcript):
@@ -863,8 +824,8 @@ class EventsReplayMixin:
         unwind.  The handler runs between those two spans and is not
         counted, so neither is what it does after its last syscall -
         formatting and a buffered console write, since the SDK buffers
-        them.  The two return-path checks are entered on every interrupt
-        and every syscall, which is what makes them cheap to keep.
+        them. An IRQ with no pending-event hint skips the delivery check.
+        The syscall path retains its own return check.
         """
         self.assertEqual(sum(1 for _, kind in log
                              if kind == "trampoline"), deliveries)
@@ -963,12 +924,16 @@ class TestEventDeadlineReplay(EventsReplayMixin, FsSelftestSimBase):
         per_delivery = self.cost_per_delivery(log, deliveries)
         totals = tuple(sum(row[key] for row in self.delivery_spans)
                        for key in ("handoff", "save", "restore"))
-        # Pin the three deterministic spans, including IRQ costs. The 50
-        # handoffs execute in IRQ context (1810 T each). Six interrupts cross
-        # the saves (+26178 T) and two cross restore (+3981 T, +4441 T).
-        # Foreground is 1083 T for save and 4141 T for restore (+48 T over
-        # 4093 T from EXEC_ORIGIN/EXEC_EXTENT in kernel_syscall_dispatch).
-        self.assertEqual(totals, (90500, 50 * 1083 + 26178, 50 * 4141 + 8422))
+        # Handoff includes the durable delivery epoch. The private load
+        # check adds LD A,C / SUB F6h / JP Z (21 T) to ordinary dispatch.
+        # CTC2 intervenes seven times during saves and twice during restore.
+        self.assertEqual(totals, (50 * 1876, 50 * 1083 + 33291, 50 * 3443 + 8965))
+        for key, expected in (
+            ("handoff", [1876] * 50),
+            ("save", [1083] * 43 + [5818] * 5 + [5891] * 2),
+            ("restore", [3443] * 48 + [7889, 7962]),
+        ):
+            self.assertEqual(sorted(row[key] for row in self.delivery_spans), expected)
         self.assertEqual(per_delivery, sum(totals) / deliveries)
         share = per_delivery * 50.0 / TSTATES_PER_SECOND
         print("events: mechanism %.2f T/delivery, %.5f%% CPU at 50 Hz"
@@ -1036,8 +1001,42 @@ class TestEventDeliveryReplay(EventsReplayMixin, FsSelftestSimBase):
 
     def test_a_child_run_drops_the_parent_events(self):
         z = self.boot()[0]
+        # This image runs the monitor's events command in slot 2 and
+        # fs_child in slot 3. The parent may still take a pending event
+        # between START and WAIT. Pin the exclusion interval in memory,
+        # independently of the console's buffered output.
+        parent = self.process_address(z, 2)
+        child = self.process_address(z, 3)
+        handler = self.app_symbol("_events_on_timer")
+        arm = retired = None
+        misses = []
+        def observe(cpu):
+            nonlocal arm, retired
+            ram = cpu.phys
+            if arm is None and ram[parent+49] == 4 and ram[parent+64] == 0:
+                self.assertEqual(ram[parent+65], 3)
+                self.assertEqual(ram[child+53], 2)
+                generation = bytes(ram[child+58:child+62])
+                self.assertNotEqual(generation, bytes(4))
+                self.assertEqual(bytes(ram[parent+66:parent+70]), generation)
+                self.assertEqual(bytes(ram[child+54:child+58]), bytes(ram[parent+58:parent+62]))
+                arm = cpu.tstates
+            if arm is not None and retired is None and ram[child+49] == 0:
+                retired = cpu.tstates
+            if (cpu.pc == handler and cpu.mapper.dat_bank and
+                    cpu.mapper.entries[8] == ram[parent+21]):
+                self.assertFalse(arm is not None and retired is None,
+                                 "parent handler entered before child retirement")
+                if retired is not None:
+                    misses.append(cpu.de)
+
         transcript = self.command(
-            z, "X /system/events.exe run /system/fs_child.exe tail-42")
+            z, "X /system/events.exe run /system/fs_child.exe tail-42", observe=observe)
+        self.assertIsNotNone(arm)
+        self.assertIsNotNone(retired)
+        self.assertLess(arm, retired)
+        self.assertGreater(sum(misses), 0)
+        print("parent WAIT arm/retirement T", arm, retired, "later misses", misses)
         self.assertNotIn(FAIL, transcript)
         self.assertIn(PASS, transcript)
         # `events: run <path> status <s> before <n> after <n> counts <n>
@@ -1047,17 +1046,14 @@ class TestEventDeliveryReplay(EventsReplayMixin, FsSelftestSimBase):
         (status, before, after, counts, missed_before,
          missed_after) = [int(value) for value in re.findall(r"-?\d+",
                                                             summary)]
-        self.assertGreaterEqual(status, 0)
+        self.assertEqual(status, 42)
         # While the parent is suspended its events were dropped, not
         # delivered: the misses accumulated over the child's run, and the
         # parent's own backlog that was waiting stays accounted for.
         self.assertGreater(missed_after, missed_before)
         self.assertGreaterEqual(counts, after)
-        # The child writes through its own stdout while the parent is
-        # suspended; every delivery to the parent would print an "E"
-        # there, so the whole child section must be free of one.  (The
-        # deliveries the parent resumes with land after its last line,
-        # where the summary's own line carries them.)
+        # A handler writes an E through a buffered stream. Check the
+        # child's visible output separately from the mapped interval.
         first = transcript.index("fs-child:")
         child = transcript[first:]
         last = child.rindex("fs-child:")

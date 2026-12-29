@@ -21,9 +21,9 @@ import romfspack  # noqa: E402
 # The packed monitor artifact (pinned by user/monitor/ and the tooling
 # tests; the store must deliver these exact bytes).  The identity moves
 # with every relink of the monitor or of the libkos members it links.
-MONITOR_SIZE = 21062
+MONITOR_SIZE = 21039
 MONITOR_SHA256 = (
-    "f8ed1d23c106cfa31fc966e22c1ac9fed966403a5344d68a446b53da1f876c5d")
+    "c3a2aa85847cc717778c8550e9c917a72782b2dc331ebaa64103b6032dc83d52")
 
 # The monitor's visible rows, decoded from the V9958 trace.
 PROMPT = "Z80> "
@@ -125,7 +125,7 @@ class TestProductionImage(ConsoleReplayBase):
         # `X` is the monitor's own exec path: a missing argument reports
         # its ARG error and an absent program the code.
         self.type_line(z, b"monitor\r", PROMPT)
-        child_page = self.nucleus_bytes(z, self.syms["_kos_dat_images"] + 8, 1)[0]
+        child_page = self.process_bytes(z, 1, 21, 1)[0]
         self.type_line(z, b"r\r", SYSINFO)
         self.type_line(z, b"X\r", "ERR: ARG")
         self.type_line(z, b"X /system/nosuch.exe\r", "ERR: 05")

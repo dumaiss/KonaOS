@@ -15,10 +15,10 @@
 /* The stage tail. */
 #define XMEM_STAGE_TAIL "stage"
 
-/* The system-wide object limit (architecture 4.8). */
+/* Object slots in this process, including the console source. */
 #define XMEM_OBJECTS 32u
-/* One publication source, its alias and two private anchors. */
-#define XMEM_RESERVED 4u
+/* One console publication source and two private anchors. */
+#define XMEM_RESERVED 3u
 
 #define CHILD_PATH   "/system/xmem_child.exe"
 #define CHILD_STATUS 42

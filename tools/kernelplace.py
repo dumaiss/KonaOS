@@ -1742,9 +1742,12 @@ def driver_code_operands(plan, symbols, image, starts, pointers):
     for name, vector in vectors:
         site = one(name, owner="process_exec:")
         operand(site, symbols[name])
-        expected = bytes([0x21, 3, 0, 0xE5, 0x2E, vector, 0xE5, 0xC5, 0x11]) + word(name)
-        expected += bytes.fromhex("6c cd") + word("_kos_driver_copy")
-        require(read(site - 9, len(expected)) == expected,
+        # Loader stages one image in the serialized VFS workspace. Bind
+        # both the destination map and the explicit null source-map word.
+        expected = bytes([0x21, 3, 0, 0xE5, 0x2E, vector, 0xE5, 0x21]) + word("_exec_image")
+        expected += bytes.fromhex("e5 11") + word(name)
+        expected += bytes.fromhex("21 00 00 cd") + word("_kos_driver_copy")
+        require(read(site - 12, len(expected)) == expected,
                 f"{name}: encoded transfer is not copied to its declared child vector")
     return used
 

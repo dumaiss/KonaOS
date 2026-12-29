@@ -420,6 +420,34 @@ class CommanderTuiSmoke(unittest.TestCase):
         self.assertNotIn("KonaCommander help", text[0])
         self.assertIn("ALPHA.TXT", text[alpha])
 
+    def test_local_list_view_refresh_across_sessions(self):
+        """Fresh listing after a full viewer buffer, twice on the same boot."""
+        page = b"first line\n" + b"x" * 2037
+        replay, z = self.start_with_host(local_files=(("FULL.TXT", page),))
+        for session in range(2):
+            if session:
+                self.bridge = HostBridge(self.root, z)
+                self.pointer = Pointer()
+                z.hid.hid_queue.extend(b"/system/kc.exe\r")
+                self.wait_for_input_loop(replay, z, self.bridge)
+            ptr = self.pointer
+            row = self.row_of(z, "FULL.TXT", 0)
+            self.mouse(replay, z, ptr.click(5, row) + ptr.click(5, row))
+            text = self.screen_text(z)
+            self.assertIn("TEXT viewer", text[24])
+            self.assertEqual(text[1].rstrip(), "first line")
+            self.mouse(replay, z, ptr.right_click(40, 12))
+            self.assertEqual(self.row_of(z, "FULL.TXT", 0), row)
+            name = "NEW%d.TXT" % session
+            z.hid.fs2_add(name, b"new\n")
+            self.mouse(replay, z, ptr.click(41, 24))
+            for expected in (name, "ALPHA.TXT", "FULL.TXT", "ZDIR"):
+                self.row_of(z, expected, 0)
+            start = len(z.glyphs)
+            z.hid.hid_queue.extend(b"q")
+            replay.run_to_pattern(z, r"/\n?> ", since=start)
+            self.assertEqual(self.pointer_entry(z), POINTER_HIDDEN)
+
     def test_mouse_in_the_menus_and_the_buttons(self):
         replay, z = self.start_with_host()
         ptr = self.pointer

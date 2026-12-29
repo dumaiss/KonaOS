@@ -1,19 +1,8 @@
 /*
- * KonaOS format-4 validation and process loading.
- *
- * process_prepare opens the executable as a kernel-held (endpoint, object)
- * through the VFS - the same resolution and KFS_OP_OPEN peer call a bind
- * makes, without a channel - and validates the header and segment table
- * before allocating its slot, CWD, standard channels and seven primary
- * pages. It installs page-zero vectors and startup data, loads the image and
- * BSS, then segment objects and CODE views. Every read is a READ request to
- * the file's endpoint through the trusted nucleus entry (kos_ipc_call_pages)
- * whose buffer names physical pages - the child's, a segment's or the
- * loader's own - at most 4096 bytes each, seeking only between
- * nonconsecutive reads. The object is released (KOS_OP_RELEASE) on success
- * and on every failure after the open; normal load failures also release
- * views, objects and pages. The child becomes RUNNING only through the
- * common launch gate. Loader metadata stays in the selected VFS view.
+ * START validates a FILE and reserves the complete child. A private loop in
+ * its primary page zero then invokes one bounded step per ordinary RST 30h.
+ * The serialized VFS scratch is borrowed only during admission. Each child
+ * owns its FILE, cursor and map rows independently until entry or retirement.
  */
 
 #include "kernel/syscall/rt.h"
@@ -33,7 +22,7 @@
 #include "kernel/memory/view.h"
 #define EXEC_BOARD EXE_BOARD_ZEPHYR80
 /**
- * Serialized loader VFS header scratch, stable for the whole load.
+ * Serialized loader VFS header scratch, stable through admission.
  * Never pass its pointer to a callee that evicts the active VFS view; copy cross-
  * set inputs to stack first.
  */
@@ -41,7 +30,7 @@ static struct exe_header exe_pending_header;
 
 /**
  * Serialized loader VFS segment rows, bounded by EXE_MAX_SEGMENTS and
- * retained through validation/load. exe_clash consults this exact storage;
+ * retained through admission. exe_clash consults this exact storage;
  * rows are not reentrant or independent caller state.
  */
 static struct exe_segment exe_pending_segments[EXE_MAX_SEGMENTS];
@@ -127,7 +116,7 @@ static uint8_t exe_clash(const struct exe_header *header, const uint32_t *at,
 }
 
 /**
- * Validate format-4/ABI-4 metadata before any child allocation. Return
+ * Validate format-4/ABI-5 metadata before any child allocation. Return
  * the first EXE_EXEC_ERR_* refusal; null header yields ARG, out may be null.
  * On success optionally publish geometry, without changing the header. Input
  * and pending segment scratch belong to the serialized loader; no mapping or
@@ -428,43 +417,59 @@ static int exec_seek(const struct vfs_open *src, uint32_t offset)
 	return result < 0 ? result : 0;
 }
 
-/*
- * The open file's position after the last read: a read that continues there
- * takes no seek. Unknown until the header is read.
- */
-#define EXEC_POS_UNKNOWN 0xFFFFFFFFul
-/**
- * Serialized file position after the last requested read; EXEC_POS_UNKNOWN
- * forces the first seek. A failed read aborts the load, and the next header
- * read resets it.
- */
-static uint32_t exec_pos;
-
-/** One admitted source, serialized with the header, table and logical position. */
-static uint32_t exec_base;
-static uint32_t exec_limit;
-
-static int exec_payload(const struct vfs_open *src, uint32_t offset,
-			const uint8_t *map, uint16_t addr, uint16_t length);
+/* Only admission uses these scratch coordinates. No subsequent request
+ * depends on them after transfer to the process record. */
+static uint32_t exec_pos, exec_base;
 
 /**
- * Reset exec_pos to unknown, then read the fixed header into VFS loader
- * scratch. Convert a short read to FILESIZE; propagate other results.
+ * Issue a single exact physical read. The admitted range is at most 512
+ * bytes and so it spans at most two destinations. Copy page identities
+ * before any provider mapping. No position credit for EOF or a short read.
  */
+static int exec_read(const struct vfs_open *src, const uint8_t *map,
+		     uint16_t addr, uint16_t length)
+{
+	struct ipc_slot_image image;
+	struct kos_ipc_msg msg;
+	uint8_t slot = (uint8_t)(addr >> 13);
+	int result;
+
+	image.addr = addr;
+	image.length = length;
+	image.dir = IPC_DIR_OUT;
+	image.page0 = map[slot];
+	image.page1 = slot < 7u ? map[slot+1u] : 0u;
+	exec_msg(src, &msg, KFILE_OP_READ);
+	msg.buffer = (uint16_t)&image;
+	msg.word = IPC_BUF_WORD(IPC_DIR_OUT, length);
+	result = kos_ipc_call_pages(src->endpoint, &msg);
+	if (result < 0) return result;
+	return result == (int)length ? 0 : EXE_EXEC_ERR_READ;
+}
+
+/** Read the header or checked table into the currently installed VFS view.
+ * Callers check minimum header length and the entire segment table extent. */
+static int exec_stream(const struct vfs_open *src, uint32_t offset,
+		       uint8_t *dst, uint16_t length)
+{
+	int result;
+	if (offset != exec_pos) {
+		result = exec_seek(src, exec_base + offset);
+		if (result) return result;
+	}
+	result = exec_read(src, (const uint8_t *)KOS_DAT_SYSTEM, (uint16_t)dst, length);
+	if (!result) exec_pos = offset + length;
+	return result;
+}
+
+/** The first seek admits the logical base. Short headers are size errors. */
 static int exec_read_header(const struct vfs_open *src)
 {
 	int result;
-
-	exec_pos = EXEC_POS_UNKNOWN;
-	result = exec_payload(src, 0u, (const uint8_t *)0,
-			      (uint16_t)&exe_pending_header, EXE_HEADER_SIZE);
-	return (result == EXE_EXEC_ERR_READ) ? EXE_EXEC_ERR_FILESIZE : result;
+	exec_pos = 0xFFFFFFFFul;
+	result = exec_stream(src, 0, (uint8_t *)&exe_pending_header, EXE_HEADER_SIZE);
+	return result == EXE_EXEC_ERR_READ ? EXE_EXEC_ERR_FILESIZE : result;
 }
-
-/* `length` bytes at `offset` into the loader's own `dst`. */
-#define exec_stream(src, offset, dst, length) \
-	exec_payload((src), (offset), (const uint8_t *)0, (uint16_t)(dst), \
-		     (length))
 
 /**
  * Read the declared segment table into serialized VFS loader scratch when
@@ -509,6 +514,9 @@ extern const uint8_t kos_process_rst20_vector[];
 /** The child's RST 20h vector address. */
 #define KOS_CALL_VECTOR 0x0020u
 
+/* Serialized loader scratch survives copy-window displacement. */
+uint8_t exec_image[KOS_DAT_ENTRIES];
+
 /**
  * Reserve slot, optional inherited CWD with the two standard channels, and
  * seven primary pages, then construct zone plan, page zero (the RST 20h,
@@ -547,9 +555,8 @@ static int exec_child_pages(uint8_t parent_pid, uint16_t args,
 	}
 	pid = (uint8_t)result;
 	/*
-	 * The child's CWD slot before any page is taken: a full pool fails
-	 * the launch cleanly.  The child inherits the parent's CWD (or `/`
-	 * for the kernel launcher).
+	 * Initialize the slot's namespace before taking pages. Origin admission
+	 * can fail. A new child inherits the parent's CWD (root at boot).
 	 */
 	if (with_cwd != 0u) {
 		result = vfs_process_start(pid, parent_pid, std, origin);
@@ -561,7 +568,7 @@ static int exec_child_pages(uint8_t parent_pid, uint16_t args,
 	/* Phase 2: Invalidate cached image before allocating seven pages and publishing
 	 * child identity.
 	 */
-	image = kos_dat_images[pid];
+	image = exec_image;
 	/*
 	 * The row is about to change: the working page0 may hold its last
 	 * process's copy.
@@ -573,9 +580,12 @@ static int exec_child_pages(uint8_t parent_pid, uint16_t args,
 		return -KOS_ENOSPC;
 	}
 	image[KOS_DAT_ENTRIES - 1u] = kos_dat_common_page();
-	process_table[pid].page0 = image[0];
-	process_table[pid].parent = parent_pid;
-	process_table[pid].flags = (parent_pid == PROCESS_KERNEL_PARENT)
+	{
+		uint8_t n;
+		for (n = 0; n < KOS_DAT_ENTRIES; ++n) PROCESS(pid).home[n] = image[n];
+	}
+	PROCESS(pid).parent = parent_pid;
+	PROCESS(pid).flags = (parent_pid == PROCESS_KERNEL_PARENT)
 		? PROCESS_FLAG_KERNEL_PARENT : 0;
 	/*
 	 * Every zone page's default backing is the page the child owns at
@@ -639,6 +649,7 @@ int process_prepare_program(const struct process_program *program,
 			    uint8_t parent_pid, uint16_t args,
 			    uint16_t args_length, struct process_child *child)
 {
+	static const uint8_t no_zones[KOS_ZONES_MAX] = {0};
 	uint8_t rom[KOS_DAT_ENTRIES];
 	uint8_t *image;
 	uint8_t pid;
@@ -652,13 +663,12 @@ int process_prepare_program(const struct process_program *program,
 		    (uint32_t)EXE_STACK_TOP - EXE_MIN_STACK_SIZE) {
 		return -KOS_EINVAL;
 	}
-	result = exec_child_pages(parent_pid, args, args_length, 1u,
-				 (const uint8_t *)0, 0);
+	result = exec_child_pages(parent_pid, args, args_length, 1u, no_zones, 0);
 	if (result < 0) {
 		return result;
 	}
 	pid = (uint8_t)result;
-	image = kos_dat_images[pid];
+	image = exec_image;
 	for (i = 0u; i < KOS_DAT_ENTRIES; ++i) {
 		rom[i] = (uint8_t)(program->page + i);
 	}
@@ -676,84 +686,6 @@ int process_prepare_program(const struct process_program *program,
 
 #endif /* KOS_TARGET_TEST_BUILD */
 
-/**
- * Stack-owned snapshot of eight system DAT page ids, used to describe loader
- * destination across provider remaps. Logical addr indexes these pages; no
- * packed public ABI or lifetime beyond exec_payload.
- */
-struct exec_dat {
-	uint8_t page[KOS_DAT_ENTRIES];
-};
-
-/**
- * Read length bytes at 32-bit offset of the open file into map/addr; NULL
- * map means the loader's own system memory. Each request names its
- * destination's physical pages, so the provider fills memory that is not
- * mapped. Return EXE_EXEC_OK, a negative provider status, or
- * EXE_EXEC_ERR_READ on a short read. Partial writes remain for the caller's
- * rollback; shared exec_pos permits one load only.
- *
- * Implementation walkthrough:
- * 1. Check the logical bound, then snapshot loader page IDs when needed.
- * 2. Per chunk of at most 4096 bytes: translate to a physical seek only
- *    when the logical offset differs from the position.
- * 3. Name the chunk's two logical pages in a slot image and READ into it;
- *    any failed or short read aborts the load.
- * 4. Advance.
- */
-static int exec_payload(const struct vfs_open *src, uint32_t offset,
-			const uint8_t *map, uint16_t addr, uint16_t length)
-{
-	struct exec_dat here;
-	struct ipc_slot_image image;
-	struct kos_ipc_msg msg;
-	int result;
-
-	/* Validate logical coordinates before either destination path. */
-	if (offset > exec_limit || length > exec_limit - offset) {
-		return EXE_EXEC_ERR_FILESIZE;
-	}
-	/* Phase 1: the loader's own pages. */
-	if (map == (const uint8_t *)0) {
-		here = *(volatile const struct exec_dat *)KOS_DAT_SYSTEM;
-		map = here.page;
-	}
-	while (length != 0u) {
-		uint16_t chunk = (length > IPC_BUF_MAX) ? (uint16_t)IPC_BUF_MAX : length;
-		uint8_t slot = (uint8_t)(addr >> 13);
-
-		/* Phase 2: seek only on a discontinuity. */
-		if (offset != exec_pos) {
-			result = exec_seek(src, exec_base + offset);
-			if (result != 0) {
-				return result;
-			}
-		}
-		exec_pos = offset + chunk;
-		/* Phase 3: the chunk's pages, then the read. */
-		image.addr = addr;
-		image.length = chunk;
-		image.dir = IPC_DIR_OUT;
-		image.page0 = map[slot];
-		image.page1 = slot + 1u < KOS_DAT_ENTRIES ? map[slot + 1u] : 0u;
-		exec_msg(src, &msg, KFILE_OP_READ);
-		msg.buffer = (uint16_t)&image;
-		msg.word = IPC_BUF_WORD(IPC_DIR_OUT, chunk);
-		result = kos_ipc_call_pages(src->endpoint, &msg);
-		if (result < 0) {
-			return result;
-		}
-		if (result != (int)chunk) {
-			return EXE_EXEC_ERR_READ;
-		}
-		/* Phase 4: the next chunk. */
-		offset = exec_pos;
-		addr = (uint16_t)(addr + chunk);
-		length = (uint16_t)(length - chunk);
-	}
-	return EXE_EXEC_OK;
-}
-
 /** Allocate one segment while preserving the caller's prepared FILE context. */
 static int exec_segment_alloc(uint8_t pid, const struct exe_segment *segment,
 			      uint8_t *pages)
@@ -769,92 +701,158 @@ static int exec_segment_alloc(uint8_t pid, const struct exe_segment *segment,
 	return kos_xmem_system_invoke(&request);
 }
 
-/** Pin the child's filled CODE segment under serialized manager ownership. */
-static int exec_segment_view(uint8_t pid, uint8_t id)
+/* The bootstrap is LD A,selector / RST 30h / JR back. Its stack
+ * consumes only the last 48 bytes of the temporary prefix. */
+static const uint8_t load_loop[] = { 0x3E, PROCESS_LOAD_STEP, 0xF7, 0x18, 0xFB };
+#define PREFIX (PROCESS_LOAD_TOP - EXE_LOAD_BASE)
+_Static_assert(EXE_LOAD_BASE + sizeof(exe_pending_segments) == PROCESS_LOAD_MAPS &&
+	PROCESS_LOAD_MAPS + EXE_MAX_SEGMENTS * KOS_DAT_ENTRIES == PROCESS_LOAD_LOOP &&
+	PROCESS_LOAD_LOOP + sizeof(load_loop) <= PROCESS_LOAD_TOP - 48u,
+	"child load prefix layout");
+
+/**
+ * Reserve segment pages and closed CODE descriptors before publication.
+ * The manager displaces VFS, so each request and returned list live on
+ * the common stack. Copy only the validated rows and zero-padded maps.
+ * A refusal leaves every reservation with the prepared child for teardown.
+ */
+static int exec_reserve(uint8_t pid)
+{
+	uint8_t i;
+	uint8_t count = exe_pending_header.segment_count;
+	kos_driver_copy(0, (uint16_t)exe_pending_segments, exec_image,
+			EXE_LOAD_BASE, (uint16_t)count * EXE_SEGMENT_ENTRY_SIZE);
+	for (i = 0; i < count; ++i) {
+		uint8_t pages[8] = { 0 };
+		int result = exec_segment_alloc(pid, &exe_pending_segments[i], pages);
+		if (result) return result;
+		kos_driver_copy(0, (uint16_t)pages, exec_image,
+				PROCESS_LOAD_MAPS + (uint16_t)i * 8u, 8);
+	}
+	kos_driver_copy(0, (uint16_t)load_loop, exec_image,
+			PROCESS_LOAD_LOOP, sizeof(load_loop));
+	return 0;
+}
+
+void process_load_close(uint8_t pid)
+{
+	struct process *p = &PROCESS(pid);
+	if (p->load_owned) {
+		p->load_owned = 0;
+		vfs_object_release(p->load_endpoint, p->load_object);
+	}
+}
+
+/** Finalize only rows already owned by this loading process. */
+static int exec_commit(uint8_t pid)
 {
 	struct kos_xmem_system_request request;
-
-	request.op = KOS_XMEM_MANAGER_CODE_VIEW;
+	request.op = KOS_XMEM_MANAGER_CODE_COMMIT;
 	request.view = pid;
-	request.expected = id;
 	return kos_xmem_system_invoke(&request);
 }
 
 /**
- * Load primary payload/BSS, allocate and fill each segment object, then pin
- * CODE views only after all segment bytes are ready. Header/table are
- * validated VFS scratch. Only pid/id and stack page lists cross the native
- * manager view. Return first failure without local rollback; process_prepare
- * owns the object release and process_slot_release for all partial allocations.
- *
  * Implementation walkthrough:
- * 1. Load primary bytes before zeroing exactly its declared BSS.
- * 2. Allocate each segment, transfer payload and zero BSS; outer owner rolls back
- * failures.
- * 3. After segment loading, publish pinned CODE views; no unresolved provider
- * state
- * crosses launch.
+ * 1. Select primary, segment or terminal prefix. The gate lends page zero,
+ *    so all row fields are accessible directly until a mapping is borrowed.
+ *    Snapshot the active page list and source outside DATA5/6.
+ * 2. Advance across finished extents, clearing only declared BSS. Do not
+ *    seek on an exact continuation. A discontinuity consumes its own step.
+ * 3. Stage every final operand before overwriting the loop and its stack.
+ *    From this point both success and failure abandon the gate return.
  */
-static int exec_load_child(const struct vfs_open *src,
-			   const struct exe_header *header, uint8_t pid,
-			   uint8_t *image)
+int process_load_step(void)
 {
-	const struct exe_segment *segment;
-	uint8_t i;
+	uint8_t pid = process_running_pid;
+	struct process *p = &PROCESS(pid);
+	struct vfs_open src;
+	uint8_t *map;
+	uint16_t cursor, image, end, addr, n;
+	uint32_t offset;
 	int result;
 
-	/* Phase 1: Load primary bytes before zeroing exactly its declared BSS. */
-	result = exec_payload(src, header->primary_payload_offset, image,
-			      EXE_LOAD_BASE, header->image_size);
-	if (result != EXE_EXEC_OK) {
+	/* Phase 1. Primary and segment ranges are relative to their own bases. */
+	src.endpoint = p->load_endpoint;
+	src.object = p->load_object;
+	for (;;) {
+		map = process_home;
+		offset = p->load_offset;
+		if (p->load_index > p->load_count) {
+			n = p->load_image < PREFIX ? p->load_image : PREFIX;
+			addr = EXE_LOAD_BASE;
+			break;
+		}
+		cursor = p->load_cursor;
+		if (p->load_index == 0) {
+			image = p->load_image;
+			end = image + p->load_bss;
+			addr = EXE_LOAD_BASE + cursor;
+		} else {
+			uint8_t i = p->load_index - 1u;
+			/* Every row starts in page 01h. Keep the high byte
+			 * independent of SDCC's array index register allocation. */
+			const struct exe_segment *row = (const struct exe_segment *)
+				(EXE_LOAD_BASE | (uint8_t)(i << 4));
+			image = row->image_size;
+			end = image + row->bss_size;
+			offset = row->payload_offset;
+			map = (uint8_t *)(PROCESS_LOAD_MAPS + (uint16_t)i * 8u);
+			addr = cursor;
+		}
+		/* Phase 2. A short primary may end entirely inside the prefix. */
+		if (cursor < image) {
+			offset += cursor;
+			n = image - cursor;
+			if (n > 512u) n = 512u;
+			break;
+		}
+		if (cursor < end) {
+			n = end - cursor;
+			if (n > 2048u) n = 2048u;
+			kos_driver_zero(map, addr, n);
+			p->load_cursor = cursor + n;
+			return 0;
+		}
+		++p->load_index;
+		p->load_cursor = 0;
+	}
+	if (offset > p->load_limit || n > p->load_limit - offset)
+		return EXE_EXEC_ERR_READ;
+	if (offset != p->load_pos) {
+		result = exec_seek(&src, p->load_base + offset);
+		if (!result) p->load_pos = offset;
 		return result;
 	}
-	kos_driver_zero(image, (uint16_t)(EXE_LOAD_BASE + header->image_size),
-		       header->bss_size);
-	/* Phase 2: Allocate each segment, transfer payload and zero BSS; outer owner
-	 * rolls back failures.
-	 */
-	segment = exe_pending_segments;
-	for (i = 0u; i < header->segment_count; ++i, ++segment) {
-		uint8_t pages[KOS_DAT_ENTRIES]; /* the gate stack: common */
-
-		if (exec_segment_alloc(pid, segment, pages) != 0) {
-			return EXE_EXEC_ERR_NOSPACE;
-		}
-		result = exec_payload(src, segment->payload_offset, pages, 0u,
-				      segment->image_size);
-		if (result != EXE_EXEC_OK) {
-			return result;
-		}
-		kos_driver_zero(pages, segment->image_size, segment->bss_size);
+	/* Phase 3. The saved PC and temporary stack are now disposable. */
+	if (p->load_index > p->load_count) {
+		kos_driver_zero(process_home, EXE_LOAD_BASE, PREFIX);
+		result = exec_read(&src, process_home, EXE_LOAD_BASE, n);
+		if (result) return result;
+		process_load_close(pid);
+		if (p->load_count && exec_commit(pid)) return EXE_EXEC_ERR_READ;
+		return 1;
 	}
-	/* Phase 3: After segment loading, publish pinned CODE views; no unresolved
-	 * provider state crosses launch.
-	 */
-	segment = exe_pending_segments;
-	for (i = 0u; i < header->segment_count; ++i, ++segment) {
-		if (segment->kind == EXE_SEG_KIND_CODE) {
-			result = exec_segment_view(pid, segment->id);
-			if (result < 0) {
-				return result;
-			}
-		}
+	result = exec_read(&src, map, addr, n);
+	if (!result) {
+		p->load_pos = offset + n;
+		p->load_cursor += n;
 	}
-	return EXE_EXEC_OK;
+	return result;
 }
 
 /**
- * Prepare a SUSPENDED child from a borrowed NUL-terminated canonical VFS
+ * Prepare a detached child from a borrowed NUL-terminated canonical VFS
  * path under the caller's PATH claim. Validate local arguments, open one file and inspect its
  * metadata before reserving child resources. parent_pid is a valid process
  * id or PROCESS_KERNEL_PARENT. args_length is 0..KOS_STARTUP_TAIL_MAX; args
  * is ignored at zero, otherwise a caller-prevalidated current-map buffer.
  * Copy the tail verbatim and append NUL in child startup block at 0080h.
  * Loader scratch stays in VFS storage rather than placing buffers larger
- * than 32 bytes on the SYS_EXEC common gate stack; preparation fully returns
+ * than 32 bytes on the START common gate stack; preparation fully returns
  * before launch. Return negative provider/allocation error or granular
  * EXE_EXEC_ERR_*; child is written only on complete success. The opened
- * object is released on every path after the open, and a partial child is
+ * FILE transfers to the prepared child on success. A partial child is
  * rolled back. No RUNNING publication occurs here.
  *
  * Implementation walkthrough:
@@ -862,8 +860,7 @@ static int exec_load_child(const struct vfs_open *src,
  * 2. Refuse a non-FILE object and a ROMFS entry that is not an executable.
  * 3. Check the admitted logical extent, header and table before allocating a child.
  * 4. Capture origin and reserve child resources only after metadata succeeds.
- * 5. Load all payloads/views, release the object, then roll back a partial
- *    child on error.
+ * 5. Transfer FILE ownership and reserve the remaining pages and views.
  * 6. Publish the prepared value only after every fallible step.
  */
 int process_prepare(const char *path, uint8_t parent_pid, uint16_t args,
@@ -906,9 +903,8 @@ int process_prepare(const char *path, uint8_t parent_pid, uint16_t args,
 			file_size = extent->length;
 		}
 	}
-	exec_limit = file_size;
 	if (result == 0) {
-		result = exec_read_header(&src);
+		result = file_size < EXE_HEADER_SIZE ? EXE_EXEC_ERR_FILESIZE : exec_read_header(&src);
 	}
 	if (result == 0) {
 		result = exe_validate_header(&exe_pending_header, file_size,
@@ -929,18 +925,32 @@ int process_prepare(const char *path, uint8_t parent_pid, uint16_t args,
 		return result;
 	}
 	pid = (uint8_t)result;
-	/* Phase 5: load, release the object, roll back on error. */
-	result = exec_load_child(&src, &exe_pending_header, pid,
-				 kos_dat_images[pid]);
-	vfs_object_release(src.endpoint, src.object);
-	if (result != EXE_EXEC_OK) {
+	/* Phase 5. The slot starts clear. Ownership is exclusive even on rollback. */
+	{
+		struct process *p = &PROCESS(pid);
+		p->load_endpoint = src.endpoint;
+		p->load_object = src.object;
+		p->load_owned = 1;
+		p->load_base = exec_base;
+		p->load_limit = file_size;
+		p->load_pos = exec_pos;
+		p->load_offset = exe_pending_header.primary_payload_offset;
+		p->load_image = exe_pending_header.image_size;
+		p->load_bss = exe_pending_header.bss_size;
+		p->load_entry = geo.entry;
+		p->load_stack = geo.stack_top;
+		p->load_count = exe_pending_header.segment_count;
+		p->load_cursor = PREFIX;
+	}
+	result = exec_reserve(pid);
+	if (result) {
 		process_slot_release(pid);
 		return result;
 	}
-	/* Phase 6: the prepared child. */
+	/* Phase 6. First dispatch enters the loop with its own temporary stack. */
 	child->pid = pid;
-	child->page0 = kos_dat_images[pid][0];
-	child->entry = geo.entry;
-	child->stack_top = geo.stack_top;
+	child->page0 = exec_image[0];
+	child->entry = PROCESS_LOAD_LOOP;
+	child->stack_top = PROCESS_LOAD_TOP;
 	return 0;
 }

@@ -91,10 +91,20 @@ int gfx_text(uint16_t x,uint16_t y,const char *t,const struct gfx_text_style *s)
     assert(x+6*strlen(t)<=512 && y+8<=212 && s);
     return 0;
 }
-void idle(void) { ++sample; }
+int kos_input_wait(uint8_t tag, uint8_t pointer)
+{
+    assert(tag == 37);
+    if (pointer) ++sample;
+    return 0;
+}
 int mouse_track(struct mouse *p) {
     if (sample < 0) return -KOS_EIO;
     if (!sample) return 0;
+    if (sample == 2) {
+        /* Release and repress while the initial and final state are held. */
+        p->pressed = p->released = p->buttons = 1;
+        return 1;
+    }
     p->pressed=3; p->buttons=1; p->wheel=-3; p->present=1; ++p->x; return 1;
 }
 static int event(int key,int x,int y,int held,int pressed,int released,int present) {
@@ -123,6 +133,12 @@ static void input_errors(void) {
     assert(ui_poll(&mouse, &e)==-KOS_EIO);
     assert(calls==1 && !memcmp(&e, &prior, sizeof e));
     assert(mouse.x==1 && mouse.pressed==3 && mouse.wheel==-3);
+    sample=2;
+    feed("", 0, -KOS_EAGAIN);
+    assert(ui_poll(&mouse, &e)==1);
+    assert(e.buttons==1 && e.pressed==1 && e.released==1);
+    assert(!mouse.pressed && !mouse.released);
+    sample=0;
 }
 
 static void context_arrows(void) {
@@ -169,6 +185,7 @@ static void editor(void)
 int main(void) {
     struct mouse mouse={0};
     decoder();
+    assert(ui_key_wait(0) == 0 && !sample);
     assert(ui_wait(&mouse,&e)==1 && sample==1);
     assert(e.wheel==-3 && e.pressed==3 && e.released==2 && e.buttons==1);
     assert(!mouse.wheel && !mouse.pressed && e.moved && e.present);

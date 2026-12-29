@@ -24,7 +24,7 @@ BLOCK = 0x1D00
 PATH = 0x1D80
 TAIL = 0x1D70
 CODE = 0x1C00
-EXEC, EXEC_EXTENT, EXEC_ORIGIN, CHDIR = 0x05, 0x14, 0x15, 0x0A
+START, WAIT, EXEC_ORIGIN, CHDIR = 0x05, 0x16, 0x15, 0x0A
 EINVAL, ENOENT, ENOSPC, EFAULT = 0x02, 0x05, 0x06, 0x0C
 SENTINEL = b"\xA5\x5A"
 
@@ -63,19 +63,16 @@ class TestExecExtent(unittest.TestCase):
         self.r.idle(self.z)
         self.child_entries = []
         self.preflight = []
-        self.continuations = []
+        self.launch_stack = []
         self.policy_room = []
         self.before = self.ledger()
         return self.z
 
     def ledger(self):
         z, r = self.z, self.r
-        channels = r.nucleus(r.syms["_ipc_chan"])
-        live = tuple(bytes(z.phys[index:index + 4]) for index in
-                     range(channels, channels + 96, 4) if z.phys[index + 1] != 255)
-        table = r.nucleus(r.syms["_process_table"])
-        active = tuple(bytes(z.phys[index:index + 5]) for index in
-                       range(table, table + 35, 5) if z.phys[index])
+        live = r.live_channels(z)
+        active = tuple((i, r.process_bytes(z, i, 49, 5), r.process_bytes(z, i, 21, 8))
+                       for i in range(32) if r.process_bytes(z, i, 49, 1)[0])
         owners = r.nucleus(r.syms["_kos_page_owner"])
         page_owners = bytes(z.phys[owners:owners + 128])
         filesystem = z.hid
@@ -89,10 +86,11 @@ class TestExecExtent(unittest.TestCase):
         r.put(z, PATH, path)
         r.put(z, TAIL, tail)
         req = struct.pack("<4H", PATH, len(path), TAIL, len(tail))
-        selector = EXEC
+        selector = START
+        req += bytes([8 | (32 if extent is not None else 0), 0, 0])
+        req += struct.pack("<H", 0x1d60)
         if extent is not None:
-            req += struct.pack("<2I", *extent)
-            selector = EXEC_EXTENT
+            r.put(z, 0x1d60, struct.pack("<2I", *extent))
         r.put(z, block, req)
         r.put(z, CODE, b"\xf7\x00")
         image = tuple(z.mapper.entries[8:])
@@ -101,22 +99,25 @@ class TestExecExtent(unittest.TestCase):
         z.pc, z.a, z.hl = CODE, selector, block
         watched = {self.entry, CODE + 1}
         if observe_stack:
-            preflight = r.syms["_kos_process_continuation_size"]
+            preflight = r.syms["_kernel_syscall_dispatch"]
             launch = r.syms["_kos_process_launch"]
             policy = r.syms["_kos_vfs_invoke"]
             stack = r.syms["kos_gate_stack"]
             top = r.syms["kos_gate_stack_top"]
-            watched.update((preflight, launch, policy))
+            service = r.syms['_kos_service_invoke']
+            watched.update((preflight, launch, policy, service))
         stops = StopSet(watched)
         interrupted = set()
         for _ in range(256):
             result, _ = z.run(STEP_LIMIT, stops=stops, check_first=False)
             self.assertEqual(result, "stop", bytes(z.sio_tx)[-120:])
-            if observe_stack and z.mapper.dat_bank == 0 and stack <= z.sp < top:
-                if z.pc == preflight:
+            if observe_stack and z.mapper.dat_bank == 0 and stack <= z.sp <= top:
+                if z.pc == preflight and z.mapper.physical(preflight) == r.nucleus(preflight):
                     self.preflight.append(top - z.sp - 2)
                 if z.pc == launch:
-                    self.continuations.append(top - z.sp)
+                    self.launch_stack.append(top - z.sp)
+                if z.pc == service and z.mapper.physical(service) == r.nucleus(service):
+                    self.policy_room.append((z.a, z.sp - stack))
                 if z.pc == policy and z.mapper.physical(policy) == r.nucleus(policy):
                     self.policy_room.append((z.a, z.sp - stack))
                     if z.a in (0xFA, 0xFC) and z.a not in interrupted:
@@ -124,6 +125,10 @@ class TestExecExtent(unittest.TestCase):
                         z.nmi_pending = True
             if z.mapper.dat_bank == 1:
                 if z.pc == CODE + 1 and tuple(z.mapper.entries[8:]) == image:
+                    if selector == START and not z.f & 1:
+                        selector = WAIT
+                        z.pc, z.a, z.hl = CODE, selector, block
+                        continue
                     self.assertEqual(self.ledger(), self.before)
                     return bool(z.f & 1), z.a if z.f & 1 else z.hl
                 if z.pc == self.entry and z.mapper.entries[8] != image[0]:
@@ -138,7 +143,7 @@ class TestExecExtent(unittest.TestCase):
         self.assertNotEqual((BASE + len(self.native)) % 512, 0)
         for index in range(4):
             with self.subTest(repeat=index):
-                self.assertEqual(self.launch(b"/fs/BARE.EXE", b"B", block=0x1FF8),
+                self.assertEqual(self.launch(b"/fs/BARE.EXE", b"B", block=0x1FF3),
                                  (False, 0xFFFF))
                 filesystem = self.z.hid
                 opens = filesystem.fs2_counts[filesystem.CMD_FS2_OPEN_RO]
@@ -152,11 +157,11 @@ class TestExecExtent(unittest.TestCase):
         self.assertEqual(self.launch(b"/fs/BARE.EXE", b"Z"), (False, 0))
         self.assertEqual(len(self.child_entries), 9)
 
-    def test_nested_origin_and_depth(self):
+    def test_nested_origin_beyond_the_old_depth_limit(self):
         self.boot()
         self.assertEqual(self.launch(b"/fs/BARE.EXE", b"1"), (False, 0xFFFB))
-        self.assertEqual(len(self.child_entries), 3)
-        self.assertEqual(len(set(self.child_entries)), 3)
+        self.assertEqual(len(self.child_entries), 4)
+        self.assertEqual(len(set(self.child_entries)), 4)
 
     def test_stack_boundaries_and_primary_and_segment_rollback(self):
         z = self.boot()
@@ -195,16 +200,16 @@ class TestExecExtent(unittest.TestCase):
         self.assertEqual(self.launch(b"/fs/IMAGE.BIN", b"I", (BASE, len(self.native)),
                                      observe_stack=True), (False, 0xFFFF))
         self.assertEqual(len(self.child_entries), 3)
-        self.assertTrue(self.preflight and self.continuations and self.policy_room)
+        self.assertTrue(self.preflight and self.launch_stack and self.policy_room)
         self.assertLessEqual(max(self.preflight), 32)
-        self.assertLessEqual(max(self.continuations), 48)
+        self.assertEqual(set(self.launch_stack), {0})
         self.assertGreaterEqual(min(room for _, room in self.policy_room), 128)
         used = {}
         for name, (start, pattern) in canaries.items():
             changed = [i for i, byte in enumerate(pattern) if z.phys[start + i] != byte]
             used[name] = len(pattern) - min(changed) if changed else 0
             self.assertLess(used[name], len(pattern), name)
-        print("EXEC stack preflight", self.preflight, "continuations", self.continuations,
+        print("EXEC stack preflight", self.preflight, "launch_stack", self.launch_stack,
               "policy entrance and room", self.policy_room, "written stack bytes", used)
 
     def test_bounded_invitation_and_pause_are_independent(self):
@@ -296,15 +301,84 @@ class TestExecExtent(unittest.TestCase):
             r.put(z, 0xEF21, cached)
         self.assertEqual(bytes(z.rd(out + i) for i in range(capacity)), pattern)
 
+    def test_all_seven_namespace_rows_through_the_mapped_gates(self):
+        """One booted application drives seven independent namespace identities."""
+        z = self.boot({"ROW%d/F" % i: b"row" for i in range(7)})
+        r, out = self.r, 0x1100
+        current = r.nucleus(r.syms["_process_running_pid"])
+        self.assertEqual(z.phys[current], 0)
+        origins = [b"/system/shell.exe"] + [b"/fs/ROW%d/F" % i for i in range(1, 7)]
+        directories = [b"/fs/ROW%d" % i for i in range(7)]
+
+        def pause(name):
+            r.put(z, BLOCK, struct.pack("<HH", out, 128))
+            r.put(z, CODE, b"\xF7\0")
+            z.halted = z.iff1 = z.iff2 = False
+            z.pc, z.a, z.hl = CODE, 0x0B, BLOCK
+            stop = r.syms[name] & 0xFFFF
+            self.assertEqual(z.run(STEP_LIMIT, stops=StopSet([stop]))[0], "stop")
+            self.assertEqual(z.mapper.dat_bank, 0)
+            return {n: getattr(z, n) for n in ("pc", "sp", "a", "f", "hl", "de",
+                                              "b", "c", "ix", "iy", "iff1", "iff2")}
+
+        def invoke(name, state, a=0, hl=0, extra=b""):
+            z.sp = state["sp"] - 8 - len(extra)
+            r.put(z, z.sp, extra)
+            z.push16(CODE + 4)
+            z.pc, z.a, z.hl = r.syms[name] & 0xFFFF, a, hl
+            self.assertEqual(z.run(STEP_LIMIT, stops=StopSet([CODE + 4]))[0], "stop")
+            return z.de
+
+        def finish(state):
+            for name, value in state.items():
+                setattr(z, name, value)
+            self.assertEqual(z.run(STEP_LIMIT, stops=StopSet([CODE + 1]))[0], "stop")
+            self.assertEqual(z.f & 1, 0)
+
+        def check(selector, expected):
+            r.put(z, BLOCK, struct.pack("<HH", out, 128))
+            self.assertEqual(r.syscall(z, selector, BLOCK)[:2], (len(expected), 0))
+            self.assertEqual(bytes(z.rd(out + i) for i in range(len(expected) + 1)),
+                             expected + b"\0")
+
+        state = pause("_kos_vfs_dispatch")
+        pair = tuple(r.prepared_pages("vfs")[3:5])
+        self.assertEqual(tuple(z.mapper.entries[3:5]), pair)
+        # Synthetic simultaneous identities have independent namespaces
+        # and no terminal custody. The foreground loan has one borrower.
+        z.wr(r.syms["_process_start_flags"], 0)
+        for pid in range(1, 7):
+            self.assertEqual(invoke("_process_slot_alloc", state), pid)
+            r.put(z, PATH, origins[pid] + b"\0")
+            args = struct.pack("<HH", out, PATH)
+            self.assertEqual(invoke("_vfs_process_start", state, pid, 0, args), 0)
+            self.assertEqual(tuple(z.mapper.entries[3:5]), pair)
+        finish(state)
+        for pid, path in enumerate(directories):
+            z.phys[current] = pid
+            check(0x0B, b"/fs")
+            r.put(z, PATH, path + b"\0")
+            r.put(z, BLOCK, struct.pack("<HH", PATH, len(path)))
+            self.assertEqual(r.syscall(z, CHDIR, BLOCK)[:2], (0, 0))
+        for pid in reversed(range(7)):
+            z.phys[current] = pid
+            check(0x0B, directories[pid])
+            check(EXEC_ORIGIN, origins[pid])
+        state = pause("_kernel_syscall_dispatch")
+        for pid in range(1, 7):
+            invoke("_process_slot_release", state, pid)
+        finish(state)
+        self.assertEqual(self.ledger(), self.before)
+        check(0x0B, directories[0])
+        check(EXEC_ORIGIN, origins[0])
+
     def test_zero_capacity_precedes_missing_origin(self):
         z = self.boot()
         r = self.r
         out = 0x1050
         origin = b"/system/shell.exe\0"
-        link = json.loads((ROOT / SYSTEM_DIR / "konaos.checked.json").read_bytes())
-        start, size, _, _ = link["areas"]["vfs_handles:_WINDOW_DATA"]
-        vfs_page = r.prepared_pages("vfs")[start >> 13]
-        physical = vfs_page * 8192 + (start & 0x1FFF)
+        physical = (r.read(z, "_process_namespace_page") << 13) + 128
+        size = 128
         # Simulate the existing no-file process state with the owner still live.
         origin_at = z.phys.find(origin, physical, physical + size)
         self.assertGreaterEqual(origin_at, physical)

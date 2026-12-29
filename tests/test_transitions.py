@@ -80,7 +80,7 @@ KERNEL_DATA_PAGE = 0x82              # _DATA at 4000h, system entry 2
 # (working entries 12-13), clear of its code (page 3) and stack (page 2).
 ZONE_PLAN = 0x40 | (2 << 3) | 4
 ZONE_ENTRY = 12
-VIEW_SIZE = 13
+VIEW_SIZE = 12
 VIEW_A, VIEW_B = (2 << 3) | 3, (5 << 3) | 1
 PAGES_A, PAGES_B = (0xA0, 0xA1), (0xA2, 0xA3)
 OP_OPEN, OP_CLOSE = 1, 2
@@ -141,6 +141,7 @@ class BoardCase(unittest.TestCase):
         rom = bytearray(self.rom)
         rom[self.sym("t_ctc3_constant")] = ctc3
         z = Z80(bytes(rom), b"")
+        z.phys[0x8f * PAGE:0x90 * PAGE] = bytes(PAGE)
         if ctc3:
             Ctc().attach(z)
         self.run_to(z, "p_idle")
@@ -206,19 +207,19 @@ class BoardCase(unittest.TestCase):
 
     def view_state(self, z):
         """The process's zone row and the view pool."""
-        row = self.kdata("_kos_zone_state", 8 * PROCESS_PID)
-        pool = self.kdata("_kos_views")
+        row = (0x85 * PAGE + 256 * PROCESS_PID + 37)
+        pool = 0x8F * PAGE + 256 * PROCESS_PID
         return (bytes(z.phys[row:row + 8]),
                 bytes(z.phys[pool:pool + 16 * VIEW_SIZE]))
 
     def arm_views(self, z):
         """Zone 1 declared, two prepared views of it: A and B."""
-        row = self.kdata("_kos_zone_state", 8 * PROCESS_PID)
+        row = (0x85 * PAGE + 256 * PROCESS_PID + 37)
         z.phys[row:row + 8] = bytes([ZONE_PLAN, 0, 0, 0, 0, 0, 0, 0])
         for view, pages in ((VIEW_A, PAGES_A), (VIEW_B, PAGES_B)):
-            at = self.kdata("_kos_views", (view >> 3) * VIEW_SIZE)
+            at = (0x8F * PAGE + 256 * PROCESS_PID + (view >> 3) * VIEW_SIZE)
             z.phys[at:at + VIEW_SIZE] = (
-                bytes([view & 7, PROCESS_PID, 1, 0, 0, ZONE_ENTRY, 2]) +
+                bytes([view & 7, 1, 0, 0, ZONE_ENTRY, 2]) +
                 bytes(pages) + bytes(4))
 
     def view_op(self, z, op, view, iff=True):
@@ -234,9 +235,9 @@ class BoardCase(unittest.TestCase):
         trampoline and handler."""
         row = common(self.sym("_kos_event_table"))
         t, h = self.sym("p_trampoline"), self.sym("p_handler")
-        z.phys[row:row + 12] = bytes([1, PROCESS_PAGE0, 0, 0, 0, 0,
-                                      t & 0xFF, t >> 8, h & 0xFF, h >> 8,
-                                      0, 0])
+        z.phys[row:row + 6] = bytes([PROCESS_PID + 1, 1, 0, 0, 0, 0])
+        at = 0x85 * PAGE + 256 * PROCESS_PID + 99
+        z.phys[at:at+6] = bytes([t & 0xff, t >> 8, h & 0xff, h >> 8, PROCESS_PAGE0, 0])
         z.phys[self.page0(P_TALLY):self.page0(P_TALLY) + 2] = bytes(2)
 
 
@@ -408,8 +409,7 @@ class TestEvents(BoardCase):
         self.assertEqual(snapshot(z), before)
         self.assertEqual(z.rd(P_TALLY), 1)
         self.assertEqual(self.cell(z, "kos_gate_open"), 0)
-        self.assertEqual(z.phys[common(self.sym("_kos_event_in_handler"))
-                                + 1], 0)
+        self.assertEqual(z.phys[common(self.sym("_kos_event_in_handler"))], 0)
 
     def test_an_event_at_syscall_exit_carries_the_result(self):
         z = self.boot()
@@ -466,29 +466,33 @@ class TestViews(BoardCase):
             for count in range(1, 8-first):
                 with self.subTest(first=first, count=count):
                     z = self.boot()
-                    row = self.kdata("_kos_zone_state", 8 * PROCESS_PID)
+                    row = (0x85 * PAGE + 256 * PROCESS_PID + 37)
                     z.phys[row:row+8] = bytes([0x40 | count << 3 | first]) + bytes(7)
                     view = 9
-                    at = self.kdata("_kos_views", VIEW_SIZE)
+                    at = (0x8F * PAGE + 256 * PROCESS_PID + VIEW_SIZE)
                     pages = PROCESS_IMAGE[first:first+count]
-                    z.phys[at:at+VIEW_SIZE] = (bytes([1, PROCESS_PID, 1, 0, 0,
+                    z.phys[at:at+VIEW_SIZE] = (bytes([1, 1, 0, 0,
                                                      8+first, count]) +
                                               bytes(pages) + bytes(6-count))
                     for op in (OP_OPEN, OP_CLOSE):
                         z.hl = op << 8 | view
                         z.pc = self.sym("p_view")
                         end = self.sym("p_view_done")
-                        written = []
+                        written, loans = [], []
                         for _ in range(2000):
                             if z.pc == end:
                                 break
                             if z.rd(z.pc) == 0xED and z.rd(z.pc+1) == 0x79 and z.c < 16 and not z.b & 0x80:
                                 written.append(z.c)
+                                if z.c == 6:
+                                    loans.append(z.a)
                             z.step()
                         else:
                             self.fail("view suffix did not finish")
                         self.assertFalse(z.f & 1)
-                        self.assertEqual(written, list(range(8+first, 8+first+count)))
+                        self.assertEqual(written, [6, *range(8+first, 8+first+count), 6])
+                        self.assertEqual(loans, [0x8f, SYSTEM_IMAGE[6]])
+                        self.assertEqual(hardware(z)[6], SYSTEM_IMAGE[6])
                         self.assertEqual(mirror(z), hardware(z))
 
     def test_open_and_close_change_only_the_zone_entries(self):
@@ -529,11 +533,11 @@ class TestViews(BoardCase):
         identity is dropped, and closing it gives the image back."""
         z = self.boot()
         self.arm_views(z)
-        row = self.kdata("_kos_zone_state", 8 * PROCESS_PID)
+        row = (0x85 * PAGE + 256 * PROCESS_PID + 37)
         z.phys[row + 1] = 0x40 | (1 << 3) | 1
         view = (7 << 3) | 2
-        at = self.kdata("_kos_views", 7 * VIEW_SIZE)
-        z.phys[at:at + VIEW_SIZE] = (bytes([2, PROCESS_PID, 2, 0, 0, 9, 1,
+        at = (0x8F * PAGE + 256 * PROCESS_PID + 7 * VIEW_SIZE)
+        z.phys[at:at + VIEW_SIZE] = (bytes([2, 2, 0, 0, 9, 1,
                                             0xA4]) + bytes(5))
         self.view_op(z, OP_OPEN, view)
         self.assertEqual(hardware(z)[9], 0xA4)
@@ -817,7 +821,7 @@ class ExecCase(unittest.TestCase):
         self.assertEqual(self.P.tops(z), bytes(4))
         self.assertEqual(hardware(z)[8:16], xpsim.PROCESS_IMAGE)
         self.assertEqual(mirror(z), hardware(z))
-        self.assertEqual(xpsim.cached(z), self.P.k("_kos_dat_images") + 8)
+        self.assertEqual(xpsim.cached(z), self.P.k("_process_home"))
 
     def fatal(self, z, name):
         """Run a scenario that must end in the fatal exit: (reason,
@@ -1073,10 +1077,10 @@ class TestExecRefusals(ExecCase):
                 self.refused(z, OP_ENTER, value, EINVAL)
         foreign = self.P.arm_data_view(z, 1, 12, [0xA0, 0x95], index=14,
                                        pid=OTHER_PID)
-        self.P.kput(z, "_kos_views", bytes([(foreign & 7) | 0x88]),
-                    13 * (foreign >> 3))
+        self.P.kput(z, "local.views", bytes([(foreign & 7) | 0x88]),
+                    256 + 12 * (foreign >> 3))
         self.refused(z, OP_ENTER, foreign, EINVAL)
-        self.P.kput(z, "_kos_event_in_handler", b"\x01", xpsim.PROCESS_PID)
+        self.P.kput(z, "_kos_event_in_handler", b"\x01")
         self.refused(z, OP_ENTER, a, EBUSY)
 
     def test_every_other_operation_is_refused(self):
@@ -1089,15 +1093,19 @@ class TestExecRefusals(ExecCase):
 
     def test_a_full_pool_refuses_enter_and_a_suspended_parent_keeps_it(self):
         z = self.P.boot()
-        parent = bytes([1, OTHER_PID, 0x09, 0]) * 16
-        self.P.kput(z, "_kos_acts", parent)
+        parent = bytes([1, 0x09, 0]) * 16
+        self.P.kput(z, "local.acts", parent, 256)
+        carry, _, cookie = self.P.rst28(z, OP_ENTER, self.P.views[1])
+        self.assertEqual(carry, 0)
+        self.assertEqual(self.P.rst28(z, OP_LEAVE, cookie)[0], 0)
+        self.P.kput(z, "local.acts", parent)
         self.refused(z, OP_ENTER, self.P.views[1], ENOSPC)
         self.P.start_scenario(z, "_s_basic")
         self.P.run_to(z, "t_exited")
         self.assertEqual(self.P.pbytes(z, "_kos_vcall_fault", 2),
                          bytes([FAULT_ENTER, ENOSPC]))
         self.assertEqual(self.byte(z, "_xp_ran"), 0)   # no target ran
-        self.assertEqual(self.P.acts(z), parent)       # the parent's kept
+        self.assertEqual(self.P.kbytes(z, "local.acts", 48, 256), parent)       # the parent's kept
 
     def test_leave_refusals_change_nothing(self):
         z = self.P.boot()
@@ -1108,9 +1116,9 @@ class TestExecRefusals(ExecCase):
         self.refused(z, OP_LEAVE, inner ^ 0x03, EINVAL)    # stale generation
         self.refused(z, OP_LEAVE, 0x80, EINVAL)            # generation 0
         self.refused(z, OP_LEAVE, 0x80 | (15 << 3) | 1, EINVAL)  # free slot
-        self.P.kput(z, "_kos_event_in_handler", b"\x01", xpsim.PROCESS_PID)
+        self.P.kput(z, "_kos_event_in_handler", b"\x01")
         self.refused(z, OP_LEAVE, inner, EBUSY)            # in a handler
-        self.P.kput(z, "_kos_event_in_handler", b"\x00", xpsim.PROCESS_PID)
+        self.P.kput(z, "_kos_event_in_handler", b"\x00")
         self.assertEqual(self.P.rst28(z, OP_LEAVE, inner)[0], 0)
         self.assertEqual(hardware(z)[12:14], (0xA0, 0x95))  # A again
         self.assertEqual(self.P.rst28(z, OP_LEAVE, outer)[0], 0)
@@ -1121,11 +1129,11 @@ class TestExecRefusals(ExecCase):
         """An activation record of another process (a suspended parent's)
         is not the running process's, even on top of a zone."""
         z = self.P.boot()
-        self.P.kput(z, "_kos_acts", bytes([2, OTHER_PID, self.P.views[1], 0]),
-                    4 * 5)
+        self.P.kput(z, "local.acts", bytes([2, self.P.views[1], 0]),
+                    256 + 3 * 5)
         cookie = 0x80 | (5 << 3) | 2
-        top = 8 * xpsim.PROCESS_PID + 4
-        self.P.kput(z, "_kos_zone_state", bytes([cookie]), top)
+        top = 4
+        self.P.kput(z, "record.plan", bytes([cookie]), top)
         self.refused(z, OP_LEAVE, cookie, EINVAL)
 
     def test_data_operations_refuse_a_code_view(self):
@@ -1156,7 +1164,7 @@ class TestExecRefusals(ExecCase):
         self.P.start_fragment(z, "p_v16")
         while z.pc != self.P.p("_a16"):
             z.step()
-        self.P.kput(z, "_kos_event_in_handler", b"\x01", xpsim.PROCESS_PID)
+        self.P.kput(z, "_kos_event_in_handler", b"\x01")
         self.P.run_to(z, "t_exited")
         self.assertEqual(self.P.kword(z, "t_exit_status"), EFAULT)
         self.assertEqual(self.P.pbytes(z, "_kos_vcall_fault", 2),
@@ -1172,16 +1180,23 @@ class TestExecViews(ExecCase):
         """The mapper entries one RST 28h writes (every OUT (C),A or
         OUT (n),A to an entry port, an unchanged page included), and its
         carry and HL."""
-        written = []
+        written, loans = [], []
+        home = hardware(z)[6]
         done = self.P.start_fragment(z, "p_rst", hl=(op << 8) | value, de=e)
         while not done(z):
             first, second = z.rd(z.pc), z.rd(z.pc + 1)
             if first == 0xED and second == 0x79 and z.c < 16 and \
                     not z.b & 0x80:
                 written.append(z.c)
+                if z.c == 6:
+                    loans.append(z.a)
             elif first == 0xD3 and second < 16 and not z.a & 0x80:
                 written.append(second)
+                if second == 6:
+                    loans.append(z.a)
             z.step()
+        self.assertEqual(loans, [0x8f, home])
+        self.assertEqual(hardware(z)[6], home)
         return written, (z.f & 1, (z.h << 8) | z.l)
 
     def test_enter_and_leave_write_exactly_their_zone(self):
@@ -1189,15 +1204,15 @@ class TestExecViews(ExecCase):
         self.P.rst28(z, OP_OPEN, self.story_view(z))
         written, (carry, cookie) = self.writes(z, OP_ENTER,
                                                self.P.views[1])
-        self.assertEqual((carry, written), (0, [12, 13]))
+        self.assertEqual((carry, written), (0, [6, 12, 13, 6]))
         self.assertEqual(hardware(z)[10:14], (0xA6, 0x93, 0xA0, 0x95))
         written, result = self.writes(z, OP_ENTER, self.P.views[3])
-        self.assertEqual(written, [11])
+        self.assertEqual(written, [6, 11, 6])
         self.assertEqual(hardware(z)[10:14], (0xA6, 0xA4, 0xA0, 0x95))
         written, result = self.writes(z, OP_LEAVE, result[1])
-        self.assertEqual(written, [11])
+        self.assertEqual(written, [6, 11, 6])
         written, result = self.writes(z, OP_LEAVE, cookie)
-        self.assertEqual((result, written), ((0, 0), [12, 13]))
+        self.assertEqual((result, written), ((0, 0), [6, 12, 13, 6]))
         self.assertEqual(hardware(z)[10:14], (0xA6, 0x93, 0x94, 0x95))
 
     def test_a_data_view_keeps_the_identity_dropped_across_activations(self):
@@ -1246,15 +1261,15 @@ class TestExecViews(ExecCase):
         self.P.rst28(z, OP_OPEN, old)
         before = hardware(z)
         written, result = self.writes(z, OP_REPLACE, new, e=old)
-        self.assertEqual((result, written), ((0, 0), [10]))
+        self.assertEqual((result, written), ((0, 0), [6, 10, 6]))
         changed = [r for r in range(17) if hardware(z)[r] != before[r]]
         self.assertEqual(changed, [10])
         self.assertEqual(hardware(z)[10], 0xA9)
         pool = self.P.views_pool(z)
-        rec = lambda v: pool[13 * (v >> 3):13 * (v >> 3) + 13]
+        rec = lambda v: pool[12 * (v >> 3):12 * (v >> 3) + 12]
         self.assertEqual(rec(old)[0], old & 7)               # closed
         self.assertEqual(rec(new)[0], 0x80 | (new & 7))       # open
-        self.assertEqual(rec(new)[3], below)                  # below kept
+        self.assertEqual(rec(new)[2], below)                  # below kept
         self.assertEqual(self.P.tops(z)[2], new)
         self.assertEqual(self.P.rst28(z, OP_CLOSE, new)[0], 0)
         self.assertEqual(hardware(z)[10], 0xA7)
@@ -1292,13 +1307,13 @@ class TestExecViews(ExecCase):
         vb = self.story_view(z, (0xA8,), index=13)
         vc = self.story_view(z, (0xA9,), index=14)
         self.P.rst28(z, OP_OPEN, va)
-        self.P.kput(z, "_kos_event_in_handler", b"\x01", xpsim.PROCESS_PID)
+        self.P.kput(z, "_kos_event_in_handler", b"\x01")
         self.refused(z, OP_REPLACE, vb, EINVAL, e=va)
         self.assertEqual(self.P.rst28(z, OP_OPEN, vb)[0], 0)
         self.assertEqual(self.P.rst28(z, OP_REPLACE, vc, e=vb)[0], 0)
         pool = self.P.views_pool(z)
-        self.assertEqual(pool[13 * (vc >> 3)] & 0xC0, 0xC0)
-        self.assertEqual(pool[13 * (vc >> 3) + 3], va)
+        self.assertEqual(pool[12 * (vc >> 3)] & 0xC0, 0xC0)
+        self.assertEqual(pool[12 * (vc >> 3) + 2], va)
         self.assertEqual(hardware(z)[10], 0xA9)
 
 
@@ -1319,8 +1334,8 @@ class TestExecLifetime(ExecCase):
         the process's records free with their generation kept, a
         suspended parent's untouched."""
         z = self.P.boot()
-        parent = bytes([3, OTHER_PID, 0x09, 0])
-        self.P.kput(z, "_kos_acts", parent, 4 * 15)
+        parent = bytes([3, 0x09, 0])
+        self.P.kput(z, "local.acts", parent, 256 + 3 * 15)
         _c, _a, cookie = self.P.rst28(z, OP_ENTER, self.P.views[1])
         self.P.rst28(z, OP_ENTER, self.P.views[3])
         at = self.P.pphys(xpsim.BLOCK)
@@ -1328,7 +1343,8 @@ class TestExecLifetime(ExecCase):
         self.P.start_fragment(z, "p_call", a=0x00, hl=xpsim.BLOCK)
         self.P.run_to(z, "t_exited")                 # exit, overlays shown
         self.assertEqual(self.P.kword(z, "t_exit_status"), 0x2A)
-        self.assertEqual(self.P.live_acts(z), [tuple(parent)])
+        self.assertEqual(self.P.live_acts(z), [])
+        self.assertEqual(self.P.kbytes(z, "local.acts", 3, 256 + 3 * 15), parent)
         # The released record's generation stays, so the cookie is stale
         # for a process reusing the pid.
         self.assertEqual(self.P.acts(z)[0], (cookie & 7) << 3)
@@ -1467,9 +1483,9 @@ class TestExecEventInjection(ExecInjectionCase):
     def arm(self, z):
         row = xpsim.PROCESS_IMAGE[0]
         t, h = self.P.p("p_trampoline"), self.P.p("p_handler")
-        self.P.kput(z, "_kos_event_table",
-                    bytes([xpsim.PROCESS_PID, row, 0, 0, 0, 0,
-                           t & 0xFF, t >> 8, h & 0xFF, h >> 8, 0, 0]))
+        self.P.kput(z, "_kos_event_table", bytes([xpsim.PROCESS_PID + 1, 1, 0, 0, 0, 0]))
+        at = 0x85 * PAGE + 256 * xpsim.PROCESS_PID + 99
+        z.phys[at:at+6] = bytes([t & 0xff, t >> 8, h & 0xff, h >> 8, row, 0])
         self.P.kput(z, "t_post_on_irq", b"\x01")
 
     def settled(self, z):
@@ -1531,8 +1547,7 @@ class TestExecEventInjection(ExecInjectionCase):
                     pending = self.P.kword(z, "_kos_event_table", 2)
                     self.assertEqual(events + pending, 1)
                     self.assertEqual(self.P.kbytes(
-                        z, "_kos_event_in_handler", 1,
-                        xpsim.PROCESS_PID)[0], 0)
+                        z, "_kos_event_in_handler", 1)[0], 0)
                     delivered[name] += events
                     self.assertEqual(final, exp)
         for name in delivered:
@@ -1564,7 +1579,9 @@ class TestExecEventInjection(ExecInjectionCase):
         irq_exit = P.k("_kos_event_irq_exit")
         enter = P.k("_kos_event_enter")
         last = None
-        while not done(z):
+        # EI/RET can leave the IRQ pending at the first done PC. Its
+        # JR self-loop preserves state across the simulator's extra holdoff.
+        while not done(z) or z.int_pending:
             if z.pc in (sys_exit, irq_exit):
                 last = z.pc
             if z.pc == enter:
@@ -1603,8 +1620,7 @@ class TestExecLowStack(ExecCase):
         P = self.P
 
         def prepare(z):
-            P.kput(z, "_kos_zone_state", bytes(xpsim.STORY_ZONES),
-                   8 * xpsim.PROCESS_PID)
+            P.kput(z, "record.plan", bytes(xpsim.STORY_ZONES))
             view = P.arm_data_view(z, 1, 10, xpsim.DATA_PAGES)
             if op == OP_OPEN:
                 return P.start_fragment(z, "p_rst", hl=(op << 8) | view)

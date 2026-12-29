@@ -15,14 +15,12 @@ import unittest
 from pathlib import Path
 
 from tests.test_console_serial import SerialBase
-from tests.test_processes import VIEW_MAX, VIEW_SIZE
 from tests.test_production_shell import CARD_PROMPT, ProductionShellReplay
 from tests.test_sdk_package import _run_make, _sdk_version
 from z80sim import SoundPeer, read_symbols
 
 ROOT = Path(__file__).resolve().parent.parent
 PAGE = 0x2000
-ROWS, ROW = 32, 26
 RST = {0xE7, 0xEF, 0xF7}  # channel call, view operation, syscall
 SHELL_FILES = (
     'main.c', 'parse.c', 'path.c', 'lookup.c', 'builtin.c', 'fscmd.c',
@@ -89,22 +87,11 @@ class TestShmIntegratedApps(unittest.TestCase):
         """Return (page_owners, free_count, live_rows, live_views, registry, channels)."""
         owner = r.nucleus(r.syms['_kos_page_owner'])
         free_addr = r.nucleus(r.syms['_kos_page_free'])
-        page, = r.linked_object_pages('metadata')
-        table = page * PAGE + (r.syms['_xmem_table'] & (PAGE - 1))
-        names = page * PAGE + (r.syms['_shm_names'] & (PAGE - 1))
-        views_addr = r.nucleus(r.syms['_kos_views'])
-        chan_addr = r.nucleus(r.syms['_ipc_chan'])
         owners = bytes(z.phys[owner:owner + 128])
         free_count = z.phys[free_addr]
         self.assertEqual(owners.count(0), free_count)
-        rows = {i: bytes(z.phys[table + ROW * i:table + ROW * (i + 1)])
-                for i in range(ROWS) if z.phys[table + ROW * i]}
-        views = {i: bytes(z.phys[views_addr + VIEW_SIZE * i:views_addr + VIEW_SIZE * (i + 1)])
-                 for i in range(VIEW_MAX) if z.phys[views_addr + VIEW_SIZE * i] & 7}
-        reg = bytes(z.phys[names:names + 144])
-        chans = {i: bytes(z.phys[chan_addr + 4 * i:chan_addr + 4 * (i + 1)])
-                 for i in range(24) if z.phys[chan_addr + 4 * i + 1] != 255}
-        return owners, free_count, rows, views, reg, chans
+        return (owners, free_count, r.live_objects(z), r.live_views(z),
+                r.publication_state(z), r.live_channels(z))
 
     def assert_restored(self, r, z, prior):
         """Drawing reacquisition can renew the tag, slot or both."""
@@ -112,7 +99,7 @@ class TestShmIntegratedApps(unittest.TestCase):
         self.assertEqual(live[:5], prior[:5])
         for table in (prior[5], live[5]):
             for slot, row in table.items():
-                self.assertEqual(row[0] & 31, slot)
+                self.assertEqual(row[0] & 31, slot[1])
                 self.assertGreater(row[0] >> 5, 0)
         drivers = json.loads((ROOT / "build/konaos.checked.json").read_text())["drivers"]
         video, = [ep["number"] for ep in drivers["v9958"]["endpoints"] if ep["class"] == 2]
@@ -240,8 +227,8 @@ class TestShmIntegratedApps(unittest.TestCase):
         r, z = self.start()
         base = self.ledger(r, z)
         self.assertEqual(base[4][:8], b'KOS.TERM')
-        self.assertEqual(base[4][18:], bytes(126))
-        self.assertEqual(len(base[2]), 2)
+        self.assertEqual(base[4][14:], bytes(722))
+        self.assertEqual(len(base[2]), 1)
         self.enter_adapter_shell(r, z)
         shell_base = self.ledger(r, z)
 
@@ -257,10 +244,10 @@ class TestShmIntegratedApps(unittest.TestCase):
         self.assertGreater(fg_t, 0)
         self.reach(r, z, 'shmshell', '_p_live')
         live = self.ledger(r, z)
-        # Publication allocates no second payload page and adds one alias row.
+        # Publication allocates no second payload page or additional object row.
         self.assertEqual(live[1], pre_pub[1])
-        self.assertEqual(len(live[2]), len(pre_pub[2]) + 1)
-        self.assertEqual(live[4][18:26], b'SD.TEST\0')
+        self.assertEqual(len(live[2]), len(pre_pub[2]))
+        self.assertEqual(live[4][14:22], b'SD.TEST\0')
         r.run_to_pattern(z, r'\n/> $', since=since)
         r.idle(z)
 
@@ -276,13 +263,13 @@ class TestShmIntegratedApps(unittest.TestCase):
         child_std = (z.rd(0x00FE), z.rd(0x00FF))
         self.assertTrue(all(h != 0 for h in shell_std))
         self.assertTrue(all(h != 0 for h in child_std))
-        self.assertNotEqual(child_std, shell_std)
+        self.assertNotEqual(z.phys[r.nucleus(r.syms["_process_running_pid"])], 1)
         child_chans = self.ledger(r, z)[5]
         drivers = json.loads((ROOT / "build/konaos.checked.json").read_text())["drivers"]
         for h, owner, protocol in zip(child_std, ("v9958", "hid"), (2, 4)):
             endpoint, = [ep["number"] for ep in drivers[owner]["endpoints"]
                          if ep["class"] == protocol]
-            row = child_chans[h & 31]
+            row = child_chans[z.phys[r.nucleus(r.syms["_process_running_pid"])], h & 31]
             self.assertEqual((row[0], row[1], row[2]),
                              (h, z.phys[r.nucleus(r.syms["_process_running_pid"])], endpoint))
         self.reach(r, z, 'shmsdb', '_c_native')
@@ -353,7 +340,7 @@ class TestShmIntegratedApps(unittest.TestCase):
         # 2. Start publication and verify incompatible version is rejected.
         self.send_cmd(r, z, 'sdstart')
         live = self.ledger(r, z)
-        page = live[4][35]
+        page = live[4][22]
         self.send_cmd(r, z, 'sdbad')
         since = len(z.glyphs)
         z.hid.hid_queue.extend(b'/fs/sdbench.exe -n /fs/BENCH.BIN\r')
@@ -482,7 +469,7 @@ class TestShmIntegratedApps(unittest.TestCase):
         self.send_cmd(r, z, 'sdstop')
         self.assertIn('sd: owned=1 mapped=1 pub=0 ptr=0 w=2 c=1 f=0',
                       self.send_cmd(r, z, 'sdprobe'))
-        self.assertEqual(self.ledger(r, z)[4][18:26], bytes(8))  # name withdrawn
+        self.assertEqual(self.ledger(r, z)[4][14:22], bytes(8))  # name withdrawn
 
         # Attempt 3: xwithdraw NOT repeated (w stays 2), vclose succeeds, xfree fails -> w=2 c=2 f=1.
         self.send_cmd(r, z, 'sdstop')

@@ -64,7 +64,7 @@ int key_pending(void);
 key_code_t key_poll(void);
 
 /**
- * Loop key_poll with idle_input until a key appears, then reset fast pacing.
+ * Loop key_poll with idle_input until a key appears, then mark it ready.
  * Since poll suppresses errors, persistent input failure can wait
  * indefinitely; no negative error result is exposed.
  */

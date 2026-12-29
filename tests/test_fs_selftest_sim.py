@@ -48,7 +48,7 @@ EXEC_STATUS = "fs-selftest: exec-status OK\r\n"
 CARD_CHECKS = 40
 ABSENT_CHECKS = 8
 
-# kernel/ipc/ipc_layout.h: 24 channel rows of 4 bytes (tag, owner,
+# kernel/ipc/ipc_layout.h: 16 local channel rows of 4 bytes (tag, owner,
 # endpoint, object) in fixed data; `owner` is 0xFF when the row is free.
 # The driver's instance (drivers/iocfat/iocfat.c, `struct iocfat_instance`)
 # opens its DRIVER_IO data: four `struct iocfat_file` slots (used, flags,
@@ -57,7 +57,7 @@ ABSENT_CHECKS = 8
 # byte.
 FILE_SLOT_SIZE = 21
 
-IPC_CH_ROWS = 24
+IPC_CH_ROWS = 16
 IPC_CH_SIZE = 4
 IPC_CH_OWNER = 1
 IPC_CH_FREE = 0xFF
@@ -173,10 +173,8 @@ class TestFsSelftestWritableCard(FsSelftestSimBase):
 
         # The kernel's channel table: only the two standard channels the
         # running parent owns may be live (the monitor is not started yet).
-        rows = self.nucleus_bytes(z, self.syms["_ipc_chan"],
-                                  IPC_CH_ROWS * IPC_CH_SIZE)
-        live = [row for row in range(IPC_CH_ROWS)
-                if rows[IPC_CH_SIZE * row + IPC_CH_OWNER] != IPC_CH_FREE]
+        live = self.live_channels(z)
+        self.assertEqual({pid for pid, slot in live}, {0})
         self.assertEqual(len(live), 2,
                          "channel table holds %r live rows" % live)
 

@@ -215,9 +215,9 @@ class BootTrace:
         return None
 
     def wait_exit(self, label):
-        """Observe the working map after an actual SDK input-wait HALT wakes."""
+        """Observe the working map after a real INPUT wait reaches kernel idle and wakes."""
         z = self.z
-        pc = self.applinks["shell"]["_kos_idle_halt"]
+        pc = self.applinks["shell"]["_kos_process_event"]
         first = self.constants["KOS_DAT_SRAM_FIRST"]
         count = self.constants["KOS_DAT_SRAM_PAGES"]
         owner = [first + index for index, tag in enumerate(self.fixed("_kos_page_owner", count))
@@ -235,7 +235,7 @@ class BootTrace:
         homes = self.plan["contexts"]["system"]["pages"][3:5]
 
         def in_app(_):
-            if (self.in_process(0, owner) and
+            if (self.in_process(0, owner) and (z.pc != pc or z.a == 3) and
                     bytes(z.rd(pc + i) for i in range(12)) == code):
                 return True
 
@@ -245,7 +245,7 @@ class BootTrace:
             # change, and no prepared CODE or DATA view may remain live.
             row = self.sample(label + phase)
             sr.require(row["views"] == [0] * 7 and row["homes"][:2] == homes
-                       and row["entries"][3:5] == pages,
+                       and row["entries"][3:5] == pages and row["entries"][5] == row["homes"][2],
                        "unexpected serial wait mapping: " + label + phase)
             return row
 
@@ -257,7 +257,7 @@ class BootTrace:
         resume = z.rd16(z.sp)
         for _ in range(200_000):
             z.step()
-            if z.halted and z.mapper.dat_bank == 1:
+            if z.halted and not z.mapper.dat_bank:
                 break
         else:
             raise ValueError("SDK input wait did not halt: " + label)
@@ -297,7 +297,6 @@ class BootTrace:
                    "published pinned views differ from checked boot inputs")
         at = ((self.plan["zones"]["metadata"]["pages"][0] << 13) |
               (replay.syms["_xmem_table"] & 0x1FFF))
-        at += constants["SR_APPLICATION_OBJECTS"] * constants["SR_OBJECT_SIZE"]
         actual = bytes(self.z.phys[at:at + objects_len])
         sr.require(actual == boot[views_end:objects_end],
                    "boot object table differs from checked boot inputs")
@@ -346,15 +345,13 @@ class BootTrace:
                    "an unsuccessful child preparation leaked pages")
         start = len(z.sio_tx)
         z.sio_rx.extend(b"monitor\r")
-        self.at("child-preflight", "_kos_process_continuation_size", "common")
-        self.at("child-preflight-result", z.rd16(z.sp), "nucleus")
-        size = z.de
-        self.phases["child-preflight-result"]["bytes"] = size
-        sr.require(size <= 32, "child continuation exceeded its 32 B preflight limit")
-        self.at("child-copy-entry", "_kos_process_launch", "common")
+        self.at("child-launch", "_kos_process_launch", "common")
+        sr.require(self.fixed("_process_running_pid")[0] == 1 and
+                   r.process_bytes(z, 1, 53, 1) == bytes([0]),
+                   "wrong published monitor parent or child")
         size = r.syms["kos_gate_stack_top"] - z.sp
-        self.phases["child-copy-entry"]["bytes"] = size
-        sr.require(0 < size <= 48, "child continuation exceeded its 48 B save slot")
+        self.phases["child-launch"]["bytes"] = size
+        sr.require(size == 0, "the caller's gate stack did not unwind before launch")
         r.run_until(z, [PROMPT], since=start, limit=5_000_000)
         self.monitor_poll()
         r.type_serial(z, b"r\r", SERIAL_IRQ_LINE)

@@ -6,9 +6,10 @@
  * KOS_PROTOCOL_VERSION), and the mouse endpoint behind the MOUSE protocol
  * (class KOS_CLASS_MOUSE, instance 0). Input path (the MCU is the authority):
  * - the MCU translates a USB boot keyboard to terminal bytes and keeps its own
- * 128-byte queue; `/CTSB` is asserted while that queue holds anything, and the
- * IOC class maps the level to KIOC_STATUS_HID_PENDING. HID samples that
- * semantic bit only; it never touches SIO1, RR0, CTS or any port. -
+ * 128-byte queue. At reset the input line follows queued keys. On level 77
+ * the shared line follows enabled causes. Service can mute retained causes,
+ * which stay visible through separate host hints. HID reads this semantic
+ * state or KIOC_OP_STATUS and never touches the hardware ports.
  * CMD_HID_INPUT carries one request byte: the maximum number of bytes wanted.
  * The reply DATA is `queued`, `dropped`, then up to 24 translated bytes. The
  * controller DEQUEUES what it sends, so a fetch asks for exactly the free
@@ -20,8 +21,8 @@
  * -- a broken IOC link must not wedge the console: - an asserted semantic
  * doorbell followed by a failed or empty fetch imposes a penalty during which
  * the doorbell is ignored, so a dead controller cannot put a full IOC timeout
- * on every console poll: KHID_STUCK_PENALTY calls, doubling on each
- * consecutive failure up to KHID_STUCK_PENALTY_MAX. Successful data or a
+ * on every console poll. The first penalty is KHID_STUCK_PENALTY calls.
+ * Further failures grow it while below KHID_STUCK_PENALTY_MAX. Data or a
  * released doorbell clears the penalty and the backoff immediately. -
  * transport failures are reported as "no input" (0 / EAGAIN), never as a poll
  * error, and an init READY failure keeps the endpoint installed with handle 0:
@@ -29,9 +30,11 @@
  * chosen by the build and does not probe KHID_OP_READY, so a down link is a
  * recoverable condition, not a boot decision. Translation is the MCU's: this
  * driver copies bytes verbatim, including NUL, control bytes and multi-byte
- * VT100 key sequences. Mouse path: KMOUSE_OP_READ sends one CMD_HID_MOUSE and
- * forwards the controller's 9-byte report verbatim after validating the reply
- * class, status and length. The controller clears its motion on every read, so
+ * VT100 key sequences. The first mouse use checks firmware capability.
+ * Level 77 serves keys and mouse in a single exchange. Older mouse firmware
+ * uses CMD_HID_MOUSE. Both paths expose the same nine-byte report. The
+ * extended operation also returns released edges when available.
+ * The controller clears its motion on every read, so
  * a read is never repeated. A controller without the command (an
  * RSP_UNKNOWN_COMMAND) reads as an all-zero report: no mouse. A transport
  * failure reads as an all-zero report too and starts the mouse's own backoff,
@@ -98,6 +101,65 @@ static int16_t hid_ioc(uint8_t op, uint16_t de, struct kos_ipc_msg *msg)
 	return kos_ipc_call(hid_state.ioc_handle, msg);
 }
 
+/** Negotiate at first mouse use. A failed PING leaves capability unknown.
+ * Never infer 13h support from a timeout or the compiled protocol pin. */
+static uint8_t hid_level(void)
+{
+	struct kos_ipc_msg msg;
+	int16_t level;
+	if (!hid_state.level && hid_state.ioc_handle) {
+		level = hid_ioc(KIOC_OP_FIRMWARE, 0, &msg);
+		if (level > 0) hid_state.level = (uint8_t)level;
+	}
+	return hid_state.level;
+}
+
+/** A single selective transaction. A zero-capacity, no-mouse visit
+ * classifies the shared line, retaining data at the controller. Return
+ * borrowed mouse bytes (or the end of metadata) only on a valid reply.
+ * Implementation walkthrough:
+ * 1. Bound the request to free ring space and DATA capacity.
+ * 2. Reject malformed metadata before publishing any local bytes.
+ * 3. Replace the controller hints, then rearm only consumed causes. */
+static const uint8_t *hid_service(uint8_t keys, uint8_t mouse)
+{
+	struct khid_state *s = &hid_state;
+	struct kos_ipc_msg msg;
+	const struct kioc_frame *reply;
+	const uint8_t *data, *src;
+	uint8_t n, header = mouse ? 13u : 3u;
+	/* Phase 1. The firmware applies requested & ~remaining. */
+	if (keys > KHID_RING_SIZE - s->count) keys = KHID_RING_SIZE - s->count;
+	if (mouse && keys > 13u) keys = 13u;
+	s->ioc_request[0] = input_mouse_owner && !input_mouse_parked ? 3u : 1u;
+	s->ioc_request[1] = keys;
+	s->ioc_request[2] = mouse;
+	s->uncertain = 1;
+	if (hid_ioc(KIOC_OP_COMMAND, IOC_CMD_HID_SERVICE | (3u << 8), &msg) ||
+	    msg.reply_bc != IOC_RSP_HID_SERVICE) return 0;
+	/* Phase 2. A take cannot report another mouse event within the same
+	 * serialized service. A nonempty key remainder fills the request. */
+	reply = (const struct kioc_frame *)msg.reply_de;
+	data = reply->data;
+	if (reply->length < header || reply->length > header + keys ||
+	    data[0] > (mouse ? 1u : 3u) || data[1] > 128u ||
+	    (data[0] & 1u) != (data[1] ? 1u : 0u)) return 0;
+	n = reply->length - header;
+	if (data[1] && n != keys) return 0;
+	if (mouse && data[3] > 3u) return 0;
+	/* Phase 3. Ring bytes and remote readiness remain distinct. */
+	src = data + header;
+	while (n--) {
+		s->ring[s->head] = *src++;
+		s->head = (s->head + 1u) & (KHID_RING_SIZE - 1u);
+		++s->count;
+		s->penalty = s->backoff = s->failed = 0;
+	}
+	s->pending = data[0];
+	s->uncertain = 0;
+	return data + 3;
+}
+
 /**
  * Request only free ring space through IOC and validate
  * transport/type/status/length before copying staged bytes. Return received
@@ -136,7 +198,7 @@ static uint8_t hid_fetch(struct khid_state *state)
 	if (free_space > IOC_HID_INPUT_MAX_DATA) {
 		free_space = IOC_HID_INPUT_MAX_DATA;
 	}
-	state->ioc_request = free_space;
+	state->ioc_request[0] = free_space;
 	/*
 	 * Phase 2 — Validate transport/type/status/length before local ring copy.
 	 */
@@ -236,7 +298,8 @@ static uint8_t hid_driver(struct khid_state *state)
 	/*
 	 * Phase 2 — Read semantic doorbell and reset backoff on release/failure.
 	 */
-	status = hid_ioc(KIOC_OP_STATUS, 0u, &msg);
+	status = (!(state->pending & IOC_HID_KEYS) && !state->uncertain) ?
+		hid_ioc(KIOC_OP_STATUS, 0u, &msg) : KIOC_STATUS_HID_PENDING;
 	if (status < 0 ||
 	    ((uint16_t)status & KIOC_STATUS_HID_PENDING) == 0u) {
 		/*
@@ -245,6 +308,7 @@ static uint8_t hid_driver(struct khid_state *state)
 		 */
 		state->penalty = 0u;
 		state->backoff = 0u;
+		state->failed = status < 0;
 		return 0u;
 	}
 	/*
@@ -254,7 +318,16 @@ static uint8_t hid_driver(struct khid_state *state)
 		--state->penalty;
 		return 0u;
 	}
-	if (hid_fetch(state) != 0u) {
+	if (state->level >= IOC_HID_SERVICE_LEVEL) {
+		if (hid_service(KHID_RING_SIZE, 0)) {
+			state->failed = 0;
+			/* A mouse-only assertion is a valid service, never a
+			 * keyboard failure. It remains for its actual claimant. */
+			if (state->count || (state->pending & IOC_HID_POINTER))
+				return state->count != 0;
+		}
+	} else if (hid_fetch(state) != 0u) {
+		state->failed = 0;
 		state->penalty = 0u;
 		state->backoff = 0u;
 		return 1u;
@@ -273,6 +346,7 @@ static uint8_t hid_driver(struct khid_state *state)
 		state->backoff =
 			(uint8_t)((state->backoff << 1) | KHID_STUCK_PENALTY);
 	}
+	state->failed = 1;
 	state->penalty = state->backoff;
 	return 0u;
 }
@@ -390,12 +464,28 @@ static int16_t hid_driver_read(struct kos_request *r)
 
 /**
  * Keyboard channel-call handler (the generated shim's body): READ_TEXT into
- * an OUT buffer, POLL, GETC, READY; EINVAL for anything else. READY tests the
+ * an OUT buffer, POLL, GETC, READY, HINT; EINVAL for anything else. READY tests the
  * stored nonzero IOC dependency, not a fresh link probe; transport failure is
  * empty input through the fetch policy.
  */
 int16_t hid_driver_dispatch(struct kos_request *r)
 {
+	if (r->op == KHID_OP_HINT) {
+		/* Never fetch in scheduler context. The IOC status call filters
+		 * a busy lane, and an existing penalty suppresses the hint. */
+		struct kos_ipc_msg msg;
+		int16_t status;
+		if (hid_state.count || ((hid_state.pending & IOC_HID_KEYS) &&
+		    !hid_state.penalty)) return 1;
+		if (!hid_state.ioc_handle) return 0;
+		status = hid_ioc(KIOC_OP_STATUS, 0u, &msg);
+		if (status < 0 || !(status & KIOC_STATUS_HID_PENDING)) {
+			hid_state.backoff = hid_state.penalty = 0;
+			return 0;
+		}
+		return !hid_state.penalty && !hid_state.uncertain &&
+			!(input_mouse_owner && hid_state.level >= IOC_HID_SERVICE_LEVEL);
+	}
 	switch (r->op) {
 	case KHID_OP_READ_TEXT:
 		return hid_driver_read(r);
@@ -428,8 +518,11 @@ static int16_t hid_mouse_read(struct kos_request *r)
 	const uint8_t *report = hid_mouse_none;
 	const struct kioc_frame *reply;
 	int16_t copied;
-	uint8_t backoff;
+	uint8_t backoff, released = 0;
+	uint8_t level;
 
+	if (input_mouse_owner && r->caller + 1u != input_mouse_owner)
+		return -KOS_EBUSY;
 	if ((KOS_REQ_DIR(r) & KOS_IPC_DIR_OUT) == 0u ||
 	    KOS_REQ_LENGTH(r) < KMOUSE_REPORT_LEN) {
 		return (int16_t)-KOS_EINVAL;
@@ -441,7 +534,18 @@ static int16_t hid_mouse_read(struct kos_request *r)
 		--hid_state.mouse_penalty;
 		goto copy;
 	}
-	if (hid_ioc(KIOC_OP_COMMAND, IOC_CMD_HID_MOUSE, &msg) != 0) {
+	level = hid_level();
+	if (level >= IOC_HID_SERVICE_LEVEL) {
+		report = hid_service(KHID_RING_SIZE, 1u);
+		if (report) {
+			released = report[9];
+			hid_state.mouse_penalty = hid_state.mouse_backoff = 0;
+			goto copy;
+		}
+		report = hid_mouse_none;
+	} else if (level && level < 75u) goto copy;
+	if (!level || level >= IOC_HID_SERVICE_LEVEL ||
+	    hid_ioc(KIOC_OP_COMMAND, IOC_CMD_HID_MOUSE, &msg) != 0) {
 		/*
 		 * A dead link must not cost a full IOC timeout on every read: the next reads
 		 * answer zeros without a command.
@@ -476,16 +580,27 @@ static int16_t hid_mouse_read(struct kos_request *r)
 	}
 copy:
 	copied = kos_copy_out(r->token, 0u, report, KMOUSE_REPORT_LEN);
-	return copied < 0 ? copied : 0;
+	if (copied < 0) return copied;
+	return r->op == KMOUSE_OP_READ_EDGES ? released : 0;
 }
 
 /**
- * Mouse channel-call handler (the generated shim's body): KMOUSE_OP_READ
- * through hid_mouse_read, otherwise EINVAL.
+ * Both public reads use the same validated report. The private service
+ * operation admits only the detached nucleus and never performs a take.
  */
 int16_t hid_mouse_dispatch(struct kos_request *r)
 {
-	if (r->op == KMOUSE_OP_READ) {
+	if (r->op == KMOUSE_OP_SERVICE && r->caller == KOS_IPC_CALLER_PROVIDER) {
+		uint8_t level = hid_level();
+		if (!level) return -KOS_EIO;
+		if (level < IOC_HID_SERVICE_LEVEL) return 1;
+		if (!hid_service(0, 0)) return -KOS_EIO;
+		/* A high line with no source is not a valid keyboard hint.
+		 * Reconcile under the shared short retry instead of spinning. */
+		if (!r->de && !hid_state.pending) return -KOS_EAGAIN;
+		return 0;
+	}
+	if (r->op == KMOUSE_OP_READ || r->op == KMOUSE_OP_READ_EDGES) {
 		return hid_mouse_read(r);
 	}
 	return (int16_t)-KOS_EINVAL;
@@ -502,9 +617,11 @@ uint8_t hid_driver_init(const struct driver_boot *boot)
 	uint8_t handle;
 	struct kos_ipc_msg msg;
 
+	hid_state.level = hid_state.pending = hid_state.uncertain = 0;
 	hid_state.head = 0u;
 	hid_state.tail = 0u;
 	hid_state.count = 0u;
+	hid_state.failed = 0;
 	hid_state.penalty = 0u;
 	hid_state.backoff = 0u;
 	hid_state.mouse_penalty = 0u;
@@ -517,6 +634,7 @@ uint8_t hid_driver_init(const struct driver_boot *boot)
 	 * without it; a zero here is a malformed bundle and fails the init (the
 	 * loader fails the boot, 5.3).
 	 */
+	input_keyboard = &hid_state;
 	handle = boot->deps[HID_DEP_IOC];
 	hid_state.ioc_handle = handle;
 	if (handle == 0u) {

@@ -174,13 +174,16 @@ class AppKit(unittest.TestCase):
         symbols = read_symbols(ROOT / "build/sys/user/shell/shell.map")
         verify = symbols["_kres_open_verified"]
         verify_page = z.mapper.physical(verify)
-        for _ in range(12):
-            outcome, _ = z.run(STEP_LIMIT, stops=StopSet([verify]), check_first=False)
-            self.assertEqual(outcome, "stop")
+        # Bound guest instructions. Other mappings can visit the same PC
+        # repeatedly while the shell is resolving the APP path.
+        def verifying(_step):
             if z.mapper.dat_bank == 1 and z.mapper.physical(verify) == verify_page:
-                break
-        else:
-            self.fail("did not reach APP verification in the shell map")
+                return True
+
+        self.assertIsNotNone(r.drive(z, STEP_LIMIT, {verify}, verifying),
+                             "did not reach APP verification in the shell map")
+        self.assertEqual((z.pc, z.mapper.dat_bank, z.mapper.physical(z.pc)),
+                         (verify, 1, verify_page))
         z.nmi_pending = True
         r.run_to(z, CARD_PROMPT, since=since)
         r.idle(z)
@@ -199,13 +202,14 @@ class AppKit(unittest.TestCase):
         crossing = symbols["_console_run_extent"]
         owner = z.mapper.physical(crossing)
         z.hid.hid_queue.extend(b"gone\r")
-        for _ in range(10):
-            result, _ = z.run(STEP_LIMIT, stops=StopSet([crossing]), check_first=False)
-            self.assertEqual(result, "stop")
+        # Other CODE and DATA banks can execute this virtual address
+        # repeatedly. Bound the instruction count, not unrelated hits.
+        def resolved(_):
             if z.mapper.physical(crossing) == owner:
-                break
-        else:
-            self.fail("did not reach shell's resolved APP boundary")
+                return True
+
+        self.assertIsNotNone(r.drive(z, STEP_LIMIT, {crossing}, resolved),
+                             "did not reach shell's resolved APP boundary")
         self.assertFalse(any(z.hid.fs2_slots))
         del z.hid.fs2_files[("GONE.APP",)]
         since = len(z.glyphs)

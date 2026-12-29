@@ -84,6 +84,7 @@ sr_cont_view::
 _panic::
 _early_console_init::
 _ipc_bulk_unmap::	; the fixture never opens a font span
+process_switch::
 ct_trap::
 	halt
 	jr	ct_trap
@@ -99,6 +100,7 @@ ct_nucleus_done::
 	jr	ct_nucleus_done
 
 	.area	_DATA
+_kos_view_page::	.ds 1
 _process_running_pid::	.ds	1
 _ipc_irq_active::	.ds	1
 _ipc_bulk_owner::	.ds	1	; no live font span in this fixture
@@ -129,6 +131,9 @@ ct_rt_tick::
 	retn
 
 	.area	_COMMON_DATA
+kos_proc_page0::	.ds	1
+	.ds	32
+kos_map_stack_top::
 ct_nmi_count::	.ds	2
 ct_irq_count::	.ds	2
 ct_irq_data::	.ds	1	; the handler's read of its DATA5 page

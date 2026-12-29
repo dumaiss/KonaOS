@@ -23,7 +23,7 @@
 #define IPC_CALLER_PROVIDER  0x80u
 
 /* ---- channel table: IPC_CH_ROWS rows of IPC_CH_SIZE bytes ---- */
-#define IPC_CH_ROWS          24u
+#define IPC_CH_ROWS          16u
 #define IPC_CH_SIZE          4u
 #define IPC_CH_TAG           0u
 #define IPC_CH_OWNER         1u

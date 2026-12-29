@@ -1538,12 +1538,21 @@ class TestTuiMouse(TuiSimBase):
         entries = []
         halted = 0
         was = False
+        deadline = z.tstates + 10_000_000
         while len(entries) < self.WAIT_WAKES + 2:
+            if z.tstates >= deadline:
+                self.fail("waiting TUI never reached enough detached idle ticks")
             replay.feed(z)
             before = z.tstates
             z.step()
             if z.halted:
                 if not was:
+                    # The foreground program in slot 1 must be detached
+                    # in POINTER, leaving the CPU in the kernel idle path.
+                    self.assertEqual(replay.nucleus_bytes(
+                        z, replay.syms["_process_running_pid"], 1), bytes([255]))
+                    self.assertEqual(replay.process_bytes(z, 1, 49, 1), bytes([4]))
+                    self.assertEqual(replay.process_bytes(z, 1, 64, 1), bytes([8]))
                     entries.append((z.tstates, peer.mouse_commands, halted))
                 halted += z.tstates - before
             was = z.halted
@@ -1610,8 +1619,8 @@ class TestTuiMouse(TuiSimBase):
               "%d..%d)" % (sum(reads) // len(reads), len(reads),
                            min(reads), max(reads)))
 
-        # A tui_getkey wait with no input reads the mouse on every third
-        # wake and halts on the others.
+        # Three detached idle ticks are required before the next
+        # fallback. Preserve both the polling and interrupt cost bounds.
         self.assertEqual(wait["wakes"], self.WAIT_WAKES)
         self.assertLessEqual(abs(wait["commands"] - wait["wakes"] // 3), 1)
         self.assertTrue(wait["between"])
@@ -1633,6 +1642,12 @@ class TestTuiMouse(TuiSimBase):
                          POINTER_HIDDEN)
 
     def test_the_example_answers_clicks_and_the_wheel(self):
+        self._mouse_example(False)
+
+    def test_level77_activity_from_idle(self):
+        self._mouse_example(True)
+
+    def _mouse_example(self, service):
         if not os.path.isfile(TUI_MOUSE_EXE):
             self.fail("%s has not been built" % TUI_MOUSE_EXE)
         # From the centre (255, 104): the checkbox at cell 3,3, the
@@ -1661,8 +1676,34 @@ class TestTuiMouse(TuiSimBase):
             (lambda _z, text: "example?" in text,
              lambda z: z.ioc_peer.mouse_reports.extend(confirm)),
         ]
+        if service:
+            # Same outcomes, asynchronous reports. Require a real detached
+            # idle and an enabled line before injecting every next report.
+            def mount(z):
+                z.ioc_peer.level = 77
+                z.ioc_peer.mouse_mount()
+                z.ioc_peer.mouse_event()
+
+            def armed(z, _text):
+                return (z.halted and z.ioc_peer.notify_mask == 3
+                        and not z.ioc_peer.hid_pending())
+
+            def inject(event):
+                _flags, buttons, _pressed, x, y, wheel = event
+                return lambda z: z.ioc_peer.mouse_event(buttons, x, y, wheel)
+
+            stages = [(lambda _z, _text: True, mount)]
+            stages.extend((armed, inject(event)) for event in script)
+            stages.append((lambda _z, text: "example?" in text, lambda _z: None))
+            stages.extend((armed, inject(event)) for event in confirm)
         _z, _peer, text = self._drive(
             b"/system/tui_mouse.exe\r", stages, "TUI MOUSE PASS")
+        if service:
+            self.assertEqual(_peer.notify_mask, 1)
+            self.assertIn(bytes([3, 0, 0]), _peer.service_requests)
+            self.assertEqual(_peer.service_requests[-1], bytes([1, 0, 0]))
+        else:
+            self.assertFalse(_peer.service_requests)
         self.assertIn("TUI MOUSE PASS mouse=1 checked=1 clicks=2 sel=2 "
                       "menu=12", text)
 

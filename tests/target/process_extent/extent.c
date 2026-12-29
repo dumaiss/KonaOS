@@ -24,14 +24,14 @@ static int nested(char level)
 {
 	struct kfs_stat bare;
 	uint16_t status = 0xC0DEu;
-	const char *tail = level == '1' ? "2" : "3";
+	const char *tail = level == '1' ? "2" : level == '2' ? "3" : "I";
 	int result;
 
 	if (stat("/fs/BARE.EXE", &bare) < 0) return 0x5310u;
 	result = kos_exec_extent("/fs/IMAGE.BIN", tail, BASE, bare.size,
 	                         &status, 0, 0u);
 	if (level == '3') {
-		return result == -KOS_EBUSY && status == 0xC0DEu ? 0xFFFBu : 0x5311u;
+		return result == 0 && status == 0xFFFFu ? 0xFFFBu : 0x5311u;
 	}
 	return result == 0 ? status : 0x5312u;
 }

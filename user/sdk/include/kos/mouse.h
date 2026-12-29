@@ -52,6 +52,7 @@ struct mouse {
 	uint8_t buttons;
 	uint8_t pressed;
 	uint8_t present;
+	uint8_t released; /* accumulated falling edges, clear after use */
 };
 
 /**
@@ -71,18 +72,30 @@ int mouse_open(void);
  */
 int mouse_read(int handle, struct mouse_report *r);
 
+/** Same report as mouse_read. Return released-button bits, zero on
+ * older firmware, or a negative error. Press and release sets are
+ * independent. They preserve neither order nor multiplicity. */
+int mouse_read_edges(int handle, struct mouse_report *r);
+
+/** Claim (enable nonzero) or release readiness on one live mouse tag.
+ * Repeating the claim is harmless. A different claimant gives -EBUSY.
+ * Invalid or unrelated tags give -EINVAL. Closing the channel or exiting
+ * releases it. Success confirms logical ownership, not physical presence.
+ * A later POINTER without a claim can select the caller's sole tag. */
+int mouse_notify(int handle, uint8_t enable);
+
 /**
  * Require nonnull mutable tracker and width/height>=1. Store borrowed
- * handle/dimensions, center coordinates, clear wheel/buttons/pressed/present.
+ * handle/dimensions, center coordinates, clear wheel/buttons/pressed/released/present.
  * Does not validate/bind/close handle; caller keeps it alive and clears
- * accumulated pressed when consumed.
+ * accumulated pressed and released bits when consumed.
  */
 void mouse_init(struct mouse *m, int handle, int width, int height);
 
 /**
  * Require valid initialized mutable tracker and live borrowed handle. Read
  * report; on error leave tracker unchanged. Clamp motion, accumulate wheel and
- * pressed, replace buttons/presence and return1 if changed else0. Signed wheel
+ * both edge sets, replace buttons/presence and return1 if changed else0. Signed wheel
  * total can overflow; caller bounds accumulation, state is not reentrant.
  */
 int mouse_track(struct mouse *m);

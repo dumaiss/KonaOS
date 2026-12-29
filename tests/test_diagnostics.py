@@ -42,7 +42,7 @@ class TestDiagnostics(ProductionShellCase):
         self.idle(z)
         # Give this disposable caller one DATA zone at logical page 2.
         pid = z.phys[self.nucleus(self.syms["_process_running_pid"])]
-        zones = self.nucleus(self.syms["_kos_zone_state"]) + 8 * pid
+        zones = self.process_address(z, pid, 37)
         z.phys[zones:zones + 4] = bytes([0x4A, 0, 0, 0])
         handle, carry, _ = self.invoke(z, 0x20, struct.pack("<HH", 0x2000, 0))
         self.assertEqual(carry, 0)

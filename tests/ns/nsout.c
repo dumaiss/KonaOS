@@ -8,7 +8,7 @@ struct ns_msg ns_last;
 
 int ns_handle_ok(int handle)
 {
-	return handle > 0 && handle < 256 && NS_HANDLE_ROW(handle) < 24u &&
+	return handle > 0 && handle < 256 && NS_HANDLE_ROW(handle) < NS_ROWS &&
 	       NS_HANDLE_GEN(handle) != 0u;
 }
 

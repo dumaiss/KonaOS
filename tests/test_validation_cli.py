@@ -130,12 +130,21 @@ class TestMapcheckRejections(ValidatorCLI):
 
     def test_mapping_path_outside_common(self):
         for name in ("kos_dat_restore", "kos_dat_load_working", "kos_dat_enter",
-                     "kos_dat_gate_suspend", "kos_dat_gate_resume", "kos_view_entry", "kos_map_back"):
+                     "kos_dat_gate_close", "_kos_process_launch", "_kos_process_resume", "kos_view_entry", "kos_map_back"):
             with self.subTest(name=name):
                 original = self.map
                 self.symbol(name, 0x3000)
                 self.rejects(name + " must lie in common code", "mapcheck")
                 self.map = original
+
+    def test_gate_registers_and_running_home_are_eight_byte_spans(self):
+        _, symbols = mapcheck.parse_map(self.map)
+        for name in ("_kos_gate_abi", "_process_home"):
+            with self.subTest(name=name):
+                bad = dict(symbols)
+                bad[name] += 1
+                with self.assertRaisesRegex(mapcheck.MapError, name):
+                    mapcheck.check_table_sizes(bad, ROOT)
 
     def test_fixed_section_overlaps_reserved_stacks(self):
         syms = ihx.parse_map_symbols(self.map)

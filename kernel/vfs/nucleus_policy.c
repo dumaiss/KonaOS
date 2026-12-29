@@ -30,6 +30,7 @@ static int prepare_user(const struct kos_vfs_prepare_request *request)
 /** Route one synchronous operation while the VFS CODE/DATA pair is visible. */
 int kos_vfs_dispatch(uint8_t selector, uint16_t argument)
 {
+	if (selector == PROCESS_LOAD_STEP) return process_load_step();
 	switch (selector) {
 	case KOS_VFS_POLICY_PUBLISH: {
 		const struct mod_publication *publication = (const struct mod_publication *)argument;
@@ -62,8 +63,6 @@ int kos_vfs_dispatch(uint8_t selector, uint16_t argument)
 	}
 	case KOS_VFS_POLICY_PREPARE_USER:
 		return prepare_user((const struct kos_vfs_prepare_request *)argument);
-	case KOS_SYSCALL_EXEC_ORIGIN:
-		return vfs_origin_query(argument);
 	default:
 		kos_object_dispatch(selector, argument);
 		return 0;

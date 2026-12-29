@@ -87,13 +87,13 @@
     "ioc_phase": {
       "objects": ["drv_ioc", "drv_ioc_boot", "drv_ioc_driver", "drv_ioc_io", "drv_iocfat", "drv_iocfat_read"],
       "code_data": {
-        "drv_ioc_driver:_DRIVER_FILE:0x570": {"kind": "jump-table", "identity": "2ba96ef6c015276aa519a6782a18b3352e1525f7a9a404741bd23538d2f9bdfa", "dispatch": 1391, "selector": "low"},
-        "drv_ioc_driver:_DRIVER_FILE:0x572": {"kind": "jump-table", "identity": "f3c9b46a7d3b369c39c00bc3b34311ebd2a4b98191dc06a8e891418ffe9eb4e1", "dispatch": 1391, "selector": "low"},
-        "drv_ioc_driver:_DRIVER_FILE:0x574": {"kind": "jump-table", "identity": "39f40c9c229062fbf1a7e9b6c8994c19c565a9406ec46e942eccd133c4dbae07", "dispatch": 1391, "selector": "low"},
-        "drv_ioc_driver:_DRIVER_FILE:0x576": {"kind": "jump-table", "identity": "e16c4ba2833243e5bbdda49b342d5ce9ec01ec5347ae39bae909c491e8f9c67f", "dispatch": 1391, "selector": "low"},
-        "drv_ioc_driver:_DRIVER_FILE:0x578": {"kind": "jump-table", "identity": "b616f50ff2c9c5be4b75cd1a4ebd2f543829308b9c3c55c31ee1f8e01c7f8cdb", "dispatch": 1391, "selector": "low"},
-        "drv_ioc_driver:_DRIVER_FILE:0x57a": {"kind": "jump-table", "identity": "e28efe6006a26f2ee8815bbf717a3d5be4d74e5cea1ca1dda5e8045318df9c93", "dispatch": 1391, "selector": "low"},
-        "drv_ioc_driver:_DRIVER_FILE:0x57c": {"kind": "jump-table", "identity": "eb9e4fbd2e94d4d5ea687e6672934d72da008cdebfbb54aa7e14570f5a271b7f", "dispatch": 1391, "selector": "low"}
+        "drv_ioc_driver:_DRIVER_FILE:0x598": {"kind": "jump-table", "identity": "a24a5e9432dfb2ce20e982cea1a92a1574fbae6da268f14a85e4c4201b1cee2c", "dispatch": 1431, "selector": "low"},
+        "drv_ioc_driver:_DRIVER_FILE:0x59a": {"kind": "jump-table", "identity": "7f35cb29c6e1fb9272d96d1c4358e297542052aa591c11f371973fd3de5f4f99", "dispatch": 1431, "selector": "low"},
+        "drv_ioc_driver:_DRIVER_FILE:0x59c": {"kind": "jump-table", "identity": "8fca476fe3d0bf556f1b00f2f3328d469df0586d4c1e4666ee35d767b24d096d", "dispatch": 1431, "selector": "low"},
+        "drv_ioc_driver:_DRIVER_FILE:0x59e": {"kind": "jump-table", "identity": "8b1a1fea95e93e0eb163ec5cb0167318300375ab8531243892f319182de80fbf", "dispatch": 1431, "selector": "low"},
+        "drv_ioc_driver:_DRIVER_FILE:0x5a0": {"kind": "jump-table", "identity": "651f23f6491d240c4acc44db663e2a5eda0f17cf0690254eb369116440a81d18", "dispatch": 1431, "selector": "low"},
+        "drv_ioc_driver:_DRIVER_FILE:0x5a2": {"kind": "jump-table", "identity": "2196d50cc90ce4b4442ebb631b9a8979a80d8b8e415c6473ac10dfc028b99486", "dispatch": 1431, "selector": "low"},
+        "drv_ioc_driver:_DRIVER_FILE:0x5a4": {"kind": "jump-table", "identity": "360856a14be522cfae50a6f77c707ffd744b41e9b90ce66239ce7bd7ff6ec8fc", "dispatch": 1431, "selector": "low"}
       },
       "writers": {
         "drv_ioc_io:_DRIVER_FILE:0x6e": {"identity": "f033e5f1666c60db47ab8e4246d2a61f5d7ff9b864729b49b9ba8bb60f055969", "form": "peripheral-c", "operand": -9, "peripheral": 50, "slots": [], "contract": "Paced output loop preserves C from its named SIO data port setup."},
@@ -203,7 +203,7 @@
       "irq_entry": {
         "source": "kernel/irq/entry.asm",
         "place": "common",
-        "sections": ["_COMMON", "_IRQ_COMMON_STATE", "_IRQ_ISR_STACK"]
+        "sections": ["_COMMON", "_COMMON_DATA", "_IRQ_COMMON_STATE", "_IRQ_ISR_STACK"]
       },
       "irq_vectors": {"source": "kernel/irq/vectors.asm", "place": "common", "sections": ["_IRQ_VECTOR"]},
       "platform_irq": {"source": "kernel/irq/init.asm", "place": "loader", "sections": ["_IRQ_BOOT"]},
@@ -237,6 +237,11 @@
       "diag_io": {
         "source": "kernel/syscall/diag_io.asm", "place": "services", "sections": ["_SERVICES"]},
       "service_gate": {"source": "kernel/syscall/service_gate.asm", "place": "nucleus", "sections": ["_CODE"]},
+      "process_state": {
+        "source": "kernel/syscall/process_state.c", "place": "services",
+        "compile": {"data": "_SERVICES_DATA", "const": "_SERVICES_CONST"},
+        "sections": ["_SERVICES", "_SERVICES_DATA", "_SERVICES_CONST"]
+      },
       "service": {"source": "kernel/syscall/service.c", "place": "services", "sections": ["_SERVICES"]},
       "ipc_asm": {
         "source": "kernel/ipc/ipc_asm.asm",
@@ -493,7 +498,7 @@
       "p3_c1": {
         "source": "tests/target/residency/p3_c1.asm",
         "place": "nucleus",
-        "sections": ["_CODE", "_C1_LOW", "_COMMON", "_C1_PEER", "_C1_STACK", "_DATA"]
+        "sections": ["_CODE", "_C1_LOW", "_COMMON", "_COMMON_DATA", "_C1_PEER", "_C1_STACK", "_DATA"]
       },
       "p3_c2": {
         "source": "tests/target/residency/p3_c2.asm",
@@ -506,7 +511,7 @@
         "objects": [
           "start", "page_zero", "irq_entry", "irq_vectors", "platform_irq", "event_common",
           "mapping", "view_ops", "page_copy", "dat_map", "process_launch",
-          "sdcc_helpers", "diag_io", "service_gate", "service", "ipc_asm", "ipc_call", "main", "syscall", "diag", "pages_init", "event_init", "registry_init",
+          "sdcc_helpers", "diag_io", "service_gate", "service", "process_state", "ipc_asm", "ipc_call", "main", "syscall", "diag", "pages_init", "event_init", "registry_init",
           "event", "event_syscall", "event_return", "xmem", "rt", "irq", "irq_sources",
           "romfs", "romfs_placement", "romfs_endpoint", "romfs_endpoint_entry", "rom_access", "main_policy", "ipc_install", "process", "process_exec",
           "name", "vfs_path", "vfs_handles", "vfs_workspace", "ipc", "driver_loader",
@@ -581,28 +586,30 @@
         ],
         "boot_seed": "kos_boot_final_dat",
         "gates": [
-          {"object": "view_ops", "area": "_COMMON", "site": 32, "target": "_CODE", "entry": "working", "transfer": "system", "return": "working", "identity": "c6b596b915a33eba6f5da19242633d9f75e1b15c9b354656c8929082e3b027a7", "contract": "Public RST gate pivots to a common stack and selects system before the tail jump. Common return reselects working.", "stack": "common", "clobbers": "AF BC DE HL", "data": [], "select": 29},
-          {"object": "entry", "area": "_COMMON", "site": 128, "target": "_CODE", "entry": "working", "transfer": "system", "return": "working", "identity": "41100f2bb17128b61d91a1c8bd0eed2a91d1f4b20b08db3d7291e28536928b20", "contract": "Syscall crossing captures the app stack, enters common, selects system and restores via the common exit.", "stack": "common", "clobbers": "syscall ABI registers", "data": [], "select": 116},
-          {"object": "irq_entry", "area": "_COMMON", "site": 96, "target": "_irq_dispatch", "entry": "working", "transfer": "system", "return": "working", "identity": "ec54b98cc7e91820d47ea71893155b8c8c02c8d9d39c59b3a18f8772c22a7cf5", "contract": "IRQ entry stores the selected bank, selects system and installs the fixed ISR stack before dispatch.", "stack": "isr_stack", "clobbers": "saved IRQ frame", "data": [], "select": 86},
-          {"object": "ipc_call", "area": "_COMMON", "site": 57, "target": "_CODE", "entry": "working", "transfer": "system", "return": "working", "identity": "e237a0a8ab4f267a3c3fc613f7c6b77f6af67deb9d617f5cad35cdd331c3ef80", "contract": "RST 20h channel crossing: saves the handle and IFF, moves SP to the common gate stack, selects system and continues in the fixed dispatcher; kos_call_exit reselects working before the common exit tail.", "stack": "common", "clobbers": "channel-call ABI registers", "data": [], "select": 54},
-          {"object": "process_launch", "area": "_COMMON", "site": 299, "target": "_process_abort",
-           "entry": "working", "transfer": "system", "return": "working", "select": 296,
-           "identity": "946e394a51d85c770869f75be2d6f15599ed1519108b89f86e9a9ebf1c868133",
+          {"object": "view_ops", "area": "_COMMON", "site": 32, "target": "_CODE", "entry": "working", "transfer": "system", "return": "working", "identity": "cf1ecccecb9131670197d6c9d6fa86ae44bc4255c05ed8d2860d37f72be991da", "contract": "Public RST gate pivots to a common stack and selects system before the tail jump. Common return reselects working.", "stack": "common", "clobbers": "AF BC DE HL", "data": [], "select": 29},
+          {"object": "entry", "area": "_COMMON", "site": 128, "target": "_CODE", "entry": "working", "transfer": "system", "return": "working", "identity": "efdd62a44a16a384def0d2cb74d31bc5955dde5dd767e6d7819bb6a1ac8c8b5b", "contract": "Syscall crossing captures the app stack, enters common, selects system and restores via the common exit.", "stack": "common", "clobbers": "syscall ABI registers", "data": [], "select": 116},
+          {"object": "irq_entry", "area": "_COMMON", "site": 113, "target": "_irq_dispatch", "entry": "working", "transfer": "system", "return": "working", "identity": "4d6d430442ba4f7cd3ed19fdab736544938f0eb872d260bcdf6fc3b4c5d7629e", "contract": "IRQ entry stores the selected bank, selects system and installs the fixed ISR stack before dispatch.", "stack": "isr_stack", "clobbers": "saved IRQ frame", "data": [], "select": 96},
+          {"object": "ipc_call", "area": "_COMMON", "site": 57, "target": "_CODE", "entry": "working", "transfer": "system", "return": "working", "identity": "5bf0382a31bfbd4e5e26baec9ef78df20456c1736be95bd94ba6f16cfbaf7419", "contract": "RST 20h channel crossing: saves the handle and IFF, moves SP to the common gate stack, selects system and continues in the fixed dispatcher; kos_call_exit reselects working before the common exit tail.", "stack": "common", "clobbers": "channel-call ABI registers", "data": [], "select": 54},
+          {"object": "irq_entry", "area": "_COMMON", "site": 250, "target": "process_switch", "entry": "working", "transfer": "system", "identity": "4d6d430442ba4f7cd3ed19fdab736544938f0eb872d260bcdf6fc3b4c5d7629e", "contract": "Acknowledge IRQ before moving to the empty gate stack. Software captures share this tail with no interrupt to acknowledge.", "stack": "common gate", "clobbers": "detached continuation", "data": [], "return": "working", "select": 96},
+          {"object": "process_launch", "area": "_COMMON", "site": 109, "target": "_CODE", "entry": "system", "transfer": "system", "identity": "1782222daafc48d9b1c138c04f4bc91c0622b4cf4b7b57bfb4722e8957def847", "contract": "Retirement enters in system context and discards the completed gate before fixed selection.", "stack": "common gate", "clobbers": "detached continuation", "data": [], "return": "system"},
+          {"object": "process_launch", "area": "_COMMON", "site": 96, "target": "_process_abort",
+           "entry": "working", "transfer": "system", "return": "working", "select": 93,
+           "identity": "1782222daafc48d9b1c138c04f4bc91c0622b4cf4b7b57bfb4722e8957def847",
            "contract": "The return trap moves to the common syscall stack, selects system and abandons the continuation in process teardown.",
            "stack": "common syscall gate", "clobbers": "nonreturning trap", "data": []},
           {"object": "start", "area": "_COMMON", "site": 206, "target": "_GSINIT",
            "entry": "bootstrap", "transfer": "bootstrap", "return": "bootstrap",
-           "identity": "238b2a9927802c1f9d359419dcbb88d476bcf4170478660ddb0fc18c04a5df25",
+           "identity": "4a5da38c20986bfdb4f5cd0e93b0dcf6f64d6c4813836679ae625b60df8bd80b",
            "contract": "Reset enters packed GSINIT after restoring boot CODE, initializing DATA and selecting the system bank. Empty GSINIT falls through to the linked GSFINAL return.",
            "stack": "common boot", "clobbers": "C initializer convention", "data": []},
           {"object": "start", "area": "_COMMON", "site": 50, "target": "_kernel_boot_prepare",
            "entry": "bootstrap", "transfer": "bootstrap", "return": "bootstrap",
-           "identity": "238b2a9927802c1f9d359419dcbb88d476bcf4170478660ddb0fc18c04a5df25",
+           "identity": "4a5da38c20986bfdb4f5cd0e93b0dcf6f64d6c4813836679ae625b60df8bd80b",
            "contract": "Common reset establishes SP and both DAT banks, then calls the one-shot boot entry with boot CODE and metadata mapped.",
            "stack": "common boot", "clobbers": "SDCC caller-scratch", "data": ["metadata"]},
           {"object": "start", "area": "_COMMON", "site": 57, "target": "_kernel_main",
            "entry": "bootstrap", "transfer": "system", "return": "bootstrap",
-           "identity": "238b2a9927802c1f9d359419dcbb88d476bcf4170478660ddb0fc18c04a5df25",
+           "identity": "4a5da38c20986bfdb4f5cd0e93b0dcf6f64d6c4813836679ae625b60df8bd80b",
            "contract": "Proceed to the loader CODE group only after boot preparation succeeds. The loader home pages are installed, and process_exec maps the caller's CODE pair back after each child it runs.",
            "stack": "common boot", "clobbers": "SDCC caller-scratch", "data": []},
           {"object": "view_manager", "area": "_CODE", "site": 139, "target": "_kos_xmem_system_manage",
@@ -631,20 +638,19 @@
            "data": [], "provider": "romfs"}
         ],
         "data_sites": {
-          "mapping:_COMMON:0xaf": {"target": "_DATA", "context": "system", "identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23", "contract": "System selected by gate entry before reading the running-image or shadow pointer."},
-          "mapping:_COMMON:0x114": {"target": "_DATA", "context": "system", "identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23", "contract": "System selected by gate entry before reading the running-image or shadow pointer."},
-          "irq_entry:_COMMON:0x5d": {"target": "_IRQ_ISR_STACK1", "context": "system", "identity": "ec54b98cc7e91820d47ea71893155b8c8c02c8d9d39c59b3a18f8772c22a7cf5", "contract": "IRQ establishes system context before loading the fixed ISR stack."},
-          "start:_COMMON:0x2f": {"target": "_kos_boot_inputs", "context": "bootstrap", "identity": "238b2a9927802c1f9d359419dcbb88d476bcf4170478660ddb0fc18c04a5df25", "contract": "Read boot constants after establishing the shared loader home map."},
-          "start:_COMMON:0x3c": {"target": "_BOOT_CONST", "context": "bootstrap", "identity": "238b2a9927802c1f9d359419dcbb88d476bcf4170478660ddb0fc18c04a5df25", "contract": "Read boot constants after establishing the shared loader home map."},
-          "start:_COMMON:0x41": {"target": "_BOOT_CONST", "context": "bootstrap", "identity": "238b2a9927802c1f9d359419dcbb88d476bcf4170478660ddb0fc18c04a5df25", "contract": "Read boot constants after establishing the shared loader home map."}
+          "mapping:_COMMON:0xaf": {"target": "_DATA", "context": "system", "identity": "74131ba39ea11c09346d1c120253ba8e036bff0cba8ebb92bdf42351ea275808", "contract": "System selected by gate entry before reading the running-image pointer."},
+          "irq_entry:_COMMON:0x67": {"target": "_IRQ_ISR_STACK1", "context": "system", "identity": "4d6d430442ba4f7cd3ed19fdab736544938f0eb872d260bcdf6fc3b4c5d7629e", "contract": "IRQ establishes system context before loading the fixed ISR stack."},
+          "start:_COMMON:0x2f": {"target": "_kos_boot_inputs", "context": "bootstrap", "identity": "4a5da38c20986bfdb4f5cd0e93b0dcf6f64d6c4813836679ae625b60df8bd80b", "contract": "Read boot constants after establishing the shared loader home map."},
+          "start:_COMMON:0x3c": {"target": "_BOOT_CONST", "context": "bootstrap", "identity": "4a5da38c20986bfdb4f5cd0e93b0dcf6f64d6c4813836679ae625b60df8bd80b", "contract": "Read boot constants after establishing the shared loader home map."},
+          "start:_COMMON:0x41": {"target": "_BOOT_CONST", "context": "bootstrap", "identity": "4a5da38c20986bfdb4f5cd0e93b0dcf6f64d6c4813836679ae625b60df8bd80b", "contract": "Read boot constants after establishing the shared loader home map."}
         },
         "code_data": {
-          "process_launch:_COMMON:0x200": {"kind": "jump", "identity": "98294b9c73396316449b94cf6801729fb824107f77ed14a0cbd2fd4045088bc4", "target": "kos_syscall_entry", "contexts": "all", "child_vector": 48},
-          "process_launch:_COMMON:0x201": {"kind": "operand", "identity": "4e652f9a65838ad27230e0b6a5b4f2ad76fd69675992292613d073473e5a9735"},
-          "process_launch:_COMMON:0x203": {"kind": "jump", "identity": "98294b9c73396316449b94cf6801729fb824107f77ed14a0cbd2fd4045088bc4", "target": "kos_rt_vector_entry", "contexts": "all", "child_vector": 102},
-          "process_launch:_COMMON:0x204": {"kind": "operand", "identity": "e52240dc4bb8cb8968757f3b01970c4dc6c5dfdfdd62b528f06618d6aadd597d"},
-          "process_launch:_CODE:0x0": {"kind": "jump", "identity": "98294b9c73396316449b94cf6801729fb824107f77ed14a0cbd2fd4045088bc4", "target": "kos_call_entry", "contexts": "all", "child_vector": 32, "purpose": "RST 20h template copied into page zero"},
-          "process_launch:_CODE:0x1": {"kind": "operand", "identity": "f7c77b7cee116d2755c4f0dd6c0d2e0b8711b4ee352f605e1bf28e86dec4a8fe", "purpose": "Linked word operand of the RST 20h template"},
+          "process_launch:_COMMON:0x7e": {"kind": "jump", "identity": "98294b9c73396316449b94cf6801729fb824107f77ed14a0cbd2fd4045088bc4", "target": "kos_syscall_entry", "contexts": "all", "child_vector": 48},
+          "process_launch:_COMMON:0x7f": {"kind": "operand", "identity": "4e652f9a65838ad27230e0b6a5b4f2ad76fd69675992292613d073473e5a9735"},
+          "process_launch:_COMMON:0x81": {"kind": "jump", "identity": "98294b9c73396316449b94cf6801729fb824107f77ed14a0cbd2fd4045088bc4", "target": "kos_rt_vector_entry", "contexts": "all", "child_vector": 102},
+          "process_launch:_COMMON:0x82": {"kind": "operand", "identity": "e52240dc4bb8cb8968757f3b01970c4dc6c5dfdfdd62b528f06618d6aadd597d"},
+          "process_launch:_CODE:0x3": {"kind": "jump", "identity": "98294b9c73396316449b94cf6801729fb824107f77ed14a0cbd2fd4045088bc4", "target": "kos_call_entry", "contexts": "all", "child_vector": 32, "purpose": "RST 20h template copied into page zero"},
+          "process_launch:_CODE:0x4": {"kind": "operand", "identity": "f7c77b7cee116d2755c4f0dd6c0d2e0b8711b4ee352f605e1bf28e86dec4a8fe", "purpose": "Linked word operand of the RST 20h template"},
           "start:_SYSTEM_BOOT2:0x179": {"kind": "literal", "identity": "2982cd185435657cc358b5cdc3e7872b841342ee8fa18a0760cdcd0236f71766", "purpose": "Reset DAT seed or exact ROM/SRAM copy pairs"},
           "start:_SYSTEM_BOOT2:0x17e": {"kind": "literal", "identity": "36c0b5de3e17182bb9e231f5c352cc5edc584412006676624172d28b35ca0e4d", "purpose": "Reset DAT seed or exact ROM/SRAM copy pairs"},
           "start:_SYSTEM_BOOT2:0x181": {"kind": "literal", "identity": "7c9c1245123df9c05d93af33200ff363c72108574cb58f94b295066b9662e5d0", "purpose": "Reset DAT seed or exact ROM/SRAM copy pairs"},
@@ -655,7 +661,7 @@
           "view_dynamic:_CODE:0x33c": {"kind": "literal", "identity": "4f6721ab6902bcc9b169be3ff6a4c02663a796f3038ef0c2549d52385b6d57c0", "purpose": "Zero continuation record used after settlement"},
           "view_ops:_CODE:0x0": {"child_vector": 40, "kind": "jump", "identity": "98294b9c73396316449b94cf6801729fb824107f77ed14a0cbd2fd4045088bc4", "target": "kos_view_entry", "contexts": "all", "purpose": "RST 28h template copied into page zero"},
           "view_ops:_CODE:0x1": {"kind": "operand", "identity": "86bac8128aad854fc8b4869f65175385eace7cc613c3456b75cfff74632088e3", "purpose": "Linked word operand of the RST 28h template"},
-          "mapping:_COMMON:0x125": {"kind": "literal", "identity": "02d81e0edeca98a2672e3a64b3436d4fd026f5397874f3c62872c4b98d5efab7", "purpose": "NUL-terminated mapping assertion message"},
+          "mapping:_COMMON:0xef": {"kind": "literal", "identity": "02d81e0edeca98a2672e3a64b3436d4fd026f5397874f3c62872c4b98d5efab7", "purpose": "NUL-terminated mapping assertion message"},
           "drv_sio_io:_DRIVER_SMALL:0x17": {"kind": "literal", "identity": "e1eb4b35f90fedcaca0df078fb1840af28131a2392ea1c876d4a1b015175d746"},
           "drv_sio_io:_DRIVER_SMALL:0x19": {"kind": "literal", "identity": "d2b62799794ebd68591b953ec3ae7739ec6298383c79e1bf22a6e02de360e330"},
           "drv_sio_io:_DRIVER_SMALL:0x1b": {"kind": "literal", "identity": "4e28dbeac731a4f2883a435d3f16f632ef4ddd1b3f256c82c6b2cdfe3150d5e2"},
@@ -668,22 +674,23 @@
           "drv_v9958:_DRIVER_UI:0x198": {"kind": "jump-table", "identity": "189348d6acc7e72f27f8154de8883273e6e712a871059c3bf97ace28f76380e8", "dispatch": 397, "selector": "low"},
           "drv_v9958:_DRIVER_UI:0x19a": {"kind": "jump-table", "identity": "e6d4d61eb528b484414a90071bfd3c4a31a6f5a000948195cc32e83b6c500c83", "dispatch": 397, "selector": "low"},
           "drv_v9958:_DRIVER_UI:0x19c": {"kind": "jump-table", "identity": "84f92a97f2a62124cf16cf518ec04ae67a351c409767c7ce406f4fbdec9a26ac", "dispatch": 397, "selector": "low"},
-          "drv_ioc_driver:_DRIVER_FILE:0x570": {"kind": "jump-table", "identity": "2ba96ef6c015276aa519a6782a18b3352e1525f7a9a404741bd23538d2f9bdfa", "dispatch": 1391, "selector": "low"},
-          "drv_ioc_driver:_DRIVER_FILE:0x572": {"kind": "jump-table", "identity": "f3c9b46a7d3b369c39c00bc3b34311ebd2a4b98191dc06a8e891418ffe9eb4e1", "dispatch": 1391, "selector": "low"},
-          "drv_ioc_driver:_DRIVER_FILE:0x574": {"kind": "jump-table", "identity": "39f40c9c229062fbf1a7e9b6c8994c19c565a9406ec46e942eccd133c4dbae07", "dispatch": 1391, "selector": "low"},
-          "drv_ioc_driver:_DRIVER_FILE:0x576": {"kind": "jump-table", "identity": "e16c4ba2833243e5bbdda49b342d5ce9ec01ec5347ae39bae909c491e8f9c67f", "dispatch": 1391, "selector": "low"},
-          "drv_ioc_driver:_DRIVER_FILE:0x578": {"kind": "jump-table", "identity": "b616f50ff2c9c5be4b75cd1a4ebd2f543829308b9c3c55c31ee1f8e01c7f8cdb", "dispatch": 1391, "selector": "low"},
-          "drv_ioc_driver:_DRIVER_FILE:0x57a": {"kind": "jump-table", "identity": "e28efe6006a26f2ee8815bbf717a3d5be4d74e5cea1ca1dda5e8045318df9c93", "dispatch": 1391, "selector": "low"},
-          "drv_ioc_driver:_DRIVER_FILE:0x57c": {"kind": "jump-table", "identity": "eb9e4fbd2e94d4d5ea687e6672934d72da008cdebfbb54aa7e14570f5a271b7f", "dispatch": 1391, "selector": "low"},
+          "drv_ioc_driver:_DRIVER_FILE:0x598": {"kind": "jump-table", "identity": "a24a5e9432dfb2ce20e982cea1a92a1574fbae6da268f14a85e4c4201b1cee2c", "dispatch": 1431, "selector": "low"},
+          "drv_ioc_driver:_DRIVER_FILE:0x59a": {"kind": "jump-table", "identity": "7f35cb29c6e1fb9272d96d1c4358e297542052aa591c11f371973fd3de5f4f99", "dispatch": 1431, "selector": "low"},
+          "drv_ioc_driver:_DRIVER_FILE:0x59c": {"kind": "jump-table", "identity": "8fca476fe3d0bf556f1b00f2f3328d469df0586d4c1e4666ee35d767b24d096d", "dispatch": 1431, "selector": "low"},
+          "drv_ioc_driver:_DRIVER_FILE:0x59e": {"kind": "jump-table", "identity": "8b1a1fea95e93e0eb163ec5cb0167318300375ab8531243892f319182de80fbf", "dispatch": 1431, "selector": "low"},
+          "drv_ioc_driver:_DRIVER_FILE:0x5a0": {"kind": "jump-table", "identity": "651f23f6491d240c4acc44db663e2a5eda0f17cf0690254eb369116440a81d18", "dispatch": 1431, "selector": "low"},
+          "drv_ioc_driver:_DRIVER_FILE:0x5a2": {"kind": "jump-table", "identity": "2196d50cc90ce4b4442ebb631b9a8979a80d8b8e415c6473ac10dfc028b99486", "dispatch": 1431, "selector": "low"},
+          "drv_ioc_driver:_DRIVER_FILE:0x5a4": {"kind": "jump-table", "identity": "360856a14be522cfae50a6f77c707ffd744b41e9b90ce66239ce7bd7ff6ec8fc", "dispatch": 1431, "selector": "low"},
           "drv_sound_io:_DRIVER_SMALL:0x14": {"kind": "literal", "identity": "70cb04e54ddb192258f9eef3e80cc3d82acc66410bfd4bbbf9d9c088daf5671b"},
           "drv_sound_io:_DRIVER_SMALL:0x16": {"kind": "literal", "identity": "4278e2555b7f9526c31fc0637cb0eea27f7136ce2f555af9b29646eca801b096"}
         },
         "writers": {
-          "dat_map:_CODE:0x10": {"identity": "9b378c2df2b0107af081a81a7a5ad4b7b048605649731f76e149d4d8ca2c773d", "slots": [5], "port": 5, "operand": -2, "contract": "Normalize a personality copy aperture from the retained owner map."},
-          "dat_map:_CODE:0x1a": {"identity": "9b378c2df2b0107af081a81a7a5ad4b7b048605649731f76e149d4d8ca2c773d", "slots": [6], "port": 6, "operand": -2, "contract": "Normalize a personality copy aperture from the retained owner map."},
-          "dat_map:_CODE:0x33": {"identity": "9b378c2df2b0107af081a81a7a5ad4b7b048605649731f76e149d4d8ca2c773d", "slots": [], "form": "personality-launch", "contract": "One-way working bank selection through the validated entry-2 stub after retiring the system continuation."},
-          "process_launch:_COMMON:0x128": {"identity": "946e394a51d85c770869f75be2d6f15599ed1519108b89f86e9a9ebf1c868133", "slots": [], "port": 32783, "operand": -2, "contract": "Select system context before the linked fixed process-abort transfer."},
+          "dat_map:_CODE:0x10": {"identity": "f312598c10c34428ea291f68d817782a36d638e400780723119f5f9498573a37", "slots": [5], "port": 5, "operand": -2, "contract": "Normalize a personality copy aperture from the retained owner map."},
+          "dat_map:_CODE:0x1a": {"identity": "f312598c10c34428ea291f68d817782a36d638e400780723119f5f9498573a37", "slots": [6], "port": 6, "operand": -2, "contract": "Normalize a personality copy aperture from the retained owner map."},
+          "dat_map:_CODE:0x33": {"identity": "f312598c10c34428ea291f68d817782a36d638e400780723119f5f9498573a37", "slots": [], "form": "personality-launch", "contract": "One-way working bank selection through the validated entry-2 stub after retiring the system continuation."},
+          "process_launch:_COMMON:0x5d": {"identity": "1782222daafc48d9b1c138c04f4bc91c0622b4cf4b7b57bfb4722e8957def847", "slots": [], "port": 32783, "operand": -2, "contract": "Select system context before the linked fixed process-abort transfer."},
           "diag_io:_SERVICES:0xf": {"identity": "c7c1c03b6144b78ce9f2124a7811bc910a783588c034b58a6c0d39557dbf94b0", "slots": [], "form": "diagnostic-port", "contract": "Reject all low DAT port aliases at the linked hardware OUT boundary."},
+          "ipc:_CODE:0x5a": {"identity": "da7c2f47abc7811e9872eb6c2655092f5d422ef66b3077e7251d3d417be397c9", "slots": [], "form": "port-immediate", "port": 51, "contract": "Driver HID status leaf resets SIO1/B external status under DI on an idle IOC lane before reading RR0."},
           "irq_sources:_CODE:0x5": {"identity": "1e384f01332a321830f2d3716186d9ba42db4f483bf0db62c4960a1a5907b46e", "slots": [], "form": "port-immediate", "port": 64, "contract": "Emit to the fixed peripheral port outside the DAT decode."},
           "irq_sources:_CODE:0xe": {"identity": "1e384f01332a321830f2d3716186d9ba42db4f483bf0db62c4960a1a5907b46e", "slots": [], "form": "port-immediate", "port": 65, "contract": "Emit to the fixed peripheral port outside the DAT decode."},
           "irq_sources:_CODE:0x16": {"identity": "1e384f01332a321830f2d3716186d9ba42db4f483bf0db62c4960a1a5907b46e", "slots": [], "form": "port-immediate", "port": 67, "contract": "Emit to the fixed peripheral port outside the DAT decode."},
@@ -709,69 +716,74 @@
           "page_copy:_CODE:0x50": {"identity": "5d7227f60cc8c77b580cac19f55649f374544f5c9043cff4e2111451fb95c52f", "port": 5, "operand": -5, "slots": [5], "contract": "Mirror published before writing the declared aperture."},
           "page_copy:_CODE:0x188": {"identity": "5d7227f60cc8c77b580cac19f55649f374544f5c9043cff4e2111451fb95c52f", "port": 5, "operand": -5, "slots": [5], "contract": "Mirror published before writing the declared aperture."},
           "page_copy:_CODE:0x199": {"identity": "5d7227f60cc8c77b580cac19f55649f374544f5c9043cff4e2111451fb95c52f", "port": 6, "operand": -5, "slots": [6], "contract": "Mirror published before writing the declared aperture."},
-          "view_ops:_COMMON:0x1d": {"identity": "c6b596b915a33eba6f5da19242633d9f75e1b15c9b354656c8929082e3b027a7", "port": 32783, "operand": -2, "slots": [], "contract": "Bank select writes KOS_DAT_CONTROL mirror before OUT; both banks share the common page."},
-          "view_ops:_COMMON:0x27": {"identity": "c6b596b915a33eba6f5da19242633d9f75e1b15c9b354656c8929082e3b027a7", "port": 32783, "operand": -12, "slots": [], "contract": "Bank select writes KOS_DAT_CONTROL mirror before OUT; both banks share the common page."},
-          "view_ops:_CODE:0x81": {"identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd", "slots": [9, 10, 11, 12, 13, 14], "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."},
-          "view_ops:_CODE:0x89": {"identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd", "slots": [9, 10, 11, 12, 13, 14], "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."},
-          "view_ops:_CODE:0x91": {"identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd", "slots": [9, 10, 11, 12, 13, 14], "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."},
-          "view_ops:_CODE:0x99": {"identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd", "slots": [9, 10, 11, 12, 13, 14], "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."},
-          "view_ops:_CODE:0xa1": {"identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd", "slots": [9, 10, 11, 12, 13, 14], "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."},
-          "view_ops:_CODE:0xa9": {"identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd", "slots": [9, 10, 11, 12, 13, 14], "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."},
-          "view_ops:_CODE:0x177": {"identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd", "slots": [9, 10, 11, 12, 13, 14], "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."},
-          "view_ops:_CODE:0x17f": {"identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd", "slots": [9, 10, 11, 12, 13, 14], "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."},
-          "view_ops:_CODE:0x187": {"identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd", "slots": [9, 10, 11, 12, 13, 14], "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."},
-          "view_ops:_CODE:0x18f": {"identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd", "slots": [9, 10, 11, 12, 13, 14], "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."},
-          "view_ops:_CODE:0x197": {"identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd", "slots": [9, 10, 11, 12, 13, 14], "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."},
-          "view_ops:_CODE:0x19f": {"identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd", "slots": [9, 10, 11, 12, 13, 14], "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."},
-          "view_ops:_CODE:0x2ee": {"identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd", "slots": [9, 10, 11, 12, 13, 14], "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."},
-          "view_ops:_CODE:0x2f6": {"identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd", "slots": [9, 10, 11, 12, 13, 14], "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."},
-          "view_ops:_CODE:0x2fe": {"identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd", "slots": [9, 10, 11, 12, 13, 14], "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."},
-          "view_ops:_CODE:0x306": {"identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd", "slots": [9, 10, 11, 12, 13, 14], "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."},
-          "view_ops:_CODE:0x30e": {"identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd", "slots": [9, 10, 11, 12, 13, 14], "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."},
-          "view_ops:_CODE:0x316": {"identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd", "slots": [9, 10, 11, 12, 13, 14], "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."},
-          "mapping:_COMMON:0xc": {"identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23", "port": 32783, "operand": -2, "slots": [], "contract": "Bank select writes KOS_DAT_CONTROL mirror before OUT; both banks share the common page."},
-          "mapping:_COMMON:0x1f": {"identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23", "port": 32783, "operand": -2, "slots": [], "contract": "Bank select writes KOS_DAT_CONTROL mirror before OUT; both banks share the common page."},
-          "mapping:_COMMON:0x3f": {"identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23", "port": 32783, "operand": -2, "slots": [], "contract": "Bank select writes KOS_DAT_CONTROL mirror before OUT; both banks share the common page."},
-          "mapping:_COMMON:0x4a": {"identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23", "port": 0, "operand": -2, "slots": [0], "contract": "Mirror published before writing the declared aperture."},
-          "mapping:_COMMON:0x5f": {"identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23", "port": 8, "operand": -2, "slots": [8], "contract": "working-load installs the admitted running image while system remains selected."},
-          "mapping:_COMMON:0x69": {"identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23", "port": 9, "operand": -2, "slots": [9], "contract": "working-load installs the admitted running image while system remains selected."},
-          "mapping:_COMMON:0x73": {"identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23", "port": 10, "operand": -2, "slots": [10], "contract": "working-load installs the admitted running image while system remains selected."},
-          "mapping:_COMMON:0x7d": {"identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23", "port": 11, "operand": -2, "slots": [11], "contract": "working-load installs the admitted running image while system remains selected."},
-          "mapping:_COMMON:0x87": {"identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23", "port": 12, "operand": -2, "slots": [12], "contract": "working-load installs the admitted running image while system remains selected."},
-          "mapping:_COMMON:0x91": {"identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23", "port": 13, "operand": -2, "slots": [13], "contract": "working-load installs the admitted running image while system remains selected."},
-          "mapping:_COMMON:0x9b": {"identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23", "port": 14, "operand": -2, "slots": [14], "contract": "working-load installs the admitted running image while system remains selected."},
-          "mapping:_COMMON:0xa5": {"identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23", "port": 15, "operand": -2, "slots": [15], "contract": "working-load installs the admitted running image while system remains selected.", "common": "validated working home has platform common backing"},
-          "mapping:_COMMON:0xca": {"identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23", "port": 32783, "operand": -2, "slots": [], "contract": "Bank select writes KOS_DAT_CONTROL mirror before OUT; both banks share the common page."},
-          "mapping:_COMMON:0xea": {"identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23", "port": 0, "operand": -2, "slots": [0], "contract": "Mirror published before writing the declared aperture."},
-          "mapping:_COMMON:0x107": {"identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23", "port": 0, "operand": -2, "slots": [0], "contract": "Mirror published before writing the declared aperture."},
-          "entry:_COMMON:0x6a": {"identity": "41100f2bb17128b61d91a1c8bd0eed2a91d1f4b20b08db3d7291e28536928b20", "port": 0, "operand": -2, "slots": [0], "contract": "Mirror published before writing the declared aperture."},
-          "entry:_COMMON:0x74": {"identity": "41100f2bb17128b61d91a1c8bd0eed2a91d1f4b20b08db3d7291e28536928b20", "port": 32783, "operand": -2, "slots": [], "contract": "Bank select writes KOS_DAT_CONTROL mirror before OUT; both banks share the common page."},
-          "ipc_call:_COMMON:0x36": {"identity": "e237a0a8ab4f267a3c3fc613f7c6b77f6af67deb9d617f5cad35cdd331c3ef80", "port": 32783, "operand": -2, "slots": [], "contract": "Bank select writes KOS_DAT_CONTROL mirror before OUT; both banks share the common page."},
-          "ipc_call:_COMMON:0x44": {"identity": "e237a0a8ab4f267a3c3fc613f7c6b77f6af67deb9d617f5cad35cdd331c3ef80", "port": 32783, "operand": -2, "slots": [], "contract": "Bank select writes KOS_DAT_CONTROL mirror before OUT; both banks share the common page."},
-          "irq_entry:_COMMON:0x56": {"identity": "ec54b98cc7e91820d47ea71893155b8c8c02c8d9d39c59b3a18f8772c22a7cf5", "port": 32783, "operand": -2, "slots": [], "contract": "Bank select writes KOS_DAT_CONTROL mirror before OUT; both banks share the common page."},
-          "start:_COMMON:0x11": {"identity": "238b2a9927802c1f9d359419dcbb88d476bcf4170478660ddb0fc18c04a5df25", "form": "boot-mirrored", "boot": true, "seed": "kos_boot_final_dat", "slots": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], "contract": "Stackless reset publishes both DAT banks from its linked seed table with a mirror-first slot write."},
-          "start:_COMMON:0x23": {"identity": "238b2a9927802c1f9d359419dcbb88d476bcf4170478660ddb0fc18c04a5df25", "port": 32783, "operand": -2, "slots": [], "contract": "Boot selects a bank or remaps copy/CODE windows from stable reset ROM or common CODE."},
-          "start:_COMMON:0x5b": {"identity": "238b2a9927802c1f9d359419dcbb88d476bcf4170478660ddb0fc18c04a5df25", "port": 3, "operand": -2, "slots": [3], "contract": "Boot selects a bank or remaps copy/CODE windows from stable reset ROM or common CODE."},
-          "start:_COMMON:0x65": {"identity": "238b2a9927802c1f9d359419dcbb88d476bcf4170478660ddb0fc18c04a5df25", "port": 4, "operand": -2, "slots": [4], "contract": "Boot selects a bank or remaps copy/CODE windows from stable reset ROM or common CODE."},
-          "start:_COMMON:0x78": {"identity": "238b2a9927802c1f9d359419dcbb88d476bcf4170478660ddb0fc18c04a5df25", "port": 3, "operand": -2, "slots": [3], "contract": "Boot selects a bank or remaps copy/CODE windows from stable reset ROM or common CODE."},
-          "start:_COMMON:0x82": {"identity": "238b2a9927802c1f9d359419dcbb88d476bcf4170478660ddb0fc18c04a5df25", "port": 4, "operand": -2, "slots": [4], "contract": "Boot selects a bank or remaps copy/CODE windows from stable reset ROM or common CODE."},
-          "start:_COMMON:0x95": {"identity": "238b2a9927802c1f9d359419dcbb88d476bcf4170478660ddb0fc18c04a5df25", "port": 3, "operand": -2, "slots": [3], "contract": "Boot selects a bank or remaps copy/CODE windows from stable reset ROM or common CODE."},
-          "start:_COMMON:0x9f": {"identity": "238b2a9927802c1f9d359419dcbb88d476bcf4170478660ddb0fc18c04a5df25", "port": 4, "operand": -2, "slots": [4], "contract": "Boot selects a bank or remaps copy/CODE windows from stable reset ROM or common CODE."},
-          "start:_COMMON:0xb2": {"identity": "238b2a9927802c1f9d359419dcbb88d476bcf4170478660ddb0fc18c04a5df25", "port": 3, "operand": -2, "slots": [3], "contract": "Boot selects a bank or remaps copy/CODE windows from stable reset ROM or common CODE."},
-          "start:_COMMON:0xbc": {"identity": "238b2a9927802c1f9d359419dcbb88d476bcf4170478660ddb0fc18c04a5df25", "port": 4, "operand": -2, "slots": [4], "contract": "Boot selects a bank or remaps copy/CODE windows from stable reset ROM or common CODE."},
+          "view_ops:_COMMON:0x1d": {"identity": "cf1ecccecb9131670197d6c9d6fa86ae44bc4255c05ed8d2860d37f72be991da", "port": 32783, "operand": -2, "slots": [], "contract": "Bank select writes KOS_DAT_CONTROL mirror before OUT; both banks share the common page."},
+          "view_ops:_COMMON:0x27": {"identity": "cf1ecccecb9131670197d6c9d6fa86ae44bc4255c05ed8d2860d37f72be991da", "port": 32783, "operand": -12, "slots": [], "contract": "Bank select writes KOS_DAT_CONTROL mirror before OUT; both banks share the common page."},
+          "view_ops:_CODE:0x12": {"identity": "ed4804815bf6fdd80f47288f7dfd93c93bbaa87ddda8710db2e3893c8235ae32", "port": 6, "operand": -2, "slots": [6], "contract": "Stackless RST 28h borrows the view page in DATA6."},
+          "view_ops:_CODE:0xc5": {"identity": "ed4804815bf6fdd80f47288f7dfd93c93bbaa87ddda8710db2e3893c8235ae32", "port": 6, "operand": -2, "slots": [6], "contract": "Restore exact DATA6 predecessor before leaving the stackless RST 28h gate."},
+          "view_ops:_CODE:0xe1": {"identity": "ed4804815bf6fdd80f47288f7dfd93c93bbaa87ddda8710db2e3893c8235ae32", "port": 6, "operand": -2, "slots": [6], "contract": "Restore exact DATA6 predecessor before leaving the stackless RST 28h gate."},
+          "view_ops:_CODE:0x321": {"identity": "ed4804815bf6fdd80f47288f7dfd93c93bbaa87ddda8710db2e3893c8235ae32", "port": 6, "operand": -2, "slots": [6], "contract": "Restore exact DATA6 predecessor before leaving the stackless RST 28h gate."},
+          "view_ops:_CODE:0x8b": {"identity": "ed4804815bf6fdd80f47288f7dfd93c93bbaa87ddda8710db2e3893c8235ae32", "slots": [9, 10, 11, 12, 13, 14], "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."},
+          "view_ops:_CODE:0x93": {"identity": "ed4804815bf6fdd80f47288f7dfd93c93bbaa87ddda8710db2e3893c8235ae32", "slots": [9, 10, 11, 12, 13, 14], "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."},
+          "view_ops:_CODE:0x9b": {"identity": "ed4804815bf6fdd80f47288f7dfd93c93bbaa87ddda8710db2e3893c8235ae32", "slots": [9, 10, 11, 12, 13, 14], "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."},
+          "view_ops:_CODE:0xa3": {"identity": "ed4804815bf6fdd80f47288f7dfd93c93bbaa87ddda8710db2e3893c8235ae32", "slots": [9, 10, 11, 12, 13, 14], "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."},
+          "view_ops:_CODE:0xab": {"identity": "ed4804815bf6fdd80f47288f7dfd93c93bbaa87ddda8710db2e3893c8235ae32", "slots": [9, 10, 11, 12, 13, 14], "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."},
+          "view_ops:_CODE:0xb3": {"identity": "ed4804815bf6fdd80f47288f7dfd93c93bbaa87ddda8710db2e3893c8235ae32", "slots": [9, 10, 11, 12, 13, 14], "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."},
+          "view_ops:_CODE:0x181": {"identity": "ed4804815bf6fdd80f47288f7dfd93c93bbaa87ddda8710db2e3893c8235ae32", "slots": [9, 10, 11, 12, 13, 14], "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."},
+          "view_ops:_CODE:0x189": {"identity": "ed4804815bf6fdd80f47288f7dfd93c93bbaa87ddda8710db2e3893c8235ae32", "slots": [9, 10, 11, 12, 13, 14], "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."},
+          "view_ops:_CODE:0x191": {"identity": "ed4804815bf6fdd80f47288f7dfd93c93bbaa87ddda8710db2e3893c8235ae32", "slots": [9, 10, 11, 12, 13, 14], "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."},
+          "view_ops:_CODE:0x199": {"identity": "ed4804815bf6fdd80f47288f7dfd93c93bbaa87ddda8710db2e3893c8235ae32", "slots": [9, 10, 11, 12, 13, 14], "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."},
+          "view_ops:_CODE:0x1a1": {"identity": "ed4804815bf6fdd80f47288f7dfd93c93bbaa87ddda8710db2e3893c8235ae32", "slots": [9, 10, 11, 12, 13, 14], "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."},
+          "view_ops:_CODE:0x1a9": {"identity": "ed4804815bf6fdd80f47288f7dfd93c93bbaa87ddda8710db2e3893c8235ae32", "slots": [9, 10, 11, 12, 13, 14], "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."},
+          "view_ops:_CODE:0x2e4": {"identity": "ed4804815bf6fdd80f47288f7dfd93c93bbaa87ddda8710db2e3893c8235ae32", "slots": [9, 10, 11, 12, 13, 14], "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."},
+          "view_ops:_CODE:0x2ec": {"identity": "ed4804815bf6fdd80f47288f7dfd93c93bbaa87ddda8710db2e3893c8235ae32", "slots": [9, 10, 11, 12, 13, 14], "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."},
+          "view_ops:_CODE:0x2f4": {"identity": "ed4804815bf6fdd80f47288f7dfd93c93bbaa87ddda8710db2e3893c8235ae32", "slots": [9, 10, 11, 12, 13, 14], "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."},
+          "view_ops:_CODE:0x2fc": {"identity": "ed4804815bf6fdd80f47288f7dfd93c93bbaa87ddda8710db2e3893c8235ae32", "slots": [9, 10, 11, 12, 13, 14], "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."},
+          "view_ops:_CODE:0x304": {"identity": "ed4804815bf6fdd80f47288f7dfd93c93bbaa87ddda8710db2e3893c8235ae32", "slots": [9, 10, 11, 12, 13, 14], "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."},
+          "view_ops:_CODE:0x30c": {"identity": "ed4804815bf6fdd80f47288f7dfd93c93bbaa87ddda8710db2e3893c8235ae32", "slots": [9, 10, 11, 12, 13, 14], "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."},
+          "mapping:_COMMON:0xc": {"identity": "74131ba39ea11c09346d1c120253ba8e036bff0cba8ebb92bdf42351ea275808", "port": 32783, "operand": -2, "slots": [], "contract": "Bank select writes KOS_DAT_CONTROL mirror before OUT; both banks share the common page."},
+          "mapping:_COMMON:0x1f": {"identity": "74131ba39ea11c09346d1c120253ba8e036bff0cba8ebb92bdf42351ea275808", "port": 32783, "operand": -2, "slots": [], "contract": "Bank select writes KOS_DAT_CONTROL mirror before OUT; both banks share the common page."},
+          "mapping:_COMMON:0x3f": {"identity": "74131ba39ea11c09346d1c120253ba8e036bff0cba8ebb92bdf42351ea275808", "port": 32783, "operand": -2, "slots": [], "contract": "Bank select writes KOS_DAT_CONTROL mirror before OUT; both banks share the common page."},
+          "mapping:_COMMON:0x4a": {"identity": "74131ba39ea11c09346d1c120253ba8e036bff0cba8ebb92bdf42351ea275808", "port": 0, "operand": -2, "slots": [0], "contract": "Mirror published before writing the declared aperture."},
+          "mapping:_COMMON:0x5f": {"identity": "74131ba39ea11c09346d1c120253ba8e036bff0cba8ebb92bdf42351ea275808", "port": 8, "operand": -2, "slots": [8], "contract": "working-load installs the admitted running image while system remains selected."},
+          "mapping:_COMMON:0x69": {"identity": "74131ba39ea11c09346d1c120253ba8e036bff0cba8ebb92bdf42351ea275808", "port": 9, "operand": -2, "slots": [9], "contract": "working-load installs the admitted running image while system remains selected."},
+          "mapping:_COMMON:0x73": {"identity": "74131ba39ea11c09346d1c120253ba8e036bff0cba8ebb92bdf42351ea275808", "port": 10, "operand": -2, "slots": [10], "contract": "working-load installs the admitted running image while system remains selected."},
+          "mapping:_COMMON:0x7d": {"identity": "74131ba39ea11c09346d1c120253ba8e036bff0cba8ebb92bdf42351ea275808", "port": 11, "operand": -2, "slots": [11], "contract": "working-load installs the admitted running image while system remains selected."},
+          "mapping:_COMMON:0x87": {"identity": "74131ba39ea11c09346d1c120253ba8e036bff0cba8ebb92bdf42351ea275808", "port": 12, "operand": -2, "slots": [12], "contract": "working-load installs the admitted running image while system remains selected."},
+          "mapping:_COMMON:0x91": {"identity": "74131ba39ea11c09346d1c120253ba8e036bff0cba8ebb92bdf42351ea275808", "port": 13, "operand": -2, "slots": [13], "contract": "working-load installs the admitted running image while system remains selected."},
+          "mapping:_COMMON:0x9b": {"identity": "74131ba39ea11c09346d1c120253ba8e036bff0cba8ebb92bdf42351ea275808", "port": 14, "operand": -2, "slots": [14], "contract": "working-load installs the admitted running image while system remains selected."},
+          "mapping:_COMMON:0xa5": {"identity": "74131ba39ea11c09346d1c120253ba8e036bff0cba8ebb92bdf42351ea275808", "port": 15, "operand": -2, "slots": [15], "contract": "working-load installs the admitted running image while system remains selected.", "common": "validated working home has platform common backing"},
+          "mapping:_COMMON:0xca": {"identity": "74131ba39ea11c09346d1c120253ba8e036bff0cba8ebb92bdf42351ea275808", "port": 32783, "operand": -2, "slots": [], "contract": "Bank select writes KOS_DAT_CONTROL mirror before OUT; both banks share the common page."},
+          "mapping:_COMMON:0xdc": {"identity": "74131ba39ea11c09346d1c120253ba8e036bff0cba8ebb92bdf42351ea275808", "port": 0, "operand": -2, "slots": [0], "contract": "Mirror published before writing the declared aperture."},
+          "entry:_COMMON:0x6a": {"identity": "efdd62a44a16a384def0d2cb74d31bc5955dde5dd767e6d7819bb6a1ac8c8b5b", "port": 0, "operand": -2, "slots": [0], "contract": "Mirror published before writing the declared aperture."},
+          "entry:_COMMON:0x74": {"identity": "efdd62a44a16a384def0d2cb74d31bc5955dde5dd767e6d7819bb6a1ac8c8b5b", "port": 32783, "operand": -2, "slots": [], "contract": "Bank select writes KOS_DAT_CONTROL mirror before OUT; both banks share the common page."},
+          "ipc_call:_COMMON:0x36": {"identity": "5bf0382a31bfbd4e5e26baec9ef78df20456c1736be95bd94ba6f16cfbaf7419", "port": 32783, "operand": -2, "slots": [], "contract": "Bank select writes KOS_DAT_CONTROL mirror before OUT; both banks share the common page."},
+          "ipc_call:_COMMON:0x44": {"identity": "5bf0382a31bfbd4e5e26baec9ef78df20456c1736be95bd94ba6f16cfbaf7419", "port": 32783, "operand": -2, "slots": [], "contract": "Bank select writes KOS_DAT_CONTROL mirror before OUT; both banks share the common page."},
+          "event_common:_COMMON:0x7e": {"identity": "098094b1f51911763be78c6425d6205934fba3e0a11ff745228044166da04848", "port": 32783, "operand": -2, "slots": [], "contract": "Select system before reading bindings in the process page."},
+          "event_common:_COMMON:0xaa": {"identity": "098094b1f51911763be78c6425d6205934fba3e0a11ff745228044166da04848", "port": 32783, "operand": -2, "slots": [], "contract": "Restore the interrupted bank before event dispatch."},
+          "irq_entry:_COMMON:0x60": {"identity": "4d6d430442ba4f7cd3ed19fdab736544938f0eb872d260bcdf6fc3b4c5d7629e", "port": 32783, "operand": -2, "slots": [], "contract": "Bank select writes KOS_DAT_CONTROL mirror before OUT; both banks share the common page."},
+          "start:_COMMON:0x11": {"identity": "4a5da38c20986bfdb4f5cd0e93b0dcf6f64d6c4813836679ae625b60df8bd80b", "form": "boot-mirrored", "boot": true, "seed": "kos_boot_final_dat", "slots": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], "contract": "Stackless reset publishes both DAT banks from its linked seed table with a mirror-first slot write."},
+          "start:_COMMON:0x23": {"identity": "4a5da38c20986bfdb4f5cd0e93b0dcf6f64d6c4813836679ae625b60df8bd80b", "port": 32783, "operand": -2, "slots": [], "contract": "Boot selects a bank or remaps copy/CODE windows from stable reset ROM or common CODE."},
+          "start:_COMMON:0x5b": {"identity": "4a5da38c20986bfdb4f5cd0e93b0dcf6f64d6c4813836679ae625b60df8bd80b", "port": 3, "operand": -2, "slots": [3], "contract": "Boot selects a bank or remaps copy/CODE windows from stable reset ROM or common CODE."},
+          "start:_COMMON:0x65": {"identity": "4a5da38c20986bfdb4f5cd0e93b0dcf6f64d6c4813836679ae625b60df8bd80b", "port": 4, "operand": -2, "slots": [4], "contract": "Boot selects a bank or remaps copy/CODE windows from stable reset ROM or common CODE."},
+          "start:_COMMON:0x78": {"identity": "4a5da38c20986bfdb4f5cd0e93b0dcf6f64d6c4813836679ae625b60df8bd80b", "port": 3, "operand": -2, "slots": [3], "contract": "Boot selects a bank or remaps copy/CODE windows from stable reset ROM or common CODE."},
+          "start:_COMMON:0x82": {"identity": "4a5da38c20986bfdb4f5cd0e93b0dcf6f64d6c4813836679ae625b60df8bd80b", "port": 4, "operand": -2, "slots": [4], "contract": "Boot selects a bank or remaps copy/CODE windows from stable reset ROM or common CODE."},
+          "start:_COMMON:0x95": {"identity": "4a5da38c20986bfdb4f5cd0e93b0dcf6f64d6c4813836679ae625b60df8bd80b", "port": 3, "operand": -2, "slots": [3], "contract": "Boot selects a bank or remaps copy/CODE windows from stable reset ROM or common CODE."},
+          "start:_COMMON:0x9f": {"identity": "4a5da38c20986bfdb4f5cd0e93b0dcf6f64d6c4813836679ae625b60df8bd80b", "port": 4, "operand": -2, "slots": [4], "contract": "Boot selects a bank or remaps copy/CODE windows from stable reset ROM or common CODE."},
+          "start:_COMMON:0xb2": {"identity": "4a5da38c20986bfdb4f5cd0e93b0dcf6f64d6c4813836679ae625b60df8bd80b", "port": 3, "operand": -2, "slots": [3], "contract": "Boot selects a bank or remaps copy/CODE windows from stable reset ROM or common CODE."},
+          "start:_COMMON:0xbc": {"identity": "4a5da38c20986bfdb4f5cd0e93b0dcf6f64d6c4813836679ae625b60df8bd80b", "port": 4, "operand": -2, "slots": [4], "contract": "Boot selects a bank or remaps copy/CODE windows from stable reset ROM or common CODE."},
           "start:_SYSTEM_BOOT2:0x10b": {"identity": "4c6bb9b852a1243ff9db768ccea303ae08a9fd8d6c72b63f7844ae18325f5d9e", "generated_tail": true, "form": "boot-mirrored", "boot": true, "seed": "kos_boot_pass_dat", "slots": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], "contract": "Stackless reset publishes both DAT banks from its linked seed table with a mirror-first slot write."},
           "start:_SYSTEM_BOOT2:0x11d": {"identity": "4c6bb9b852a1243ff9db768ccea303ae08a9fd8d6c72b63f7844ae18325f5d9e", "generated_tail": true, "port": 32783, "operand": -2, "slots": [], "contract": "Boot selects a bank or remaps copy/CODE windows from stable reset ROM or common CODE."},
           "start:_SYSTEM_BOOT2:0x12d": {"identity": "4c6bb9b852a1243ff9db768ccea303ae08a9fd8d6c72b63f7844ae18325f5d9e", "generated_tail": true, "port": 5, "operand": -2, "slots": [5], "contract": "Boot selects a bank or remaps copy/CODE windows from stable reset ROM or common CODE."},
           "start:_SYSTEM_BOOT2:0x137": {"identity": "4c6bb9b852a1243ff9db768ccea303ae08a9fd8d6c72b63f7844ae18325f5d9e", "generated_tail": true, "port": 6, "operand": -2, "slots": [6], "contract": "Boot selects a bank or remaps copy/CODE windows from stable reset ROM or common CODE."},
           "start:_SYSTEM_BOOT2:0x151": {"identity": "4c6bb9b852a1243ff9db768ccea303ae08a9fd8d6c72b63f7844ae18325f5d9e", "generated_tail": true, "port": 6, "operand": -2, "slots": [6], "contract": "Boot selects a bank or remaps copy/CODE windows from stable reset ROM or common CODE."},
-          "ipc_asm:_CODE:0x4f": {"identity": "fd8b0dd4a11bbb4f88adf10da2288f3a64fdd9050ac3c575001c887e719d60ac", "port": 3, "operand": -2, "slots": [3], "contract": "IRQ forces the claimed prepared backing and restores interrupted hardware under the stable ISR stack."},
-          "ipc_asm:_CODE:0x58": {"identity": "fd8b0dd4a11bbb4f88adf10da2288f3a64fdd9050ac3c575001c887e719d60ac", "port": 4, "operand": -2, "slots": [4], "contract": "IRQ forces the claimed prepared backing and restores interrupted hardware under the stable ISR stack."},
-          "ipc_asm:_CODE:0x62": {"identity": "fd8b0dd4a11bbb4f88adf10da2288f3a64fdd9050ac3c575001c887e719d60ac", "port": 5, "operand": -2, "slots": [5], "contract": "IRQ forces the claimed prepared backing and restores interrupted hardware under the stable ISR stack."},
-          "ipc_asm:_CODE:0x6b": {"identity": "fd8b0dd4a11bbb4f88adf10da2288f3a64fdd9050ac3c575001c887e719d60ac", "port": 6, "operand": -2, "slots": [6], "contract": "IRQ forces the claimed prepared backing and restores interrupted hardware under the stable ISR stack."},
-          "ipc_asm:_CODE:0x79": {"identity": "fd8b0dd4a11bbb4f88adf10da2288f3a64fdd9050ac3c575001c887e719d60ac", "port": 3, "operand": -2, "slots": [3], "contract": "IRQ forces the claimed prepared backing and restores interrupted hardware under the stable ISR stack."},
-          "ipc_asm:_CODE:0x82": {"identity": "fd8b0dd4a11bbb4f88adf10da2288f3a64fdd9050ac3c575001c887e719d60ac", "port": 4, "operand": -2, "slots": [4], "contract": "IRQ forces the claimed prepared backing and restores interrupted hardware under the stable ISR stack."},
-          "ipc_asm:_CODE:0x8c": {"identity": "fd8b0dd4a11bbb4f88adf10da2288f3a64fdd9050ac3c575001c887e719d60ac", "port": 5, "operand": -2, "slots": [5], "contract": "IRQ forces the claimed prepared backing and restores interrupted hardware under the stable ISR stack."},
-          "ipc_asm:_CODE:0x95": {"identity": "fd8b0dd4a11bbb4f88adf10da2288f3a64fdd9050ac3c575001c887e719d60ac", "port": 6, "operand": -2, "slots": [6], "contract": "IRQ forces the claimed prepared backing and restores interrupted hardware under the stable ISR stack."},
+          "ipc_asm:_CODE:0x4f": {"identity": "3e3aae7a75f315fbe0b751af4e338d8be49b387d467728f6f805ce75fef58c7f", "port": 3, "operand": -2, "slots": [3], "contract": "IRQ forces the claimed prepared backing and restores interrupted hardware under the stable ISR stack."},
+          "ipc_asm:_CODE:0x58": {"identity": "3e3aae7a75f315fbe0b751af4e338d8be49b387d467728f6f805ce75fef58c7f", "port": 4, "operand": -2, "slots": [4], "contract": "IRQ forces the claimed prepared backing and restores interrupted hardware under the stable ISR stack."},
+          "ipc_asm:_CODE:0x62": {"identity": "3e3aae7a75f315fbe0b751af4e338d8be49b387d467728f6f805ce75fef58c7f", "port": 5, "operand": -2, "slots": [5], "contract": "IRQ forces the claimed prepared backing and restores interrupted hardware under the stable ISR stack."},
+          "ipc_asm:_CODE:0x6b": {"identity": "3e3aae7a75f315fbe0b751af4e338d8be49b387d467728f6f805ce75fef58c7f", "port": 6, "operand": -2, "slots": [6], "contract": "IRQ forces the claimed prepared backing and restores interrupted hardware under the stable ISR stack."},
+          "ipc_asm:_CODE:0x79": {"identity": "3e3aae7a75f315fbe0b751af4e338d8be49b387d467728f6f805ce75fef58c7f", "port": 3, "operand": -2, "slots": [3], "contract": "IRQ forces the claimed prepared backing and restores interrupted hardware under the stable ISR stack."},
+          "ipc_asm:_CODE:0x82": {"identity": "3e3aae7a75f315fbe0b751af4e338d8be49b387d467728f6f805ce75fef58c7f", "port": 4, "operand": -2, "slots": [4], "contract": "IRQ forces the claimed prepared backing and restores interrupted hardware under the stable ISR stack."},
+          "ipc_asm:_CODE:0x8c": {"identity": "3e3aae7a75f315fbe0b751af4e338d8be49b387d467728f6f805ce75fef58c7f", "port": 5, "operand": -2, "slots": [5], "contract": "IRQ forces the claimed prepared backing and restores interrupted hardware under the stable ISR stack."},
+          "ipc_asm:_CODE:0x95": {"identity": "3e3aae7a75f315fbe0b751af4e338d8be49b387d467728f6f805ce75fef58c7f", "port": 6, "operand": -2, "slots": [6], "contract": "IRQ forces the claimed prepared backing and restores interrupted hardware under the stable ISR stack."},
           "drv_sio_io:_DRIVER_SMALL:0x14": {"identity": "a2209b33b62058c521806407e60ddff61af9d3c8adfc0e18ea7e9e0548f655b7", "port": 2083, "operand": -2, "slots": [], "contract": "Send the bounded statically sized setup table to a peripheral control port."},
           "drv_ioc_io:_DRIVER_FILE:0x6e": {"identity": "32423fdded80eb60302f0be4adf80e1d9d8b77a455327fc8752b1daa66d2305e", "form": "peripheral-c", "operand": -9, "peripheral": 50, "slots": [], "contract": "Paced output loop preserves C from its named SIO data port setup."},
           "drv_ioc_io:_DRIVER_FILE:0x5e0": {"identity": "32423fdded80eb60302f0be4adf80e1d9d8b77a455327fc8752b1daa66d2305e", "form": "peripheral-c", "operand": -43, "peripheral": 48, "slots": [], "contract": "Paced output loop preserves C from its named SIO data port setup."},
@@ -781,8 +793,8 @@
         "driver_callbacks": {
           "irq:_CODE": {"identity": "e3fa83260935076adeb50846816c20999ed0d91636556d7449bdfb01fc184af9",
             "calls": {"0x125": ["___sdcc_call_iy", "irq-registry"]}},
-          "ipc:_CODE": {"identity": "8d9b50a0624866397101f0ff4d715fbbef62154962343006ced4384d4c3cb964",
-            "calls": {"0x45e": ["___sdcc_call_hl", "driver-boot"], "0x47d": ["___sdcc_call_iy", "driver-init"]}},
+          "ipc:_CODE": {"identity": "da7c2f47abc7811e9872eb6c2655092f5d422ef66b3077e7251d3d417be397c9",
+            "calls": {"0x592": ["___sdcc_call_hl", "driver-boot"], "0x5b1": ["___sdcc_call_iy", "driver-init"]}},
           "drv_v9958_driver:_DRIVER_UI": {"identity": "c510d0a116173f7271b33b11c1eb5f3cbfa2dbbc8d6bc602682f54b4e92222b5",
             "calls": {"0x1a9": ["___sdcc_call_hl", "_api_irq_claim"], "0x406": ["___sdcc_call_hl", "_api_irq_release"]},
             "tails": {"0x45": ["_api_event_post"]}},
@@ -874,7 +886,7 @@
             "identity": "86bac8128aad854fc8b4869f65175385eace7cc613c3456b75cfff74632088e3",
             "purpose": "Linked word operand of the RST 28h template"
           },
-          "mapping:_COMMON:0x125": {
+          "mapping:_COMMON:0xef": {
             "kind": "literal",
             "identity": "02d81e0edeca98a2672e3a64b3436d4fd026f5397874f3c62872c4b98d5efab7",
             "purpose": "NUL-terminated mapping assertion message"
@@ -882,7 +894,7 @@
         },
         "gates": [
           {"object": "p3_c1", "area": "_CODE", "site": 4, "target": "_kos_pages_init",
-           "entry": "system", "transfer": "system", "return": "system", "identity": "d38b87363af7b99d3571c4b806761e6fbaf24bd622355b05d163108ae85a5ddb",
+           "entry": "system", "transfer": "system", "return": "system", "identity": "2a0b61193f998be44e0d434b1e0292d895c4cd0dc67e3bb8d7f48d5b52b2a9ba",
            "contract": "The reset fixture installs the boot home map before one-shot page initialization.",
            "stack": "fixture foreground", "clobbers": "SDCC caller-scratch", "data": []},
           {
@@ -893,7 +905,7 @@
             "entry": "system",
             "transfer": "system",
             "return": "system",
-            "identity": "d38b87363af7b99d3571c4b806761e6fbaf24bd622355b05d163108ae85a5ddb",
+            "identity": "2a0b61193f998be44e0d434b1e0292d895c4cd0dc67e3bb8d7f48d5b52b2a9ba",
             "contract": "Reset supplies the pinned providers while boot CODE and DATA6 are admitted.",
             "stack": "fixed",
             "clobbers": "AF BC DE HL",
@@ -907,7 +919,7 @@
             "entry": "system",
             "transfer": "peer",
             "return": "system",
-            "identity": "d38b87363af7b99d3571c4b806761e6fbaf24bd622355b05d163108ae85a5ddb",
+            "identity": "2a0b61193f998be44e0d434b1e0292d895c4cd0dc67e3bb8d7f48d5b52b2a9ba",
             "contract": "Fixture wrapper saves the predecessor pair, enters the pinned peer, and leaves before RET.",
             "stack": "fixed",
             "clobbers": "AF BC DE HL",
@@ -936,7 +948,7 @@
             "entry": "working",
             "transfer": "system",
             "return": "working",
-            "identity": "c6b596b915a33eba6f5da19242633d9f75e1b15c9b354656c8929082e3b027a7",
+            "identity": "cf1ecccecb9131670197d6c9d6fa86ae44bc4255c05ed8d2860d37f72be991da",
             "contract": "Public RST gate pivots to a common stack and selects system before the tail jump. Common return reselects working.",
             "stack": "common",
             "clobbers": "AF BC DE HL",
@@ -951,27 +963,28 @@
             "entry": "working",
             "transfer": "system",
             "return": "working",
-            "identity": "41100f2bb17128b61d91a1c8bd0eed2a91d1f4b20b08db3d7291e28536928b20",
+            "identity": "efdd62a44a16a384def0d2cb74d31bc5955dde5dd767e6d7819bb6a1ac8c8b5b",
             "contract": "Syscall crossing captures the app stack, enters common, selects system and restores via the common exit.",
             "stack": "common",
             "clobbers": "syscall ABI registers",
             "data": [],
             "select": 116
           },
+          {"object": "irq_entry", "area": "_COMMON", "site": 250, "target": "process_switch", "entry": "working", "transfer": "system", "identity": "4d6d430442ba4f7cd3ed19fdab736544938f0eb872d260bcdf6fc3b4c5d7629e", "contract": "Acknowledge IRQ before moving to the empty gate stack. Software captures share this tail with no interrupt to acknowledge.", "stack": "common gate", "clobbers": "detached continuation", "data": [], "return": "working", "select": 96},
           {
             "object": "irq_entry",
             "area": "_COMMON",
-            "site": 96,
+            "site": 113,
             "target": "_irq_dispatch",
             "entry": "working",
             "transfer": "system",
             "return": "working",
-            "identity": "ec54b98cc7e91820d47ea71893155b8c8c02c8d9d39c59b3a18f8772c22a7cf5",
+            "identity": "4d6d430442ba4f7cd3ed19fdab736544938f0eb872d260bcdf6fc3b4c5d7629e",
             "contract": "IRQ entry stores the selected bank, selects system and installs the fixed ISR stack before dispatch.",
             "stack": "isr_stack",
             "clobbers": "saved IRQ frame",
             "data": [],
-            "select": 86
+            "select": 96
           },
           {
             "object": "p3_c2",
@@ -993,37 +1006,31 @@
           "mapping:_COMMON:0xaf": {
             "target": "_DATA",
             "context": "system",
-            "identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23",
-            "contract": "System selected by gate entry before reading the running-image or shadow pointer."
+            "identity": "74131ba39ea11c09346d1c120253ba8e036bff0cba8ebb92bdf42351ea275808",
+            "contract": "System selected by gate entry before reading the running-image pointer."
           },
-          "mapping:_COMMON:0x114": {
-            "target": "_DATA",
-            "context": "system",
-            "identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23",
-            "contract": "System selected by gate entry before reading the running-image or shadow pointer."
-          },
-          "irq_entry:_COMMON:0x5d": {
+          "irq_entry:_COMMON:0x67": {
             "target": "_IRQ_ISR_STACK1",
             "context": "system",
-            "identity": "ec54b98cc7e91820d47ea71893155b8c8c02c8d9d39c59b3a18f8772c22a7cf5",
+            "identity": "4d6d430442ba4f7cd3ed19fdab736544938f0eb872d260bcdf6fc3b4c5d7629e",
             "contract": "IRQ establishes system context before loading the fixed ISR stack."
           }
         },
         "writers": {
           "p3_c1:_CODE:0x49": {
             "form": "irq-force",
-            "identity": "d38b87363af7b99d3571c4b806761e6fbaf24bd622355b05d163108ae85a5ddb",
+            "identity": "2a0b61193f998be44e0d434b1e0292d895c4cd0dc67e3bb8d7f48d5b52b2a9ba",
             "slots": [3, 4, 5, 6],
             "contract": "IRQ peer loads C=3 and emits four ascending writes, restoring actual predecessor pages."
           },
           "p3_c1:_CODE:0x58": {
             "form": "irq-restore",
-            "identity": "d38b87363af7b99d3571c4b806761e6fbaf24bd622355b05d163108ae85a5ddb",
+            "identity": "2a0b61193f998be44e0d434b1e0292d895c4cd0dc67e3bb8d7f48d5b52b2a9ba",
             "slots": [3, 4, 5, 6],
             "contract": "IRQ peer loads C=3 and emits four ascending writes, restoring actual predecessor pages."
           },
           "p3_c1:_COMMON:0x13": {
-            "identity": "9f6eb1475fb0f6a5e643cfcb659700de94852faa1679b560f6c7c2c7b7d0a87d",
+            "identity": "4c8e6abf1398a38e18854b24970d62211cf3768df4d5a1d9f438451ce5f0723e",
             "port": 32783,
             "operand": -2,
             "slots": [],
@@ -1085,188 +1092,192 @@
             "contract": "Mirror published before writing the declared aperture."
           },
           "view_ops:_COMMON:0x1d": {
-            "identity": "c6b596b915a33eba6f5da19242633d9f75e1b15c9b354656c8929082e3b027a7",
+            "identity": "cf1ecccecb9131670197d6c9d6fa86ae44bc4255c05ed8d2860d37f72be991da",
             "port": 32783,
             "operand": -2,
             "slots": [],
             "contract": "Bank select writes KOS_DAT_CONTROL mirror before OUT; both banks share the common page."
           },
           "view_ops:_COMMON:0x27": {
-            "identity": "c6b596b915a33eba6f5da19242633d9f75e1b15c9b354656c8929082e3b027a7",
+            "identity": "cf1ecccecb9131670197d6c9d6fa86ae44bc4255c05ed8d2860d37f72be991da",
             "port": 32783,
             "operand": -12,
             "slots": [],
             "contract": "Bank select writes KOS_DAT_CONTROL mirror before OUT; both banks share the common page."
           },
-          "view_ops:_CODE:0x81": {
-            "identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd",
+          "view_ops:_CODE:0x12": {"identity": "ed4804815bf6fdd80f47288f7dfd93c93bbaa87ddda8710db2e3893c8235ae32", "port": 6, "operand": -2, "slots": [6], "contract": "Stackless RST 28h borrows the view page in DATA6."},
+          "view_ops:_CODE:0xc5": {"identity": "ed4804815bf6fdd80f47288f7dfd93c93bbaa87ddda8710db2e3893c8235ae32", "port": 6, "operand": -2, "slots": [6], "contract": "Restore exact DATA6 predecessor before leaving the stackless RST 28h gate."},
+          "view_ops:_CODE:0xe1": {"identity": "ed4804815bf6fdd80f47288f7dfd93c93bbaa87ddda8710db2e3893c8235ae32", "port": 6, "operand": -2, "slots": [6], "contract": "Restore exact DATA6 predecessor before leaving the stackless RST 28h gate."},
+          "view_ops:_CODE:0x321": {"identity": "ed4804815bf6fdd80f47288f7dfd93c93bbaa87ddda8710db2e3893c8235ae32", "port": 6, "operand": -2, "slots": [6], "contract": "Restore exact DATA6 predecessor before leaving the stackless RST 28h gate."},
+          "view_ops:_CODE:0x8b": {
+            "identity": "ed4804815bf6fdd80f47288f7dfd93c93bbaa87ddda8710db2e3893c8235ae32",
             "slots": [9, 10, 11, 12, 13, 14],
             "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."
           },
-          "view_ops:_CODE:0x89": {
-            "identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd",
+          "view_ops:_CODE:0x93": {
+            "identity": "ed4804815bf6fdd80f47288f7dfd93c93bbaa87ddda8710db2e3893c8235ae32",
             "slots": [9, 10, 11, 12, 13, 14],
             "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."
           },
-          "view_ops:_CODE:0x91": {
-            "identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd",
+          "view_ops:_CODE:0x9b": {
+            "identity": "ed4804815bf6fdd80f47288f7dfd93c93bbaa87ddda8710db2e3893c8235ae32",
             "slots": [9, 10, 11, 12, 13, 14],
             "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."
           },
-          "view_ops:_CODE:0x99": {
-            "identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd",
+          "view_ops:_CODE:0xa3": {
+            "identity": "ed4804815bf6fdd80f47288f7dfd93c93bbaa87ddda8710db2e3893c8235ae32",
             "slots": [9, 10, 11, 12, 13, 14],
             "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."
           },
-          "view_ops:_CODE:0xa1": {
-            "identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd",
+          "view_ops:_CODE:0xab": {
+            "identity": "ed4804815bf6fdd80f47288f7dfd93c93bbaa87ddda8710db2e3893c8235ae32",
             "slots": [9, 10, 11, 12, 13, 14],
             "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."
           },
-          "view_ops:_CODE:0xa9": {
-            "identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd",
+          "view_ops:_CODE:0xb3": {
+            "identity": "ed4804815bf6fdd80f47288f7dfd93c93bbaa87ddda8710db2e3893c8235ae32",
             "slots": [9, 10, 11, 12, 13, 14],
             "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."
           },
-          "view_ops:_CODE:0x177": {
-            "identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd",
+          "view_ops:_CODE:0x181": {
+            "identity": "ed4804815bf6fdd80f47288f7dfd93c93bbaa87ddda8710db2e3893c8235ae32",
             "slots": [9, 10, 11, 12, 13, 14],
             "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."
           },
-          "view_ops:_CODE:0x17f": {
-            "identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd",
+          "view_ops:_CODE:0x189": {
+            "identity": "ed4804815bf6fdd80f47288f7dfd93c93bbaa87ddda8710db2e3893c8235ae32",
             "slots": [9, 10, 11, 12, 13, 14],
             "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."
           },
-          "view_ops:_CODE:0x187": {
-            "identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd",
+          "view_ops:_CODE:0x191": {
+            "identity": "ed4804815bf6fdd80f47288f7dfd93c93bbaa87ddda8710db2e3893c8235ae32",
             "slots": [9, 10, 11, 12, 13, 14],
             "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."
           },
-          "view_ops:_CODE:0x18f": {
-            "identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd",
+          "view_ops:_CODE:0x199": {
+            "identity": "ed4804815bf6fdd80f47288f7dfd93c93bbaa87ddda8710db2e3893c8235ae32",
             "slots": [9, 10, 11, 12, 13, 14],
             "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."
           },
-          "view_ops:_CODE:0x197": {
-            "identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd",
+          "view_ops:_CODE:0x1a1": {
+            "identity": "ed4804815bf6fdd80f47288f7dfd93c93bbaa87ddda8710db2e3893c8235ae32",
             "slots": [9, 10, 11, 12, 13, 14],
             "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."
           },
-          "view_ops:_CODE:0x19f": {
-            "identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd",
+          "view_ops:_CODE:0x1a9": {
+            "identity": "ed4804815bf6fdd80f47288f7dfd93c93bbaa87ddda8710db2e3893c8235ae32",
             "slots": [9, 10, 11, 12, 13, 14],
             "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."
           },
-          "view_ops:_CODE:0x2ee": {
-            "identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd",
+          "view_ops:_CODE:0x2e4": {
+            "identity": "ed4804815bf6fdd80f47288f7dfd93c93bbaa87ddda8710db2e3893c8235ae32",
             "slots": [9, 10, 11, 12, 13, 14],
             "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."
           },
-          "view_ops:_CODE:0x2f6": {
-            "identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd",
+          "view_ops:_CODE:0x2ec": {
+            "identity": "ed4804815bf6fdd80f47288f7dfd93c93bbaa87ddda8710db2e3893c8235ae32",
             "slots": [9, 10, 11, 12, 13, 14],
             "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."
           },
-          "view_ops:_CODE:0x2fe": {
-            "identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd",
+          "view_ops:_CODE:0x2f4": {
+            "identity": "ed4804815bf6fdd80f47288f7dfd93c93bbaa87ddda8710db2e3893c8235ae32",
             "slots": [9, 10, 11, 12, 13, 14],
             "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."
           },
-          "view_ops:_CODE:0x306": {
-            "identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd",
+          "view_ops:_CODE:0x2fc": {
+            "identity": "ed4804815bf6fdd80f47288f7dfd93c93bbaa87ddda8710db2e3893c8235ae32",
             "slots": [9, 10, 11, 12, 13, 14],
             "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."
           },
-          "view_ops:_CODE:0x30e": {
-            "identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd",
+          "view_ops:_CODE:0x304": {
+            "identity": "ed4804815bf6fdd80f47288f7dfd93c93bbaa87ddda8710db2e3893c8235ae32",
             "slots": [9, 10, 11, 12, 13, 14],
             "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."
           },
-          "view_ops:_CODE:0x316": {
-            "identity": "3cba4bab3aad7ff13f2e714d50a7a2c63b5579d7b2d93ef28749e8b7379e55bd",
+          "view_ops:_CODE:0x30c": {
+            "identity": "ed4804815bf6fdd80f47288f7dfd93c93bbaa87ddda8710db2e3893c8235ae32",
             "slots": [9, 10, 11, 12, 13, 14],
             "contract": "Valid application zones are confined to working entries 9–14. Suffix blocks advance C without writing system slots or common."
           },
           "mapping:_COMMON:0xc": {
-            "identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23",
+            "identity": "74131ba39ea11c09346d1c120253ba8e036bff0cba8ebb92bdf42351ea275808",
             "port": 32783,
             "operand": -2,
             "slots": [],
             "contract": "Bank select writes KOS_DAT_CONTROL mirror before OUT; both banks share the common page."
           },
           "mapping:_COMMON:0x1f": {
-            "identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23",
+            "identity": "74131ba39ea11c09346d1c120253ba8e036bff0cba8ebb92bdf42351ea275808",
             "port": 32783,
             "operand": -2,
             "slots": [],
             "contract": "Bank select writes KOS_DAT_CONTROL mirror before OUT; both banks share the common page."
           },
           "mapping:_COMMON:0x3f": {
-            "identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23",
+            "identity": "74131ba39ea11c09346d1c120253ba8e036bff0cba8ebb92bdf42351ea275808",
             "port": 32783,
             "operand": -2,
             "slots": [],
             "contract": "Bank select writes KOS_DAT_CONTROL mirror before OUT; both banks share the common page."
           },
           "mapping:_COMMON:0x4a": {
-            "identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23",
+            "identity": "74131ba39ea11c09346d1c120253ba8e036bff0cba8ebb92bdf42351ea275808",
             "port": 0,
             "operand": -2,
             "slots": [0],
             "contract": "Mirror published before writing the declared aperture."
           },
           "mapping:_COMMON:0x5f": {
-            "identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23",
+            "identity": "74131ba39ea11c09346d1c120253ba8e036bff0cba8ebb92bdf42351ea275808",
             "port": 8,
             "operand": -2,
             "slots": [8],
             "contract": "working-load installs the admitted running image while system remains selected."
           },
           "mapping:_COMMON:0x69": {
-            "identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23",
+            "identity": "74131ba39ea11c09346d1c120253ba8e036bff0cba8ebb92bdf42351ea275808",
             "port": 9,
             "operand": -2,
             "slots": [9],
             "contract": "working-load installs the admitted running image while system remains selected."
           },
           "mapping:_COMMON:0x73": {
-            "identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23",
+            "identity": "74131ba39ea11c09346d1c120253ba8e036bff0cba8ebb92bdf42351ea275808",
             "port": 10,
             "operand": -2,
             "slots": [10],
             "contract": "working-load installs the admitted running image while system remains selected."
           },
           "mapping:_COMMON:0x7d": {
-            "identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23",
+            "identity": "74131ba39ea11c09346d1c120253ba8e036bff0cba8ebb92bdf42351ea275808",
             "port": 11,
             "operand": -2,
             "slots": [11],
             "contract": "working-load installs the admitted running image while system remains selected."
           },
           "mapping:_COMMON:0x87": {
-            "identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23",
+            "identity": "74131ba39ea11c09346d1c120253ba8e036bff0cba8ebb92bdf42351ea275808",
             "port": 12,
             "operand": -2,
             "slots": [12],
             "contract": "working-load installs the admitted running image while system remains selected."
           },
           "mapping:_COMMON:0x91": {
-            "identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23",
+            "identity": "74131ba39ea11c09346d1c120253ba8e036bff0cba8ebb92bdf42351ea275808",
             "port": 13,
             "operand": -2,
             "slots": [13],
             "contract": "working-load installs the admitted running image while system remains selected."
           },
           "mapping:_COMMON:0x9b": {
-            "identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23",
+            "identity": "74131ba39ea11c09346d1c120253ba8e036bff0cba8ebb92bdf42351ea275808",
             "port": 14,
             "operand": -2,
             "slots": [14],
             "contract": "working-load installs the admitted running image while system remains selected."
           },
           "mapping:_COMMON:0xa5": {
-            "identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23",
+            "identity": "74131ba39ea11c09346d1c120253ba8e036bff0cba8ebb92bdf42351ea275808",
             "port": 15,
             "operand": -2,
             "slots": [15],
@@ -1274,42 +1285,35 @@
             "common": "validated working home has platform common backing"
           },
           "mapping:_COMMON:0xca": {
-            "identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23",
+            "identity": "74131ba39ea11c09346d1c120253ba8e036bff0cba8ebb92bdf42351ea275808",
             "port": 32783,
             "operand": -2,
             "slots": [],
             "contract": "Bank select writes KOS_DAT_CONTROL mirror before OUT; both banks share the common page."
           },
-          "mapping:_COMMON:0xea": {
-            "identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23",
-            "port": 0,
-            "operand": -2,
-            "slots": [0],
-            "contract": "Mirror published before writing the declared aperture."
-          },
-          "mapping:_COMMON:0x107": {
-            "identity": "4f8f7ac135cc93c58e812ad4a20bb7b332669fa49339e9ef51be7b6717ee8e23",
+          "mapping:_COMMON:0xdc": {
+            "identity": "74131ba39ea11c09346d1c120253ba8e036bff0cba8ebb92bdf42351ea275808",
             "port": 0,
             "operand": -2,
             "slots": [0],
             "contract": "Mirror published before writing the declared aperture."
           },
           "entry:_COMMON:0x6a": {
-            "identity": "41100f2bb17128b61d91a1c8bd0eed2a91d1f4b20b08db3d7291e28536928b20",
+            "identity": "efdd62a44a16a384def0d2cb74d31bc5955dde5dd767e6d7819bb6a1ac8c8b5b",
             "port": 0,
             "operand": -2,
             "slots": [0],
             "contract": "Mirror published before writing the declared aperture."
           },
           "entry:_COMMON:0x74": {
-            "identity": "41100f2bb17128b61d91a1c8bd0eed2a91d1f4b20b08db3d7291e28536928b20",
+            "identity": "efdd62a44a16a384def0d2cb74d31bc5955dde5dd767e6d7819bb6a1ac8c8b5b",
             "port": 32783,
             "operand": -2,
             "slots": [],
             "contract": "Bank select writes KOS_DAT_CONTROL mirror before OUT; both banks share the common page."
           },
-          "irq_entry:_COMMON:0x56": {
-            "identity": "ec54b98cc7e91820d47ea71893155b8c8c02c8d9d39c59b3a18f8772c22a7cf5",
+          "irq_entry:_COMMON:0x60": {
+            "identity": "4d6d430442ba4f7cd3ed19fdab736544938f0eb872d260bcdf6fc3b4c5d7629e",
             "port": 32783,
             "operand": -2,
             "slots": [],

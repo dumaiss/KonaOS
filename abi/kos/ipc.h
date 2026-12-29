@@ -1,6 +1,11 @@
 /**
  * Channel-call ABI (kernel/ipc/ipc_call.asm, DESIGN §1.2).
  *
+ * Channel numbers are private to the calling process. Bits 5..7 hold
+ * generation 1..7 and bits 0..4 select row 0..15. Other rows are invalid.
+ * A matching number in a child selects only that child's local binding.
+ * Forget handles after release because generations wrap.
+ *
  * A client calls with RST 20h: A = channel handle, B = operation, DE and HL
  * = two argument words, IX = buffer address and IY = buffer word (0 = no
  * buffer).  The provider replies HL = signed result (negative = -errno from

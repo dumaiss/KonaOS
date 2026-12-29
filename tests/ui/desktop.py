@@ -32,6 +32,11 @@ class Desktop(unittest.TestCase):
         z.vdp.duration_model = True
         self.x, self.y = 256, 106
         self.reach(ready)
+        # KView starts with no open directories. Use actual System and
+        # Card tile presses to establish slots 0 and 1 for these checks.
+        for y in (70, 34):
+            self.event(pos=(470, y), pressed=1, buttons=1)
+            self.event(pos=(470, y))
 
     def data(self, addr, n):
         return bytes(self.z.rd(addr+i) for i in range(n))
@@ -46,7 +51,7 @@ class Desktop(unittest.TestCase):
         def hit(_):
             if (z.mapper.map_enable and z.mapper.dat_bank == 1 and
                     r.read(z, "_process_running_pid") == 0 and
-                    z.mapper.entries[8] == r.nucleus_bytes(z, r.syms["_process_table"], 2)[1] and
+                    z.mapper.entries[8] == r.process_bytes(z, 0, 21, 1)[0] and
                     self.data(at, 8) == code):
                 return True
         z.step()
@@ -84,9 +89,9 @@ class Desktop(unittest.TestCase):
                 self.assertEqual(batch[i+2], 255)
                 if n in (0, 65):
                     msg = "Empty" if not n else "More than 64 entries"
-                    self.check_text(182, 87, msg)
+                    self.check_text(232, 26, msg)
                     self.event(b"l")
-                    self.check_text(182, 87, msg)
+                    self.check_text(232, 26, msg)
                     self.event(DOWN)
                     self.assertEqual(self.slot(1)[2], 255)
                 if n <= 64 and n:
@@ -111,7 +116,7 @@ class Desktop(unittest.TestCase):
                 e(pos=(140, 84), wheel=1 if self.slot(1)[1] > first else -1)
             self.assertEqual(self.slot(1)[1], first)
             for i in range(48):
-                self.assertEqual(self.area(8+i%8*60, 41+i//8*27, 48, 9), icons[i+first])
+                self.assertEqual(self.area(4+i%8*50, 41+i//8*27, 48, 9), icons[i+first])
         e(b"l")
         for first in (0, 15, 16, 31, 32, 0, 32, 44, 43, 11, 0):
             delta = self.slot(1)[1] - first
@@ -128,7 +133,7 @@ class Desktop(unittest.TestCase):
         self.assertEqual(self.area(0, 336, 256, 144), left)
         self.assertEqual(self.area(0, 212, 512, 44), artwork)
         e(pos=(202, 91), wheel=-99)
-        e(pos=(450, 162), pressed=1)
+        e(pos=(380, 162), pressed=1)
         self.assertEqual(self.slot(1)[1:3], bytes([16, 63]))
         selected = e(b"r")
         for _ in range(2):
@@ -151,29 +156,34 @@ class Desktop(unittest.TestCase):
         e(b"n")
         self.assertEqual(self.slot(0)[4], 64)
         self.assertEqual(self.slot(1)[4], 64)
-        e(pos=(96, 57), pressed=1)
-        front = self.area(64, 38, 164, 67)
-        e(pos=(285, 98), wheel=-50)
-        self.assertEqual(self.slot(1)[1], 60)
-        self.assertEqual(self.area(64, 38, 164, 67), front)
+        # The normal windows start side by side. Drag the copy over
+        # the card and select its first list row before scrolling behind it.
+        e(b"l")
+        e(pos=(102, 18), pressed=1, buttons=1, ready="ui_poll")
+        e(pos=(164, 43))
+        e(pos=(96, 54), pressed=1)
+        front = self.area(64, 38, 220, 98)
+        e(pos=(310, 98), wheel=-50)
+        self.assertEqual(self.slot(1)[1], 52)
+        self.assertEqual(self.area(64, 38, 220, 98), front)
         e(DOWN)
         self.assertEqual(self.slot(0)[2], 1)
         self.assertEqual(self.slot(1)[2], 255)
         e(b"\t")
-        front = self.area(176, 74, 164, 67)
+        front = self.area(226, 13, 220, 98)
         e(pos=(104, 70), wheel=-32)
         self.assertEqual(self.area(66, 59, 2, 9), b"\x33" * 9)
         e(pos=(104, 70), wheel=32)
         self.assertEqual(self.area(66, 59, 2, 9), bytes(9))
-        self.assertEqual(self.area(176, 74, 164, 67), front)
-        e(pos=(268, 121), pressed=1)
+        self.assertEqual(self.area(226, 13, 220, 98), front)
+        e(pos=(398, 86), pressed=1)
         self.assertEqual(self.slot(1)[2], 63)
         # Rear scrolling preserves selection as it leaves and re-enters the viewport.
         e(b"\t")
-        e(pos=(288, 98), wheel=1)
-        self.assertEqual(self.slot(1)[1:3], bytes([58, 63]))
-        restored = e(pos=(288, 98), wheel=-1)
-        self.check_text(244, 132, "ROW63.TXT", 3, 0)
+        e(pos=(312, 98), wheel=1)
+        self.assertEqual(self.slot(1)[1:3], bytes([48, 63]))
+        restored = e(pos=(312, 98), wheel=-1)
+        self.check_text(380, 98, "ROW63.TXT", 3, 0)
         self.assertEqual(restored, e(b"r"))
         e(b"\t")
         old = self.z.hid.fs2_files.pop(("ROW00.TXT",))
@@ -203,7 +213,7 @@ class Desktop(unittest.TestCase):
         self.assertEqual([self.slot(i)[4] for i in range(2)], [64, 64])
         e(b"f")
         e(pos=(192, 96), wheel=-2)
-        expected = e(pos=(450, 162), pressed=1)
+        expected = e(pos=(380, 162), pressed=1)
         for layout in ("icons", "list"):
             if layout == "list":
                 expected = e(b"l")
@@ -211,7 +221,11 @@ class Desktop(unittest.TestCase):
             since = len(z.glyphs)
             z.hid.hid_queue.append(13)
             self.r.run_to(z, "/> ", since=since)
-            self.assertEqual(self.r.read(z, "_process_running_pid"), 1)
+            if self.r.read(z, "_process_running_pid") == 255:
+                self.assertEqual(self.r.process_bytes(z, 1, 49, 1), b"\4")
+                self.assertEqual(self.r.process_bytes(z, 1, 64, 1), b"\3")
+            else:
+                self.assertEqual(self.r.read(z, "_process_running_pid"), 1)
             self.assertEqual(e(b"exit\r"), expected)
             self.assertEqual(self.slot(1)[2], 63)
             self.assertFalse(z.vdp.protocol_errors)
@@ -227,7 +241,7 @@ class Desktop(unittest.TestCase):
                    if names[139+28*i:163+28*i].rstrip(b"\0") == name.encode())
         self.check_text(20, 24+9*idx, name)
         e(b"i")
-        self.check_text(8+60*(idx%8), 42+27*(idx//8), name[:9]+"...")
+        self.check_text(4+50*(idx%8), 42+27*(idx//8), name[:9]+"...")
         self.assertEqual(self.area(64*(idx//16)+36, 336+9*(idx%16), 28, 9),
                          bytes([0x33]) * (14*9))
         e(b"l")

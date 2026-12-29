@@ -47,9 +47,17 @@ int kos_service_dispatch(uint8_t number, uint16_t block)
 	case KOS_SERVICE_RT_BOOT:
 		kos_rt_boot();
 		break;
+	case KOS_SYSCALL_EXEC_ORIGIN:
+	case KOS_SERVICE_ORIGIN_SET:
+	case KOS_SERVICE_PUBLISH:
+	case KOS_SERVICE_FINISH:
+	case KOS_SERVICE_CHOOSE:
+	case KOS_SERVICE_INPUT:
+	case KOS_SYSCALL_WAIT:
+		return kos_process_service(number, block);
 	case KOS_SERVICE_RT_RELEASE_PROCESS:
 		kos_rt_release_process((uint8_t)block);
-		break;
+		return kos_process_service(number, block);
 	default:
 		kos_syscall_error(KOS_ENOSYS);
 		break;

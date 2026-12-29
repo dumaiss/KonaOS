@@ -20,7 +20,7 @@ make
 ```
 
 The Makefile hashes and unpacks the current SDK at
-`../../build/kos-sdk-0.3.0.tar.gz`. The target is:
+`../../build/sys/kos-sdk-0.6.0.tar.gz`. The target is:
 
 ```text
 build/user/kc.exe
@@ -111,6 +111,12 @@ rewrite the status line. Full logical redraws overwrite the complete model
 without first clearing it, so the TUI flush transmits only cells whose final
 value or focus style changed. Directory changes and returning from the viewer
 may change the whole screen; ordinary selection and focus traversal do not.
+
+The local directory reader and the viewer and copy commands share one
+2,048-byte scratch buffer. The reader copies up to 20 entries into the
+panel before returning. The viewer is modal, and each copy finishes
+using the buffer before the destination panel refreshes. Panel selections
+and names stay in the panels throughout.
 
 ## Hardware smoke test
 

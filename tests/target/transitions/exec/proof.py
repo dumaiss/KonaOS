@@ -96,10 +96,10 @@ def rows(P):
         return enter_a(z)
 
     def full(z):
-        P.kput(z, "_kos_acts", bytes([1, 2, 9, 0]) * 16)
+        P.kput(z, "local.acts", bytes([1, 9, 0]) * 16)
 
     def handler(z):
-        P.kput(z, "_kos_event_in_handler", b"\x01", xpsim.PROCESS_PID)
+        P.kput(z, "_kos_event_in_handler", b"\x01")
 
     def leave_in_handler(z):
         cookie = enter_a(z)
@@ -162,8 +162,7 @@ def rows(P):
         def data(op, pages=pages):
             def prepare(z):
                 zones = (xpsim.zone(xpsim.USE_DATA, 2, pages), 0, 0, 0)
-                P.kput(z, "_kos_zone_state", bytes(zones),
-                       8 * xpsim.PROCESS_PID)
+                P.kput(z, "record.plan", bytes(zones))
                 pg = xpsim.DATA_PAGES[:pages]
                 view = P.arm_data_view(z, 1, 10, pg)
                 other = P.arm_data_view(z, 1, 10, pg[::-1], index=14)
@@ -219,9 +218,8 @@ def ledger(P):
     return {
         "view_ops": {area: ops.get(area, 0) for area in
                      ("_CODE", "_DATA", "_COMMON", "_COMMON_DATA")},
-        "view_ops.activation_pool": k["_kos_acts_end"] - k["_kos_acts"],
-        "view_ops.zone_rows": k["_kos_zone_state_end"] -
-        k["_kos_zone_state"],
+        "view_ops.activation_pool": xpsim.ACT_SIZE * xpsim.ACT_MAX,
+        "view_ops.zone_rows": 0,  # Plan and tops now live in process records.
         "view_c": {area: view.get(area, 0) for area in ("_CODE", "_DATA")},
         "sdk.vcall": {area: vcall.get(area, 0) for area in
                       ("_CODE", "_DATA")},

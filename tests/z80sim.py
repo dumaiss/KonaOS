@@ -41,6 +41,10 @@ class IocCommandPeer:
       - fault injection: arbitrary leading (full-duplex) bytes, delayed
         readiness, delayed replies, stalled clocks, CRC/length/type/
         sequence faults, and a held HID doorbell;
+      - level 77 HID_SERVICE supports actual asynchronous injection using
+        mouse_mount, mouse_event and hid_put. A report can arrive without a
+        command. Reduced movement, edge sets and request masks are modeled,
+        not physical USB timing. The older scripted peer remains available.
       - CMD_HID_MOUSE (firmware level 75: Zephyr-80 Code/MCU/IOController
         src/handlers.c handler_hid_mouse, src/ioc_hid.c hid_mouse_take):
         a scripted queue of reports, one taken per command, an all-zero
@@ -78,6 +82,8 @@ class IocCommandPeer:
     CMD_FS_CLOSE = 0x25
     CMD_FS_DELETE = 0x27
     CMD_HID_INPUT = 0x0E
+    CMD_HID_SERVICE = 0x13
+    RSP_HID_SERVICE = 0x93
     CMD_HID_MOUSE = 0x12
     RSP_HID_MOUSE = 0x92
     RSP_FS_OPEN = 0xA2
@@ -308,7 +314,10 @@ class IocCommandPeer:
         # count of bytes.  hid_faults injects malformed replies one at a
         # time ("unknown", "wrong_type", "status", "short",
         # "over_count").
-        self.hid_queue = collections.deque(hid_bytes)
+        self.hid_reset()
+        self.hid_queue.extend(hid_bytes)
+        self.service_faults = collections.deque()
+        self.service_requests = []
         self.hid_faults = list(hid_faults) if hid_faults else []
         self.hid_requests = []   # requested maximum per CMD_HID_INPUT
         self.hid_dropped = 0
@@ -340,7 +349,7 @@ class IocCommandPeer:
             value |= 0x01       # RX character available
         if self._ready():
             value |= 0x08       # /DCDB: COMMAND_READY
-        if self.doorbell or self.hid_queue:
+        if self.doorbell or self.notify_mask & self.hid_pending():
             value |= 0x20       # /CTSB: HID doorbell (held while queued)
         return value
 
@@ -480,6 +489,7 @@ class IocCommandPeer:
         pass), the controller's own restart (its lane and filesystem state
         persist) and the backplane reset of the other cards."""
         self.host_resets += 1
+        self.hid_reset()
         self.reply_pending = None
         self.rt_hz = 0
         if self.cpu is not None:
@@ -498,7 +508,12 @@ class IocCommandPeer:
             return self._build_rt_clock_reply(seq, data)
         if rtype == self.CMD_HID_INPUT:
             return self._build_hid_reply(seq, data)
+        if rtype == self.CMD_HID_SERVICE and self.level >= 77:
+            return self._build_service_reply(seq, data)
         if rtype == self.CMD_HID_MOUSE:
+            if self.level >= 77:
+                self.mouse_commands += 1
+                return self._wrap(self.RSP_HID_MOUSE, seq, 0, self._mouse_take()[:9])
             return self._build_mouse_reply(seq)
         if self.CMD_FS2_CAPS <= rtype <= self.CMD_FS2_RMDIR or (
                 rtype == self.CMD_FS2_READ_RUN and self.fs2_read_run):
@@ -555,6 +570,86 @@ class IocCommandPeer:
         if not self.rt_hz:
             return 0
         return ((tstates - self.rt_t0) * self.rt_hz) // 10000000
+
+    def hid_reset(self):
+        """Reset the controller's input session independently of host execution."""
+        self.hid_queue = collections.deque()
+        self.hid_dropped = 0
+        self.notify_mask = 1
+        self.mouse_flags = self.buttons = self.pressed = self.released = 0
+        self.motion = [0, 0, 0]
+        self.mouse_active = False
+
+    def hid_put(self, value):
+        """Inject one translated byte with the controller's bounded queue."""
+        if len(self.hid_queue) >= 128:
+            self.hid_dropped = min(255, self.hid_dropped + 1)
+        else:
+            self.hid_queue.append(value)
+
+    def mouse_mount(self, present=True):
+        """Disconnect releases held buttons without consuming older activity."""
+        if present:
+            self.mouse_flags |= 1
+        else:
+            self.released |= self.buttons
+            self.mouse_active |= bool(self.buttons)
+            self.buttons = self.mouse_flags = 0
+
+    def mouse_event(self, buttons=0, dx=0, dy=0, wheel=0):
+        """One decoded report. Saturate every step and retain zero-sum motion."""
+        if not self.mouse_flags:
+            return
+        self.mouse_flags = 3
+        self.mouse_active |= bool(dx or dy or wheel or buttons != self.buttons)
+        self.pressed |= buttons & ~self.buttons
+        self.released |= self.buttons & ~buttons
+        self.buttons = buttons
+        for i, step in enumerate((dx, dy, wheel)):
+            self.motion[i] = max(-32767, min(32767, self.motion[i] + step))
+
+    def hid_pending(self):
+        return int(bool(self.hid_queue)) | (2 if self.mouse_active else 0)
+
+    def _mouse_take(self):
+        payload = struct.pack("<BBBhhhB", self.mouse_flags, self.buttons,
+                              self.pressed, *self.motion, self.released)
+        self.pressed = self.released = 0
+        self.motion = [0, 0, 0]
+        self.mouse_active = False
+        return payload
+
+    def _build_service_reply(self, seq, data):
+        """One serialized service. Inject faults before or after the take."""
+        cls = self.RSP_HID_SERVICE
+        self.service_requests.append(bytes(data))
+        fault = self.service_faults.popleft() if self.service_faults else None
+        if fault == "status" or not data or data[0] > 3:
+            return self._wrap(cls, seq, 1)
+        if len(data) == 1:
+            self.notify_mask = data[0]
+            return self._wrap(cls, seq, 0, data)
+        if len(data) != 3 or data[2] > 1 or data[1] > (13 if data[2] else 16):
+            return self._wrap(cls, seq, 1)
+        mask, capacity, mouse = data
+        if mouse:
+            self.mouse_commands += 1
+        report = self._mouse_take() if mouse else b""
+        n = min(capacity, len(self.hid_queue))
+        keys = bytes(self._hid_take() for _ in range(n))
+        sources = self.hid_pending()
+        self.notify_mask = mask & ~sources
+        payload = bytes((sources, len(self.hid_queue), self.hid_dropped)) + report + keys
+        if fault == "short":
+            payload = payload[:2]
+        if fault == "reserved":
+            payload = bytes([4]) + payload[1:]
+        if fault == "reset":
+            self.hid_reset()
+        wire = self._wrap(cls, seq, 0, payload)
+        if fault == "transport":
+            wire = wire[:-1] + bytes([wire[-1] ^ 255])
+        return wire
 
     def _hid_take(self):
         """One byte from the MCU queue, or a synthetic fill byte when a

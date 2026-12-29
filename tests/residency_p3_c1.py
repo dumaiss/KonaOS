@@ -21,6 +21,13 @@ STAGE = "p3-c1"
 PIN = b"\xA5\xC3"
 
 
+def application_metadata(counts):
+    return (("_private_objects", counts["SR_TABLE_PAGES"] * 10 +
+             counts["SR_PROCESSES"] * counts["SR_APPLICATION_OBJECTS"]),
+            ("_shm_names", counts["SR_PUBLICATIONS"] * 14),
+            ("_shm_links", counts["SR_PROCESSES"] * counts["SR_PUBLICATIONS"]))
+
+
 def layout(areas, symbols, spec, counts):
     intervals = {}
     for name, (low, limit) in spec["areas"].items():
@@ -40,9 +47,13 @@ def layout(areas, symbols, spec, counts):
                "frame array outside declared backing")
     sr.require(symbols["sr_views_end"] - symbols["sr_views"] == counts["SR_VIEW_MAX"] * 13,
                "wrong prepared view table size")
-    sr.require(intervals["_METADATA"] == [symbols["_xmem_table"],
-               symbols["_xmem_table"] + counts["SR_OBJECT_MAX"] * counts["SR_OBJECT_SIZE"]],
-               "wrong XMEM table size or backing")
+    system = counts["SR_OBJECT_MAX"] - counts["SR_APPLICATION_OBJECTS"]
+    pos = intervals["_METADATA"][0]
+    for name, length in (("_xmem_table", system * counts["SR_OBJECT_SIZE"]),
+                         *application_metadata(counts)):
+        sr.require(symbols[name] == pos, "wrong XMEM table size or backing")
+        pos += length
+    sr.require(intervals["_METADATA"][1] == pos, "wrong XMEM metadata extent")
     for target, area in (("_kos_xmem_system_manage", "_MANAGER"), ("c1_body", "_C1_PEER"),
                          ("sr_system_bootstrap", "_VIEW_BOOT"), ("sr_dynamic", "_CODE"),
                          ("_kos_xmem_system_invoke", "_CODE"), ("_kos_driver_copy", "_CODE")):
@@ -105,7 +116,8 @@ class Fixture:
         self.first_home = self.counts["SR_APPLICATION_OBJECTS"] + self.counts["SR_PINNED_MAX"]
         self.first_object = self.counts["SR_APPLICATION_OBJECTS"] + self.counts["SR_BOOT_OBJECTS"]
         self.view_bytes = self.counts["SR_VIEW_MAX"] * 13
-        self.object_bytes = self.counts["SR_OBJECT_MAX"] * self.counts["SR_OBJECT_SIZE"]
+        self.object_bytes = ((self.counts["SR_OBJECT_MAX"] - self.counts["SR_APPLICATION_OBJECTS"]) *
+                             self.counts["SR_OBJECT_SIZE"])
         self.areas, self.s = mapcheck.parse_map((image_dir / "fixture.map").read_text())
         self.intervals = layout(self.areas, self.s, self.spec, self.counts)
         self.sim = native.board_module(out)
@@ -144,6 +156,11 @@ class Fixture:
         return b"".join(bytes([1, 0, 1, len(group), 0, 2]) + b"\x00\x20" +
                         bytes(group).ljust(16, b"\0") + b"\0\0" if group else empty for group in pages)
 
+    def manager_page(self, symbol):
+        offset = self.s[symbol] - self.intervals["_MANAGER"][0]
+        sr.require(0 <= offset < self.areas["_MANAGER"][1], "manager witness outside CODE")
+        return self.spec["overlays"]["_MANAGER"][offset // native.PAGE]
+
     def physical(self, addr):
         return native.physical(self.spec["system"][addr >> 13], addr)
 
@@ -177,7 +194,7 @@ class Fixture:
         z.phys[native.DAT:native.DAT + 17] = bytes(pages + self.spec["working"] + [2])
         self.put(z, "c1_bindings", self.boot_rows)
         self.put(z, "c1_objects", self.objects)
-        reserved = set(pages + self.spec["working"] + [0xA2, 0xA3, 0xA4, 0xA6, 0xA7, 0xB6, 0xB7])
+        reserved = set(pages + self.spec["working"] + [0x8F, 0xA2, 0xA3, 0xA4, 0xA6, 0xA7, 0xB6, 0xB7])
         for group in self.spec["overlays"].values():
             reserved.update(group)
         self.put(z, "c1_reserved", bytes(sorted(reserved)) + b"\0")
@@ -210,7 +227,7 @@ class Fixture:
             if z.pc == self.addr(stop):
                 break
             page = z.mapper.physical(z.pc) >> 13
-            sr.require(page in (0x80, 0x81, 0x83, 0xA0, 0xB2, 0xFF, 0x90),
+            sr.require(page in (0x80, 0x81, 0x83, 0xA0, *self.spec["overlays"]["_MANAGER"], 0xFF, 0x90),
                        f"unexpected fetch {page:02x}:{z.pc:04x}")
             if hook:
                 hook(z, page)
@@ -279,7 +296,14 @@ class Fixture:
                 self.data(z, "sr_runtime_state", 7))
 
     def object(self, z, handle):
-        return self.data(z, "_xmem_table", 26, (handle >> 4) * 26)
+        index = handle >> 4
+        if index < self.counts["SR_APPLICATION_OBJECTS"]:
+            process = self.spec["system"][5] * native.PAGE + 256
+            page, slot = z.phys[process+253:process+255]
+            sr.require(page >= 128 and slot < 9, "invalid process object table")
+            at = page*native.PAGE + slot*832 + index*26
+            return bytes(z.phys[at:at+26])
+        return self.data(z, "_xmem_table", 26, (index - self.counts["SR_APPLICATION_OBJECTS"]) * 26)
 
     def owner(self, z):
         return int.from_bytes(self.data(z, "c1_owner", 2), "little")
@@ -291,7 +315,8 @@ class Fixture:
 def bootstrap(fx):
     z = fx.fresh()
     for name, size in (("sr_runtime_state", 7), ("sr_dynamic_state", fx.s["sr_dynamic_size"]),
-                       ("sr_code_frames", 44), ("sr_views", fx.view_bytes), ("_xmem_table", fx.object_bytes)):
+                       ("sr_code_frames", 44), ("sr_views", fx.view_bytes), ("_xmem_table", fx.object_bytes),
+                       *application_metadata(fx.counts)):
         fx.put(z, name, b"\xff" * size)
     checked = []
 
@@ -305,12 +330,13 @@ def bootstrap(fx):
                    "continuation reset")
         mutable_views = bytes(fx.counts["SR_MUTABLE_VIEWS"] * 13)
         object_size = fx.counts["SR_OBJECT_SIZE"]
-        app_objects = bytes(fx.counts["SR_APPLICATION_OBJECTS"] * object_size)
         mutable_objects = bytes(fx.counts["SR_MUTABLE_OBJECTS"] * object_size)
         sr.require(fx.data(cpu, "sr_views", fx.view_bytes) == fx.boot_rows[2:] + mutable_views,
                    "prepared view installation")
-        sr.require(fx.data(cpu, "_xmem_table", fx.object_bytes) == app_objects + fx.objects + mutable_objects,
+        sr.require(fx.data(cpu, "_xmem_table", fx.object_bytes) == fx.objects + mutable_objects,
                    "object reset")
+        for name, size in application_metadata(fx.counts):
+            sr.require(fx.data(cpu, name, size) == bytes(size), "dirty application metadata " + name)
         sr.require(fx.data(cpu, "sr_home", 4) == bytes(fx.spec["system"][3:7]), "capture home")
         checked.append(page)
 
@@ -508,7 +534,7 @@ def manager_evicted(fx):
             fetched.append(page)
 
     _, result = fx.request(z, 2, expected=0x201, hook=manager)
-    sr.require(fetched == [0xB2] and fx.mapping_state(z) == before, "evicted manager did not restore caller")
+    sr.require(fetched == [fx.manager_page("_kos_xmem_system_manage")] and fx.mapping_state(z) == before, "evicted manager did not restore caller")
     sr.require(result["out"] == [(6, 0x86), (3, 0xB2), (4, 0xB3), (3, 0xA0), (4, 0xA1), (6, 0xA6)],
                "manager CODE/DATA restoration order")
     fx.dynamic(z, 2, fx.second_view)
@@ -550,13 +576,13 @@ def object_refusals(fx):
     old = fx.owner(z)
     old_data = fx.object(z, old)
     fx.request(z, 2, expected=0x001, error=2)
-    fx.put(z, "_xmem_table", 17, 32 * 26 + 3)
+    fx.put(z, "_xmem_table", 17, 3)
     fx.request(z, 2, expected=0x201, error=2)
-    fx.put(z, "_xmem_table", fx.objects[:26], 32 * 26)
-    fx.put(z, "_xmem_table", 0x90, 32 * 26 + 8)
+    fx.put(z, "_xmem_table", fx.objects[:26], 0)
+    fx.put(z, "_xmem_table", 0x90, 8)
     fx.put(z, "_kos_page_owner", 0x20, 0x10)
     fx.request(z, 3, expected=0x201, length=1, error=2)
-    fx.put(z, "_xmem_table", fx.objects[:26], 32 * 26)
+    fx.put(z, "_xmem_table", fx.objects[:26], 0)
 
     def refusal(error, **opts):
         before = fx.mapping_state(z)
@@ -586,7 +612,7 @@ def object_refusals(fx):
     staged_handle = ((fx.first_object + 1) << 4) | 1
 
     def change_owner(cpu, page):
-        if (cpu.pc, page) == (fx.addr("recheck_owner"), 0xB2):
+        if (cpu.pc, page) == (fx.addr("recheck_owner"), fx.manager_page("recheck_owner")):
             sr.require(fx.object(cpu, staged_handle)[0] == 1, "replacement has not staged its row")
             row = fx.object(cpu, staged_handle)
             sr.require(fx.data(cpu, "_kos_page_owner", 1, row[8] - 0x80) == b"\x80",
@@ -718,15 +744,18 @@ def asynchronous(fx, kind):
 
 def working_public(fx):
     z = fx.ready(False)
-    fx.put(z, "_kos_dat_images", bytes(fx.spec["working"]), 8)
-    image = fx.addr("_kos_dat_images") + 8
+    fx.put(z, "_process_home", bytes(fx.spec["working"]))
+    image = fx.addr("_process_home")
     fx.word(z, "_kos_dat_running", image)
     z.phys[native.CACHED:native.CACHED + 2] = image.to_bytes(2, "little")
-    fx.put(z, "_kos_zone_state", b"\x00\x41\x00\x00", 8)
+    at = (fx.spec["system"][5] << 13) + 256 + 37
+    z.phys[at:at+8] = b"\x00\x41" + bytes(6)
     fx.call(z, "_kos_view_home")
     view = bytearray(row(1, 2, 0, 12, 0xA6))
-    view[1] = 1
-    fx.put(z, "_kos_views", view)
+    fx.put(z, "_kos_view_page", 0x8f)
+    page = 0x8f * native.PAGE
+    z.phys[page:page+native.PAGE] = bytes(native.PAGE)
+    z.phys[page+256:page+268] = view[:1] + view[2:]
     fx.run(z, "c1_working", "c1_working_done", stack_check=False)
     z.iff1 = z.iff2 = True
     initial = native.hw(z)

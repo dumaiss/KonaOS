@@ -115,15 +115,24 @@ static int shell_readline(char *buffer, unsigned int capacity)
 	unsigned char escape = 0u;
 
 	for (;;) {
+		struct kos_pid token;
 		int ch = key_pending();
 		unsigned char byte;
 
 		if (ch < 0) return ch;
 		if (!ch) {
-			idle_input();
+			unsigned char reported;
+			/* A pending key takes the direct echo path. Observe before
+			 * collecting jobs so a concurrent exit cannot be missed. */
+			(void)kos_process_event(KOS_WAIT_OBSERVE, &token);
+			(void)shell_jobs(&reported);
+			if (reported) {
+				shell_prompt();
+				if (length) console_write(buffer, length);
+			}
+			(void)kos_process_event(KOS_WAIT_INPUT, &token);
 			continue;
 		}
-		idle_input_ready();
 		ch = key_poll();
 		/* The SDK also exposes bare ESC and replays unsupported CSI.
 		 * Keep shell editing across an idle gap after ESC and accept
@@ -205,6 +214,12 @@ static int shell_command(int argc, char **argv)
 	int status = shell_builtin(argc, argv);
 
 	if (status >= 0) {
+		return status;
+	}
+	if (argc > 1 && !strcmp(argv[0], "exclusive")) {
+		kos_next_launch = KOS_START_EXCLUSIVE;
+		status = shell_run_command(argc - 1, argv + 1);
+		kos_next_launch = 0;
 		return status;
 	}
 	return shell_run_command(argc, argv);

@@ -1,6 +1,5 @@
 ; State ownership: common gate registers/DAT block are single-depth syscall
-; transition state; nested exec explicitly shadows the 12 DAT bytes in fixed
-; data per depth. The gate stack is common, image tables/shadows system data.
+; transition state. A detached user return lives in its process record.
 ; Mirror/control/cache cells have fixed addresses and kernel lifetime; no page
 ; allocator may own them. Cached high byte zero invalidates identity, not pages.
 
@@ -11,10 +10,10 @@
 ; common state, the DAT state (mirrors, control, the working bank's image),
 ; the processes' DAT images, the DAT routines the mapping operations call,
 ; and the fatal path.  Transition state is common memory (logical
-; E000h-FFFFh, shared by entries 7 and 15).  Process images and suspended
-; gate blocks are fixed data, accessed only with the system bank selected.
+; E000h-FFFFh, shared by entries 7 and 15). Only the running home image
+; is fixed, so a driver may displace the full process page.
 ;
-; Each process has one 8-byte DAT image (_kos_dat_images, indexed by pid):
+; Each process has one 8-byte DAT image (in its DATA5 record):
 ; entry 0 is its page-0 page, entries 1-6 its other pages, entry 7 the
 ; common page.  _kos_dat_running names the running process's image; the
 ; working bank holds it unless a zone of the program shows a view or an
@@ -39,9 +38,6 @@
 	.globl kos_gate_stack_top
 	.globl _early_console_init
 	.globl _panic
-
-; The gate's DAT block (kos_gate_dat below).
-KOS_GATE_DAT_SIZE = 12
 
 	.area _COMMON
 
@@ -219,38 +215,14 @@ dat_enter_loaded:
 	ret
 
 ; ----------------------------------------------------------------------
-; Routine: kos_dat_gate_suspend
-; Purpose:
-;   Shadow parent DAT gate state and close crossing for child launch.
-; Entry:
-;   A=validated exec depth; system selected, IRQs masked.
-; Exit:
-;   Nonzero depth stores 12-byte DAT block; open crossing restores system
-;   page0 and closes.
-; Clobbers:
-;   AF, BC, DE, HL; IX/IY and alternate sets untouched.
-; Stack:
-;   Caller stack remains; launch window must leave room below saved frame.
-; Mapping:
-;   System fixed shadow storage readable, common DAT block visible.
-; Interrupts:
-;   No IFF change; serialized launch state.
-; Implementation walkthrough:
-;   1. Resolve depth shadow. 2. At nonzero depth copy full gate DAT block
-;   before mutation. 3. If open, restore system page0 mirror-first and clear
-;   open. Depth0 skips snapshot; no rollback/validation.
-; ----------------------------------------------------------------------
-kos_dat_gate_suspend::
-	; Phase 1: resolve depth before modifying open crossing state.
-	call	dat_gate_shadow		; HL = the depth's copy, Z at depth 0
-	jr	z,dat_gate_close
-	; Phase 2: snapshot all DAT gate bytes for a suspended parent.
-	ex	de,hl
-	ld	hl,#kos_gate_dat
-	ld	bc,#KOS_GATE_DAT_SIZE
-	ldir
-	; Phase 3: restore system page0 then close crossing; shared depth0 cleanup.
-dat_gate_close:
+; Routine: kos_dat_gate_close
+; Purpose: retire the current page-zero loan before abandoning a gate.
+; Entry: system selected, IRQs masked, common stack, no live page-zero borrower.
+; Exit: original system page zero visible, no open crossing. Closed is a no-op.
+; Clobbers: AF, BC. No pushes, no IFF change. NMI never changes DAT.
+; Implementation walkthrough: test the loan, restore the mirror before the
+; hardware write and invalidate the loan only after both agree.
+kos_dat_gate_close::
 	ld	a,(kos_gate_open)
 	or	a
 	ret	z
@@ -258,74 +230,6 @@ dat_gate_close:
 	KOS_DAT_REMAP 0
 	xor	a
 	ld	(kos_gate_open),a
-	ret
-
-; ----------------------------------------------------------------------
-; Routine: kos_dat_gate_resume
-; Purpose:
-;   Restore suspended parent DAT crossing or close exited child crossing.
-; Entry:
-;   A=validated exec depth; system selected, IRQs masked.
-; Exit:
-;   Nonzero restores 12-byte DAT block and lends parent page0; zero closes
-;   current open crossing.
-; Clobbers:
-;   AF, BC, DE, HL; IX/IY and alternate sets untouched.
-; Stack:
-;   CALL/temporary work uses launch gate free stack below restored frame; no
-;   SP switch.
-; Mapping:
-;   Fixed shadow readable and common state visible; system entry0 changes.
-; Interrupts:
-;   Caller owns masked launch window.
-; Implementation walkthrough:
-;   1. Locate depth shadow. 2. Nonzero copies block before remapping parent
-;   page0 from saved latch. 3. Depth0 shares close path with suspend,
-;   restoring system page0 only if open. No bounds check or independent
-;   cleanup.
-; ----------------------------------------------------------------------
-kos_dat_gate_resume::
-	; Phase 1: depth0 closes child crossing through shared cleanup.
-	call	dat_gate_shadow
-	jr	z,dat_gate_close
-	; Phase 2: recover full parent DAT state before lending its page0.
-	ld	de,#kos_gate_dat
-	ld	bc,#KOS_GATE_DAT_SIZE
-	ldir
-	; Phase 3: publish parent page0 mirror before hardware remap.
-	ld	a,(kos_gate_saved_context)	; the parent's page 0
-	KOS_DAT_REMAP 0
-	ret
-
-; ----------------------------------------------------------------------
-; Routine: dat_gate_shadow
-; Purpose:
-;   Resolve fixed per-depth DAT shadow slot.
-; Entry:
-;   A=depth.
-; Exit:
-;   HL=kos_dat_gate_shadow+12*A; Z iff A=0, A unchanged.
-; Clobbers:
-;   F, DE, HL; BC/IX/IY and alternate sets untouched.
-; Stack:
-;   Ordinary CALL/RET on current stack.
-; Mapping:
-;   System fixed shadow storage; does not dereference or remap it.
-; Interrupts:
-;   No IFF change; caller serializes depth state.
-; ----------------------------------------------------------------------
-dat_gate_shadow:
-	ld	l,a
-	ld	h,#0
-	add	hl,hl
-	add	hl,hl			; 4 * index
-	ld	d,h
-	ld	e,l
-	add	hl,hl			; 8 * index
-	add	hl,de			; 12 * index = KOS_GATE_DAT_SIZE * index
-	ld	de,#kos_dat_gate_shadow
-	add	hl,de
-	or	a
 	ret
 
 ; ----------------------------------------------------------------------
@@ -369,23 +273,25 @@ _kos_str_mode_fault:
 ; ---------------------------------------------------------------------------
 	.area _COMMON_DATA
 
+_kos_gate_saved_sp::
 kos_gate_saved_sp::
 	.ds	2
 kos_gate_saved_context::		; the caller's mapping value (its page 0)
 _kos_gate_saved_context::
 	.ds	1
+_kos_gate_result_hl::
 kos_gate_result_hl::
 	.ds	2
 kos_gate_result_a::
 	.ds	1
 kos_gate_result_c::
 	.ds	1
+_kos_gate_saved_iff::
 kos_gate_saved_iff::
 	.ds	1
 kos_gate_saved_a::
 	.ds	1
-; The gate's DAT block: KOS_GATE_DAT_SIZE bytes in this order (the launch
-; gate keeps it per depth, kos_dat_gate_suspend).
+; The single active loan and its exact caller image.
 kos_gate_dat::
 kos_gate_saved_page0::		; system entry 0 before the call
 	.ds	1
@@ -394,30 +300,23 @@ _kos_gate_saved_image::		; mapping, views and activations included
 	.ds	2
 kos_gate_open::			; 1 while a crossing is open (0 at boot:
 	.db	0			; the common page is copied from ROM)
+_kos_gate_image::
 kos_gate_image::		; the caller's bank when no image matched it
 	.ds	KOS_DAT_ENTRIES
 kos_gate_dat_end::
 kos_gate_stack::
-	.ds	KOS_GATE_STACK_SIZE
+	.ds	KOS_GATE_STACK_SIZE - 8
+_kos_gate_abi::		; entry.asm pushes BC, DE, IX, IY here
+	.ds	8
 kos_gate_stack_top::
 
-; The gate's DAT block per exec depth (KOS_EXEC_MAX_DEPTH, abi/kos/
-; process.h; depth 0 unused).  Both suspend and resume run in the system
-; bank; no working-bank path reads the saved blocks.
 	.area _DATA
-kos_dat_gate_shadow::
-	.ds	4 * KOS_GATE_DAT_SIZE
-kos_dat_gate_shadow_end::
 
-; One DAT image per process (PROCESS_TABLE_SIZE, kernel/include/
-; process.h), indexed by pid, and the running process's image (0 while
-; the nucleus runs no program).  Readers run in the system bank: the
-; lifecycle, view body and personality path, and kos_dat_enter before it
-; selects the working bank.  Cached identities may point here, but the
-; image is dereferenced only by kos_dat_load_working in the system bank.
-_kos_dat_images::
-	.ds	7 * KOS_DAT_ENTRIES
-_kos_dat_images_end::
+; Running home remains visible during a multi-page copy even when the
+; source window obscures the record page. Invalidate cache before rebinding.
+_process_home::
+	.ds	KOS_DAT_ENTRIES
+_process_home_end::
 _kos_dat_running::
 	.ds	2
 

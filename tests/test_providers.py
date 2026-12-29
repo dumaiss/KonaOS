@@ -121,17 +121,16 @@ class Providers(unittest.TestCase):
         if renewed:
             rows = {k: bytearray(v) for k, v in rows.items()}
             names = bytearray(names)
-            names[15] += 1
-            names[16] += 1
-            for k, v in rows.items():
+            names[9] += 1
+            names[11] += 1
+            for v in rows.values():
                 v[2] += 1
-                if k:
-                    v[-1] += 1
+                v[24] += 1
         live = self.ledger()
         self.assertEqual(live[:5], (own, free, rows, views, names))
         for table in (channels, live[5]):
             for slot, row in table.items():
-                self.assertEqual(row[0] & 31, slot)
+                self.assertEqual(row[0] & 31, slot[1])
         self.assertEqual(sorted(row[1:] for row in channels.values()),
                          sorted(row[1:] for row in live[5].values()))
 
@@ -150,7 +149,16 @@ class Providers(unittest.TestCase):
         keys, video, serial, file = self.data(self.symbols["_devices"], 4)
         self.assertGreaterEqual(min(keys, video, serial, file), 32)
         self.out = z.rd(254)
-        chan = r.nucleus(r.syms["_ipc_chan"])
+        pid = r.nucleus_bytes(z, r.syms["_process_running_pid"], 1)[0]
+        chan = r.process_address(z, pid, 156)
+        # Equal parent and child tags resolve in the child. The standard
+        # type query exercises the equal number. Keep an absent local control.
+        rows = r.live_channels(z)
+        if rows.get((pid, parent & 31), b"")[:1] == bytes([parent]):
+            self.assertEqual(rows[pid, parent & 31][1], pid)
+            z.wr(self.symbols["_foreign"], 47)
+            self.assertNotIn((pid, 15), rows)
+        self.video_tag = video
         self.ep = z.phys[chan + 4 * (video & 31) + 2]
         if mode == "r":
             # Isolated mixed-row control *after* real shell and child startup.
@@ -158,6 +166,13 @@ class Providers(unittest.TestCase):
             # ownership. Change just the standard row's endpoint and object.
             target, source = (chan + 4 * (h & 31) for h in (self.out, serial))
             self.assertEqual(z.phys[target + 1], z.phys[source + 1])
+            refs = r.nucleus_bytes(z, r.syms["_ipc_refs_page"], 1)[0] * 8192
+            for at, delta in ((target, -1), (source, 1)):
+                ep, obj = z.phys[at+2:at+4]
+                word = refs + 512*ep + 2*obj
+                old = int.from_bytes(z.phys[word:word+2], 'little')
+                self.assertTrue(0 < old < 512)
+                z.phys[word:word+2] = (old + delta).to_bytes(2, 'little')
             z.phys[target + 2:target + 4] = z.phys[source + 2:source + 4]
         saved = self.ledger()
         rx, tx, pixels = len(z.hid.hid_requests), len(z.sio_tx), bytes(z.vdp.vram)
@@ -169,7 +184,7 @@ class Providers(unittest.TestCase):
     def resources(self):
         z = self.z
         self.assertFalse(any(z.phys[self.irq:self.irq + 2]))
-        self.assertFalse(any(z.phys[i] for i in range(self.events, self.events + 48, 12)))
+        self.assertFalse(any(z.phys[i] for i in range(self.events, self.events + 24, 6)))
         self.assertEqual(z.vdp.regs[15], 2)
         self.assertFalse(z.vdp.regs[1] & 32)
         self.assertFalse(z.vdp.protocol_errors)
@@ -191,7 +206,7 @@ class Providers(unittest.TestCase):
         self.reach("child_ready", 1)
         self.reach("reused")
         self.assertFalse(self.z.rd(254))
-        self.assertEqual(self.ledger()[-1][self.out & 31][0], self.out)
+        self.assertEqual(self.ledger()[-1][1, self.out & 31][0], self.out)
         self.reach("child_ready", 1)
         self.assertFalse(self.z.rd(254))
         self.reach("done")
@@ -231,10 +246,10 @@ class Providers(unittest.TestCase):
         for a in (0x20, 0x28, 0x30, 0x66):
             self.assertEqual(z.rd(a), 0xc3)
         self.assertTrue(z.rd(254) and z.rd(255))
-        z.wr(self.symbols["_foreign"], self.out)
+        z.wr(self.symbols["_foreign"], self.video_tag)
         self.reach("child_ready", 2)
         self.assertEqual(self.data(64, 12), invitation[:6] + b"\x35" + invitation[7:])
-        z.wr(self.symbols["_foreign"], self.out)
+        z.wr(self.symbols["_foreign"], self.video_tag)
         self.reach("nested_return", 1)
         self.reach("returned")
         self.assertEqual(bytes(z.vdp.vram), original)
@@ -292,7 +307,7 @@ class Providers(unittest.TestCase):
         self.assertNotEqual(self.z.vdp.vram[0], 0x9b)
         self.start("t")
         self.reach("full")
-        self.assertEqual(len(self.ledger()[-1]), 24)
+        self.assertEqual(sum(pid == 1 for pid, _ in self.ledger()[-1]), 16)
         self.finish()
 
     def test_quarantine_and_exhaustion(self):

@@ -36,6 +36,7 @@ sys.path.insert(0, os.path.join(ROOT, "tools"))
 
 import modpack  # noqa: E402
 from linked_entry import assert_shell_video, video_rows  # noqa: E402
+from replay import idle_prompt  # noqa: E402
 from replay import SHELL_PROMPT  # noqa: E402
 from test_hwtest_sim import HwtestReplay  # noqa: E402
 from tools import systemgen
@@ -199,7 +200,7 @@ class DeviceReplay(HwtestReplay):
 
     def wait_for_input(self, z):
         self.assertIsNotNone(self.drive(z, EXEC_BUDGET,
-                             tick=lambda _: z.halted and z.iff1 and z.mapper.dat_bank == 1),
+                             tick=lambda _: idle_prompt(self, z)),
                              "shell did not settle after display output")
 
     def assert_child_video(self, z):

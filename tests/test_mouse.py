@@ -147,6 +147,9 @@ class TestMouseContract(unittest.TestCase):
                              ("IOC_HID_MOUSE_LEN", 9),
                              ("IOC_HID_MOUSE_MOUNTED", 0x01),
                              ("IOC_HID_MOUSE_DECODED", 0x02),
+                             ("IOC_HID_SERVICE_LEVEL", 77),
+                             ("IOC_CMD_HID_SERVICE", 0x13),
+                             ("IOC_RSP_HID_SERVICE", 0x93),
                              ("IOC_FW_LEVEL_PINNED", 75)):
             self.assertEqual(value(IOC_PROTOCOL_H, name), number, name)
 
@@ -154,6 +157,9 @@ class TestMouseContract(unittest.TestCase):
         self.assertEqual(value(OBJECT_H, "KOS_TYPE_MOUSE"), 11)
         self.assertEqual(value(PROTOCOL_H, "KOS_CLASS_MOUSE"), 11)
         self.assertEqual(value(PROTOCOL_H, "KMOUSE_OP_READ"), 0)
+        self.assertEqual(value(PROTOCOL_H, "KMOUSE_OP_READ_EDGES"), 1)
+        self.assertEqual(value(OBJECT_H, "KOS_MOUSE_NOTIFY_ON"), 0x6b)
+        self.assertEqual(value(OBJECT_H, "KOS_MOUSE_NOTIFY_OFF"), 0x6c)
         self.assertEqual(value(PROTOCOL_H, "KMOUSE_REPORT_LEN"),
                          value(IOC_PROTOCOL_H, "IOC_HID_MOUSE_LEN"))
         self.assertEqual(modpack.TYPES["MOUSE"], 11)

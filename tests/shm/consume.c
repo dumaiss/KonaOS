@@ -36,7 +36,15 @@ int main(int argc, char **argv)
 	REQUIRE(xfree(h) == -KOS_EBUSY && p[33] == 0x9B);
 	REQUIRE(vclose(&view) == 0 && xfree(h) == 0);
 	REQUIRE(xfree(h) == -KOS_EINVAL && vopen(&view) == -KOS_EINVAL);
-	/* Exit returns this one. */
-	REQUIRE(xopen(argv[0]) == h);
+	/* A fresh acquisition after local retirement must not revive h.
+	 * Leave the new handle live for the exit path to return. */
+	{
+		int fresh = xopen(argv[0]);
+		unsigned char acquired[2];
+		REQUIRE(fresh > 0 && fresh != h);
+		REQUIRE(xread(fresh, 32ul, acquired, 2u) == 2);
+		REQUIRE(acquired[0] == 0x73 && acquired[1] == 0x9B);
+		REQUIRE(xfree(h) == -KOS_EINVAL);
+	}
 	return 0;
 }

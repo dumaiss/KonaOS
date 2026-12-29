@@ -76,8 +76,8 @@ Page zero solves a different problem. The Z80 enters RST and NMI handlers at fix
 | 0 | `0000h–1FFFh` | System page zero `80h`, lent to the caller's page zero for an `RST 30h` crossing; a channel call lends nothing |
 | 1–2 | `2000h–5FFFh` | Fixed nucleus pages `81h–82h`; never remapped |
 | 3–4 | `6000h–9FFFh` | Prepared nucleus or driver CODE pair |
-| 5 | `A000h–BFFFh` | Primary driver DATA or source copy window |
-| 6 | `C000h–DFFFh` | Metadata, secondary driver DATA or destination copy window |
+| 5 | `A000h–BFFFh` | Process records at home, primary driver DATA or source copy window |
+| 6 | `C000h–DFFFh` | Metadata, namespace borrow, secondary driver DATA or destination copy window |
 | 7 | `E000h–FFFFh` | Common page `FFh`; never remapped |
 
 Bootstrap reserves system page zero (`80h`), fixed nucleus (`81h–82h`), the VFS, service and loader groups (`83h–88h`), manager DATA (`89h`) and CODE (`B2h–B3h`), and common (`FFh`). The same checked reserve list covers prepared driver CODE, canonical DATA and associated font and cache backing. These pages stay owned by the nucleus while the allocator serves process pages and dynamic objects from the free pool. Process exit releases its objects and primary pages.
@@ -115,7 +115,7 @@ The system entries are best understood as windows with distinct responsibilities
 
 The fixed nucleus is fixed **within the system context**. It is not automatically visible in a process context. The common page is the only high region guaranteed to retain its physical identity across both contexts. The distinction matters when designing a gate: common code can initiate a context switch, after which fixed system code can manipulate the other system entries safely.
 
-Driver dispatch enters its prepared CODE view at entries 3–4 and acquires the required canonical DATA at entries 5–6. The writers compare each entry's mirror first, so a provider already mapped by the previous call costs no entry write; after a program's channel call the entries keep the provider's pages until the next activation needs others. The state objects retain their backing between calls. A nested call maps its callee the same way and restores the caller's entries 3–6 on return. Driver callbacks that act during the transition require fixed or common reachability. The [IPC and service model](architecture.md#8-synchronous-ipc-and-the-service-model) describes the corresponding execution boundary.
+Driver dispatch uses CODE slots 3–4 and DATA slots 5–6. Nested calls restore their exact predecessors. An outer program call may leave slots 3, 4 and 6 cached. It must restore slot 5 to the process page before a gate exit or scheduling decision can read an owner record. A preserving copy restores its own displaced entries.
 
 ### Ownership and reachability are independent
 
@@ -127,7 +127,9 @@ The reserved nucleus pages cannot be allocated to a process. A process holds sev
 
 [XMEM ABI](../abi/kos/xmem.h), [SDK XMEM](../user/sdk/include/kos/xmem.h) and [segment API](../user/sdk/include/kos/seg.h) define caller contracts. Byte-counted and page-unit allocations have different admission limits. Capacity is rounded to pages and contents are undefined until written.
 
-A DATA descriptor is prepared over an object/zone range without changing DAT entries. Open/close/replace acts through RST 28h. A loader CODE descriptor is pinned metadata; each ENTER creates a separate activation cookie, and LEAVE restores predecessor/home mapping. View ids, object handles and cookies use wrapping generations and are not indefinitely unique.
+Each process has 32 local object slots for segments, runtime storage and acquired pages. On first demand the manager attaches an 832-byte table of 32 records, each 26 bytes. Nine tables fit on one 8 KiB page, so at most four backing pages cover all 32 process slots. The manager releases an empty table and returns the page when the last table leaves. Generation history survives reclamation in manager DATA. The caller's process record at DATA5 selects the table. Transferring one record through the kernel stack lets the manager borrow DATA6 and restore the previous mapping before accessing its directory again.
+
+A 256-byte slice per process holds sixteen 12-byte prepared views and sixteen three-byte CODE activations. RST 28h borrows DATA6 for that slice and restores its previous value on return. A DATA descriptor is prepared over an object/zone range without changing DAT entries. Open/close/replace acts through RST 28h. A loader CODE descriptor is pinned metadata; each ENTER creates a separate activation cookie, and LEAVE restores predecessor/home mapping. View ids, object handles and cookies use wrapping generations and are not indefinitely unique.
 
 The syscall and channel gates preserve the caller's exact map, including open views. A channel call's buffer is resolved against the working entries when the call is captured. Pointers into hidden zone pages are valid only during their activation; stored pointers do not pin a mapping.
 
@@ -161,17 +163,17 @@ For instance, a decoder may open a DATA view for its input and pass the resultin
 
 ### Whole-page publication
 
-The serialized [XMEM manager](../kernel/syscall/xmem.c) can associate an initialized 8 KiB byte-mode runtime object with a name, so that other processes can acquire the same physical page. The source keeps its handle and any open views. A second object row describes the same physical page. The manager allocates no additional payload and copies no data between the rows. Initialization of **every byte** belongs to the publisher because a DATA mapping exposes the entire page. Programs reach the operation through [XMEM_NAME](abi.md#publication-request) or the SDK's `xpublish`, `xopen` and `xwithdraw` ([kos/xmem.h](../user/sdk/include/kos/xmem.h)). All three operations give EBUSY in an event handler.
+The serialized [XMEM manager](../kernel/syscall/xmem.c) can associate an initialized 8 KiB byte-mode runtime object with a name, so that other processes can acquire the same physical page. The source keeps its handle and any open views. The publication records the physical page directly. Publishing consumes no additional object slot or payload page. Initialization of **every byte** belongs to the publisher because a DATA mapping exposes the entire page. Programs reach the operation through [XMEM_NAME](abi.md#publication-request) or the SDK's `xpublish`, `xopen` and `xwithdraw` ([kos/xmem.h](../user/sdk/include/kos/xmem.h)). All three operations give EBUSY in an event handler.
 
 A name disappears when its publisher withdraws it, frees the source or exits. Discovery can therefore end without notice to a client, whose acquisitions stay usable. A client that finds no name cannot tell whether a publisher has not started or has gone. Handles belong to one process. A child does not inherit its parent's acquisitions and opens the name itself. Names and handles can be reused.
 
 Every process that opens the name can read and write the whole page. Publication carries no permission, locking or ordering rule, so cooperating programs agree on the record format and on who writes. If a publisher fails partway through an update, the kernel keeps the page for its other holders but promises nothing about the contents.
 
-The eight registry slots live in manager DATA. Each publication also uses two of the 32 object rows, counting the source's own. A slot holds a folded key of one to eight letters, digits, underscores or dots, the two row identities and their page, and seven independent acquisition counts. Each count stops at 255. A successful acquisition grants the caller use of the alias through ordinary XMEM operations. The caller chooses a DATA zone and controls its mapping lifetime. After OPEN, ordinary loads and stores use the selected address directly. Neither the name nor the alias defines a record format, synchronization protocol or permission boundary.
+Manager DATA holds sixteen 14-byte publications. Each carries an eight-byte folded key, physical page, epoch, source owner and local identity, and a 16-bit total. A second array holds one compact acquisition link for each process and publication. The process record holds the matching sixteen acquisition counters. A first open consumes one local object row. Repeating the open returns the same live handle and increases the local count up to 255. Each successful open requires one successful release. After final local release, opening the same name creates a fresh local identity. A generation can eventually wrap.
 
-The allocator changes the original process tag to a retained tag selected by the alias row. Withdrawal removes discovery. Releasing the source also removes discovery and leaves outstanding acquisitions intact. A withdrawn name can designate another page immediately, but the original slot and source binding remain occupied until the last acquisition drains. Publishing that source again before then gives EBUSY. The last release of an unnamed alias returns the page to a surviving source or credits it once to the free pool if the source has gone. A bound source and its alias are both ineligible for personality takeover.
+The allocator changes the original process tag to a retained tag selected by publication slot. Withdrawal removes discovery. Releasing the source also removes discovery and leaves outstanding acquisitions intact. A withdrawn name can designate another page immediately, but the original slot and any surviving source binding remain occupied until the last acquisition drains. Publishing that source again before then gives `EBUSY`. The last release of a withdrawn publication returns the page to a surviving source or credits it once to the free pool if the source has gone. Bound sources and acquired pages are ineligible for personality takeover.
 
-A nonfinal local release leaves the caller's views intact. The final local release refuses any open local view and otherwise invalidates the caller's prepared descriptors. Other processes keep their descriptors, including open views saved across EXEC. Exit abandons the departing process's views and drains its counts. Before committing a change, the manager verifies the generation-bearing links, row roles, page identity and allocator tag. An explicit refusal preserves the live binding. A broken custody invariant during mandatory cleanup stops the kernel before it can sweep the PID's pages or reuse the process slot.
+A nonfinal local release leaves the caller's views intact. The final local release refuses any open local view with `EBUSY` and otherwise invalidates the caller's prepared descriptors before backing can be returned. A refusal consumes no acquisition. Other processes keep their descriptors, including open views saved across EXEC. Exit abandons the departing process's views and drains its counts. Before committing a change, the manager verifies the generation-bearing links, row roles, page identity and allocator tag. A broken custody invariant during mandatory cleanup stops the kernel before it can sweep the PID's pages or reuse the process slot.
 
 ### Executable views
 
@@ -203,10 +205,9 @@ through a fixed gate that maps its prepared CODE and DATA6 bindings. An
 ordinary native OPEN, CLOSE, ENTER or LEAVE uses the prepared records
 directly and can run when the manager's pages are absent.
 
-The system XMEM rows are identified by their slot range after the 32
-application rows. Their row PID is zero. The native view identity is
+The separate system XMEM table starts at logical index 32. Their row PID is zero. The native view identity is
 `7Fh`, and the page allocator records system ownership with tag `80h`.
-Lifecycle allocator tags occupy `20h–3Fh`. The
+Publication allocator tags occupy `40h–4Fh`. The
 [generated native layout](../kernel/memory/view_layout.json) defines six
 CODE frames, two DATA5 frames, three DATA6 frames, eleven pinned and two
 mutable views, and thirteen boot object slots with two mutable slots. The
@@ -282,8 +283,17 @@ its existing prepared descriptors and ownership.
 
 Process launch, process exit and event return require foreground system
 activations, DATA openings and captured system continuations to have settled.
-The process launcher checks before loading and again before publishing the
-child. During the working-bank switch the shared gate stack remains writable
+The launcher checks before publishing a child and before its final entry.
+During [loading](exe-format.md#admission-and-loading), the first primary
+page temporarily holds eight validated segment rows at `0100h–017Fh`,
+eight page lists at `0180h–01BFh`, a loop in `01C0h–01CFh` and a 48-byte
+stack at `01D0h–01FFh`. The final system call abandons that stack before
+overwriting the prefix. The child retains its cursor and source in its
+own process record. Bytes 220–252 contain the loader state and terminal
+failure tag. Index zero selects the primary, indices 1 through the segment
+count select rows, and the next index selects the final prefix. The byte
+named `load_phase` at offset 250 is reserved and unused. A reserved CODE view has a live generation with OPEN
+and CODE clear until the final transfer succeeds. During the working-bank switch the shared gate stack remains writable
 for NMI until the child stack is installed.
 
 ### Free and teardown ordering
@@ -349,7 +359,15 @@ Byte-counted runtime allocation admits up to 56 KiB. Page-unit allocation admits
 
 ## Reachability during interruptions
 
-Every remap must preserve execution, referenced data and SP. The CPU has already pushed the RST return PC; syscall gate code saves caller SP without further pushes, selects its common stack before system context, and restores caller mapping before foreground SP. View entry saves IFF on the permanent stack; its fixed mapping body performs no stack operations. A pointer into a movable group stays valid only while that group remains mapped. The ROMFS gate captures writable page backing for destinations in displaced windows before selecting reader CODE. Directory metadata and names use stable stack buffers and return to the caller's original mapping before publication. A channel call validates and captures its buffer in fixed nucleus code, reading only the working mirror, before endpoint dispatch. The request slot lives in fixed memory for the synchronous call.
+Every remap must preserve execution, referenced data and SP. The CPU has already pushed the RST return PC; syscall gate code saves caller SP without further pushes, selects its common stack before system context, and restores caller mapping before foreground SP. View entry saves IFF on the permanent stack. Its fixed mapping body performs no stack operations. The return path selects the working bank and restores SP before recovering IFF and forming A and carry. The enabled leg ends in adjacent EI and RET, making the caller the first interruptible PC. The eight-byte mapper and eighteen-byte copy stacks retain their separate bounds.
+
+Process initialization claims and clears four nucleus pages after boot reservation. The first holds 32 aligned [process records](../kernel/memory/view_layout.h) of 256 bytes. Each starts with 49 switch bytes and includes policy, identity, sixteen four-byte channels, shared acquisition counts, event bindings and the private table location. The second page holds 128 bytes each for CWD and executable origin per slot. The third holds local views and activations. The fourth holds the channel reference words. With 24 pages reserved at boot, 100 of the 128 SRAM pages remain before process payloads and object tables. Fourteen simultaneous seven-page images are an upper bound. Additional allocations can lower it.
+
+A waiting caller keeps its return PC and AF on its own stack. The remaining register words go directly from the transition frame to the process record. Waiting consumes no permanent gate-stack space.
+
+The process record holds separate four-byte notification and callback counters. Callback selection advances the delivery count with interrupts masked while the binding is already mapped. The IRQ post path can run with driver DATA5 selected. It uses four fixed eligibility bytes and a wake flag without dereferencing a process record. A readiness probe runs only after provider and copy frames have unwound. It temporarily selects the shared driver DATA5 page, samples the requested routes and restores the exact previous page before policy can inspect a record again.
+
+A pointer into a movable group stays valid only while that group remains mapped. The ROMFS gate captures writable page backing for destinations in displaced windows before selecting reader CODE. Directory metadata and names use stable stack buffers and return to the caller's original mapping before publication. A channel call validates and captures its buffer in fixed nucleus code, reading only the working mirror, before endpoint dispatch. The request slot lives in fixed memory for the synchronous call.
 
 The IRQ executive saves foreground and alternate register state, runs nonnested dispatch on the fixed ISR stack, restores mapping/SP, and ends the ordinary enabled path with adjacent EI/RETI. NMI at `0066h` forwards to common `EF08h`; its CPU-pushed PC uses the interrupted stack. The fixed NMI forwarding path does not remap; registered owner handlers must not remap and must meet their register/RETN contract. Address-only admission does not enforce those instructions.
 

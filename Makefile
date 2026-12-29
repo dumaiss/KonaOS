@@ -311,6 +311,8 @@ $(eval $(call exe_program,devtest,tests/device,\
 
 all: $(EXE_USER_ROOT)/devtest.exe
 
+$(eval $(call exe_program,spin,tests/target/process,spin.c,STACK=256))
+$(eval $(call exe_program,zwait,tests/target/process,zwait.c,STACK=384))
 $(eval $(call exe_program,exetest,tests/target/process,\
 	exetest.c exetest_sp.asm,STACK=256,STAGE=1,\
 	INCLUDES=tests/target/include))
@@ -1022,7 +1024,7 @@ ns-selftest: ns-image
 	$(PYTHON) -m unittest tests.test_ns_selftest_sim -v
 drv-selftest: drv-image
 	$(PYTHON) -m unittest tests.test_drv_selftest_sim -v
-boot-fallback-selftest: image serial-image validation-image fs-image boot-missing-image boot-corrupt-image
+boot-fallback-selftest: image serial-image validation-image fs-image boot-missing-image boot-corrupt-image $(EXE_USER_ROOT)/tui_mouse.exe
 	$(PYTHON) -m unittest tests.test_boot_policy -v
 helloworld-image: hello-image
 	$(PYTHON) -m unittest tests.test_sdk -v
@@ -1169,16 +1171,17 @@ PROCESS_TEST_ASM := tests/target/process_fixture/process_test.asm \
 PROCESS_TEST_C := tests/target/process_fixture/process_test_kernel.c \
 	kernel/memory/pages.c kernel/memory/pages_init.c kernel/memory/view.c \
 	kernel/process/process.c kernel/process/exec.c kernel/syscall/xmem.c \
-	kernel/event/event_syscall.c kernel/event/event_return.c
+	kernel/event/event_syscall.c kernel/event/event_return.c kernel/event/event.c \
+	kernel/syscall/process_state.c kernel/vfs/handles.c kernel/vfs/path.c
 PROCESS_TEST_H := $(wildcard abi/kos/*.h kernel/include/*.h kernel/event/*.h \
 	kernel/memory/*.h kernel/syscall/*.h formats/include/*.h \
 	platform/zephyr80/*/*.h)
 PROCESS_TEST_REL = $(PROCESS_TEST_DIR)/$(subst /,_,$(basename $(1))).rel
 PROCESS_TEST_RELS := $(foreach src,$(PROCESS_TEST_ASM) $(PROCESS_TEST_C) \
 	kernel/irq/code_end.asm,$(call PROCESS_TEST_REL,$(src)))
-PROCESS_TEST_XMEM_SEG := --codeseg PROC_TEST_XMEM
-PROCESS_TEST_LINK := -b _CODE=0x2000 -b _IRQ_BOOT=0x6D00 -b _DATA=0x6000 -b _PROG=0x0100 \
-	-b _PROC_TEST_XMEM=0x7000 -b _BOOT=0x1000 -b _COMMON=0xE000
+PROCESS_TEST_XMEM_SEG := --codeseg PROC_TEST_XMEM --dataseg PROC_TEST_META
+PROCESS_TEST_LINK := -b _CODE=0x2000 -b _IRQ_BOOT=0x9F00 -b _DATA=0xEF30 -b _PROG=0x0100 \
+	-b _PROC_TEST_XMEM=0x16000 -b _PROC_TEST_META=0xC000 -b _PROC_TEST_POLICY=0x6000 -b _PROC_TEST_NAMES=0x9ba0 -b _BOOT=0x1000 -b _COMMON=0xE000
 
 process_test: $(PROCESS_TEST_DIR)/process_test.bin $(SIM_CORE_LIB)
 	@echo "process_test image: $(PROCESS_TEST_DIR)/process_test.bin"
@@ -1193,7 +1196,7 @@ $(foreach src,$(PROCESS_TEST_ASM) kernel/irq/code_end.asm,$(eval $(call PROCESS_
 define PROCESS_TEST_C_RULE
 $(call PROCESS_TEST_REL,$(1)): $(1) $(PROCESS_TEST_H) Makefile
 	@mkdir -p $(PROCESS_TEST_DIR)
-	$(SDCC) $(PROCESS_TEST_CFLAGS) $(if $(filter kernel/syscall/xmem.c,$(1)),$(PROCESS_TEST_XMEM_SEG)) -o $$@ $$<
+	$(SDCC) $(PROCESS_TEST_CFLAGS) $(if $(filter kernel/syscall/xmem.c,$(1)),$(PROCESS_TEST_XMEM_SEG)) $(if $(filter kernel/syscall/process_state.c kernel/vfs/path.c kernel/vfs/handles.c,$(1)),--codeseg PROC_TEST_POLICY) $(if $(filter kernel/syscall/process_state.c kernel/vfs/handles.c,$(1)),--dataseg PROC_TEST_NAMES) -o $$@ $$<
 endef
 $(foreach src,$(PROCESS_TEST_C),$(eval $(call PROCESS_TEST_C_RULE,$(src))))
 

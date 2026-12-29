@@ -10,6 +10,9 @@
 #include "kos/errno.h"
 
 /**
+ * A running owner or an eligible KEYS, POINTER or EVENTS sleeper earns pending
+ * counts. Other off-CPU posts count as misses, including while parked or
+ * ready. A miss alone never wakes a sleeper. Delivery is nonnested.
  * Application callback on the permanent process stack with IRQs enabled,
  * count/missed accumulated by nucleus. Handler and all reachable code remain
  * permanent and never enter CODE veneers. Return normally to trampoline;

@@ -152,7 +152,7 @@ int console_puts(const char *text);
 
 /**
  * Attempt console_flush and ignore its error, then retry single-byte
- * console_read on0 or -KOS_EAGAIN with idle_input pacing. Return unsigned
+ * console_read on0 or -KOS_EAGAIN with a kernel input wait. Return unsigned
  * byte0..255 on one-byte success and reset fast pacing; return other negative
  * input errors. No lossless-controller or successful-prompt guarantee.
  */

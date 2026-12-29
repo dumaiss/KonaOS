@@ -23,9 +23,32 @@
 #include "kernel/memory/pages.h"
 #include "kernel/memory/view.h"
 #include "driver_bindings.h"
+#include "process.h"
+#include "input_ready.h"
 
 extern const struct kos_view sr_views[];
 const uint8_t *ipc_active_pages(void);
+
+/** Fixed pointers into the shared driver page, published by each owner. */
+struct khid_state *input_keyboard;
+uint8_t *input_ioc_busy, *input_serial_hold;
+uint16_t *input_serial_rescue;
+
+/** Sample from fixed code on a stable system stack with IRQs masked.
+ * Save the actual predecessor before the loan. During the loan avoid
+ * process records, transfers and policy. Restore even on an empty hint. */
+uint8_t input_sample(uint8_t routes)
+{
+	uint8_t hints, old;
+	/* Phase 1. Save and replace only DATA5. */
+	old = *(volatile uint8_t *)(KOS_DAT_SYSTEM + 5u);
+	kos_map_data5(sr_views[KOS_BIND_DRIVER_STATE_DATA_ID >> 3].pages[0]);
+	/* Phase 2. Each selected driver may sample once. */
+	hints = input_hints(routes);
+	/* Phase 3. Return the process aperture to the caller. */
+	kos_map_data5(old);
+	return hints;
+}
 
 /** Canonical private cache storage installed by boot. */
 static const uint8_t ipc_cache_pages[] = KOS_DRIVER_CACHE_PAGES;

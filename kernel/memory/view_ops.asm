@@ -1,4 +1,4 @@
-; State/layout: fixed zone/view/activation arrays match view.h and view.c
+; State/layout: process-local zone/view/activation slices match view.h and view.c
 ; assertions. Common kos_map_sp/stack are single-operation state; op_s1/cookie
 ; are fixed scratch. RST28 is nonnested and never calls a movable service. The three
 ; vector bytes are copied to every program page0, not executed at their source.
@@ -29,17 +29,16 @@
 	.include "view_layout.inc"
 
 	.globl _kos_dat_running
-	.globl _kos_dat_images
 	.globl _kos_event_in_handler
 	.globl _process_running_pid
 
-; The view pool (kernel/memory/view.h struct kos_view, KOS_VIEW_*).
+; The view pool (kernel/memory/view.h struct local_view, LOCAL_VIEW_*).
 KOS_VIEW_MAX     = 16
 KOS_VIEW_GEN_MASK = 0x07
 KOS_VIEW_CODE    = 0x08
 KOS_VIEW_HANDLER = 0x40
 KOS_VIEW_OPEN    = 0x80
-; The activation pool (view.h struct kos_act): {generation, pid, view,
+; The activation pool (view.h struct local_act): {generation, view,
 ; below}; a cookie is KOS_ACT_COOKIE | slot << 3 | generation.
 KOS_ACT_MAX      = 16
 KOS_ACT_COOKIE   = 0x80
@@ -89,7 +88,7 @@ _kos_view_vector::
 ;   Push IFF sample on program stack, save resulting SP, switch to common
 ;   map stack before selecting system. Body is stackless.
 ; Mapping:
-;   Common entry/return and scratch remain visible; fixed body writes only
+;   Common entry/return and scratch remain visible; fixed body temporarily borrows DATA6 and writes the
 ;   target working zone.
 ; Interrupts:
 ;   Sample IFF2 up to three times then DI; NMI remains possible, never
@@ -136,13 +135,12 @@ view_iff:
 ;   Common code survives select; program stack must remain permanent outside
 ;   zones.
 ; Interrupts:
-;   P/V from saved sample chooses EI. EI precedes result reconstruction, so
-;   IRQ may occur before RET after stack/mapping are valid; NMI never
-;   remaps.
+;   P/V from saved sample chooses the enabled or masked leg.
+;   Keep IRQs masked until carry and errno are ready. NMI never remaps.
 ; Implementation walkthrough:
-;   1. Select working mirror-first. 2. Restore saved SP/pop IFF and
-;   conditionally EI. 3. Rebuild carry/error without destroying HL result
-;   and RET; no error-specific cleanup remains here.
+;   1. Select working mirror-first. 2. Pop IFF only on restored SP.
+;   3. Rebuild carry/error on each leg, placing EI immediately before
+;   enabled RET so the first interruptible PC belongs to the caller.
 ; ----------------------------------------------------------------------
 kos_map_back::
 	; Phase 1: restore working context before program stack.
@@ -152,7 +150,11 @@ kos_map_back::
 	ld	sp,(kos_map_sp)
 	pop	af
 	jp	po,view_masked
+	ld	a,d
+	rra
+	ld	a,e
 	ei
+	ret
 view_masked:
 	; Phase 3: both IFF branches rebuild refusal carry/error then return.
 	ld	a,d
@@ -170,26 +172,16 @@ kos_map_sp:
 
 	.area _DATA
 
-; The zone rows, one per pid (kernel/memory/view.h kos_zone_state):
-; fixed data, reachable across CODE selection.
-_kos_zone_state::
-	.ds	KOS_ZONE_ROW * 7	; PROCESS_TABLE_SIZE (tools/mapcheck.py)
-_kos_zone_state_end::
-; The view pool (kernel/memory/view.h kos_views).
-_kos_views::
-	.ds	KOS_VIEW_MAX * KOS_VIEW_SIZE
-_kos_views_end::
+	.globl _kos_view_page
+; Temporary DATA6 predecessor, private to this non-nesting RST handler.
+op_data6:
+	.ds	1
 ; The running process's zone tops and event-handler flag
 ; (kernel/memory/view.h kos_view_tops, kos_view_handler).
 _kos_view_tops::
 	.ds	2
 _kos_view_handler::
 	.ds	2
-; The activation pool, one for every process (kernel/memory/view.h
-; kos_acts): a record per invocation of a CODE view.
-_kos_acts::
-	.ds	KOS_ACT_MAX * KOS_ACT_SIZE
-_kos_acts_end::
 ; The body's scratch (it pushes nothing: the map stack is NMI headroom).
 ; ENTER: the view record, the cookie; LEAVE: the activation record.
 op_s1:
@@ -200,22 +192,16 @@ op_cookie:
 	.area _CODE
 
 ; Macro: VIEW_RECORD
-; A=slot<<3 (valid view slot) -> HL=13-byte view record; AF/DE/HL clobbered,
+; A=slot<<3 (valid view slot) -> HL=12-byte view record; AF/DE/HL clobbered,
 ; BC/IX/IY/alternates preserved. Pure fixed-address arithmetic, no stack,
 ; remap or IFF effect.
 	.macro	VIEW_RECORD
-	ld	e,a			; 8 * index
-	rrca
-	ld	d,a			; 4 * index
-	rrca
-	rrca
-	add	a,d
-	add	a,e			; 13 * index
-	ld	hl,#_kos_views
-	add	a,l
 	ld	l,a
-	adc	a,h
-	sub	l
+	rrca
+	add	a,l			; 12 bytes per view
+	ld	l,a
+	ld	a,(_process_running_pid)
+	add	a,#0xC0
 	ld	h,a
 	.endm
 
@@ -274,31 +260,17 @@ w1:
 	xor	c
 	and	#KOS_VIEW_GEN_MASK
 	jp	nz,op_einval		; free or another generation
-	inc	hl
-	ld	a,(_process_running_pid)
-	cp	(hl)
-	jp	nz,op_einval		; another process's
-	dec	hl
 	.endm
 
 ; Macro: VIEW_RECORD_DE
 ; A=slot<<3 -> DE=view record, preserving HL/B/IX/IY/alternates. Clobbers
 ; AF/C/DE; pure stackless fixed address arithmetic, no DAT/IFF effect.
 	.macro	VIEW_RECORD_DE
-	rrca
-	rrca
-	rrca				; index
-	ld	c,a
-	add	a,a
-	add	a,c			; 3 * index
-	add	a,a
-	add	a,a			; 12 * index
-	add	a,c			; 13 * index
-	add	a,#<_kos_views
 	ld	e,a
-	adc	a,#>_kos_views
-	sub	e
-	ld	d,a
+	rrca
+	add	a,e
+	ld	e,a
+	ld	d,h			; same PID slice as the replacement
 	.endm
 
 ; Macro: VIEW_TOP
@@ -322,10 +294,15 @@ w1:
 ; stackless fixed arithmetic, no DAT/IFF effect.
 	.macro	ACT_RECORD offset
 	rrca
-	add	a,#<(_kos_acts + offset)
+	rrca
+	rrca
 	ld	l,a
-	adc	a,#>(_kos_acts + offset)
-	sub	l
+	add	a,a
+	add	a,l
+	add	a,#(KOS_VIEW_MAX * LOCAL_VIEW_SIZE + offset)
+	ld	l,a
+	ld	a,(_process_running_pid)
+	add	a,#0xC0
 	ld	h,a
 	.endm
 
@@ -361,6 +338,15 @@ w1:
 ;   no allocator/page ownership transfer.
 ; ----------------------------------------------------------------------
 kos_map_op::
+	; The system bank stays selected. Save and restore DATA6 even when
+	; the operation fails. The fixed path never pushes or calls a service.
+	ld	a,(KOS_DAT_SYSTEM + 6)
+	ld	(op_data6),a
+	ld	a,(_kos_view_page)
+	KOS_DAT_SET 6
+	ld	a,(_process_running_pid)
+	cp	#SR_PROCESSES
+	jp	nc,op_einval
 	; Phase 1: dispatch OPEN and validate live view before linking it.
 	dec	h
 	jp	nz,op_close
@@ -377,7 +363,6 @@ kos_map_op::
 op_open_flags:
 	or	(hl)
 	ld	(hl),a
-	inc	hl
 	inc	hl
 	VIEW_TOP
 	ld	a,(de)			; below = the zone's top
@@ -399,6 +384,8 @@ op_write:				; also CLOSE and LEAVE to the one below,
 op_done:
 	ld	hl,#0
 	ld	d,h
+	ld	a,(op_data6)
+	KOS_DAT_SET 6
 	KOS_DAT_CONTROL_BC
 	jp	kos_map_back
 
@@ -411,6 +398,8 @@ op_einval:
 op_refuse:
 	ld	hl,#0
 	ld	d,#0xFF
+	ld	a,(op_data6)
+	KOS_DAT_SET 6
 	KOS_DAT_CONTROL_BC
 	jp	kos_map_back
 
@@ -432,17 +421,14 @@ op_close:
 	jp	nz,op_einval
 op_close_top:
 	inc	hl
-	inc	hl
 	VIEW_TOP
 	ld	a,(de)
 	cp	c
 	jp	nz,op_ebusy		; not the zone's last opened view
 	dec	hl
-	dec	hl
 	ld	a,(hl)
 	and	#KOS_VIEW_GEN_MASK	; neither OPEN nor HANDLER
 	ld	(hl),a
-	inc	hl
 	inc	hl
 	inc	hl
 	ld	a,(hl)			; the view below
@@ -458,7 +444,7 @@ op_close_top:
 	and	#(KOS_VIEW_MAX - 1) << 3
 op_close_view:				; also LEAVE: A = the view's index << 3
 	VIEW_RECORD
-	ld	de,#KOS_VIEW_PAGES
+	ld	de,#LOCAL_VIEW_PAGES
 	add	hl,de
 	ex	de,hl			; DE = its pages
 	ld	a,b
@@ -515,11 +501,7 @@ op_exec:
 	jp	z,op_einval
 	cp	(hl)
 	jp	nz,op_einval		; free or another generation
-	inc	hl
-	ld	a,(_process_running_pid)
-	cp	(hl)
-	jp	nz,op_einval		; another process's
-	ld	(op_s1),hl		; the record's pid byte
+	ld	(op_s1),hl		; activation generation byte
 	ld	de,(_kos_view_handler)
 	ld	a,(de)
 	or	a
@@ -530,7 +512,6 @@ op_exec:
 	ld	b,(hl)			; B = the activation below
 	and	#(KOS_VIEW_MAX - 1) << 3
 	VIEW_RECORD
-	inc	hl
 	inc	hl			; the zone
 	VIEW_TOP
 	ld	a,(de)
@@ -540,7 +521,6 @@ op_exec:
 	; Phase 2 LEAVE commit: unlink activation, retain generation, show predecessor/home.
 	ld	(de),a			; the activation below is the top
 	ld	de,(op_s1)
-	dec	de
 	ld	a,(de)
 	rlca
 	rlca
@@ -556,7 +536,7 @@ op_exec:
 	or	a
 	jp	z,op_close_own
 	and	#(KOS_ACT_MAX - 1) << 3
-	ACT_RECORD KOS_ACT_VIEW
+	ACT_RECORD LOCAL_ACT_VIEW
 	ld	a,(hl)			; the view of the activation below
 	and	#(KOS_VIEW_MAX - 1) << 3
 	jp	op_close_view
@@ -579,18 +559,14 @@ op_enter:
 	or	#KOS_VIEW_OPEN | KOS_VIEW_CODE
 	cp	(hl)
 	jp	nz,op_einval		; not a live CODE view of this generation
-	inc	hl
-	ld	a,(_process_running_pid)
-	cp	(hl)
-	jp	nz,op_einval		; another process's
 	ld	de,(_kos_view_handler)
 	ld	a,(de)
 	or	a
 	jp	nz,op_ebusy		; no activation inside a handler
 	inc	hl			; the zone
 	ld	(op_s1),hl
-	ld	hl,#_kos_acts
-	ld	de,#KOS_ACT_SIZE
+	ld	l,#KOS_VIEW_MAX * LOCAL_VIEW_SIZE
+	ld	de,#LOCAL_ACT_SIZE
 	ld	b,#KOS_ACT_MAX
 enter_scan:
 	ld	a,(hl)
@@ -622,9 +598,6 @@ enter_gen:
 	ld	(op_cookie),a
 	ld	b,a			; B = the cookie
 	inc	hl
-	ld	a,(_process_running_pid)
-	ld	(hl),a
-	inc	hl
 	ld	(hl),c			; the view
 	inc	hl
 	ex	de,hl			; DE = the record's below byte
@@ -654,6 +627,8 @@ enter_gen:
 	ld	l,a
 	ld	h,#0
 	ld	d,h
+	ld	a,(op_data6)
+	KOS_DAT_SET 6
 	KOS_DAT_CONTROL_BC
 	jp	kos_map_back
 
@@ -680,10 +655,6 @@ op_replace:
 	and	#KOS_VIEW_GEN_MASK
 	cp	(hl)
 	jp	nz,replace_bad		; not a closed view of this generation
-	inc	hl
-	ld	a,(_process_running_pid)
-	cp	(hl)
-	jp	nz,op_einval		; another process's
 	inc	hl			; the zone
 	VIEW_TOP
 	ld	a,(de)
@@ -711,11 +682,9 @@ replace_close:
 	ld	(de),a			; the replaced view is closed
 	inc	de
 	inc	de
-	inc	de
 	ld	a,(de)			; the view below it
 	inc	hl
 	ld	(hl),a			; is below the new one
-	dec	hl
 	dec	hl
 	dec	hl
 	ld	a,b
@@ -724,7 +693,7 @@ replace_close:
 	or	#KOS_VIEW_OPEN
 	or	(hl)
 	ld	(hl),a			; the new view is open
-	ld	de,#KOS_VIEW_ENTRY
+	ld	de,#LOCAL_VIEW_ENTRY
 	add	hl,de
 	ld	c,(hl)			; C = the first entry
 	inc	hl
@@ -750,10 +719,6 @@ replace_bad:
 	xor	(hl)
 	and	#KOS_VIEW_GEN_MASK
 	jp	nz,op_einval		; free or another generation
-	inc	hl
-	ld	a,(_process_running_pid)
-	cp	(hl)
-	jp	nz,op_einval		; another process's
 	jp	op_ebusy
 
 ; ----------------------------------------------------------------------

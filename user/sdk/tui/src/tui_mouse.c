@@ -132,6 +132,8 @@ static int tui_mouse_poll(void)
 	/* A press and its release inside one read still count as both. */
 	released = (uint8_t)((tui_mouse_buttons | pressed) &
 			     (uint8_t)~m->buttons);
+	released |= m->released;
+	m->released = 0u;
 	tui_mouse_buttons = m->buttons;
 	moved = (uint8_t)(col != tui_mouse_event.col ||
 			  row != tui_mouse_event.row);

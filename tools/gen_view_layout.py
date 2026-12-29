@@ -31,10 +31,14 @@ def capacities(schema):
                                        "SR_APPLICATION_ACTIVATIONS",
                                        "SR_APPLICATION_ZONES")) != (32, 16, 16, 4):
         raise ValueError("application capacities are fixed")
-    if not (values["SR_LIFECYCLE_TAG_FIRST"] == 0x20 and
-            values["SR_LIFECYCLE_TAG_LAST"] == 0x3F and
+    if not (values["SR_LIFECYCLE_TAG_FIRST"] == 0x40 and
+            values["SR_LIFECYCLE_TAG_LAST"] == 0x4F and
             values["SR_OWNER"] == 0x7F and values["SR_ALLOCATOR_TAG"] == 0x80):
         raise ValueError("overlapping or changed allocator and view identities")
+    if tuple(values[k] for k in ("SR_PROCESSES", "SR_TABLE_PAGES", "SR_TABLES_PER_PAGE",
+                                  "SR_OBJECT_SIZE", "SR_PUBLICATIONS", "SR_LOCAL_CHANNELS")) != (
+                                      32, 4, 9, 26, 16, 16):
+        raise ValueError("local resource layout exceeds its directory or handle")
     return values
 
 
@@ -63,20 +67,29 @@ def outputs(root):
         asm.append(f"{constant} = {value}")
     c.append("")
     checks = []
-    for name in ("views", "activations"):
+    for name in ("views", "activations", "local_views", "local_acts", "publications",
+                 "table_pages", "processes"):
         record = schema[name]
         tag, prefix = record["tag"], record["prefix"]
         c.append(f"struct {tag} {{")
         offset = 0
         for spec in record["fields"]:
-            name, size = (spec, 1) if isinstance(spec, str) else spec
-            field = name if size == 1 else f"{name}[{size}]"
-            c.append(f"\tuint8_t {field};")
+            name, size = (spec, 1) if isinstance(spec, str) else spec[:2]
+            scalar = spec[2] if isinstance(spec, list) and len(spec) == 3 else None
+            field = name if scalar or size == 1 else f"{name}[{size}]"
+            c.append(f"\t{scalar or 'uint8_t'} {field};")
             asm.append(f"{prefix}_{name.upper()} = {offset}")
             checks.append(f'_Static_assert(__builtin_offsetof(struct {tag}, {name})'
                           f' == {offset}u, "{tag}.{name} layout");')
             offset += size
         c.extend(["};", ""])
+        if tag == "process" and offset * schema["capacities"]["SR_PROCESSES"] != 8192:
+            raise ValueError("process records must exactly fill DATA5")
+        if prefix in {"LOCAL_VIEW", "LOCAL_ACT", "TABLE", "SHM"}:
+            expected = {"LOCAL_VIEW": 12, "LOCAL_ACT": 3, "TABLE": 10, "SHM": 14}
+            if offset != expected[prefix]:
+                raise ValueError(f"{tag} exceeds its reserved stride")
+            c.append(f"#define {prefix}_SIZE {offset}u")
         asm.append(f"{prefix}_SIZE = {offset}")
         checks.append(f'_Static_assert(sizeof(struct {tag}) == {offset}u, "{tag} layout");')
     c.extend(["#if defined(__SDCC)", *checks, "#endif", "", "#endif"])

@@ -36,7 +36,7 @@ class Presentation(unittest.TestCase):
             link = OUT / name / (name+".map")
             report = json.loads(link.with_suffix(".report.json").read_text())
             assert report["sha256"] == hashlib.sha256(exe).hexdigest()
-            assert report["header"]["abi_version"] == 4
+            assert report["header"]["abi_version"] == 6
             cls.apps[name] = exe, read_symbols(link)
             print(name, report["sha256"], "map", hashlib.sha256(link.read_bytes()).hexdigest())
         symbols = cls.apps["input"][1]
@@ -57,7 +57,10 @@ class Presentation(unittest.TestCase):
             cmd = "x " + cmd
         self.queue.extend((cmd+"\r").encode())
         self.reach("entry")
-        self.page = self.ledger()[4][17] * 8192
+        # The first publication holds the carrier page directly after its key.
+        page = self.ledger()[4][8]
+        self.assertGreaterEqual(page, 128)
+        self.page = page * 8192
         self.assertEqual(z.phys[self.page], 0x51)
         self.assertEqual(self.data(0x40, 12), bytes(z.phys[self.page+1:self.page+13]))
         self.before = bytes(z.vdp.vram)

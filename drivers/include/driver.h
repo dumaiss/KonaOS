@@ -279,4 +279,17 @@ typedef uint8_t (*driver_init_fn)(const struct driver_boot *boot);
  */
 void kos_block_copy(void *dst, const void *src, uint16_t count);
 
+/* Scheduler-facing readiness loans. Only the corresponding driver init
+ * publishes each pointer. Dereference only with driver DATA5 installed,
+ * interrupts masked and all foreground driver stacks unwound. Absent
+ * drivers leave their pointers null. */
+struct khid_state;
+extern struct khid_state *input_keyboard;
+/* Fixed scheduler ownership. Zero means unclaimed, otherwise pid + 1.
+ * Parking keeps the claim but removes the physical mouse interest. */
+extern uint8_t input_mouse_owner, input_mouse_parked;
+#define KMOUSE_OP_SERVICE 0x7fu /* nucleus-only zero-take reconciliation */
+extern uint8_t *input_ioc_busy, *input_serial_hold;
+extern uint16_t *input_serial_rescue;
+
 #endif /* KONAOS_IPC_H */

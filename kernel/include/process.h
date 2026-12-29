@@ -1,13 +1,10 @@
 /*
  * KonaOS process lifecycle contract (kernel-private).
  *
- * A fixed seven-entry table describes process-owned pages and synchronous
- * parent/child execution. One process runs at a time, with a bounded exec
- * chain. The loader prepares pages, segment objects and views; the common
- * launch/resume gate preserves the exact parent mapping, SP and IFF.
- * Call process_prepare/process_launch with the system DAT selected and a
- * common stack. Kernel continuations use the boot stack; user continuations
- * use the syscall gate stack. This interface is not the public syscall ABI.
+ * DATA5 is the system home of the process page. Only use record pointers
+ * when all provider and copy scopes have returned. A slot owns a private
+ * stack and identity until retirement. A completed child retains only a
+ * collectable status until wait or parent loss.
  */
 
 #ifndef KONAOS_PROCESS_H
@@ -17,115 +14,85 @@
 #include "kos/process.h"
 #include "exe.h"
 
-/* Fixed process-table capacity, independent of physical page allocation. */
-#define PROCESS_TABLE_SIZE 7u
+#include "kernel/memory/view_layout.h"
 
-/*
- * Nesting geometry.  KOS_EXEC_MAX_DEPTH user processes may
- * form one synchronous exec chain; the kernel launcher sits at depth 0:
- *
- * kernel launcher (boot stack)
- * +- shell       depth 1: kernel continuation, no saved gate frame
- * +- IDE      depth 2: frame save #0 holds the shell's SYS_EXEC
- * +- compiler  depth 3: frame save #1 holds the IDE's
- * +- linker  depth 4: frame save #2 holds the compiler's
- * linker calls SYS_EXEC -> KOS_EBUSY (before allocation)
- *
- * So there are exactly KOS_EXEC_MAX_DEPTH - 1 frame-save areas: the
- * outermost process is launched by the kernel from the boot stack and
- * needs no copy.  The continuation arrays carry one saved launcher
- * context (SP, mapping value, IFF) per depth.  The value itself is owned by the
- * public ABI header abi/kos/process.h.
- */
-
-/*
- * Gate-frame save size.  Measured in the simulator from the acceptance
- * image: the launch gate's captured continuation SP is exactly
- * kos_gate_stack_top - 32 at every depth in the chain (the gate's saved
- * registers, the SYS_EXEC frame and the process_launch() frame), so
- * 32 + 25% = 40 rounds up to 16-byte units as KOS_EXEC_FRAME_SAVE = 48.
- * The save areas live in permanent common memory beside the gate stack
- * they copy, so their size is not part of the nucleus arena budget.
- */
-#define KOS_EXEC_FRAME_SAVE 48u
-
-/*
- * Headroom between the frame the preflight measures and the frame the
- * launch gate actually copies.  The preflight runs in the SYS_EXEC
- * handler frame (measured 21 bytes); the copy starts in the deeper
- * process_launch() frame (measured 32 bytes), because the compiler keeps
- * live values in registers across the launch call.  A conservative bound
- * keeps an oversize frame from reaching the copy: the preflight rejects
- * the handler frame above KOS_EXEC_FRAME_SAVE - KOS_EXEC_FRAME_SLACK.
- * The simulator test asserts the copied length itself stays inside
- * KOS_EXEC_FRAME_SAVE at every depth.
- */
-#define KOS_EXEC_FRAME_SLACK 16u
-
-#if defined(__SDCC)
-_Static_assert(KOS_EXEC_FRAME_SAVE % 16u == 0u,
-	       "the exec frame save must be a 16-byte multiple");
-_Static_assert(KOS_EXEC_FRAME_SAVE > KOS_EXEC_FRAME_SLACK,
-	       "the exec frame preflight limit must stay positive");
-#endif
-
-/* Parent identity markers. */
-#define PROCESS_KERNEL_PARENT 0xFFu /* no user parent descriptor     */
-#define PROCESS_NO_PROCESS    0xFFu /* no RUNNING process            */
-
-/*
- * Descriptor / getinfo flags.  The kernel-parent bit is shared by the
- * descriptor and the getinfo record (see kos/process.h), so the
- * two must stay value-identical; the macro aliases the public value.
- */
+#define PROCESS_TABLE_SIZE SR_PROCESSES
+_Static_assert(PROCESS_TABLE_SIZE == KOS_PROCESS_SLOTS, "ABI process slot count");
+#define PROCESS_KERNEL_PARENT 0xFFu
+#define PROCESS_NO_PROCESS 0xFFu
 #define PROCESS_FLAG_KERNEL_PARENT KOS_PROCESS_FLAG_KERNEL_PARENT
+#define PROCESS(pid) (((struct process *)0xA000u)[(uint8_t)(pid)])
+#define PROCESS_NS(pid) ((char *)(0xC000u + ((uint16_t)(pid) << 8)))
 
-/**
- * Process slot state values: FREE permits allocation, SUSPENDED covers both
- * prepared loads and parent continuations, RUNNING identifies active child.
- * Only lifecycle owns transitions; these are kernel-private values.
- */
-enum {
-	PROCESS_FREE = 0,
-	PROCESS_RUNNING,
-	PROCESS_SUSPENDED
-};
+/* Only policy owns queue membership. PREPARED and HELD never run until
+ * committed and admitted respectively. A completed row has no live pages. */
+enum { PROCESS_FREE, PROCESS_RUNNING, PROCESS_PREPARED, PROCESS_READY,
+       PROCESS_WAITING, PROCESS_DONE, PROCESS_HELD };
+enum { RESUME_FIRST, RESUME_IRQ, RESUME_MASKED };
+extern uint8_t process_namespace_page, process_start_flags;
+extern uint8_t process_forced, process_peers, process_input;
+extern volatile uint8_t process_due;
+extern uint8_t process_home[8];
+/* Zero means no ready-check route or deadline. EVENTS has neither. */
+#define INPUT_RETRY 1u
+#define INPUT_SERIAL 2u
+#define INPUT_HID 4u
+#define INPUT_CONSOLE 8u /* inherited HID with serial rescue */
+#define INPUT_MOUSE 128u
+#define INPUT_READY (INPUT_SERIAL | INPUT_HID | INPUT_CONSOLE | INPUT_MOUSE)
+/* One generation-bearing channel, whose owner is stored as pid + 1.
+ * Work 1 classifies a level. Work 2 reconciles a mask change. */
+extern uint8_t input_mouse_tag, input_mouse_owner, input_mouse_parked, input_mouse_endpoint;
+extern uint8_t input_work, input_delay, input_legacy, input_visited;
+int input_claim(uint8_t tag, uint8_t endpoint);
+void input_release(uint8_t pid, uint8_t tag);
+/* Sample metadata. A console hint itself denotes a retained owner byte. */
+#define INPUT_OWNER 16u
+#define INPUT_SHORT 32u
+/* Aggregate only. At least one HID-related retry exceeds 16 ticks. */
+#define INPUT_LONG 64u
+extern volatile uint8_t process_age;
+extern uint8_t process_limit;
+/** Return non-consuming hints for the selected route bits. System home,
+ * DI, no live provider. Restore DATA5 before reading another record. */
+uint8_t input_sample(uint8_t routes);
+/** Bind the record and namespace pages before the home mapping is captured. */
+int process_init(void);
+/** Borrow DATA6 in serialized policy, returning the exact displaced page. */
+uint8_t process_namespace_open(void);
+/** Restore DATA6 before leaving the scope. */
+void kos_map_data6(uint8_t page);
 
-/**
- * Kernel-private packed five-byte slot descriptor. state controls reuse; page0
- * identifies physical page zero only, parent selects suspended continuation
- * owner and flags feed GETINFO. Primary pages and views live in external pid-
- * indexed tables; FREE rows may retain stale parent/flags.
- */
-struct process {
-	uint8_t  state;       /* PROCESS_*                          */
-	uint8_t  page0;        /* page-0 identity                   */
-	uint8_t  parent;      /* pid or PROCESS_KERNEL_PARENT       */
-	uint16_t flags;       /* PROCESS_FLAG_*                     */
-};
-
-/**
- * Fixed nucleus-owned process rows, zero-initialized FREE by C runtime.
- * Lifecycle serializes mutation; pid 0 is an ordinary allocatable slot.
- * Memory/view ownership is indexed by pid outside these rows.
- */
-extern struct process process_table[PROCESS_TABLE_SIZE];
-
-/**
- * Lifecycle-owned last child exit status; overwritten before teardown,
- * consumed only after parent continuation resumes. Not an independent wait
- * queue.
- */
+/** Terminal result of the separate boot launch only. */
 extern uint16_t process_last_status;
+extern uint8_t process_last_load_failed;
+
+/* Private RST 30h selector. Valid only while the running child holds its FILE.
+ * The prefix is lent to the kernel until its last step replaces it. */
+#define PROCESS_LOAD_STEP 0xF6u
+#define PROCESS_LOAD_MAPS 0x0180u
+#define PROCESS_LOAD_LOOP 0x01C0u
+#define PROCESS_LOAD_TOP  0x0200u
+/** Execute one private operation on the common gate stack. Only intermediate
+ * steps return. Failure retires the child and success enters its program. */
+void process_load(void);
+/** VFS CODE selected, current child page zero installed. No borrowed pointers
+ * survive return. Negative means failure, zero more work, one final entry. */
+int process_load_step(void);
+/** Release the executable once under VFS policy, including abandoned loads. */
+void process_load_close(uint8_t pid);
+/** DI, system bank and no live scopes. Discard the gate frame and enter
+ * the common launcher on an empty stack. No return to the bootstrap. */
+void kos_process_load_finish(void);
 
 /**
  * Packed six-byte prepared-child value, owned by caller stack from successful
- * prepare through launch. pid identifies a SUSPENDED slot with loaded pages;
+ * prepare through launch. pid identifies a PREPARED slot with reserved pages;
  * entry/stack_top are logical addresses. It owns no independent allocation
  * and is published only on success.
  */
 struct process_child {
-	uint8_t  pid;   /* slot index 0-6                     */
+	uint8_t  pid;   /* slot index 0-31                    */
 	uint8_t  page0;  /* page-0 identity                   */
 	uint16_t entry; /* child logical entry address        */
 	uint16_t stack_top; /* the exclusive top: SP at launch  */
@@ -149,7 +116,7 @@ struct process_extent;
  * workspace through return when the path lives there. NULL extent selects
  * the whole file; a nonnull request carries explicit byte coordinates.
  * The tail must already be validated in the caller's working mapping.
- * Publish child only on success. The source object is released on return,
+ * Publish child only on success. The prepared child owns the source until entry or retirement,
  * and failure unwinds any partial child before returning the refusal.
  */
 int process_prepare(const char *path, uint8_t parent_pid, uint16_t args,
@@ -180,21 +147,14 @@ int process_prepare_program(const struct process_program *program,
 #endif /* KOS_TARGET_TEST_BUILD */
 
 /**
- * Enter a successfully prepared child synchronously. child is borrowed stable
- * caller-stack storage; caller establishes legal depth and gate-frame
- * preflight. Publish child RUNNING/home pointers before the common gate saves
- * the launcher. Return only when child exit restores that continuation; no
- * fallible loader workspace or provider frame may remain live across
- * suspension.
+ * Start a root using the boot stack or stage a child for dispatch after
+ * the syscall body unwinds. A refused service visit releases the prepared
+ * child and returns its negative error. Root success returns zero after
+ * exit. User success returns zero to dispatch only. The application
+ * receives its result from the waiting parent row.
  */
-void process_launch(const struct process_child *child);
+int process_launch(const struct process_child *child);
 
-/**
- * Count every non-FREE slot, including partially prepared SUSPENDED children.
- * Caller serializes table mutation; this is the synchronous chain depth only
- * at the lifecycle points that establish that invariant.
- */
-uint8_t process_active_count(void);
 /**
  * Return the lifecycle-owned RUNNING identity or PROCESS_NO_PROCESS; no table
  * scan or validity check is performed.
@@ -208,108 +168,33 @@ uint8_t process_current_pid(void);
 uint8_t process_current_page0(void);
 
 /**
- * Reserve the lowest FREE slot, including pid 0, as SUSPENDED. Initialize
- * invalid page0, kernel parent and zero flags; pages/CWD are not allocated
- * here. Return pid 0..6 or -KOS_ENOSPC. Caller serializes process lifecycle
+ * Pop a FREE slot, including pid 0, and clear it to PREPARED with a new
+ * generation and no parent or leader. Pages and CWD are not allocated
+ * here. Return pid 0..31 or -KOS_ENOSPC. Caller serializes process lifecycle
  * and completes loading or releases the slot.
  */
 int process_slot_alloc(void);
+/** Return an already retired slot to the free list. */
+void process_recycle(uint8_t pid);
 /**
  * Roll back a valid prepared slot; out-of-range pid is ignored. Close VFS
  * state, invalidate activations/views before object pages, release RT
- * ownership and remaining pages, then mark FREE with invalid page0. No parent
+ * ownership and remaining pages, then recycle the slot. No parent
  * continuation is resumed. Caller must not release the executing process
  * through this helper.
  */
 void process_slot_release(uint8_t pid);
 
-/**
- * Four-byte C record shape for SP/mapping/IFF fields. Assembly stores actual
- * continuation data in separate kos_proc_cont/ix/latch/iff arrays, not an
- * array of this structure; this record is not the live assembly layout.
- */
-struct process_continuation {
-	uint16_t saved_sp;    /* launcher SP at the launch call site   */
-	uint8_t  saved_context; /* launcher mapping value                 */
-	uint8_t  saved_iff;   /* launcher IFF2 (0 = masked)            */
-};
+/** Save the boot launcher and enter the staged root. Returns on root exit. */
+void kos_process_boot(void);
 
-/**
- * Declared C continuation/frame storage names have no definitions or
- * production consumers. Live assembly storage uses kos_proc_cont and separate
- * arrays plus kos_proc_frames; do not treat these declarations as linked
- * aliases or dereference them.
- */
-extern struct process_continuation
-	kos_process_continuations[KOS_EXEC_MAX_DEPTH];
-/**
- * Declared frame-array shape; no linked definition uses this C name.
- * Live common save areas are kos_proc_frames in launch.asm.
- */
-extern uint8_t
-	kos_process_frames[KOS_EXEC_MAX_DEPTH - 1][KOS_EXEC_FRAME_SAVE];
-
-/**
- * Measure unsigned kos_gate_stack_top minus caller SP, excluding this helper
- * CALL word. Caller must be on the gate stack for the result to measure its
- * used bytes; other stacks are not detected or normalized to zero. SDCC
- * returns the 16-bit result in DE. No mapping or IFF change.
- */
-uint16_t kos_process_continuation_size(void);
-
-/**
- * Packed six-byte borrowed launch input: +0 physical page-zero identity, +1
- * little-endian entry, +3 depth, +4 little-endian exclusive stack top. Common
- * assembly reads it before remapping; caller owns stable storage and bounds.
- */
-struct kos_process_launch_req {
-	uint8_t page0;                          /* child page-0 identity       */
-	uint16_t entry;                        /* child entry          */
-	uint8_t index;                         /* continuation depth   */
-	uint16_t stack_top;                    /* SP before the pushes */
-};
-/**
- * Common assembly primitive; req is a stable six-byte packed launch request
- * read before mapping changes. Caller supplies system context, valid
- * child/home image, legal index and preflighted saved-frame length. Saves
- * SP/IX/IFF and gate/DAT state per depth, then enables IRQs and enters child
- * with HL=0080h, SP=stack_top-2 and raw-return trap retained. Returns later
- * to original CALL site after resume, not directly from child.
- */
-void kos_process_launch(const struct kos_process_launch_req *req);
-
-/**
- * Packed three-byte borrowed resume input: +0 little-endian child status, +2
- * saved continuation index. Common assembly reads it before abandoning caller
- * stack; not a user ABI block.
- */
-struct kos_process_resume_req {
-	uint16_t status;                       /* child exit status    */
-	uint8_t index;                         /* continuation depth   */
-};
-/**
- * Common nonreturning primitive; req supplies packed status/index for a live
- * saved continuation. Consumes child context, restores saved frame and exact
- * gate/DAT state, SP, IX and launcher IFF. Returns to the saved launch CALL
- * site with status in HL and carry clear, never to this caller. No bounds or
- * request validation; lifecycle caller owns valid depth.
- */
-void kos_process_resume(const struct kos_process_resume_req *req);
+/** Under DI consume the staged parent return, or FFh for the boot launcher. */
+void kos_process_resume(uint8_t parent);
 
 #if defined(__SDCC)
-_Static_assert(sizeof(struct process) == 5,
-	       "process must be 5 packed bytes");
-_Static_assert(sizeof(struct process_child) == 6,
-	       "process_child must be 6 packed bytes");
-_Static_assert(sizeof(struct kos_process_launch_req) == 6,
-	       "launch request must be 6 packed bytes: launch.asm reads "
-	       "stack_top at +4");
-_Static_assert(sizeof(struct process_continuation) == 4,
-	       "process_continuation must be 4 packed bytes");
-_Static_assert(sizeof(struct kos_process_resume_req) == 3,
-	       "resume request must be 3 packed bytes");
+_Static_assert(sizeof(struct process) == 256, "one process per high byte");
+_Static_assert(sizeof(struct process_child) == 6, "prepared child must be 6 bytes");
 #endif
-
 
 /**
  * Current RUNNING pid or PROCESS_NO_PROCESS, owned by process lifecycle;
@@ -326,10 +211,10 @@ extern uint8_t process_running_pid;
 extern uint8_t kos_user_copy_staging[];
 
 /**
- * End the current process and resume its suspended parent; never return to
- * the child caller. Publish status and FREE/no-current state before closing
+ * Retire the running process and dispatch eligible work. Never return to
+ * the child caller. Detach the running slot before closing
  * VFS, views/activations, objects, RT and pages. Drop cached image identity
- * before selecting parent home state. Panic if no current pid; teardown
+ * before selecting the next home state. Panic if no current pid. Teardown
  * helper return statuses are not propagated. Caller execution stack is
  * abandoned by the resume gate.
  */

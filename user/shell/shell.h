@@ -77,4 +77,9 @@ const char *shell_path_root(const char *path);
  * or `cap`. */
 int shell_serialize(char **argv, int argc, char *out, unsigned int cap);
 
+/** Poll and retire finished jobs, returning the active count.
+ * While editing, pass a flag to receive whether any notices were printed.
+ * A null pointer means no input line needs restoring. */
+unsigned char shell_jobs(unsigned char *reported);
+
 #endif /* SHELL_H */

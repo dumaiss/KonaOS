@@ -63,19 +63,7 @@
 ;                          page 0 as system entry 0 and selects the system
 ;                          bank.  Interrupts masked.  A, F, BC, DE, HL.
 ;                          253 T (a remapped working bank: +214 T).
-;   KOS_MAP_GATE_SUSPEND   the launch of a child from a syscall body at
-;                          depth kos_proc_index: the open crossing's state
-;                          (the gate's DAT block) is kept for that depth
-;                          and the crossing closed for the child (system
-;                          entry 0 back to the system page-0 image).
-;                          Interrupts masked.  A, F, BC, DE, HL.  6 bytes
-;                          + kos_dat_gate_suspend.
-;   KOS_MAP_GATE_RESUME    the resume of depth kos_proc_index: its kept
-;                          crossing is open again (kos_gate_saved_context,
-;                          the parent's page 0, as system entry 0); at
-;                          depth 0 the exited child's crossing is closed.
-;                          Interrupts masked.  A, F, BC, DE, HL.  6 bytes
-;                          + kos_dat_gate_resume.
+;   kos_dat_gate_close    retire an open loan in system context under DI.
 ;
 ; DAT operations:
 ;
@@ -122,8 +110,7 @@
 	.globl	kos_gate_open
 	.globl	kos_gate_image
 	.globl	kos_dat_enter
-	.globl	kos_dat_gate_suspend
-	.globl	kos_dat_gate_resume
+	.globl	kos_dat_gate_close
 
 ; Macro: KOS_MAP_CURRENT
 ; Read mapping identity without hardware access: A=0 system or working page0
@@ -333,23 +320,4 @@ have:
 	ld	a,(slot)
 	KOS_DAT_REMAP 0
 	KOS_MAP_SYSTEM
-	.endm
-
-; Macro: KOS_MAP_GATE_SUSPEND
-; Load A=kos_proc_index then CALL kos_dat_gate_suspend. AF/BC/DE/HL clobbered;
-; IX/IY/alternates preserved. System context/masked IRQs and launch stack free
-; space required; shadow DAT block before closing parent crossing.
-	.macro	KOS_MAP_GATE_SUSPEND
-	ld	a,(kos_proc_index)
-	call	kos_dat_gate_suspend
-	.endm
-
-; Macro: KOS_MAP_GATE_RESUME
-; Load A=kos_proc_index then CALL kos_dat_gate_resume. AF/BC/DE/HL clobbered;
-; IX/IY/alternates preserved. System/masked launch window; nonzero depth
-; restores parent shadow before lending page0, depth0 closes exited child
-; crossing.
-	.macro	KOS_MAP_GATE_RESUME
-	ld	a,(kos_proc_index)
-	call	kos_dat_gate_resume
 	.endm

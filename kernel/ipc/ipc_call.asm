@@ -27,15 +27,15 @@
 ;   page zero is never lent.  The provider's CODE and DATA pages are mapped
 ;   through the registered comparing writers (sr_map_code, sr_map_data5,
 ;   sr_map_data6), so a provider that is already mapped costs no entry
-;   write, and windows 3-6 are not restored after a user call: at depth 0
-;   they hold whatever the last activation left.
+;   write. At depth zero only DATA5 returns to its process-page home.
+;   CODE and DATA6 may retain the last provider.
 ; - A peer call restores the caller's windows 3-6 afterwards through the
 ;   same writers.
 ; - A copy borrows one data window per caller page and restores it.
 ; No routine here contains a DAT entry OUT of its own, so the IRQ writer
 ; keys (ipc_irq_writer_keys) already cover every entry write it causes.
 ;
-; Tables: ipc_ep, ipc_chan, ipc_desc and ipc_owner are addressed with 8-bit
+; Tables: ipc_ep, ipc_desc and ipc_owner are addressed with 8-bit
 ; offset arithmetic, so the placement must keep each of them inside one
 ; 256-byte page (the linked-table rule view_core.inc's SR_FRAME uses).
 ; -----------------------------------------------------------------------------
@@ -46,6 +46,7 @@
 	.include "map_ops.inc"
 	.include "kernel/runtime/fastcopy.inc"
 	.include "kernel/ipc/ipc_call.inc"
+	.include "kernel/memory/view_layout.inc"
 
 	.globl kos_call_entry, kos_call_selected, kos_call_exit
 	.globl _kos_rst20_vector
@@ -54,8 +55,8 @@
 	.globl kos_ipc_peer, kos_ipc_nucleus, ipc_capture_peer, ipc_token
 	.globl kos_copy_in, kos_copy_out, ipc_copy, ipc_copy_move
 	.globl ipc_call_begin, ipc_call_end
-	.globl ipc_ep, ipc_chan, ipc_desc, ipc_owner, ipc_tables_end
-	.globl _ipc_ep, _ipc_chan, _ipc_core_init
+	.globl ipc_ep, ipc_desc, ipc_owner, ipc_tables_end
+	.globl _ipc_ep, _ipc_core_init
 	.globl _kos_ipc_call, _kos_ipc_call_pages, _kos_map_code
 	.globl _kos_copy_in, _kos_copy_out, _ipc_request_slot
 	.globl _kos_map_data5, _kos_map_data6, kos_c_enter, kos_c_leave
@@ -67,7 +68,7 @@
 	.globl kos_driver_stack_top, __kos_mode_fault
 	.globl _process_running_pid, _ipc_irq_active
 	.globl _kos_borrow, _kos_borrow_release
-	.globl sr_map_code, sr_map_data5, sr_map_data6
+	.globl sr_map_code, sr_map_data5, sr_map_data6, sr_home
 
 ; ---- page zero: the RST 20h vector --------------------------------------------
 
@@ -235,9 +236,13 @@ ipc_user_call::
 	jr	nc,uc_bad
 	add	a,a
 	add	a,a
-	add	a,#<ipc_chan
+	add	a,#PROC_CHANNELS
 	ld	l,a
-	ld	h,#>ipc_chan
+	ld	a,(_process_running_pid)
+	cp	#SR_PROCESSES
+	jr	nc,uc_bad
+	add	a,#0xA0
+	ld	h,a
 	ld	a,e
 	cp	(hl)			; tag: row and generation
 	jr	nz,uc_bad
@@ -285,12 +290,12 @@ uc_refuse:
 ; Exit:
 ;   To kos_call_exit with SP on the common gate stack.
 ; Clobbers:
-;   AF.  BC, DE, HL and IX/IY are kept for the tail.
+;   AF, HL. BC, DE and IX/IY are kept. The tail reloads result HL.
 ; Stack:
 ;   Abandons the driver stack: SP = the common gate stack top, where the
 ;   gate keeps nothing (the caller's SP is in kos_gate_saved_sp).
 ; Mapping:
-;   None; windows 3-6 keep the provider's pages.
+;   Restore DATA5 before any scheduler or active-event access.
 ; Interrupts:
 ;   Masked on entry and exit.
 ; ----------------------------------------------------------------------
@@ -301,6 +306,14 @@ ipc_call_return::
 	rla
 	ld	(kos_gate_result_c),a
 	ld	sp,#kos_gate_stack_top
+	; The handler may leave its DATA window selected. Restore the record
+	; through the comparing writer. HL already lives in the result cell.
+	push	bc
+	push	de
+	ld	de,(sr_home + 2)
+	call	sr_map_data5
+	pop	de
+	pop	bc
 	jp	kos_call_exit
 
 ; ----------------------------------------------------------------------
@@ -1931,8 +1944,8 @@ kos_c_leave::
 ; ----------------------------------------------------------------------
 ; Routine: _ipc_core_init
 ; Purpose:
-;   Empty endpoint and channel tables before any endpoint is installed:
-;   no endpoint, every channel free with tag = row (generation 0), no
+;   Initialize endpoints before any install. process_init already initialized
+;   all private channels. Clear the invocation depth and leave no
 ;   request and no prepared image.
 ; Entry:
 ;   Boot, system bank, before the first bind or call.
@@ -1951,19 +1964,6 @@ _ipc_core_init::
 	ld	(hl),a
 	inc	hl
 	djnz	100$
-	ld	hl,#ipc_chan
-	ld	bc,#IPC_CH_ROWS << 8	; B = rows left, C = row
-101$:
-	ld	(hl),c			; tag = row: generation 0
-	inc	hl
-	ld	(hl),#IPC_CH_FREE
-	inc	hl
-	ld	(hl),a
-	inc	hl
-	ld	(hl),a
-	inc	hl
-	inc	c
-	djnz	101$
 	ld	(ipc_depth),a
 	ld	h,a
 	ld	l,a
@@ -1985,8 +1985,6 @@ _ipc_core_init::
 	.area _IPC_TABLES
 _ipc_ep::				; the C name (kernel/ipc/ipc_core.h)
 ipc_ep::	.ds	IPC_EP_ROWS * IPC_EP_SIZE	; endpoint rows
-_ipc_chan::
-ipc_chan::	.ds	IPC_CH_ROWS * IPC_CH_SIZE	; channel rows
 ipc_desc::	.ds	IPC_MAX_DEPTH * IPC_SLOT_SIZE	; one slot per request
 _ipc_owner::				; the C name (kernel/ipc/ipc_core.h)
 ipc_owner::	.ds	IPC_MAX_DEPTH			; endpoint of each live request
@@ -1997,8 +1995,7 @@ ipc_tables_end::
 	.error	1	; a table crosses a 256-byte page
 	.endif
 	.endm
-	IPC_ONE_PAGE	ipc_ep, ipc_chan
-	IPC_ONE_PAGE	ipc_chan, ipc_desc
+	IPC_ONE_PAGE	ipc_ep, ipc_desc
 	IPC_ONE_PAGE	ipc_desc, ipc_owner
 	IPC_ONE_PAGE	ipc_owner, ipc_tables_end
 

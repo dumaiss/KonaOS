@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Pack, validate and inspect format4 executables.
 
-The 40-byte KEX2 header carries ABI4, board1, primary image geometry,
+The 40-byte KEX2 header carries ABI6, board1, primary image geometry,
 four zone bytes, stack_top and a reserved word. Sixteen-byte segment rows
 name CODE/DATA objects, their zone, payload, link base and zero flags.
 Checks mirror kernel/process/exec.c in validation order.
@@ -37,7 +37,7 @@ BOARD_NAMES = {value: name for name, value in BOARDS.items()}
 SEGMENT_ENTRY_SIZE = 16
 LOAD_BASE = 0x0100
 STACK_TOP = 0xE000
-MIN_STACK_SIZE = 2
+MIN_STACK_SIZE = 10
 SYSCALL_WINDOW_END = 0x2000
 IMAGE_FILL = 0x00
 SEG_SLOT_SIZE = 0x2000
@@ -48,10 +48,10 @@ ZONE_PAGES = 6                  # logical pages 1..6 may hold a zone
 ZONE_USE_DATA = 1
 MAX_SEGMENTS = 8
 # The Zephyr-80 container (formats/include/exe.h EXE_*): format 4,
-# ABI 4, a 40-byte header ending in stack_top and a reserved word, rows
+# ABI 6, a 40-byte header ending in stack_top and a reserved word, rows
 # with a zone byte and a link base; CODE segments in CODE zones.
 FORMAT_VERSION = 4
-ABI_VERSION = 4
+ABI_VERSION = 6
 HEADER_SIZE = 40
 ZONE_USE_CODE = 2
 ZONE_USES = {"data": ZONE_USE_DATA, "code": ZONE_USE_CODE}
@@ -663,12 +663,15 @@ def check_stack(zones, stack_top, stack_size):
     """Validate the half-open logical stack span; return None on acceptance.
 
     zones is a borrowed manifest list. stack_top is exclusive, at most E000h
-    and above 0100h; stack_size is at least two bytes and must stay above 0100h.
+    and above 0100h; stack_size is at least ten bytes and must stay above 0100h.
     Raise ExeError for bad top/size or any zone overlap. No caller state changes."""
     if not LOAD_BASE < stack_top <= STACK_TOP:
         raise ExeError("EXE_EXEC_ERR_STACK",
                        "stack top %04Xh is not in 0101h-E000h" % stack_top)
-    if stack_size < MIN_STACK_SIZE or stack_top - stack_size < LOAD_BASE:
+    if stack_size < MIN_STACK_SIZE:
+        raise ExeError("EXE_EXEC_ERR_STACK",
+                       "declare at least %d stack bytes" % MIN_STACK_SIZE)
+    if stack_top - stack_size < LOAD_BASE:
         raise ExeError("EXE_EXEC_ERR_COLLISION",
                        "a %d-byte stack below %04Xh does not fit above "
                        "0100h" % (stack_size, stack_top))

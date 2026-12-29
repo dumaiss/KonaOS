@@ -381,6 +381,69 @@ class Replay:
             return 0x1FE000 + address - COMMON_BASE
         return 0x100000 + address
 
+    def process_address(self, z, pid, offset=0):
+        """Resolve the actual allocated record page even during a provider loan."""
+        page = self.nucleus_bytes(z, self.syms["_sr_home"] + 2, 1)[0]
+        assert 0 <= pid < 32 and 0 <= offset < 256 and page >= 128
+        return (page << 13) + (pid << 8) + offset
+
+    def process_bytes(self, z, pid, offset, count):
+        at = self.process_address(z, pid, offset)
+        return bytes(z.phys[at:at+count])
+
+    def live_channels(self, z):
+        """Read all private slices, including suspended lender identities."""
+        live = {}
+        for pid in range(32):
+            block = self.process_bytes(z, pid, 156, 64)
+            for i in range(16):
+                row = block[4*i:4*i+4]
+                if row[1] != 255:
+                    assert row[0] >> 5 and row[0] & 31 == i
+                    assert row[1] == pid or 64 <= row[1] < 96
+                    live[pid, i] = row
+        return live
+
+    def view_address(self, z, pid=0):
+        page = self.nucleus_bytes(z, self.syms["_kos_view_page"], 1)[0]
+        assert page >= 128 and 0 <= pid < 32
+        return (page << 13) + 256 * pid
+
+    def live_views(self, z):
+        base = self.view_address(z)
+        return {(pid, i): bytes(z.phys[at:at+12])
+                for pid in range(32) for i in range(16)
+                for at in [base + 256 * pid + 12 * i] if z.phys[at] & 7}
+
+    def manager_bytes(self, z, symbol, size, offset=0):
+        page, = self.checked_link["providers"]["manager"]["data"]["pages"]
+        at = page * 8192 + (self.syms[symbol] & 8191) + offset
+        assert (at & 8191) + size <= 8192
+        return bytes(z.phys[at:at+size])
+
+    def live_objects(self, z):
+        """Only a directory live bit authorizes reading the movable row."""
+        states = self.manager_bytes(z, "_private_objects", 1024, 40)
+        live = {}
+        for pid in range(32):
+            page, slot = self.process_bytes(z, pid, 253, 2)
+            for i, state in enumerate(states[pid*32:pid*32+32]):
+                if state & 128:
+                    assert page >= 128 and slot < 9
+                    at = page * 8192 + slot * 832 + i * 26
+                    row = bytes(z.phys[at:at+26])
+                    assert row[0] and row[1] == pid and row[2] == state & 7
+                    live[pid, i] = row
+        return live
+
+    def publication_state(self, z):
+        """Vacant slots retain only epoch history, independent of occupancy."""
+        rows = bytearray(self.manager_bytes(z, "_shm_names", 16*14))
+        for i in range(0, 16*14, 14):
+            if not rows[i+8]:
+                rows[i+9] = 0
+        return bytes(rows) + self.manager_bytes(z, "_shm_links", 512)
+
     def nucleus_bytes(self, z, address, count):
         at = self.nucleus_address(address)
         return bytes(z.phys[at:at + count])
@@ -603,7 +666,7 @@ class ConsoleReplay(Replay):
 
 IMAGE_PATHS = {"subdir": "build", "image": "konaos.bin",
                "map": "konaos.map", "store": "sys/store.json",
-               "modules": "sys/modules", "sdk": "kos-sdk-0.3.0"}
+               "modules": "sys/modules", "sdk": "kos-sdk-0.6.0"}
 SYSTEM_MEMORY_INC = os.path.join(ROOT, "platform", "zephyr80", "private",
                               "memory.inc")
 
@@ -758,8 +821,18 @@ def _nucleus_bytes(replay, z, name, count):
     return bytes(z.phys[base:base + count])
 
 
+def idle_prompt(replay, z):
+    """ZShell has entered its input wait and the kernel is idle under EI."""
+    return (z.halted and z.iff1 and not z.mapper.dat_bank and
+            _nucleus_bytes(replay, z, "_process_running_pid", 1)[0] == 255 and
+            replay.process_bytes(z, 0, 49, 1) == b"\4" and
+            replay.process_bytes(z, 0, 64, 1) == b"\3")
+
+
 def shell_process(replay, z):
-    """The pid of the process at the shell's prompt."""
+    """PID at the root prompt or the currently executing program."""
+    if idle_prompt(replay, z):
+        return 0
     return _nucleus_bytes(replay, z, "_process_running_pid", 1)[0]
 
 

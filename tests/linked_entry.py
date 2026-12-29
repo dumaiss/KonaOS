@@ -80,10 +80,8 @@ def video_rows(replay, z):
     """Live (owner, object) rows from the exact VIDEO endpoint, tags checked."""
     endpoint, = [ep["number"] for ep in replay.checked_link["drivers"]["v9958"]["endpoints"]
                  if ep["class"] == 2]
-    raw = replay.nucleus_bytes(z, replay.syms["_ipc_chan"], 24 * 4)
     result = []
-    for index in range(24):
-        tag, owner, target, obj = raw[index*4:index*4+4]
+    for (_, index), (tag, owner, target, obj) in replay.live_channels(z).items():
         if owner == 255 or target & 15 != endpoint:
             continue
         assert tag & 31 == index and tag >> 5

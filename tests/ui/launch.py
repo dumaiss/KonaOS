@@ -48,8 +48,7 @@ class Launch(unittest.TestCase):
 
         def mapped(_):
             return (z.mapper.dat_bank == 1 and self.pid() == pid and
-                    z.mapper.entries[8] == self.r.nucleus_bytes(
-                        z, self.r.syms["_process_table"] + pid * 5, 2)[1] and
+                    z.mapper.entries[8] == self.r.process_bytes(z, pid, 21, 1)[0] and
                     self.d.data(at, 8) == code)
 
         self.assertIsNotNone(self.r.drive(z, 3500000, {at}, mapped),

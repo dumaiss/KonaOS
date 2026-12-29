@@ -139,6 +139,7 @@ static int builtin_help(int argc, char **argv)
 	}
 	console_puts("built-ins: cd pwd echo path help exit reboot"
 		     " ls cat stat cp mv rm mkdir rmdir\r\n"
+		     "bg PROGRAM  start a job     exclusive PROGRAM  park other jobs\r\n"
 		     "desktop  restart KView from the local root shell\r\n");
 	return 0;
 }
@@ -196,6 +197,10 @@ static int builtin_exit(int argc, char **argv)
 		       shell_strerror(KOS_EINVAL));
 		return KOS_EINVAL;
 	}
+	if (shell_jobs(0)) {
+		console_puts("exit: background jobs running, wait for completion or reset\r\n");
+		return KOS_EBUSY;
+	}
 	exit(shell_status((int)status));
 	return 0;
 }
@@ -215,6 +220,10 @@ static int builtin_desktop(int argc)
 	    stat("/system/kview.exe", &st) < 0) {
 		console_puts("desktop: requires the local recovery shell and KView\r\n");
 		return KOS_ENOTSUP;
+	}
+	if (shell_jobs(0)) {
+		console_puts("desktop: background jobs running\r\n");
+		return KOS_EBUSY;
 	}
 	exit(KOS_ROOT_DESKTOP);
 	return 0;

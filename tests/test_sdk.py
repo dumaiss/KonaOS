@@ -98,7 +98,7 @@ HELLO_LIBRARY_MODULES = {
 
 # Kernel drivers a program must not link: the filesystem, the diagnostic
 # wrappers are archive members that stay out unless called.
-FORBIDDEN_HELLO_MODULES = ("fs", "fsgate", "diaggate", "console_io")
+FORBIDDEN_HELLO_MODULES = ("fs", "fs_ns", "fsgate", "diaggate", "console_io")
 
 
 def _read(rel_or_abs):
@@ -574,7 +574,7 @@ class TestSdkBoundary(unittest.TestCase):
                           "nschild", "perf_printf", "perf_probe", "persona", "readermap", "readertest",
                           "readphase", "rt", "serial",
                           "shell", "sndmanual", "sndmatrix", "sndparse", "sndpcm",
-                          "sndprobe", "sndstress", "sndtest", "sound",
+                          "sndprobe", "sndstress", "sndtest", "sound", "spin",
                           "textbench", "timer",
                           "tui_core_probe", "tui_demo", "tui_dialog",
                           "tui_keys", "tui_mdeclared", "tui_mouse",
@@ -585,7 +585,7 @@ class TestSdkBoundary(unittest.TestCase):
                           "xmem_child",
                           "xmem_far",
                           "xmem_selftest", "xobject", "xzone", "zaccept",
-                          "ztrkres", "ztrmem", "ztrtest", "zview"])
+                          "ztrkres", "ztrmem", "ztrtest", "zview", "zwait"])
         names = [name for name, _d, _s, _o in programs]
         self.assertEqual(len(names), len(set(names)))
         for name, directory, _sources, _options in programs:
@@ -865,6 +865,74 @@ class TestLayoutRule(unittest.TestCase):
         self.assertIn("--stack-top 0xE000", result.stdout)
         self.assertIn("--blobs blobs/a.bin:blobs/b.bin", result.stdout)
         self.assertNotIn("zp.seg.json", result.stdout)
+
+
+class TestSdkFileTransfers(unittest.TestCase):
+    """Run the linked shell's SDK to RST 20h with controlled provider replies."""
+
+    @classmethod
+    def setUpClass(cls):
+        shell = Path(ROOT) / "build/sys/user/shell"
+        cls.image = ihx.parse_ihx((shell / "shell.ihx").read_text())
+        cls.symbols = read_symbols(str(shell / "shell.map"))
+
+    def transfer(self, op, length, replies, expected, *, base=0x1f80, kind=7):
+        z = flat_machine(bytes([0xff]) * 0x10000)
+        bank = flat_memory(z)
+        for address, byte in self.image.items():
+            bank[address] = byte
+        z.sp, z.hl, z.de = STACK, 0x155, base
+        z.push16(length)
+        z.push16(0xff00)
+        z.pc = self.symbols[("_read", "_write")[op]]
+        requests = []
+        for _ in range(20000):
+            if z.pc == 0xff00:
+                self.assertEqual(z.de, expected & 0xffff)
+                self.assertEqual(z.sp, STACK)
+                self.assertEqual(len(requests), len(replies))
+                return requests
+            if z.pc == self.symbols["_channel_control"]:
+                self.assertEqual((z.a, z.l), (0x55, 0x68))
+                z.de = kind & 0xffff
+                z.pc = z.pop16()
+            elif z.pc == 0x20:
+                self.assertEqual((z.a, z.b, z.de, z.hl), (0x55, op, 0, 0))
+                self.assertEqual(z.iy >> 13, 2 if op else 4)
+                self.assertLess(len(requests), len(replies), "unexpected IPC request")
+                z.hl = replies[len(requests)] & 0xffff
+                requests.append((z.ix, z.iy & 0x1fff))
+                z.f &= ~1
+                z.pc = z.pop16()
+            else:
+                z.step()
+        self.fail("FILE wrapper did not return")
+
+    def test_file_chunks_and_synchronous_result(self):
+        for op in (0, 1):
+            self.assertEqual(self.transfer(op, 4096, [512]*8, 4096, base=0xd000),
+                             [(0xd000 + i*512, 512) for i in range(8)])
+            self.assertEqual(self.transfer(op, 513, [512, 1], 513),
+                             [(0x1f80, 512), (0x2180, 1)])
+            self.assertEqual(self.transfer(op, 512, [512], 512, base=0x100),
+                             [(0x100, 512)])
+            for replies, expected in [([0], 0), ([-5], -5), ([13], 13),
+                                      ([512, 0], 512), ([512, -5], 512),
+                                      ([512, 9], 521), ([512, 512, -5], 1024)]:
+                self.assertEqual(self.transfer(op, 2048, replies, expected),
+                                 [(0x1f80 + i*512, 512) for i in range(len(replies))])
+
+    def test_invalid_span_precedes_first_file_operation(self):
+        for op in (0, 1):
+            for base, length in [(0, 800), (0xff, 513), (0xd001, 4096), (0xf900, 4096),
+                                 (0x100, 0), (0x100, 4097), (0x100, 65535)]:
+                self.assertEqual(self.transfer(op, length, [], -2, base=base), [])
+
+    def test_non_file_message_remains_whole(self):
+        for op in (0, 1):
+            for kind in (1, 2, 5, -2):
+                self.assertEqual(self.transfer(op, 4096, [17], 17, kind=kind),
+                                 [(0x1f80, 4096)])
 
 
 class TestSdkSplitterInSimulator(unittest.TestCase):

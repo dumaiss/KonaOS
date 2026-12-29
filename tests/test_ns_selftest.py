@@ -398,11 +398,15 @@ class TestNsImageLayout(unittest.TestCase):
     def test_namespace_objects_link_into_vfs_code(self):
         link = json.loads(read(os.path.join(IMAGE_SUBDIR, "konaos.checked.json")))
         for name in ("_vfs_ns_bind", "_vfs_ns_unbind", "_vfs_ns_enum",
-                     "_vfs_ns_open", "_vfs_ns_op", "_vfs_channel_bind",
+                     "_vfs_ns_open", "_vfs_ns_op",
                      "_kos_object_dispatch"):
             address = self.syms[name]
             self.assertTrue(any(start <= address < start + size and zone == "vfs" and role == "code"
                                 for start, size, zone, role in link["areas"].values()), name)
+        # Local binds can change the DATA6 reference page while VFS is banked.
+        start, size, zone, role = link["areas"]["process:_CODE"]
+        self.assertEqual((zone, role), ("nucleus", "code"))
+        self.assertTrue(start <= self.syms["_vfs_channel_bind"] < start + size)
         # The stage-3 lookup is gone from every image: the
         # family is the production front end and nothing calls it.
         self.assertNotIn("_ipc_lookup", self.syms)

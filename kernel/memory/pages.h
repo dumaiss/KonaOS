@@ -1,9 +1,9 @@
 /* KonaOS page ownership on the Zephyr-80 board (kernel-private).
  *
  * Architecture 2.7.6: the nucleus owns the 8 KiB SRAM pages one by one.
- * Every page has one owner - free, the nucleus, a process or a retained alias - and a
+ * Every page has one owner - free, the nucleus, a process or a retained publication - and a
  * process's memory is a set of pages: its primary pages (one DAT image,
- * _kos_dat_images[pid]) and the pages of its extended-memory objects.
+ * PROCESS(pid).home) and the pages of its extended-memory objects.
  * ROM pages are never allocated; the nucleus's pages (the common page, the
  * page-0 images, its code and data) are reserved at init from a list the
  * build provides.
@@ -24,7 +24,7 @@
 /* --- the allocator (pages.c) --------------------------------------------- */
 
 /* One owner byte per SRAM page: KOS_PAGE_OWNER_FREE, KOS_PAGE_OWNER_NUCLEUS,
- * pid + 1 or a retained row tag 20h..3Fh. */
+ * pid + 1 or a publication tag 40h..4Fh. */
 #define KOS_PAGE_OWNER_FREE    0x00u
 #define KOS_PAGE_OWNER_NUCLEUS 0x80u
 
@@ -36,7 +36,7 @@
 
 /**
  * Allocator-owned byte per SRAM physical page, indexed by page-
- * KOS_DAT_SRAM_FIRST. FREE=0, NUCLEUS=80h, otherwise pid+1 or a retained row tag. Readable for
+ * KOS_DAT_SRAM_FIRST. FREE=0, NUCLEUS=80h, otherwise pid+1 or a publication tag. Readable for
  * accounting; only allocator mutations keep its private free count coherent.
  * Kernel lifetime, system context, serialized non-IRQ access.
  */
@@ -180,8 +180,7 @@ extern uint8_t kos_personality_switch_end[];
 
 /* --- DAT images (banking.asm; common) ------------------------------------ */
 
-/* One image per process, indexed by pid (PROCESS_TABLE_SIZE rows). */
-extern uint8_t kos_dat_images[][KOS_DAT_ENTRIES];
+/* Copy operations displace DATA5. The running map stays readable. */
 
 /**
  * Kernel-owned pointer to the running pid's eight-byte DAT image; NULL when no
@@ -193,8 +192,9 @@ extern uint8_t *kos_dat_running;
 /**
  * Borrowed image identity held for the active syscall crossing: exact working
  * mirror at entry, including zones/activations. Gate owns its copy when
- * needed; valid only until crossing closes, with suspended crossings shadowed
- * per exec depth. Caller address translation uses this, not the home image.
+ * needed. Valid only until the loan closes. Detaching saves the exact
+ * working bytes beside the process home map in its own record.
+ * Caller address translation uses the exact saved working image.
  */
 extern const uint8_t *kos_gate_saved_image;
 /**

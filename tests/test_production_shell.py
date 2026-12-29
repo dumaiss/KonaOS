@@ -91,10 +91,21 @@ class ShellReplay(ConsoleReplay):
         return self.trace(z, since)
 
     def idle(self, z):
-        """Run to the shell's idle HALT: the CPU in the program's own code
-        and mapping."""
+        """Pause in the shell after its real idle wait and timer fallback.
+
+        The kernel idles on a system stack. Resume through the acknowledged
+        gate before callers inspect or replace the shell program's bytes.
+        """
         reason, _ = z.run(STEP_LIMIT, halt=True)
         self.check(reason == "halt", reason)
+        if not z.mapper.dat_bank:
+            reason, _ = z.run(STEP_LIMIT, StopSet([self.syms["irq_resume_context"]]))
+            self.check(reason == "stop", reason)
+            for _ in range(200):
+                if z.mapper.dat_bank and 0x100 <= z.pc < 0xe000:
+                    return
+                z.step()
+            self.fail("idle return never reached the application")
 
     def syscall(self, z, number, block, code=0x1C00):
         """One RST 30h from the shell's page 0 (the machine is not resumed
@@ -216,6 +227,98 @@ def validation_store(test):
     return test
 
 
+class TestConcurrentLoads(ProductionShellCase):
+    """Run real START and WAIT calls through IOC-FAT and its four FILE slots."""
+
+    def make_source(self):
+        from tests.subsys.gen_exe_fixtures import container
+        z = self.start(True)
+        self.idle(z)
+        self.closes = []
+        close = z.hid._fs2_close
+
+        def observe_close(seq, data):
+            self.closes.append(bytes(data[:2]))
+            return close(seq, data)
+
+        z.hid._fs2_close = observe_close
+        # LD HL,0106h / XOR A / RST 30h exits with the word at 0106h.
+        # More than one 512-byte transfer is required before entry.
+        for i in range(5):
+            code = b"\x21\x06\x01\xaf\xf7\x76" + struct.pack("<H", 0x5100+i)
+            z.hid.fs2_add("L%d.EXE" % i, container(code + bytes(4096)))
+        return z
+
+    def admit(self, z, index, error=0):
+        path = ("/fs/L%d.EXE" % index).encode("ascii")
+        self.put(z, 0x1d80, path)
+        self.put(z, 0x1d00, struct.pack("<HH", 0x1d80, len(path)) + bytes(17))
+        hl, carry, _ = self.syscall(z, 5, 0x1d00)
+        self.assertEqual((hl, carry, z.a), (0, bool(error), error))
+        return bytes(z.rd(0x1d00+i) for i in range(5))
+
+    def collect(self, z, token, status, error=0):
+        self.put(z, 0x1d00, token + b"\0")
+        hl, carry, _ = self.syscall(z, 0x16, 0x1d00)
+        self.assertEqual((hl, carry, z.a), (status, bool(error), error))
+
+    def test_four_file_limit_and_exact_reuse(self):
+        z = self.make_source()
+        free = self.free_pages(z)
+        tokens = [self.admit(z, i) for i in range(4)]
+        self.assertEqual(len(set(tokens)), 4)
+        self.assertTrue(all(x is not None for x in z.hid.fs2_slots))
+        self.admit(z, 4, 0x17)  # EMFILE before any child is published
+        for i, token in enumerate(tokens):
+            self.collect(z, token, 0x5100+i)
+        self.assertEqual((self.free_pages(z), z.hid.fs2_slots), (free, [None]*4))
+        self.assertEqual((len(self.closes), len(set(self.closes))), (4, 4))
+        self.collect(z, self.admit(z, 4), 0x5104)
+        self.assertEqual(len(self.closes), 5)
+        self.assertEqual((self.free_pages(z), z.hid.fs2_slots), (free, [None]*4))
+
+    def test_parent_exit_orphans_an_admitted_load(self):
+        z = self.make_source()
+        token = self.admit(z, 0)
+        self.put(z, 0x1d00, struct.pack("<H", 42))
+        self.put(z, 0x1c00, b"\xf7\x76")
+        z.pc, z.a, z.hl = 0x1c00, 0, 0x1d00
+        self.assertEqual(z.run(STEP_LIMIT, StopSet([self.syms["_process_load"]]))[0], "stop")
+        table = z.phys[self.nucleus(self.syms["_sr_home"]+2)] * PAGE
+        row = table + token[0]*256
+        self.assertEqual((z.phys[row+53], z.phys[row+251]), (255, 1))
+        # Check release before the launcher is allowed to reuse this slot.
+        self.assertEqual(z.run(STEP_LIMIT, StopSet([self.syms["_process_exec"]]))[0], "stop")
+        self.assertEqual((z.phys[row+49], len(self.closes)), (0, 1))
+        self.run_to(z, CARD_PROMPT, since=len(z.glyphs))
+        self.assertIn(b"boot: /system/shell.exe exit 42", bytes(z.sio_tx))
+        self.assertEqual(z.hid.fs2_slots, [None]*4)
+
+    def test_late_root_read_error_reports_failure_then_recovers(self):
+        z = self.make_cpu()
+        for name in ("_process_load", "_kos_ipc_call_pages"):
+            self.assertEqual(z.run(STEP_LIMIT, StopSet([self.syms[name]]))[0], "stop")
+            self.assertEqual(z.mapper.dat_bank, 0)
+        # Fail the first actual payload read after a successful START.
+        z.pc, z.de = z.pop16(), 0xfff6
+        self.run_to(z, "Z80> ")
+        self.assertIn(b"boot: /system/shell.exe failed 37", bytes(z.sio_tx))
+        self.type_line(z, "q", NO_CARD_PROMPT)
+        self.assertIn(b"boot: /system/monitor.exe exit 0", bytes(z.sio_tx))
+        self.assertEqual(bytes(z.sio_tx).count(b"failed 37"), 1)
+
+    def test_media_loss_after_start_consumes_one_awaited_child(self):
+        z = self.make_source()
+        free = self.free_pages(z)
+        token = self.admit(z, 0)
+        z.hid.fs2_bump_generation()
+        self.collect(z, token, 0, 0x1b)
+        self.collect(z, token, 0, 0x15)
+        self.assertEqual((self.free_pages(z), z.hid.fs2_slots), (free, [None]*4))
+        self.collect(z, self.admit(z, 1), 0x5101)
+        self.assertEqual((self.free_pages(z), z.hid.fs2_slots), (free, [None]*4))
+
+
 class TestBoot(ProductionShellCase):
     def test_boot_lands_on_the_prompt_without_a_card(self):
         z = self.start()
@@ -279,27 +382,28 @@ class TestPrograms(ProductionShellCase):
         import exepack
         with open(os.path.join(ROOT, self.STORE, "fs_child.exe"), "rb") as f:
             current = f.read()
-        self.assertEqual(current[5], 4)
-        old = current[:5] + bytes([3]) + current[6:]
-        with self.assertRaises(exepack.ExeError):
-            exepack.validate_image(old)
+        self.assertEqual(current[5], 6)
         z = self.make_cpu(card=True)
-        z.hid.fs2_add("OLD.EXE", old)
+        for abi in (3, 4, 5):
+            old = current[:5] + bytes([abi]) + current[6:]
+            with self.assertRaises(exepack.ExeError):
+                exepack.validate_image(old)
+            z.hid.fs2_add(f"OLD{abi}.EXE", old)
         z.hid.fs2_add("NEW.EXE", current)
         self.run_to(z, CARD_PROMPT)
         self.idle(z)
         before = self.free_pages(z), tuple(z.mapper.entries[8:])
-        for _ in range(2):
+        for abi in (3, 4, 4, 5, 5):
             at = len(z.glyphs)
-            z.hid.hid_queue.extend(b"/OLD.EXE tail-42\r")
+            z.hid.hid_queue.extend(f"/OLD{abi}.EXE tail-42\r".encode())
             def reject_launch(_):
-                self.fail("ABI 3 reached process launch")
+                self.fail(f"ABI {abi} reached process launch")
             def at_prompt(_):
                 self.pump(z)
                 return CARD_PROMPT in self.trace(z, at)
             self.assertIsNotNone(self.drive(z, STEP_LIMIT,
                 {self.syms["_kos_process_launch"]}, reject_launch, tick=at_prompt))
-            self.assertIn("/OLD.EXE: invalid argument", self.trace(z, at))
+            self.assertIn(f"/OLD{abi}.EXE: incompatible EXE ABI", self.trace(z, at))
             self.idle(z)
             self.assertEqual((self.free_pages(z), tuple(z.mapper.entries[8:])), before)
         fresh = self.type_line(z, "/NEW.EXE tail-42", CARD_PROMPT)
@@ -706,6 +810,120 @@ class TestRomfsPhysicalRead(ProductionCallHarness):
     def read_memory(self, address, length):
         return bytes(self.z.rd(address + index) for index in range(length))
 
+    def test_equal_mouse_tags_do_not_transfer_the_global_claim(self):
+        # Run real control and unbind syscalls on both process mappings.
+        # Nonowner OFF, close and exit must preserve the exact owner.
+        for retirement in ("close", "exit", "owner-exit"):
+            with self.subTest(retirement=retirement):
+                z = self.start(card=True)
+                self.idle(z)
+                z.ioc_peer.level = 77
+                z.ioc_peer.mouse_mount()
+                block, text = 0x1d00, 0x1d80
+                mouse = self.bind(z, "/dev/input/mouse")
+                def control(operation, error=0):
+                    pid = self.nucleus_bytes(z, self.syms["_process_running_pid"], 1)[0]
+                    self.put(z, block, bytes(4) + bytes([mouse, operation, 0, 0]))
+                    value, carry, _ = self.syscall(z, SYS_BIND, block, code=self.CODE + 16*pid)
+                    self.assertEqual(self.nucleus_bytes(z, self.syms["_process_running_pid"], 1)[0], pid)
+                    self.assertEqual((carry, z.a if carry else value), (int(bool(error)), error))
+                def claim(pid):
+                    self.assertEqual(self.nucleus_bytes(z, self.syms["_input_mouse_owner"], 1)[0],
+                                     pid + 1)
+                    self.assertEqual(self.nucleus_bytes(z, self.syms["_input_mouse_tag"], 1)[0],
+                                     mouse if pid >= 0 else 0)
+                if retirement != "owner-exit":
+                    control(0x6b)
+                    claim(0)
+                path = b"/system/shell.exe"
+                self.put(z, text, path + b"\0")
+                self.put(z, block, struct.pack("<HHHHBBBH", text, len(path), 0, 0, 16, 0, 0, 0))
+                self.assertEqual(self.syscall(z, 5, block)[1], 0)
+                self.put(z, block, bytes(5) + b"\6")
+                # A claim may reschedule the parent while the detached
+                # service runs. Its next instruction repeats WAIT_YIELD.
+                self.put(z, self.CODE + 1, bytes([0x21, 0, 0x1d, 0x3e, 0x16,
+                                                0xc3, self.CODE & 255, self.CODE >> 8]))
+                z.pc, z.a, z.hl = self.CODE, 0x16, block
+                self.assertEqual(z.run(STEP_LIMIT, StopSet([self.syms["_kos_process_launch"]]))[0],
+                                 "stop")
+                for _ in range(500):
+                    if z.mapper.dat_bank and 0x100 <= z.pc < 0xe000:
+                        break
+                    z.step()
+                self.assertEqual(self.nucleus_bytes(z, self.syms["_process_running_pid"], 1), b"\1")
+                for _ in range(mouse & 31):
+                    self.bind(z, "/system/shell.exe", KFS_O_READ)
+                self.assertEqual(self.bind(z, "/dev/input/mouse"), mouse)
+                if retirement == "owner-exit":
+                    control(0x6b)
+                    claim(1)
+                else:
+                    control(0x6b, 4)
+                    control(0x6c, 2)
+                    claim(0)
+                    if retirement == "close":
+                        self.put(z, block, bytes([mouse]))
+                        self.assertEqual(self.syscall(z, 8, block)[1], 0)
+                        claim(0)
+                self.put(z, block, bytes(2))
+                z.wr(self.CODE, 0xf7)
+                z.pc, z.a, z.hl = self.CODE, 0, block
+                self.assertEqual(z.run(STEP_LIMIT, StopSet([self.CODE+1]))[0], "stop")
+                self.assertEqual(self.nucleus_bytes(z, self.syms["_process_running_pid"], 1), b"\0")
+                if retirement == "owner-exit":
+                    claim(-1)
+                    control(0x6b)
+                claim(0)
+                control(0x6c)
+                claim(-1)
+
+    def test_romfs_input_loan(self):
+        z = self.z
+        path = b"/system/shell.exe"
+        handle = self.bind(z, path.decode(), KFS_O_READ)
+        block, text = 0x1d00, 0x1d80
+        self.put(z, text, path + b"\0")
+        row = self.process_address(z, 0, 156 + (handle & 31) * 4)
+        def owner():
+            return z.phys[row + 1]
+        def launch(output, stdin):
+            self.put(z, block, struct.pack("<HHHHBBBH", text, len(path), 0, 0,
+                                           16, output, stdin, 0))
+            return self.syscall(z, 5, block)[1]
+        self.assertEqual(owner(), 0)
+        self.assertEqual(launch(handle, 0), 1)
+        self.assertEqual(z.a, 2)
+        self.assertEqual(owner(), 0)
+        self.assertEqual(launch(0, handle), 0)
+        self.assertEqual(owner(), 64 + z.rd(block))
+        self.assertEqual(z.rd(block), 1)
+        # Yield from the lender and intercept the borrower at its own
+        # entry. Both RSTs use the same permanent virtual address but
+        # their physical pages and channel namespaces differ.
+        self.put(z, block, bytes(5) + b"\6")
+        z.pc, z.a, z.hl = self.CODE, 0x16, block
+        self.assertEqual(z.run(STEP_LIMIT, StopSet([self.syms["_kos_process_launch"]]))[0],
+                         "stop")
+        for _ in range(500):
+            if z.mapper.dat_bank and 0x100 <= z.pc < 0xe000:
+                break
+            z.step()
+        self.assertEqual(self.nucleus_bytes(z, self.syms["_process_running_pid"], 1)[0], 1)
+        self.assertEqual(z.rd(0xfe), 0)
+        copy = z.rd(0xff)
+        self.assertTrue(copy)
+        self.assertEqual(self.live_channels(z)[1, copy & 31][:2], bytes([copy, 1]))
+        self.assertEqual(self.call(z, copy, KFILE_OP_READ, text, 4, DESC_OUT)[0], 4)
+        self.assertEqual(self.read_memory(text, 4), self.shell_file()[:4])
+        self.put(z, block, bytes(2))
+        z.wr(self.CODE, 0xf7)
+        z.pc, z.a, z.hl = self.CODE, 0, block
+        self.assertEqual(z.run(STEP_LIMIT, StopSet([self.CODE+1]))[0], "stop")
+        self.assertEqual(owner(), 0)
+        self.assertEqual(self.call(z, handle, KFILE_OP_READ, text, 4, DESC_OUT)[0], 4)
+        self.assertEqual(self.read_memory(text, 4), self.shell_file()[4:8])
+
     def test_refusals_then_crossing_eof_and_following_reads(self):
         z = self.z
         data = self.shell_file()
@@ -781,11 +999,14 @@ class TestRomfsPhysicalRead(ProductionCallHarness):
             entry = LOAD_BASE + parse_header(exe.read())["entry_offset"]
         text = self.BLOCK + 0x80
         self.put(z, text, path + b"\0")
-        self.put(z, self.BLOCK, struct.pack("<HHHH", text, len(path), 0, 0))
+        self.put(z, self.BLOCK, struct.pack("<HHHH", text, len(path), 0, 0) + bytes([8]) + bytes(10))
         self.put(z, self.CODE, b"\xf7\0")
         z.halted = False
         z.iff1 = z.iff2 = False
-        z.pc, z.a, z.hl = self.CODE, 0x05, self.BLOCK  # SYS_EXEC
+        z.pc, z.a, z.hl = self.CODE, 0x05, self.BLOCK  # START
+        self.assertEqual(z.run(STEP_LIMIT, StopSet([self.CODE + 1]))[0], "stop")
+        self.assertFalse(z.f & 1)
+        z.pc, z.a, z.hl = self.CODE, 0x16, self.BLOCK  # WAIT
         reason, _ = z.run(STEP_LIMIT, stops=StopSet([entry, self.CODE + 1]),
                           check_first=False)
         self.assertEqual((reason, z.pc, z.mapper.dat_bank), ("stop", entry, 1))
@@ -1459,24 +1680,33 @@ class TestIpcCost(unittest.TestCase):
 
 
 class TestLoaderCacheHits(unittest.TestCase):
-    """The EXE loader reads a card program into the nucleus's common
-    staging block; the second run of a program the IOC-FAT cache holds is
-    delivered from the cache into that block through the copy windows."""
+    """Read the cold executable through IOC-FAT into child pages. Only
+    the final prefix comes from cache. A second run needs no card reads."""
 
     def run_counting(self, replay, z, line, expect):
         hits = []
         since = len(z.glyphs)
-        z.hid.hid_queue.extend(line.encode("ascii") + b"\r")
+        reads = (z.hid.CMD_FS2_READ, z.hid.CMD_FS2_READ_RUN)
+
+        def requests():
+            return sum(z.hid.fs2_counts[k] for k in reads)
+
+        def copied(_step):
+            if z.mapper.dat_bank == 0 and z.mapper.physical(z.pc) == replay.nucleus(z.pc):
+                # Caller offset in DE. Stack words after the return address
+                # are the bulk offset followed by the byte count.
+                hits.append((requests() - before, z.de, z.rd16(z.sp+2), z.rd16(z.sp+4)))
 
         def tick(_step):
             replay.pump(z)
             return expect in "".join(z.glyphs[since:])
 
+        before = requests()
+        z.hid.hid_queue.extend(line.encode("ascii") + b"\r")
         self.assertIsNotNone(replay.drive(
             z, STEP_LIMIT, watch={replay.syms["_kos_bulk_copy_out"]},
-            hook=lambda step: hits.append(step) if z.mapper.dat_bank == 0 and
-            z.mapper.physical(z.pc) == replay.nucleus(z.pc) else None, tick=tick), line)
-        return len(hits)
+            hook=copied, tick=tick), line)
+        return requests()-before, hits
 
     def runs(self, replay, z):
         with open(os.path.join(ROOT, "build/sys/user/iomix_child.exe"), "rb") as source:
@@ -1488,13 +1718,16 @@ class TestLoaderCacheHits(unittest.TestCase):
             since = len(z.glyphs)
             counts.append(self.run_counting(replay, z, "/M.EXE", CARD_PROMPT))
             self.assertIn("iomix: child ran", "".join(z.glyphs[since:]))
-        return counts
+        return len(program), counts
 
     def test_a_cached_program_loads_from_the_cache(self):
         replay = ProductionShellReplay.open(SYSTEM_DIR, SYSTEM_IMAGE, SYSTEM_MAP)
-        first, second = self.runs(replay, replay.start(card=True))
-        self.assertEqual(first, 0)
-        self.assertGreaterEqual(second, 8)
+        size, ((cold, first), (warm, second)) = self.runs(replay, replay.start(card=True))
+        self.assertGreater(cold, 0)
+        self.assertEqual(first, [(cold, 0, 40, 256)])
+        self.assertEqual(warm, 0)
+        self.assertGreaterEqual(len(second), 8)
+        self.assertEqual(sum(hit[3] for hit in second), size)
 
 
 if __name__ == "__main__":

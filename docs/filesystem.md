@@ -37,7 +37,7 @@ Raw SDK handles expose FILE protocol operations; path operations and enumeration
 
 ### Choosing raw handles, streams and readers
 
-Raw file I/O is appropriate when the application already knows the transfer size and controls its buffer lifetime. Each operation sends one request and reports progress. Buffered stdio serves a different purpose: repeated small reads, character-level parsing or small writes can be aggregated into a 512-byte application-side buffer. That saves service crossings, but introduces a logical cursor distinct from the provider's current position. A reader provides another kind of abstraction: it presents callbacks over a backing object without requiring a decoder to know whether the object is a raw file, a stream, memory or a KRES resource.
+Raw file I/O is appropriate when the application already knows the transfer size and controls its buffer lifetime. Each operation reports the progress made by its synchronous requests. Buffered stdio serves a different purpose: repeated small reads, character-level parsing or small writes can be aggregated into a 512-byte application-side buffer. That saves service crossings, but introduces a logical cursor distinct from the provider's current position. A reader provides another kind of abstraction: it presents callbacks over a backing object without requiring a decoder to know whether the object is a raw file, a stream, memory or a KRES resource.
 
 ```mermaid
 flowchart LR
@@ -52,6 +52,10 @@ flowchart LR
 A reader is not itself an open file. Copying its callback descriptor copies references, not the underlying cursor or ownership. This lets media and resource libraries share one I/O vocabulary without allocating a separate file context for every asset. It also requires the backing object to remain alive for every reader that uses it.
 
 ## Transfer semantics
+
+SDK 0.6.0 checks a raw read or write's complete span against 0100h–DFFFh before sending any part. An empty span, a length over 4096 or a range that crosses the limit returns `-KOS_EINVAL`. For a larger transfer within that limit the SDK checks the bound protocol. Only FILE transfers split into requests of at most 512 bytes. A direct `kos_call` retains its original message boundary.
+
+Each completed FILE request gives the scheduler its ordinary chance to run another application. No yield is forced. Keep the handle and buffer mapping valid through the last return. The operation stops at the first short result, EOF or error. An initial error returns its negative code. After progress, the count includes all bytes completed before the stop. Other programs can observe intermediate file contents. Rebuild statically linked clients to use this behavior.
 
 Use the public declarations for `open/read/write/seek/close`, metadata, directories and namespace mutations. Return values distinguish negative errors, positive counts and zero EOF as specified by each call. A short read/write is observable progress, not implicit completion; a read-full helper loops only according to its callback contract.
 
@@ -154,7 +158,7 @@ There is no general stale-reference check. Stdio checks for a nonnull pointer an
 | Layer | Operation | Behavior |
 |---|---|---|
 | Raw handle | Bind/open | Acquires provider state and returns a process-owned handle. |
-| Raw handle | Read/write | Sends one request per call; does not split an oversized buffer. Successful progress advances the provider cursor. |
+| Raw handle | Read/write | Accepts 1–4096 bytes. FILE requests carry up to 512 bytes each. Successful progress advances the provider cursor. |
 | Stdio | Read/write, refill/push | Uses a 512-byte buffer and loops over bounded requests. Large reads can bypass the buffer using descriptor-sized chunks; logical position tracks bytes consumed or accepted. |
 | Explicit helpers | Read-full and similar loops | Repeat bounded requests according to the helper's short-count and error contract. |
 | Raw handle / stdio | Seek | Raw seek updates the provider cursor; stdio coordinates its logical position and buffer under the wrapper's rules. |
@@ -197,7 +201,7 @@ A channel call's buffer is bounded at 4096 bytes; buffered stdio uses 512-byte b
 | Resource | Capacity and scope | Source |
 |---|---|---|
 | Stdio streams | Four FILE slots per process, each with a 512-byte buffer; `fopen` returns `NULL` when all are occupied | [Stdio implementation](../user/sdk/src/stdio.c) |
-| Channel handles | 24 rows system-wide, shared by all processes, including standard channels and suspended parents; a handle names one row and its generation and is refused to every process but its owner | [Process handles and CWD](vfs.md#process-handles-and-cwd) |
+| Channel handles | 16 rows per process, including standard channels. Each tag names a local row and generation. Suspended parents retain their own rows | [Process handles and CWD](vfs.md#process-handles-and-cwd) |
 | IOC-FAT file instances | Four slots shared by clients of the provider (`IOCFAT_FILE_HANDLES`); exhaustion returns `EMFILE` | [IOC-FAT implementation](../drivers/iocfat/iocfat.c) |
 | IOC-FAT directory instances | One provider slot (`IOCFAT_DIR_HANDLES`), used for internal traversal and enumeration, including a parked continuation; this is not a per-process directory allowance | [IOC-FAT implementation](../drivers/iocfat/iocfat.c) |
 
@@ -210,7 +214,7 @@ The FS2 provider must advertise at least four FILE slots and one directory slot 
 
 ## Implementation locator
 
-[Raw FILE wrappers](../user/sdk/src/fs.c) · [StdIO pool/refill/push](../user/sdk/src/stdio.c) · [Buffered reads](../user/sdk/src/fread.c) · [Buffered writes](../user/sdk/src/fwrite.c) · [Seek](../user/sdk/src/fseek.c) · [Readers](../user/sdk/src/reader.c) · [Handle reader](../user/sdk/src/reader_handle.c) · [StdIO reader](../user/sdk/src/reader_stdio.c) · [IOCFAT provider](../drivers/iocfat/iocfat.c)
+[Raw FILE wrappers](../user/sdk/src/fs.c) · [Namespace operations](../user/sdk/src/fs_ns.c) · [StdIO pool/refill/push](../user/sdk/src/stdio.c) · [Buffered reads](../user/sdk/src/fread.c) · [Buffered writes](../user/sdk/src/fwrite.c) · [Seek](../user/sdk/src/fseek.c) · [Readers](../user/sdk/src/reader.c) · [Handle reader](../user/sdk/src/reader_handle.c) · [StdIO reader](../user/sdk/src/reader_stdio.c) · [IOCFAT provider](../drivers/iocfat/iocfat.c)
 
 ## Further reading
 

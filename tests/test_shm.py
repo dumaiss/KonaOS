@@ -21,6 +21,32 @@ class TestPublication(t.ViewCase):
             return self.fails(z, NAMED, block, error)
         return self.ok(z, NAMED, block)
 
+    def test_last_pid_has_a_distinct_page_tag_and_acquisition(self):
+        z = self.zoned()
+        # Reserve prior rows with the same policy fixture used for the
+        # all-identity queue proof. Only two programs need live backing.
+        harness = t.TestProcessOwnership()
+        harness.syms = self.syms
+        harness.enter_gate(z)
+        for slot in range(1, 31):
+            self.assertEqual(harness.invoke(z, "_process_slot_alloc"), slot)
+        harness.leave_gate(z)
+        self.exec_child(z)
+        self.assertEqual(self.running(z), 31)
+        source = self.source(z)
+        page = self.page(z, source)
+        self.assertEqual(self.owners(z)[page-128], 32)
+        self.named(z, PUBLISH, source)
+        alias = self.named(z, ACQUIRE)
+        self.assertEqual(self.owners(z)[page-128], 64)
+        self.assertEqual(self.counts(z), bytes(31) + b"\1")
+        self.named(z, WITHDRAW, source)
+        self.free(z, alias)
+        self.assertEqual(self.owners(z)[page-128], 32)
+        self.free(z, source)
+        self.exit(z, 0)
+        self.assertEqual(self.counts(z), bytes(32))
+
     def test_initialized_page(self):
         z = self.zoned()
         old = self.owners(z)
@@ -33,24 +59,35 @@ class TestPublication(t.ViewCase):
         self.ok(z, FREE, le16(alias))
         self.ok(z, FREE, le16(source))
         self.assertEqual(self.owners(z), old)
-        self.assertEqual(self.registry(z), bytes(144))
+        self.vacant(z)
 
     def row(self, z, handle):
-        return self.kbytes(z, '_xmem_table', 26, 26 * (handle >> 4))
+        at = self.object_base(z, self.running(z)) + 26 * (handle >> 4)
+        return bytes(z.phys[at:at + 26])
 
     def registry(self, z):
-        return self.kbytes(z, '_shm_names', 144)
+        return self.kbytes(z, '_shm_names', 16 * 14)
+
+    def vacant(self, z):
+        rows = bytearray(self.registry(z))
+        self.assertTrue(rows[9])
+        rows[9::14] = bytes(16)  # only generation history survives
+        self.assertEqual(rows, bytes(224))
+        self.assertEqual(self.kbytes(z, '_shm_links', 512), bytes(512))
+
+    def counts(self, z, slot=0):
+        return bytes(self.field(z, pid, 83+slot, 1)[0] for pid in range(32))
 
     def page(self, z, handle):
         return self.row(z, handle)[8]
 
     def snapshot(self, z):
-        return (self.kbytes(z, '_xmem_table', 47 * 26), self.registry(z),
+        return (self.object_snapshot(z), self.registry(z),
                 self.owners(z), self.kbytes(z, '_kos_page_free', 1), self.pool(z),
-                self.kbytes(z, '_kos_zone_state', 56), self.kbytes(z, '_kos_acts', 64),
-                self.kbytes(z, '_kos_dat_images', 56), hardware(z), t.mirror(z),
+                tuple(self.field(z, pid, 37, 8) for pid in range(32)), bytes(z.phys[self.view_base(z, 0):self.view_base(z, 0)+8192]),
+                tuple((self.image(z, pid), self.field(z, pid, 83, 16)) for pid in range(32)), hardware(z), t.mirror(z),
                 tuple(bytes(z.phys[p * PAGE:(p + 1) * PAGE])
-                      for p in set(self.registry(z)[17::18]) if p >= 128))
+                      for p in set(self.registry(z)[8::14]) if p >= 128))
 
     def unchanged(self, z, action):
         before = self.snapshot(z)
@@ -74,10 +111,10 @@ class TestPublication(t.ViewCase):
         self.put(z, 0x600, records)
         self.call(z, NAMED, request, stops=('_kos_xmem_dispatch',))
         self.assertEqual(z.mapper.dat_bank, 0)
-        self.assertEqual(z.mapper.physical(z.pc), 0x80 * PAGE + z.pc)
+        self.assertEqual(z.mapper.physical(z.pc), 0x88 * PAGE + z.pc)
         ret = z.rd16(z.sp)
         z.pc = self.sym('_kos_xmem_system_manage')
-        self.assertEqual(z.mapper.physical(z.pc), 0x80 * PAGE + z.pc)
+        self.assertEqual(z.mapper.physical(z.pc), 0x88 * PAGE + z.pc)
         z.h, z.l = divmod(ARGS, 256)
         reason, _ = z.run(t.LIMIT, stops=t.StopSet([ret]), check_first=False)
         self.assertEqual((reason, z.mapper.dat_bank, z.mapper.physical(z.pc)),
@@ -190,7 +227,7 @@ class TestPublication(t.ViewCase):
             self.assertEqual(self.registry(z)[:8], key.ljust(8, b'\0'))
             self.free(z, self.named(z, ACQUIRE, name=key))
             self.named(z, WITHDRAW, s, key)
-        self.assertEqual(self.registry(z), bytes(144))
+        self.vacant(z)
 
     def test_name_read_through_an_open_view(self):
         z = self.zoned()
@@ -204,7 +241,7 @@ class TestPublication(t.ViewCase):
         self.assertEqual(self.registry(z)[:8], b'VIEWED\0\0')
         self.shows(z, CLOSE, v, (9,))
         self.ok(z, NAMED, bytes([PUBLISH, 0]) + le16(at + 0x10) + le16(text))
-        self.assertEqual(self.registry(z)[18:26], b'HOME\0\0\0\0')
+        self.assertEqual(self.registry(z)[14:22], b'HOME\0\0\0\0')
 
     def test_info_types(self):
         z = self.zoned()
@@ -259,11 +296,12 @@ class TestPublication(t.ViewCase):
         self.assertEqual((base, parent_addr), (0x2000, 0x6000))
         self.unchanged(z, lambda: self.fails(z, FREE, le16(s), EBUSY))
         parent = hardware(z)
+        parent_alias = a
         parent_views = (self.record(z, source_view), self.record(z, parent_view))
         for fault in (False, True):
             self.exec_child(z)
             self.plan(z, 1, (0x40 | 8 | 4, 0, 0, 0))
-            self.assertEqual(self.named(z, ACQUIRE), a)
+            a = self.named(z, ACQUIRE)
             self.assertEqual(self.named(z, ACQUIRE), a)
             v, addr, length = self.prepare(z, a, 0, 1, PAGE)
             self.assertEqual((addr, length), (0x8000, PAGE))
@@ -278,7 +316,7 @@ class TestPublication(t.ViewCase):
             self.named(z, ACQUIRE)
             self.named(z, ACQUIRE)
             self.exit(z, 0)
-            self.assertEqual(self.registry(z)[8:11], bytes([1, 1, 0]))
+            self.assertEqual(self.counts(z)[:3], bytes([1, 1, 0]))
             self.assertEqual(self.view(z, addr), page * PAGE)
             if fault:
                 z.pc = self.sym('p_ret')
@@ -295,9 +333,9 @@ class TestPublication(t.ViewCase):
             self.assertEqual((self.record(z, source_view), self.record(z, parent_view)), parent_views)
             self.assertEqual(self.get(z, parent_addr + 19, 4), b'live')
             self.assertEqual(self.native(z, parent_addr + 49, page), 0x57)
-            self.assertEqual(self.registry(z)[8:11], bytes([1, 0, 0]))
+            self.assertEqual(self.counts(z)[:3], bytes([1, 0, 0]))
         self.shows(z, CLOSE, parent_view, (11,))
-        self.free(z, a)
+        self.free(z, parent_alias)
         self.shows(z, CLOSE, source_view, (9,))
         self.free(z, s)
         self.assertEqual(self.owners(z), old)
@@ -311,13 +349,13 @@ class TestPublication(t.ViewCase):
         self.exec_child(z)
         a = self.named(z, ACQUIRE)
         self.assertEqual(self.manager(z, 7, 0), 0)
-        self.assertEqual(self.registry(z)[8:10], bytes([0, 1]))
-        self.assertEqual(self.registry(z)[16], 0)
-        self.assertEqual(self.owners(z)[page - 128], 32 + (a >> 4))
+        self.assertEqual(self.counts(z)[:2], bytes([0, 1]))
+        self.assertEqual(self.registry(z)[10:12], bytes(2))
+        self.assertEqual(self.owners(z)[page - 128], 64)
         self.named(z, ACQUIRE, error=ENOENT)
         for i in range(15):
             replacement = self.source(z, 198)
-            self.assertEqual(replacement >> 4, s >> 4)
+            self.assertEqual(replacement >> 4, 1)  # slot 0 is the surviving local acquisition
             self.named(z, PUBLISH, replacement)
             new = self.named(z, ACQUIRE)
             self.assertNotEqual(new, a)
@@ -327,16 +365,52 @@ class TestPublication(t.ViewCase):
             self.free(z, replacement)
         before = self.free_pages(z)
         self.free(z, a)
-        self.assertEqual(self.free_pages(z), before + 1)
+        self.assertEqual(self.free_pages(z), before + 2)  # payload and last table page
         self.assertEqual(self.owners(z)[page - 128], 0)
         self.unchanged(z, lambda: self.fails(z, FREE, le16(a), EINVAL))
+
+    def test_zero_total_refuses_orphaned_counts_and_links(self):
+        z = self.zoned()
+        source = self.source(z)
+        self.named(z, PUBLISH, source)
+        # Both halves of another process's acquisition must be absent,
+        # including the last slot of the last process page.
+        def refuse(action):
+            for at in (self.slot(z, 31) + 83, kphys(self.sym('_shm_links')) + 31 * 16):
+                self.assertEqual(z.phys[at], 0)
+                z.phys[at] = 1
+                self.unchanged(z, action)
+                z.phys[at] = 0
+        refuse(lambda: self.named(z, WITHDRAW, source, error=EINVAL))
+        refuse(lambda: self.fails(z, FREE, le16(source), EINVAL))
+        acquired = self.named(z, ACQUIRE)
+        self.named(z, WITHDRAW, source)
+        refuse(lambda: self.fails(z, FREE, le16(acquired), EINVAL))
+        self.free(z, source)
+        refuse(lambda: self.fails(z, FREE, le16(acquired), EINVAL))
+        self.free(z, acquired)
+        self.vacant(z)
+
+    def test_epoch_does_not_publish_a_segment(self):
+        z = self.zoned()
+        source = self.source(z)
+        self.named(z, PUBLISH, source)
+        acquired = self.named(z, ACQUIRE)
+        self.assertEqual([self.row(z, h)[24] for h in (source, acquired)], [1, 1])
+        sentinel = b'S' * t.SEG_INFO_SIZE
+        self.put(z, 0x700, sentinel)
+        self.fails(z, t.SEG_INFO, bytes([1, 0]) + le16(0x700), EINVAL)
+        self.assertEqual(self.get(z, 0x700, len(sentinel)), sentinel)
+        self.free(z, source)
+        self.fails(z, t.SEG_INFO, bytes([1, 0]) + le16(0x700), EINVAL)
+        self.free(z, acquired)
 
     def test_checked_custody_refusals(self):
         z = self.zoned()
         s = self.source(z)
         page = self.page(z, s)
         owner = kphys(self.sym('_kos_page_owner')) + page - 128
-        rows = kphys(self.sym('_xmem_table'))
+        rows = self.object_base(z, 0)
         slot = kphys(self.sym('_shm_names'))
 
         def corrupt(at, action, value=None):
@@ -346,7 +420,7 @@ class TestPublication(t.ViewCase):
             z.phys[at] = old
 
         before = self.free_pages(z)
-        corrupt(slot + 14, lambda: self.named(z, PUBLISH, s, error=EINVAL))
+        corrupt(self.slot(z, 31) + 83, lambda: self.named(z, PUBLISH, s, error=EINVAL))
         corrupt(owner, lambda: self.named(z, PUBLISH, s, error=EINVAL))
         self.named(z, PUBLISH, s)
         corrupt(owner, lambda: self.named(z, WITHDRAW, s, error=EINVAL))
@@ -359,12 +433,12 @@ class TestPublication(t.ViewCase):
         self.prepare(z, a, 0, 1, PAGE)
         self.prepare(z, s, 0, 1, PAGE)
         x, y = rows + 26 * (s >> 4), rows + 26 * (a >> 4)
-        for at in (slot + 15, slot + 16, slot + 17, x, x + 1, x + 2, x + 3, x + 4, x + 5,
+        for at in (slot + 8, slot + 9, slot + 10, slot + 11, slot + 12, x, x + 1, x + 2, x + 3, x + 4, x + 5,
                    x + 7, x + 8, x + 24, x + 25, y, y + 1, y + 2, y + 3, y + 4, y + 5,
-                   y + 7, y + 8, y + 9, y + 24, y + 25, owner):
+                   y + 7, y + 8, kphys(self.sym("_shm_links")), y + 24, y + 25, owner):
             with self.subTest(at=at):
                 corrupt(at, lambda: self.named(z, WITHDRAW, s, error=EINVAL))
-        corrupt(y + 1, lambda: self.fails(z, FREE, le16(a), EINVAL), 0)
+        corrupt(y + 1, lambda: self.fails(z, FREE, le16(a), EINVAL), 1)
         corrupt(x + 25, lambda: self.fails(z, FREE, le16(s), EINVAL), 0)
         corrupt(x, lambda: self.fails(z, FREE, le16(s), EINVAL), 1)
         corrupt(owner, lambda: self.fails(z, FREE, le16(a), EINVAL))
@@ -377,52 +451,53 @@ class TestPublication(t.ViewCase):
         # A nonfinal release also checks custody before its count store.
         self.assertEqual(self.named(z, ACQUIRE), a)
         corrupt(owner, lambda: self.fails(z, FREE, le16(a), EINVAL))
-        links = (x + 8, rows + 26 * (a >> 4) + 8, slot + 17)
+        links = (x + 8, rows + 26 * (a >> 4) + 8, slot + 8)
         for at in links:  # Consistent links to a page outside SRAM.
             z.phys[at] = 127
         self.unchanged(z, lambda: self.fails(z, FREE, le16(a), EINVAL))
         for at in links:
             z.phys[at] = page
-        self.assertEqual(self.registry(z)[8], 2)
+        self.assertEqual(self.counts(z)[0], 2)
         self.free(z, a)
-        self.assertEqual(self.registry(z)[8], 1)
+        self.assertEqual(self.counts(z)[0], 1)
         self.free(z, s)
         self.prepare(z, a, 0, 1, PAGE)
         corrupt(owner, lambda: self.fails(z, FREE, le16(a), EINVAL))
         self.free(z, a)
-        self.assertEqual((z.phys[owner], self.free_pages(z)), (0, before + 1))
+        self.assertEqual((z.phys[owner], self.free_pages(z)), (0, before + 2))
 
     def test_slots_rows_counts_views_and_last_compact_link(self):
         z = self.zoned()
         old = self.owners(z)
-        handles = [self.source(z) for _ in range(9)]
-        for i, s in enumerate(handles[:8]):
+        handles = [self.source(z) for _ in range(17)]
+        for i, s in enumerate(handles[:16]):
             self.named(z, PUBLISH, s, bytes([65 + i]))
         a = self.named(z, ACQUIRE, name=b'A')
         self.named(z, WITHDRAW, handles[0], b'A')
-        self.unchanged(z, lambda: self.named(z, PUBLISH, handles[8], b'I', ENOSPC))
-        self.unchanged(z, lambda: self.named(z, PUBLISH, handles[8], b'B', EEXIST))
-        self.named(z, ACQUIRE, name=b'I', error=ENOENT)
+        self.unchanged(z, lambda: self.named(z, PUBLISH, handles[16], b'Q', ENOSPC))
+        self.unchanged(z, lambda: self.named(z, PUBLISH, handles[16], b'B', EEXIST))
+        self.named(z, ACQUIRE, name=b'Q', error=ENOENT)
         self.free(z, a)
-        self.named(z, PUBLISH, handles[8], b'I')
+        self.named(z, PUBLISH, handles[16], b'Q')
         for h in handles:
             self.free(z, h)
         self.assertEqual(self.owners(z), old)
 
         s = self.source(z)
         fillers = [self.alloc(z, 1) for _ in range(31)]
-        self.unchanged(z, lambda: self.named(z, PUBLISH, s, error=ENOSPC))
+        # Publication needs no local alias. Failure to acquire one is atomic.
+        self.named(z, PUBLISH, s)
+        self.unchanged(z, lambda: self.named(z, ACQUIRE, error=ENOSPC))
         self.free(z, fillers.pop())
         for _ in range(5):
             self.free(z, self.alloc(z, 1))
-        self.named(z, PUBLISH, s)
-        self.assertEqual(self.registry(z)[15], 255)
         a = self.named(z, ACQUIRE)
+        self.assertEqual(self.kbytes(z, "_shm_links", 1), b"\xff")
         self.assertEqual(a, 0x1f7)
         for _ in range(254):
             self.assertEqual(self.named(z, ACQUIRE), a)
         self.unchanged(z, lambda: self.named(z, ACQUIRE, error=ENOSPC))
-        self.assertEqual(self.registry(z)[8], 255)
+        self.assertEqual(self.counts(z)[0], 255)
         for _ in range(16):
             self.prepare(z, a, 0, 1, 1)
         self.unchanged(z, lambda: self.fails(z, PREPARE, self.prepare_block(a, 0, 1, 1), ENOSPC))
@@ -478,19 +553,92 @@ class TestPublication(t.ViewCase):
             self.unchanged(z, lambda: self.named(z, op, h, error=EBUSY))
         self.event_return(z, ('p_idle',))
         self.exit(z, 0)
-        self.assertFalse(any(self.registry(z)[8:]))
+        self.vacant(z)
 
     def contained(self, z):
         """The fixture's panic entry is reached with child slot 1 still reserved."""
         self.assertEqual((z.pc, z.mapper.physical(z.pc)),
                          (self.sym('_panic'), kphys(self.sym('_panic'))))
-        self.assertNotEqual(self.kbytes(z, '_process_table', 1, t.PROCESS_SIZE)[0], 0)
+        self.assertNotEqual(self.states(z)[1], 0)
         self.assertEqual(z.mapper.dat_bank, 0)
         message = b'process could not release mapped state\0'
         self.assertEqual(bytes(z.rd(z.hl + i) for i in range(len(message))), message)
 
+    def test_closed_view_invalidated_before_backing_return(self):
+        for kind in ('private', 'source', 'orphan'):
+            with self.subTest(kind=kind):
+                z = self.zoned()
+                h = self.source(z)
+                if kind != 'private':
+                    self.named(z, PUBLISH, h)
+                    if kind == 'orphan':
+                        acquired = self.named(z, ACQUIRE)
+                        self.free(z, h)
+                        h = acquired
+                view, _, _ = self.prepare(z, h, 0, 1, PAGE)
+                at = self.view_base(z) + 12 * (view >> 3)
+                self.assertEqual(z.phys[at] & 7, view & 7)
+                before = self.owners(z)
+                stop = '_kos_pages_free' if kind == 'private' else '_kos_pages_exchange'
+                self.call(z, FREE, le16(h), stops=(stop,))
+                self.assertEqual(self.owners(z), before)
+                self.assertEqual(z.phys[at] & 7, 0)
+                self.run_to(z, ('p_return',))
+                self.assertFalse(z.f & 1)
+                self.refused(z, OPEN, view, EINVAL)
+
+    def test_reclaim_requires_reciprocal_table_occupancy(self):
+        for kind in ('private', 'source', 'orphan', 'exit'):
+            with self.subTest(kind=kind):
+                z = self.zoned()
+                parent = self.source(z)
+                self.exec_child(z)
+                h = self.source(z)
+                if kind != 'private':
+                    self.named(z, PUBLISH, h)
+                    if kind in ('orphan', 'exit'):
+                        acquired = self.named(z, ACQUIRE)
+                        if kind == 'orphan':
+                            self.free(z, h)
+                            h = acquired
+                self.plan(z, 1)
+                view, _, _ = self.prepare(z, h, 0, 1, PAGE)
+                if kind == 'exit':
+                    self.shows(z, OPEN, view, (9,))
+                    # Include an activation in the retirement census.
+                    at = self.view_base(z) + 192
+                    z.phys[at:at+3] = bytes([1, view, 0])
+                page, slot = self.field(z, 0, 253, 2)
+                self.assertEqual(self.field(z, 1, 253, 1)[0], page)
+                reverse = kphys(self.sym('_private_objects')) + 1 + slot
+                self.assertEqual(z.phys[reverse], 1)
+                z.phys[reverse] = 0
+                payload = self.page(z, h) * PAGE
+                initial = bytes(z.phys[payload:payload+PAGE])
+                if kind == 'exit':
+                    def manager_state():
+                        at = self.view_base(z, 1)
+                        return (self.registry(z), self.object_snapshot(z), self.owners(z),
+                                bytes(z.phys[at:at+256]), self.field(z, 1, 37, 8),
+                                self.field(z, 1, 83, 16))
+                    held = manager_state()
+                    self.call(z, EXIT, bytes(2),
+                              stops=('_panic', '_kos_pages_release', 'p_return', 'p_idle'))
+                    self.contained(z)
+                    self.assertEqual(held, manager_state())
+                    self.assertEqual(initial, bytes(z.phys[payload:payload+PAGE]))
+                    continue
+                self.unchanged(z, lambda: self.fails(z, FREE, le16(h), EINVAL))
+                self.assertEqual(initial, bytes(z.phys[payload:payload+PAGE]))
+                z.phys[reverse] = 1
+                self.free(z, h)
+                self.exit(z, 0)
+                self.assertEqual(self.read(z, parent, 0, 0x8000, PAGE), t.pattern(23, PAGE))
+                self.free(z, parent)
+                self.assertEqual(self.owners(z)[page-128], 0)
+
     def test_exit_stops_on_damaged_links(self):
-        rows, slot = kphys(self.sym('_xmem_table')), kphys(self.sym('_shm_names'))
+        slot = kphys(self.sym('_shm_names'))
         for damage in ('alias', 'source', 'backlink', 'vacated'):
             with self.subTest(damage=damage):
                 z = self.zoned()
@@ -498,17 +646,18 @@ class TestPublication(t.ViewCase):
                 s = self.source(z)
                 self.named(z, PUBLISH, s)
                 self.named(z, ACQUIRE)
+                rows = self.object_base(z, 1)
                 if damage == 'vacated':
                     # The slot looks free while its source row is still bound.
-                    z.phys[slot + 15] = z.phys[slot + 17] = 0
+                    z.phys[slot + 8] = z.phys[slot + 10] = 0
                 else:
-                    z.phys[{'alias': slot + 15, 'source': slot + 16,
+                    z.phys[{'alias': kphys(self.sym('_shm_links')) + 16, 'source': slot + 11,
                             'backlink': rows + 26 * (s >> 4) + 25}[damage]] ^= 1
-                held = (self.registry(z), self.kbytes(z, '_xmem_table', 32 * 26), self.owners(z))
+                held = (self.registry(z), self.object_snapshot(z), self.owners(z))
                 self.call(z, EXIT, bytes(2),
                           stops=('_panic', '_kos_pages_release', 'p_return', 'p_idle'))
                 self.contained(z)
-                self.assertEqual(held, (self.registry(z), self.kbytes(z, '_xmem_table', 32 * 26),
+                self.assertEqual(held, (self.registry(z), self.object_snapshot(z),
                                         self.owners(z)))
 
     def test_open_view_survives_publisher_loss(self):
@@ -525,26 +674,27 @@ class TestPublication(t.ViewCase):
         self.assertEqual(self.manager(z, 7, 0), 0)
         self.assertEqual((hardware(z), self.view(z, addr)), (mapped, page * PAGE))
         self.assertEqual(self.get(z, addr, 64), t.pattern(23, 64))
-        self.assertEqual(self.owners(z)[page - 128], 32 + (a >> 4))
+        self.assertEqual(self.owners(z)[page - 128], 64)
         self.unchanged(z, lambda: self.fails(z, FREE, le16(a), EBUSY))
         self.shows(z, CLOSE, v, (12,))
         before = self.free_pages(z)
         self.free(z, a)
-        self.assertEqual((self.free_pages(z), self.registry(z)), (before + 1, bytes(144)))
+        self.assertEqual(self.free_pages(z), before + 2)
+        self.vacant(z)
         self.refused(z, OPEN, v, EINVAL)
 
     def test_every_slot_is_searched(self):
         z = self.zoned()
         slot = kphys(self.sym('_shm_names'))
-        keys = [b'PREFIX_' + bytes([65 + i]) for i in range(6)] + [b'PREFIX_', b'P']
+        keys = [b'PREFIX_' + bytes([65 + i]) for i in range(14)] + [b'PREFIX_', b'P']
         sources = [self.source(z) for _ in keys]
         for i, (s, key) in enumerate(zip(sources, keys)):
             self.named(z, PUBLISH, s, key)
-            self.assertEqual(self.registry(z)[18 * i:18 * i + 8], key.ljust(8, b'\0'))
+            self.assertEqual(self.registry(z)[14 * i:14 * i + 8], key.ljust(8, b'\0'))
         for i, (s, key) in enumerate(zip(sources, keys)):
             a = self.named(z, ACQUIRE, name=key)
             self.assertEqual(self.page(z, a), self.page(z, s))
-            self.assertEqual(self.registry(z)[8::18], bytes(j == i for j in range(8)))
+            self.assertEqual(self.field(z, 0, 83, 16), bytes(j == i for j in range(16)))
             self.unchanged(z, lambda: self.named(z, PUBLISH, s, key, EEXIST))
             self.free(z, a)
         for key in (b'PREFIX_Z', b'PREFIX', b'Q'):
@@ -553,18 +703,18 @@ class TestPublication(t.ViewCase):
             self.named(z, WITHDRAW, sources[i], keys[i])
         # Slot 2 is the first vacancy. Residue there refuses any search that
         # passes it, while a match in an earlier slot is still found.
-        for at in (0, 16, 17):
-            z.phys[slot + 36 + at] = 1
+        for at in (0, 10, 11, 12):
+            z.phys[slot + 28 + at] = 1
             for op, s, key in ((PUBLISH, sources[2], b'NEW'), (ACQUIRE, 0, b'P'), (ACQUIRE, 0, b'Q')):
                 self.unchanged(z, lambda: self.named(z, op, s, key, EINVAL))
             self.free(z, self.named(z, ACQUIRE, name=keys[1]))
-            z.phys[slot + 36 + at] = 0
+            z.phys[slot + 28 + at] = 0
         self.named(z, PUBLISH, sources[5], keys[5])
         self.named(z, PUBLISH, sources[2], keys[2])
-        self.assertEqual((self.registry(z)[36:44], self.registry(z)[90:98]), (keys[5], keys[2]))
+        self.assertEqual((self.registry(z)[28:36], self.registry(z)[70:78]), (keys[5], keys[2]))
         for s in sources:
             self.free(z, s)
-        self.assertEqual(self.registry(z), bytes(144))
+        self.vacant(z)
 
     def test_terminal_failure_before_sweep_and_reuse(self):
         for rollback in (False, True):
@@ -580,11 +730,11 @@ class TestPublication(t.ViewCase):
                         self.free(z, s)
                     if not rollback and orphan:
                         self.exec_child(z)
-                    page = self.registry(z)[17]
+                    page = self.registry(z)[8]
                     # An unrelated orphan damaged to the departing PID's tag
                     # would be swept by an unchecked cleanup path.
                     z.phys[kphys(self.sym('_kos_page_owner')) + page - 128] = 2
-                    held = (self.registry(z), self.kbytes(z, '_xmem_table', 32 * 26))
+                    held = (self.registry(z), self.object_snapshot(z))
                     stops = ('_panic', '_kos_pages_release', 'p_return', 'p_idle')
                     if rollback:
                         z.phys[kphys(self.sym('_process_test_cwd_fail'))] = 1
@@ -596,7 +746,7 @@ class TestPublication(t.ViewCase):
                         self.call(z, EXIT, bytes(2), stops=stops)
                     self.contained(z)
                     self.assertEqual(self.owners(z)[page - 128], 2)
-                    self.assertEqual(held, (self.registry(z), self.kbytes(z, '_xmem_table', 32 * 26)))
+                    self.assertEqual(held, (self.registry(z), self.object_snapshot(z)))
 
     def test_alias_row_reused_as_private(self):
         z = self.zoned()
@@ -629,14 +779,14 @@ class TestPublication(t.ViewCase):
         regions = {
             name: (base + addr(name), base + addr(end))
             for name, end in (
-                ('shm_find', 'shm_count'),
-                ('shm_views', 'shm_valid'),
-                ('shm_valid', 'shm_count'),
-                ('shm_count', 'shm_change'),
+                ('shm_source', 'shm_local'),
+                ('shm_local', 'shm_drained'),
+                ('shm_drained', 'local_views_drop'),
+                ('local_views_drop', 'shm_change'),
                 ('shm_change', 'shm_key'),
                 ('shm_key', 'kos_shm_named'),
-                ('kos_shm_named', 'shm_release'),
-                ('shm_release', 'kos_xmem_free'),
+                ('kos_shm_named', 'kos_xmem_free'),
+                ('kos_xmem_free', 'xmem_transfer'),
             )
         }
         regions['exchange'] = (self.sym('_kos_pages_exchange'), self.sym('_kos_pages_free'))
@@ -654,7 +804,10 @@ class TestPublication(t.ViewCase):
                 if z.mapper.dat_bank == 0 and at not in seen:
                     for name, (lo, hi) in regions.items():
                         if lo <= at < hi:
-                            self.assertEqual(z.mapper.physical(at), 0x80 * PAGE + at)
+                            bank = 0x80 if name == 'exchange' else 0x88
+                            if bank == 0x88 and z.mapper.entries[3] != 0x8b:
+                                continue  # policy pair at the same logical address
+                            self.assertEqual(z.mapper.physical(at), bank * PAGE + at)
                             if mode == 'irq' and not (z.iff1 and not z.ei_delay and z.im == 2):
                                 masked.add(at)
                                 break
@@ -725,7 +878,7 @@ class TestPublication(t.ViewCase):
                 finally:
                     self.run_to = orig_run_to
                 self.assertEqual(self.owners(z), old)
-                self.assertEqual(self.registry(z), bytes(144))
+                self.vacant(z)
                 if mode == 'nmi':
                     self.assertEqual(set(hits), set(regions))
                     self.assertGreater(hits['shm_key'], 0)
@@ -739,6 +892,17 @@ class TestSegmentReuse(t.LoaderCase):
     row = TestPublication.row
     takeover = TestPublication.takeover
 
+    def test_segment_survives_equal_publication_epoch(self):
+        z = self.boot()
+        self.load(z, 'zones.exe')
+        before = self.seg_info(z, 1)
+        source = self.alloc(z, PAGE)
+        self.named(z, PUBLISH, source)
+        acquired = self.named(z, ACQUIRE)
+        self.assertEqual(self.row(z, acquired)[24], 1)
+        self.assertEqual(self.seg_info(z, 1), before)
+        self.exit(z, 0)
+
     def test_nonzero_zone_segment_reused_as_runtime(self):
         z = self.boot()
         self.load(z, 'zones.exe')
@@ -748,7 +912,10 @@ class TestSegmentReuse(t.LoaderCase):
         self.named(z, PUBLISH, h, error=EINVAL)
         self.takeover(z, h, self.alloc(z, 7, UNITS), True)
         self.exit(z, 0)
-        for _ in range(h >> 4):
+        self.install(z, b"")
+        self.exec_child(z)
+        self.assertEqual(self.running(z), 1)
+        for _ in range((h >> 4) + 1):
             private = self.alloc(z, PAGE)
             self.assertEqual(self.row(z, private)[25], 0)
         self.assertEqual(private >> 4, h >> 4)
@@ -764,7 +931,7 @@ def setUpModule():
     image = Path(t.IMAGE)
     syms = t.z80sim.read_symbols(t.MAP)
     rom = image.read_bytes()
-    linked = parse_ihx(image.with_suffix('.ihx').read_text())
+    linked = parse_ihx(image.with_suffix('.ihx').read_text(), top=len(rom))
     if len(rom) != 524288 or any(rom[at] != b for at, b in linked.items()):
         raise AssertionError('process_test.bin differs from the linked process fixture')
     for name in ('_kos_shm_named', '_kos_xmem_system_manage', '_kos_xmem_dispatch',

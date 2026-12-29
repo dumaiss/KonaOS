@@ -1,4 +1,4 @@
-/* KonaOS EXE v2 container: format 4, ABI 4, board 1.
+/* KonaOS EXE v2 container: format 4, ABI 6, board 1.
  *
  * Packed little-endian 40-byte header, primary payload, segment table,
  * then segment payloads. Header offsets:
@@ -42,12 +42,12 @@
 
 /* container version and header size. */
 #define EXE_FORMAT_VERSION 4u
-#define EXE_ABI_VERSION    4u
+#define EXE_ABI_VERSION    6u
 #define EXE_HEADER_SIZE    40u
 
 #define EXE_LOAD_BASE   0x0100u /* logical load address           */
 #define EXE_STACK_TOP   0xE000u /* initial SP; stack grows down   */
-#define EXE_MIN_STACK_SIZE 0x0002u
+#define EXE_MIN_STACK_SIZE 0x000Au /* trap, initial IRQ and NMI */
 
 /* Zones (header offset 20h, only; architecture 2.7.6): up to four
  * named runs of consecutive logical pages 1..6 of the program's own
@@ -98,7 +98,7 @@
 #define EXE_MAX_SEGMENT_PAGES  128u
 
 /**
- * Forty-byte immutable format4/ABI3/board1 little-endian on-disk header. File
+ * Forty-byte immutable format4/ABI6/board1 little-endian on-disk header. File
  * owns metadata; validated primary geometry,zones,stack and segment pages
  * guide later loader allocations. Header describes file bytes, not allocated
  * objects or active mappings. SDCC layout is packed without inserted
@@ -258,11 +258,11 @@ _Static_assert(__builtin_offsetof(struct exe_segment, image_size) == 0x02 &&
  */
 #define EXE_EXEC_ERR_ENTRY     (-0x3A) /* entry outside the image (Mapping: or in a zone) */
 /**
- * Internal negative executable-loader rejection: stack_size < 2 (Mapping: or
+ * Internal negative executable-loader rejection: stack_size < 10 (Mapping: or
  * stack_top > E000h). Exact value is shared with host packer; not the carry/A
  * errno namespace.
  */
-#define EXE_EXEC_ERR_STACK     (-0x3B) /* stack_size < 2 (Mapping: or stack_top > E000h) */
+#define EXE_EXEC_ERR_STACK     (-0x3B) /* stack_size < 10 (Mapping: or stack_top > E000h) */
 /**
  * Internal negative executable-loader rejection: image reaches E000h (Mapping: the
  * stack base). Exact value is shared with host packer; not the carry/A
@@ -326,7 +326,7 @@ struct exe_geometry {
 
 /**
  * Require readable header and writable geometry; validate current
- * format4/ABI3/board1, exact file size, primary/stack/zone/table geometry
+ * format4/ABI6/board1, exact file size, primary/stack/zone/table geometry
  * before allocation. Return0 or exact EXE_EXEC_ERR_*; out is written only
  * after checks. No global state or allocation. Caller supplies full
  * host/target-compatible record.

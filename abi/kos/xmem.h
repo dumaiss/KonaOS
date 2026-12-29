@@ -1,5 +1,11 @@
 /**
- * object/view/personality ABI. Runtime objects own rounded8KiB physical
+ * Every object, view and activation number resolves in the caller's table.
+ * Equal numbers in different processes convey no access to each other.
+ * Objects use (index << 4) | generation for 32 slots. Views use
+ * (index << 3) | generation for 16 slots. The 16 activation cookies
+ * additionally set bit 7. Generations run from 1 through 7.
+ *
+ * Object/view/personality ABI. Runtime objects own rounded8KiB physical
  * pages; requested logical size and allocated capacity differ.24-bit offsets
  * resolve object pages; buffer identity follows CURRENT caller DAT mapping,
  * including open DATA views/CODE activations. Prepared view metadata is
@@ -77,7 +83,7 @@ struct kos_xmem_alloc_args {
 };
 
 /**
- * Two-byte runtime-object release request. Invalid/stale/foreign/SEGMENT gives
+ * Two-byte runtime-object release request. Invalid/stale/SEGMENT gives
  * EINVAL; any open referring view gives EBUSY before invalidation/free,
  * preserving ownership. Closed descriptors invalidate on success. SDCC
  * layout is packed without inserted field padding; multibyte fields are
@@ -145,13 +151,15 @@ struct kos_xmem_info_args {
  * first, because every byte becomes visible to every process that opens the
  * name. KOS_EEXIST: the name is in use. KOS_EBUSY: the object already has a
  * publication, or a withdrawn one still has acquisitions. KOS_ENOSPC: all
- * eight name slots or all 32 object rows are in use. A publication occupies
- * one slot and one row beside the source's own.
+ * 16 publication slots are in use. The source retains its local row.
  *
  * OPEN acquires the named page and returns a positive handle of type
- * KOS_XMEM_TYPE_SHARED. It belongs to the calling process, which repeats
- * OPEN for further counted acquisitions (KOS_ENOSPC after 255) and calls
- * XMEM_FREE once for each. The holder can read and write the page. There is
+ * KOS_XMEM_TYPE_SHARED. The handle is process-local. Repeated OPEN
+ * returns the same live handle until its last acquisition is released.
+ * KOS_ENOSPC after 255 acquisitions or if the first OPEN cannot obtain
+ * a local object slot and storage. Each successful OPEN requires one
+ * successful XMEM_FREE. A refusal, including KOS_EBUSY, retains ownership.
+ * Discard the handle after final release. The holder can read and write the page. There is
  * no permission or concurrency control. KOS_ENOENT: no such name.
  *
  * WITHDRAW removes the name from `source` and returns 0. KOS_ENOENT: no
@@ -224,7 +232,7 @@ struct kos_view_release_args {
  * H = the operation, L = the view id.  Returns carry clear and HL = 0, or
  * carry set, nothing changed and A = KOS_EBUSY (OPEN of an open view;
  * CLOSE of a view that is not its zone's last opened one) or KOS_EINVAL
- * (a dead, stale or foreign id, another H, CLOSE of a view that is not
+ * (a dead or stale local id, another H, CLOSE of a view that is not
  * open, or inside an event handler of a view opened outside it).  A
  * zone's views stack: CLOSE shows the view opened before it again, or
  * the program's own pages.  REPLACE (L = the view to show, E = the open
@@ -241,9 +249,9 @@ struct kos_view_release_args {
  * (80h | slot << 3 | generation, never a view id); LEAVE (L = a cookie)
  * ends the zone's last activation and shows the one below it, or the
  * zone's own pages.  Every ENTER is its own activation, also of a view
- * already on top.  ENTER refuses a dead, stale, foreign or DATA view
+ * already on top.  ENTER refuses a dead, stale or DATA view
  * (KOS_EINVAL), any ENTER inside an event handler (KOS_EBUSY) and a full
- * activation pool (KOS_ENOSPC); LEAVE refuses a dead, stale or foreign
+ * activation pool (KOS_ENOSPC); LEAVE refuses a dead or stale
  * cookie or a view id (KOS_EINVAL), a cookie that is not its zone's last
  * activation and any LEAVE inside an event handler (KOS_EBUSY).
  *

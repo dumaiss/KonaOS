@@ -15,7 +15,7 @@
  *     reaches the publishing endpoint with the bound object and the
  *     caller's own identity;
  *   * the channel matrix: released, stale, rebound, out-of-range and
- *     exclusive handles, all 24 rows in use (KOS_EMFILE), an exclusive
+ *     exclusive handles, all 16 local rows in use (KOS_EMFILE), an exclusive
  *     bind refused by the full table before any ACQUIRE or RELEASE, and
  *     the RELEASE the endpoint receives when an exclusive channel or the
  *     last channel naming an object goes;
@@ -56,8 +56,6 @@
 
 #include "ns_test.h"
 #include "ns_client.h"
-
-#define NS_ROWS 24u
 
 /* The NS_OP argument block: the 16 bytes this program's layout leaves
  * free below its SDK data (LOWBASE=0x0110), inside the argument window. */
@@ -226,9 +224,10 @@ static void test_matrix(void)
 	int rebound;
 	unsigned char old;
 
-	/* Out of range: tag 00h is never issued, rows 24-31 do not exist. */
+	/* Out of range: tag 00h is never issued, rows 16-31 do not exist. */
 	check("call-zero", ns_simple(0u, NS_OP_WHOAMI, 0u) == -KOS_EINVAL);
 	check("call-row-31", ns_simple(0x3Fu, NS_OP_WHOAMI, 0u) == -KOS_EINVAL);
+	check("call-row-16", ns_simple(0x30u, NS_OP_WHOAMI, 0u) == -KOS_EINVAL);
 	check("call-row-24", ns_simple(0x38u, NS_OP_WHOAMI, 0u) == -KOS_EINVAL);
 	check("unbind-zero", unbind(0u) == -KOS_EINVAL);
 
@@ -239,12 +238,13 @@ static void test_matrix(void)
 	check("released-call", ns_simple((unsigned char)video, NS_OP_WHOAMI, 0u) == -KOS_EINVAL);
 	check("released-unbind-again", unbind((unsigned char)video) == -KOS_EINVAL);
 
-	/* Every row: the two standard channels plus 22 binds, then EMFILE. */
+	/* Every row: the two standard channels plus 14 binds, then EMFILE. */
 	for (index = 0u; index < NS_ROWS; ++index) {
 		result = ns_bind("/dev/input/keyboard", 0u);
 		if (result < 0) {
 			break;
 		}
+		check("table-local-tag", NS_HANDLE_OK(result));
 		handles[count++] = (unsigned char)result;
 	}
 	check("table-fills", count == NS_ROWS - 2u);

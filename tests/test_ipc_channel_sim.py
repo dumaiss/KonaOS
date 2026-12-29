@@ -54,7 +54,7 @@ RESULTS = os.path.join(BUILD, "ipc_channel_results.json")
 
 PAGE = 0x2000
 # Link page (address >> 13) -> physical page (channel_test.asm header).
-LOAD = {0x00: 0x80, 0x01: 0x81, 0x02: 0x82, 0x07: 0xFF,
+LOAD = {0x05: 0x85, 0x00: 0x80, 0x01: 0x81, 0x02: 0x82, 0x07: 0xFF,
         0x0B: 0xBE, 0x0C: 0xBF, 0x13: 0xBC, 0x14: 0xBD, 0x1B: 0x93}
 SYSTEM = [0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0xFF]
 WORKING = [0x90, 0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0xFF]
@@ -78,6 +78,7 @@ EINVAL, ENODEV, EBUSY, ENOSPC = (ERRNO[k] for k in ("EINVAL", "ENODEV", "EBUSY",
 IN, OUT, FWD = 0x4000, 0x8000, 0x2000
 FREE = 0xFF
 PID, OTHER = 0, 0x40
+CHANNELS = 0xa09c + PID * 256
 LIMIT = 200000
 
 
@@ -146,6 +147,7 @@ class Machine:
         self.order_at, self.order_name = [a for a, _ in order], [k for _, k in order]
         self.run_to("_irq_arch_init", "ct_stop", sp=0x0000)
         self.wr8("_process_running_pid", PID)
+        z.wr(self.syms["sr_home"] + 2, SYSTEM[5])
         source = 2                                   # CTC2, irq_ctc2_stub
         self.wr16(self.syms["_irq_handler_entry"] + 2 * source, self.sym16("ct_irq_handler"))
         self.wr16(self.syms["_irq_handler_context"] + 2 * source, source)
@@ -161,8 +163,8 @@ class Machine:
             entry = self.sym16(label)
             self.write(self.syms["ipc_ep"] + 8 * ep, (*pair, d5, 0, entry & 255, entry >> 8, flags, 0))
         # A never-used row: tag = row (generation 0, never issued), owner FFh.
-        for row in range(24):
-            self.write(self.syms["ipc_chan"] + 4 * row, (row, FREE, 0, 0))
+        for row in range(16):
+            self.write(CHANNELS + 4 * row, (row, FREE, 0, 0))
         for ep in self.eps:
             self.bind(ep, ep, PID)
         self.bind(14, 1, OTHER)                      # another owner's row
@@ -197,14 +199,14 @@ class Machine:
 
     def bind(self, row, ep, owner):
         """Bind's channel rule: the next generation, 1-7, owner and endpoint."""
-        at = self.syms["ipc_chan"] + 4 * row
+        at = CHANNELS + 4 * row
         gen = (self.z.phys[self.phys(at)] >> 5) % 7 + 1
         self.write(at, ((gen << 5) | row, owner, ep, 0))
         return (gen << 5) | row
 
     def release(self, row):
         """Release's channel rule: owner FFh, the tag (generation) kept."""
-        self.write(self.syms["ipc_chan"] + 4 * row + 1, (FREE,))
+        self.write(CHANNELS + 4 * row + 1, (FREE,))
 
     def routine(self, pc):
         """The linked label at or below PC's physical address, in its page."""
@@ -390,7 +392,7 @@ class Machine:
                 z.phys[data5:data5 + 32] = bytes(32)
                 row = self.call("c.in32.%s.%s" % (where, rep), 2, op=1, ix=addr, iy=IN | 32,
                                 expect=("ok", 32))
-                figures["c." + where] = row        # the repeat: DATA5 already mapped
+                figures["c." + where] = row        # DATA5 restored at each user return
                 self.check(row["name"] + ":bytes", provider_bytes() == data)
         # An OUT buffer: the provider fills the caller's buffer.
         z.phys[data5:data5 + 32] = bytes(range(0x80, 0xA0))
@@ -419,12 +421,12 @@ class Machine:
         self.check("d.forward:bytes", provider_bytes() == bytes(range(32)))
         self.call("d.forward_in.32.repeat", 7, ix=0xA000, iy=IN | 32, expect=("ok", 32))
         # Refusals, each followed by a good call on the state it left.
-        self.bind(17, 1, PID)
-        self.release(17)                             # just released: tag kept
-        old = self.bind(18, 1, PID)
-        self.release(18)
-        new = self.bind(18, 1, OTHER)                # rebound by another owner
-        refusals = [("handle_00h_pid0", 0x00, {}, EINVAL), ("released_row", 0x31, {}, EINVAL),
+        self.bind(11, 1, PID)
+        self.release(11)                             # just released: tag kept
+        old = self.bind(12, 1, PID)
+        self.release(12)
+        new = self.bind(12, 1, OTHER)                # rebound by another owner
+        refusals = [("handle_00h_pid0", 0x00, {}, EINVAL), ("released_row", 0x2b, {}, EINVAL),
                     ("rebound_old_handle", old, {}, EINVAL),
                     ("rebound_new_handle_other_owner", new, {}, EINVAL),
                     ("absent_endpoint", 0x2F, {}, ENODEV), ("stale_generation", 0x41, {}, EINVAL),
@@ -542,7 +544,7 @@ def placement():
     RST 20h vector; the channel call's bytes by region."""
     syms, areas = read_symbols(MAP), map_areas(MAP)
     out = dict(tables={}, areas={k: dict(base=hex(b), size=s) for k, (b, s) in areas.items()})
-    order = ["ipc_ep", "ipc_chan", "ipc_desc", "ipc_owner", "ipc_tables_end"]
+    order = ["ipc_ep", "ipc_desc", "ipc_owner", "ipc_tables_end"]
     for name, end in zip(order, order[1:]):
         lo, hi = syms[name], syms[end] - 1
         out["tables"][name] = dict(base=hex(lo), size=hi - lo + 1, one_page=lo >> 8 == hi >> 8)
@@ -640,9 +642,9 @@ class TestIpcChannel(unittest.TestCase):
 
     def test_register_calls_and_transfers(self):
         self.assertEqual(self.failed("a.") + self.failed("b.") + self.failed("c.") + self.failed("d."), [])
-        self.assertEqual(self.figures["c.high"]["dat_writes"], 2)
-        self.assertEqual(self.figures["c.page0"]["dat_writes"], 2)
-        self.assertEqual(self.figures["c.page_boundary"]["dat_writes"], 4)
+        self.assertEqual(self.figures["c.high"]["dat_writes"], 4)
+        self.assertEqual(self.figures["c.page0"]["dat_writes"], 4)
+        self.assertEqual(self.figures["c.page_boundary"]["dat_writes"], 6)
 
     def test_refusals_and_forged_tokens(self):
         self.assertEqual(self.failed("refuse."), [])

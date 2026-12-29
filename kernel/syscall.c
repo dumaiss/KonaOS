@@ -79,7 +79,7 @@ uint8_t kos_user_copy_staging[KOS_SYSCALL_STAGE_SIZE];
  */
 uint8_t kos_syscall_copy_from_caller(uint16_t user_src, uint16_t length)
 {
-	kos_pages_copy(kos_caller_map(), user_src, (const uint8_t *)0,
+	kos_driver_copy(kos_caller_map(), user_src, (const uint8_t *)0,
 		       (uint16_t)kos_user_copy_staging, length);
 	return 0u;
 }
@@ -91,7 +91,7 @@ uint8_t kos_syscall_copy_from_caller(uint16_t user_src, uint16_t length)
  */
 uint8_t kos_syscall_copy_to_caller(uint16_t user_dst, uint16_t length)
 {
-	kos_pages_copy((const uint8_t *)0, (uint16_t)kos_user_copy_staging,
+	kos_driver_copy((const uint8_t *)0, (uint16_t)kos_user_copy_staging,
 		       kos_caller_map(), user_dst, length);
 	return 0u;
 }
@@ -206,9 +206,9 @@ static void syscall_getinfo(uint16_t block)
 	record[1] = (uint8_t)KOS_GETINFO_ABI;
 	record[2] = pid;
 	/*: the process's page-0 page (process.h). */
-	record[3] = process_table[pid].page0;
+	record[3] = process_home[0];
 	{
-		uint16_t flags = process_table[pid].flags;
+		uint16_t flags = PROCESS(pid).flags;
 
 		record[4] = (uint8_t)(flags & 0xFFu);
 		record[5] = (uint8_t)(flags >> 8);
@@ -263,7 +263,7 @@ static void syscall_reboot(void)
  *
  * Implementation walkthrough:
  * 1. Validate the optional tail before the loader can acquire pages.
- * 2. Stage extent coordinates only for EXEC_EXTENT, then return VFS status. Only the prepared
+ * 2. Stage extent coordinates only for a bounded START, then return VFS status. Only the prepared
  *    child description survives this call.
  */
 static int syscall_exec_prepare(uint16_t block, uint8_t pid,
@@ -290,26 +290,21 @@ static int syscall_exec_prepare(uint16_t block, uint8_t pid,
 	request.parent = pid;
 	request.args = args;
 	request.args_length = args_length;
-	request.bounded = kos_syscall_number == KOS_SYSCALL_EXEC_EXTENT;
+	request.bounded = (process_start_flags & KOS_START_EXTENT) != 0;
 	if (request.bounded) {
-		const struct kos_exec_extent_args *extent = (const struct kos_exec_extent_args *)block;
-
-		request.extent.base = extent->base;
-		request.extent.length = extent->length;
+		uint16_t extent = ((const struct kos_start_args *)block)->extent;
+		if (!kos_syscall_buffer_ok(extent, sizeof(request.extent))) return -KOS_EINVAL;
+		kos_driver_copy(kos_caller_map(), extent, 0,
+				(uint16_t)&request.extent, sizeof(request.extent));
 	}
 	return kos_vfs_invoke(KOS_VFS_POLICY_PREPARE_USER, (uint16_t)&request);
 }
 
 /**
- * Preflight caller block, VFS readiness, depth and continuation size. Translate
- * preparation refusals to the public errors and publish child status after
- * resuming the parent.
- *
  * Implementation walkthrough:
- * 1. Check the selected block size, then phase, depth and continuation before allocation.
- * 2. Prepare through a temporary frame and report any refusal.
- * 3. Launch after loader and VFS lifetimes end, then publish the child's
- *    status when its exit resumes this frame.
+ * 1. Validate the caller block, launch options and VFS readiness.
+ * 2. Reserve the complete child and translate preparation errors.
+ * 3. Publish a slot and return the identity in place for a later WAIT.
  */
 static void syscall_exec(uint16_t block)
 {
@@ -318,8 +313,7 @@ static void syscall_exec(uint16_t block)
 	int result;
 
 	/* Phase 1: Preflight without acquiring a child slot or pages. */
-	if (!block_ok(block, kos_syscall_number == KOS_SYSCALL_EXEC_EXTENT
-		      ? sizeof(struct kos_exec_extent_args) : sizeof(struct kos_exec_args))) {
+	if (!block_ok(block, sizeof(struct kos_start_args))) {
 		syscall_error(KOS_EINVAL);
 		return;
 	}
@@ -327,45 +321,33 @@ static void syscall_exec(uint16_t block)
 		syscall_error(KOS_EBUSY);
 		return;
 	}
-	/*
-	 * Depth and frame-size refusals allocate nothing.  The preflight
-	 * measures this handler's frame; the copy the launch gate takes is
-	 * deeper by KOS_EXEC_FRAME_SLACK at most (see process.h).
-	 */
-	if (process_active_count() >= KOS_EXEC_MAX_DEPTH) {
-		syscall_error(KOS_EBUSY);
-		return;
-	}
-	if (kos_process_continuation_size() >
-	    KOS_EXEC_FRAME_SAVE - KOS_EXEC_FRAME_SLACK) {
-		syscall_error(KOS_EBUSY);
+	process_start_flags = ((struct kos_start_args *)block)->flags;
+	if ((process_start_flags & ~KOS_START_EXTENT) >= 24u ||
+	    (process_start_flags & 3u) == 3u) {
+		syscall_error(KOS_EINVAL);
 		return;
 	}
 	/* Phase 2: Prepare and report any refusal after the helper returns. */
 	result = syscall_exec_prepare(block, pid, &child);
 	if (result != 0) {
-		/*
-		 * Malformed containers (EXE_EXEC_ERR_* <= -0x20) are EINVAL
-		 * - except two codes: a container that is well formed but
-		 * needs more than the machine has (no free memory for a
-		 * segment, no free slot) is KOS_ENOSPC, and one built for
-		 * another CPU board is KOS_EBOARD, as abi/kos/syscall.h
-		 * documents for SYS_EXEC.  Every other code is a
-		 * -KOS_E* passed through.
-		 */
-		syscall_error(result == EXE_EXEC_ERR_NOSPACE
-				      ? KOS_ENOSPC
-				      : (result == EXE_EXEC_ERR_BOARD
-						 ? KOS_EBOARD
-						 : (result <= -0x20
-							    ? KOS_EINVAL
-							    : (uint8_t)(uint16_t)(0u -
-								(uint16_t)result))));
+		/* Preserve admission errors that require different remedies.
+		 * Remaining structural defects share the invalid-argument code. */
+		if (result == EXE_EXEC_ERR_NOSPACE) syscall_error(KOS_ENOSPC);
+		else if (result == EXE_EXEC_ERR_BOARD) syscall_error(KOS_EBOARD);
+		else if (result == EXE_EXEC_ERR_ABI) syscall_error(KOS_EABI);
+		else syscall_error(result <= -0x20 ? KOS_EINVAL : (uint8_t)-result);
 		return;
 	}
-	/* Phase 3: Suspend with the preparation frame gone. */
-	process_launch(&child);
-	syscall_success(process_last_status);
+	/* Phase 3: Publish with the preparation frame gone. */
+	result = process_launch(&child);
+	if (result) syscall_error((uint8_t)-result);
+	else {
+		struct kos_wait_args *wait = (struct kos_wait_args *)block;
+		wait->id.slot = child.pid;
+		wait->id.generation = PROCESS(child.pid).generation;
+		wait->operation = KOS_WAIT_CHILD;
+		syscall_success(0);
+	}
 }
 
 /**
@@ -399,19 +381,23 @@ static void syscall_xmem(uint8_t number, uint16_t block)
  * 2. Route the object family and invoke the admitted XMEM manager.
  * 3. Dispatch remaining bodies, including the nonreturning transitions.
  */
-void kernel_syscall_dispatch(void)
+void kernel_syscall_body(void)
 {
 	uint8_t selector = kos_syscall_number;
 
 	/* Phase 1: The default for an unassigned selector is ENOSYS. */
 	syscall_error(KOS_ENOSYS);
+	if (selector == PROCESS_LOAD_STEP) {
+		process_load();
+		return;
+	}
 	if (selector > KOS_SYSCALL_VIEW_RELEASE) {
 		return;
 	}
 
 	/*
-	 * Object and namespace family (06h, 08h-0Bh, 13h, 15h): bind, unbind,
-	 * enumeration, directories, path operations and executable origin.
+	 * Object and namespace family (06h, 08h-0Bh, 13h): bind, unbind,
+	 * enumeration, directories and path operations. Services owns 15h.
 	 * 07h is unassigned (ENOSYS).
 	 */
 	/* Phase 2: Route the object family and admit the XMEM manager.
@@ -419,13 +405,11 @@ void kernel_syscall_dispatch(void)
 	if ((selector >= KOS_SYSCALL_BIND &&
 	     selector <= KOS_SYSCALL_GETCWD &&
 	     selector != KOS_SYSCALL_BIND + 1u) ||
-	    selector == KOS_SYSCALL_NS_OP || selector == KOS_SYSCALL_EXEC_ORIGIN) {
+	    selector == KOS_SYSCALL_NS_OP) {
 		int result = kos_vfs_invoke(selector, kos_syscall_args);
 
 		if (result < 0) {
 			syscall_error((uint8_t)-result);
-		} else if (selector == KOS_SYSCALL_EXEC_ORIGIN) {
-			syscall_success((uint16_t)result);
 		}
 		return;
 	}
@@ -456,8 +440,7 @@ void kernel_syscall_dispatch(void)
 	case KOS_SYSCALL_GETINFO:
 		syscall_getinfo(kos_syscall_args);
 		break;
-	case KOS_SYSCALL_EXEC:
-	case KOS_SYSCALL_EXEC_EXTENT:
+	case KOS_SYSCALL_START:
 		syscall_exec(kos_syscall_args);
 		break;
 	case KOS_SYSCALL_REBOOT:
@@ -466,6 +449,8 @@ void kernel_syscall_dispatch(void)
 	case KOS_SYSCALL_EVENT_RETURN:
 		kos_event_return();
 		break;
+	case KOS_SYSCALL_WAIT:
+	case KOS_SYSCALL_EXEC_ORIGIN:
 	case KOS_SYSCALL_PERSONALITY:
 	case KOS_SYSCALL_NOTIFY:
 	case KOS_SYSCALL_DIAG_MEM_READ:
@@ -478,8 +463,10 @@ void kernel_syscall_dispatch(void)
 	case KOS_SYSCALL_RT_INFO: {
 		int result = kos_service_invoke(selector, kos_syscall_args);
 
-		if (result != 0) {
+		if (result < 0) {
 			syscall_error((uint8_t)-result);
+		} else if (selector == KOS_SYSCALL_EXEC_ORIGIN) {
+			syscall_success((uint16_t)result);
 		}
 		break;
 	}

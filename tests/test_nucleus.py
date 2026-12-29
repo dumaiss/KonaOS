@@ -178,8 +178,12 @@ class TestBoot(NucleusCase):
     def test_boot_transcript_to_the_shell(self):
         z = self.boot(self.machine())
         self.assertEqual(bytes(z.sio_tx), TRANSCRIPT + b"drivers: ready\r\n")
-        # The shell idles in its own context: the working bank, its image.
-        self.assertEqual(hardware(z)[16], CTL_WORKING)
+        # The completed input return is parked on the process page.
+        # Hardware idles on the system bank with no active user owner.
+        self.assertEqual(hardware(z)[16], CTL_SYSTEM)
+        self.assertEqual(z.rd(self.syms["_process_running_pid"]), 255)
+        page = z.rd(self.syms["_sr_home"] + 2) * PAGE
+        self.assertEqual((z.phys[page+49], z.phys[page+64]), (4, 3))
         self.assertTrue(z.iff1)
 
     def test_handoff_state(self):
@@ -607,9 +611,16 @@ class TestLinkedReservations(NucleusCase):
 
     def test_wrong_table_size_is_refused(self):
         _, symbols = mapcheck.parse_map(self.map_text)
-        symbols["_kos_acts_end"] += 4
-        with self.assertRaisesRegex(mapcheck.MapError, "KOS_ACT_MAX"):
+        symbols["_process_home_end"] += 4
+        with self.assertRaisesRegex(mapcheck.MapError, "_process_home"):
             mapcheck.check_table_sizes(symbols, ROOT)
+        symbols["_process_home_end"] -= 4
+        for old in ("_kos_acts", "_kos_views", "_ipc_chan"):
+            with self.assertRaisesRegex(mapcheck.MapError, "obsolete global"):
+                mapcheck.check_table_sizes({**symbols, old: 0x4000}, ROOT)
+        for new in ("_kos_view_page", "_ipc_refs_page"):
+            with self.assertRaisesRegex(mapcheck.MapError, "missing movable"):
+                mapcheck.check_table_sizes({k: v for k, v in symbols.items() if k != new}, ROOT)
 
 
 if __name__ == "__main__":

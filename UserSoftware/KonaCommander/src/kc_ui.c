@@ -129,11 +129,16 @@ static unsigned char remote_capabilities;
 static tui_id_t menu_selected;
 static char server_name[64];
 static char status_text[SCREEN_COLUMNS + 1u];
-static unsigned char view_data[VIEW_BUFFER];
+/* local_list copies each entry into its panel before returning. The
+ * modal viewer and copy loops finish with their bytes before refreshing
+ * either panel. Neither path retains a pointer into this shared storage. */
+static union {
+	unsigned char bytes[VIEW_BUFFER];
+	struct kos_ns_entry entries[PANEL_ROWS];
+} transfer;
 static char copy_source[KC_MAX_PATH + 1u];
 static char copy_destination[KC_MAX_PATH + 1u];
 static char copy_temporary[KC_MAX_PATH + 1u];
-static struct kos_ns_entry local_entries[PANEL_ROWS];
 static struct kos_ns_entry local_probe;
 static struct tui_cell menu_background[MENU_POPUP_WIDTH *
 				       MENU_POPUP_MAX_HEIGHT];
@@ -513,7 +518,7 @@ static int local_list(const char *path, unsigned long cursor,
 	int index;
 
 	if (cursor > 0xfffful) return -KOS_EINVAL;
-	count = list(path, &cookie, local_entries, PANEL_ROWS);
+	count = list(path, &cookie, transfer.entries, PANEL_ROWS);
 	if (count < 0) return count;
 	page->cursor = cursor;
 	page->count = (unsigned char)count;
@@ -521,10 +526,10 @@ static int local_list(const char *path, unsigned long cursor,
 		struct kc_entry *target = &page->entries[index];
 
 		target->flags = ENTRY_SIZE_UNKNOWN;
-		if ((local_entries[index].flags & KOS_NS_ENTRY_CONTAINER) != 0u)
+		if ((transfer.entries[index].flags & KOS_NS_ENTRY_CONTAINER) != 0u)
 			target->flags |= KC_ENTRY_DIRECTORY;
 		target->size = 0ul;
-		copy_text(target->name, local_entries[index].name,
+		copy_text(target->name, transfer.entries[index].name,
 			  sizeof(target->name));
 	}
 	page->next_cursor = 0ul;
@@ -734,7 +739,7 @@ static unsigned int render_viewer(const char *path, unsigned long offset,
 			out_text("  ");
 			for (column = 0u; column < 16u; ++column) {
 				if (index < count) {
-					unsigned char value = view_data[index++];
+					unsigned char value = transfer.bytes[index++];
 					out_char(hex_digit((unsigned char)(value >> 4)));
 					out_char(hex_digit((unsigned char)(value & 15u)));
 				} else out_text("  ");
@@ -743,7 +748,7 @@ static unsigned int render_viewer(const char *path, unsigned long offset,
 			out_char(' ');
 			for (column = 0u; column < 16u; ++column) {
 				if (begin + column < count) {
-					unsigned char value = view_data[begin + column];
+					unsigned char value = transfer.bytes[begin + column];
 					out_char(value >= 32u && value != 127u ? (char)value : '.');
 				} else out_char(' ');
 			}
@@ -755,7 +760,7 @@ static unsigned int render_viewer(const char *path, unsigned long offset,
 			unsigned int column = 0u;
 
 			while (column < SCREEN_COLUMNS && index < count) {
-				unsigned char value = view_data[index++];
+				unsigned char value = transfer.bytes[index++];
 
 				if (value == '\r') continue;
 				if (value == '\n') break;
@@ -798,7 +803,7 @@ static int read_view_page(unsigned char source, int handle,
 		int count;
 
 		if (position < 0L) return (int)position;
-		count = read((unsigned int)handle, view_data, VIEW_BUFFER);
+		count = read((unsigned int)handle, transfer.bytes, VIEW_BUFFER);
 		if (count < 0) return count;
 		*received = (unsigned int)count;
 		return 0;
@@ -811,7 +816,7 @@ static int read_view_page(unsigned char source, int handle,
 
 		if (wanted > VIEW_CHUNK) wanted = VIEW_CHUNK;
 		result = kc_remote_read((unsigned char)handle, offset + total,
-					view_data + total,
+					transfer.bytes + total,
 					wanted, &count);
 		if (result < 0) return result;
 		total = (unsigned int)(total + count);
@@ -883,7 +888,7 @@ static void view_file(unsigned char source, const char *path,
 		}
 		return;
 	}
-	hex_mode = force_hex != 0u ? 1u : looks_binary(view_data, received);
+	hex_mode = force_hex != 0u ? 1u : looks_binary(transfer.bytes, received);
 	for (;;) {
 		int key;
 
@@ -1058,11 +1063,11 @@ static int copy_local_to_pc(const struct panel *source,
 		return result;
 	}
 	for (;;) {
-		int count = read((unsigned int)local_handle, view_data, COPY_CHUNK);
+		int count = read((unsigned int)local_handle, transfer.bytes, COPY_CHUNK);
 
 		if (count < 0) { result = count; break; }
 		if (count == 0) { result = 0; break; }
-		result = kc_remote_write(remote_handle, offset, view_data,
+		result = kc_remote_write(remote_handle, offset, transfer.bytes,
 					 (unsigned int)count);
 		if (result < 0) break;
 		offset += (unsigned int)count;
@@ -1112,11 +1117,11 @@ static int copy_pc_to_local(const struct panel *source,
 	for (;;) {
 		unsigned int count;
 
-		result = kc_remote_read(remote_handle, offset, view_data,
+		result = kc_remote_read(remote_handle, offset, transfer.bytes,
 					COPY_CHUNK, &count);
 		if (result < 0) break;
 		if (count == 0u) { result = 0; break; }
-		result = write_all_local(local_handle, view_data, count);
+		result = write_all_local(local_handle, transfer.bytes, count);
 		if (result < 0) break;
 		offset += count;
 		set_copy_progress(offset, size);

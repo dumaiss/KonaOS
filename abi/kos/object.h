@@ -127,6 +127,8 @@
 #define KOS_CHANNEL_TYPE  0x68u /* actual protocol number */
 #define KOS_VIDEO_YIELD   0x69u /* 0 preserved or KOS_YIELD_LOST */
 #define KOS_VIDEO_GUARD   0x6au /* ordinary lifetime tag */
+#define KOS_MOUSE_NOTIFY_ON  0x6bu /* select this live mouse channel */
+#define KOS_MOUSE_NOTIFY_OFF 0x6cu /* drop its readiness claim */
 #define KOS_YIELD_LOST    1     /* drawing tag consumed, preservation failed */
 
 /* --- namespace enumeration ---------------------------------------------- */

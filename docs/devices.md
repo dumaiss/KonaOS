@@ -185,8 +185,17 @@ The keyboard ring buffers bytes, including control and VT100 sequences. The driv
 | `KHID_OP_POLL` | 1 | — | 1 when a byte is buffered |
 | `KHID_OP_GETC` | 2 | — | byte, or `-KOS_EAGAIN` |
 | `KHID_OP_READY` | 3 | — | 1 when the initialization probe retained the IOC dependency |
+| `KHID_OP_HINT` | 4 | — | 1 for buffered text or a usable pending doorbell, without fetching |
 
 #### Input buffering and polling policy
+
+[Application scheduling](architecture.md#scheduling-and-ownership) samples the [driver status leaves](../drivers/include/input_ready.h) only after a provider has finished and restored its register selection. Under DI the kernel maps the shared driver state, examines selected routes and restores DATA5. A buffered keyboard byte qualifies immediately. An idle IOC lane permits the same external-status reset and RR0 read as KHID_OP_HINT. Busy leaves the penalty intact. A real doorbell release clears penalty and backoff. A held serial port receives no probe. Otherwise the serial leaf reads only RR0 RX availability. Neither leaf fetches a byte. Sustained serial reception requires exclusive mode because the receiver is polled.
+
+The inherited HID console also scans the serial lane for the triple ESC rescue gesture. A serial owner with a retained byte qualifies even if the hardware FIFO is now empty. While serial owns the console, a pending HID key qualifies only a separate direct HID reader. Each physical hint wakes at most one matching waiter in queue order. Only the foreground console changes the rescue state.
+
+A normal level qualifies at the next safe 6.4 ms check. The foreground retry becomes eligible after 64 ticks on a healthy route, or 16 ticks when the route cannot be probed, a HID request failed or the keyboard is in backoff. When a HID sample reports a fault, it shortens outstanding long HID waits. A console under serial rescue no longer samples HID on its own. If a separate direct reader still samples it, both readers share that shorter retry. Plain serial keeps its own deadline. After an asserted fetch fails, the driver suppresses new commands for 4, 12, 28, 60, 124 and finally 252 foreground calls on successive failures. A released signal clears that penalty immediately. A failure still forces the short retry until the next healthy foreground poll.
+
+A missed check leaves a queued byte visible at the next one. If all fast checks miss it, a foreground retry can still see a valid level. A permanently false signal also defeats the foreground poll. Retrying cannot reconstruct data lost after the controller dequeued it.
 
 Input arrives independently of the process that eventually consumes it. The keyboard driver's ring decouples controller fetches from individual application reads, so an interactive client can poll or ask for a bounded string without requiring a new controller exchange for every byte. Because a controller fetch consumes input, the driver's available ring capacity constrains the request. Fetching more than the available space would lose bytes before a caller could read them.
 
@@ -199,6 +208,13 @@ Motion is relative. Each successful report consumes accumulated controller motio
 | op | number | registers and buffer | result |
 |---|---|---|---|
 | `KMOUSE_OP_READ` | 0 | OUT buffer of at least 9 bytes | 0, the 9-byte report in the buffer |
+| `KMOUSE_OP_READ_EDGES` | 1 | Same buffer | Released-button bits, zero before level 77 |
+
+The pathless channel controls `KOS_MOUSE_NOTIFY_ON` (6Bh) and `KOS_MOUSE_NOTIFY_OFF` (6Ch) select and release one live mouse tag. Repeating ON on that tag is harmless. While claimed, another process cannot take its report. Ordinary COMMAND and COMMAND_READ traffic through either `/dev/ioc` or `/dev/rtclock` receives EINVAL for the provider-only 13h and EBUSY for a claimed legacy mouse read (12h).
+
+The [driver](../drivers/hid/hid.c) checks the existing PING firmware byte before using 13h. Reset enables keyboard notification and disables mouse notification. A one-byte mask selects keys (bit 0) and mouse (bit 1). The three-byte service adds free keyboard capacity and a mouse-take flag. Maximum capacity is 16 without a mouse take or 13 with one. Other lengths, reserved bits, excessive counts and invalid flags fail before any take. Reply 93h supplies remaining causes, key count and drop count, then the optional nine-byte report with a release byte, then the transferred keys. The controller inhibits each remaining cause. The host retains these causes independently of the line until the next valid snapshot. A keyboard read with retained keys therefore works even after disabling the mouse.
+
+A zero-take visit classifies a shared signal without consuming input. Pending mouse activity alone cannot keep waking a keyboard reader. Each axis and the wheel saturate at ±32767. Opposing deltas can cancel while activity remains pending. Button edges accumulate separately. A report with no movement and unchanged held buttons is silent. A healthy POINTER deadline uses the same zero-take visit to restore the mask after a controller reset. With no pending cause the client stays asleep. Failed or unconfirmed service keeps a short retry. A reset destroys the controller's earlier data, and a lost response after a destructive take cannot restore transient edges.
 
 ### V9958 terminal and direct graphics
 

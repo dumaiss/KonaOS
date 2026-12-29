@@ -24,7 +24,9 @@ The example uses only the keyboard. It passes a zero-initialized event with one 
 
 Open the direct keyboard with `keyboard_open` and call `ui_keys_begin` with its handle. This graphical reader uses the SDK key vocabulary and parser on the translated keyboard queue. It is independent of inherited input, redirection and serial rescue. Run only one reader of that queue. Begin again after rebinding to discard partial parser state. Stop polling before closing the channel.
 
-For a pointer client, open the mouse separately and call `mouse_init` with the 512×212 dimensions. Use `ui_poll` for scheduled work or `ui_wait` to idle until either device changes. The mouse is sampled before the keyboard. A keyboard error can leave the tracker updated. End the session on either error without dispatching an event. Keyboard navigation still takes precedence when both inputs arrive in the same sample.
+For keyboard-only input, call `ui_key_poll` first and handle any error. On zero, `ui_key_wait(0)` sleeps on the borrowed keyboard channel without consuming a byte. Check its result and poll again. A closed or replaced tag cannot arm the wait. See [ui_menu.c](../user/sdk/examples/ui_menu.c).
+
+For a pointer client, open the mouse separately and call `mouse_init` with the 512×212 dimensions. Use `ui_poll` for scheduled work or `ui_wait` to suspend between samples. This uses `ui_key_wait(1)` after an empty poll and retries after three timer ticks or an earlier wake. The application reads the mouse after resuming. The mouse is sampled before the keyboard. A keyboard error can leave the tracker updated. End the session on either error without dispatching an event. Keyboard navigation still takes precedence when both inputs arrive in the same sample.
 
 Keep native coordinates even when the display rounds X down to a pixel pair. Select the arrow once with `gfx_pointer_shape2`, then call `gfx_pointer_show` after motion. Its top-left pair is the hotspot. The device clips the rest at the right and lower edges. Replace the active pair through the same shape call when an application needs another cursor.
 

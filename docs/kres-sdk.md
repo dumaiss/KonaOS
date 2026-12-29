@@ -197,7 +197,7 @@ On the target, open the container once, obtain a resource descriptor for an imag
 
 Keep each borrowed container, backend and context alive at the same address until its descriptors are no longer used. Closing a container does not find and invalidate copied descriptors. Relocating or deleting a resource can also leave another descriptor stale; the epoch/start lookup handles some changes, but does not keep every outstanding descriptor in sync.
 
-Adapters must return counts within the requested length and keep scratch buffers and mappings valid throughout an operation. Their sync and rename behavior determines how saves and replacements work. reads split requests at 4096 bytes, and the core continues after short reads. writes send one request, so a write larger than the descriptor limit fails. Closing an active view and releasing its prepared descriptor are separate steps.
+Adapters must return counts within the requested length and keep scratch buffers and mappings valid throughout an operation. Their sync and rename behavior determines how saves and replacements work. The KonaOS adapter splits reads at 4096 bytes, and the core continues after short reads. The adapter makes one SDK call per write, so a write larger than the 4096-byte limit fails. SDK 0.6.0 divides valid FILE transfers into requests of at most 512 bytes. Closing an active view and releasing its prepared descriptor are separate steps.
 
 ## Partial effects and recovery
 

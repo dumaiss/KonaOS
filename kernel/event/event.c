@@ -7,20 +7,21 @@
  * movable service CODE and DATA are not
  * visible; everything it touches is permanent common memory.
  *
- * The event counts as pending exactly while its subscriber is the process
- * the interrupted context runs for (kernel/event/event_common.asm
- * kos_event_post_context): the owner's own code and the kernel work it asked
- * for keep it pending, a run of any other process - a child it started -
- * drops it into `missed`.  Both counters saturate at FFFFh.
+ * Running subscribers and eligible SDK input sleepers earn pending posts.
+ * Other owners accumulate misses. Both counters saturate at FFFFh.
  */
 
 #include "kos/types.h"
 
 #include "kernel/event/event.h"
 
+extern volatile uint8_t process_due;
+/** Fixed so the posting driver may hide the process page. */
+volatile uint8_t kos_event_sleeping[KOS_EVENT_MAX], kos_event_wake;
+
 /**
- * Fixed-core post path uses only common subscription state. Invalid ids and
- * free rows return silently; matching page-zero identity increments pending
+ * Fixed-core post path uses only fixed and common subscription state. Invalid ids and
+ * free rows return silently; matching encoded owner increments pending
  * with saturation and sets the scan hint, otherwise missed saturates. No
  * locking here: callers serialize posts against row teardown, normally in the
  * nonnested IRQ path.
@@ -36,7 +37,11 @@ void kos_event_post(uint16_t sub, uint8_t bank)
 	if (row->owner == 0u) {
 		return; /* unsubscribed since the driver last heard */
 	}
-	if (row->bank == bank) {
+	if (row->owner == bank || row->owner == kos_event_sleeping[sub - 1u]) {
+		if (row->owner != bank) {
+			kos_event_wake = 1;
+			process_due = 1;
+		}
 		if (row->pending != 0xFFFFu) {
 			++row->pending;
 		}

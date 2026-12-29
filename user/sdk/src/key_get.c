@@ -7,7 +7,7 @@
 #include "kos/key.h"
 
 /**
- *  Loop key_poll with idle_input until a key appears, then reset fast pacing.
+ *  Loop key_poll with idle_input until a key appears, then mark it ready.
  * @see user/sdk/include/kos/key.h for caller contract.
  */
 key_code_t key_get(void)

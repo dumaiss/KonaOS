@@ -19,7 +19,7 @@ make
 ```
 
 The Makefile extracts and links against
-`ZephyrOS/build/kos-sdk-0.3.0.tar.gz`. The executable is
+`KonaOS/build/sys/kos-sdk-0.6.0.tar.gz`. The executable is
 `build/user/padstat.exe`.
 
 ## Run

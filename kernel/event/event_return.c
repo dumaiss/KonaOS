@@ -37,13 +37,13 @@ void kos_event_return(void)
 	struct kos_xmem_system_request request;
 
 	/* Phase 1: reject invalid delivery before abandoning ordinary syscall return. */
-	if (pid >= KOS_EVENT_IN_HANDLER_SIZE ||
-	    kos_event_in_handler[pid] == 0u) {
+	if (pid >= PROCESS_TABLE_SIZE ||
+	    kos_event_in_handler == 0u) {
 		kos_syscall_error(KOS_EINVAL);
 		return;
 	}
 	/* Masked from here on: the syscall body runs with the caller's
-	 * interrupt state, and every interrupt exit check rewrites
+	 * interrupt state, and an IRQ exit with an event hint can rewrite
 	 * kos_event_context, so an interrupt between loading the frame's latch
 	 * and the unwind would hand the program the nucleus's mapping.  The
 	 * enter and the unwind both leave with EI, so nothing restores this. */
@@ -53,7 +53,7 @@ void kos_event_return(void)
 	 * Empty tops leave the interrupted home map and prepared descriptors
 	 * intact. Owner changes already retargeted the current process pointers. */
 	for (zone = 0u; zone < KOS_ZONES_MAX; ++zone) {
-		tops |= kos_zone_state[pid].top[zone];
+		tops |= PROCESS(pid).top[zone];
 	}
 	/* For any live top, settle handler-owned views under manager CODE before
 	 * returning to the fixed event boundary. The scope gate applies to both
@@ -66,10 +66,10 @@ void kos_event_return(void)
 		kos_syscall_error(KOS_EBUSY);
 		return;
 	}
-	kos_event_in_handler[pid] = 0u;
+	kos_event_in_handler = 0u;
 	frame = kos_event_return_frame();
-	kos_event_frame[pid] = frame;
-	kos_event_context = kos_event_frame_context[pid];
+	kos_event_frame = frame;
+	kos_event_context = kos_event_frame_context;
 	/* Phase 3: reuse frame for next delivery, otherwise restore interrupted execution. */
 	while (kos_event_pick() != 0u) {
 		kos_event_enter();
@@ -79,9 +79,8 @@ void kos_event_return(void)
 
 /**
  * Under saved-IFF IRQ lock, invalidate matching (pid, handle) rows and clear
- * counters and code pointers; return how many rows matched. It leaves
- * bank/handle/reserved and the global hint untouched because owner=0 makes
- * them inert. VFS, not this body, tells the endpoint (unsubscribe).
+ * counters and binding bits. Owner zero makes the remaining bytes inert.
+ * Return the number matched. VFS tells the endpoint to unsubscribe.
  */
 uint8_t kos_event_handle_release(uint8_t pid, uint8_t handle)
 {
@@ -90,13 +89,12 @@ uint8_t kos_event_handle_release(uint8_t pid, uint8_t handle)
 	uint8_t i;
 
 	for (i = 0u; i < KOS_EVENT_MAX; ++i) {
-		if (kos_event_table[i].owner == pid &&
+		if (pid < PROCESS_TABLE_SIZE && kos_event_table[i].owner == KOS_EVENT_OWNER(pid) &&
 		    kos_event_table[i].handle == handle) {
 			kos_event_table[i].owner = 0u;
 			kos_event_table[i].pending = 0u;
 			kos_event_table[i].missed = 0u;
-			kos_event_table[i].handler = 0u;
-			kos_event_table[i].trampoline = 0u;
+			PROCESS(pid).bindings_used &= ~(1u << i);
 			++dropped;
 		}
 	}
@@ -116,16 +114,15 @@ void kos_event_process_exit(uint8_t pid)
 	uint8_t i;
 
 	for (i = 0u; i < KOS_EVENT_MAX; ++i) {
-		if (kos_event_table[i].owner == pid) {
+		if (pid < PROCESS_TABLE_SIZE && kos_event_table[i].owner == KOS_EVENT_OWNER(pid)) {
 			kos_event_table[i].owner = 0u;
 			kos_event_table[i].pending = 0u;
 			kos_event_table[i].missed = 0u;
-			kos_event_table[i].handler = 0u;
-			kos_event_table[i].trampoline = 0u;
+			PROCESS(pid).bindings_used &= ~(1u << i);
 		}
 	}
-	if (pid < KOS_EVENT_IN_HANDLER_SIZE) {
-		kos_event_in_handler[pid] = 0u;
+	if (pid == process_running_pid) {
+		kos_event_in_handler = 0u;
 	}
 	irq_arch_unlock(token);
 }

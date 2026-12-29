@@ -3,7 +3,7 @@
  * The class surface lives in drivers/include/ioc.h. This file owns the command
  * exchange's state (the busy guard, the rolling sequence, the lane sync flags)
  * and the READY/DONE bulk admission state. The wire work - the exact common
- * packet and its CRC, the send, the reply's capture and validation, every SIO1
+ * packet and its CRC, the send, the reply's capture and validation, command and bulk SIO1
  * port access and the timing-critical streaming loops - lives in ioc_io.asm;
  * the endpoint dispatch and init live in ioc_proto.c. Wire discipline
  * (deployed host contract level 08h, never re-negotiated): A5 5A LEN_LO LEN_HI
@@ -711,6 +711,7 @@ int ioc_link_bringup(void)
 	/*
 	 * Phase 1 — Construct descriptor-less LINK_SYNC recovery request.
 	 */
+	input_ioc_busy = &ioc_state.busy;
 	request.type = KOS_IOC_CMD_LINK_SYNC;
 	request.status = 0u;
 	request.length = 0u;

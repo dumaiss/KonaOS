@@ -158,8 +158,8 @@ _getinfo::
 ;   A = selector, DE = argument block, wholly inside 0100h..1FFFh
 ;   (sdcccall(1)).
 ; Exit:
-;   DE = the primary result, or -errno on carry. EXEC can also return
-;   a high-bit child status. Use _kos_exec_gate to retain its outcome.
+;   DE = the primary result, or -errno on carry. WAIT can also return
+;   a high-bit child status. Use _kos_wait_gate to retain its outcome.
 ; Clobbers:
 ;   AF, HL (DE is the result).  The gate preserves BC, IX and IY.
 ; Stack:
@@ -183,14 +183,14 @@ _kos_exec_ran::
 	.area _CODE
 ; Routine: _kos_exec_gate
 ; Purpose: Keep launch success separate from every bit of the child result.
-; Entry: Low kos_scratch contains a checked EXEC request. Caller cleared ran.
+; Entry: Low kos_scratch contains a checked START request. Caller cleared ran.
 ; Exit: DE=status and ran=1, or DE=-errno and ran=0.
 ; Clobbers: AF, DE, HL.
 ; Stack: Ordinary caller return word. RST owns the kernel stack switch.
-; Mapping: Permanent caller and flag. EXEC restores the suspended mapping.
+; Mapping: Permanent caller and flag. WAIT restores the suspended mapping.
 ; Interrupts: No local IFF changes. Foreground only, no recursive requests.
 ; Implementation walkthrough:
-; 1. Enter EXEC with the permanent argument block.
+; 1. Enter START with the permanent argument block.
 ; 2. Test carry before modifying flags. Refusals use the runtime errno path.
 ; 3. Save success independently and deliver the unmodified word.
 _kos_exec_gate::
@@ -200,7 +200,19 @@ _kos_exec_gate::
 	rst	0x30
 	; Phase 2. A set sign bit in HL has no bearing on launch.
 	jp	c,_exe_runtime_error
-	; Phase 3. No further syscall intervenes.
+	; Phase 3. START writes a wait token into the same permanent block.
+	; A completed child may already be waiting for collection.
+; Routine: _kos_wait_gate
+; Purpose: collect a direct child without treating a signed status as errno.
+; Entry: permanent six-byte wait request, ran cleared. Fall through from
+; START or CALL on a permanent user stack with no active SDK staging loan.
+; Exit: DE=status and ran set, or DE=-errno with ran clear.
+; Clobbers: AF, DE, HL. WAIT restores caller SP, mapping and IFF.
+_kos_wait_gate::
+	ld	hl,#_kos_scratch
+	ld	a,#0x16
+	rst	0x30
+	jp	c,_exe_runtime_error
 	ld	a,#1
 	ld	(_kos_exec_ran),a
 	ex	de,hl

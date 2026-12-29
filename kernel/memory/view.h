@@ -7,7 +7,7 @@
  * so every CODE selection can reach it.
  *
  * Every zone page's default backing is the page the process owns at that
- * entry (_kos_dat_images[pid][page]): the seven-page preallocation already
+ * entry (PROCESS(pid).home[page]): the seven-page preallocation already
  * reserves it, so a declared zone allocates nothing.
  *
  * A view (SYS_VIEW_PREPARE, kernel/syscall/xmem.c) is a record of the
@@ -15,7 +15,8 @@
  * program opens and closes it through RST 28h (kos_map_op, view_ops.asm),
  * which writes exactly the zone's working entries.  The loader prepares
  * one view of each CODE segment in its CODE zone (kos_xmem_code_view):
- * the record is marked KOS_VIEW_CODE and KOS_VIEW_OPEN from preparation
+ * its live generation reserves the row while the child loads. The row
+ * is marked KOS_VIEW_CODE and KOS_VIEW_OPEN from successful finalization
  * until the process is released, so no data operation opens, closes or
  * releases it and its object cannot be freed; RST 28h EXEC ENTER and
  * LEAVE run it as activations (struct kos_act below).  The open views of
@@ -41,27 +42,7 @@ uint8_t kos_system_scopes_active(void);
 /* Zone ids 1..4: index id - 1 in both arrays. */
 #define KOS_ZONES_MAX 4u
 
-/**
- * Kernel-private packed zone row: plan[4] followed by top[4], size pinned by
- * view.c. Plan bytes come from validated EXE metadata; tops are DATA view ids
- * or CODE activation cookies, zero for home pages. Lifecycle owns
- * initialization and release. Fixed storage supports RST28 through any
- * prepared CODE selection.
- */
-struct kos_zone_state {
-	uint8_t plan[KOS_ZONES_MAX]; /* the EXE's zone bytes; 0: no zone      */
-	uint8_t top[KOS_ZONES_MAX];  /* the view showing in the zone; 0: the
-				      * default backing                       */
-};
-
-/**
- * Fixed kernel-owned per-pid zone rows, lifetime of process slots. Loader sets
- * validated plans, RST28 mutates tops while masked, teardown clears after
- * releasing views/activations. All callers use a valid pid; no independent
- * allocation.
- */
-extern struct kos_zone_state kos_zone_state[PROCESS_TABLE_SIZE];
-
+/* The generated process record owns plan[4] and top[4]. */
 /* The view pool; a view id is (index << 3) | generation, never 0. */
 #define KOS_VIEW_MAX       16u
 #define KOS_VIEW_GEN_MASK  0x07u /* gen: the live generation 1-7, 0 free */
@@ -76,43 +57,22 @@ extern struct kos_zone_state kos_zone_state[PROCESS_TABLE_SIZE];
 #define KOS_VIEW_PAGES     6u    /* a zone is at most six pages          */
 
 /**
- * Kernel-private 13-byte prepared-view record shared with assembly offsets
- * asserted in view.c. Pool slot/generation forms its id; pid owns it, object
- * references borrowed physical pages, entry/count delimit one validated
- * working zone. below is live only on its zone stack. CODE views are pinned
- * OPEN until process teardown; DATA opens/closes alter flags and top, not
- * object ownership. The field declarations are in view_layout.h.
+ * One nucleus page holds a 256-byte slice per process. The first 192
+ * bytes contain sixteen 12-byte views, followed by sixteen three-byte
+ * activations. Selecting the slice establishes ownership. Borrow DATA6
+ * only for the operation, restoring the previous page before returning.
+ * Native system views and activations use separate records.
  */
-/**
- * Global fixed-data pool shared by all processes. Preparation/release own slot
- * lifetime, RST28 mutates DATA flags/below. Live generation low bits prevent
- * immediate stale-id reuse; no indefinite uniqueness guarantee after wrap.
- */
-extern struct kos_view kos_views[KOS_VIEW_MAX];
+extern uint8_t kos_view_page;
 
-/* One invocation of a CODE view (RST 28h EXEC ENTER, view_ops.asm), a record
- * of one pool for every process.  A CODE zone's top names the last one
- * entered by its cookie, KOS_ACT_COOKIE | slot << 3 | generation, never
- * a view id (those are below 80h); each record names the one below it. */
+/* Each ENTER links one activation to its predecessor by cookie. LEAVE
+ * releases it in LIFO order. Free rows retain a wrapping generation.
+ * Event handlers cannot enter CODE. Suspended parents keep their slice. */
 #define KOS_ACT_MAX    16u
 #define KOS_ACT_COOKIE 0x80u
 
 /**
- * Kernel-private four-byte activation row {gen,pid,view,below}, pinned by
- * view.c assertions. Each CODE invocation owns one slot until LIFO
- * LEAVE/teardown; cookie combines slot/generation and 80h. below links a
- * cookie or home pages. A freed row retains last generation; it does not own
- * the CODE view/pages. The field declarations are in view_layout.h.
- */
-/**
- * Fixed global activation pool; RST28 ENTER/LEAVE owns live slots, process
- * teardown frees only that pid. Event handlers cannot own activations;
- * suspended parent records remain live.
- */
-extern struct kos_act kos_acts[KOS_ACT_MAX];
-
-/**
- * Borrowed pointer to running pid's fixed zone tops. Lifecycle refreshes
+ * Borrowed pointer to running PID's DATA5 zone tops. Lifecycle refreshes
  * through kos_view_home before program mapping operations; no allocation or
  * independent lifetime.
  */

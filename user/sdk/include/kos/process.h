@@ -10,6 +10,82 @@
 #include "kos/process.h"
 #include "kos/syscall.h"
 
+/** Start a native executable. On success store a collectable child identity.
+ * No route flags means no standard channels. FOREGROUND duplicates the
+ * caller's quiesced routes. HANDLES uses compatible independent output and
+ * input, zero for either omission. A read-only /system FILE may be input
+ * only. A loan returns the same open cursor. Never give an invitation to an
+ * asynchronous worker. Return zero or negative errno without publishing a
+ * child on failure. KOS_EABI means rebuild with the matching SDK.
+ * The level is inherited unless explicitly selected. The admitted child
+ * finishes loading during its own turns. Keep the executable or containing
+ * APP unchanged throughout starting. Loading retains an open FILE. */
+int kos_start(const char *path, const char *args, uint8_t flags,
+              uint8_t output, uint8_t input, struct kos_pid *id);
+/** Wait or poll a direct child and consume all 16 status bits exactly once.
+ * A poll returns -KOS_EAGAIN while running, -KOS_EHELD for an exclusive
+ * parent's unadmitted child. A late load failure consumes the result with
+ * -KOS_ELOAD. All errors leave status unchanged. A second collection
+ * attempt reports -KOS_ESTALE. */
+int kos_wait(const struct kos_pid *child, uint8_t poll, uint16_t *status);
+/** Read a durable notification sequence before checking input and jobs.
+ * Pass the unchanged token to KOS_WAIT_INPUT or KOS_WAIT_SIGNAL to arm.
+ * WATCH_KEYS observes KEYS and POINTER. WATCH_EVENTS observes EVENTS.
+ * For KEYS or POINTER set slot to zero for standard input or a keyboard
+ * channel tag before arming. Prefer the typed wrappers below.
+ * KOS_WAIT_NOTIFY takes a target identity. YIELD accepts null. Wakeups are
+ * hints, so recheck the predicate after returning. Return zero or -errno. */
+int kos_process_event(uint8_t operation, struct kos_pid *token);
+/** Observe before checking the caller's predicate, then arm with that
+ * unchanged token if still false. Repeat on every wake. Each token belongs
+ * to this process and the matching operation for less than 2^32 changes.
+ * All wrappers return zero or negative errno. A stale epoch returns zero
+ * immediately. Call from the main flow of any job, outside callbacks. */
+struct kos_wait_token { uint32_t epoch; };
+
+/** Capture the notification sequence for SIGNAL or INPUT. */
+int kos_observe(struct kos_wait_token *token);
+
+/** Use the kos_observe token to wait for notifications and child
+ * completions without polling a device or setting a retry. */
+int kos_wait_signal(const struct kos_wait_token *token);
+
+/** As for SIGNAL, also wake on standard input or the KEYS retry. */
+int kos_wait_input(const struct kos_wait_token *token);
+
+/** Capture the combined notification and callback epoch for KEYS or
+ * POINTER. Both use a caller-supplied keyboard route when arming. */
+int kos_observe_keys(struct kos_wait_token *token);
+
+/** Wait on the kos_observe_keys token for keyboard readiness, notification,
+ * callback delivery or a retry. Healthy routes retry at 64 ticks. After
+ * HID failure, during backoff or without a probe, retry at 16 ticks.
+ * Use zero for standard input or a live direct keyboard tag.
+ * Requires enabled interrupts and no
+ * active callback, else -KOS_EBUSY. */
+int kos_wait_keys(const struct kos_wait_token *token, uint8_t keyboard);
+
+/** As for KEYS, also wait for mouse activity. Borrow this process's
+ * selected mouse tag or claim its sole ordinary mouse channel. Missing
+ * or ambiguous selection gives -EINVAL, a competing claim -EBUSY.
+ * Level 77 uses the KEYS recovery intervals and earlier firmware a
+ * three-tick poll. An empty healthy retry restores the mask without
+ * waking the caller. WAIT never consumes a report. */
+int kos_wait_pointer(const struct kos_wait_token *token, uint8_t keyboard);
+
+/** Capture this job's callback delivery epoch for EVENTS. */
+int kos_observe_events(struct kos_wait_token *token);
+
+/** Wait solely on subscribed device posts, without channels, notifications
+ * or periodic retries. A single completed callback after kos_observe_events
+ * refuses sleep. Requires a subscription (-KOS_ENOENT), enabled interrupts
+ * and no active callback (-KOS_EBUSY). */
+int kos_wait_events(const struct kos_wait_token *token);
+
+/** One-shot KOS_START_EXCLUSIVE option for the next foreground native EXEC.
+ * Clear after a failed lookup. No other bits are defined. */
+extern uint8_t kos_next_launch;
+
 /* Largest argv crt0 stores. */
 #define KOS_ARGV_MAX 16
 
@@ -40,16 +116,19 @@ int splitargs(char *tail, char **argv, int max);
  */
 void idle(void);
 
-/**
- * When fast counter nonzero, decrement once per call and invoke idle once;
- * otherwise invoke idle16times. Time depends on actual wake sources and idle
- * capability. Shared pacing does not guarantee input retention.
- */
+/** Suspend after an empty foreground poll. Pass zero for standard input
+ * or a borrowed live keyboard tag. A nonzero pointer flag also waits
+ * on the selected mouse as for kos_wait_pointer. Otherwise use KEYS.
+ * Readiness, notification or a subscribed device post can wake sooner.
+ * A wake consumes nothing. Poll again on return. Requires enabled IRQs,
+ * a running tick and no active handler. Returns zero or negative errno.
+ * For a separate durable predicate observe before testing it and use
+ * kos_observe_keys and kos_wait_keys to retain the observed epoch. */
+int kos_input_wait(uint8_t keyboard, uint8_t pointer);
+
+/** Suspend for standard input as in kos_input_wait(0, 0), ignoring errors. */
 void idle_input(void);
-/**
- * Set singleton fast-call budget to156 for later idle_input calls; does not
- * inspect timer or drain input.
- */
+/** Input readiness is sampled every tick. This advisory call has no effect. */
 void idle_input_ready(void);
 
 /**
@@ -96,7 +175,9 @@ int kos_exec_launch(const char *path, const char *args,
  * @param[out] status Required. Written only if the child ran, with all
  * 16 bits of its exit value, including values that resemble errors.
  * @return Zero on completion. On refusal, a negative error with output
- * unchanged. NULL path or output, empty path or bad length give -KOS_EINVAL.
+ * unchanged. -KOS_ELOAD means the child failed before program entry.
+ * Keep the source unchanged throughout starting. NULL path or output,
+ * empty path or bad length give -KOS_EINVAL.
  */
 int kos_exec_status(const char *path, const char *args, uint16_t *status);
 

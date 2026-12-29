@@ -12,7 +12,7 @@
 	.globl sr_manager_bindings_size
 	.globl sr_home, sr_code_frames
 	.globl sr_runtime_state, sr_dynamic_state, sr_runtime_size, sr_dynamic_size
-	.globl _xmem_table, _shm_names
+	.globl _xmem_table, _shm_names, _private_objects, _shm_links
 
 	.area _VIEW_BOOT
 
@@ -55,13 +55,19 @@ boot_initialized:
 	; Initialize the object/view tables, frame owners and continuation state.
 	push	hl
 	ld	hl,#_xmem_table
-	ld	bc,#SR_OBJECT_MAX * SR_OBJECT_SIZE
+	ld	bc,#(SR_OBJECT_MAX - SR_APPLICATION_OBJECTS) * SR_OBJECT_SIZE
+	call	boot_clear
+	ld	hl,#_private_objects
+	ld	bc,#(SR_TABLE_PAGES * TABLE_SIZE) + (SR_PROCESSES * SR_APPLICATION_OBJECTS)
 	call	boot_clear
 	ld	hl,#_shm_names
-	ld	bc,#SR_SHM_SLOTS * SR_SHM_STRIDE
+	ld	bc,#SR_PUBLICATIONS * SHM_SIZE
+	call	boot_clear
+	ld	hl,#_shm_links
+	ld	bc,#SR_PROCESSES * SR_PUBLICATIONS
 	call	boot_clear
 	pop	hl
-	ld	de,#_xmem_table + SR_APPLICATION_OBJECTS * SR_OBJECT_SIZE
+	ld	de,#_xmem_table
 	ld	bc,#SR_BOOT_OBJECTS * SR_OBJECT_SIZE
 	ldir
 	ld	hl,#sr_views + SR_PINNED_MAX * KOS_VIEW_SIZE

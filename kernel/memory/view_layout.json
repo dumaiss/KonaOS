@@ -14,12 +14,56 @@
     "SR_GEN_MASK": 7,
     "SR_OWNER": 127,
     "SR_ALLOCATOR_TAG": 128,
-    "SR_LIFECYCLE_TAG_FIRST": 32,
-    "SR_LIFECYCLE_TAG_LAST": 63,
+    "SR_LIFECYCLE_TAG_FIRST": 64,
+    "SR_LIFECYCLE_TAG_LAST": 79,
     "SR_REQUEST_SIZE": 29,
     "SR_OBJECT_SIZE": 26,
-    "SR_SHM_SLOTS": 8,
-    "SR_SHM_STRIDE": 18
+    "SR_PROCESSES": 32,
+    "SR_TABLES_PER_PAGE": 9,
+    "SR_TABLE_PAGES": 4,
+    "SR_LOCAL_CHANNELS": 16,
+    "SR_PUBLICATIONS": 16
+  },
+  "processes": {
+    "prefix": "PROC",
+    "tag": "process",
+    "fields": [
+      ["regs",18], ["sp",2,"uint16_t"], "kind", ["home",8], ["actual",8],
+      ["plan",4], ["top",4], ["event",4],
+      "state", "level", ["flags",2,"uint16_t"], "parent", ["parent_gen",4,"uint32_t"],
+      ["generation",4,"uint32_t"], "next", "prev", "wait", "target",
+      ["target_gen",4,"uint32_t"], ["deliveries",4,"uint32_t"], ["status",2,"uint16_t"],
+      "leader", ["leader_gen",4,"uint32_t"], ["standard",2], ["refs",16],
+      ["bindings",48], "bindings_used", ["sequence",4,"uint32_t"], ["retry",4,"uint32_t"],
+      ["channels",64],
+      ["load_base",4,"uint32_t"], ["load_limit",4,"uint32_t"],
+      ["load_pos",4,"uint32_t"], ["load_offset",4,"uint32_t"],
+      ["load_image",2,"uint16_t"], ["load_bss",2,"uint16_t"],
+      ["load_entry",2,"uint16_t"], ["load_stack",2,"uint16_t"],
+      ["load_cursor",2,"uint16_t"], "load_endpoint", "load_object",
+      "load_count", "load_index", "load_phase", "load_owned", "load_failed",
+      "object_page", "object_slot", "channel_cursor"
+    ]
+  },
+  "local_views": {
+    "prefix": "LOCAL_VIEW",
+    "tag": "local_view",
+    "fields": ["gen", "zone", "below", "object", "entry", "count", ["pages", 6]]
+  },
+  "local_acts": {
+    "prefix": "LOCAL_ACT",
+    "tag": "local_act",
+    "fields": ["gen", "view", "below"]
+  },
+  "publications": {
+    "prefix": "SHM",
+    "tag": "publication",
+    "fields": [["key",8], "page", "epoch", "owner", "source", ["total",2,"uint16_t"]]
+  },
+  "table_pages": {
+    "prefix": "TABLE",
+    "tag": "table_page",
+    "fields": ["page", ["owners",9]]
   },
   "views": {
     "prefix": "KOS_VIEW",

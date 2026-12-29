@@ -12,7 +12,7 @@
  * This header owns the table shape the assembly and the C halves share, the
  * fixed post path, service syscall bodies and fixed teardown bodies.  The
  * table is 4 subscriptions, one per (process, handle) pair, plus one
- * `in_handler` flag per process slot.
+ * current handler frame.
  *
  * Ledger (docs/memory.md): the table and the delivery state are permanent
  * common memory, reachable while an interrupt selects the handler's
@@ -31,40 +31,25 @@
 /* Row stride in bytes; the assembly walks the table with this stride and
  * reads the offsets below.  tests/test_events.py pins the two against each
  * other. */
-#define KOS_EVENT_ROW_SIZE 12u
+#define KOS_EVENT_ROW_SIZE 6u
+#define KOS_EVENT_OWNER(pid) ((uint8_t)((pid) + 1u))
+#define KOS_EVENT_OFF_OWNER 0u
+#define KOS_EVENT_OFF_HANDLE 1u
+#define KOS_EVENT_OFF_PENDING 2u
+#define KOS_EVENT_OFF_MISSED 4u
 
-/* One flag per process slot (PROCESS_TABLE_SIZE), indexed by pid. */
-#define KOS_EVENT_IN_HANDLER_SIZE 7u
-
-/* Offsets inside one row, matching the assembly's byte addressing. */
-#define KOS_EVENT_OFF_OWNER      0u /* process slot; 0 marks a free row  */
-#define KOS_EVENT_OFF_BANK       1u /* the owner's page-zero identity         */
-#define KOS_EVENT_OFF_PENDING    2u /* events waiting for delivery      */
-#define KOS_EVENT_OFF_MISSED     4u /* events dropped since the last one */
-#define KOS_EVENT_OFF_TRAMPOLINE 6u /* libkos's event entry, in the owner */
-#define KOS_EVENT_OFF_HANDLER    8u /* the application handler          */
-#define KOS_EVENT_OFF_HANDLE    10u /* the bound handle the row serves  */
-#define KOS_EVENT_OFF_RESERVED  11u
-
-/**
- * Kernel/assembly shared 12-byte subscription record, packed by SDCC and
- * indexed by sub-1 in common RAM. owner=0 makes the row free; a live row binds
- * one (pid, handle), page-zero identity, handler and trampoline.
- * pending/missed are saturating 16-bit counters drained together on delivery.
- * Fields follow KOS_EVENT_OFF_* and assembly EVENT_ROW; teardown invalidates
- * owner before reuse, with IRQ serialization. Not an application-owned
- * allocation.
- */
+/** IRQ-visible mailbox. Zero owner is vacant, counters saturate.
+ * The same index locates the owner's binding in its DATA5 record. */
 struct kos_event_row {
-	uint8_t owner;      /* +0: the process slot, 0 when the row is free */
-	uint8_t bank;       /* +1: the owner's page-zero identity */
-	uint16_t pending;   /* +2 */
-	uint16_t missed;    /* +4 */
-	uint16_t trampoline;/* +6 */
-	uint16_t handler;   /* +8 */
-	uint8_t handle;     /* +10 */
-	uint8_t reserved;   /* +11 */
+	uint8_t owner, handle;
+	uint16_t pending, missed;
 };
+struct kos_event_binding {
+	uint16_t trampoline, handler;
+	uint8_t bank, sub;
+};
+#define EVENT_BINDING(pid, i) (((struct kos_event_binding *)PROCESS(pid).bindings)[i])
+extern uint8_t kos_event_owner;
 
 /**
  * Common subscription pool, lifetime of the kernel. Init clears it before
@@ -72,23 +57,9 @@ struct kos_event_row {
  * counters. Assembly delivery sees it in either DAT context.
  */
 extern struct kos_event_row kos_event_table[KOS_EVENT_MAX];
-/**
- * Common per-pid nonnesting delivery flags. Enter sets, EVENT_RETURN and
- * process teardown clear; a suspended handler retains its pid slot.
- */
-extern uint8_t kos_event_in_handler[KOS_EVENT_IN_HANDLER_SIZE];
-/**
- * Common per-pid pointers to 22-byte frames borrowed from permanent process-
- * stack pages. Exit paths publish, EVENT_RETURN reuses, unwind consumes;
- * process lifetime bounds the pointers.
- */
-extern uint16_t kos_event_frame[KOS_EVENT_IN_HANDLER_SIZE];
-/**
- * Common per-pid page-zero identity saved on handler entry for EVENT_RETURN.
- * It identifies the working context, not a complete eight-page mapping
- * snapshot.
- */
-extern uint8_t kos_event_frame_context[KOS_EVENT_IN_HANDLER_SIZE];
+/** The active owner's four bytes move together at a context switch. */
+extern uint8_t kos_event_in_handler, kos_event_frame_context;
+extern uint16_t kos_event_frame;
 /**
  * Common single-transition pointer selected by pick; zero means no deliverable
  * row. Valid only under the masked exit/EVENT_RETURN sequence until enter
@@ -107,14 +78,16 @@ extern uint8_t kos_event_context;
  * determine actual delivery.
  */
 extern uint8_t kos_event_maybe;
+/** Each live SDK sleeper publishes its encoded owner in the matching row
+ * under DI. The posting IRQ never follows a displaced process pointer. */
+extern volatile uint8_t kos_event_sleeping[KOS_EVENT_MAX], kos_event_wake;
 
 /* --- common primitives (kernel/event/event_common.asm) ------------------- */
 
 /**
- * Return the working page-zero identity from irq_saved_context when in_irq is
- * nonzero and that context is a program; otherwise return
- * kos_gate_saved_context. IRQ/system paths rely on an active syscall crossing
- * for the fallback. No DAT change.
+ * Return the active slot plus one, or zero while detached. Gate and IRQ
+ * callers use the same common byte. The in_irq argument is ignored and
+ * the mapper is unchanged. The owner survives a provider's DATA5 loan.
  */
 uint8_t kos_event_post_context(uint8_t in_irq);
 
@@ -122,7 +95,7 @@ uint8_t kos_event_post_context(uint8_t in_irq);
  * Assembly IRQ-exit helper: with IRQs masked, restored interrupted context and
  * saved register blocks still live, return if no application event is
  * deliverable, otherwise build a process-stack frame and enter the trampoline
- * through EI/RETI. Never called as an ordinary application C API.
+ * through EI/RETI or EI/RET after acknowledgement. Assembly callers only.
  */
 void kos_event_irq_exit(void);
 /**
@@ -152,7 +125,7 @@ uint16_t kos_event_pick(void);
  * Consume the selected row and published per-owner frame with IRQs masked.
  * Mark handler active, save its mapping identity, restore working context,
  * switch to frame stack and drain pending/missed. Enter trampoline through
- * EI/RETI with BC=handler, HL=count, DE=missed. No ordinary return.
+ * EI/RET with BC=handler, HL=count, DE=missed. No ordinary return.
  */
 void kos_event_enter(void);
 
@@ -167,16 +140,17 @@ void kos_event_unwind(uint16_t frame);
 /* --- fixed-core body (kernel/event/event.c) ------------------------------ */
 
 /**
- * Initialize subscription fields and per-pid flags/frame pointers before
- * driver initialization. Requires exclusive startup access in system context;
- * the scan hint is not explicitly initialized. No allocation or IRQ enable.
+ * Clear mailboxes, active owner, frame and scan hint before driver
+ * initialization. Requires exclusive startup access in system context.
+ * Does not allocate storage or enable interrupts.
  */
 void kos_event_init(void);
 
 /**
  * Post to sub in 1..KOS_EVENT_MAX; invalid/free rows are ignored. bank is the
- * served process page-zero identity: match saturates pending and sets the
- * hint, mismatch saturates missed. Fixed code/common state; no lock
+ * encoded gate or running owner: match saturates pending and sets the
+ * hint. An eligible SDK sleeper also earns pending and wake debt. Other
+ * mismatches saturate missed. Fixed code/common state; no lock
  * internally, so caller serializes against teardown and other posts.
  */
 void kos_event_post(uint16_t sub, uint8_t bank);

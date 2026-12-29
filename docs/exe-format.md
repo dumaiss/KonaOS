@@ -2,7 +2,7 @@
 
 ## Image identity
 
-The supported container is KEX2 format 4, ABI 4, board 1. [exe.h](../formats/include/exe.h) owns exact packed fields, constants and offsets. The loader interprets file offsets, logical addresses and page counts separately.
+The supported container is KEX2 format 4, ABI 6, board 1. [exe.h](../formats/include/exe.h) owns exact packed fields, constants and offsets. The loader interprets file offsets, logical addresses and page counts separately.
 
 ## Placement and load plan
 
@@ -103,17 +103,17 @@ Fields are packed little-endian. Offsets restart at zero in each row.
 
 A zone byte encodes first page in bits 0–2, count in 3–5 and DATA/CODE use in 6–7. Use 1 denotes DATA and 2 denotes CODE. An unused zone byte is zero. Active runs lie wholly in pages 1–6 and are disjoint. Neither entry nor any stack byte may lie in a zone. A bound segment links at its zone base and fits its width.
 
-The primary image loads at `0100h`; its BSS follows. The stack is `[stack_top-stack_size, stack_top)`, with at least two bytes and top at most `E000h`. Seven primary pages provide home backing, including unused/zone space. Only declared BSS/startup regions are zeroed; unrelated allocation contents are undefined.
+The primary image loads at `0100h`; its BSS follows. The stack is `[stack_top-stack_size, stack_top)`, with at least ten declared bytes and top at most `E000h`. The initial trap needs two bytes, an immediate IRQ can push PC and AF, and an overlapping NMI can consume four more. This minimum protects entry only. Provide room for the program, its calls and any callback frames. Seven primary pages provide home backing, including unused/zone space. Only declared BSS/startup regions are zeroed; unrelated allocation contents are undefined.
 
 ## Admission and loading
 
-The loader opens one source file for reading and retains the same object from metadata through the last payload read. EXEC uses the whole file. EXEC_EXTENT takes a byte base and positive length. The base must fit the physical file, length must fit the bytes remaining after base, and the exclusive end must fit the signed 32-bit seek range. For a bounded source, the EXE's file size field must equal that logical length. All EXE offsets start at the selected base. The loader validates every logical read before adding base to a physical seek. Neighboring file bytes can lie in a provider's read-ahead cache, while delivered payload remains inside the admitted extent.
+The loader opens one source file for reading and retains the same object from metadata through the last payload read. START uses the whole file unless KOS_START_EXTENT names a byte base and positive length. The base must fit the physical file, length must fit the bytes remaining after base, and the exclusive end must fit the signed 32-bit seek range. For a bounded source, the EXE's file size field must equal that logical length. All EXE offsets start at the selected base. The loader validates every logical read before adding base to a physical seek. Neighboring file bytes can lie in a provider's read-ahead cache, while delivered payload remains inside the admitted extent.
 
-The loader reads the header and table into VFS scratch and validates identity, versions, board, exact logical size, primary bounds, zones, stack, segment rows and rounded page total. It then obtains a process slot/CWD and primary pages, constructs low syscall/view/NMI stubs and startup tail, copies primary payload and zeros BSS.
+START checks the header, table and placement before reserving the slot, namespace, routes, seven primary pages, segment objects and CODE descriptors. It writes the vectors, startup data and argument tail, then gives the child the open FILE and validated table. Keep the executable or containing APP unchanged throughout starting. There is no file lock or later comparison.
 
-Segment allocations and payload/BSS copying follow primary loading. CODE descriptors are pinned after all payloads are loaded. A prepared CODE descriptor is not an active invocation; generated permanent veneers perform activation/return. ROMFS sources copy directly from ROM pages; other FILE providers receive bounded destination page lists. The open source and borrowed workspace lifetimes end before parent suspension. Root launch uses a whole-file ROMFS executable entry.
+The child begins in a temporary loop in its own first page. Each private call reads at most 512 bytes or clears at most 2 KiB of BSS. Changing file position takes a separate call. The child loads bytes above the temporary prefix, then segments. It finishes on the common gate stack by clearing the prefix and restoring up to 256 primary bytes, releasing the source and opening the reserved CODE descriptors. The normal entry transition then installs the trap and real stack. A descriptor pin does not activate its zone.
 
-The four zone bytes passed to the primary-page constructor must be readable; NULL is not a supported production precondition. Raw tail bytes are copied verbatim within the startup limit and terminated in the zeroed startup region.
+A failed START publishes no identity. A later short read, EOF or I/O failure retires the child through ordinary cleanup. See [WAIT](abi.md#process-operations) for the consumed result. An IOC-FAT load occupies one of four open-file slots until completion or cleanup, including while held or parked. Other opens may return `KOS_EMFILE`. Boot uses a whole-file ROMFS entry and routes late read failure to recovery.
 
 ## Segment and residency rules
 
@@ -123,11 +123,11 @@ Permanent handlers and their call/data closure, veneer state and stack cannot be
 
 ## Rejection and rollback
 
-The loader rejects an incompatible ABI field before allocation or execution. For example an ABI 3 image returns EXE_EXEC_ERR_ABI internally, exposed as EINVAL at SYS_EXEC. Rebuild that program with the matching SDK. Changing only the header byte cannot migrate its standard channels or terminal protocol.
+The loader rejects an incompatible ABI field before allocation or execution. An ABI 5 image returns EXE_EXEC_ERR_ABI internally, exposed as KOS_EABI (1Ah) at START. Rebuild that program with the matching SDK. Changing only the header byte cannot correct assumptions about resource ownership. Handles are local to the process that obtained them.
 
-Header/table rejection precedes child allocation. Later failures can leave partial destination bytes or resources for outer slot rollback, which releases handles/views/objects/pages in ownership order. Source unbind status is ignored. A missing handle immediately after a successful bind returns `EINVAL` without explicit unbind; ordinary reachability of that branch is not established.
+Header and table rejection precedes child allocation. On a later reservation failure, the kernel retires the unpublished slot and releases the namespace, inherited handles, views, objects and pages. Until handoff the opener owns the FILE. After handoff the child has the sole release obligation. Completion, load failure and abandonment of a held child all use the same guarded release. A provider error during release is best-effort and does not replace the launch result.
 
-The guarded raw-ROM test hook passes NULL zones to a constructor that dereferences them. Use the EXE loader for a supported launch.
+The guarded raw-ROM fixture uses a zero zone plan and bypasses FILE loading. Supported launches use a validated EXE.
 
 ## Representable sizes
 

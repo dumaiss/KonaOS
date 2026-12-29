@@ -1441,7 +1441,13 @@ static int step_one(struct core *c)
 	}
 	if (c->halted) {
 		if (c->int_pending && c->iff1) take_interrupt(c);
-		else core_clock(c, 4);
+		else {
+			/* EI followed by HALT has completed its protected
+			 * instruction. Retire the remaining delay before
+			 * sampling the CTC on the next idle machine cycle. */
+			c->ei_delay = 0;
+			core_clock(c, 4);
+		}
 		return c->err;
 	}
 	if (c->int_pending && c->iff1 && !c->ei_delay && c->im == 2) {

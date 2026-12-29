@@ -73,7 +73,7 @@ void kos_diag_mem_read(uint16_t block)
 		kos_syscall_error(KOS_EINVAL);
 		return;
 	}
-	kos_pages_copy(kos_caller_map(), address, (const uint8_t *)0,
+	kos_driver_copy(kos_caller_map(), address, (const uint8_t *)0,
 		       (uint16_t)&value, 1u);
 	kos_syscall_success(value);
 }
@@ -101,7 +101,7 @@ void kos_diag_mem_write(uint16_t block)
 		kos_syscall_error(KOS_EINVAL);
 		return;
 	}
-	kos_pages_copy((const uint8_t *)0, (uint16_t)&value, kos_caller_map(),
+	kos_driver_copy((const uint8_t *)0, (uint16_t)&value, kos_caller_map(),
 		       address, 1u);
 	kos_syscall_success(0);
 }

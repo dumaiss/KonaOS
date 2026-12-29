@@ -71,7 +71,7 @@ OP_OPEN, OP_CLOSE, OP_ENTER, OP_LEAVE, OP_REPLACE = 1, 2, 3, 4, 5
 EINVAL, EBUSY, ENOSPC = 0x02, 0x04, 0x06
 SYS_SUM, SYS_SEG_INFO = 0x01, 0x26
 KIND_DATA, KIND_CODE = 2, 3
-VIEW_SIZE, VIEW_MAX, ACT_SIZE, ACT_MAX = 13, 16, 4, 16
+VIEW_SIZE, VIEW_MAX, ACT_SIZE, ACT_MAX = 12, 16, 3, 16
 VIEW_CODE, VIEW_HANDLER, VIEW_OPEN = 0x08, 0x40, 0x80
 DATA_SEGMENT = 4    # a DATA segment: SEG_INFO kind 2, no CODE view
 BLOCK = 0x1F00      # a syscall block in the program's page 0
@@ -117,6 +117,10 @@ class Proof(object):
         return self.psyms[name] & 0xFFFF
 
     def kphys(self, name, offset=0):
+        if name in ("local.views", "local.acts"):
+            return 0x8f * PAGE + 256 * PROCESS_PID + (192 if name == "local.acts" else 0) + offset
+        if name == "record.plan":
+            return 0x85 * PAGE + 256 * PROCESS_PID + 37 + offset
         addr = self.k(name) + offset
         return KERNEL_PAGES[addr >> 13] * PAGE | (addr & 0x1FFF)
 
@@ -162,6 +166,7 @@ class Proof(object):
         at = self.k("t_launch_entry")
         rom[at:at + 2] = start.to_bytes(2, "little")
         z = Z80(bytes(rom), b"")
+        z.phys[0x8f * PAGE:0x90 * PAGE] = bytes(PAGE)
         if ctc3:
             z80sim.Ctc().attach(z)
         self.place(z)
@@ -170,7 +175,7 @@ class Proof(object):
         if entry != "_xp_entry":
             return z
         self.run_to(z, "p_idle", program=True)
-        self.kput(z, "_kos_zone_state", bytes(zones), 8 * PROCESS_PID)
+        self.kput(z, "record.plan", bytes(zones) + bytes(4))
         if segments:
             views = {}
             for seg, (base, first) in SEGMENTS.items():
@@ -200,10 +205,10 @@ class Proof(object):
         own = PROCESS_IMAGE[first:first + width]
         shown = [pages[i] if i < len(pages) else own[i]
                  for i in range(width)]
-        rec = bytes([gen | VIEW_OPEN | VIEW_CODE, pid, zone_id, 0, obj,
+        rec = bytes([gen | VIEW_OPEN | VIEW_CODE, zone_id, 0, obj,
                      8 + first, width]) + bytes(shown) + \
             bytes(6 - width)
-        self.kput(z, "_kos_views", rec, VIEW_SIZE * index)
+        self.kput(z, "local.views", rec, VIEW_SIZE * index + (pid - PROCESS_PID) * 256)
         return (index << 3) | gen
 
     def arm_seginfo(self, z, rows):
@@ -299,18 +304,18 @@ class Proof(object):
 
     # ---- state -------------------------------------------------------------
     def tops(self, z):
-        return self.kbytes(z, "_kos_zone_state", 4, 8 * PROCESS_PID + 4)
+        return self.kbytes(z, "record.plan", 4, 4)
 
     def views_pool(self, z):
-        return self.kbytes(z, "_kos_views", VIEW_SIZE * VIEW_MAX)
+        return self.kbytes(z, "local.views", VIEW_SIZE * VIEW_MAX)
 
     def acts(self, z):
-        return self.kbytes(z, "_kos_acts", ACT_SIZE * ACT_MAX)
+        return self.kbytes(z, "local.acts", ACT_SIZE * ACT_MAX)
 
     def live_acts(self, z):
         pool = self.acts(z)
-        return [tuple(pool[i * 4:i * 4 + 4]) for i in range(ACT_MAX)
-                if pool[i * 4] & 7]
+        return [tuple(pool[i * 3:i * 3 + 3]) for i in range(ACT_MAX)
+                if pool[i * 3] & 7]
 
     def mapping(self, z):
         return hardware(z), mirror(z), cached(z)
@@ -322,9 +327,9 @@ class Proof(object):
     def arm_data_view(self, z, zone_id, entry, pages, index=15, gen=1,
                       pid=PROCESS_PID):
         """A prepared DATA view record, as VIEW_PREPARE leaves it."""
-        rec = bytes([gen, pid, zone_id, 0, 0, entry, len(pages)]) + \
+        rec = bytes([gen, zone_id, 0, 0, entry, len(pages)]) + \
             bytes(pages) + bytes(6 - len(pages))
-        self.kput(z, "_kos_views", rec, VIEW_SIZE * index)
+        self.kput(z, "local.views", rec, VIEW_SIZE * index + (pid - PROCESS_PID) * 256)
         return (index << 3) | gen
 
     def regs(self, z):
@@ -390,7 +395,9 @@ class Proof(object):
         z.assert_int(CTC3_VECTOR)
         low = z.sp
         count = 0
-        while not done(z):
+        # EI/RET can leave the IRQ pending at the first done PC. Its
+        # JR self-loop preserves state across the simulator's extra holdoff.
+        while not done(z) or z.int_pending:
             z.step()
             if z.sp < 0x4000:
                 low = min(low, z.sp)

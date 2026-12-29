@@ -25,7 +25,7 @@
 /** One channel row (4 bytes). */
 struct ipc_chan_row {
 	uint8_t tag;      /* generation << 5 | row                      */
-	uint8_t owner;    /* pid, or IPC_CH_FREE                        */
+	uint8_t owner;    /* pid, LENT + borrower pid, or IPC_CH_FREE   */
 	uint8_t endpoint; /* bits 0-3 endpoint; IPC_CH_EXCLUSIVE        */
 	uint8_t object;   /* the provider's instance                    */
 };
@@ -40,7 +40,13 @@ struct ipc_ep_row {
 };
 
 extern struct ipc_ep_row ipc_ep[IPC_EP_ROWS];
-extern struct ipc_chan_row ipc_chan[IPC_CH_ROWS];
+/* The owning process page is always home on foreground channel entry. */
+#define IPC_CHANNELS(pid) ((struct ipc_chan_row *)PROCESS(pid).channels)
+extern uint8_t ipc_refs_page;
+uint16_t ipc_reference(uint8_t endpoint, uint8_t object, uint8_t op);
+#define IPC_REF_CHECK 0u
+#define IPC_REF_ADD 1u
+#define IPC_REF_DROP 2u
 
 /** A prepared slot image for kos_ipc_call_pages (7 bytes). */
 struct ipc_slot_image {
@@ -121,7 +127,7 @@ void kos_map_data5(uint8_t page);
 /** Map system window 6 (C000h) to page through the comparing writer. */
 void kos_map_data6(uint8_t page);
 
-/** Empty the endpoint and channel tables (boot, before any install). */
+/** Initialize the endpoint table. Process startup initializes local rows. */
 void ipc_core_init(void);
 
 /**

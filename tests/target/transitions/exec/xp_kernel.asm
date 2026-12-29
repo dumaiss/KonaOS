@@ -34,14 +34,15 @@
 	.module	xp_kernel
 	.include "hardware.inc"
 	.include "memory.inc"
+	.include "view_layout.inc"
 	.include "irq.inc"
 	.include "map_ops.inc"
 	.include "platform/zephyr80/public/hardware.inc"
 
 	.globl	kos_syscall_entry
 	.globl	_irq_arch_init, _irq_arch_lock, _irq_active_source, irq_saved_context
-	.globl	_kos_dat_running, _kos_dat_images, kos_view_entry
-	.globl	_process_running_pid, _kos_zone_state
+	.globl	_kos_dat_running, _process_home, kos_view_entry
+	.globl	_process_running_pid, _kos_event_owner
 	.globl	_kos_view_tops, _kos_view_handler
 	.globl	_kos_act_release_process
 	.globl	_kos_event_table, _kos_event_maybe, _kos_event_in_handler
@@ -249,8 +250,14 @@ sys_exit:
 	ld	(t_exit_status),de
 	ld	hl,#t_exit_count
 	inc	(hl)
+	ld	a,(KOS_DAT_SYSTEM + 6)
+	push	af
+	ld	a,(_kos_view_page)
+	KOS_DAT_SET 6
 	ld	a,(_process_running_pid)
 	call	_kos_act_release_process
+	pop	af
+	KOS_DAT_SET 6
 	di
 	jp	t_exited
 
@@ -258,10 +265,10 @@ sys_exit:
 sys_event_return:
 	call	_irq_arch_lock
 	xor	a
-	ld	(_kos_event_in_handler + PROCESS_PID),a
+	ld	(_kos_event_in_handler),a
 	call	_kos_event_return_frame
-	ld	(_kos_event_frame + 2 * PROCESS_PID),de
-	ld	a,(_kos_event_frame_context + PROCESS_PID)
+	ld	(_kos_event_frame),de
+	ld	a,(_kos_event_frame_context)
 	ld	(_kos_event_context),a
 sys_event_again:
 	call	_kos_event_pick
@@ -270,7 +277,7 @@ sys_event_again:
 	jr	z,sys_event_unwind
 	call	_kos_event_enter
 sys_event_unwind:
-	ld	hl,(_kos_event_frame + 2 * PROCESS_PID)
+	ld	hl,(_kos_event_frame)
 	jp	_kos_event_unwind
 
 ; The IRQ executive's dispatcher (kernel/irq/irq.c's role): count the
@@ -307,6 +314,7 @@ _kos_syscall_result_c::
 _kos_syscall_result_hl::
 	.ds	2
 ; The process lifecycle's state the mapping bodies read.
+_kos_view_page::	.ds 1
 _process_running_pid::
 	.ds	1
 
@@ -329,17 +337,21 @@ t_start::
 	ld	bc,#l__DATA
 	call	t_zero
 	ld	hl,#final_image + KOS_DAT_ENTRIES
-	ld	de,#_kos_dat_images + KOS_DAT_ENTRIES * PROCESS_PID
+	ld	de,#_process_home
 	ld	bc,#KOS_DAT_ENTRIES
 	ldir
-	ld	hl,#_kos_dat_images + KOS_DAT_ENTRIES * PROCESS_PID
+	ld	hl,#_process_home
 	ld	(KOS_DAT_CACHED),hl
 	ld	(_kos_dat_running),hl
+	ld	a,#0x8F
+	ld	(_kos_view_page),a
 	ld	a,#PROCESS_PID
 	ld	(_process_running_pid),a
-	ld	hl,#_kos_zone_state + 8 * PROCESS_PID + 4
+	inc	a
+	ld	(_kos_event_owner),a
+	ld	hl,#0xA000 + 256 * PROCESS_PID + PROC_TOP
 	ld	(_kos_view_tops),hl
-	ld	hl,#_kos_event_in_handler + PROCESS_PID
+	ld	hl,#_kos_event_in_handler
 	ld	(_kos_view_handler),hl
 	call	_irq_arch_init
 	di
@@ -442,3 +454,13 @@ t_trap_stack_top::
 	jp	t_rt_tick
 	.org	KOS_RT_IDLE
 	retn
+
+
+; The isolated transition proof owns one wired program and no ready queue.
+; Fail closed if the real IRQ gate attempts to schedule a second owner.
+	.area	_CODE
+process_switch::
+	di
+	halt
+	.area	_COMMON_DATA
+kos_proc_page0::	.ds	1

@@ -16,7 +16,8 @@
 	.globl irq_isr_stack, irq_isr_stack_top
 	.globl _irq_arch_lock, _irq_arch_unlock
 	.globl _irq_kernel_code_end
-	.globl _kos_event_irq_exit
+	.globl _kos_event_irq_exit, _kos_event_maybe, process_switch
+	.globl kos_gate_stack_top, _kos_event_owner, kos_proc_page0
 
 	.area _COMMON
 
@@ -285,6 +286,7 @@ irq_common_entry::
 	; Phase 1: capture foreground SP before common transition register saves.
 	ld	(_irq_active_source),a
 	ld	(irq_saved_sp),sp
+irq_save_regs:
 	ld	sp,#irq_transition_stack_top
 
 	push	bc
@@ -300,6 +302,13 @@ irq_common_entry::
 	push	hl
 	exx
 
+	; Capture the interrupted PC while the original stack is visible.
+	ld	hl,(irq_saved_sp)
+	inc	hl
+	inc	hl
+	inc	hl
+	ld	a,(hl)
+	ld	(process_pc),a
 	; Phase 2: snapshot context, select system and dispatch on fixed ISR stack.
 	KOS_MAP_CURRENT
 	ld	(irq_saved_context),a
@@ -308,7 +317,94 @@ irq_common_entry::
 	KOS_MAP_SYSTEM
 	ld	(irq_common_sp),sp
 	ld	sp,#irq_isr_stack_top
+	ld	a,(_irq_active_source)
+	inc	a
+	jp	z,process_acked
 	call	_irq_dispatch
+	; CTC2 is logical source two. Saturating debt survives kernel work.
+	ld	a,(_irq_active_source)
+	cp	#2
+	jr	nz,irq_check
+	ld	hl,#_process_clock
+	inc	(hl)
+	; Age saturates so a long kernel visit cannot wrap past a retry.
+	ld	a,(_process_input)
+	or	a
+	jr	z,irq_charge
+	ld	hl,#_process_age
+	ld	a,(hl)
+	cp	#255
+	jr	z,irq_charge
+	inc	(hl)
+irq_charge:
+	ld	hl,#process_ticks
+	ld	a,(hl)
+	cp	#3
+	jr	nc,irq_due
+	inc	(hl)
+	ld	a,(hl)
+	cp	#3
+	jr	c,irq_input
+irq_due:
+	ld	a,(_process_peers)
+	or	a
+	jr	nz,irq_request
+	; A deferred event can belong to a channel-free sleeper.
+	; Preserve an expired turn until that wake or input is resolved.
+	ld	hl,#_process_input
+	ld	a,(_process_due)
+	or	(hl)
+	jr	nz,irq_request
+	xor	a
+	ld	(process_ticks),a
+irq_input:
+	ld	a,(_process_input)
+	or	a
+	jr	z,irq_check
+irq_request:
+	ld	a,#1
+	ld	(_process_due),a
+irq_check:
+	; A working PC alone is insufficient. A gate or a common stack
+	; can still own the interrupted computation. Never dispatch there.
+	ld	a,(_process_due)
+	or	a
+	jr	z,irq_ordinary
+	ld	a,(_kos_event_owner)
+	or	a
+	jr	z,irq_ordinary
+	ld	a,(kos_gate_open)
+	or	a
+	jr	nz,irq_ordinary
+	ld	a,(irq_saved_context)
+	or	a
+	jr	z,irq_ordinary
+	ld	a,(KOS_DAT_WORKING)
+	ld	hl,#kos_proc_page0
+	cp	(hl)
+	jr	nz,irq_ordinary
+	ld	a,(process_pc)
+	or	a
+	jr	z,irq_ordinary
+	cp	#0xe0
+	jr	nc,irq_ordinary
+	ld	a,(irq_saved_sp+1)
+	or	a
+	jr	z,irq_ordinary
+	cp	#0xe0
+	jr	nc,irq_ordinary
+	ld	a,#1
+	ld	(process_kind),a
+	; RETI consumes the trusted CALL return PC, with IFFs still clear.
+	call	process_reti
+process_acked:
+	ld	sp,#kos_gate_stack_top
+	jp	process_switch
+process_reti::
+	reti
+irq_ordinary:
+	xor	a
+	ld	(process_kind),a
 	ld	sp,(irq_common_sp)
 
 	; Phase 3: restore exact context before considering event handoff.
@@ -321,8 +417,30 @@ irq_common_entry::
 	; process its pending event and never returns through this path: the
 	; delivery moves SP to the frame it just built below irq_saved_sp and
 	; leaves through RETI to the libkos trampoline.
+	; No pending event: skip the scan. A held serial receiver has 2604 T.
+	ld	a,(_kos_event_maybe)
+	or	a
+	jr	z,irq_pop
 	call	_kos_event_irq_exit
-
+	jr	irq_pop
+; Routine: irq_resume_context
+; Purpose: restore a detached frame after acknowledgement or a software wait.
+; Entry: DI, system bank, complete saved context and transition block.
+; Exit: working, AF/PC popped on private SP, saved IFF restored.
+; Clobbers: none observable. Restore mapping before touching private SP.
+irq_resume_context::
+	ld	sp,(irq_common_sp)
+	ld	a,(irq_saved_context)
+	KOS_MAP_RESTORE
+	; An acknowledged tick or software wait can return to a pending
+	; owner. Preserve DI for masked continuations and avoid a second RETI.
+	ld	a,(_kos_event_maybe)
+	or	a
+	jr	z,irq_pop
+	ld	a,(process_kind)
+	dec	a
+	call	z,_kos_event_irq_exit
+irq_pop:
 	; Phase 4: no-event cleanup restores alternate/main state and foreground AF.
 	exx
 	pop	hl
@@ -337,6 +455,18 @@ irq_common_entry::
 	pop	de
 	pop	bc
 	ld	sp,(irq_saved_sp)
+	ld	a,(process_kind)
+	or	a
+	jr	z,irq_return
+	dec	a
+	jr	nz,irq_masked
+	pop	af
+	ei
+	ret
+irq_masked:
+	pop	af
+	ret
+irq_return:
 	pop	af
 	; Accepting the interrupt cleared IFF1 and IFF2, and RETI only copies
 	; IFF2 back into IFF1.  EI here restores maskable interrupts (it takes
@@ -442,3 +572,28 @@ irq_transition_stack_top::
 irq_isr_stack::
 	.ds	KOS_IRQ_ISR_STACK_SIZE
 irq_isr_stack_top::
+
+	.area _COMMON
+; Routine: process_boundary
+; Purpose: suspend only after the working bank and private stack are back.
+; Entry: AF/PC stacked, all other application registers live, A=1 enabled
+; or 2 masked. No provider, mapper or syscall activation remains.
+; Exit: software capture shares IRQ saves but issues no RETI. DI throughout.
+; Clobbers: AF until the result is popped on the selected application stack.
+process_boundary::
+	ld	(process_kind),a
+	ld	a,#255
+	ld	(_irq_active_source),a
+	ld	(irq_saved_sp),sp
+	jp	irq_save_regs
+
+	.area _COMMON_DATA
+_process_clock::	.ds	1
+process_ticks::	.ds	1
+_process_due::	.ds	1
+_process_forced::	.ds	1
+_process_peers::	.ds	1
+_process_input::	.ds	1
+_process_age::	.ds	1
+process_kind::	.ds	1
+process_pc:	.ds	1

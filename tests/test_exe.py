@@ -94,7 +94,7 @@ class TestFixtureBoundaries(unittest.TestCase):
                     with self.assertRaises(exepack.ExeError) as caught:
                         exepack.validate_image(fixture["data"])
                     self.assertEqual(caught.exception.code, fixture["code"])
-        self.assertEqual(len(names), 47)
+        self.assertEqual(len(names), 58)
 
     def test_one_change_makes_each_row_fixture_valid(self):
         """The row fixtures break one property of the valid layout: the
@@ -286,6 +286,13 @@ class TestSyntheticPacking(unittest.TestCase):
             self.program.pack(symbols=symbols)
         self.assertIn("argument window", str(caught.exception))
 
+    def test_declared_stack_minimum_even_with_spare_space(self):
+        for size in range(10):
+            with self.subTest(size=size), self.assertRaises(exepack.ExeError) as caught:
+                self.program.pack(stack_size=size)
+            self.assertEqual(caught.exception.code, "EXE_EXEC_ERR_STACK")
+        self.program.pack(stack_size=10)
+
     def test_declared_geometry_rejected(self):
         with self.assertRaises(exepack.ExeError) as caught:
             self.program.pack(stack_top=0xE002)
@@ -377,10 +384,10 @@ class TestZones(unittest.TestCase):
 
     def test_no_zone_page_holds_a_stack_byte(self):
         # The stack [top - size, top): below E000h it reaches page 6 from
-        # 2 bytes, page 5 from 2001h bytes; with its top lower it may lie
+        # 10 bytes, page 5 from 2001h bytes; with its top lower it may lie
         # under zones, which may then hold page 6.
         for top, size, pages, bad in (
-                (0xE000, 2, 6, True), (0xE000, 2, 5, False),
+                (0xE000, 10, 6, True), (0xE000, 10, 5, False),
                 (0xE000, 0x2001, 5, True), (0xE000, 0x4000, 4, False),
                 (0xE000, 0x4001, 4, True), (0xE000, 0xB000, 1, True),
                 (0x4000, 0x100, 6, False), (0x4000, 0x100, 1, True),

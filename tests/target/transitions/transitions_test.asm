@@ -27,6 +27,7 @@
 	.module	transitions_test
 	.include "hardware.inc"
 	.include "memory.inc"
+	.include "view_layout.inc"
 	.include "irq.inc"
 	.include "map_ops.inc"
 	; Peripheral card register definitions.
@@ -40,7 +41,7 @@
 	.globl	_kos_event_return_frame, _kos_event_pick, _kos_event_enter
 	.globl	_kos_event_unwind
 	.globl	_kos_dat_running, kos_view_entry
-	.globl	_process_running_pid, _kos_zone_state
+	.globl	_process_running_pid, _kos_event_owner
 	.globl	_kos_view_tops, _kos_view_handler
 	.globl	s__COMMON_DATA, l__COMMON_DATA, s__DATA, l__DATA
 
@@ -300,10 +301,10 @@ sys_post:
 sys_event_return:
 	call	_irq_arch_lock
 	xor	a
-	ld	(_kos_event_in_handler + PROCESS_PID),a
+	ld	(_kos_event_in_handler),a
 	call	_kos_event_return_frame
-	ld	(_kos_event_frame + 2 * PROCESS_PID),de
-	ld	a,(_kos_event_frame_context + PROCESS_PID)
+	ld	(_kos_event_frame),de
+	ld	a,(_kos_event_frame_context)
 	ld	(_kos_event_context),a
 sys_event_again:
 	call	_kos_event_pick
@@ -312,7 +313,7 @@ sys_event_again:
 	jr	z,sys_event_unwind
 	call	_kos_event_enter
 sys_event_unwind:
-	ld	hl,(_kos_event_frame + 2 * PROCESS_PID)
+	ld	hl,(_kos_event_frame)
 	jp	_kos_event_unwind
 
 ; The IRQ executive's dispatcher (kernel/irq/irq.c's role): count the
@@ -383,11 +384,15 @@ t_start::
 	; The running program's image.
 	ld	hl,#t_process_image
 	ld	(_kos_dat_running),hl
+	ld	a,#0x8F
+	ld	(_kos_view_page),a
 	ld	a,#PROCESS_PID
 	ld	(_process_running_pid),a
-	ld	hl,#_kos_zone_state + 8 * PROCESS_PID + 4
+	inc	a
+	ld	(_kos_event_owner),a
+	ld	hl,#0xA000 + 256 * PROCESS_PID + PROC_TOP
 	ld	(_kos_view_tops),hl
-	ld	hl,#_kos_event_in_handler + PROCESS_PID
+	ld	hl,#_kos_event_in_handler
 	ld	(_kos_view_handler),hl
 	call	_irq_arch_init
 	di
@@ -487,6 +492,7 @@ t_other_image::
 	.area	_DATA
 ; The process lifecycle's state the view operations read (kernel/process/
 ; process.c): the running pid.
+_kos_view_page::	.ds 1
 _process_running_pid::
 	.ds	1
 
@@ -524,3 +530,13 @@ t_copy_buffer::
 	jp	t_rt_tick
 	.org	KOS_RT_IDLE
 	retn
+
+
+; The isolated transition proof owns one wired program and no ready queue.
+; Fail closed if the real IRQ gate attempts to schedule a second owner.
+	.area	_CODE
+process_switch::
+	di
+	halt
+	.area	_COMMON_DATA
+kos_proc_page0::	.ds	1

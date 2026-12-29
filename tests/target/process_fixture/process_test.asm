@@ -18,11 +18,11 @@
 ;   0 80h  the system page-0 image (a copy of ROM page 0)
 ;   1 81h  kernel code (_CODE, 2000h)
 ;   2 82h  kernel code (4000h) and the ISR stack (5F00h)
-;   3 83h  kernel data (6000h) and IRQ init (7F00h)
-;   4 84h  XMEM manager code (_PROC_TEST_XMEM, 8000h)
+;   3 83h  process policy (6000h)
+;   4 84h  XMEM manager code and IRQ init (9F00h)
 ;   5 --   the source copy window
 ;   6 --   the destination copy window
-;   7 FFh  common
+;   7 FFh  common and kernel DATA at EF30h below IRQ state
 ;
 ; The nucleus's pages (80h-84h, FFh) are reserved from process_test_nucleus;
 ; every other SRAM page is the allocator's.  ROM page 0 holds the reset
@@ -150,7 +150,10 @@ copy_table::
 	.db	0x01, 0x81		; kernel code, 2000h
 	.db	0x02, 0x82		; kernel code, 4000h
 	.db	0x03, 0x83		; IRQ init, 7F00h
-	.db	0x04, 0x84		; XMEM manager code, 8000h
+	.db	0x04, 0x84		; fixture policy, 8000h
+	.db	0x06, 0x86		; manager metadata
+	.db	0x0B, 0x8B		; independent manager CODE pair
+	.db	0x0C, 0x8C
 	.db	0x07, 0xFF		; common
 	.db	0x00, 0x80		; the system page-0 image
 	.db	0xFF
@@ -165,7 +168,7 @@ final_image::
 	.area	_CODE
 ; The nucleus's SRAM pages (pages.h kos_pages_init), 00h-terminated.
 _process_test_nucleus::
-	.db	0x80, 0x81, 0x82, 0x83, 0x84, 0xFF, 0x00
+	.db	0x80, 0x81, 0x82, 0x83, 0x84, 0x86, 0x8B, 0x8C, 0xFF, 0x00
 ; The program (kernel/include/process.h struct process_program).
 _process_test_program::
 	.db	0x00			; ROM page
@@ -200,6 +203,9 @@ t_start::
 	ld	(_kos_process_page_zero_vector),a
 	ld	hl,#kos_syscall_entry
 	ld	(_kos_process_page_zero_vector + 1),hl
+	ld	hl,#0xC000
+	ld	bc,#0x2000
+	call	t_zero
 	ld	hl,#s__DATA
 	ld	bc,#l__DATA
 	call	t_zero
@@ -236,6 +242,30 @@ t_rt_tick::
 	pop	hl
 	retn
 
+; The isolated fixture owns no driver table or dynamic CODE provider.
+; Both namespace and record windows use real mirror-first DAT writes.
+; Fixed fixture gate. Manager CODE is linked at 16000h in ROM,
+; executed at 6000h. Policy has no live pointers in the displaced pair.
+_fixture_manager::
+	or	a
+	jr	z,fixture_policy
+	ld	a,#0x8B
+	KOS_DAT_SET 3
+	ld	a,#0x8C
+	KOS_DAT_SET 4
+	ret
+fixture_policy:
+	ld	a,#0x83
+	KOS_DAT_SET 3
+	ld	a,#0x84
+	KOS_DAT_SET 4
+	ret
+_kos_map_data5::
+	KOS_DAT_SET 5
+	ret
+_kos_map_data6::
+	KOS_DAT_SET 6
+	ret
 _irq_dispatch::
 _early_console_init::
 	ret

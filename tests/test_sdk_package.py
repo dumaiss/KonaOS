@@ -57,13 +57,9 @@ MODULES = os.path.join(BUILD, "modules")
 
 # The line the SDK's hello example prints, the refusal the shell
 # reports for a malformed container, and the doctor'd copy's store name.
-# SYS_EXEC maps every loader refusal (EXE_EXEC_ERR_* <= -20h, the ABI
-# check among them) to KOS_EINVAL for user space (kernel/syscall.c): the
-# monitor renders that as ERR: 02, the shell - the production image's
-# boot program - as `invalid argument`, the same refusal an absent or
-# malformed program has always produced.
+# START preserves the incompatible-ABI refusal through the SDK and shell.
 GREETING = "Hello, KonaOS!"
-ABI_REFUSAL = "invalid argument"
+ABI_REFUSAL = "incompatible EXE ABI"
 BAD_ABI_NAME = "abi-probe.exe"
 
 # The pinned layout: the SDK tree is exactly these files.  The
@@ -673,12 +669,19 @@ class TestSdkPackage(unittest.TestCase):
         must be refused by the loader: the shell reports the refusal
         and the program's line never appears, while the same store's
         unchanged copy (the other test) runs."""
+        self._check_incompatible_abi(0xFF)
+
+    def test_abi_five_is_refused_before_execution(self):
+        """An otherwise current container cannot select global resource semantics."""
+        self._check_incompatible_abi(5)
+
+    def _check_incompatible_abi(self, rejected):
         self._require_image()
         hello = self._build()["hello"]
         data = bytearray(Path(hello).read_bytes())
         self.assertEqual(data[0:4], b"KEX2")
-        self.assertNotEqual(data[5], 0xFF)
-        data[5] = 0xFF
+        self.assertEqual(data[5], 6)
+        data[5] = rejected
         path = os.path.join(self.tmp, BAD_ABI_NAME)
         Path(path).write_bytes(bytes(data))
         stream = self._pack_test_store([("hello.exe", hello),

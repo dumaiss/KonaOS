@@ -70,19 +70,44 @@ class TestDesktopBoot(unittest.TestCase):
 
     def identity(self, z, nested=False):
         """One running root, or one suspended root plus its running child."""
-        rows = self.r.nucleus_bytes(z, self.r.syms["_process_table"], 35)
+        rows = [self.r.process_bytes(z, i, 0, 54) for i in range(32)]
         pid = self.r.read(z, "_process_running_pid")
+        active = 1
+        if pid == int(nested) and rows[pid][49] == 4:
+            # A renderer sample can land inside the WAIT gate after the
+            # row was marked waiting but before the scheduler detached it.
+            # Require completion at interruptible system idle without input.
+            if z.mapper.dat_bank:
+                # The common IRQ entry saves the outgoing DAT before
+                # selecting system. Only accept its masked RRA sample.
+                self.assertFalse(z.iff1)
+                self.assertEqual(z.pc, self.r.syms["irq_common_entry"] + 0x28)
+                self.assertEqual(z.rd(z.pc), 0x1F)
+                self.assertEqual(z.mapper.entries[8], rows[pid][21])
+            self.assertEqual(self.r.process_bytes(z, pid, 64, 1), b"\3")
+            self.assertEqual(z.run(18_000, halt=True)[0], "halt")
+            self.assertTrue(z.iff1)
+            pid = self.r.read(z, "_process_running_pid")
+            self.assertEqual(pid, 255)
+            rows = [self.r.process_bytes(z, i, 0, 54) for i in range(32)]
+        if pid == 255:
+            # The prompt can have reached a completed WAIT_INPUT before
+            # the renderer observer returns. The OS owns the idle stack.
+            self.assertFalse(z.mapper.dat_bank)
+            pid = int(nested)
+            self.assertEqual(self.r.process_bytes(z, pid, 64, 1), b"\3")
+            active = 4
         self.assertEqual(pid, int(nested))
-        self.assertEqual(list(rows[::5]), ([2, 1] + [0] * 5 if nested
-                                           else [1] + [0] * 6))
-        self.assertEqual(rows[2], 0xff)
-        self.assertTrue(rows[3] & 1)
+        self.assertEqual([r[49] for r in rows], ([4, active] + [0]*30 if nested
+                                                else [active] + [0]*31))
+        self.assertEqual(rows[0][53], 0xff)
+        self.assertTrue(rows[0][51] & 1)
         if nested:
-            self.assertEqual(rows[7], 0)
-            self.assertFalse(rows[8] & 1)
+            self.assertEqual(rows[1][53], 0)
+            self.assertFalse(rows[1][51] & 1)
         if z.mapper.dat_bank == 1:
-            self.assertEqual(z.mapper.entries[8], rows[5 * pid + 1])
-        return rows[1]
+            self.assertEqual(z.mapper.entries[8], rows[pid][21])
+        return rows[0][21]
 
     def line(self, z, text, prompt=PROMPT):
         since = len(z.glyphs)
@@ -115,10 +140,13 @@ class TestDesktopBoot(unittest.TestCase):
                 z = self.start(card=card)
                 self.reach(z, "kview", "ui_wait")
                 page = self.identity(z)
-                # Send the card window to the back when present. System
-                # starts with the eight MODs and drivers.man before shell.
-                z.hid.hid_queue.extend((b"\t" if card else b"") + b"lf" +
-                                       b"\x1b[B" * 10 + b"\r")
+                # A clean desktop starts with no open windows. Click System,
+                # the second mounted tile when /fs is present and first otherwise.
+                z.hid.mouse_reports.append((3, 1, 1, 470 - 256, (70 if card else 34) - 106, 0))
+                z.step()
+                self.reach(z, "kview", "ui_wait")
+                # The eight MODs and drivers.man precede shell.
+                z.hid.hid_queue.extend(b"lf" + b"\x1b[B" * 10 + b"\r")
                 prompt = "/> " if card else PROMPT
                 self.r.run_to(z, prompt)
                 self.assertEqual(self.identity(z, nested=True), page)
@@ -126,6 +154,79 @@ class TestDesktopBoot(unittest.TestCase):
                 z.hid.hid_queue.extend(b"exit\r")
                 self.reach(z, "kview", "ui_wait")
                 self.assertEqual(self.identity(z), page)
+                self.assertNotIn(b"boot: ", bytes(z.sio_tx))
+
+    def test_armed_desktop_releases_and_recovers_mouse_across_launch(self):
+        """Exercise a real detached POINTER wait before each launch."""
+        for refuse in (False, True):
+            with self.subTest(refuse=refuse):
+                z = self.start(card=True)
+                peer = z.hid
+                peer.level = 77
+                peer.mouse_mount()
+                peer.mouse_event()
+                peer.fs2_add("TUI.EXE", (LOCAL / "user/tui_mouse.exe").read_bytes())
+
+                def idle(owner):
+                    # Owner is the encoded PID plus one, or zero for none.
+                    def armed(_):
+                        return (z.halted and z.iff1 and not z.mapper.dat_bank and
+                                not peer.hid_pending() and
+                                self.r.read(z, "_process_running_pid") == 255 and
+                                peer.notify_mask == (3 if owner else 1) and
+                                self.r.read(z, "_input_mouse_owner") == owner)
+                    self.assertIsNotNone(self.r.drive(z, 18_000_000,
+                                                     tick=armed, every=1023),
+                                         (owner, peer.notify_mask, z.pc))
+
+                self.reach(z, "kview", "ui_wait")
+                page = self.identity(z)
+                idle(1)
+                tag = self.r.read(z, "_input_mouse_tag")
+                self.assertNotEqual(tag, 0)
+                peer.mouse_event(1, 470 - 256, 70 - 106)
+                self.reach(z, "kview", "ui_wait")
+                peer.mouse_event()
+                peer.hid_queue.extend(b"lf" + b"\x1b[B" * 10 + b"\r")
+                self.reach(z, "kview", "kos_exec_options")
+                self.assertEqual(self.r.read(z, "_input_mouse_owner"), 0)
+
+                if refuse:
+                    # Change only the checked request after prepare().
+                    # The real EXEC must refuse it and KView must resume.
+                    request = z.hl
+
+                    def message():
+                        return bytes(z.rd(request + i) for i in range(62)).split(b"\0")[0]
+
+                    self.assertEqual(message(), b"/system/shell.exe")
+                    z.wr(request + 8, ord("x"))
+                    self.reach(z, "kview", "ui_wait")
+                    self.assertIn(b"Refused - Not found", message())
+                else:
+                    self.r.run_to(z, "/> ")
+                    idle(0)
+                    peer.hid_queue.extend(b"/fs/TUI.EXE\r")
+                    idle(3)
+                    peer.mouse_event(1, -231, -80)
+                    idle(3)
+                    peer.mouse_event()
+                    idle(3)
+                    peer.hid_queue.append(27)
+                    self.r.run_to(z, "example?")
+                    idle(3)
+                    peer.hid_queue.append(13)
+                    self.r.run_to(z, "TUI MOUSE PASS mouse=1 checked=1")
+                    idle(0)
+                    peer.hid_queue.extend(b"exit\r")
+                    self.reach(z, "kview", "ui_wait")
+
+                self.assertEqual(self.identity(z), page)
+                idle(1)
+                self.assertEqual(self.r.read(z, "_input_mouse_tag"), tag)
+                peer.mouse_event(0, 5, 0)
+                self.reach(z, "kview", "ui_wait")
+                idle(1)
                 self.assertNotIn(b"boot: ", bytes(z.sio_tx))
 
     def test_override_is_a_bounded_bare_escape_sample(self):

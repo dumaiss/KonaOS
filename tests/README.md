@@ -2,6 +2,7 @@
 
 | Test | Purpose | Prerequisites |
 |---|---|---|
+| [Process jobs](test_process_jobs.py), [context and scheduler](test_processes.py) | Drive production ZShell and a compute-only EXE through serial and CTC. Check completion notices, prompt restoration and partially typed commands on serial and HID. Exercise 32 records, exclusive admission, custody, deferred IRQs, views and handlers in the process fixture. | Run `make test-fixtures process_test serial-image sim-core` then `python3 -m unittest discover -s tests -p 'test_process*.py'`. |
 | [Root policy](test_boot_policy.py), [desktop recovery](test_desktop_boot.py) | Exercise local startup, nested status, launcher failure, monitor, explicit recovery and restart from reset. Shell-specific local replays opt in with Escape. | `make boot-fallback-selftest` then `python3 -m unittest tests.test_desktop_boot` |
 | [Diagnostic sessions](test_hwtest_sim.py), [shell commands](test_shell_sim.py) | Exercise the full validation store and phase image. Ordinary shell sessions use production. | `make image validation-image phase-image sim-core` |
 | [KView desktop](ui/desktop.py) | Exercise both layouts, the 64-entry limit, status glyphs, clipped rear selection, scrolling, refresh identity and last-entry launch in the mapped local image. | Run `make image sim-core` then `python3 -m unittest tests.test_ui.TestDesktop`. |

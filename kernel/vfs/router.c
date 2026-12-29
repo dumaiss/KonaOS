@@ -166,7 +166,7 @@ int vfs_ns_bind(uint8_t pid, const char *norm, uint16_t flags, uint8_t *type)
 		msg.word = 0u;
 		result = kos_ipc_call(open.endpoint, &msg);
 		if (result < 0) {
-			vfs_channel_withdraw((uint8_t)handle);
+			vfs_channel_withdraw(pid, (uint8_t)handle);
 			return result;
 		}
 	}
@@ -187,16 +187,25 @@ int vfs_ns_bind(uint8_t pid, const char *norm, uint16_t flags, uint8_t *type)
 int vfs_channel_control(uint8_t pid, uint16_t flags)
 {
 	struct ipc_chan_row *row = vfs_channel_find(pid, (uint8_t)flags);
-	const struct ipc_chan_row *other = ipc_chan;
+	const struct ipc_chan_row *other;
 	uint8_t op = (uint8_t)(flags >> 8);
 	uint8_t endpoint, type, i;
 
 	/* Phase 1: a guard has no public protocol. */
 	if (!row) return -KOS_EINVAL;
+	other = IPC_CHANNELS(pid);
 	endpoint = row->endpoint & IPC_CH_ENDPOINT_MASK;
 	type = vfs_channel_type(endpoint, row->object);
 	if (!type) return -KOS_EINVAL;
 	if (op == KOS_CHANNEL_TYPE) return type;
+	if (type == KOS_TYPE_MOUSE && !row->object && row->endpoint == endpoint) {
+		if (op == KOS_MOUSE_NOTIFY_ON) return input_claim(row->tag, endpoint);
+		if (op == KOS_MOUSE_NOTIFY_OFF) {
+			if (input_mouse_tag && (input_mouse_owner != pid + 1u || row->tag != input_mouse_tag)) return -KOS_EINVAL;
+			input_release(pid, row->tag);
+			return 0;
+		}
+	}
 	if (type != KOS_TYPE_VIDEO) return -KOS_EINVAL;
 
 	/* Phase 2: the exact endpoint byte also excludes exclusive rows. */
@@ -252,7 +261,7 @@ int vfs_emit(uint8_t bank, uint16_t out, uint16_t slot,
 		entry.name[i] = (i < name_length) ? name[i] : '\0';
 	}
 	(void)bank;
-	kos_pages_copy((const uint8_t *)0, (uint16_t)&entry, kos_caller_map(),
+	kos_driver_copy((const uint8_t *)0, (uint16_t)&entry, kos_caller_map(),
 		       (uint16_t)(out + slot * KOS_NS_ENTRY_SIZE),
 		       KOS_NS_ENTRY_SIZE);
 	return 0;
@@ -479,7 +488,6 @@ int vfs_init(void)
 	if (result != 0) {
 		return result;
 	}
-	vfs_channels_init();
 	vfs_ns_reset();
 	vfs_ready = 1u;
 	return 0;

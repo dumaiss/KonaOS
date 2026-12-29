@@ -68,12 +68,12 @@ void kos_event_notify(uint16_t block)
 
 	/* Phase 1: validate caller block and the caller's live channel row. */
 	if (!kos_syscall_block_ok(block, (uint16_t)sizeof(*args)) ||
-	    args->reserved != 0u ||
+	    pid >= PROCESS_TABLE_SIZE || args->reserved != 0u ||
 	    (args->handle & IPC_CH_ROW_MASK) >= IPC_CH_ROWS) {
 		kos_syscall_error(KOS_EINVAL);
 		return;
 	}
-	channel = &ipc_chan[args->handle & IPC_CH_ROW_MASK];
+	channel = &IPC_CHANNELS(pid)[args->handle & IPC_CH_ROW_MASK];
 	if (channel->tag != args->handle || channel->owner != pid) {
 		kos_syscall_error(KOS_EINVAL);
 		return;
@@ -82,7 +82,7 @@ void kos_event_notify(uint16_t block)
 	object = channel->object;
 	/* Phase 2: locate existing pair before deciding removal/replacement/allocation. */
 	for (i = 0u; i < KOS_EVENT_MAX; ++i) {
-		if (kos_event_table[i].owner == pid &&
+		if (kos_event_table[i].owner == KOS_EVENT_OWNER(pid) &&
 		    kos_event_table[i].handle == args->handle) {
 			row = &kos_event_table[i];
 			sub = (uint8_t)(i + 1u);
@@ -101,8 +101,7 @@ void kos_event_notify(uint16_t block)
 		row->owner = 0u;
 		row->pending = 0u;
 		row->missed = 0u;
-		row->handler = 0u;
-		row->trampoline = 0u;
+		PROCESS(pid).bindings_used &= ~(1u << i);
 		irq_arch_unlock(token);
 		(void)event_subscribe(endpoint, object, 0u);
 		kos_syscall_success(0u);
@@ -129,7 +128,7 @@ void kos_event_notify(uint16_t block)
 	}
 	/* Phase 4: reserve free slot under lock, then call driver; refusal frees owner only. */
 	if (row == (struct kos_event_row *)0) {
-		uint8_t bank = process_current_page0();
+
 		uint8_t token = irq_arch_lock();
 
 		for (i = 0u; i < KOS_EVENT_MAX; ++i) {
@@ -144,8 +143,7 @@ void kos_event_notify(uint16_t block)
 			kos_syscall_error(KOS_ENOSPC);
 			return;
 		}
-		row->owner = pid;
-		row->bank = bank;
+		row->owner = KOS_EVENT_OWNER(pid);
 		row->handle = args->handle;
 		row->pending = 0u;
 		row->missed = 0u;
@@ -160,7 +158,10 @@ void kos_event_notify(uint16_t block)
 		}
 	}
 	/* Phase 5: publish delivery code after driver acceptance; replacement skips IPC. */
-	row->handler = args->handler;
-	row->trampoline = args->trampoline;
+	EVENT_BINDING(pid, i).handler = args->handler;
+	EVENT_BINDING(pid, i).trampoline = args->trampoline;
+	EVENT_BINDING(pid, i).bank = process_current_page0();
+	EVENT_BINDING(pid, i).sub = sub;
+	PROCESS(pid).bindings_used |= 1u << i;
 	kos_syscall_success(0u);
 }

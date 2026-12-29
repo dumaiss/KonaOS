@@ -20,7 +20,8 @@
 #define NS_STARTUP_STDOUT ((volatile unsigned char *)0x00FE)
 #define NS_STARTUP_STDIN  ((volatile unsigned char *)0x00FF)
 
-/* A channel handle: generation 1-7 in bits 5-7, row 0-23 in bits 0-4. */
+/* A channel handle: generation 1-7 in bits 5-7, local row 0-15 in bits 0-4. */
+#define NS_ROWS 16u
 #define NS_HANDLE_ROW(h) ((unsigned char)(h) & 0x1Fu)
 #define NS_HANDLE_GEN(h) ((unsigned char)(h) >> 5)
 #define NS_HANDLE_OK(h) ns_handle_ok((int)(h))

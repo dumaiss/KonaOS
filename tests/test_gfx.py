@@ -54,6 +54,7 @@ sys.path.insert(0, os.path.join(ROOT, "tools"))
 from test_hwtest_sim import KEEP_CONTENT, KEEP_NAME, HwtestReplay  # noqa: E402
 from test_ioc import struct_member_order  # noqa: E402
 from linked_entry import video_rows, assert_shell_video  # noqa: E402
+from replay import idle_prompt  # noqa: E402
 from replay import SHELL_PROMPT, not_built_for, shell_process, process_here  # noqa: E402
 from cpu_fixture import flat_machine  # noqa: E402
 import z80sim  # noqa: E402
@@ -484,7 +485,7 @@ class GfxReplay(HwtestReplay):
         self.boot_to_shell(z, prompt=SHELL_PROMPT)
         # The last prompt glyph is visible before the console releases
         # the VDP. Compare display state after the shell enters input wait.
-        self.settle(z, lambda z: z.halted and z.iff1 and z.mapper.dat_bank == 1)
+        self.settle(z, lambda z: idle_prompt(self, z))
         return z
 
     # -- dispatch observation ------------------------------------------
@@ -632,7 +633,7 @@ class GfxReplay(HwtestReplay):
         palette entry and the cursor tables, and the console drew
         again."""
         # Last glyph visibility can precede the cursor's R#14 selection.
-        self.settle(z, lambda z: z.halted and z.iff1 and z.mapper.dat_bank == 1)
+        self.settle(z, lambda z: idle_prompt(self, z))
         assert_shell_video(self, z)
         peer = z.vdp
         for reg in OWNED_REGS:

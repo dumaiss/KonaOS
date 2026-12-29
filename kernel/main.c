@@ -58,6 +58,7 @@ void kernel_main(void)
 	 * to ROM or perform CTC shutdown in this C body.
 	 */
 	kos_event_init();
+	if (process_init()) panic("process backing unavailable");
 	/*
 	 * The channel-call tables start empty (no endpoint, every channel
 	 * free) before any driver installs its endpoint row; the ROMFS FILE

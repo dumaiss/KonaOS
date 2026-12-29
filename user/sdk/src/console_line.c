@@ -24,7 +24,7 @@ static const char kos_line_end[] = "\r\n";
 
 /**
  *  Attempt console_flush and ignore its error, then retry single-byte
- * console_read on0 or -KOS_EAGAIN with idle_input pacing.
+ * console_read on0 or -KOS_EAGAIN with a kernel input wait.
  * @see user/sdk/include/kos/console.h for caller contract.
  */
 int getchar(void)

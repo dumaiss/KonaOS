@@ -60,10 +60,9 @@ EZLOW_ROWS = ("layout", "view", "read", "events-setup", "events")
                      "make builds the ezaccept programs")
 class TestExecZones(ProgramCase):
     def pools(self, z):
-        views = self.nucleus(self.syms["_kos_views"])
-        acts = self.nucleus(self.syms["_kos_acts"])
-        return ([z.phys[views + 13 * i] & 0x87 for i in range(16)],
-                [z.phys[acts + 4 * i] & 7 for i in range(16)])
+        views = self.view_address(z)
+        return ([z.phys[views + p*256 + 12*i] & 0x87 for p in range(32) for i in range(16)],
+                [z.phys[views + p*256 + 192 + 3*i] & 7 for p in range(32) for i in range(16)])
 
     def test_the_zone_layout(self):
         header = exepack.parse_header(program("ezaccept"))
@@ -151,16 +150,35 @@ class TestExecZones(ProgramCase):
         serial_start = len(z.sio_tx)
         free, pools = self.free_pages(z), self.pools(z)
         shell = z.mapper.entries[8]
-        low = [0x4000]
-        ran = [False]
+        entry = exepack.LOAD_BASE + header["entry_offset"]
+        launch = self.syms["_kos_process_launch"]
+        target = self.syms["_kos_proc_entry"]
+        stack = self.syms["_kos_proc_stack_top"]
+        launches, entries = [], []
+        lows = {0x200: 0x200, 0x4000: 0x4000}
+        child = None
 
         def tick(_step):
+            nonlocal child
+            if not z.mapper.dat_bank and z.pc == launch:
+                launches.append((z.rd16(target), z.rd16(stack)))
+                self.assertEqual(launches[-1], [(0x1c0, 0x200), (entry, 0x4000)][len(launches)-1])
+                self.assertEqual(z.sp, self.syms["kos_gate_stack_top"])
+                self.assertFalse(z.iff1)
             mine = z.mapper.entries[8] != shell
-            if mine and z.sp < 0x4000 and z.mapper.dat_bank == 1:
-                low[0] = min(low[0], z.sp)
-                ran[0] = True
-            # Done once the shell runs again after the program did.
-            return ran[0] and not mine
+            if mine and z.mapper.dat_bank and z.sp < 0x4000:
+                # Attribute every low sample to its actual launch, including
+                # entry pushes and interrupts before the first user opcode.
+                self.assertTrue(launches)
+                pc, top = launches[-1]
+                if child is None:
+                    child = z.mapper.entries[8]
+                self.assertEqual(z.mapper.entries[8], child)
+                lows[top] = min(lows[top], z.sp)
+                if z.pc == pc and len(entries) < len(launches):
+                    self.assertEqual((z.sp, z.hl), (top-2, 0x80))
+                    entries.append(pc)
+            return len(entries) == 2 and not mine
 
         since = len(z.glyphs)
         z.hid.hid_queue.extend(b"/fs/ezlow.exe\r")
@@ -176,9 +194,15 @@ class TestExecZones(ProgramCase):
         for row in EZLOW_ROWS:
             self.assertIn("ezlow: %s OK" % row, fresh, row)
         self.assertIn("ezlow: PASS", fresh)
-        used = 0x4000 - low[0]
+        self.assertEqual(launches, [(0x1c0, 0x200), (entry, 0x4000)])
+        self.assertEqual(entries, [0x1c0, entry])
+        self.assertGreaterEqual(lows[0x200], 0x1d0)
+        self.assertLess(lows[0x200], 0x200)
+        sys.stderr.write("\nezlow bootstrap: lowest SP %04Xh, %d of 48 bytes\n"
+                         % (lows[0x200], 0x200-lows[0x200]))
+        used = 0x4000 - lows[0x4000]
         sys.stderr.write("\nezlow stack: lowest SP %04Xh, %d of 512 bytes\n"
-                         % (low[0], used))
+                         % (lows[0x4000], used))
         self.assertGreater(used, 0)
         self.assertLess(used, 512)
 

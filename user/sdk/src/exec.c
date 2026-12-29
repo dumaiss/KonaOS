@@ -8,47 +8,20 @@
 
 #include "kos_internal.h"
 
-/**
- * Return0 for NULL/empty raw tail, its length up to123, or FFFFh when longer.
- * Readable NUL-terminated input is borrowed; does not parse quoting.
- */
-static unsigned int exeec_tail_len(const char *args)
+/* One-shot launch modifier consumed before entering START. */
+uint8_t kos_next_launch;
+
+/** Return the length of a borrowed string, or FFFFh when it exceeds limit. */
+uint16_t kos_launch_length(const char *text, uint8_t limit)
 {
-	unsigned int n = 0;
+	uint8_t length = 0u;
 
-	if (args == (const char *)0 || args[0] == '\0') {
-		return 0u;
+	if (text == 0) return 0u;
+	while (text[length] != '\0') {
+		if (length == limit) return 0xFFFFu;
+		++length;
 	}
-	while (args[n] != '\0') {
-		if (n >= (unsigned int)KOS_STARTUP_TAIL_MAX) {
-			return 0xFFFFu;
-		}
-		++n;
-	}
-	return n;
-}
-
-/**
- * Measure a borrowed readable NUL-terminated path of1..127 bytes. Return FFFFh
- * for NULL, empty or overlong path; no normalization or allocation.
- */
-static unsigned int exeec_path_len(const char *path)
-{
-	unsigned int n = 0;
-
-	if (path == (const char *)0) {
-		return 0xFFFFu;
-	}
-	while (path[n] != '\0') {
-		if (n >= (unsigned int)(KOS_PATH_MAX - 1u)) {
-			return 0xFFFFu;
-		}
-		++n;
-	}
-	if (n == 0u) {
-		return 0xFFFFu;
-	}
-	return n;
+	return length;
 }
 
 /** An exact version-zero SDK record. Reserved bytes must all be zero.
@@ -73,22 +46,24 @@ unsigned char kos_exec_take(struct kos_invitation *invitation)
 static int exec_launch(const char *path, const char *args,
 		       const struct kos_invitation *invitation, unsigned char flush)
 {
-	unsigned int n = exeec_path_len(path);
-	unsigned int an = exeec_tail_len(args);
+	unsigned int n = kos_launch_length(path, KOS_PATH_MAX - 1u);
+	unsigned int an = kos_launch_length(args, KOS_STARTUP_TAIL_MAX);
 	int result;
 
 	/* Phase 1: invalid lengths never leave a live invitation. */
 	kos_exec_ran = 0u;
 	memset((void *)KOS_EXEC_OUT, 0, KOS_EXEC_BYTES);
-	if (n == 0xFFFFu || an == 0xFFFFu) return -KOS_EINVAL;
+	if (!n || n == 0xFFFFu || an == 0xFFFFu) return -KOS_EINVAL;
 
-	/* Phase 2: EXEC copies OUT to a distinct child IN. */
+	/* Phase 2: START copies OUT to a distinct child IN. */
 	if (flush && kos_output_flush) (void)kos_output_flush();
 	if (invitation) *(struct kos_invitation *)KOS_EXEC_OUT = *invitation;
 	kos_scratch.exec.path = (unsigned int)path;
 	kos_scratch.exec.length = n;
 	kos_scratch.exec.args = (unsigned int)args;
 	kos_scratch.exec.args_length = an;
+	kos_scratch.start.flags = KOS_START_FOREGROUND | kos_next_launch;
+	kos_next_launch = 0;
 	result = kos_exec_gate();
 
 	/* Phase 3: the suspended caller retains its own expectation. */

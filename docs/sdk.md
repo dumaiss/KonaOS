@@ -264,7 +264,7 @@ Readers copy descriptors but borrow backing resources. FILE/library singleton st
 
 ### Permanent storage and logical zones
 
-A process always starts with seven primary pages and common in its working image. Within the ordinary application space the EXE can reserve disjoint CODE and DATA zones. A zone's addresses remain part of the logical layout, but the pages displayed there can change. Permanent code and data must occupy addresses outside those zones.
+A process starts with memory for each of its seven primary pages that no zone covers, and common. Within the ordinary application space the EXE can reserve disjoint CODE and DATA zones. A zone's addresses remain part of the logical layout, but the pages displayed there can change. A closed zone has no memory: do not store anything there and do not pass a buffer there to a call. Permanent code and data must occupy addresses outside those zones.
 
 Imagine a program with a permanent main loop, one CODE zone for several decoders and one DATA zone for a streaming image buffer. The code zone can display a decoder when a veneer calls it, then another decoder when needed, without requiring both to be present in the permanent image. The data zone can display successive portions of an XMEM image object. The permanent stack, current session handles and callback state remain accessible throughout.
 

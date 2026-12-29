@@ -266,8 +266,8 @@ class TestLargeObjects(ProgramCase):
 
 
 ZONE_ERR = 0x43                 # EXE_EXEC_ERR_ZONE, negated
-HELLO_ZONES = (exepack.zone_byte(1, 2), 0, exepack.zone_byte(4, 2),
-               exepack.zone_byte(3, 1))
+# Pages 3-5: `hello` and its BSS end below 6000h, its stack is in page 6.
+HELLO_ZONES = (exepack.zone_byte(4, 2), 0, 0, exepack.zone_byte(3, 1))
 
 
 def zoned_hello(zones):
@@ -298,14 +298,14 @@ ZONE_REFUSALS = {
 XZONE_ZONES = (exepack.zone_byte(2, 2), exepack.zone_byte(5, 1), 0, 0)
 XZONE_CHECKS = (
     "prepare", "open", "view-shows", "read-edge-below", "read-across-pages",
-    "read-edge-above", "read-default-backing", "seen-in-view", "write-edge",
-    "close", "own-pages", "object-pages", "written")
+    "read-edge-above", "closed-zone-refused", "seen-in-view", "write-edge",
+    "close", "own-pages", "closed-again", "object-pages", "written")
 
 # zview's checks (tests/target/process/zview.c).
 ZVIEW_CHECKS = (
     "zone-constants", "bulk", "object", "xview", "xview-clipped",
     "xview-refusals", "vopen", "vopen-again", "resident-reads",
-    "home-reads", "vclose", "vclose-again", "own-page", "written", "reopen",
+    "home-reads", "vclose", "vclose-again", "closed-zone", "written", "reopen",
     "vfree")
 
 
@@ -330,7 +330,7 @@ class TestZones(ProgramCase):
         self.assertIsNotNone(step, self.trace(z, since))
         return self.kword(z, "_process_running_pid") & 0xFF, since
 
-    def test_a_zoned_program_runs_on_its_own_default_pages(self):
+    def test_a_zoned_program_takes_no_memory_for_its_zones(self):
         z = self.boot({"PLAIN.EXE": program("hello"),
                        "ZONED.EXE": zoned_hello(HELLO_ZONES)})
         free = self.free_pages(z)
@@ -344,20 +344,17 @@ class TestZones(ProgramCase):
 
         pid, since = self.at_launch(z, "/fs/zoned.exe")
         row = self.process_address(z, pid, 37)
-        # The plan is the header's four bytes; every zone is on its
-        # default backing.
+        # The plan is the header's four bytes; every zone is closed.
         self.assertEqual(bytes(z.phys[row:row + 8]),
                          bytes(HELLO_ZONES) + bytes(4))
-        # No page beyond the unzoned program's seven: every page of every
-        # zone is one of the process's own, at the entry it names.
+        # The program owns the pages outside its zones. The others name one
+        # ROM page, as this image never opens a view.
         owned = self.pages_owned(z, pid)
-        self.assertEqual(len(owned), len(plain))
+        self.assertEqual((len(plain), len(owned)), (7, 4))
         images = self.process_address(z, pid, 21)
-        working = list(z.phys[images:images + 8])
-        self.assertEqual(working[:7], owned)
-        for byte in HELLO_ZONES:
-            for page in range(byte & 7, (byte & 7) + ((byte >> 3) & 7)):
-                self.assertIn(working[page], owned)
+        home = list(z.phys[images:images + 8])
+        self.assertEqual([page for page in home[:7] if page != 0x3F], owned)
+        self.assertEqual([i for i in range(7) if home[i] == 0x3F], [3, 4, 5])
         self.run_to_pattern(z, r"\n/> $", since=since)
         self.assertIn("Hello, KonaOS!", self.trace(z, since))
         self.assertEqual(self.free_pages(z), free)
@@ -410,7 +407,7 @@ class TestZones(ProgramCase):
     def test_file_io_resolves_buffers_through_an_open_view(self):
         """xzone: with a view open on zone 1, card reads and a card write
         (driver IPC) move the bytes the program addresses - in the view,
-        across its edges, on zone 2's default backing; exit frees the
+        across its edges, not in closed zone 2; exit frees the
         view record and the zone row."""
         data = bytearray(program("xzone"))
         data[0x20:0x24] = bytes(XZONE_ZONES)
@@ -609,11 +606,12 @@ class TestZoneWorkload(ProgramCase):
         fresh = self.trace(z, since)
         self.assertNotIn("FAIL", fresh)
         labels = (
-            "zones", "96k", "object-seed", "prepare-wide", "prepare-narrow",
+            "zones", "closed-zones", "96k", "object-seed", "prepare-wide", "prepare-narrow",
             "prepare-nested", "prepare-tail", "open-wide", "open-narrow",
             "syscall-open", "direct-access", "file-into-view", "file-visible",
             "nested-open", "independent", "lifo", "nested-close", "tail-open",
-            "tail-close", "close-wide", "close-narrow", "file-in-object",
+            "tail-close", "close-wide", "close-narrow",
+            "closed-refused", "file-in-object",
             "nested-in-object", "tail-in-object", "reusable", "release")
         for label in labels:
             self.assertIn("zaccept: %s OK" % label, fresh)

@@ -776,7 +776,9 @@ static int origin_query(uint16_t block)
 	if (!kos_syscall_block_ok(block, sizeof(*args))) return -KOS_EINVAL;
 	buffer = args->buffer;
 	capacity = args->capacity;
-	if (!capacity || !kos_syscall_buffer_ok(buffer, capacity)) return -KOS_EINVAL;
+	/* Only the bytes the origin fills need memory: checked below. */
+	if (!capacity || !kos_syscall_buffer_ok(buffer, 0u) ||
+	    capacity > (uint16_t)(KOS_USER_BUFFER_END - buffer)) return -KOS_EINVAL;
 	if (process_running_pid >= PROCESS_TABLE_SIZE) return -KOS_ENOENT;
 	old = process_namespace_open();
 	do { spelling[n] = PROCESS_NS(process_running_pid)[128u+n]; } while (spelling[n++]);

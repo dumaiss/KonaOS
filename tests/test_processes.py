@@ -3505,8 +3505,8 @@ class TestExeLoader(LoaderCase):
         pid = self.load(z, "zones.exe")
         image = self.image(z, pid)
         rows = fixtures.SYSTEM_SEGMENTS
-        # 7 own pages and 3 + 1 + 1 + 1 + 2 segment pages.
-        self.assertEqual(free - self.free_pages(z), 7 + 8)
+        # 2 own pages (5 lie under zones) and 3 + 1 + 1 + 1 + 2 segment pages.
+        self.assertEqual(free - self.free_pages(z), 2 + 8)
         objects = [o for o in self.objects(z) if o[1] == pid]
         self.assertEqual(len(objects), 5)
         views = {}
@@ -3649,7 +3649,7 @@ class TestChildLoad(LoaderCase):
         z = self.boot()
         free = self.free_pages(z)
         token = self.start_load(z, self.fixtures["zones.exe"]["data"])
-        self.assertEqual(free - self.free_pages(z), 15)
+        self.assertEqual(free - self.free_pages(z), 2 + 8)
         self.assertEqual(self.kbytes(z, "_process_test_calls", 1)[0], 5)
         views = self.pool(z, token[0])
         live = [views[i] for i in range(0, len(views), VIEW_SIZE) if views[i] & 7]
@@ -3859,19 +3859,19 @@ class TestExeLoaderRollback(LoaderCase):
         self.load(z, self.NAME)
 
     def test_page_exhaustion_at_every_page_rolls_back(self):
-        """With k free pages the load needs 7 for the program, then 3, 1,
-        1, 1 and 2 for the segments: below 7 the pages are refused
-        (ENOSPC), below 15 a segment (EXE_EXEC_ERR_NOSPACE)."""
+        """With k free pages the load needs 2 for the program, then 3, 1,
+        1, 1 and 2 for the segments: below 2 the pages are refused
+        (ENOSPC), below 10 a segment (EXE_EXEC_ERR_NOSPACE)."""
         data = self.fixtures[self.NAME]["data"]
-        for k in range(0, 16):
+        for k in range(0, 11):
             with self.subTest(free=k):
                 z = self.boot()
                 while self.free_pages(z) > k:
                     take = min(16, self.free_pages(z) - k)
                     self.alloc(z, take, UNITS)
-                if k < 7:
+                if k < 2:
                     self.refuse(z, data, ENOSPC, False)
-                elif k < 15:
+                elif k < 10:
                     self.refuse(z, data, code_of("EXE_EXEC_ERR_NOSPACE"),
                                 False)
                 else:

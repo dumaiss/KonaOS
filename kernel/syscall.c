@@ -149,16 +149,31 @@ uint8_t kos_syscall_block_ok(uint16_t addr, uint16_t len)
 #define block_ok	kos_syscall_block_ok
 
 /**
- * Return whether addr starts in 0100h..DFFFh and len fits below E000h without
- * wrap. Zero length still needs valid start; no memory access or page
- * ownership check.
+ * Return whether addr starts in 0100h..DFFFh, len fits below E000h without
+ * wrap and every page of a nonempty range has memory in the caller's current
+ * map (a zone without an open view has none). Zero length still needs a
+ * valid start; no memory access or page ownership check.
  */
 uint8_t kos_syscall_buffer_ok(uint16_t addr, uint16_t len)
 {
 	if (addr < KOS_USER_BUFFER_BASE || addr >= KOS_USER_BUFFER_END) {
 		return 0;
 	}
-	return len <= (uint16_t)(KOS_USER_BUFFER_END - addr);
+	if (len > (uint16_t)(KOS_USER_BUFFER_END - addr)) {
+		return 0;
+	}
+	if (len != 0u) {
+		const uint8_t *map = kos_caller_map();
+		uint8_t page = (uint8_t)((uint8_t)(addr >> 8) >> 5);
+		uint8_t last = (uint8_t)((uint8_t)((uint16_t)(addr + len - 1u) >> 8) >> 5);
+
+		for (; page <= last; ++page) {
+			if (map[page] < KOS_DAT_SRAM_FIRST) {
+				return 0;
+			}
+		}
+	}
+	return 1;
 }
 
 

@@ -121,7 +121,7 @@ Driver dispatch uses CODE slots 3–4 and DATA slots 5–6. Nested calls restore
 
 The page allocator accounts for physical SRAM, not the currently selected logical map. A suspended parent's pages do not become free when a child is running. The driver keeps its physical pages when the system selects a different CODE group. Likewise, temporarily displaying a process object in a copy window does not transfer its ownership to the nucleus.
 
-The reserved nucleus pages cannot be allocated to a process. A process holds seven primary pages and may own additional lists of pages through XMEM objects. Process exit is an ownership operation, not merely a mapping operation: the kernel must retire the records that refer to those pages before returning them to the allocator. Otherwise a valid-looking mapping descriptor could expose pages already reassigned to another object.
+The reserved nucleus pages cannot be allocated to a process. A process holds one page for each of its seven primary entries outside zones and may own additional lists of pages through XMEM objects. Process exit is an ownership operation, not merely a mapping operation: the kernel must retire the records that refer to those pages before returning them to the allocator. Otherwise a valid-looking mapping descriptor could expose pages already reassigned to another object.
 
 ## Object and view admission
 
@@ -140,7 +140,7 @@ An object is useful even when none of its pages is directly addressable by the a
 The latter mechanism involves three independent resources:
 
 * The object owns the physical pages and establishes the valid byte extent.
-* The zone reserves a contiguous run of logical entries in the executable's layout. The home pages are present even when the zone is unused.
+* The zone reserves a contiguous run of logical entries in the executable's layout. It takes no memory: while the zone is closed, its entries show ROM page `3Fh`.
 * A prepared view records which part of the object should occupy the zone. Preparing it does not alter any hardware entry.
 
 This separation allows the application to pay allocation and preparation costs separately from mapping changes. Opening a prepared view makes its pages visible; closing it restores the predecessor or home mapping. Replacing the top changes the visible object without adding another nested level. A numerical pointer into the zone is therefore a temporary address, not a stable reference to an object's storage.
@@ -232,7 +232,9 @@ publications against the selected CODE, DATA and bulk backing.
 
 ## Working images and stack reservations
 
-Each process has an eight-byte home image: seven owned primary pages and common. Up to four disjoint zones cover runs of logical pages 1–6. The entry, permanent stack and permanently needed code/data stay outside zones. Each declared zone has home backing even before a view opens.
+Each process has an eight-byte home image: seven primary pages and common. Up to four disjoint zones cover runs of logical pages 1–6. The entry, permanent stack and permanently needed code/data stay outside zones. A page under a zone has no memory of its own: its home entry names ROM page `3Fh` (`KOS_DAT_ABSENT`), so the loader reserves only the pages outside zones.
+
+A closed zone must not be used as storage. Reads there return ROM bytes and writes are lost. They cannot alter the flash, because its unlock writes need address bits that no address of page `3Fh` has. A system or channel call whose buffer touches such a page is refused with `KOS_EINVAL` and transfers nothing. The same holds for the pages of an open zone beyond the end of a short object.
 
 The addresses below locate the reserved state and stacks. [DAT write ordering](#dat-write-ordering) explains the mapping state; [Reachability during interruptions](#reachability-during-interruptions) explains the RT vector and interrupt paths.
 

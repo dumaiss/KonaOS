@@ -6,9 +6,9 @@ ezlow.c), built by `make `, run from the card at the shell:
 * ezaccept: a data zone and two CODE zones with three segments.  Overlay
   code doing file I/O into an open view, two CODE zones shown at once
   across nested calls with 8/16/32-bit arguments, A -> B -> A on one zone,
-  the program's own pages after the calls, views of a 96 KiB object past
-  64 KiB (unaligned, tail, replace) read by overlay code, a card read
-  straddling a view's end, a child exec from overlay code, refusals, and
+  writes lost in a closed zone, which has no memory, views of a 96 KiB object past
+  64 KiB (unaligned, tail, replace) read by overlay code, reads that
+  run past a view's end into a closed zone and are refused, a child exec from overlay code, refusals, and
   timer events during veneer calls whose handler leaves a view open.
   Exit gives back every page, view and activation.
 * ezaccept deep: 17 nested veneer calls; the fatal exit (KOS_EFAULT) runs
@@ -49,7 +49,7 @@ from z80sim import read_symbols  # noqa: E402
 # The card file both programs read: byte i is i & FFh.
 EZ_BIN = bytes(i & 0xFF for i in range(0x4000))
 
-EZACCEPT_ROWS = ("tokens-a", "tokens-b", "tokens-c", "view", "overlay-io",
+EZACCEPT_ROWS = ("missing", "tokens-a", "tokens-b", "tokens-c", "view", "overlay-io",
                  "nested", "zones", "aba", "own", "large", "straddle",
                  "child", "refusals", "events-setup", "events")
 EZDYN_ROWS = ("info", "enter", "image", "leave", "write", "leave again",

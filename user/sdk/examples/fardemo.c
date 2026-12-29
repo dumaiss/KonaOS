@@ -2,7 +2,8 @@
  * fardemo_far.c is CODE segment `far` in zone `exec` (8000h).
  * A banked C call activates its loader-prepared view; the segment prints
  * from its own buffer and calls primary code. The returned first code
- * byte proves which view was active; the primary page is zeroed here.
+ * byte proves which view was active. A closed zone has no memory: it shows
+ * ROM bytes, so the demo compares with the byte it saw before the call.
  */
 
 #include "kos.h"
@@ -26,6 +27,7 @@ extern int fardemo_far_main(int seed, int token) __banked;
 int main(void)
 {
 	int token;
+	int closed;
 	int result;
 	unsigned int expected;
 
@@ -43,7 +45,7 @@ int main(void)
 			console_puts("fardemo: FAIL segment\r\n");
 			return 1;
 		}
-		*(volatile unsigned char *)0x8000u = 0u;
+		closed = *(volatile unsigned char *)0x8000u;
 		token = first;
 		printf("fardemo: view %02x\r\n", (unsigned int)info.view);
 	}
@@ -62,8 +64,8 @@ int main(void)
 	}
 	printf("fardemo: far result %04x\r\n", (unsigned int)result);
 
-	/* The trampoline restored the zone to the program's own page. */
-	if (*(volatile unsigned char *)0x8000u != 0u) {
+	/* The trampoline closed the zone again. */
+	if (*(volatile unsigned char *)0x8000u != closed) {
 		console_puts("fardemo: FAIL restore\r\n");
 		return 1;
 	}

@@ -43,6 +43,10 @@
 #define KOS_DAT_PAGE_MASK           0xFFu
 #define KOS_DAT_ROM_FIRST           0x00u /* 00h-3Fh: the 512 KiB ROM */
 #define KOS_DAT_ROM_PAGES           0x40u
+/* The entry of a program page that has no memory (a page under a zone).
+ * Reads give ROM bytes and writes are lost: the flash needs its unlock
+ * writes at 5555h and 2AAAh, and no address of this page has those bits. */
+#define KOS_DAT_ABSENT              0x3Fu
 #define KOS_DAT_PMA_FIRST           0x40u /* 40h-7Fh: absent physical memory */
 #define KOS_DAT_PMA_PAGES           0x40u
 #define KOS_DAT_SRAM_FIRST          0x80u /* 80h-FFh: the 1 MiB SRAM */

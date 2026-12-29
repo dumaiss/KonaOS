@@ -194,7 +194,10 @@ class TestXmemSelftest(XmemSelftestReplay):
                                 ("xmem-far: far code says hello\r\n", 0xC0)):
             self.run_until(z, [marker], since=len(z.sio_tx), limit=POOL_STEP_LIMIT)
             working = tuple(z.mapper.entries[8:15])
-            self.assertTrue(all(minimum <= page <= 0xFE for page in working), working)
+            # A closed zone names ROM page 3Fh instead of memory.
+            self.assertTrue(all(minimum <= page <= 0xFE or page == 0x3F
+                                for page in working), working)
+            self.assertLessEqual(working.count(0x3F), 2)
             self.assertEqual(z.mapper.entries[15], 0xFF)
             observed.append((marker.strip(), working))
         self.run_until(z, [PASS, FAIL], since=len(z.sio_tx), limit=POOL_STEP_LIMIT)

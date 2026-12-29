@@ -104,20 +104,37 @@ static unsigned char pattern(unsigned long offset)
 	return (unsigned char)((offset >> 8) ^ offset ^ 0x5Au);
 }
 
+/* Write the inverse of a byte where the program has no memory. The sum
+ * reads it back in a call: SDCC would compare the value it just stored. */
+static unsigned char write_is_lost(unsigned int address)
+{
+	unsigned char sum = ez_zone_sum(address);
+
+	*(unsigned char *)address = (unsigned char)~*(unsigned char *)address;
+	return ez_zone_sum(address) == sum;
+}
+
 int main(int argc, char **argv)
 {
 	struct kview v, w, tail;
 	unsigned int t, i;
 	int handle, big, fd, timer;
 	unsigned long sum;
+	unsigned char rom_a, rom_b;
 
 	if (!report_start()) return 1;
 	if (argc == 1 && strcmp(argv[0], "child") == 0) {
 		report("ezaccept: child\r\n");
 		return unbind((unsigned char)serial) == 0 && !failures ? 7 : 1;
 	}
-	memset((void *)ZONE_EXA_BASE, 0, 64u);
-	memset((void *)ZONE_EXB_BASE, 0, 64u);
+	/* No view is open, so the zones have no memory: reads give ROM bytes
+	 * and writes are lost. */
+	rom_a = ez_zone_sum(ZONE_EXA_BASE);
+	rom_b = ez_zone_sum(ZONE_EXB_BASE);
+	check("missing", write_is_lost(ZONE_EXA_BASE) &&
+	      write_is_lost(ZONE_EXB_BASE) &&
+	      write_is_lost(ZONE_DAT_BASE) &&
+	      write_is_lost(ZONE_DAT_BASE + 0x3FC0u));
 	t = segment_token(SEG_OVA, ZONE_EXA, ZONE_EXA_BASE);
 	ez_ta = (unsigned char)t;
 	check("tokens-a", t < 0x100u && t != 0u);
@@ -155,8 +172,8 @@ int main(int argc, char **argv)
 	check("zones", ez_seen_a == ez_ta && ez_seen_c == ez_tc &&
 	      c_token() == ez_tc && b_token() == ez_tb);
 	check("aba", a_recurse(5u) == 0u && b_recurse(4u) == 0u);
-	check("own", ez_zone_sum(ZONE_EXA_BASE) == 0u &&
-	      ez_zone_sum(ZONE_EXB_BASE) == 0u &&
+	check("own", ez_zone_sum(ZONE_EXA_BASE) == rom_a &&
+	      ez_zone_sum(ZONE_EXB_BASE) == rom_b &&
 	      ((unsigned char *)v.ptr)[0x1F00] == 0x00u);
 
 	/* A 96 KiB object: views past 64 KiB, unaligned and at the tail,
@@ -186,22 +203,27 @@ int main(int argc, char **argv)
 	      ((unsigned char *)tail.ptr)[0xFF] == pattern(0x17FFFul) &&
 	      vclose(&tail) == 0 && a_token() == ez_ta);
 
-	/* A card read straddling the open view's end: the first half lands
-	 * in the object, the rest in the program's own page at 6000h. */
-	memset((void *)ZONE_EXB_BASE, 0, 0x100u);
+	/* A card read up to the open view's end lands in the object. One that
+	 * goes on into the closed zone at 6000h is refused as a whole, by a
+	 * channel and by a system call, and does not move the file. */
 	fd = open("/fs/EZ.BIN", KFS_O_READ);
 	check("straddle",
 	      fd >= 0 &&
 	      read((unsigned int)fd, (void *)(ZONE_EXB_BASE - 0x80u), 0x100u) ==
-	      0x100 &&
+	      -KOS_EINVAL &&
+	      read((unsigned int)fd, (void *)ZONE_EXB_BASE, 0x10u) ==
+	      -KOS_EINVAL &&
+	      xread((unsigned int)handle, 0ul, (void *)(ZONE_EXB_BASE - 1u),
+		    2u) == -KOS_EINVAL &&
+	      xwrite((unsigned int)handle, 0ul, (void *)ZONE_EXB_BASE, 1u) ==
+	      -KOS_EINVAL &&
+	      read((unsigned int)fd, (void *)(ZONE_EXB_BASE - 0x80u), 0x80u) ==
+	      0x80 &&
 	      xread((unsigned int)handle, 0x3F80ul, buf, 0x80u) == 0x80 &&
-	      buf[0] == 0x00u && buf[0x7F] == 0x7Fu &&
-	      ((unsigned char *)ZONE_EXB_BASE)[0] == 0x80u &&
-	      ((unsigned char *)ZONE_EXB_BASE)[0x7F] == 0xFFu);
+	      buf[0] == 0x00u && buf[0x7F] == 0x7Fu);
 	if (fd >= 0) {
 		(void)close((unsigned int)fd);
 	}
-	memset((void *)ZONE_EXB_BASE, 0, 64u);
 
 	/* A child exec from overlay code with the view open. */
 	ez_child_status = -1;
@@ -239,7 +261,7 @@ int main(int argc, char **argv)
 	check("events",
 	      deliveries >= 4u && handler_opened >= 4u &&
 	      vopen(&handler_view) == 0 && vclose(&handler_view) == 0 &&
-	      a_token() == ez_ta && ez_zone_sum(ZONE_EXA_BASE) == 0u);
+	      a_token() == ez_ta && ez_zone_sum(ZONE_EXA_BASE) == rom_a);
 
 	(void)vfree(&v);
 	(void)vfree(&handler_view);

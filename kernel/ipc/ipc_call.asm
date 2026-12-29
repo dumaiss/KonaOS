@@ -328,7 +328,7 @@ ipc_call_return::
 ;   Carry clear: slot 0 = address, length, direction, page of the
 ;   address's logical page and of the next one.  Carry set: A = EINVAL
 ;   (forward bit, no direction, length 0 or above 4096, address below
-;   0100h, end above E000h or wrapping).  A refusal can leave slot 0
+;   0100h, end above E000h or wrapping, or a touched page without memory).  A refusal can leave slot 0
 ;   partly written; slot 0 is not live at depth 0.
 ; Clobbers:
 ;   AF, DE, HL.  BC preserved.
@@ -346,7 +346,9 @@ ipc_call_return::
 ;      end (exclusive) at most E000h without wrapping, so common is never
 ;      a buffer.
 ;   4. Pages: the working mirror's entries for the address's logical page
-;      and the next.  The end bound keeps the next entry below 15.
+;      and the next.  The end bound keeps the next entry below 15.  A
+;      page the buffer touches must be SRAM (bit 7): the pages under a
+;      closed zone are not.  The next page counts only when it is touched.
 ; ----------------------------------------------------------------------
 ipc_capture_user::
 	; Phase 1: direction; no forward from a user.
@@ -398,11 +400,19 @@ cu_ok:
 	ld	d,#>KOS_DAT_WORKING
 	ld	a,(de)
 	ld	(ipc_desc + IPC_SLOT_PAGE0),a
+	or	a
+	jp	p,cu_bad		; no memory at the address
 	inc	e			; entry 15 is common: a buffer ends below it
 	ld	a,(de)
 	ld	(ipc_desc + IPC_SLOT_PAGE1),a
 	or	a
-	ret
+	ret	m			; carry clear
+	; No memory in the next page: refuse only a buffer that enters it.
+	dec	hl			; HL = the last byte
+	ld	a,(ipc_desc + IPC_SLOT_ADDR + 1)
+	xor	h
+	and	#0xE0
+	ret	z			; carry clear
 cu_bad:
 	ld	a,#IPC_EINVAL
 	scf

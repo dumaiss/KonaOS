@@ -6,9 +6,9 @@
  * program's row here; the row lives in the fixed region (system entries 1-2)
  * so every CODE selection can reach it.
  *
- * Every zone page's default backing is the page the process owns at that
- * entry (PROCESS(pid).home[page]): the seven-page preallocation already
- * reserves it, so a declared zone allocates nothing.
+ * A zone page has no memory of its own: PROCESS(pid).home[page] is
+ * KOS_DAT_ABSENT, a ROM page, and a closed zone shows it.  The kernel
+ * refuses a buffer there.
  *
  * A view (SYS_VIEW_PREPARE, kernel/syscall/xmem.c) is a record of the
  * pages one DATA zone shows for a range of an object, checked once; the

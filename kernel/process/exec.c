@@ -519,7 +519,7 @@ uint8_t exec_image[KOS_DAT_ENTRIES];
 
 /**
  * Reserve slot, optional inherited CWD with the two standard channels, and
- * seven primary pages, then construct zone plan, page zero (the RST 20h,
+ * the primary pages outside zones, then construct zone plan, page zero (the RST 20h,
  * RST 28h, RST 30h and NMI vectors) and the startup block (tail and the
  * standard channel handles). zones must point to four
  * readable bytes; NULL is not accepted. Tail window/length is prevalidated by
@@ -530,7 +530,7 @@ uint8_t exec_image[KOS_DAT_ENTRIES];
  *
  * Implementation walkthrough:
  * 1. Reserve slot before inherited CWD and capture borrowed origin. A refusal leaves no pages held.
- * 2. Invalidate cached image before allocating seven pages and publishing child
+ * 2. Invalidate cached image before allocating primary pages and publishing child
  * identity.
  * 3. Copy four required zone bytes to stack before the manager view displaces the header
  * storage.
@@ -565,7 +565,7 @@ static int exec_child_pages(uint8_t parent_pid, uint16_t args,
 			return result;
 		}
 	}
-	/* Phase 2: Invalidate cached image before allocating seven pages and publishing
+	/* Phase 2: Invalidate cached image before allocating primary pages and publishing
 	 * child identity.
 	 */
 	image = exec_image;
@@ -574,22 +574,26 @@ static int exec_child_pages(uint8_t parent_pid, uint16_t args,
 	 * process's copy.
 	 */
 	kos_dat_cache_drop();
-	if (kos_pages_alloc(pid, (uint8_t)(KOS_DAT_ENTRIES - 1u), image) !=
-	    0) {
-		process_slot_release(pid);
-		return -KOS_ENOSPC;
-	}
-	image[KOS_DAT_ENTRIES - 1u] = kos_dat_common_page();
+	/* A page under a zone holds nothing: its entry names a ROM page, and
+	 * only the others take SRAM. The validated plan never covers page 0. */
 	{
+		uint8_t zoned = exe_zone_pages(zones);
 		uint8_t n;
+		for (n = 0; n < KOS_DAT_ENTRIES - 1u; ++n, zoned >>= 1) {
+			image[n] = KOS_DAT_ABSENT;
+			if (!(zoned & 1u) && kos_pages_alloc(pid, 1u, &image[n])) {
+				process_slot_release(pid);
+				return -KOS_ENOSPC;
+			}
+		}
+		image[KOS_DAT_ENTRIES - 1u] = kos_dat_common_page();
 		for (n = 0; n < KOS_DAT_ENTRIES; ++n) PROCESS(pid).home[n] = image[n];
 	}
 	PROCESS(pid).parent = parent_pid;
 	PROCESS(pid).flags = (parent_pid == PROCESS_KERNEL_PARENT)
 		? PROCESS_FLAG_KERNEL_PARENT : 0;
 	/*
-	 * Every zone page's default backing is the page the child owns at
-	 * that entry: no other allocation.  The four zone bytes travel on the common stack because the manager
+	 * The four zone bytes travel on the common stack because the manager
 	 * view displaces the header's VFS backing.
 	 */
 	/* Phase 3: Copy the zone bytes to stack before the manager view displaces
@@ -801,7 +805,12 @@ int process_load_step(void)
 			map = (uint8_t *)(PROCESS_LOAD_MAPS + (uint16_t)i * 8u);
 			addr = cursor;
 		}
-		/* Phase 2. A short primary may end entirely inside the prefix. */
+		/* Phase 2. A short primary may end entirely inside the prefix.
+		 * Image and BSS bytes under a zone have no page: pass over them. */
+		if (cursor < end && map[addr >> 13] < KOS_DAT_SRAM_FIRST) {
+			p->load_cursor = cursor + (0x2000u - (addr & 0x1FFFu));
+			continue;
+		}
 		if (cursor < image) {
 			offset += cursor;
 			n = image - cursor;
@@ -809,8 +818,11 @@ int process_load_step(void)
 			break;
 		}
 		if (cursor < end) {
-			n = end - cursor;
+			/* Stop at a page end: the next page may be absent. Image
+			 * reads are aligned and never cross one. */
+			n = 0x2000u - (addr & 0x1FFFu);
 			if (n > 2048u) n = 2048u;
+			if (n > end - cursor) n = end - cursor;
 			kos_driver_zero(map, addr, n);
 			p->load_cursor = cursor + n;
 			return 0;

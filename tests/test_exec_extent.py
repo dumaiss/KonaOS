@@ -187,7 +187,11 @@ class TestExecExtent(unittest.TestCase):
         prior = bytes(z.phys[owners:owners + 128])
         available = [i for i, owner in enumerate(prior) if owner == 0]
         self.assertGreater(len(available), 9)
-        for remaining in (6, 7):
+        # The zone's pages take no memory, so the primary needs fewer than
+        # seven: one page short of it, then enough for it but no segment.
+        zoned = sum(byte >> 3 & 7 for byte in self.native[0x20:0x24])
+        self.assertGreater(zoned, 0)
+        for remaining in (6 - zoned, 7 - zoned):
             for index in available[remaining:]:
                 z.phys[owners + index] = 0x80
             z.phys[free] = remaining

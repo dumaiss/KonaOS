@@ -147,6 +147,7 @@ int main(void)
 	struct kos_seg_info info;
 	unsigned int t1 = 0u;
 	unsigned int t2 = 0u;
+	unsigned int closed;
 	unsigned int handle;
 	unsigned int expected;
 	unsigned char value8;
@@ -166,8 +167,8 @@ int main(void)
 	info2.state = 0u;
 	info2.handle = 0xFFFFu;
 	/*: CODE segments of the zone, each with its object handle and
-	 * the view the loader prepared; the zone shows the program's own
-	 * page, zeroed here, until a call runs a segment. */
+	 * the view the loader prepared; the zone has no memory and shows
+	 * a ROM page until a call runs a segment. */
 	check("seg-info-1",
 	      seginfo(1u, &info1) == 0 &&
 	      info1.kind == KOS_SEG_KIND_CODE &&
@@ -184,11 +185,11 @@ int main(void)
 	      info2.view != info1.view);
 	info.size = 0u;
 	check("seg-info-unknown", seginfo(3u, &info) == -KOS_EINVAL);
-	memset((void *)ZONE_EXEC_BASE, 0, 64u);
+	closed = in_force(0u);	/* the ROM bytes a closed zone shows */
 	t1 = segment_token(info1.handle);
 	t2 = segment_token(info2.handle);
 	check("seg-view-sums", t1 != 0u && t1 <= 0xFFu && t2 != 0u &&
-	      t2 <= 0xFFu && in_force(0u) == 0u);
+	      t2 <= 0xFFu && in_force(0u) == closed);
 
 	/* The far call: map, a plain CALL and return.  The far code moves
 	 * primary data and calls primary code; the child it execs checks
@@ -212,7 +213,7 @@ int main(void)
 				       0xFFu)));
 		check("far-view-sum-2", ((unsigned int)result >> 8) == t2);
 		check("far-segments-differ", t2 != t1);
-		check("far-zone-restored", in_force(0u) == 0u);
+		check("far-zone-restored", in_force(0u) == closed);
 		/* The far entry bumped the primary static once and the
 		 * primary code it called bumped it again, in each call. */
 		check("far-marker", xmem_far_marker == 4u);
@@ -285,7 +286,7 @@ int main(void)
 	check("bk-permanent", result == (int)BK_16_A);
 
 	/* CODE views preserve the caller mapping across nested calls. */
-	check("bk-zone-restored", in_force(0u) == 0u);
+	check("bk-zone-restored", in_force(0u) == closed);
 
 	printf("xmem-far: %u checks, %u failures\r\n", checks, failures);
 	if (failures == 0u) {

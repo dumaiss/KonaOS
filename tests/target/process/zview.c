@@ -6,7 +6,7 @@
  * 4000h (the test reads the map).  Through the SDK
  * view API it prepares a view of a two-page object, opens it, reads and
  * writes the object through the zone from resident code and from the
- * home zone (8000h), closes it and finds its own page again, then
+ * home zone (8000h), closes it, finds the zone without memory again, then
  * releases it.  Prints one `zview: <label> OK` or `zview: FAIL <label>`
  * line per check, then `zview: PASS` and exits 0 when none failed
  * (tests/test_programs.py). */
@@ -34,7 +34,7 @@ int main(void)
 {
 	struct kview v;
 	struct kview edge;
-	unsigned int i;
+	unsigned int i, closed;
 	int handle;
 	unsigned char *own = (unsigned char *)ZONE_BUF_BASE;
 
@@ -49,7 +49,8 @@ int main(void)
 	check("object", handle >= 1 &&
 	      xwrite((unsigned int)handle, 0x2100ul, buf, sizeof(buf)) ==
 	      (int)sizeof(buf));
-	memset(own, 0x5A, ZONE_BUF_SIZE);
+	/* Without a view the zone has no memory: it shows a ROM page. */
+	closed = home_sum(own, sizeof(buf));
 
 	check("xview", xview((unsigned int)handle, 0x2100ul, 0x100u, ZONE_BUF,
 			     &v) == 0 && v.id != 0u && v.zone == ZONE_BUF &&
@@ -75,8 +76,8 @@ int main(void)
 	home_fill(v.ptr, 0xC3u, 0x10u);
 	check("vclose", vclose(&v) == 0);
 	check("vclose-again", vclose(&v) == -KOS_EINVAL);
-	check("own-page", own[0] == 0x5Au && own[0x100] == 0x5Au &&
-	      own[0x1FFF] == 0x5Au);
+	memset(own, 0x5A, 0x10u);
+	check("closed-zone", home_sum(own, sizeof(buf)) == closed);
 	memset(buf, 0, sizeof(buf));
 	check("written", xread((unsigned int)handle, 0x2100ul, buf, 0x20u) ==
 	      0x20 && buf[0] == 0xC3u && buf[0x0F] == 0xC3u &&

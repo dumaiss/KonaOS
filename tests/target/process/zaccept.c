@@ -21,6 +21,13 @@ static int filled(const unsigned char *p, unsigned char byte,
 	return 1;
 }
 
+static unsigned char closed[64], seen[0x100];
+
+static int shows_rom(const unsigned char *page)
+{
+	return memcmp(page, closed, sizeof(closed)) == 0;
+}
+
 int main(void)
 {
 	struct kview wide, narrow, nested, tail;
@@ -32,8 +39,13 @@ int main(void)
 
 	check("zones", ZONE_WIDE_SIZE == 0x4000u &&
 	      ZONE_NARROW_SIZE == 0x2000u);
-	memset(own_wide, 0x5A, ZONE_WIDE_SIZE);
-	memset(own_narrow, 0x69, ZONE_NARROW_SIZE);
+	/* Without a view the zones have no memory: they show a ROM page, and
+	 * a write is lost. */
+	memcpy(closed, own_wide, sizeof(closed));
+	memset(own_wide, 0x5A, sizeof(closed));
+	memset(own_narrow, 0x69, sizeof(closed));
+	check("closed-zones", shows_rom(own_wide) &&
+	      shows_rom(own_wide + 0x2000u) && shows_rom(own_narrow));
 	handle = xalloc(12u, KOS_XMEM_FLAG_UNITS);
 	h = (unsigned int)handle;
 	check("96k", handle > 0 && xinfo(h, &info) == 0 &&
@@ -80,18 +92,19 @@ int main(void)
 	check("nested-close", vclose(&nested) == 0 &&
 	      memcmp(wide.ptr, buffer, sizeof(buffer)) == 0);
 	check("tail-open", vopen(&tail) == 0 &&
-	      filled(own_wide + 0x2000u, 0x5A, 0x2000u));
+	      shows_rom(own_wide + 0x2000u));
 	memset(tail.ptr, 0xE1, tail.length);
 	check("tail-close", vclose(&tail) == 0 &&
 	      memcmp(wide.ptr, buffer, sizeof(buffer)) == 0);
 	check("close-wide", vclose(&wide) == 0 &&
-	      filled(own_wide, 0x5A, ZONE_WIDE_SIZE) &&
+	      shows_rom(own_wide) &&
 	      ((unsigned char *)narrow.ptr)[255] == 0x5Au);
 	check("close-narrow", vclose(&narrow) == 0 &&
-	      filled(own_narrow, 0x69, ZONE_NARROW_SIZE));
-	check("file-in-object", xread(h, 0x10123ul, own_wide,
-				      sizeof(buffer)) == sizeof(buffer) &&
-	      memcmp(own_wide, buffer, sizeof(buffer)) == 0);
+	      shows_rom(own_narrow));
+	check("closed-refused", xread(h, 0x10123ul, own_wide, 1u) ==
+	      -KOS_EINVAL);
+	check("file-in-object", xread(h, 0x10123ul, seen, sizeof(seen)) ==
+	      sizeof(seen) && memcmp(seen, buffer, sizeof(seen)) == 0);
 	check("nested-in-object", xread(h, 0x4123ul, buffer, 0x100u) ==
 	      0x100 && filled(buffer, 0xD2, 0x100u));
 	check("tail-in-object", xread(h, 0x17F00ul, buffer, 0x100u) ==

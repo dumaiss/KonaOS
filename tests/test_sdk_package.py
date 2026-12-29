@@ -162,7 +162,7 @@ SDK_FILES = {
     "examples/tui_keys.c",
     "examples/tui_dialog.c",
     "examples/tui_mouse.c",
-    "examples/gfx_mouse.c", "examples/ui_menu.c", "examples/notes.c",
+    "examples/gfx_mouse.c", "examples/ui_menu.c", "examples/notes.c", "examples/gallery.c",
     "examples/app/signal.c", "examples/app/icon.txt",
     "examples/app/resources/ARENA.TXT", "examples/app/resources/NOTES.TXT",
     "docs/app-sdk.md",
@@ -359,7 +359,7 @@ class TestSdkPackage(unittest.TestCase):
                                                       "tui_demo", "tui_keys",
                                                       "tui_dialog",
                                                       "tui_mouse",
-                                                      "gfx_mouse", "ui_menu", "notes", "snd-notes", "snd-ztr-file",
+                                                      "gfx_mouse", "ui_menu", "notes", "gallery", "snd-notes", "snd-ztr-file",
                                                       "snd-ztr-kres", "snd-zvg"]),
                                         ("tui", ["tui_sdkprobe",
                                                  "widget_sdkprobe"])):
@@ -579,7 +579,7 @@ class TestSdkPackage(unittest.TestCase):
         """`make` in template/, examples/ and the TUI fixture packs every
         program with the SDK alone; no compile or link names the OS tree."""
         self.assertEqual(sorted(self._build()),
-                         ["fardata", "fardemo", "files", "gfx_mouse",
+                         ["fardata", "fardemo", "files", "gallery", "gfx_mouse",
                           "hello", "notes", "snd-notes", "snd-ztr-file", "snd-ztr-kres", "snd-zvg",
                           "tui_demo", "tui_dialog", "tui_keys",
                           "tui_mouse", "tui_sdkprobe", "ui_menu", "widget_sdkprobe"])

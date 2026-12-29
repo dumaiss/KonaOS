@@ -334,8 +334,9 @@ static void ask(void)
  * 1. Take the noted reasons before looking, so that new ones stay noted.
  * 2. Ended programs first, then registrations, then commands, a few of each
  *    program. All drawing happens here.
+ *    Wake the client at once, it is waiting for the answer.
  * 3. Events last. A client therefore reads its RESULT before the events that
- *    the command caused. Wake each client once for everything.
+ *    the command caused.
  */
 void clients_turn(void)
 {
@@ -348,8 +349,10 @@ void clients_turn(void)
     if (why & KV_REG) link_register();
     else if (why & KOS_EV_DEATH) link_reap();
     if (why & (KV_MAIL|KV_SPACE))
-        for (n=0; n<KV_CLIENTS; ++n)
+        for (n=0; n<KV_CLIENTS; ++n) {
             if (serve(n)) work|=KV_MAIL;
+            link_finish(n);
+        }
     /* Phase 3. */
     tell();
     for (n=0; n<KV_CLIENTS; ++n)

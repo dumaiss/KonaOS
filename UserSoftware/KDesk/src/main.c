@@ -66,6 +66,8 @@ int desk_wait(int keys, uint8_t busy)
             input_repeat();
             return 0;
         }
+        /* A waiting program comes before the next look at the mouse. */
+        if (work && !busy) return 0;
     }
 }
 

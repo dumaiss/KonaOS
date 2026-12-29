@@ -357,6 +357,7 @@ int main(void)
 - **ESTALE** is reported once when the desktop has ended. Save without asking and end. The next desktop or shell starts only after all programs have ended.
 - Use `kv_wait` instead of `kos_wait_any` while connected. It accepts your own reasons and limits as well.
 - The [notes example](../user/sdk/examples/notes.c) opens two windows and declines the first close request.
+- `kv_widgets` fills a window with panels, labels, buttons and lists. The program hands over one block of records and texts, KView keeps a copy, draws it and handles the mouse and keyboard. `kv_update` and `kv_text` change single widgets. For a list KView asks for the visible rows with `KV_NEED_ROWS`, and `kv_rows` delivers them. The [gallery example](../user/sdk/examples/gallery.c) shows all of them. Only the new desktop in `UserSoftware/KDesk` has widgets, the present KView refuses these calls.
 - `KV_FOCUS`, `KV_MOVED` and `KV_CLOSE_REQUEST` tell the latest state. A program that is busy for a while gets no backlog.
 
 ### Wait for work without polling

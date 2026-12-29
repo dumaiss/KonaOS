@@ -114,8 +114,9 @@ SESSION = (
     ("path /system", "/> ", "/> ", False),
     ("path", "/system\n/> ", "/> ", False),
     ("help",
-     "built-ins: cd pwd echo path jobs help exit reboot ls cat stat cp mv rm "
+     "built-ins: cd pwd echo path help exit reboot ls cat stat cp mv rm "
      "mkdir rmdir\nbg PROGRAM  start a job     exclusive PROGRAM  park other jobs\n"
+     "jobs  list the jobs         kill JOB  end a job\n"
      "desktop  restart KView from the local root shell\n/> ", "/> ", False),
     ("pwd x", "usage: pwd\n/> ", "/> ", False),
     ("cd /nope", "cd: /nope: not found\n/> ", "/> ", False),

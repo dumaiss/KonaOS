@@ -106,6 +106,10 @@ struct kos_pid {
 #define KOS_WAIT_EVENTS 9u
 #define KOS_WAIT_WATCH_KEYS 10u
 #define KOS_WAIT_WATCH_EVENTS 11u
+#define KOS_WAIT_KILL 12u
+
+/** Exit status of a program ended by KILL, 128 + 9. */
+#define KOS_STATUS_KILLED 137u
 
 #if defined(__SDCC)
 _Static_assert(KOS_STARTUP_BASE + 2u + KOS_STARTUP_TAIL_MAX + 1u + 2u == 0x0100u,

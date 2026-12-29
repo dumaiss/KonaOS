@@ -301,7 +301,13 @@ A driver post while arming a signal or input wait can leave a matching pending e
 
 An exclusive launch parks unrelated ready lists and input probes. An exclusive parent may start children, but only a blocking direct-child wait admits one. Poll reports EHELD before admission. If the parent exits first, never-admitted children are discarded. Other exits and faults release exclusivity at the end of the chain. Interrupt service continues. **Use exclusive mode for sustained serial reception** because the serial driver is polled. Indefinite DI or an uncooperative exclusive program can still require reset.
 
-ZShell's ordinary external command path uses synchronous SDK execution. `bg /fs/WORK.EXE` requests a background native image or sealed APP without standard channels, and `jobs` lists the outstanding ones as running or held. `exclusive /fs/WORK.EXE` asks for foreground exclusivity. ZShell checks job completion before sleeping and warns on exit with outstanding jobs. After printing one or more completion notices during line editing, it redraws the current directory prompt once and restores any text already typed. If the root exits unexpectedly, surviving programs drain before the boot launcher can return. A program that never finishes can require reset because there is no Kill operation.
+ZShell's ordinary external command path uses synchronous SDK execution. `bg /fs/WORK.EXE` requests a background native image or sealed APP without standard channels, and `jobs` lists the outstanding ones as running or held. `exclusive /fs/WORK.EXE` asks for foreground exclusivity. ZShell checks job completion before sleeping and warns on exit with outstanding jobs. After printing one or more completion notices during line editing, it redraws the current directory prompt once and restores any text already typed. If the root exits unexpectedly, surviving programs drain before the boot launcher can return. `kill 1` ends job 1.
+
+### Ending another program
+
+KILL marks a process and every living process below it, and wakes those that sleep. It releases nothing itself. When the [selector](../kernel/syscall/process_state.c) next picks a marked process, it launches it without an entry on its empty permanent stack. The RET goes straight to the return trap, and the ordinary exit releases all resources. This is safe because a suspended application is never inside the nucleus or a driver. Event callbacks stay blocked from that point.
+
+The parent collects the ordinary status 137 (`KOS_STATUS_KILLED`). Each member retires in its own turn, in any order. Orphans of an earlier exit are not below the target and survive. KILL refuses the root, a held process, and any request that touches the active exclusive chain, whose leader must outlive its blocked descendants. A program that hangs with interrupts disabled, an exclusive program or a stuck driver still needs a reset.
 
 ## 6. Crossing into the nucleus
 

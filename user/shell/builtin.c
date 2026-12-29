@@ -1,6 +1,6 @@
 /* KonaOS shell: the built-ins.
  *
- * `cd pwd echo path jobs help exit desktop` run in the shell's own process.  A
+ * `cd pwd echo path jobs kill help exit desktop` run in the shell's own process.  A
  * built-in returns 0 or a positive KOS_E* code and prints
  * `<builtin>: <path>: <message>` when it fails, and `usage: <synopsis>`
  * for a wrong argument count; `exit` leaves through exit() and never
@@ -146,9 +146,10 @@ static int builtin_help(int argc, char **argv)
 	if (argc > 1) {
 		return builtin_usage("help");
 	}
-	console_puts("built-ins: cd pwd echo path jobs help exit reboot"
+	console_puts("built-ins: cd pwd echo path help exit reboot"
 		     " ls cat stat cp mv rm mkdir rmdir\r\n"
 		     "bg PROGRAM  start a job     exclusive PROGRAM  park other jobs\r\n"
+		     "jobs  list the jobs         kill JOB  end a job\r\n"
 		     "desktop  restart KView from the local root shell\r\n");
 	return 0;
 }
@@ -182,6 +183,22 @@ static unsigned char builtin_status_parse(const char *text,
 	return 1;
 }
 
+static int builtin_kill(int argc, char **argv)
+{
+	unsigned int slot;
+	int status;
+
+	if (argc != 2 || builtin_status_parse(argv[1], &slot) == 0) {
+		return builtin_usage("kill JOB");
+	}
+	status = shell_kill(slot);
+	if (status < 0) {
+		printf("kill: %s: %s\r\n", argv[1], shell_strerror(-status));
+		return -status;
+	}
+	return 0;
+}
+
 static int builtin_reboot(int argc, char **argv)
 {
 	(void)argv;
@@ -207,7 +224,7 @@ static int builtin_exit(int argc, char **argv)
 		return KOS_EINVAL;
 	}
 	if (shell_jobs(0)) {
-		console_puts("exit: background jobs running, wait for completion or reset\r\n");
+		console_puts("exit: background jobs running, wait for them or use kill\r\n");
 		return KOS_EBUSY;
 	}
 	exit(shell_status((int)status));
@@ -254,6 +271,9 @@ int shell_builtin(int argc, char **argv)
 	}
 	if (strcmp(argv[0], "jobs") == 0) {
 		return builtin_jobs(argc);
+	}
+	if (strcmp(argv[0], "kill") == 0) {
+		return builtin_kill(argc, argv);
 	}
 	if (strcmp(argv[0], "help") == 0) {
 		return builtin_help(argc, argv);

@@ -375,6 +375,29 @@ class JobReplay(unittest.TestCase):
         self.assertRegex(text, rb"(?i)\[job 2\] running SPIN\.EXE\r\n")
         self.assertNotIn(b"WAIT", text)
 
+    def test_kill(self):
+        """End jobs by number, both while loading and while computing."""
+        self.until(b"/> ", limit=60_000_000)
+        pages = self.r.syms["_kos_page_owner"]
+        owners = self.r.nucleus_bytes(self.z, pages, 128)
+        for line, error in ((b"kill", b"usage: kill JOB\r\n"), (b"kill x", b"usage: kill JOB\r\n"),
+                            (b"kill 1", b"kill: 1: not found\r\n"), (b"kill 0", b"kill: 0: not found\r\n")):
+            self.until(error, line + b"\r", limit=60_000_000)
+            self.until(b"/> ")
+        for settle in (0, 20_000, 3_000_000):
+            with self.subTest(settle=settle):
+                self.until(b"[job 1]", b"bg /fs/SPIN.EXE\r", limit=60_000_000)
+                self.until(b"[job 2]", b"bg /fs/SPIN.EXE\r", limit=60_000_000)
+                self.until(b"/> ")
+                self.z.run(settle or 1)
+                self.until(b"[job 2 killed]\r\n/> ", b"kill 2\r", limit=60_000_000)
+                self.until(b"[job 1] running", b"jobs\r", limit=60_000_000)
+                self.until(b"background jobs running", b"exit\r", limit=60_000_000)
+                self.until(b"[job 1 killed]\r\n/> ", b"kill 1\r", limit=60_000_000)
+                self.until(b"no jobs\r\n/> ", b"jobs\r", limit=60_000_000)
+                self.assertEqual(self.r.nucleus_bytes(self.z, pages, 128), owners)
+                self.assertFalse(any(self.z.hid.fs2_slots))
+
     def test_exclusive_shell_discards_held_on_exit(self):
         self.until(b"/> ", limit=60_000_000)
         self.until(b"/> ", b"exclusive /system/shell.exe\r", limit=60_000_000)
@@ -382,6 +405,7 @@ class JobReplay(unittest.TestCase):
         self.until(b"/> ")
         self.assertEqual(self.z.phys[self.table()+512+49], 6)
         self.until(b"[job 2] held    SPIN.EXE\r\n", b"jobs\r", limit=60_000_000)
+        self.until(b"kill: 2: not started\r\n", b"kill 2\r", limit=60_000_000)
         self.until(b"/> ")
         self.until(b"/> ", b"exit\r", limit=60_000_000)
         self.assertEqual(self.read("_process_running_pid"), 0)

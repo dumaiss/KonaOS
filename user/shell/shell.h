@@ -85,4 +85,7 @@ unsigned char shell_jobs(unsigned char *reported);
 /** Print each outstanding job's number, state and program name. */
 void shell_jobs_list(void);
 
+/** End the numbered job and the programs below it. Zero or -KOS_E*. */
+int shell_kill(unsigned int slot);
+
 #endif /* SHELL_H */

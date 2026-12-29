@@ -21,6 +21,8 @@ _Static_assert(PROCESS_TABLE_SIZE == KOS_PROCESS_SLOTS, "ABI process slot count"
 #define PROCESS_KERNEL_PARENT 0xFFu
 #define PROCESS_NO_PROCESS 0xFFu
 #define PROCESS_FLAG_KERNEL_PARENT KOS_PROCESS_FLAG_KERNEL_PARENT
+/* Private. Every later dispatch enters the return trap. */
+#define PROCESS_FLAG_KILLED 0x8000u
 #define PROCESS(pid) (((struct process *)0xA000u)[(uint8_t)(pid)])
 #define PROCESS_NS(pid) ((char *)(0xC000u + ((uint16_t)(pid) << 8)))
 
@@ -220,7 +222,8 @@ extern uint8_t kos_user_copy_staging[];
  */
 void process_exit(uint16_t status);
 /**
- * Raw entry-return trap target: delegate to process_exit with KOS_EFAULT.
+ * Raw entry-return trap target: delegate to process_exit with KOS_EFAULT,
+ * or KOS_STATUS_KILLED for a process ended by KILL.
  * This path never returns and owns no independent cleanup algorithm.
  */
 void process_abort(void); /* exit with KOS_EFAULT (raw entry return) */

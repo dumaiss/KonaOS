@@ -429,12 +429,14 @@ void process_exit(uint16_t status)
 }
 
 /**
- * Raw entry-return trap target: delegate to process_exit with KOS_EFAULT.
+ * Raw entry-return trap target: delegate to process_exit with KOS_EFAULT,
+ * or KOS_STATUS_KILLED for a process ended by KILL.
  * This path never returns and owns no independent cleanup algorithm.
  */
 void process_abort(void)
 {
-	process_exit(KOS_EFAULT);
+	process_exit(PROCESS(process_running_pid).flags & PROCESS_FLAG_KILLED ?
+		     KOS_STATUS_KILLED : KOS_EFAULT);
 }
 
 _Static_assert(IPC_EP_ROWS * 256u * sizeof(uint16_t) == KOS_DAT_PAGE_SIZE &&

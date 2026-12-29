@@ -52,6 +52,7 @@ PROGRAM_BSS = 0x100
 
 EXIT, EXEC = 0x00, 0x7D  # Fixture-only START + WAIT for nested return exercises
 START, WAIT = 0x05, 0x16
+KILL, KILLED, ESTALE = b"\x0c", 137, 0x15  # WAIT operation, exit status
 ALLOC, FREE, READ, WRITE, INFO = 0x20, 0x21, 0x22, 0x23, 0x24
 SEG_INFO = 0x26
 UNASSIGNED_CALLS = (0x27, 0x2C)  # return KOS_ENOSYS
@@ -815,6 +816,227 @@ class TestScheduling(ViewCase):
         self.assertEqual(self.ok(z, WAIT, leader + b"\1"), EFAULT)
         self.assertEqual(self.turn(z), peer[0])
 
+    def killed(self, z, token, owners, turns=1):
+        """Let each victim take its turn. Only the ordinary status remains."""
+        for _ in range(turns):
+            self.assertEqual(self.turn(z), 0)
+        self.assertEqual(self.states(z)[token[0]], 5)
+        self.assertEqual(self.owners(z), owners)
+        self.fails(z, WAIT, token + KILL, ESTALE)
+        self.assertEqual(self.ok(z, WAIT, token + b"\1"), KILLED)
+        self.fails(z, WAIT, token + KILL, ESTALE)
+        self.assertEqual(self.kbytes(z, "_kos_event_table", 1), b"\0")
+        self.assertEqual(self.kbytes(z, "_kos_event_sleeping", 4), bytes(4))
+        self.assert_program_context(z, 0)
+
+    def test_kill_in_every_state(self):
+        def fresh(z): pass
+
+        def preempted(z):
+            self.assertEqual(self.turn(z), 1)
+            self.assertEqual([self.tick(z) for _ in range(3)], [1, 1, 0])
+
+        def wait(op):
+            def run(z):
+                self.assertEqual(self.turn(z), 1)
+                self.ok(z, WAIT, bytes(5) + b"\4")
+                self.call(z, WAIT, self.get(z, ARGS, 5) + op)
+            return run
+
+        def events(z):
+            self.assertEqual(self.turn(z), 1)
+            self.subscribe_waiter(z, 1)
+            self.call(z, WAIT, bytes(5) + b"\x09")
+            self.assertEqual(self.kbytes(z, "_kos_event_sleeping", 1), b"\2")
+
+        def masked(z):
+            self.assertEqual(self.turn(z), 1)
+            self.ok(z, WAIT, bytes(5) + b"\4")
+            self.put(z, ARGS + 5, b"\2")
+            z.pc, z.a, z.hl = self.sym("p_call"), WAIT, ARGS
+            z.iff1 = z.iff2 = False
+            self.run_to(z, ("p_return",))
+
+        def handler(z):
+            self.assertEqual(self.turn(z), 1)
+            self.arm_event(z, 1)
+            self.take_irq(z)
+            self.run_to(z, ("p_event",))
+            z.pc = self.sym("p_idle")
+            self.assertEqual([self.tick(z) for _ in range(3)], [1, 1, 0])
+
+        def pending(z):
+            # A callback that waits for the victim must never be delivered.
+            preempted(z)
+            self.arm_event(z, 1)
+
+        def objects(z):
+            self.assertEqual(self.turn(z), 1)
+            self.plan(z, 1)
+            h = self.alloc(z, PAGE)
+            v, _, _ = self.prepare(z, h, 0, 1, PAGE)
+            self.shows(z, OPEN, v, (9,))
+            z.sp = 0x1234               # a wild stack is not used either
+            self.assertEqual([self.tick(z) for _ in range(3)], [1, 1, 0])
+
+        for case in (fresh, preempted, wait(b"\2"), wait(b"\3"), events, masked,
+                     handler, pending, objects):
+            with self.subTest(case=case.__name__):
+                z = self.boot()
+                owners = self.owners(z)
+                token = self.start_job(z)
+                case(z)
+                self.assertEqual(self.running(z), 0)
+                self.ok(z, WAIT, token + KILL)
+                self.assertEqual((self.running(z), self.states(z)[1]), (0, 3))
+                self.assertEqual(self.kbytes(z, "_process_input", 1), b"\0")
+                self.ok(z, WAIT, token + KILL)      # again changes nothing
+                self.killed(z, token, owners)
+
+    def test_kill_takes_living_descendants(self):
+        for sleeping in (False, True):          # either one may end first
+            with self.subTest(sleeping=sleeping):
+                z = self.boot()
+                owners = self.owners(z)
+                token = self.start_job(z)
+                self.assertEqual(self.turn(z), 1)
+                child = self.start_job(z)
+                self.call(z, WAIT, child + b"\0", stops=("p_idle", "p_return"))
+                while self.running(z) != 2:
+                    self.turn(z)
+                if sleeping:
+                    self.ok(z, WAIT, bytes(5) + b"\4")
+                    self.call(z, WAIT, self.get(z, ARGS, 5) + b"\3")
+                else:
+                    self.turn(z)
+                self.assertEqual(self.running(z), 0)
+                self.assertEqual(self.states(z)[1], 4)
+                self.ok(z, WAIT, token + KILL)
+                self.assertEqual(self.states(z)[1:3], b"\3\3")
+                while self.states(z)[2] or self.states(z)[1] != 5:
+                    self.assertEqual(self.turn(z), 0)
+                self.killed(z, token, owners, 0)
+                self.assertFalse(any(self.states(z)[1:]))
+
+    def test_kill_spares_orphans_and_the_parent(self):
+        z = self.boot()
+        token = self.start_job(z)
+        self.assertEqual(self.turn(z), 1)
+        middle = self.start_job(z)
+        while self.running(z) != 2:
+            self.turn(z)
+        orphan = self.start_job(z)
+        self.exit(z, 0)
+        self.assertEqual(self.field(z, 3, 53, 1), b"\xff")
+        while self.running(z) != 1:
+            self.turn(z)
+        self.assertEqual(self.ok(z, WAIT, middle + b"\1"), 0)
+        sibling = self.start_job(z)
+        while self.running(z):
+            self.turn(z)
+        # The root cannot collect a grandchild but can end it alone.
+        self.ok(z, WAIT, sibling + KILL)
+        while self.states(z)[sibling[0]] != 5:
+            self.turn(z)
+        while self.running(z) != 1:
+            self.turn(z)
+        self.assertEqual(self.ok(z, WAIT, sibling + b"\1"), KILLED)
+        while self.running(z):
+            self.turn(z)
+        self.ok(z, WAIT, token + KILL)
+        while self.states(z)[1] != 5:
+            self.turn(z)
+        self.assertIn(self.states(z)[3], (1, 3))
+        self.ok(z, WAIT, orphan + KILL) if self.running(z) != 3 else self.exit(z, 0)
+        while self.states(z)[3]:
+            self.turn(z)
+
+    def test_kill_own_family_from_inside(self):
+        for itself in (True, False):
+            with self.subTest(itself=itself):
+                z = self.boot()
+                owners = self.owners(z)
+                token = self.start_job(z)
+                self.assertEqual(self.turn(z), 1)
+                if itself:
+                    self.call(z, WAIT, token + KILL)
+                else:
+                    child = self.start_job(z)
+                    self.call(z, WAIT, child + b"\0", stops=("p_idle", "p_return"))
+                    while self.running(z) != 2:
+                        self.turn(z)
+                    self.call(z, WAIT, token + KILL)
+                self.assertEqual(self.running(z), 0)
+                while self.states(z)[1] != 5 or self.states(z)[2]:
+                    self.assertEqual(self.turn(z), 0)
+                self.killed(z, token, owners, 0)
+
+    def test_kill_refusals_and_exclusive_chain(self):
+        z = self.boot()
+        root = bytes([0]) + self.field(z, 0, 58, 4)
+        self.fails(z, WAIT, root + KILL, ENOTSUP)
+        self.fails(z, WAIT, b"\x20\1\0\0\0" + KILL, EINVAL)
+        owners = self.owners(z)
+        parked = self.start_job(z)
+        outer = self.start_job(z)
+        while self.running(z) != 2:
+            self.turn(z)
+        leader = self.start_job(z, 4)
+        self.assertEqual(self.running(z), 3)
+        held = self.start_job(z)
+        self.fails(z, WAIT, held + KILL, 0x19)
+        self.fails(z, WAIT, leader + KILL, EBUSY)
+        self.fails(z, WAIT, outer + KILL, EBUSY)    # the chain is below it
+        self.fails(z, WAIT, root + KILL, ENOTSUP)
+        self.ok(z, WAIT, parked + KILL)
+        self.assertEqual([self.tick(z) for _ in range(6)], [3] * 6)
+        self.assertEqual(self.states(z)[1], 3)
+        self.exit(z, 5)
+        while self.states(z)[1] != 5:
+            self.turn(z)
+        while self.running(z) != 2:
+            self.turn(z)
+        self.assertEqual(self.ok(z, WAIT, leader + b"\1"), 5)
+        self.exit(z, 6)
+        while self.running(z):
+            self.turn(z)
+        self.assertEqual(self.ok(z, WAIT, parked + b"\1"), KILLED)
+        self.assertEqual(self.ok(z, WAIT, outer + b"\1"), 6)
+        self.assertEqual(self.owners(z), owners)
+
+    def test_kill_tick_before_the_trap_masks(self):
+        z = self.boot()
+        owners = self.owners(z)
+        token = self.start_job(z)
+        self.ok(z, WAIT, token + KILL)
+        self.call(z, WAIT, bytes(5) + b"\6", stops=("kos_process_return_trap",))
+        self.assertEqual(self.running(z), 1)
+        z.phys[kphys(self.sym("process_ticks"))] = 2
+        z.ei_delay = 0
+        z.iff1 = z.iff2 = True
+        z.assert_int(4)
+        z.step()
+        # The trap lies in common code, where a tick defers its switch.
+        self.run_to(z, ("p_return",))
+        self.assertEqual((self.running(z), self.states(z)[1]), (0, 5))
+        self.killed(z, token, owners, 0)
+
+    def test_kill_cycles_return_everything(self):
+        z = self.boot()
+        before = self.owners(z), self.object_snapshot(z)[2]
+        for i in range(100):
+            token = self.start_job(z)
+            self.assertEqual(self.turn(z), 1)
+            self.alloc(z, 0x4800)
+            if i % 2:
+                self.assertEqual([self.tick(z) for _ in range(3)], [1, 1, 0])
+            else:
+                self.ok(z, WAIT, bytes(5) + b"\4")
+                self.call(z, WAIT, self.get(z, ARGS, 5) + b"\3")
+            self.ok(z, WAIT, token + KILL)
+            self.killed(z, token, before[0])
+        self.assertEqual(self.object_snapshot(z)[2], before[1])
+
     def post_at_wait(self, z, block, owner, context):
         self.call(z, WAIT, block, stops=("_kos_syscall_success",))
         self.assertEqual(self.states(z)[0], 4)
@@ -872,7 +1094,7 @@ class TestScheduling(ViewCase):
 
     def test_events_sleep_without_routes_or_periodic_policy(self):
         z = self.boot()
-        self.fails(z, WAIT, bytes(5)+b"\x0c", EINVAL)
+        self.fails(z, WAIT, bytes(5)+b"\x0d", EINVAL)
         self.fails(z, WAIT, bytes(5)+b"\x09", 5)
         self.subscribe_waiter(z, 0)
         self.assertFalse(any(self.field(z, 0, 81, 2)))

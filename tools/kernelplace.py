@@ -1727,7 +1727,8 @@ def driver_code_operands(plan, symbols, image, starts, pointers):
     operand(trap, symbols["kos_process_return_trap"], 0)
     expected = (bytes.fromhex("ed 7b") + word("kos_proc_stack_top") + b"\x21" +
                 word("kos_process_return_trap") + bytes.fromhex("e5 2a") + word("kos_proc_entry") +
-                bytes.fromhex("e5 21 80 00 fb c9"))
+                # A zero entry skips its PUSH, so RET reaches the trap itself.
+                bytes.fromhex("7c b5 28 01 e5 21 80 00 fb c9"))
     require(read(trap - 5, len(expected)) == expected and
             starts[symbols["kos_process_return_trap"]].zone == "common",
             "process launch does not push the common return trap on its child stack")

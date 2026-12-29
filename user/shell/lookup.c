@@ -38,6 +38,8 @@ uint8_t shell_jobs(uint8_t *reported)
 					*reported = 1;
 				}
 				if (rc) printf("[job %u load failed]\r\n", (unsigned)job->id.slot);
+				else if (status == KOS_STATUS_KILLED)
+					printf("[job %u killed]\r\n", (unsigned)job->id.slot);
 				else printf("[job %u exit %u]\r\n", (unsigned)job->id.slot, status);
 			}
 			--job_count;
@@ -57,6 +59,18 @@ void shell_jobs_list(void)
 	for (job = jobs; job != jobs + job_count; ++job)
 		printf("[job %u] %s %s\r\n", (unsigned)job->id.slot,
 		       job->held ? "held   " : "running", job->name);
+}
+
+/** The completion notice follows once the job has ended. */
+int shell_kill(unsigned int slot)
+{
+	struct job *job;
+	int rc = -KOS_ENOENT;
+
+	(void)shell_jobs(0);
+	for (job = jobs; job != jobs + job_count; ++job)
+		if (job->id.slot == slot) rc = kos_kill(&job->id);
+	return rc;
 }
 
 static char lookup_tail[KOS_STARTUP_TAIL_MAX + 1u];
@@ -117,6 +131,8 @@ const char *shell_strerror(int code)
 		return "too many open";
 	case KRES_E_BAD:
 		return "invalid APP";
+	case KOS_EHELD:
+		return "not started";
 	case KOS_ELOAD:
 		return "program load failed";
 	case KOS_EABI:

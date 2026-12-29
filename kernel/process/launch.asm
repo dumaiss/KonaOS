@@ -56,6 +56,7 @@ boot_save:
 ; Purpose: consume fresh child operands from common storage.
 ; Entry: DI, system selected, boot saved or C dispatch fully unwound.
 ; Exit: child HL=0080h, SP=top-2, IFF enabled and trap below entry.
+; An entry of zero enters the return trap directly with SP=top.
 ; Clobbers: AF, BC, DE, HL, SP. No register inheritance contract.
 ; Mapping: common execution across working selection. NMI never remaps.
 ; Implementation walkthrough:
@@ -76,7 +77,11 @@ _kos_process_launch::
 	ld	hl,#kos_process_return_trap
 	push	hl
 	ld	hl,(kos_proc_entry)
+	ld	a,h			; zero: a killed process, RET to the trap
+	or	l
+	jr	z,1$
 	push	hl
+1$:
 	ld	hl,#0x0080
 	ei
 	ret

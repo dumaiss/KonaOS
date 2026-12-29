@@ -274,22 +274,70 @@ static int publish(const struct process_child *child)
 	return 0;
 }
 
+/** End the sleep of a detached waiter. CHILD and SIGNAL own no links. */
+static void wake(uint8_t pid)
+{
+	struct process *p = &PROCESS(pid);
+	if (p->wait != KOS_WAIT_CHILD && p->wait != KOS_WAIT_SIGNAL) {
+		uint8_t token = irq_arch_lock();
+		if (p->bindings_used) subscriptions(pid, 0);
+		unlink(eligible(p) ? INPUT : PARKED_INPUT, pid);
+		if (process_input) input_tick(0);
+		irq_arch_unlock(token);
+	}
+	ready(pid);
+}
+
 /** Wake a signal or input waiter. Only a real notification changes sequence. */
 static void signal_process(uint8_t pid)
 {
 	struct process *p = &PROCESS(pid);
 	++p->sequence;
 	if (p->state == PROCESS_WAITING && p->wait != KOS_WAIT_CHILD &&
-	    p->wait != KOS_WAIT_EVENTS) {
-		if (p->wait != KOS_WAIT_SIGNAL) {
-			uint8_t token = irq_arch_lock();
-			if (p->bindings_used) subscriptions(pid, 0);
-			unlink(eligible(p) ? INPUT : PARKED_INPUT, pid);
-			if (process_input) input_tick(0);
-			irq_arch_unlock(token);
-		}
-		ready(pid);
+	    p->wait != KOS_WAIT_EVENTS) wake(pid);
+}
+
+/** Test for the same process or a living descendant. A retired parent has
+ * already orphaned its children, so every followed link is current. */
+static uint8_t below(uint8_t pid, uint8_t top)
+{
+	while (pid != top) {
+		struct process *p = &PROCESS(pid);
+		uint8_t parent = p->parent;
+		if (parent >= PROCESS_TABLE_SIZE ||
+		    PROCESS(parent).generation != p->parent_gen) return 0;
+		pid = parent;
 	}
+	return 1;
+}
+
+/**
+ * Mark a process and all its living descendants. Each one retires itself
+ * through the return trap at its next turn, see choose(). Nothing is
+ * released here. The caller may be a member.
+ *
+ * The leader of the active exclusive chain must outlive its blocked
+ * descendants, so refuse a request that touches the chain. The root and a
+ * never-admitted process are refused also. A held descendant is discarded
+ * by its parent's exit.
+ */
+static int kill_family(uint8_t top)
+{
+	struct process *p = &PROCESS(top);
+	uint8_t i;
+	if (p->state == PROCESS_HELD) return -KOS_EHELD;
+	if (p->flags & PROCESS_FLAG_KERNEL_PARENT) return -KOS_ENOTSUP;
+	if (exclusive != NONE && (eligible(p) || below(exclusive, top))) return -KOS_EBUSY;
+	for (i = 0; i < PROCESS_TABLE_SIZE; ++i) {
+		p = &PROCESS(i);
+		if (p->state == PROCESS_FREE || p->state == PROCESS_DONE ||
+		    p->state == PROCESS_HELD || !below(i, top)) continue;
+		p->flags |= PROCESS_FLAG_KILLED;
+		if (p->state == PROCESS_WAITING) wake(i);
+	}
+	/* A member that asked must not return to its program. */
+	if (CURRENT.flags & PROCESS_FLAG_KILLED) process_forced = 1;
+	return 0;
 }
 
 /**
@@ -410,7 +458,7 @@ static int wait_request(uint16_t block)
 		}
 	} else {
 		/* Phase 2: validate full identity and parent before consuming. */
-		if ((op > KOS_WAIT_POLL && op != KOS_WAIT_NOTIFY) ||
+		if ((op > KOS_WAIT_POLL && op != KOS_WAIT_NOTIFY && op != KOS_WAIT_KILL) ||
 		    pid >= PROCESS_TABLE_SIZE) return -KOS_EINVAL;
 		c = &PROCESS(pid);
 		if (!c->state || c->state == PROCESS_PREPARED ||
@@ -418,6 +466,11 @@ static int wait_request(uint16_t block)
 		if (op == KOS_WAIT_NOTIFY) {
 			if (c->state == PROCESS_DONE) return -KOS_ESTALE;
 			signal_process(pid);
+		} else if (op == KOS_WAIT_KILL) {
+			int rc;
+			if (c->state == PROCESS_DONE) return -KOS_ESTALE;
+			rc = kill_family(pid);
+			if (rc < 0) return rc;
 		} else {
 			if (c->parent != process_running_pid ||
 			    c->parent_gen != p->generation) return -KOS_EINVAL;
@@ -503,6 +556,7 @@ static void detach_wait(uint8_t pid)
 static int choose(void)
 {
 	uint8_t q, pid;
+	struct process *next;
 	if (process_running_pid != NONE) {
 		struct process *p = &CURRENT;
 		if (p->state == PROCESS_RUNNING) ready(process_running_pid);
@@ -519,7 +573,17 @@ static int choose(void)
 	if (pid == NONE) return live ? NONE : BOOT;
 	if (++turns == 3u) turns = 0u;
 	unlink(q, pid);
-	PROCESS(pid).state = PROCESS_RUNNING;
+	next = &PROCESS(pid);
+	next->state = PROCESS_RUNNING;
+	if (next->flags & PROCESS_FLAG_KILLED) {
+		/* A first launch without an entry reaches the return trap on the
+		 * empty permanent stack. An active-handler mark admits no further callback, and
+		 * a tick in common code cannot switch before the trap masks it. */
+		next->kind = RESUME_FIRST;
+		next->sp = next->load_stack;
+		next->status = 0;
+		next->event[0] = 1;
+	}
 	process_peers = queues[0].head != NONE || queues[1].head != NONE;
 	return pid;
 }

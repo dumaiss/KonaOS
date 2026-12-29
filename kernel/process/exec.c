@@ -681,6 +681,7 @@ int process_prepare_program(const struct process_program *program,
 	child->page0 = image[0];
 	child->entry = program->entry;
 	child->stack_top = EXE_STACK_TOP;
+	PROCESS(pid).load_stack = EXE_STACK_TOP; /* as the real loader does */
 	return 0;
 }
 

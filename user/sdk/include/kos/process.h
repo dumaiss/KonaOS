@@ -34,6 +34,14 @@ int kos_start_extent(const char *path, const char *args, uint32_t base,
  * -KOS_ELOAD. All errors leave status unchanged. A second collection
  * attempt reports -KOS_ESTALE. */
 int kos_wait(const struct kos_pid *child, uint8_t poll, uint16_t *status);
+/** End a program and every living program below it. Zero means that they
+ * are marked: each one exits with KOS_STATUS_KILLED at its next turn and its
+ * parent collects that status as usual. The ordinary exit releases all
+ * resources. Unwritten stdio buffers are lost and no handler runs again.
+ * Return -KOS_ESTALE if the program has ended, -KOS_EHELD if it was never
+ * admitted, -KOS_EBUSY if it belongs to the active exclusive chain or
+ * contains it, and -KOS_ENOTSUP for the root. */
+int kos_kill(const struct kos_pid *id);
 /** Read a durable notification sequence before checking input and jobs.
  * Pass the unchanged token to KOS_WAIT_INPUT or KOS_WAIT_SIGNAL to arm.
  * WATCH_KEYS observes KEYS and POINTER. WATCH_EVENTS observes EVENTS.

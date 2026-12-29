@@ -314,6 +314,10 @@ all: $(EXE_USER_ROOT)/devtest.exe
 $(eval $(call exe_program,spin,tests/target/process,spin.c,STACK=256))
 $(eval $(call exe_program,zwait,tests/target/process,zwait.c,STACK=384))
 $(eval $(call exe_program,zmail,tests/target/process,zmail.c,STACK=384))
+$(eval $(call exe_program,zdesk,tests/target/process,zdesk.c,STACK=384))
+$(eval $(call exe_program,zlink,tests/target/process,zlink.c,STACK=384,ZONES=page=4+1/data))
+$(zdesk_OBJDIR)/zdesk.rel: UserSoftware/KView/src/link.c UserSoftware/KView/src/link.h
+$(zlink_OBJDIR)/zlink.rel: user/sdk/src/kv_internal.h
 $(eval $(call exe_program,exetest,tests/target/process,\
 	exetest.c exetest_sp.asm,STACK=256,STAGE=1,\
 	INCLUDES=tests/target/include))

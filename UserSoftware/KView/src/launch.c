@@ -3,6 +3,7 @@
 #include "kos/gfx.h"
 #include "kos/app.h"
 #include "files.h"
+#include "clients.h"
 
 /**
  * Implementation walkthrough:
@@ -27,7 +28,11 @@ int command(uint8_t cmd, uint8_t id)
     /* Phase 2. Never dereference a device as a directory slot. */
     if (id==UI_DESKTOP) {
         id=free_slot();
-        if (id==NONE) id=desk.front;
+        /* All folder slots are open. Reuse the one nearest the front. */
+        if (id==NONE) {
+            uint8_t i=desk.count;
+            do id=desk.order[--i]; while (!IS_FOLDER(id));
+        }
         create(id,volume[n]);
         rc=load(id,0);
     } else {
@@ -44,6 +49,7 @@ int command(uint8_t cmd, uint8_t id)
             if (cmd==ARGS && job.request[0]) return edit(0);
             return LAUNCH;
         }
+        if (!IS_FOLDER(id) && cmd==CLOSE) return client_ask(id);
         ui_window_focus(&desk,id);
         if (cmd==BACK || cmd==CLOSE) ui_window_back(&desk,cmd==CLOSE);
         else if (cmd==FULL) {
@@ -82,8 +88,8 @@ int command(uint8_t cmd, uint8_t id)
     /* Phase 3. All geometry is live before publishing the new scene. */
 repaint:
     id=desk.front;
-    v=&view[id];
-    if (desk.slot[id].open) align_view(id);
+    work|=WORK_EVENTS;
+    if (IS_FOLDER(id) && desk.slot[id].open) align_view(id);
     if (!rc) rc=scene_draw();
     return rc ? rc : scene_pointer();
 }

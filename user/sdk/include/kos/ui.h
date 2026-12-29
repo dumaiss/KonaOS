@@ -199,7 +199,7 @@ int ui_progress(const struct ui_rect *interior, int complete);
  * back to front; front is order[count-1] when count > 0. Inspect tracking to
  * route title capture and clear clicked on an intervening action. Other drag
  * and click fields are private. */
-#define UI_WINDOWS 4
+#define UI_WINDOWS 12
 struct ui_window {
     struct ui_rect bounds, saved;
     uint8_t open, full;
@@ -223,12 +223,12 @@ struct ui_windows {
 #define UI_MOVED 7
 #define UI_TRACK 8
 
-/** Initialize or reopen a closed slot (0 or 1) and bring it forward.
+/** Initialize or reopen a closed slot and bring it forward.
  * Supply an even-edged frame at least 80×32 inside the desktop below
  * the bar. Keep all geometry and depth changes outside title capture.
  * Window operations change state only unless documented otherwise. */
 void ui_window_open(struct ui_windows *d, uint8_t id, const struct ui_rect *frame);
-/** Close the front slot or send it behind the other open slot when
+/** Close the front slot or send it behind all other open slots when
  * close is zero. Requires a front window and no capture. */
 void ui_window_back(struct ui_windows *d, uint8_t close);
 /** Activate an open slot outside capture. Redraw changed decorations

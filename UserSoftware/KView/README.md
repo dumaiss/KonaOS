@@ -38,6 +38,20 @@ In **Open with Arguments**, press **F2** to request a console pause for this lau
 
 **Refused** names a program that could not start and gives the reason. **Exit** with four hexadecimal digits shows a completed program's nonzero return value. A working-directory restore failure appears separately. Enter or Escape dismisses the message. A normal zero return goes directly to the windows.
 
+## Programs with windows
+
+A program written for the desktop has windows beside KView's own. Several can run at once.
+
+- Open it like any other program. The display changes briefly, then its windows appear. **Actions → Open on Desktop** or **B** starts it directly without that change. Use it only for programs that open windows. A console program started this way has no display.
+- Drag, overlap and focus its windows like the folders. They have no scrollbar and cannot be expanded.
+- The upper-left box or **W** asks the program to close the window. It may decline, for example because work is not saved. The other File and View commands apply to folders only.
+- When a program ends, its windows disappear.
+- Up to six programs can be connected, with four windows each and eight in all. The four folder windows are separate.
+- While a menu, a panel or a drag is active, changes by programs wait. They also wait while another program has the display.
+- **Return to Shell** closes the desktop. Connected programs then save and end, and the shell starts after the last one.
+
+[Write such a program](../../docs/sdk.md#windows-on-the-desktop) with the calls in [desktop.h](../../user/sdk/include/kos/desktop.h). The connection is in [link.c](src/link.c), the windows in [clients.c](src/clients.c).
+
 ## Move and scroll
 
 - The wheel scrolls the exposed pane under the pointer without changing keyboard focus. A click in a background window brings it forward. Only the front window shows scrollbar controls.

@@ -1,13 +1,14 @@
 """KView's transport and the SDK client library as real programs under ZShell."""
 import unittest
 
-from tests.test_process_jobs import JobReplay, ROOT, CPU_HZ
+from tests import test_process_jobs as jobs
 from z80sim import read_symbols
 
-USER = ROOT / "build/sys/user"
+CPU_HZ = jobs.CPU_HZ
+USER = jobs.ROOT / "build/sys/user"
 
 
-class DesktopLink(JobReplay):
+class DesktopLink(jobs.JobReplay):
     def setUp(self):
         super().setUp()
         self.z = self.r.make_cpu(files={
@@ -48,9 +49,6 @@ class DesktopLink(JobReplay):
         page = self.z.phys[self.table() + 256 + 21 + (at >> 13)]
         base = (page << 13) + (at & 0x1fff)
         return [self.z.phys[base + n * size + 5] for n in range(6)]
-
-    def pages(self):
-        return self.until(b"/> ", b"mem\r", limit=60_000_000)
 
     def test_two_clients_and_leaving(self):
         self.bg(1, b"ZDESK", b"stop 2")
@@ -132,6 +130,12 @@ class DesktopLink(JobReplay):
             self.bg(job, b"ZLINK", b"p")
             t = self.exits(b"[job %d exit 0]" % job, 900_000_000)
             print("1000 PINGs", "beside a busy program" if busy else "alone", t, "ms")
+
+
+# Only the helpers of the job tests are wanted here.
+for _name in dir(jobs.JobReplay):
+    if _name.startswith("test_") and _name not in vars(DesktopLink):
+        setattr(DesktopLink, _name, None)
 
 
 if __name__ == "__main__":

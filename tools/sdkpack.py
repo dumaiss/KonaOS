@@ -20,7 +20,7 @@
       template/        Makefile + hello.c
       examples/        hello, fardemo (__banked), files (open/read/list),
                        fardata (bound DATA and independent CODE views),
-                       tui_demo, tui_keys, tui_dialog, tui_mouse, gfx_mouse, ui_menu
+                       tui_demo, tui_keys, tui_dialog, tui_mouse, gfx_mouse, ui_menu, notes
       docs/            sdk.md, tui-sdk.md, exe-format.md
 
 Nothing in the tree names a path outside it: every copied file is checked
@@ -200,7 +200,7 @@ def tree_files(root, headers, abi, libkos, libcon, libtui, libtui_wide,
                            "fardemo_far.c", "files.c", "fardata.c",
                            "fardata_far.c", "levels.c", "tui_demo.c",
                            "tui_keys.c", "tui_dialog.c", "tui_mouse.c",
-                           "gfx_mouse.c", "ui_menu.c")]
+                           "gfx_mouse.c", "ui_menu.c", "notes.c")]
     files += [("tools/snd/" + name, root / "UserSoftware" / "SNTracker" / "tools" / name)
               for name in ("csmc.py", "csm_language.py", "fur2ztr.py")]
     files += [("examples/" + name, root / SDK_EXAMPLES / name)

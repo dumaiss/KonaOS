@@ -3,6 +3,7 @@
 #include "kos/gfx.h"
 #include "kos/ui.h"
 #include "scene.h"
+#include "clients.h"
 
 /** Fixed arrow. G6 crops the footprint beyond its top-left hot pair. */
 static const uint8_t arrow[64] = {
@@ -66,19 +67,22 @@ int scene_busy(void)
 /** Names and metadata stay visible while the scene or glyph code runs.
  * Title and device art occupy the non-visible tail of page zero. */
 struct ui_windows desk;
-struct view view[UI_WINDOWS];
+struct view view[FOLDERS];
 struct ui_scroll thumb;
 uint8_t prior_row;
-uint8_t preview_next[UI_WINDOWS];
+uint8_t preview_next[FOLDERS];
 const char *volume[2];
 static uint8_t mounted;
 static const struct ui_rect desktop = {0,11,512,212};
 static const struct gfx_text_style small = {UI_BLACK,UI_WHITE,0,GFX_FONT_4X6};
 /** Two-slot LRU off-screen label atlas shared across up to four windows. */
-static struct { uint8_t first, end; } labels[UI_WINDOWS];
-static const char *status_msg[UI_WINDOWS];
+static struct { uint8_t first, end; } labels[FOLDERS];
+static const char *status_msg[FOLDERS];
 static uint8_t atlas_owner[2];
 static uint8_t atlas_lru;
+/** Two long titles of programs fit between the atlas and the sprites. */
+#define TITLE_Y 480
+static uint8_t title_owner[2], title_last;
 #define CARD_LIST 254
 #define CELL_X(slot,n) ((slot)*256+(((n)&48)*4))
 #define LIST_X(slot,n) ((slot)*256+(((n)&16)*8))
@@ -91,7 +95,7 @@ static uint8_t atlas_of(uint8_t id)
     if (atlas_owner[0]==id) { atlas_lru=1; return 0; }
     if (atlas_owner[1]==id) { atlas_lru=0; return 1; }
     slot=atlas_lru;
-    if (atlas_owner[slot]<UI_WINDOWS)
+    if (atlas_owner[slot]<FOLDERS)
         labels[atlas_owner[slot]].first=labels[atlas_owner[slot]].end=0;
     atlas_owner[slot]=id;
     labels[id].first=labels[id].end=0;
@@ -147,11 +151,13 @@ static int list_tile(uint8_t id, uint8_t slot, uint8_t n, uint8_t card)
     return rc;
 }
 
-static int prepare(uint8_t id)
+static int ready(uint8_t id)
 {
     struct view *v=&view[id];
-    uint8_t slot=atlas_of(id), n, end;
+    uint8_t slot, n, end;
     int rc=0;
+    if (!IS_FOLDER(id)) return 0;
+    slot=atlas_of(id);
     /* Phase 1. An empty/error window owns a status strip in its atlas half. */
     if (!v->count) {
         if (labels[id].first==253u) return 0;
@@ -200,7 +206,7 @@ int scene_tiles(uint8_t id, const char *message)
     status_msg[id]=message;
     if (!rc) rc=gfx_text(x+((36-3*strlen(name))&~1),248,name,&title);
     for (i=0;i<v->count;++i) v->entries[i].reserved=kind(v->entries+i);
-    return rc ? rc : prepare(id);
+    return rc ? rc : ready(id);
 }
 
 /** Retain published names as compact tiles, skipping unavailable media. */
@@ -263,6 +269,35 @@ static void background(const struct ui_rect *r)
         for (i=0; i<mounted; ++i) tile(448,22+36*i,48,26,400+48*i,212);
 }
 
+void scene_title(uint8_t id)
+{
+    if (title_owner[0]==id) title_owner[0]=NONE;
+    if (title_owner[1]==id) title_owner[1]=NONE;
+}
+
+/** Copy a program's title centred on the bar. Show the characters that
+ * fit between the box areas. Return half the pixels used, always even. */
+static int long_title(uint8_t id, int centre, int y, int width)
+{
+    static const struct gfx_text_style style={UI_BLACK,UI_WHITE,0,GFX_FONT_6X8};
+    const char *text=window[id-FOLDERS].title;
+    uint8_t n=strlen(text),strip=title_owner[1]==id,room;
+    int half;
+    if (!n) return 0;
+    if (title_owner[strip]!=id) {
+        strip=title_last^1;
+        if (!error) error=gfx_fill_rect(0,TITLE_Y+8*strip,512,8,UI_WHITE,GFX_OP_COPY);
+        if (!error) error=gfx_text(0,TITLE_Y+8*strip,text,&style);
+        title_owner[strip]=id;
+    }
+    title_last=strip;
+    room=(width-60)/6;
+    if (n>room) n=room;
+    half=(3*n+1)&~1;
+    tile(centre-half,y+2,2*half,8,0,TITLE_Y+8*strip);
+    return half;
+}
+
 /** Signed distances anchor the same decorations on either frame.
  * A negative origin counts from the far edge. A nonpositive extent
  * subtracts from the full dimension. Coordinates remain native pixels. */
@@ -277,21 +312,25 @@ static void frame(uint8_t id)
     };
     const struct ui_rect *r=&desk.slot[id].bounds;
     int x=r->left,y=r->top,w=r->right-x,h=r->bottom-y;
-    int centre=x+((w/2)&~1);
-    uint8_t k;
+    int centre=x+((w/2)&~1),half=36;
+    uint8_t k,own=IS_FOLDER(id),last=id==desk.front ? 17 : 7;
     const int8_t *p;
-    fill(r->right-16,y+12,14,h-13,id==desk.front ? UI_LIGHT : UI_WHITE);
-    for (k=0;k<(id==desk.front ? 17 : 7);++k) {
+    /* A program's window has no gutter, scrollbar or full box yet. */
+    if (own) fill(r->right-16,y+12,14,h-13,id==desk.front ? UI_LIGHT : UI_WHITE);
+    else if (last==17) last=9;
+    for (k=0;k<last;++k) {
+        if (k==6 && !own) continue;
         p=shapes[k];
         fill((p[0]<0 ? r->right : x)+p[0],(p[1]<0 ? r->bottom : y)+p[1],
              (p[2]<=0 ? w : 0)+p[2],(p[3]<=0 ? h : 0)+p[3],p[4]);
     }
-    tile(centre-36,y+2,72,8,id*72,248);
+    if (own) tile(centre-36,y+2,72,8,id*72,248);
+    else half=long_title(id,centre,y,w);
     if (id!=desk.front) return;
-    fill(r->right-16,thumb.top,14,thumb.size,UI_DARK);
+    if (own) fill(r->right-16,thumb.top,14,thumb.size,UI_DARK);
     for (k=3; k<=9; k+=3) {
-        fill(x+26,y+k,centre-40-(x+26),1,UI_DARK);
-        fill(centre+40,y+k,r->right-26-(centre+40),1,UI_DARK);
+        fill(x+26,y+k,centre-half-4-(x+26),1,UI_DARK);
+        fill(centre+half+4,y+k,r->right-26-(centre+half+4),1,UI_DARK);
     }
 }
 
@@ -349,13 +388,19 @@ static void paint(uint8_t id, const struct ui_rect *r, uint8_t chrome)
 {
     const struct ui_rect *b=&desk.slot[id].bounds;
     struct view *v=&view[id];
-    uint8_t slot=atlas_of(id);
-    uint8_t i=v->first, end=i+capacity(v), n;
-    uint8_t card=labels[id].first==CARD_LIST;
+    uint8_t slot, i, end, n, card;
     int x=b->left+2,y=b->top+12,w=b->right-18-x;
     /* Phase 1. A zero count always owns an explicit message tile. */
     clip=r;
     if (chrome) frame(id);
+    if (!IS_FOLDER(id)) {
+        fill(x,y,b->right-2-x,b->bottom-y-1,UI_WHITE);
+        return;
+    }
+    slot=atlas_of(id);
+    i=v->first;
+    end=i+capacity(v);
+    card=labels[id].first==CARD_LIST;
     if (r->bottom<=y || r->right<=x || r->left>=x+w) return;
     if (end>v->count) end=v->count;
     /* Scrolling an unchanged list leaves the same unused area white.
@@ -402,7 +447,7 @@ static void repair_from(int8_t idx, const struct ui_rect *r)
     }
     n=ui_exposed(parts,r,&overlap);
     while (n) repair_from(idx-1,&parts[--n]);
-    if (!error) error=prepare(w);
+    if (!error) error=ready(w);
     if (!error) paint(w,&overlap,1);
 }
 
@@ -417,8 +462,20 @@ int scene_move(const struct ui_rect *old)
     while (n) repair_from((int8_t)desk.count-2,&parts[--n]);
     for (k=0; k+1<desk.count; ++k) {
         uint8_t w=desk.order[k];
-        preview_next[w]=view[w].first;
+        if (IS_FOLDER(w)) preview_next[w]=view[w].first;
     }
+    return error;
+}
+
+int scene_damage(const struct ui_rect *r)
+{
+    struct ui_rect overlap;
+    uint8_t w;
+    error=0;
+    repair_from((int8_t)desk.count-1,r);
+    for (w=0; w<FOLDERS; ++w)
+        if (desk.slot[w].open && ui_intersect(&overlap,r,&desk.slot[w].bounds))
+            preview_next[w]=view[w].first;
     return error;
 }
 
@@ -438,7 +495,7 @@ int scene_scroll(uint8_t id)
 {
     struct ui_rect r=desk.slot[id].bounds;
     uint8_t pos;
-    error=prepare(id);
+    error=ready(id);
     if (error) return error;
     preview_next[id]=view[id].first;
     r.left+=2; r.right-=18; r.top+=12; --r.bottom;
@@ -469,13 +526,13 @@ int scene_select(uint8_t n)
 int scene_draw(void)
 {
     uint8_t i, k;
-    for (i=0; i<UI_WINDOWS; ++i)
+    for (i=0; i<FOLDERS; ++i)
         preview_next[i]=desk.slot[i].open ? view[i].first : NONE;
     error=0;
     background(&desktop);
     for (k=0; !error && k<desk.count; ++k) {
         uint8_t w=desk.order[k];
-        error=prepare(w);
+        error=ready(w);
         if (!error) paint(w,&desk.slot[w].bounds,1);
     }
     return error;
@@ -489,6 +546,7 @@ int scene_init(void)
     volume[0]=volume[1]=0;
     atlas_owner[0]=atlas_owner[1]=NONE;
     atlas_lru=0;
+    title_owner[0]=title_owner[1]=NONE;
     if (!rc) rc=volumes();
     return rc;
 }

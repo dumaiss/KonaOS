@@ -20,7 +20,7 @@ int file_begin(uint8_t cmd, uint8_t id)
     struct kfs_stat st;
     const struct view *source, *destination;
     int rc;
-    if (id>=UI_WINDOWS || !desk.slot[id].open) return 0;
+    if (!IS_FOLDER(id) || !desk.slot[id].open) return 0;
     source=view+id;
     destination=source;
     file_modal.operation=cmd;

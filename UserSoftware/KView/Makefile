@@ -33,10 +33,12 @@ PINS += PLACE=libui.lib(ui_menu.rel)=dialog
 PINS += $(foreach m,$(APP_PARSER),PLACE=libkres.lib($(m).rel)=package)
 # File turns carry only resident state between direct calls. Panel styles,
 # paths and edited text remain mapped during glyph rendering.
+PINS += PLACE=clients.c=clients:link.c=clients
 PINS += PLACE=file_begin.c=fileui:file_draw.c=fileui:copy_turn.c=fileui:file_turn.c=fileui:files.c=fileui:directory.c=fileui:libgfx.lib(gfx_palette.rel)=fileui
-$(eval $(call exe_program,kview,src,main.c directory.c scene.c launch.c preview.c files.c file_turn.c file_begin.c file_draw.c copy.c copy_turn.c,STACK=768,LIBS=ui:gfx:app:kres,\
-    ZONES=paint=5+1/code,OVERLAYS=scene@paint:glyphs@paint:dialog@paint:package@paint:fileui@paint,PLACE=$(PINS)))
+$(eval $(call exe_program,kview,src,main.c directory.c scene.c launch.c preview.c files.c file_turn.c file_begin.c file_draw.c copy.c copy_turn.c clients.c link.c,STACK=1280,LIBS=ui:gfx:app:kres,\
+    ZONES=paint=5+1/code,OVERLAYS=scene@paint:glyphs@paint:dialog@paint:package@paint:fileui@paint:clients@paint,PLACE=$(PINS)))
 $(kview_OBJDIR)/main.rel $(kview_OBJDIR)/scene.rel $(kview_OBJDIR)/launch.rel $(kview_OBJDIR)/preview.rel: $(KOS_BUILD)/.sdk src/scene.h src/launch.h
 $(addprefix $(kview_OBJDIR)/,main.rel files.rel file_turn.rel file_begin.rel file_draw.rel copy.rel copy_turn.rel): $(KOS_BUILD)/.sdk src/scene.h src/launch.h src/files.h
+$(addprefix $(kview_OBJDIR)/,main.rel scene.rel launch.rel clients.rel link.rel directory.rel): $(KOS_BUILD)/.sdk src/scene.h src/launch.h src/clients.h src/link.h
 all: kview
 endif

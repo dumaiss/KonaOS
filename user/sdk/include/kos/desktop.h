@@ -7,6 +7,7 @@
 #define KOS_SDK_DESKTOP_H
 
 #include "kos/types.h"
+#include "kos/errno.h"
 #include "kos/process.h"
 
 /* --- The page, format 1.0. Little-endian, no padding ----------------- */
@@ -22,6 +23,7 @@ struct kv_header {
 	struct kos_pid desktop;
 	uint8_t slots;
 	uint16_t width, height;
+	uint8_t away; /* one while another program has the screen */
 };
 
 /** One row for each process slot. A writer clears its request number,
@@ -61,7 +63,7 @@ struct kv_packet {
 #define KV_EVENT_PLACES 8u
 
 #if defined(__SDCC)
-_Static_assert(sizeof(struct kv_header) == 16u, "desktop header");
+_Static_assert(sizeof(struct kv_header) == 17u, "desktop header");
 _Static_assert(sizeof(struct kv_row) == 12u, "registration row");
 _Static_assert(sizeof(struct kv_ring) == 16u, "ring header");
 _Static_assert(sizeof(struct kv_packet) == 16u, "packet");
@@ -107,7 +109,12 @@ _Static_assert(KV_TEXT == KV_EVENTS + 16u + KV_EVENT_PLACES * 16u, "event ring")
  * not leave a view open in it across a call here.
  * Return zero, -KOS_ENOENT without a desktop, -KOS_ENOTSUP for another
  * version of the page, -KOS_ENOSPC if all places are taken, -KOS_EBUSY if
- * already connected, or the error of a memory call. */
+ * already connected, or the error of a memory call.
+ * -KOS_EHELD means that the desktop has given the screen away and cannot
+ * answer, usually because it is waiting for this very program. Then end
+ * with status KV_RESTART: the desktop starts the program again beside
+ * itself, with the same arguments. */
+#define KV_RESTART 0x4B52
 int kv_connect(uint8_t zone);
 
 /** Leave. The desktop closes all windows of this program. Harmless when not

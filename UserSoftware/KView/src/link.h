@@ -20,6 +20,9 @@ extern int link_page;
 /** Create and publish the page. Return zero or a negative error, which
  * includes -KOS_EEXIST beside another desktop. */
 int link_open(uint16_t width, uint16_t height);
+/** Say whether another program has the screen, so that nobody waits for an
+ * answer that the desktop cannot give. */
+void link_away(uint8_t away);
 /** Drop clients that have ended. */
 void link_reap(void);
 /** Answer every open registration request. */

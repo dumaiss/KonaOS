@@ -259,7 +259,7 @@ class Workflows(unittest.TestCase):
 
         self.assertIsNotNone(self.d.r.drive(z,50_000,{callsite},returning))
         z.hl,z.de=0xFFFF,0xFFEB  # SDCC long return of -KOS_ESTALE
-        self.d.reach("ui_wait")
+        self.d.reach("desk_wait")
         self.d.check_text(112,88,"/fs/OUT.TXT")
         self.check_panel_text("No media",111)
         self.assertEqual(self.h.fs2_files[("OUT.TXT",)],PAYLOAD)

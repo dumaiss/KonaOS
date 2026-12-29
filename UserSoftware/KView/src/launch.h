@@ -3,9 +3,9 @@
 #include "scene.h"
 
 enum { ABOUT=1, QUIT, OPEN, NEW, UP, RELOAD, PATH, CLOSE, ARGS, FULL, BACK, CLEAR, LIST, ICONS, SELECT,
-       MKDIR, RENAME, COPY, DELETE, INFO, MOVE, FOCUS };
-enum { LAUNCH=300, EDIT };
-extern struct ui_item available[MOVE-OPEN+1];
+       MKDIR, RENAME, COPY, DELETE, INFO, MOVE, START, FOCUS };
+enum { LAUNCH=300, EDIT, ALERT=303 };
+extern struct ui_item available[START-OPEN+1];
 #define disabled(cmd) available[(cmd)-OPEN].disabled
 extern uint8_t chosen, click;
 

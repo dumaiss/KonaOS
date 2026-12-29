@@ -31,7 +31,7 @@ class Packages(unittest.TestCase):
         cls.kit.pack(cls.package, native=cls.fixture)
         cls.data = cls.package.read_bytes()
 
-    def start(self, files, ready="ui_wait"):
+    def start(self, files, ready="desk_wait"):
         self.d = desktop.Desktop()
         self.d.start(0, files=files, ready=ready)
         self.z = self.d.z
@@ -70,7 +70,7 @@ class Packages(unittest.TestCase):
             self.assertEqual(h.fs2_counts[open_ro] - first[open_ro], i + 1)
             self.assertLessEqual(self.z.tstates - previous, 750_000)
             previous = self.z.tstates
-        d.reach("ui_wait")
+        d.reach("desk_wait")
         self.assertEqual(h.fs2_counts[close] - first[close], 4)
         self.assertGreaterEqual(h.fs2_counts[read] - first[read], 4)
         self.assertEqual(set(name for name, _, _ in calls),
@@ -91,7 +91,7 @@ class Packages(unittest.TestCase):
         self.assertEqual(calls[0][0], "ROW00.APP")
         calls.clear()
         h.mouse_reports.append((3, 0, 0, 0, 0, -20))
-        d.reach("ui_wait")
+        d.reach("desk_wait")
         self.assertEqual(d.slot(1)[1], 16)
         self.assertEqual(set(name for name, _, _ in calls),
                          {f"ROW{i:02}.APP" for i in range(16, 64)})
@@ -170,7 +170,7 @@ class Packages(unittest.TestCase):
         d, h = self.d, self.z.hid
         h.fs2_read_fault = "stale"
         reads = h.fs2_counts[h.CMD_FS2_READ]
-        d.reach("ui_wait")
+        d.reach("desk_wait")
         self.assertEqual(h.fs2_counts[h.CMD_FS2_READ] - reads, 1)
         self.assertEqual(d.slot(1)[2], 255)
         self.assertNotEqual(d.area(192, 87, 32, 16), b"\x11"*256)
@@ -211,7 +211,7 @@ class Packages(unittest.TestCase):
         z.hid.hid_queue.extend(ENTER)
         self.assertIsNotNone(r.drive(z, 3_500_000, {verifier}, in_verifier))
         z.nmi_pending = True
-        d.reach("ui_wait")
+        d.reach("desk_wait")
         self.assertEqual(r.read(z, "_kos_page_free"), free)
         self.assertFalse(any(z.hid.fs2_slots))
         changed = [i for i, value in enumerate(canary) if z.rd(low+i) != value]

@@ -50,7 +50,7 @@ int load(uint8_t id, uint8_t refresh)
 /** Start a slot at its normal frame with an independent path copy. */
 void create(uint8_t id, const char *path)
 {
-    static const struct ui_rect initial[UI_WINDOWS] = {
+    static const struct ui_rect initial[FOLDERS] = {
         {2, 13, 222, 111},
         {226, 13, 446, 111},
         {2, 113, 222, 211},

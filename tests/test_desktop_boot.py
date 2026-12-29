@@ -138,13 +138,13 @@ class TestDesktopBoot(unittest.TestCase):
         for card in (False, True):
             with self.subTest(card=card):
                 z = self.start(card=card)
-                self.reach(z, "kview", "ui_wait")
+                self.reach(z, "kview", "desk_wait")
                 page = self.identity(z)
                 # A clean desktop starts with no open windows. Click System,
                 # the second mounted tile when /fs is present and first otherwise.
                 z.hid.mouse_reports.append((3, 1, 1, 470 - 256, (70 if card else 34) - 106, 0))
                 z.step()
-                self.reach(z, "kview", "ui_wait")
+                self.reach(z, "kview", "desk_wait")
                 # The eight MODs and drivers.man precede shell.
                 z.hid.hid_queue.extend(b"lf" + b"\x1b[B" * 10 + b"\r")
                 prompt = "/> " if card else PROMPT
@@ -152,7 +152,7 @@ class TestDesktopBoot(unittest.TestCase):
                 self.assertEqual(self.identity(z, nested=True), page)
                 self.assertIn("desktop:", self.line(z, "desktop", prompt))
                 z.hid.hid_queue.extend(b"exit\r")
-                self.reach(z, "kview", "ui_wait")
+                self.reach(z, "kview", "desk_wait")
                 self.assertEqual(self.identity(z), page)
                 self.assertNotIn(b"boot: ", bytes(z.sio_tx))
 
@@ -179,13 +179,13 @@ class TestDesktopBoot(unittest.TestCase):
                                                      tick=armed, every=1023),
                                          (owner, peer.notify_mask, z.pc))
 
-                self.reach(z, "kview", "ui_wait")
+                self.reach(z, "kview", "desk_wait")
                 page = self.identity(z)
                 idle(1)
                 tag = self.r.read(z, "_input_mouse_tag")
                 self.assertNotEqual(tag, 0)
                 peer.mouse_event(1, 470 - 256, 70 - 106)
-                self.reach(z, "kview", "ui_wait")
+                self.reach(z, "kview", "desk_wait")
                 peer.mouse_event()
                 peer.hid_queue.extend(b"lf" + b"\x1b[B" * 10 + b"\r")
                 self.reach(z, "kview", "kos_exec_options")
@@ -201,7 +201,7 @@ class TestDesktopBoot(unittest.TestCase):
 
                     self.assertEqual(message(), b"/system/shell.exe")
                     z.wr(request + 8, ord("x"))
-                    self.reach(z, "kview", "ui_wait")
+                    self.reach(z, "kview", "desk_wait")
                     self.assertIn(b"Refused - Not found", message())
                 else:
                     self.r.run_to(z, "/> ")
@@ -219,13 +219,13 @@ class TestDesktopBoot(unittest.TestCase):
                     self.r.run_to(z, "TUI MOUSE PASS mouse=1 checked=1")
                     idle(0)
                     peer.hid_queue.extend(b"exit\r")
-                    self.reach(z, "kview", "ui_wait")
+                    self.reach(z, "kview", "desk_wait")
 
                 self.assertEqual(self.identity(z), page)
                 idle(1)
                 self.assertEqual(self.r.read(z, "_input_mouse_tag"), tag)
                 peer.mouse_event(0, 5, 0)
-                self.reach(z, "kview", "ui_wait")
+                self.reach(z, "kview", "desk_wait")
                 idle(1)
                 self.assertNotIn(b"boot: ", bytes(z.sio_tx))
 

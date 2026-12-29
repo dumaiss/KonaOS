@@ -13,7 +13,7 @@ DOWN = b"\x1b[B"
 class Desktop(unittest.TestCase):
     """Wait at permanent input boundaries using the PID, mapped page and linked bytes."""
 
-    def start(self, count, extra=None, *, files=None, ready="ui_wait"):
+    def start(self, count, extra=None, *, files=None, ready="desk_wait"):
         self.r = ProductionConsoleReplay.open("build", "konaos.bin")
         self.exe = (USER / "kview.exe").read_bytes()
         self.assertEqual(self.r.romfs_entries()["kview.exe"]["payload"], self.exe)
@@ -58,7 +58,7 @@ class Desktop(unittest.TestCase):
         self.assertIsNotNone(r.drive(z, STEP_LIMIT, {at}, hit),
                              (label, bytes(z.sio_tx)[-100:]))
 
-    def event(self, key=b"", pos=None, wheel=0, pressed=0, buttons=0, ready="ui_wait"):
+    def event(self, key=b"", pos=None, wheel=0, pressed=0, buttons=0, ready="desk_wait"):
         if pos:
             x, y = pos
             self.z.hid.mouse_reports.append((3, buttons, pressed, x-self.x, y-self.y, wheel))

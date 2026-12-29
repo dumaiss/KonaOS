@@ -91,7 +91,7 @@ static int draw(const struct ui_rect *box, const struct ui_rect *parts,
 static void invalidate(uint8_t id)
 {
     char volume_id=view[id].path[1];
-    for (id=0; id<UI_WINDOWS; ++id)
+    for (id=0; id<FOLDERS; ++id)
         if (desk.slot[id].open && view[id].path[1]==volume_id) {
             preview_next[id]=NONE;
             preview_lost|=1<<id;
@@ -130,7 +130,9 @@ int preview_step(void)
     while (pos--) {
         uint8_t id=desk.order[pos];
         const struct view *v=view+id;
-        uint8_t n,end=v->first+capacity(v);
+        uint8_t n,end;
+        if (!IS_FOLDER(id)) continue;
+        end=v->first+capacity(v);
         if (end>v->count) end=v->count;
         /* Phase 1. A closed or exhausted slot has the NONE sentinel. */
         while ((n=preview_next[id])<end) {

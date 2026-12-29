@@ -8,6 +8,7 @@
 #include "scene.h"
 
 #include "files.h"
+#include "clients.h"
 static const struct ui_item system_items[] = {
     {"About KView...",ABOUT,0}, {0,0,0}, {"Return to Shell",QUIT,0}
 };
@@ -18,12 +19,13 @@ static const struct ui_item commands[] = {
     {"Full / Restore",FULL,0}, {"Send to Back",BACK,0}, {"Clear Selection",CLEAR,0},
     {"List",LIST,0}, {"Icons",ICONS,0}, {"Select",SELECT,0},
     {"New Folder...",MKDIR,0}, {"Rename...",RENAME,0}, {"Copy File...",COPY,0},
-    {"Delete...",DELETE,0}, {"Information",INFO,0}, {"Move unavailable",MOVE,1}
+    {"Delete...",DELETE,0}, {"Information",INFO,0}, {"Move unavailable",MOVE,1},
+    {"Open on Desktop",START,0}
 };
-struct ui_item available[MOVE-OPEN+1];
+struct ui_item available[START-OPEN+1];
 static const struct ui_heading bar[] = {
     {0,system_items,4,36,106,3}, {"File",available,40,36,134,7},
-    {"View",available+7,76,36,106,5}, {"Actions",available+13,112,54,118,6}
+    {"View",available+7,76,36,106,5}, {"Actions",available+13,112,54,118,7}
 };
 static const struct ui_heading choose = {0,available+12,0,0,118,7};
 static const struct ui_heading device = {0,available,0,0,126,2};
@@ -35,13 +37,14 @@ struct launch job;
 #define can_open(v,n) ((n)!=NONE && (v)->entries[n].reserved)
 static uint32_t when;
 static int timer;
+uint8_t work;
 static const struct ui_rect button = {226, 124, 286, 136};
 
-/** Find the lowest closed slot, or NONE when all UI_WINDOWS slots are open. */
+/** Find the lowest closed slot, or NONE when all folder slots are open. */
 uint8_t free_slot(void)
 {
     uint8_t i;
-    for (i=0; i<UI_WINDOWS; ++i)
+    for (i=0; i<FOLDERS; ++i)
         if (!desk.slot[i].open) return i;
     return NONE;
 }
@@ -52,7 +55,7 @@ uint8_t other_writable(uint8_t id)
     uint8_t i=desk.count;
     while (i--) {
         uint8_t w=desk.order[i];
-        if (w!=id && desk.slot[w].open && view[w].path[1]=='f') return w;
+        if (w!=id && IS_FOLDER(w) && desk.slot[w].open && view[w].path[1]=='f') return w;
     }
     return NONE;
 }
@@ -87,10 +90,20 @@ static void options(uint8_t id, uint8_t n)
 {
     struct view *v=&view[id];
     uint8_t no=!desk.slot[id].open;
-    uint8_t writable=!no && v->path[1]=='f';
-    uint8_t is_folder=folder(v,n);
+    uint8_t writable,is_folder;
+    if (!IS_FOLDER(id)) {
+        /* A program's window can only be closed and sent to the back. */
+        uint8_t i;
+        for (i=0; i<=START-OPEN; ++i) available[i].disabled=1;
+        disabled(CLOSE)=0;
+        disabled(BACK)=desk.count<2;
+        return;
+    }
+    writable=!no && v->path[1]=='f';
+    is_folder=folder(v,n);
+    disabled(SELECT)=0;
     disabled(OPEN)=!can_open(v,n);
-    disabled(ARGS)=n==NONE || !program(v->entries[n].reserved);
+    disabled(ARGS)=disabled(START)=n==NONE || !program(v->entries[n].reserved);
     disabled(NEW)=no || free_slot()==NONE || (n!=NONE && !is_folder);
     disabled(UP)=no || strrchr(v->path,'/')==v->path;
     disabled(RELOAD)=disabled(PATH)=disabled(CLOSE)=disabled(FULL)=no;
@@ -106,6 +119,7 @@ static void options(uint8_t id, uint8_t n)
 /** Use a single command path for direct keys and instantiated menu targets. */
 static int dispatch(uint8_t cmd, uint8_t id)
 {
+    if (cmd==START) return client_start(id);
     if (cmd>=MKDIR && cmd<=INFO) return file_begin(cmd,id);
     return command(cmd,id);
 }
@@ -114,7 +128,7 @@ static int dispatch(uint8_t cmd, uint8_t id)
 static void refresh(void)
 {
     target=desk.front;
-    chosen=desk.slot[target].open ? view[target].selected : NONE;
+    chosen=desk.slot[target].open && IS_FOLDER(target) ? view[target].selected : NONE;
     options(target,chosen);
 }
 
@@ -162,7 +176,7 @@ static const struct ui_heading *context(const struct ui_event *e)
     }
     part=ui_part(&desk.slot[target],target==desk.front,e->x,e->y);
     if (part==UI_TITLE || part==UI_CLOSE || part==UI_FULL) return 0;
-    chosen=part==UI_CONTENT ? hit(target,e) : NONE;
+    chosen=part==UI_CONTENT && IS_FOLDER(target) ? hit(target,e) : NONE;
     options(target,chosen);
     return chosen!=NONE && disabled(OPEN) ? &choose : bar+1;
 }
@@ -188,7 +202,7 @@ static int keyboard(int key)
     /* Keyboard order follows the contiguous File and View descriptors.
      * Path and Clear stay menu-only. */
     if (key>0 && key<128) {
-        static const char keys[]="\rnpr waf\t li gecds";
+        static const char keys[]="\rnpr waf\t li gecds b";
         const char *k;
         if (key==' ') return 0;
         if (key>='A' && key<='Z') key+=32;
@@ -196,6 +210,7 @@ static int keyboard(int key)
         if (k && !available[k-keys].disabled) return dispatch(OPEN+(k-keys),id);
         return 0;
     }
+    if (!IS_FOLDER(id)) return 0;
     switch (key) {
     case KEY_PGUP: return scroll(id,v->rows);
     case KEY_PGDN: return scroll(id,-v->rows);
@@ -229,9 +244,10 @@ static int title(const struct ui_event *e)
     }
     rc=ui_title_event(&desk,e,now);
     if (!desk.tracking) menu.suppress=!e->present || e->buttons;
-    if (rc==UI_FULL) return command(FULL,desk.front);
+    if (rc==UI_FULL) return IS_FOLDER(desk.front) ? command(FULL,desk.front) : 0;
     if (rc==UI_MOVED) {
-        position(desk.front,thumb.offset);
+        work|=WORK_EVENTS;
+        if (IS_FOLDER(desk.front)) position(desk.front,thumb.offset);
         return scene_move(&old);
     }
     return rc;
@@ -271,13 +287,16 @@ static int pointer(const struct ui_event *e)
         return (e->pressed&MOUSE_LEFT) && chosen!=NONE ? command(OPEN,id) : 0;
     }
     part=ui_part(&desk.slot[id],id==desk.front,e->x,e->y);
-    if (!e->pressed) return part==UI_CONTENT ? scroll(id,e->wheel) : 0;
+    /* A program's window shows no full box, so its place is title. */
+    if (!IS_FOLDER(id) && part==UI_FULL) part=UI_TITLE;
+    if (!e->pressed) return part==UI_CONTENT && IS_FOLDER(id) ? scroll(id,e->wheel) : 0;
     /* Phase 2. A rear press only activates the slot. */
     if (e->pressed&MOUSE_RIGHT) return command(BACK,id);
     if (!(e->pressed&MOUSE_LEFT)) return 0;
     if (id!=desk.front) return command(FOCUS,id);
     if (part==UI_TITLE) return title(e);
     desk.clicked=0;
+    if (!IS_FOLDER(id)) return part==UI_CLOSE ? command(CLOSE,id) : 0;
     if (part==UI_CLOSE || part==UI_FULL) return command(part==UI_CLOSE ? CLOSE : FULL,id);
     if (part==UI_UP || part==UI_DOWN) return scroll(id,part==UI_UP ? 1 : -1);
     if (part==UI_TRACK) return track(e);
@@ -302,16 +321,41 @@ static int recover_media(void)
     uint8_t id, affected=preview_lost;
     int rc=scene_busy();
     preview_lost=0;
-    for (id=0; !rc && id<UI_WINDOWS; ++id)
+    for (id=0; !rc && id<FOLDERS; ++id)
         if (affected & (1<<id)) {
             view[id].selected=NONE;
             rc=load(id,1);
         }
     if (!rc) rc=scene_draw();
-    for (id=0; id<UI_WINDOWS; ++id)
+    for (id=0; id<FOLDERS; ++id)
         if (affected & (1<<id)) preview_next[id]=NONE;
     refresh();
     return rc ? rc : scene_pointer();
+}
+
+/** Sleep until input, or until noted work may be done now. Programs wake
+ * the desktop by the same call. While a panel owns the pixels their work is
+ * noted and stays for later. Return one for an event, zero for work or a
+ * negative error. */
+int desk_wait(struct mouse *state, struct ui_event *e, int keys, uint8_t busy)
+{
+    int rc;
+    for (;;) {
+        rc=ui_poll(state,e);
+        if (rc || (work && !busy)) return rc;
+        rc=kos_wait_any(keys,KOS_EV_INPUT|KOS_EV_CHILD|KOS_EV_DEATH|KV_REG|KV_MAIL|KV_SPACE,
+                        KOS_FOREVER,KOS_WAIT_WITH_POINTER);
+        if (rc<0) return rc;
+        work|=rc&~KOS_EV_INPUT;
+    }
+}
+
+/** Look once, for a desktop that is busy with previews. */
+static int glance(void)
+{
+    int rc=kos_wait_any(0,KOS_EV_CHILD|KOS_EV_DEATH|KV_REG|KV_MAIL|KV_SPACE,KOS_POLL,0);
+    if (rc>0) work|=rc;
+    return rc;
 }
 
 /**
@@ -339,7 +383,7 @@ static int desktop(int keys, int mouse, uint8_t resume)
     if (!rc) rc=scene_init();
     if (!rc) {
         uint8_t i;
-        for (i=0; !rc && i<UI_WINDOWS; ++i)
+        for (i=0; !rc && i<FOLDERS; ++i)
             if (desk.slot[i].open) rc=load(i,resume);
     }
     refresh();
@@ -377,7 +421,15 @@ static int desktop(int keys, int mouse, uint8_t resume)
         wait_up=!state.present || state.buttons;
     }
     while (!rc) {
-        /* Phase 2. Idle unless a menu or title needs continuous tracking. */
+        /* Phase 2. Idle unless a menu or title needs continuous tracking.
+         * Serve programs only while nothing covers or drags the windows. */
+        if (work && !modal && !menu.open && !desk.tracking && !thumb.tracking) {
+            rc=clients_turn();
+            refresh();
+            if (rc) break;
+            rc=ui_poll(&state,&e);
+            if (!rc) continue;
+        } else
         if (modal==3 && copy.stage) {
             rc=ui_poll(&state,&e);
             if (!rc) {
@@ -396,10 +448,14 @@ static int desktop(int keys, int mouse, uint8_t resume)
                 continue;
             }
             if (!rc) {
-                rc=preview_step();
+                rc=glance();
+                if (rc>=0) rc=preview_step();
                 continue;
             }
-        } else rc=ui_wait(&state,&e);
+        } else {
+            rc=desk_wait(&state,&e,keys,modal);
+            if (!rc) continue;
+        }
         if (rc<0) return rc;
         rc=0;
         if (e.moved) {
@@ -475,6 +531,11 @@ static int desktop(int keys, int mouse, uint8_t resume)
         else if (e.key) rc=keyboard(e.key);
         else if (e.present && (e.pressed || e.wheel)) rc=pointer(&e);
         if (rc==EDIT) { rc=0; modal=2; }
+        if (rc==ALERT) {
+            rc=about(0,job.request);
+            if (!rc) rc=scene_pointer();
+            modal=1;
+        }
         if (rc==FILES) {
             rc=0;
             modal=3;
@@ -524,6 +585,7 @@ static int sessions(int keys,int mouse)
          * child. The next desktop POINTER wait reclaims it on every
          * return path, including a refused launch. */
         error=mouse_notify(mouse,0);
+        link_away(1);
         if (!error) error=prepare();
         if (!error) {
             if (job.kind==APP_TILE) {
@@ -534,6 +596,12 @@ static int sessions(int keys,int mouse)
                                           &status,0,job.flags);
             } else error=kos_exec_options(job.request,job.args,&status,job.flags);
             restore=chdir(job.cwd);
+        }
+        link_away(0);
+        /* A program with windows asks to run beside the desktop. */
+        if (!error && status==KV_RESTART) {
+            status=0;
+            error=client_launch();
         }
         result(error,status,restore);
         resume=1;
@@ -564,6 +632,8 @@ int main(void)
     }
     /* Phase 2. Closing waits for submitted work and displaces the terminal. */
     kres_install(&kres_io_konaos_read,0);
+    /* Without the page KView still browses. Another desktop may own it. */
+    (void)link_open(UI_WIDTH,UI_HEIGHT);
     timer = timer_open();
     rc = timer < 0 ? timer : sessions(keyboard,mouse);
     /* Phase 3. The shell reacquires its own display and input. */

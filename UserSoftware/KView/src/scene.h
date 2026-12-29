@@ -4,6 +4,11 @@
 #include "kos/ui.h"
 
 #define ITEMS 64
+/** The first slots of desk are KView's folders and index view[]. The rest
+ * belong to connected programs and index window[] from zero. */
+#define FOLDERS 4
+#define PROGRAMS (UI_WINDOWS-FOLDERS)
+#define IS_FOLDER(id) ((id)<FOLDERS)
 #define NONE 255
 enum { DOCUMENT_TILE=0, FOLDER_TILE=32, EXE_TILE=64, APP_TILE=65 };
 /** A row index is valid only within this immutable listing. The extra
@@ -14,7 +19,7 @@ struct view {
     struct kos_ns_entry entries[ITEMS+1];
 };
 extern struct ui_windows desk;
-extern struct view view[UI_WINDOWS];
+extern struct view view[FOLDERS];
 extern struct ui_scroll thumb;
 uint8_t free_slot(void);
 uint8_t other_writable(uint8_t id);
@@ -23,7 +28,7 @@ void position(uint8_t id, int row);
 /** Relative row before position changes, consumed by synchronous scroll. */
 extern uint8_t prior_row;
 /** Next row to consider in the current preview pass for each slot. */
-extern uint8_t preview_next[UI_WINDOWS];
+extern uint8_t preview_next[FOLDERS];
 /** Bit per slot whose backing media invalidated the current snapshot. */
 extern uint8_t preview_lost;
 /** Transient workspace for APP previews, raw copy or a renamed path suffix. */
@@ -48,6 +53,11 @@ int scene_tiles(uint8_t id, const char *message);
 int scene_draw(void);
 /** Move a visible front frame from old bounds and repair exposed pixels. */
 int scene_move(const struct ui_rect *old);
+/** Repaint one rectangle of the desktop, clipped to it, from all windows
+ * in their present order. Reconsider the previews of damaged folders. */
+int scene_damage(const struct ui_rect *r);
+/** Forget the prepared title of a program's window after a change. */
+void scene_title(uint8_t id);
 /** Repaint a client through current occlusion. */
 int scene_scroll(uint8_t id);
 /** Draw the active thumb at its current preview position. */

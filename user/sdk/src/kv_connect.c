@@ -73,6 +73,7 @@ int kv_connect(uint8_t zone)
 		    kv_desktop.minor != KV_MINOR || kv_desktop.slots != KV_CLIENTS))
 		rc = -KOS_ENOTSUP;
 	if (!rc && kos_alive(&kv_desktop.desktop) != 1) rc = -KOS_ENOENT;
+	if (!rc && kv_desktop.away) rc = -KOS_EHELD;
 	if (rc) {
 		kv_drop();
 		return rc;

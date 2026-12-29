@@ -327,6 +327,38 @@ Put the message in [shared memory](../user/sdk/include/kos/xmem.h) and use `kos_
 
 A server that keeps something for its clients selects `KOS_EV_DEATH` too and then asks `kos_alive` about each registered client. This also covers a client that was killed, and it need not be a child. Register a client first and check `kos_alive` afterwards, so that an end in between is not missed. For a limit, pass 1 to `KOS_TICKS_MAX` ticks of 6.4 ms and expect `KOS_EV_TIMEOUT`.
 
+### Windows on the desktop
+
+[desktop.h](../user/sdk/include/kos/desktop.h) connects a program to KView. The program chooses window numbers and keeps its own record of what it shows. KView draws, moves and stacks the windows and repaints them without asking. The inside is a plain background for now, and a program gets no keys or clicks yet.
+
+Declare one page as a DATA zone, for example `ZONES=page=4+1/data`. The library maps the shared page there only during its own calls.
+
+```c
+#include "kos/desktop.h"
+#include "zones.h"
+
+int main(void)
+{
+	struct kv_packet e;
+	int rc = kv_connect(ZONE_PAGE);
+
+	if (rc == -KOS_EHELD) return KV_RESTART; /* KView starts it again */
+	if (rc) return 1;
+	if (kv_create(1, 60, 40, 200, 80) || kv_title(1, "Notes") || kv_show(1)) return 2;
+	while ((rc = kv_wait(0, KOS_FOREVER)) > 0)
+		while (kv_event(&e) > 0)
+			if (e.op == KV_CLOSE_REQUEST) return kv_close(1);
+	return rc == -KOS_ESTALE ? 0 : 3; /* the desktop has gone: save and end */
+}
+```
+
+- **EHELD** means that the desktop has given its display away, usually to this very program. End with `KV_RESTART` and KView starts it again beside itself with the same arguments. A program started in a shell inside KView gets the same answer.
+- **Positive results** of the window calls are refusals by KView, such as `KV_NO_ROOM`. Negative ones are errors of the connection.
+- **ESTALE** is reported once when the desktop has ended. Save without asking and end. The next desktop or shell starts only after all programs have ended.
+- Use `kv_wait` instead of `kos_wait_any` while connected. It accepts your own reasons and limits as well.
+- The [notes example](../user/sdk/examples/notes.c) opens two windows and declines the first close request.
+- `KV_FOCUS`, `KV_MOVED` and `KV_CLOSE_REQUEST` tell the latest state. A program that is busy for a while gets no backlog.
+
 ### Wait for work without polling
 
 Use a local [wait token](../user/sdk/include/kos/process.h) in the main flow of a foreground or background job. Observe first, test application state and pass that **same** token when arming. For example, a program with a subscribed timer and a callback that sets a volatile byte can use the following loop, even without standard channels.

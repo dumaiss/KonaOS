@@ -72,7 +72,7 @@ class Launch(unittest.TestCase):
         self.assertEqual(self.d.data(0x50, 12), bytes(12))
 
     def restored(self, same=True):
-        self.d.reach("ui_wait")
+        self.d.reach("desk_wait")
         self.assertEqual(self.pid(), 0)
         self.assertEqual(self.d.data(0x50, 12), bytes(12))
         self.assertFalse(self.z.vdp.protocol_errors)
@@ -291,7 +291,7 @@ class Launch(unittest.TestCase):
         wrong = bytearray(self.exe)
         wrong[7] ^= 1
         gate = self.d.symbols["_kos_exec_gate"]
-        ready = self.d.symbols["_ui_wait"]
+        ready = self.d.symbols["_desk_wait"]
         self.d.symbols["_exec_resume"] = gate+6
 
         def once(_):

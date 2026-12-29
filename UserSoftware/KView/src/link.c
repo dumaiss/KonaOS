@@ -54,6 +54,11 @@ int link_open(uint16_t width, uint16_t height)
     return 0;
 }
 
+void link_away(uint8_t away)
+{
+    if (link_page>=0) put(__builtin_offsetof(struct kv_header,away),&away,1);
+}
+
 /** Remove the client's state first, then let the slot go. */
 static void release(uint8_t n)
 {

@@ -25,6 +25,10 @@
 struct queue { uint8_t head, tail; };
 static struct queue queues[QUEUE_COUNT];
 static uint8_t turns, exclusive, live;
+/* Latched reasons and the selection of a sleeping WAIT_MASK, by slot.
+ * INPUT is a level and never latched. Publication clears both. Global
+ * only for the map. */
+uint8_t ev_pending[PROCESS_TABLE_SIZE], ev_wait_mask[PROCESS_TABLE_SIZE];
 static char spelling[KOS_PATH_MAX];
 extern uint8_t kos_gate_saved_iff;
 
@@ -67,6 +71,31 @@ static void ready(uint8_t pid)
 		append(READY + p->level, pid);
 		process_peers = 1u;
 	} else append(PARKED + p->level, pid);
+}
+
+/** Consume the selected reasons together. Later ones wait for the next call. */
+static uint8_t take(uint8_t pid, uint8_t mask, uint8_t input)
+{
+	uint8_t bits = ev_pending[pid] & mask;
+	ev_pending[pid] ^= bits;
+	return bits | (input & mask);
+}
+
+/** Complete a sleeping WAIT_MASK in its saved HL before it becomes ready. */
+static void complete(uint8_t pid, uint8_t input)
+{
+	struct process *p = &PROCESS(pid);
+	if (p->wait != KOS_WAIT_MASK) return;
+	p->regs[12] = take(pid, ev_wait_mask[pid], input);
+	p->regs[13] = 0;
+	ev_wait_mask[pid] = 0;
+}
+
+/** Waits that a device callback can end. Masked waits latch other reasons
+ * and carry no epoch, so a callback could be lost before arming. */
+static uint8_t credited(struct process *p)
+{
+	return p->bindings_used && p->wait >= KOS_WAIT_KEYS && p->wait != KOS_WAIT_MASK;
 }
 
 /** Match a live standard or explicit input tag before sleeping. A sleeping
@@ -119,6 +148,18 @@ static uint8_t subscriptions(uint8_t pid, uint8_t enable)
 	return pending;
 }
 
+/** Reduce available causes to those that satisfy one route. */
+static uint8_t input_source(uint8_t route, uint8_t available, uint8_t hints)
+{
+	uint8_t source = route & available;
+	if (source & INPUT_MOUSE) return INPUT_MOUSE;
+	if ((route & INPUT_CONSOLE) && !source) {
+		if (!(hints & INPUT_OWNER)) source = available & INPUT_HID;
+		if (!source) source = available & INPUT_SERIAL;
+	}
+	return source;
+}
+
 /** Rebase the eligible FIFO under DI. One readiness sample admits its
  * oldest matching waiter per source. Independent retries and subscribed
  * posts are tested even behind an unrelated head. A long kernel visit
@@ -133,22 +174,18 @@ static void input_tick(uint8_t hints)
 	for (pid = queues[INPUT].head; pid != NONE; pid = next) {
 		struct process *p = &PROCESS(pid);
 		uint8_t retry = (uint8_t)p->retry;
-		uint8_t route = p->target, source = route & available;
+		uint8_t route = p->target, source = input_source(route, available, hints);
 		next = p->next;
-		if (source & INPUT_MOUSE) source = INPUT_MOUSE;
-		if ((route & INPUT_CONSOLE) && !source) {
-			if (!(hints & INPUT_OWNER)) source = available & INPUT_HID;
-			if (!source) source = available & INPUT_SERIAL;
-		}
 		/* Phase 2. Retire eligibility before publishing a runnable owner.
 		 * Pending posts survive parking. Mere misses never satisfy WAIT. */
 		if (source || (route && retry <= elapsed &&
 		    (!(route & INPUT_MOUSE) || input_legacy || input_delay ||
 		     input_visited || (hints & INPUT_SHORT))) ||
-		    (p->wait >= KOS_WAIT_KEYS && p->bindings_used && subscriptions(pid, 1))) {
+		    (credited(p) && subscriptions(pid, 1))) {
 			available &= ~source;
 			if (p->bindings_used) subscriptions(pid, 0);
 			unlink(INPUT, pid);
+			complete(pid, KOS_EV_INPUT);
 			ready(pid);
 		} else if (route) {
 			/* An empty, healthy POINTER expiry needs only the existing
@@ -258,6 +295,7 @@ static int publish(const struct process_child *child)
 	p->sp = child->stack_top;
 	p->status = child->entry;
 	p->kind = RESUME_FIRST;
+	ev_pending[pid] = ev_wait_mask[pid] = 0;
 	++live;
 	/* Phase 3: entering the domain forces the parent off CPU at gate exit.
 	 * Its ordinary children stay detached until a blocking child wait. */
@@ -294,7 +332,19 @@ static void signal_process(uint8_t pid)
 	struct process *p = &PROCESS(pid);
 	++p->sequence;
 	if (p->state == PROCESS_WAITING && p->wait != KOS_WAIT_CHILD &&
-	    p->wait != KOS_WAIT_EVENTS) wake(pid);
+	    p->wait != KOS_WAIT_EVENTS && p->wait != KOS_WAIT_MASK) wake(pid);
+}
+
+/** Latch reasons. Only a matching WAIT_MASK ends its sleep. */
+static void post(uint8_t pid, uint8_t bits)
+{
+	struct process *p = &PROCESS(pid);
+	ev_pending[pid] |= bits;
+	if (p->state == PROCESS_WAITING && p->wait == KOS_WAIT_MASK &&
+	    (ev_wait_mask[pid] & bits)) {
+		complete(pid, 0);
+		wake(pid);
+	}
 }
 
 /** Test for the same process or a living descendant. A retired parent has
@@ -389,6 +439,7 @@ static int finish(uint8_t pid)
 	if (parent < PROCESS_TABLE_SIZE && PROCESS(parent).generation == p->parent_gen) {
 		struct process *owner = &PROCESS(parent);
 		signal_process(parent);
+		post(parent, KOS_EV_CHILD);
 		if (owner->state == PROCESS_WAITING && owner->wait == KOS_WAIT_CHILD &&
 		    owner->target == pid && owner->target_gen == p->generation) {
 			if (p->load_failed) wait_load_error(owner);
@@ -417,6 +468,53 @@ static uint32_t wait_epoch(struct process *p, uint8_t op)
 	return p->sequence;
 }
 
+/**
+ * Check a WAIT_MASK request, then return its ready reasons or zero to sleep.
+ *
+ * Implementation walkthrough:
+ * 1. Refuse undefined fields before any claim or consumption.
+ * 2. Resolve the input route as KEYS or POINTER do and sample it once.
+ * 3. A poll also reports INPUT if the route cannot be judged without a read.
+ *    An armed wait gets that case from its recovery deadline instead.
+ */
+static int mask_request(const struct kos_wait_mask_args *a)
+{
+	struct process *p = &CURRENT;
+	uint8_t mask = a->mask, input = 0, tag = a->input;
+	/* Phase 1. TIMEOUT is implied by a limit and never selected. */
+	if (!kos_syscall_block_ok((uint16_t)a, sizeof(*a)) || a->reserved ||
+	    (mask & KOS_EV_TIMEOUT) || (a->flags & ~KOS_WAIT_WITH_POINTER) ||
+	    (!(mask & KOS_EV_INPUT) && (a->flags || tag)) ||
+	    (!mask && a->ticks == KOS_FOREVER)) return -KOS_EINVAL;
+	if (a->ticks != KOS_POLL && a->ticks != KOS_FOREVER)
+		return a->ticks < 0x8000u ? -KOS_ENOTSUP : -KOS_EINVAL;
+	p->target = 0;
+	/* Phase 2. The same admission rules as the token waits. */
+	if (mask & KOS_EV_INPUT) {
+		uint8_t route, hints, token;
+		if (!kos_gate_saved_iff || kos_event_in_handler) return -KOS_EBUSY;
+		route = input_route(tag ? tag : p->standard[1]);
+		if (tag && route != INPUT_HID) return -KOS_EINVAL;
+		if (!tag && route == INPUT_HID) route = INPUT_CONSOLE;
+		if (a->flags) {
+			int rc = pointer_claim();
+			if (rc < 0) return rc;
+			if (route == INPUT_RETRY) route = 0;
+			route |= INPUT_MOUSE;
+		}
+		p->target = route;
+		token = irq_arch_lock();
+		hints = input_sample(route);
+		irq_arch_unlock(token);
+		/* Phase 3. */
+		if (input_source(route, hints & INPUT_READY, hints) ||
+		    (a->ticks == KOS_POLL && (route == INPUT_RETRY || (hints & INPUT_SHORT) ||
+		     ((route & INPUT_MOUSE) && (input_legacy || input_work || input_delay)))))
+			input = KOS_EV_INPUT;
+	}
+	return take(process_running_pid, mask, input);
+}
+
 /** Validate the operation before publishing a wait or consuming a child.
  * WATCH writes the epoch before returning through possible delivery. */
 static int wait_request(uint16_t block)
@@ -435,6 +533,18 @@ static int wait_request(uint16_t block)
 		a->id.generation = wait_epoch(p, op);
 	} else if (op == KOS_WAIT_YIELD) {
 		process_forced = process_peers;
+	} else if (op == KOS_WAIT_SELF) {
+		a->id.slot = process_running_pid;
+		a->id.generation = p->generation;
+	} else if (op == KOS_WAIT_MASK) {
+		const struct kos_wait_mask_args *m = (const struct kos_wait_mask_args *)block;
+		int rc = mask_request(m);
+		if (rc < 0) return rc;
+		if (!rc && m->ticks) {
+			ev_wait_mask[process_running_pid] = m->mask;
+			goto arm;
+		}
+		result = rc;
 	} else if (op == KOS_WAIT_SIGNAL || op == KOS_WAIT_INPUT ||
 	           (op >= KOS_WAIT_KEYS && op <= KOS_WAIT_EVENTS)) {
 		if (op >= KOS_WAIT_KEYS && (!kos_gate_saved_iff || kos_event_in_handler))
@@ -458,7 +568,8 @@ static int wait_request(uint16_t block)
 		}
 	} else {
 		/* Phase 2: validate full identity and parent before consuming. */
-		if ((op > KOS_WAIT_POLL && op != KOS_WAIT_NOTIFY && op != KOS_WAIT_KILL) ||
+		if ((op > KOS_WAIT_POLL && op != KOS_WAIT_NOTIFY && op != KOS_WAIT_KILL &&
+		     op != KOS_WAIT_NOTIFY_MASK) ||
 		    pid >= PROCESS_TABLE_SIZE) return -KOS_EINVAL;
 		c = &PROCESS(pid);
 		if (!c->state || c->state == PROCESS_PREPARED ||
@@ -466,6 +577,14 @@ static int wait_request(uint16_t block)
 		if (op == KOS_WAIT_NOTIFY) {
 			if (c->state == PROCESS_DONE) return -KOS_ESTALE;
 			signal_process(pid);
+		} else if (op == KOS_WAIT_NOTIFY_MASK) {
+			uint8_t bits;
+			if (!kos_syscall_block_ok(block, sizeof(struct kos_notify_mask_args)))
+				return -KOS_EINVAL;
+			bits = ((const struct kos_notify_mask_args *)block)->bits;
+			if (!bits || (bits & ~KOS_EV_USER)) return -KOS_EINVAL;
+			if (c->state == PROCESS_DONE) return -KOS_ESTALE;
+			post(pid, bits);
 		} else if (op == KOS_WAIT_KILL) {
 			int rc;
 			if (c->state == PROCESS_DONE) return -KOS_ESTALE;
@@ -515,14 +634,15 @@ static void detach_wait(uint8_t pid)
 	struct process *p = &PROCESS(pid);
 	uint8_t hint, retry;
 	/* Phase 1. The original INPUT and SIGNAL rules include enabled
-	 * pending events at detach, with no off-CPU subscription credit. */
-	if (p->kind == RESUME_IRQ && !p->event[0] && kos_event_maybe &&
+	 * pending events at detach, with no off-CPU subscription credit.
+	 * A masked wait leaves such an event for its next return. */
+	if (p->wait != KOS_WAIT_MASK && p->kind == RESUME_IRQ && !p->event[0] && kos_event_maybe &&
 	    subscriptions(pid, 0)) {
 		ready(pid);
 		return;
 	}
 	if (p->wait == KOS_WAIT_SIGNAL) return;
-	if (p->wait >= KOS_WAIT_KEYS && p->bindings_used) subscriptions(pid, 1);
+	if (credited(p)) subscriptions(pid, 1);
 	append(INPUT, pid);
 	if (!p->target) return;
 	/* Phase 2. An existing epoch is below the first deadline after the
@@ -533,7 +653,7 @@ static void detach_wait(uint8_t pid)
 	}
 	process_input |= p->target;
 	hint = input_sample(process_input);
-	if (p->wait == KOS_WAIT_POINTER && input_legacy) retry = 3u;
+	if ((p->target & INPUT_MOUSE) && input_legacy) retry = 3u;
 	else if (p->target == INPUT_RETRY) retry = 16u;
 	else if (p->target == INPUT_SERIAL) retry = 64u;
 	else if (hint & INPUT_SHORT) retry = 16u;

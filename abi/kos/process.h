@@ -107,6 +107,22 @@ struct kos_pid {
 #define KOS_WAIT_WATCH_KEYS 10u
 #define KOS_WAIT_WATCH_EVENTS 11u
 #define KOS_WAIT_KILL 12u
+#define KOS_WAIT_SELF 13u
+#define KOS_WAIT_NOTIFY_MASK 15u
+#define KOS_WAIT_MASK 16u
+
+/** Reasons returned by WAIT_MASK. The low four belong to the system. The
+ * receiving program defines the high four, which NOTIFY_MASK can set. */
+#define KOS_EV_INPUT 0x01u
+#define KOS_EV_CHILD 0x02u
+#define KOS_EV_DEATH 0x04u
+#define KOS_EV_TIMEOUT 0x08u
+#define KOS_EV_USER 0xF0u
+/** WAIT_MASK ticks: look once, or sleep without a limit. */
+#define KOS_POLL 0u
+#define KOS_FOREVER 0xFFFFu
+/** WAIT_MASK flag, valid only with INPUT: the mouse beside the keyboard. */
+#define KOS_WAIT_WITH_POINTER 1u
 
 /** Exit status of a program ended by KILL, 128 + 9. */
 #define KOS_STATUS_KILLED 137u

@@ -313,6 +313,7 @@ all: $(EXE_USER_ROOT)/devtest.exe
 
 $(eval $(call exe_program,spin,tests/target/process,spin.c,STACK=256))
 $(eval $(call exe_program,zwait,tests/target/process,zwait.c,STACK=384))
+$(eval $(call exe_program,zmail,tests/target/process,zmail.c,STACK=384))
 $(eval $(call exe_program,exetest,tests/target/process,\
 	exetest.c exetest_sp.asm,STACK=256,STAGE=1,\
 	INCLUDES=tests/target/include))

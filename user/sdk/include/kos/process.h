@@ -42,6 +42,27 @@ int kos_wait(const struct kos_pid *child, uint8_t poll, uint16_t *status);
  * admitted, -KOS_EBUSY if it belongs to the active exclusive chain or
  * contains it, and -KOS_ENOTSUP for the root. */
 int kos_kill(const struct kos_pid *id);
+/** Get this program's own identity, for example to publish it in shared
+ * memory so that others can notify it. */
+int kos_self(struct kos_pid *id);
+/** Tell another program to look. Set any of its four KOS_EV_USER bits,
+ * whose meaning it defines. Bits stay set until it selects them, and
+ * setting one again adds nothing, so put the messages in shared memory and
+ * publish them first. This does not end the token waits below. Return zero,
+ * -KOS_EINVAL for other bits or none, -KOS_ESTALE if the program ended. */
+int kos_notify(const struct kos_pid *id, uint8_t bits);
+/** Sleep until one of the selected KOS_EV_* reasons exists. Return and clear
+ * all of them together. No token is needed, since reasons are latched.
+ * INPUT is a hint that can precede an empty read. Input is a keyboard
+ * channel tag or zero for standard input. KOS_WAIT_WITH_POINTER adds the
+ * selected mouse as for kos_wait_pointer. CHILD can remain from a child
+ * already collected. KOS_POLL looks once and can return zero. KOS_FOREVER
+ * sleeps without a limit. Other limits give -KOS_ENOTSUP for now.
+ * A device callback does not end this wait: use the token waits for a flag
+ * set by a handler. With INPUT the call needs enabled interrupts and no
+ * active handler, else -KOS_EBUSY. Check input that the SDK already
+ * buffered, such as key_pending(), before the call. */
+int kos_wait_any(uint8_t input, uint8_t mask, uint16_t ticks, uint8_t flags);
 /** Read a durable notification sequence before checking input and jobs.
  * Pass the unchanged token to KOS_WAIT_INPUT or KOS_WAIT_SIGNAL to arm.
  * WATCH_KEYS observes KEYS and POINTER. WATCH_EVENTS observes EVENTS.

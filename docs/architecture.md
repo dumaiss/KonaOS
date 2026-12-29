@@ -303,6 +303,12 @@ An exclusive launch parks unrelated ready lists and input probes. An exclusive p
 
 ZShell's ordinary external command path uses synchronous SDK execution. `bg /fs/WORK.EXE` requests a background native image or sealed APP without standard channels, and `jobs` lists the outstanding ones as running or held. `exclusive /fs/WORK.EXE` asks for foreground exclusivity. ZShell checks job completion before sleeping and warns on exit with outstanding jobs. After printing one or more completion notices during line editing, it redraws the current directory prompt once and restores any text already typed. If the root exits unexpectedly, surviving programs drain before the boot launcher can return. `kill 1` ends job 1.
 
+### Notification reasons
+
+The [policy service](../kernel/syscall/process_state.c) keeps two bytes for each slot: the latched reasons and the selection of a sleeping WAIT_MASK. Publishing a process clears both. A post sets bits and wakes the target only if it sleeps on one of them. The selected reasons are consumed and written to the saved HL before the process becomes ready, so no kernel call chain waits.
+
+A child's exit posts CHILD to its living parent in the same visit that wakes a child wait. INPUT comes from the ordinary input list and its recovery deadlines. It is never latched. Device callbacks give no credit to a masked wait, because it has no notification sequence to detect a callback that ran just before arming.
+
 ### Ending another program
 
 KILL marks a process and every living process below it, and wakes those that sleep. It releases nothing itself. When the [selector](../kernel/syscall/process_state.c) next picks a marked process, it launches it without an entry on its empty permanent stack. The RET goes straight to the return trap, and the ordinary exit releases all resources. This is safe because a suspended application is never inside the nucleus or a driver. Event callbacks stay blocked from that point.

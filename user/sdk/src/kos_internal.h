@@ -35,6 +35,8 @@ union kos_syscall_block {
 	struct kos_exec_args    exec;
 	struct kos_start_args start;
 	struct kos_wait_args wait;
+	struct kos_notify_mask_args notify_mask;
+	struct kos_wait_mask_args wait_mask;
 	struct kos_exec_origin_args exec_origin;
 	struct kos_notify_args  notify;
 	struct kos_xmem_alloc_args xmem_alloc;

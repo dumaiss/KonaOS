@@ -1037,6 +1037,246 @@ class TestScheduling(ViewCase):
             self.killed(z, token, before[0])
         self.assertEqual(self.object_snapshot(z)[2], before[1])
 
+    # ---- notification reasons ------------------------------------------
+    def any_block(self, mask, ticks=0xffff, tag=0, flags=0, reserved=0):
+        return bytes([tag, mask]) + le16(ticks) + bytes([flags, 16]) + le16(reserved)
+
+    def sleep_any(self, z, mask, stops=("p_idle", "p_return"), **fields):
+        self.call(z, WAIT, self.any_block(mask, **fields), stops=stops)
+
+    def mail(self, z, token, bits):
+        return self.ok(z, WAIT, token + b"\x0f" + bytes([bits]))
+
+    def pending(self, z, pid, name="_ev_pending"):
+        return self.kbytes(z, name, 1, pid)[0]
+
+    def test_self_names_the_caller(self):
+        z = self.boot()
+        token = self.start_job(z)
+        self.assertEqual(self.turn(z), 1)
+        self.ok(z, WAIT, b"\xee" * 5 + b"\x0d")
+        self.assertEqual(self.get(z, ARGS, 5), token)
+
+    def test_mask_latches_before_and_wakes_after_arming(self):
+        for early in (True, False):
+            with self.subTest(early=early):
+                z = self.boot()
+                token = self.start_job(z)
+                if early:
+                    self.mail(z, token, 0x30)
+                    self.mail(z, token, 0x90)
+                    self.assertEqual(self.pending(z, 1), 0xb0)
+                self.assertEqual(self.turn(z), 1)
+                self.sleep_any(z, 0x50)
+                if early:       # returned at once, without a switch
+                    self.assertEqual((self.running(z), z.f & 1, z.hl), (1, 0, 0x10))
+                    self.assertEqual(self.pending(z, 1), 0xa0)
+                    continue
+                self.assertEqual((self.running(z), self.states(z)[1]), (0, 4))
+                self.mail(z, token, 0xa0)       # not selected, sleep on
+                self.assertEqual(self.states(z)[1], 4)
+                self.ok(z, WAIT, token + b"\5")  # the older NOTIFY neither
+                self.assertEqual(self.states(z)[1], 4)
+                self.mail(z, token, 0x70)
+                self.assertEqual(self.states(z)[1], 3)
+                self.mail(z, token, 0x40)       # too late for this return
+                self.assertEqual(self.turn(z), 1)
+                self.assertEqual((z.f & 1, z.hl), (0, 0x50))
+                self.assertEqual(self.pending(z, 1), 0xe0)
+                self.assertEqual(self.ok(z, WAIT, self.any_block(0xf0, 0)), 0xe0)
+                self.assertEqual(self.ok(z, WAIT, self.any_block(0xf0, 0)), 0)
+
+    def test_mask_child_and_exact_wait(self):
+        for ends_first in (True, False):
+            with self.subTest(ends_first=ends_first):
+                z = self.boot()
+                token = self.start_job(z)
+                if ends_first:
+                    self.assertEqual(self.turn(z), 1)
+                    self.exit(z, 23)
+                    self.assertEqual(self.ok(z, WAIT, self.any_block(2)), 2)
+                else:
+                    self.sleep_any(z, 2)
+                    self.assertEqual(self.running(z), 1)
+                    self.exit(z, 23)
+                    self.assertEqual((self.running(z), z.f & 1, z.hl), (0, 0, 2))
+                self.assertEqual(self.ok(z, WAIT, token + b"\1"), 23)
+                # The exact wait returns the status and leaves the reason.
+                token = self.start_job(z)
+                self.call(z, WAIT, token + b"\0", stops=("p_idle",))
+                self.exit(z, 0xffff)
+                self.assertEqual((self.running(z), z.hl), (0, 0xffff))
+                self.assertEqual(self.ok(z, WAIT, self.any_block(2, 0)), 2)
+
+    def test_new_notify_leaves_token_waits_asleep(self):
+        z = self.boot()
+        token = self.start_job(z)
+        self.assertEqual(self.turn(z), 1)
+        self.ok(z, WAIT, bytes(5) + b"\4")
+        self.call(z, WAIT, self.get(z, ARGS, 5) + b"\2")
+        self.mail(z, token, 0x10)
+        self.assertEqual((self.states(z)[1], self.pending(z, 1)), (4, 0x10))
+        self.ok(z, WAIT, token + b"\5")
+        self.assertEqual(self.turn(z), 1)
+        self.assertEqual(self.ok(z, WAIT, self.any_block(0x10)), 0x10)
+
+    def test_mask_refusals_change_nothing(self):
+        z = self.boot()
+        token = self.start_job(z)
+        for block, error in (
+                (self.any_block(0), EINVAL), (self.any_block(8), EINVAL),
+                (self.any_block(0x10, flags=1), EINVAL), (self.any_block(0x10, tag=5), EINVAL),
+                (self.any_block(1, flags=2), EINVAL), (self.any_block(1, reserved=256), EINVAL),
+                (self.any_block(1, tag=33), EINVAL), (self.any_block(1, flags=1), EINVAL),
+                (self.any_block(0x10, 1), ENOTSUP), (self.any_block(0x10, 0x7fff), ENOTSUP),
+                (self.any_block(0x10, 0x8000), EINVAL), (self.any_block(0x10, 0xfffe), EINVAL),
+                (token + b"\x0f\0", EINVAL), (token + b"\x0f\x18", EINVAL),
+                (token[:1] + b"\x07" + token[2:] + b"\x0f\x10", ESTALE),
+                (b"\x20" + token[1:] + b"\x0f\x10", EINVAL)):
+            with self.subTest(block=block.hex()):
+                self.fails(z, WAIT, block, error)
+                self.assertEqual(self.pending(z, 1), 0)
+        self.assertEqual(self.ok(z, WAIT, self.any_block(0, 0)), 0)
+        self.assertEqual(self.turn(z), 1)
+        self.exit(z, 0)
+        self.fails(z, WAIT, token + b"\x0f\x10", ESTALE)
+
+    def test_long_block_boundaries(self):
+        z = self.boot()
+        token = self.start_job(z)
+        for block, last in ((token + b"\x0f\x10", 0x1ff9), (self.any_block(0x10, 0), 0x1ff8),
+                            (bytes(5) + b"\x0d", 0x1ffa)):
+            for at in (last, last + 1):
+                self.put(z, at, block[:0x2000 - at])
+                z.a, z.hl, z.pc = WAIT, at, self.sym("p_call")
+                z.iff1 = z.iff2 = True
+                self.run_to(z, ("p_return",))
+                self.assertEqual((z.f & 1, z.a if at > last else 0),
+                                 (at > last, EINVAL if at > last else 0), hex(at))
+        self.assertEqual(self.pending(z, 1), 0x10)
+
+    def test_mask_input_hint_recovery_and_mail(self):
+        for cause in ("ready", "hint", "retry", "mail"):
+            with self.subTest(cause=cause):
+                z = self.boot()
+                token = self.start_job(z)
+                self.assertEqual(self.turn(z), 1)
+                hint = kphys(self.sym("_process_test_hints"))
+                self.wait_route(z, 1, 2, 4)
+                if cause == "ready":
+                    z.phys[hint] = 4
+                    self.sleep_any(z, 0x11)
+                    self.assertEqual((self.running(z), z.hl), (1, 1))
+                    continue
+                self.assertEqual(self.ok(z, WAIT, self.any_block(0x11, 0)), 0)
+                self.sleep_any(z, 0x11)
+                self.assertEqual((self.running(z), self.states(z)[1]), (0, 4))
+                self.assertNotEqual(self.kbytes(z, "_process_input", 1), b"\0")
+                expected = 1
+                if cause == "hint":
+                    z.phys[hint] = 4
+                    self.tick(z)
+                elif cause == "retry":
+                    for _ in range(63):
+                        self.tick(z)
+                    self.assertEqual(self.states(z)[1], 4)
+                    self.tick(z)
+                else:
+                    self.mail(z, token, 0x10)
+                    expected = 0x10
+                z.phys[hint] = 0
+                self.assertEqual(self.kbytes(z, "_process_input", 1), b"\0")
+                while self.running(z) != 1:
+                    self.turn(z)
+                self.assertEqual((z.f & 1, z.hl), (0, expected))
+                self.assertEqual(self.pending(z, 1), 0)
+
+    def test_mask_input_admission(self):
+        z = self.boot()
+        self.wait_route(z, 0, 2, 4)
+        self.put(z, ARGS, self.any_block(0x11, 0))
+        z.a, z.hl, z.pc = WAIT, ARGS, self.sym("p_call")
+        z.iff1 = z.iff2 = False
+        self.run_to(z, ("p_return",))
+        self.assertEqual((z.f & 1, z.a), (1, EBUSY))
+        self.arm_event(z, 0)
+        self.take_irq(z)
+        self.run_to(z, ("p_event",))
+        self.call(z, WAIT, self.any_block(1, 0))
+        self.assertEqual((z.f & 1, z.a), (1, EBUSY))
+        self.assertEqual(self.ok(z, WAIT, self.any_block(0x10, 0)), 0)
+
+    def test_mask_with_pointer(self):
+        for level in (77, 76):
+            with self.subTest(level=level):
+                z = self.boot()
+                self.start_job(z)
+                self.assertEqual(self.turn(z), 1)
+                self.wait_route(z, 1, 2, 4)
+                _, tag = self.mouse_row(z, 1, level=level)
+                self.sleep_any(z, 0x11, flags=1)
+                self.assertEqual((self.running(z), self.states(z)[1]), (0, 4))
+                self.assertEqual(self.kbytes(z, "_input_mouse_tag", 1), bytes([tag]))
+                if level == 77:
+                    for _ in range(70):         # an empty retry stays inside
+                        self.tick(z)
+                    self.assertEqual(self.states(z)[1], 4)
+                    z.phys[kphys(self.sym("_process_test_hints"))] = 128
+                    self.tick(z)
+                else:
+                    for _ in range(3):
+                        self.tick(z)
+                self.assertIn(self.states(z)[1], (1, 3))
+                z.phys[kphys(self.sym("_process_test_hints"))] = 0
+                while self.running(z) != 1:
+                    self.turn(z)
+                self.assertEqual(z.hl, 1)
+
+    def test_mask_ignores_callbacks(self):
+        z = self.boot()
+        token = self.start_job(z)
+        self.assertEqual(self.turn(z), 1)
+        self.subscribe_waiter(z, 1)
+        self.sleep_any(z, 0x10)
+        self.assertEqual(self.states(z)[1], 4)
+        self.assertEqual(self.kbytes(z, "_kos_event_sleeping", 4), bytes(4))
+        self.call(z, WAIT, bytes(5) + b"\4", stops=("_kos_syscall_success",))
+        self.post_once(z, 3)
+        self.run_to(z, ("p_return",))
+        for _ in range(4):
+            self.tick(z)
+        self.assertEqual(self.states(z)[1], 4)
+        self.mail(z, token, 0x10)
+        self.assertEqual(self.states(z)[1], 3)
+
+    def test_mask_parked_kill_and_reuse(self):
+        for selected in (0x10, 0x11):
+            with self.subTest(selected=selected):
+                z = self.boot()
+                owners = self.owners(z)
+                token = self.start_job(z)
+                self.assertEqual(self.turn(z), 1)
+                self.sleep_any(z, selected)
+                leader = self.start_job(z, 4)
+                self.assertEqual(leader[0], 2)
+                self.mail(z, token, 0x10)       # recorded, still parked
+                self.assertEqual([self.tick(z) for _ in range(6)], [2] * 6)
+                self.exit(z, 0)
+                while self.running(z) != 1:
+                    self.turn(z)
+                self.assertEqual(z.hl & 0x10, 0x10)
+                self.sleep_any(z, selected)
+                self.mail(z, token, 0x20)
+                self.ok(z, WAIT, leader + b"\1")
+                self.ok(z, WAIT, token + KILL)
+                self.assertEqual(self.kbytes(z, "_process_input", 1), b"\0")
+                self.killed(z, token, owners)
+                again = self.start_job(z)
+                self.assertEqual(again[0], 1)
+                self.assertEqual((self.pending(z, 1), self.pending(z, 1, "_ev_wait_mask")),
+                                 (0, 0))
+                self.fails(z, WAIT, token + b"\x0f\x10", ESTALE)
+
     def post_at_wait(self, z, block, owner, context):
         self.call(z, WAIT, block, stops=("_kos_syscall_success",))
         self.assertEqual(self.states(z)[0], 4)
@@ -1094,7 +1334,7 @@ class TestScheduling(ViewCase):
 
     def test_events_sleep_without_routes_or_periodic_policy(self):
         z = self.boot()
-        self.fails(z, WAIT, bytes(5)+b"\x0d", EINVAL)
+        self.fails(z, WAIT, bytes(5)+b"\x7f", EINVAL)
         self.fails(z, WAIT, bytes(5)+b"\x09", 5)
         self.subscribe_waiter(z, 0)
         self.assertFalse(any(self.field(z, 0, 81, 2)))

@@ -398,6 +398,62 @@ class JobReplay(unittest.TestCase):
                 self.assertEqual(self.r.nucleus_bytes(self.z, pages, 128), owners)
                 self.assertFalse(any(self.z.hid.fs2_slots))
 
+    def mail_boot(self, *others):
+        user = ROOT / "build/sys/user"
+        self.z = self.r.make_cpu(files={name.upper() + ".EXE": (user / (name + ".exe")).read_bytes()
+                                        for name in ("zmail",) + others})
+        self.until(b"/> ", limit=60_000_000)
+
+    def test_mail_burst(self):
+        """2000 numbered messages through an eight-place ring, no polling."""
+        self.mail_boot()
+        self.until(b"[job 1]", b"bg /fs/ZMAIL.EXE serve\r", limit=60_000_000)
+        self.until(b"/> ")
+        self.z.run(3_000_000)
+        self.until(b"[job 2]", b"bg /fs/ZMAIL.EXE burst\r", limit=60_000_000)
+        start = self.z.tstates
+        offset = len(self.z.sio_tx)
+        while bytes(self.z.sio_tx[offset:]).count(b" exit ") < 2:
+            self.assertLess(self.z.tstates - start, 600_000_000, self.diagnostics())
+            self.z.run(500_000)
+        print("mail burst", (self.z.tstates - start) * 1000 / CPU_HZ, "ms")
+        self.assertIn(b"[job 1 exit 0]", self.z.sio_tx[offset:])
+        self.assertIn(b"[job 2 exit 0]", self.z.sio_tx[offset:])
+
+    def test_mail_sleepers_get_no_turn(self):
+        """Count a compute loop alone, then beside two armed programs."""
+        counts = []
+        for sleepers in (False, True):
+            self.mail_boot("spin")
+            self.until(b"[job 1]", b"bg /fs/SPIN.EXE\r", limit=60_000_000)
+            self.until(b"/> ")
+            if sleepers:
+                self.until(b"[job 2]", b"bg /fs/ZMAIL.EXE serve\r", limit=60_000_000)
+                self.until(b"/> ")
+                self.z.run(12_000_000)
+                self.until(b"[job 3]", b"bg /fs/ZMAIL.EXE idle\r", limit=60_000_000)
+                self.until(b"/> ")
+            self.z.run(12_000_000)
+            if sleepers:
+                self.assertEqual([self.z.phys[self.table() + pid * 256 + 49] for pid in (2, 3)], [4, 4])
+                before = [self.z.phys[self.table()+pid*256:self.table()+pid*256+19] for pid in (2, 3)]
+            total, last, start = 0, self.progress(), self.z.tstates
+            while self.z.tstates - start < 20_000_000:
+                self.z.run(20_000)
+                now = self.progress()
+                total += (now - last) & 0xffff
+                last = now
+            if sleepers:
+                self.assertEqual(before, [self.z.phys[self.table()+pid*256:self.table()+pid*256+19]
+                                          for pid in (2, 3)])
+            counts.append(total / (self.z.tstates - start))
+        print("spin alone, with sleepers", counts, counts[1] / counts[0])
+        # ZShell polls each job at its own keyboard deadline, 0.2 % per job.
+        # The sleepers get no turn at all.
+        self.assertGreater(counts[1], counts[0] * 0.99)
+        for job in (2, 3):
+            self.until(b"[job %d killed]" % job, b"kill %d\r" % job, limit=60_000_000)
+
     def test_exclusive_shell_discards_held_on_exit(self):
         self.until(b"/> ", limit=60_000_000)
         self.until(b"/> ", b"exclusive /system/shell.exe\r", limit=60_000_000)

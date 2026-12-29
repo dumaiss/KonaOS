@@ -111,6 +111,22 @@ struct kos_wait_args {
 	struct kos_pid id;
 	uint8_t operation;
 };
+/** NOTIFY_MASK extends the block by the bits to set. */
+struct kos_notify_mask_args {
+	struct kos_pid id;
+	uint8_t operation;
+	uint8_t bits;
+};
+/** WAIT_MASK keeps the operation in place and uses the identity bytes. A
+ * zero input tag selects standard input. Reserved must be zero. */
+struct kos_wait_mask_args {
+	uint8_t input;
+	uint8_t mask;
+	uint16_t ticks;
+	uint8_t flags;
+	uint8_t operation;
+	uint16_t reserved;
+};
 /**
  * Four-byte EXEC_ORIGIN request. Borrow the writable buffer in the current
  * working mapping. Capacity includes the terminating NUL. With carry clear,
@@ -161,6 +177,11 @@ _Static_assert(sizeof(struct kos_start_args) == 13 &&
 	       sizeof(struct kos_start_extent) == 8,
 	       "START extent follows flags and routes");
 _Static_assert(sizeof(struct kos_wait_args) == 6, "WAIT token and operation");
+_Static_assert(sizeof(struct kos_notify_mask_args) == 7 &&
+	       __builtin_offsetof(struct kos_notify_mask_args, operation) == 5 &&
+	       sizeof(struct kos_wait_mask_args) == 8 &&
+	       __builtin_offsetof(struct kos_wait_mask_args, operation) == 5,
+	       "longer WAIT blocks keep the operation at offset 5");
 _Static_assert(sizeof(struct kos_exec_origin_args) == 4,
 	       "origin argument block must be four packed bytes");
 _Static_assert(sizeof(struct kos_notify_args) == 6,

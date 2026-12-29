@@ -42,6 +42,8 @@ void measure_cells(void);
 void invert_cell(uint16_t n);
 /* check.c, for update.c as well. */
 void correct(struct kv_widget *w);
+/** State of a field beside KV_SELECTED: only from anchor to the caret. */
+#define PARTLY 0x4000u
 void field_ends(const struct program_window *w, struct kv_widget *r);
 /** A bar that lies across. */
 uint8_t across(void);

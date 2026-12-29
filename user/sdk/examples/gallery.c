@@ -320,7 +320,7 @@ int main(void)
 	while ((rc = kv_wait(0, KOS_FOREVER)) > 0) {
 		while (kv_event(&e) > 0) {
 			if (e.op == KV_CLOSE_REQUEST && e.data.w[0] == WINDOW) return 0;
-			if (e.op != KV_MENU) handle(&e);
+			if (e.op != KV_MENU || e.data.w[0] != WINDOW) handle(&e);
 			else if (chosen(e.data.b[2])) return 0;
 		}
 	}

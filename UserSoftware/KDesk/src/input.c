@@ -159,7 +159,8 @@ void input_press(uint8_t i, const struct ui_event *e)
     in=i;
     on=n;
     if (k==KV_INPUT) {
-        more_press(i,n,e->x,e->y);
+        more_press(i,n,e->x,e->y,0);
+        if (e->buttons & MOUSE_LEFT) input_held=LIST_FIELD;
         return;
     }
     if (k!=KV_BUTTON && k!=KV_LIST && k!=KV_GRID && k!=KV_SCROLLBAR) {
@@ -246,6 +247,7 @@ void input_drag(const struct ui_event *e)
         return;
     }
     if (held==LIST_CELLS) cells(up ? KV_UP : KV_DRAG);
+    if (held==LIST_FIELD && !cancel) more_press(in,on,e->x,e->y,1);
     if (held==LIST_ROW) {
         over=!cancel && widget_hit(in,e->x,e->y)==on;
         widget_press(in,on,over && !up);
@@ -341,6 +343,13 @@ static uint8_t slider_key(uint8_t i, uint8_t n, int key)
     }
     scroll(i,n,pos);
     return 1;
+}
+
+uint8_t input_clip(uint8_t i, int key)
+{
+    uint8_t n=window[i].focus,id;
+    return (key==CTRL_A || key==CTRL_C || key==CTRL_V || key==CTRL_X) &&
+           kind(i,n,&id)==KV_INPUT && more_key(i,n,key);
 }
 
 /** The widget with the focus comes first, then Tab and Enter for the whole

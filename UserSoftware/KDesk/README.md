@@ -6,18 +6,19 @@ The desktop of the local image, `/system/kview.exe`. It has the screen, keyboard
 - The cup menu opens the file browser and ZShell, and under **Applications** up to 16 programs from `/fs/apps`. An APP of type `kview` runs beside the desktop, others get the whole screen.
 - **Stop a program** in the cup menu lists every program that KView has started, also those without a window. Stop ends it without asking it, with all programs that it started itself. Unsaved work is lost, so KView asks first. Close (**Ctrl+W**) is the polite way. Programs started in ZShell are not in the list, use `kill` there.
 - **F10** opens the menu, **F6** goes to the next window, **Ctrl+W** asks a window to close, **Ctrl+R** maximizes or restores it. The Window menu also minimizes, moves and sizes, and lists all windows. Tab, arrows, Enter and the space bar belong to the widgets, all other keys to the program in front.
+- **Text fields:** select with the mouse, or everything with **Ctrl+A**. **Ctrl+C**, **Ctrl+X** and **Ctrl+V** copy, cut and paste. KView keeps the text for all programs in the page `KVCLIP`, see [clip.h](../../user/sdk/include/kos/clip.h).
 - Escape leaves the desktop, but only when no window is open. Programs that still run have five seconds to end, then KonaOS stops them.
 
 | File | |
 |---|---|
 | `main.c`, `act.c` | the loop, commands |
-| `start.c` | start and end, giving the screen away |
+| `start.c` | start and end, the page of the clipboard, giving the screen away |
 | `menu.c` | menu bar, menus, the panel |
 | `windows.c` | order of the windows, moving and sizing |
 | `clients.c`, `link.c` | commands and events of programs |
 | `check.c`, `update.c` | check everything a program sends: whole blocks, then single changes and menus |
 | `place.c`, `widgets.c`, `lists.c` | places, looks, and everything with rows: lists, grids, pictures |
-| `more.c`, `looks.c`, `cells.c` | looks of fields; tabs, toggles and cycles; bars, matrices, grids and pictures |
+| `more.c`, `looks.c`, `cells.c` | looks and keys of fields; tabs, toggles and cycles; bars, matrices, grids and pictures |
 | `input.c`, `use.c` | mouse and keys for widgets |
 | `scene.c`, `draw.c`, `pages.c` | windows, clipped drawing, private pages |
 | `launch.c` | starting and stopping programs |

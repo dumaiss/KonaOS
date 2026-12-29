@@ -86,6 +86,7 @@ SDK_FILES = {
     "include/kos/ipc.h",
     "include/kos/process.h",
     "include/kos/desktop.h",
+    "include/kos/clip.h",
     "include/kos/seg.h",
     "include/kos/stream.h",
     "include/kos/sound.h",

@@ -3,6 +3,7 @@
  * result and clears go. It records every event unless mute is set. */
 #include "kos.h"
 #include "kos/desktop.h"
+#include "kos/clip.h"
 #include "zones.h"
 
 volatile uint8_t go, mute;
@@ -26,6 +27,9 @@ static void perform(void)
 	case 'h': for (;;) ++value; /* hangs, and go stays */
 	case 'z': (void)kos_wait_any(0, KOS_EV_CHILD, KOS_FOREVER, 0); break;
 	case 'k': status = kv_connect(ZONE_PAGE); break;
+	case 'w': status = clip_write(a[0], text, a[1]); break;
+	case 'g': status = clip_read(a[0], text, a[1]); break;
+	case 'l': status = clip_length(); break;
 	case 'r': /* a raw packet: op, length, then up to six words */
 		p.op = (uint8_t)a[0];
 		p.length = (uint8_t)a[1];
@@ -53,6 +57,10 @@ int main(void)
 				if (!late) return 2;
 				status = kos_start("/system/files.exe", "", KOS_START_BACKGROUND, 0, 0, &id);
 				(void)kos_wait_any(0, 0, late, 0);
+				if (a[7] == 99u) {
+					value = clip_length();
+					(void)kos_wait_any(0, 0, late, 0);
+				}
 				return 2;
 			}
 			while (kv_event(log + (events & 31u)) == 1) ++events;

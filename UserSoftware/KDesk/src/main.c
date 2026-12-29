@@ -178,6 +178,7 @@ int session(int keys, uint8_t resume)
             if (e.key==KEY_F6) rc=act(DO_NEXT);
             else if (e.key==CTRL_W) rc=act(DO_CLOSE);
             else if (e.key==CTRL_R) rc=act(DO_FULL);
+            else if (desk.count && e.key<27 && input_clip(desk.front,e.key)) ;
             else if ((cmd=menu_key(e.key))!=0) rc=act(cmd);
             else if (desk.count) input_key(desk.front,e.key);
             else if (e.key==KEY_ESC) break;

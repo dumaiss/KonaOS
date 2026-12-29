@@ -124,7 +124,7 @@ void field_ends(const struct program_window *w, struct kv_widget *r)
 {
     uint8_t n=strlen((char *)(records+w->records)+r->text);
     if (r->pos>n) r->pos=n;
-    r->state&=KV_SELECTED;
+    r->state=r->state & PARTLY ? 0 : r->state & KV_SELECTED;
 }
 
 /** A selection or value that does not exist becomes one that does. */

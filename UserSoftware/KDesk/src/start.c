@@ -5,8 +5,26 @@
 #include "kos/timer.h"
 #include "kos/kres_konaos.h"
 #include "zones.h"
+#include "kos/clip.h"
 
 int timer;
+int clip_page;
+
+/** Publish the empty clipboard, or use that of a desktop around this one.
+ * block is still all zero. */
+static void clip_begin(void)
+{
+    uint8_t i;
+    clip_page=xopen(CLIP_NAME);
+    if (clip_page>=0) return;
+    clip_page=xalloc(8192,0);
+    if (clip_page<0) return;
+    for (i=0; i<16; ++i) (void)xwrite(clip_page,(uint16_t)i<<9,block,512);
+    (void)xwrite(clip_page,0,"KC01",4);
+    if (!xpublish(CLIP_NAME,clip_page)) return;
+    (void)xfree(clip_page);
+    clip_page=-1;
+}
 
 /** After another program had the screen: drop its last keys and wait until
  * the mouse is released. */
@@ -63,6 +81,7 @@ int main(void)
     mouse_init(&state,mouse,UI_WIDTH,UI_HEIGHT);
     /* Another desktop may own the page. Then this one has no programs. */
     (void)link_open(ZONE_PAGE,UI_WIDTH,UI_HEIGHT);
+    clip_begin();
     timer=timer_open();
     rc=timer<0 ? timer : sessions(keyboard,mouse);
     if (timer>=0) (void)unbind((unsigned char)timer);

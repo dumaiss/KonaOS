@@ -73,8 +73,12 @@ uint8_t track_event(const struct ui_event *e);
 /* --- menu.c: menu bar, menus and the desktop's own panel ------------------ */
 
 #define ENTRY_TEXT 32u
+#define CTRL_A 1
+#define CTRL_C 3
 #define CTRL_R 18
+#define CTRL_V 22
 #define CTRL_W 23
+#define CTRL_X 24
 /** Commands. Those of programs are below. */
 #define DO_ABOUT 0xf001u
 #define DO_QUIT 0xf002u
@@ -232,7 +236,10 @@ void widget_press(uint8_t i, uint8_t n, uint8_t down);
 
 /** Return zero if the widget has no use for the key. */
 uint8_t more_key(uint8_t i, uint8_t n, int key);
-void more_press(uint8_t i, uint8_t n, int x, int y);
+/** drag: the button has been held since a press, select up to here. */
+void more_press(uint8_t i, uint8_t n, int x, int y, uint8_t drag);
+/** Page of the clipboard or negative. */
+extern int clip_page;
 /** The same for all but fields. */
 uint8_t use_key(uint8_t i, uint8_t n, int key);
 void use_press(uint8_t i, uint8_t n, int x, int y);
@@ -264,7 +271,8 @@ void list_asked(void);
 uint8_t list_waits(uint8_t i);
 
 /** Parts of a list under the pointer. */
-enum { LIST_NOTHING, LIST_ROW, LIST_UP, LIST_DOWN, LIST_ABOVE, LIST_BELOW, LIST_THUMB, LIST_CELLS };
+enum { LIST_NOTHING, LIST_ROW, LIST_UP, LIST_DOWN, LIST_ABOVE, LIST_BELOW, LIST_THUMB, LIST_CELLS,
+       LIST_FIELD };
 struct list_hit {
     uint8_t part;
     uint16_t whole; /* rows of a page */
@@ -305,6 +313,9 @@ void input_drag(const struct ui_event *e);
 void input_repeat(void);
 void input_wheel(uint8_t i, const struct ui_event *e);
 void input_key(uint8_t i, int key);
+/** Ctrl+A, C, X and V of the field with the focus. They come before the
+ * shortcuts of the menus. Return zero if there is no field. */
+uint8_t input_clip(uint8_t i, int key);
 /** The next key, zero, or a negative error. A held key can be faster than the
  * picture. In a list, what has come of an arrow since then is one event,
  * which input_key handles as a whole. keys_wait: some are still to come. */

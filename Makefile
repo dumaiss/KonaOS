@@ -316,6 +316,8 @@ $(eval $(call exe_program,zwait,tests/target/process,zwait.c,STACK=384))
 $(eval $(call exe_program,zmail,tests/target/process,zmail.c,STACK=384))
 $(eval $(call exe_program,zdesk,tests/target/process,zdesk.c,STACK=384))
 $(eval $(call exe_program,zlink,tests/target/process,zlink.c,STACK=384,ZONES=page=4+1/data))
+$(eval $(call exe_program,zdeskm,tests/target/process,zdeskm.c,STACK=384,ZONES=page=4+1/data))
+$(zdeskm_OBJDIR)/zdeskm.rel: tests/target/process/zdesk.c UserSoftware/KDesk/src/link.c UserSoftware/KDesk/src/link.h
 $(zdesk_OBJDIR)/zdesk.rel: UserSoftware/KView/src/link.c UserSoftware/KView/src/link.h
 $(zlink_OBJDIR)/zlink.rel: user/sdk/src/kv_internal.h
 $(eval $(call exe_program,exetest,tests/target/process,\
@@ -804,10 +806,12 @@ $(KOS_SDK_TARBALL): $(EXE_LIBCON) $(EXE_SDK_RELEASE_LIB) $(EXE_LIBTUI) $(EXE_LIB
 
 # Use the same standalone project as a manual KView build. Each image
 # unpacks its own kit and owns its own object tree, even under parallel make.
+# KVIEW_DIR chooses the desktop. Use another BUILD for the other one.
+KVIEW_DIR ?= UserSoftware/KView
 KVIEW_BUILD := $(abspath $(BUILD)/kview)
 $(MODULES)/kview.exe: $(KOS_SDK_TARBALL) UserSoftware/sdk.mk \
-		UserSoftware/KView/Makefile $(wildcard UserSoftware/KView/src/*) | $(MODULES)
-	$(MAKE) -C UserSoftware/KView KOS_BUILD="$(KVIEW_BUILD)" \
+		$(KVIEW_DIR)/Makefile $(wildcard $(KVIEW_DIR)/src/*) | $(MODULES)
+	$(MAKE) -C $(KVIEW_DIR) KOS_BUILD="$(KVIEW_BUILD)" \
 		KOS_SDK_ARCHIVE="$(abspath $<)" KOS_SDK_ROOT="$(KVIEW_BUILD)/$(KOS_SDK_NAME)" all
 	cp "$(KVIEW_BUILD)/user/kview.exe" $@
 

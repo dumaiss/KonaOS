@@ -6,7 +6,7 @@
 #include "zones.h"
 
 volatile uint8_t go, mute;
-uint16_t a[5];
+uint16_t a[8], value;
 char text[80];
 int status;
 uint8_t events;
@@ -22,13 +22,12 @@ static void perform(void)
 	case 'x': status = kv_close(a[0]); break;
 	case 'd': kv_disconnect(); status = 0; break;
 	case 'k': status = kv_connect(ZONE_PAGE); break;
-	case 'r': /* a raw packet: op, length, then three words */
+	case 'r': /* a raw packet: op, length, then up to six words */
 		p.op = (uint8_t)a[0];
 		p.length = (uint8_t)a[1];
-		p.data.w[0] = a[2];
-		p.data.w[1] = a[3];
-		p.data.w[2] = a[4];
+		memcpy(&p.data, a + 2, sizeof p.data);
 		status = kv_call(&p);
+		value = p.data.w[2];
 		if (!status) status = p.op == KV_RESULT ? p.data.b[3] : 0x100 | p.op;
 		break;
 	}

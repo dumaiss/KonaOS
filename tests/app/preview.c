@@ -19,6 +19,11 @@ int main(void)
 	assert(app_icon_check(small, APP_ICON_SMALL_BYTES));
 	assert(!app_icon_check(desktop, APP_ICON_DESKTOP_BYTES));
 	assert(app_preview_check(record) == 0);
+	record[APP_INFO_TYPE] = APP_EXCLUSIVE;
+	assert(app_preview_check(record) == 0);
+	record[APP_INFO_TYPE] = APP_EXCLUSIVE + 1u;
+	assert(app_preview_check(record) == -KRES_E_BAD);
+	record[APP_INFO_TYPE] = 0;
 	record[APP_INFO_DESCRIPTION + 1] = 0x1F;
 	assert(app_preview_check(record) == 0);
 	record[APP_INFO_DESCRIPTION] = 'A';

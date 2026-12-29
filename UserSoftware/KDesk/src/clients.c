@@ -1,0 +1,359 @@
+/** Commands of connected programs and events for them. */
+#include "desk.h"
+#include "kos/console.h"
+
+/** Events in the order of the user's actions. They wait here while a program
+ * does not read. */
+#define NOTES 16u
+struct note {
+    uint8_t window,op,id,reason;
+    uint16_t a,b;
+};
+static struct note notes[KV_CLIENTS][NOTES];
+static uint8_t noted[KV_CLIENTS];
+static uint16_t lost[KV_CLIENTS]; /* window whose input was dropped, or zero */
+
+static uint8_t find(uint8_t n, uint16_t id)
+{
+    uint8_t i;
+    for (i=0; i<WINDOWS; ++i)
+        if (window[i].owner==n+1 && window[i].id==id) return i;
+    return NONE;
+}
+
+static void discard(uint8_t n, uint8_t first, uint8_t count)
+{
+    noted[n]-=count;
+    memmove(notes[n]+first,notes[n]+first+count,(noted[n]-first)*sizeof(struct note));
+}
+
+void client_forget(uint8_t i)
+{
+    uint8_t n=window[i].owner-1,k;
+    for (k=noted[n]; k--; )
+        if (notes[n][k].window==i) discard(n,k,1);
+}
+
+/** A new selection replaces the last note if that was the same list. */
+void client_note(uint8_t i, uint8_t op, uint8_t id, uint8_t reason, uint16_t a, uint16_t b)
+{
+    uint8_t n=window[i].owner-1;
+    struct note *t=notes[n]+noted[n];
+    work|=WORK_EVENTS;
+    if (reason==KV_CHANGED && noted[n] && t[-1].reason==KV_CHANGED && t[-1].id==id &&
+        t[-1].window==i && t[-1].op==op) --t;
+    else if (noted[n]==NOTES) {
+        if (!lost[n]) lost[n]=window[i].id;
+        return;
+    } else ++noted[n];
+    t->window=i;
+    t->op=op;
+    t->id=id;
+    t->reason=reason;
+    t->a=a;
+    t->b=b;
+}
+
+static void destroy(uint8_t i)
+{
+    input_drop(i);
+    client_forget(i);
+    page_free(i);
+    window[i].owner=0;
+    if (!desk.slot[i].open) return;
+    if (desk.front==i) scene_back(1);
+    else {
+        /* Take it out of the order below, without a change of the focus. */
+        ui_window_focus(&desk,i);
+        ui_window_back(&desk,1);
+        scene_damage(&desk.slot[i].bounds);
+    }
+}
+
+void link_closed(uint8_t n)
+{
+    uint8_t i;
+    for (i=0; i<WINDOWS; ++i)
+        if (window[i].owner==n+1) destroy(i);
+    noted[n]=0;
+    lost[n]=0;
+}
+
+/** Validate everything, then claim a hidden window. The program knows the
+ * position it asked for, so a corrected one becomes a MOVED event. */
+static uint8_t make(uint8_t n, const uint16_t *w)
+{
+    uint8_t i,room=NONE,own=0;
+    uint16_t x=w[1],y=w[2];
+    struct ui_window *s;
+    if (w[5] || (w[3]&1) || w[3]<KV_MIN_WIDTH || w[3]>UI_WIDTH ||
+        w[4]<KV_MIN_HEIGHT || w[4]>UI_HEIGHT-UI_BAR_HEIGHT) return KV_BAD;
+    if (find(n,w[0])!=NONE) return KV_DUPLICATE;
+    for (i=0; i<WINDOWS; ++i)
+        if (!window[i].owner) room=i;
+        else if (window[i].owner==n+1) ++own;
+    if (own>=KV_WINDOWS_EACH || room==NONE) return KV_NO_ROOM;
+    memset(window+room,0,sizeof *window);
+    window[room].id=w[0];
+    window[room].owner=n+1;
+    window[room].x=x;
+    window[room].y=y;
+    window[room].page=-1;
+    window[room].focus=NONE;
+    if (x>UI_WIDTH-w[3]) x=UI_WIDTH-w[3];
+    if (y<UI_BAR_HEIGHT) y=UI_BAR_HEIGHT;
+    if (y>UI_HEIGHT-w[4]) y=UI_HEIGHT-w[4];
+    x&=~1;
+    s=desk.slot+room;
+    memset(s,0,sizeof *s);
+    s->bounds.left=x;
+    s->bounds.top=y;
+    s->bounds.right=x+w[3];
+    s->bounds.bottom=y+w[4];
+    return KV_OK;
+}
+
+/** Copy part of the client's slot to block, once, so that the program can no
+ * longer change what is checked. */
+static uint8_t fetch(uint8_t n, uint16_t at, uint16_t length)
+{
+    if (at<KV_TEXT || at>KV_SLOT_BYTES || length>KV_SLOT_BYTES-at) return 0;
+    if (!length) return 1;
+    memcpy(block,link_map()+KV_SLOT(n)+at,length);
+    link_unmap();
+    return 1;
+}
+
+static uint8_t name(uint8_t n, uint8_t i, uint16_t at)
+{
+    uint8_t length=0;
+    if (at) {
+        if (!fetch(n,at,1)) return KV_BAD;
+        length=block[0];
+        if (length>KV_TITLE_MAX || !fetch(n,at+1,length)) return KV_BAD;
+        memcpy(window[i].title,block,length);
+    }
+    window[i].title[length]=0;
+    scene_title(i);
+    return KV_OK;
+}
+
+static uint8_t set_widgets(uint8_t n, uint8_t i, const struct kv_packet *p)
+{
+    uint16_t length=p->data.w[2];
+    uint8_t count=p->data.b[6],status;
+    if (p->data.b[7] || !fetch(n,p->data.w[1],length)) return KV_BAD;
+    status=check_widgets(i,length,count);
+    if (status) return status;
+    input_drop(i);
+    client_forget(i);
+    status=widgets_set(i,length,count);
+    if (!status && desk.slot[i].open) {
+        struct ui_rect r=desk.slot[i].bounds;
+        r.left+=2;
+        r.right-=2;
+        r.top+=TITLE_HEIGHT;
+        --r.bottom;
+        scene_damage(&r);
+    }
+    return status;
+}
+
+/** Operations and their lengths. An operation that is not in the list may
+ * come from a newer library. */
+static uint8_t perform(uint8_t n, const struct kv_packet *p)
+{
+    static const uint8_t known[][2]={
+        {KV_CREATE_WINDOW,12},{KV_SET_TITLE,4},{KV_SHOW,2},{KV_CLOSE,2},
+        {KV_SET_WIDGETS,8},{KV_UPDATE,11},{KV_SET_TEXT,8},{KV_ROWS_COMMAND,10}
+    };
+    uint8_t i;
+    for (i=0; known[i][0]!=p->op; )
+        if (++i==sizeof known/2) return KV_UNSUPPORTED;
+    if (p->length!=known[i][1] || !p->data.w[0]) return KV_BAD;
+    if (p->op==KV_CREATE_WINDOW) return make(n,p->data.w);
+    i=find(n,p->data.w[0]);
+    if (i==NONE) return KV_UNKNOWN;
+    switch (p->op) {
+    case KV_SET_TITLE: return name(n,i,p->data.w[1]);
+    case KV_SHOW:
+        input_drop(desk.front);
+        scene_raise(i);
+        return KV_OK;
+    case KV_CLOSE: destroy(i); return KV_OK;
+    case KV_SET_WIDGETS: return set_widgets(n,i,p);
+    case KV_UPDATE: return check_update(i,p);
+    case KV_SET_TEXT:
+        if (p->data.b[3] || !fetch(n,p->data.w[2],p->data.w[3])) return KV_BAD;
+        return check_text(i,p->data.b[2],p->data.w[3]);
+    }
+    if (!fetch(n,p->data.w[3],p->data.w[4])) return KV_BAD;
+    return check_rows(i,p->data.b[2],p->data.b[3],p->data.w[2],p->data.w[4]);
+}
+
+/** Answer up to LINK_BATCH commands. Return one if more are waiting. Leave a
+ * command untouched while its reply has no room. */
+static uint8_t serve(uint8_t n)
+{
+    struct kv_packet p;
+    uint8_t i,status;
+    for (i=0; client[n].used && link_peek(n,&p); ++i) {
+        if (i==LINK_BATCH) return 1;
+        if (!link_room(n,LINK_REPLY)) break;
+        if (p.op==KV_PING && p.length<=KV_DATA_BYTES) p.op=KV_PONG;
+        else {
+            result_value=0;
+            status=perform(n,&p);
+            memset(p.data.b+4,0,KV_DATA_BYTES-4);
+            p.data.b[2]=p.op;
+            p.data.b[3]=status;
+            p.data.w[2]=status ? result_value : 0;
+            p.op=KV_RESULT;
+            p.length=6;
+        }
+        link_send(n,&p);
+        link_take(n);
+    }
+    return 0;
+}
+
+static struct kv_packet out;
+
+/** Send out to the owner of this window if its ring has room. */
+static uint8_t event(const struct program_window *w, uint8_t op, uint8_t length)
+{
+    uint8_t n=w->owner-1;
+    if (!link_room(n,LINK_EVENT)) return 0;
+    out.op=op;
+    out.length=length;
+    out.request=0;
+    out.data.w[0]=w->id;
+    link_send(n,&out);
+    memset(&out,0,sizeof out);
+    return 1;
+}
+
+/** Tell programs where their windows are and which one is in front. A lost
+ * front comes before a new one. */
+static void tell(void)
+{
+    uint8_t pass,i,active;
+    struct program_window *w;
+    const struct ui_rect *r;
+    for (pass=0; pass<2; ++pass)
+        for (i=0,w=window; i<WINDOWS; ++i,++w) {
+            if (!w->owner) continue;
+            active=desk.count && desk.front==i;
+            if (!pass) {
+                if (w->active && !active && event(w,KV_FOCUS,3)) w->active=0;
+                continue;
+            }
+            r=&desk.slot[i].bounds;
+            if (w->x!=r->left || w->y!=r->top) {
+                out.data.w[1]=r->left;
+                out.data.w[2]=r->top;
+                if (event(w,KV_MOVED,6)) {
+                    w->x=r->left;
+                    w->y=r->top;
+                }
+                memset(&out,0,sizeof out);
+            }
+            if (active && !w->active) {
+                out.data.b[2]=1;
+                if (event(w,KV_FOCUS,3)) w->active=1;
+                memset(&out,0,sizeof out);
+            }
+        }
+}
+
+/** Keys for the same place travel together, four in a packet. */
+static void deliver(uint8_t n)
+{
+    struct note *t=notes[n];
+    uint8_t used;
+    while (noted[n]) {
+        out.data.b[2]=t->id;
+        used=1;
+        if (t->op==KV_KEY) {
+            out.data.w[2]=t->a;
+            while (used<4 && used<noted[n] && t[used].op==KV_KEY && t[used].id==t->id &&
+                   t[used].window==t->window) {
+                out.data.w[2+used]=t[used].a;
+                ++used;
+            }
+            out.data.b[3]=used;
+            used=event(window+t->window,KV_KEY,4+2*used) ? used : 0;
+        } else {
+            out.data.b[3]=t->reason;
+            out.data.w[2]=t->a;
+            out.data.w[3]=t->b;
+            used=event(window+t->window,KV_WIDGET,8);
+        }
+        memset(&out,0,sizeof out);
+        if (!used) return;
+        discard(n,0,used);
+    }
+    if (lost[n] && link_room(n,LINK_EVENT)) {
+        out.op=KV_INPUT_LOST;
+        out.length=2;
+        out.data.w[0]=lost[n];
+        link_send(n,&out);
+        memset(&out,0,sizeof out);
+        lost[n]=0;
+    }
+}
+
+/** What may be answered late comes last: rows and closing. */
+static void ask(void)
+{
+    uint8_t i,id=0,rows;
+    uint16_t first=0;
+    struct program_window *w;
+    for (i=0,w=window; i<WINDOWS; ++i,++w) {
+        if (!w->owner) continue;
+        if (w->close && event(w,KV_CLOSE_REQUEST,2)) w->close=0;
+        while (w->want_rows) {
+            if (!w->records) rows=0;
+            else rows=list_need(i,&id,&first);
+            if (!rows) {
+                w->want_rows=0;
+                break;
+            }
+            out.data.b[2]=id;
+            out.data.b[3]=rows;
+            out.data.w[2]=first;
+            if (!event(w,KV_NEED_ROWS,6)) break;
+            list_asked();
+        }
+        memset(&out,0,sizeof out);
+    }
+}
+
+/**
+ * Implementation walkthrough:
+ * 1. Take the noted reasons before looking, so that new ones stay noted.
+ * 2. Ended programs first, then registrations, then commands, a few of each
+ *    program. All drawing happens here.
+ * 3. Events last. A client therefore reads its RESULT before the events that
+ *    the command caused. Wake each client once for everything.
+ */
+void clients_turn(void)
+{
+    uint8_t n,why=work;
+    /* Phase 1. */
+    work=0;
+    if (why & KOS_EV_CHILD) launch_collect();
+    if (link_page<0) return;
+    /* Phase 2. Registration drops ended programs itself. */
+    if (why & KV_REG) link_register();
+    else if (why & KOS_EV_DEATH) link_reap();
+    if (why & (KV_MAIL|KV_SPACE))
+        for (n=0; n<KV_CLIENTS; ++n)
+            if (serve(n)) work|=KV_MAIL;
+    /* Phase 3. */
+    tell();
+    for (n=0; n<KV_CLIENTS; ++n)
+        if (client[n].used) deliver(n);
+    ask();
+    for (n=0; n<KV_CLIENTS; ++n) link_finish(n);
+}

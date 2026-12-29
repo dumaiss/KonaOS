@@ -9,13 +9,15 @@ USER = jobs.ROOT / "build/sys/user"
 
 
 class DesktopLink(jobs.JobReplay):
+    desktop = "zdesk"
+
     def setUp(self):
         super().setUp()
         self.z = self.r.make_cpu(files={
-            name + ".EXE": (USER / (name.lower() + ".exe")).read_bytes()
-            for name in ("ZDESK", "ZLINK", "SPIN")})
+            name + ".EXE": (USER / (program + ".exe")).read_bytes()
+            for name, program in (("ZDESK", self.desktop), ("ZLINK", "zlink"), ("SPIN", "spin"))})
         self.until(b"/> ", limit=60_000_000)
-        self.symbols = read_symbols(str(USER / "zdesk/zdesk.map"))
+        self.symbols = read_symbols(str(USER / f"{self.desktop}/{self.desktop}.map"))
         self.seen = len(self.z.sio_tx)
 
     def bg(self, job, program, tail=b""):
@@ -136,6 +138,11 @@ class DesktopLink(jobs.JobReplay):
 for _name in dir(jobs.JobReplay):
     if _name.startswith("test_") and _name not in vars(DesktopLink):
         setattr(DesktopLink, _name, None)
+
+
+class MappedLink(DesktopLink):
+    """The transport of KDesk, which maps the shared page."""
+    desktop = "zdeskm"
 
 
 if __name__ == "__main__":

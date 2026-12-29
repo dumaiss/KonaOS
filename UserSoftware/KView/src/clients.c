@@ -147,7 +147,7 @@ static uint8_t serve(uint8_t n)
             p.data.b[2]=p.op;
             p.data.b[3]=status;
             p.op=KV_RESULT;
-            p.length=4;
+            p.length=6;
         }
         link_send(n,&p);
         link_take(n);

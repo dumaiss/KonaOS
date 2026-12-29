@@ -37,6 +37,9 @@ $(eval $(call exe_program,ui_menu,.,ui_menu.c,STACK=512,LIBS=ui:gfx))
 # Two windows on the KView desktop. The page zone is for the library.
 $(eval $(call exe_program,notes,.,notes.c,STACK=256,ZONES=page=4+1/data))
 
+# All widgets of the desktop in one window, packed as an APP of type kview.
+$(eval $(call exe_program,gallery,.,gallery.c,STACK=384,ZONES=page=4+1/data))
+
 # The far-data example: levels.c is the bound DATA segment in the data
 # zone `lv`, shown by a view. fardata_far.c is a separate CODE segment
 # in the CODE zone `exec`.
@@ -48,7 +51,7 @@ $(eval $(call exe_program,fardata,.,fardata.c levels.c fardata_far.c,\
 # its own name too (`make fardemo`).
 .DEFAULT_GOAL := all
 all: hello fardemo files fardata tui_demo tui_keys tui_dialog tui_mouse \
-	gfx_mouse ui_menu notes
+	gfx_mouse ui_menu notes gallery
 
 # Sound examples retain caller buffers/readers while timer callbacks tick.
 SND_TERM := $(foreach m,terminal session,libcon.lib($(m).rel)) \
@@ -78,7 +81,7 @@ snd-assets:
 # Signal Run exercises the package loader and reads its own two resources.
 $(eval $(call exe_program,signal,app,signal.c,STACK=512,LIBS=app:kres:gfx))
 .PHONY: app
-app: $(KOS_BUILD)/SIGNAL.APP
+app: $(KOS_BUILD)/SIGNAL.APP $(KOS_BUILD)/GALLERY.APP
 
 $(KOS_BUILD)/SIGNAL.APP: $(EXE_USER_ROOT)/signal.exe app/icon.txt \
 		app/resources/ARENA.TXT app/resources/NOTES.TXT \
@@ -86,5 +89,10 @@ $(KOS_BUILD)/SIGNAL.APP: $(EXE_USER_ROOT)/signal.exe app/icon.txt \
 	$(KOS_PYTHON) $(KOS_TOOLS)/apppack.py $< $@ --name "Signal Run" --version "1.0" \
 		--author "KonaOS SDK" --description "Collect the beacons and make it to the exit." \
 		--icons app/icon.txt --resources app/resources
+
+$(KOS_BUILD)/GALLERY.APP: $(EXE_USER_ROOT)/gallery.exe $(KOS_TOOLS)/apppack.py $(KOS_TOOLS)/kres \
+		$(KOS_TOOLS)/exepack.py
+	$(KOS_PYTHON) $(KOS_TOOLS)/apppack.py $< $@ --name "Widget Gallery" --type kview \
+		--version "1.0" --author "KonaOS SDK" --description "Every widget of the KView desktop."
 
 all: app

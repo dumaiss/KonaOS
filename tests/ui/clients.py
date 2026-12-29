@@ -85,7 +85,7 @@ class Clients(unittest.TestCase):
         return sum(1 for i in range(8) if w[73*i+2])
 
     def do(self, pid, op, *a, text=None, settle=150):
-        a = (list(a) + [0] * 5)[:5]
+        a = (list(a) + [0] * 8)[:8]
         self.poke(pid, "a", b"".join(v.to_bytes(2, "little") for v in a))
         if text is not None:
             self.poke(pid, "text", text + b"\0")

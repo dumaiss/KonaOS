@@ -1,0 +1,218 @@
+/** What the parts of the desktop share. All of it stays resident, so that
+ * every overlay can use it. */
+#ifndef KDESK_DESK_H
+#define KDESK_DESK_H
+#include "kos.h"
+#include "kos/desktop.h"
+#include "kos/gfx.h"
+#include "kos/ui.h"
+#include "link.h"
+
+#define NONE 255u
+#define WINDOWS KV_WINDOWS_ALL
+#define TITLE_HEIGHT 12         /* with its rule */
+
+/** One window of a connected program, beside desk.slot[i] with its place. x,
+ * y and active are what the program knows. Whatever differs is sent when
+ * its ring has room, so only the latest state ever travels. */
+struct program_window {
+    uint16_t id;
+    uint8_t owner;    /* client number plus one, zero if free */
+    uint8_t active, close;
+    uint8_t want_rows; /* a list may have to ask for rows */
+    int x,y;
+    int page;         /* private page or -1, valid while records != 0 */
+    uint8_t records;
+    uint8_t focus;    /* record with the focus or NONE */
+    char title[KV_TITLE_MAX+1];
+};
+extern struct program_window window[WINDOWS];
+extern struct ui_windows desk;
+
+/** Reasons that still need a turn: the KOS_EV_* and KV_* bits plus this one
+ * in the place of INPUT. */
+#define WORK_EVENTS KOS_EV_INPUT
+extern uint8_t work;
+
+/* --- pages.c: the private page of a window ----------------------------- */
+
+/** Records and texts at 0000h, state of the lists at 0640h, their rows at
+ * 0680h. 0320h is free for menus. */
+#define LISTS 8u
+#define PAGE_LISTS 0x0640u
+#define PAGE_ROWS 0x0680u
+#define ROW_BYTES (KV_PAGE_BYTES-PAGE_ROWS)
+struct list_state {
+    uint16_t at;       /* place of its rows in the page, zero if unused */
+    uint8_t rows;      /* row r is kept in place r % rows */
+    uint8_t cols;      /* characters of a row, after its length byte */
+    uint8_t record;
+    uint8_t asked_rows; /* rows asked for and not yet delivered */
+    uint16_t asked;
+};
+#define MISSING 255u   /* length byte of a row that has not arrived */
+
+/** Records of the mapped window, or of a block that is being checked. */
+extern struct kv_widget *records;
+/** Show the page of window i in the DATA zone. Nothing else may be shown
+ * there, so unmap it before any link call. Return a negative error. */
+int page_map(uint8_t i);
+void page_unmap(void);
+/** Give a window its page. Return a negative error. */
+int page_new(uint8_t i);
+void page_free(uint8_t i);
+
+/* --- draw.c: clipped drawing in native pixels -------------------------- */
+
+/** The first error stops all drawing until it is taken with draw_error. */
+extern const struct ui_rect *clip;
+int draw_error(void);
+/** Colours 0 to 15. */
+void fill(int x, int y, int w, int h, uint8_t colour);
+/** Invert colours 0 to 7. */
+void invert(int x, int y, int w, int h);
+void frame(int x, int y, int w, int h, uint8_t side, uint8_t colour);
+/** x is even. Only the part inside clip appears. Follow the mouse after
+ * every line or so. */
+void text(int x, int y, const char *s, uint8_t n, uint8_t fg, uint8_t bg, uint8_t font);
+void copy(int from_x, int from_y, int x, int y, int w, int h);
+int char_width(uint8_t font);
+
+/** Move the pointer during long work. Nothing gets lost: desk_wait reports
+ * the clicks later. */
+void follow(void);
+
+/* --- scene.c: windows ---------------------------------------------------- */
+
+/** Prepare the video memory of a new session. */
+int scene_init(void);
+void scene_pointer(uint8_t busy);
+/** Draw everything below the menu bar. */
+void scene_draw(void);
+/** Draw one rectangle again, whatever covers it. */
+void scene_damage(const struct ui_rect *r);
+void scene_title(uint8_t i);
+/** Copy the front window from its old place and repair what it left. */
+void scene_move(const struct ui_rect *old);
+/** Bring window i to the front. Draw as little as possible. */
+void scene_raise(uint8_t i);
+/** Send the front window back, or take it away. */
+void scene_back(uint8_t close);
+
+/* --- widgets.c: drawing and moving widgets ------------------------------- */
+
+/** Rectangle on the screen, and what its parents leave visible of it. */
+struct place {
+    struct ui_rect r,seen;
+};
+/** Place of the contents of window i. Calculate again after moving. */
+void widget_root(uint8_t i);
+void widget_place(uint8_t n, struct place *p);
+/** Measures of a list. */
+struct list_place {
+    struct ui_rect r;   /* rows, without frame and scrollbar */
+    int text;           /* left edge of the text */
+    uint8_t height,font;
+    uint8_t whole,rows; /* rows visible completely, or at least in part */
+    uint8_t cols;
+};
+void list_measure(uint8_t n, const struct ui_rect *r, struct list_place *l);
+
+/** Draw all widgets of the mapped window inside clip. */
+void widget_all(uint8_t i);
+/** The following map the page themselves and respect covering windows. */
+void widget_draw(uint8_t i, uint8_t n);      /* one widget */
+void widget_area(uint8_t i, uint8_t n);      /* everything in its place */
+void widget_active(uint8_t i);               /* after a change of depth */
+/** Record under a point: a button or list that can be used, or NONE. */
+uint8_t widget_hit(uint8_t i, int x, int y);
+/** Move the focus. NONE takes it away. */
+void widget_focus(uint8_t i, uint8_t n);
+uint8_t widget_next(uint8_t i, uint8_t n);   /* for Tab */
+uint8_t widget_default(uint8_t i);
+
+/** The button that looks pressed. */
+extern uint8_t pressed_window,pressed;
+void widget_press(uint8_t i, uint8_t n, uint8_t down);
+
+/** Select a row, or KV_NO_ROW. show scrolls until it is visible. Return one
+ * if the selection has changed. */
+uint8_t list_select(uint8_t i, uint8_t n, uint16_t row, uint8_t show);
+/** The first visible row becomes pos, or the nearest one possible. */
+void list_scroll(uint8_t i, uint8_t n, int32_t pos);
+void list_forget(uint8_t i, uint8_t n, uint16_t from);
+/** Rows in block: length byte and characters. */
+uint8_t list_rows(uint8_t i, uint8_t n, uint16_t first, uint8_t rows, uint16_t length);
+/** The next request for rows of window i. Return zero if there is none. The
+ * request counts as sent only after list_asked. */
+uint8_t list_need(uint8_t i, uint8_t *id, uint16_t *first);
+void list_asked(void);
+
+/** Parts of a list under the pointer. */
+enum { LIST_NOTHING, LIST_ROW, LIST_UP, LIST_DOWN, LIST_ABOVE, LIST_BELOW, LIST_THUMB };
+struct list_hit {
+    uint8_t part,whole;
+    uint16_t row;   /* of LIST_ROW */
+    uint16_t pos,count,selected;
+    int grab;       /* pointer below the top of the thumb */
+};
+void list_hit(uint8_t i, uint8_t n, int x, int y, struct list_hit *h);
+/** Show the thumb elsewhere while it is dragged. Return its position. */
+uint16_t list_drag(uint8_t i, uint8_t n, int top);
+
+/* --- check.c -------------------------------------------------------------- */
+
+/** One copy of what a program has sent, so it cannot change any more. */
+extern uint8_t block[KV_BLOCK_BYTES];
+extern uint16_t result_value;
+uint8_t check_widgets(uint8_t i, uint16_t length, uint8_t count);
+uint8_t check_update(uint8_t i, const struct kv_packet *p);
+uint8_t check_text(uint8_t i, uint8_t id, uint16_t length);
+uint8_t check_rows(uint8_t i, uint8_t id, uint8_t rows, uint16_t first, uint16_t length);
+/** Take over the block that check_widgets has accepted. */
+uint8_t widgets_set(uint8_t i, uint16_t length, uint8_t count);
+
+/* --- input.c -------------------------------------------------------------- */
+
+/** Ticks until the held button acts again, or KOS_FOREVER. */
+extern uint16_t input_delay;
+extern uint8_t input_held;
+void input_press(uint8_t i, const struct ui_event *e);
+void input_drag(const struct ui_event *e);
+void input_repeat(void);
+void input_wheel(uint8_t i, const struct ui_event *e);
+void input_key(uint8_t i, int key);
+/** The window has new widgets or is gone. */
+void input_drop(uint8_t i);
+
+/* --- clients.c ------------------------------------------------------------ */
+
+/** Handle all noted work once. No menu, drag or panel may be open. */
+void clients_turn(void);
+/** Note the event of a widget for the program. */
+void client_note(uint8_t i, uint8_t op, uint8_t id, uint8_t reason, uint16_t a, uint16_t b);
+/** Forget the notes of a window. */
+void client_forget(uint8_t i);
+
+/* --- launch.c ------------------------------------------------------------- */
+
+#define PROGRAMS 16u
+enum { ABOUT=1, QUIT, NEXT, CLOSE, BACK, REFRESH, START };
+enum { LAUNCH=300 };
+extern struct ui_heading menus[3];
+/** Programs of the menu. */
+void launch_scan(void);
+/** Enable what is possible. */
+void launch_options(void);
+/** Start the chosen program. Return LAUNCH if it needs the screen, else
+ * zero. alert says why it could not start. */
+int launch(uint8_t n);
+/** Run the frozen program on the whole screen. */
+void launch_run(void);
+void launch_collect(void);
+/** Text for the next panel, empty if there is none. */
+extern char alert[64];
+/** Show a panel with alert, or about KView. Restore what it covered. */
+extern const struct ui_rect panel_button;
+int panel(uint8_t restore);
+#endif

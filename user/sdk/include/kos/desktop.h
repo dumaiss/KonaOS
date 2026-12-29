@@ -83,10 +83,18 @@ _Static_assert(KV_TEXT == KV_EVENTS + 16u + KV_EVENT_PLACES * 16u, "event ring")
 #define KV_SET_TITLE 0x11u     /* id, offset in the client slot or zero */
 #define KV_SHOW 0x12u          /* id */
 #define KV_CLOSE 0x13u         /* id */
-#define KV_RESULT 0x80u        /* id, original operation b[2], status b[3] */
+#define KV_SET_WIDGETS 0x20u   /* window, offset, length, records b[6] */
+#define KV_UPDATE 0x21u        /* window, id b[2], what b[3], state, count, pos, flags b[10] */
+#define KV_SET_TEXT 0x22u      /* window, id b[2], offset, length */
+#define KV_ROWS_COMMAND 0x24u  /* window, id b[2], rows b[3], first, offset, length */
+#define KV_RESULT 0x80u        /* id, original operation b[2], status b[3], value */
 #define KV_CLOSE_REQUEST 0x81u /* id */
 #define KV_MOVED 0x82u         /* id, x, y */
 #define KV_FOCUS 0x83u         /* id, active b[2] */
+#define KV_WIDGET 0x90u        /* window, id b[2], reason b[3], value, second value */
+#define KV_KEY 0x91u           /* window, id b[2], keys b[3], up to four keys */
+#define KV_NEED_ROWS 0x92u     /* window, id b[2], rows b[3], first */
+#define KV_INPUT_LOST 0x95u    /* window */
 
 /** Status of a window command. */
 #define KV_OK 0
@@ -94,12 +102,77 @@ _Static_assert(KV_TEXT == KV_EVENTS + 16u + KV_EVENT_PLACES * 16u, "event ring")
 #define KV_UNKNOWN 2   /* no such window */
 #define KV_DUPLICATE 3 /* the number is in use */
 #define KV_NO_ROOM 4   /* this program, or the desktop, has no more room */
+#define KV_UNSUPPORTED 5 /* this desktop does not know the operation or widget */
 
 #define KV_WINDOWS_EACH 4u
 #define KV_WINDOWS_ALL 8u
 #define KV_TITLE_MAX 63u
 #define KV_MIN_WIDTH 80u
 #define KV_MIN_HEIGHT 32u
+
+/* --- Widgets --------------------------------------------------------- */
+
+/** One widget. A block for kv_widgets is up to KV_WIDGETS_EACH records, then
+ * their texts. text counts from the first byte after the records, which is
+ * unused so that zero means none. Texts are CP850, end with a zero byte and
+ * stand in the order of their records. */
+struct kv_widget {
+	uint8_t id;     /* 1 to 255 and unique, or 0 for one that never changes */
+	uint8_t kind;   /* KV_PANEL ... */
+	uint8_t parent; /* index of an earlier record, KV_ROOT for the window */
+	uint8_t flags;  /* KV_VISIBLE ... */
+	int16_t x, y, w, h; /* inside the parent, x and w even, see KV_RIGHT */
+	uint16_t state, text, count, pos;
+};
+#define KV_WIDGETS_EACH 40u
+#define KV_BLOCK_BYTES (KV_SLOT_BYTES - KV_TEXT) /* 800 */
+#define KV_ROOT 0xFFu
+
+/** Places that follow the size of the window. x = KV_RIGHT(72) begins 72
+ * pixels before the right edge of the parent, w = KV_RIGHT(0) reaches it.
+ * KV_BOTTOM does the same for y and h. */
+#define KV_RIGHT(n) (-(int16_t)(n))
+#define KV_BOTTOM(n) (-(int16_t)(n))
+
+/** kind, and the use of state, count and pos. */
+#define KV_PANEL 0u  /* colours; KV_GAUGE with maximum and value */
+#define KV_LABEL 1u  /* colours and alignment; greatest length or 0; - */
+#define KV_BUTTON 3u /* -; greatest length or 0; - */
+#define KV_LIST 8u   /* selected row or KV_NO_ROW; rows; first visible row */
+
+#define KV_VISIBLE 0x01u
+#define KV_ENABLED 0x02u
+#define KV_FOCUSED 0x04u
+#define KV_DEFAULT 0x08u
+#define KV_BORDER 0x20u
+#define KV_SMALL 0x40u
+#define KV_ACCENT 0x80u
+
+#define KV_GAUGE 1u     /* state of a panel */
+#define KV_CENTRE 1u    /* state of a label */
+#define KV_ALIGN_RIGHT 2u
+#define KV_NO_ROW 0xFFFFu
+/** Colours for state. Both zero means black on white. 0 to 3 are black, dark
+ * and light grey, white. 4 is red, 5 blue, for a light ground. 6 is light
+ * blue, 7 light orange, for a dark ground. */
+#define KV_COLOURS(text, ground) ((uint16_t)(((text) << 4 | (ground)) << 8))
+
+/** what: the fields that KV_UPDATE changes. */
+#define KV_STATE 0x01u
+#define KV_COUNT 0x02u
+#define KV_POS 0x04u
+#define KV_FLAGS 0x08u
+#define KV_FORGET 0x10u /* all rows of a list have new contents */
+
+/** Reasons of KV_WIDGET. */
+#define KV_PRESSED 1u /* a button */
+#define KV_CHANGED 2u /* value is the new selected row */
+#define KV_OPENED 3u  /* value is the row: double click or Enter */
+#define KV_RIGHT_CLICK 8u /* second value is the row */
+
+#if defined(__SDCC)
+_Static_assert(sizeof(struct kv_widget) == 20u, "widget record");
+#endif
 
 /* --- Connection ------------------------------------------------------ */
 
@@ -161,5 +234,23 @@ int kv_title(uint16_t id, const char *title);
 int kv_show(uint16_t id);
 /** Destroy a window. This is also the answer that accepts KV_CLOSE_REQUEST. */
 int kv_close(uint16_t id);
+
+/** The value of the last RESULT: for KV_BAD, KV_NO_ROOM and KV_UNSUPPORTED
+ * from kv_widgets the index of the record that was refused. */
+extern uint16_t kv_value;
+
+/** Replace all widgets of a window by a block of records and texts, at most
+ * KV_BLOCK_BYTES. The desktop keeps its own copy. Nothing changes if any
+ * part is refused. Zero records remove all. */
+int kv_widgets(uint16_t window, const void *block, uint16_t length, uint8_t records);
+/** Change the fields named in what. The others of value are ignored. */
+int kv_update(uint16_t window, uint8_t id, uint8_t what, const struct kv_widget *value);
+/** Replace a text, at most as long as the count of its record. */
+int kv_text(uint16_t window, uint8_t id, const char *text);
+/** Hand over rows of a list, usually after KV_NEED_ROWS. Each row is a byte
+ * with its length, at most 128, then its characters. Send more than
+ * KV_BLOCK_BYTES in several calls. */
+int kv_rows(uint16_t window, uint8_t id, uint16_t first, uint8_t rows,
+	    const void *bytes, uint16_t length);
 
 #endif

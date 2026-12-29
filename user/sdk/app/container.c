@@ -57,6 +57,7 @@ static int check(kres_container *c, struct app_extent *extent)
 	if (rc != 1) return -KRES_E_BAD;
 	rc = app_preview_check(kres_shared);
 	if (rc < 0) return rc;
+	extent->type = kres_shared[APP_INFO_TYPE];
 	rc = required(c, "EXEC.Z80", 8u, &entry);
 	if (rc < 0) return rc;
 	start = kres_get32(entry + KRES_ENT_START);

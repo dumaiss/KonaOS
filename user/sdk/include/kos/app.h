@@ -6,6 +6,14 @@
 
 #define APP_INFO_SIZE 512u
 #define APP_INFO_RECORD 1u
+/** How the program wants to run on the desktop. Zero, the value of all older
+ * APPs, and any type that the desktop does not support run full screen. */
+#define APP_INFO_TYPE 5u
+#define APP_KVIEW 1u     /* windows on the desktop */
+#define APP_TUI 2u       /* text screen */
+#define APP_CLI 3u       /* command line */
+#define APP_NULL 4u      /* no display at all, beside the desktop */
+#define APP_EXCLUSIVE 5u /* alone on the machine, the others stand still */
 #define APP_INFO_NAME 8u
 #define APP_INFO_NAME_BYTES 32u
 #define APP_INFO_VERSION 40u
@@ -23,6 +31,7 @@
 struct app_extent {
 	uint32_t base;
 	uint32_t length;
+	uint8_t type; /* APP_KVIEW ... or zero, set by app_resolve */
 };
 
 /**

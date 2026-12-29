@@ -19,7 +19,7 @@ int app_preview_check(const uint8_t *record)
 
 	if (!record || record[0] != 'K' || record[1] != 'A' ||
 	    record[2] != 'P' || record[3] != 'P' || record[4] != 1u ||
-	    record[5] || record[6] || record[7]) return -KRES_E_BAD;
+	    record[5] > APP_EXCLUSIVE || record[6] || record[7]) return -KRES_E_BAD;
 	for (i = 216u; i < APP_ICON_SMALL; ++i) {
 		if (record[i]) return -KRES_E_BAD;
 	}

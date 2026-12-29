@@ -10,6 +10,9 @@ import tempfile
 from exepack import ExeError, validate_image
 
 
+TYPES = ("none", "kview", "tui", "cli", "null", "exclusive")
+
+
 def field(text, width):
     """Encode a printable, zero-padded CP850 field, including full widths."""
     encoded = text.encode("cp850")
@@ -41,7 +44,7 @@ def make_app(args):
         raise ValueError("write the APP outside its resources directory")
     native = args.executable.read_bytes()
     validate_image(native)
-    preview = (b"KAPP\x01\0\0\0" + field(args.name, 32) + field(args.version, 16) +
+    preview = (b"KAPP\x01" + bytes([TYPES.index(args.type), 0, 0]) + field(args.name, 32) + field(args.version, 16) +
                field(args.author, 32) + field(args.description, 128) +
                bytes(10) + icons(args.icons))
     with tempfile.TemporaryDirectory(prefix=".apppack-", dir=output.parent) as staging:
@@ -60,6 +63,8 @@ def main():
     parser.add_argument("executable", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--name", required=True)
+    parser.add_argument("--type", choices=TYPES, default="none",
+                        help="how the program runs on the desktop")
     parser.add_argument("--version", default="")
     parser.add_argument("--author", default="")
     parser.add_argument("--description", default="")

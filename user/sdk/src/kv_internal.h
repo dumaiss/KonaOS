@@ -37,4 +37,6 @@ int kv_sleep(uint8_t mask, uint16_t ticks);
 /** Move arrived events into the kept queue. When it is full look past the
  * rest. Copy the reply for request into reply and return one if it came. */
 int kv_drain(uint16_t request, struct kv_packet *reply);
+/** Send a command about window id and return the desktop's status. */
+int kv_command(struct kv_packet *packet, uint8_t op, uint8_t length, uint16_t id);
 #endif

@@ -89,6 +89,8 @@ uint8_t track_event(const struct ui_event *e);
 #define DO_FILES 0xf00bu
 #define DO_WINDOW 0xf010u   /* and its index */
 #define DO_START 0xf020u    /* the shell, then the programs */
+#define DO_STOPS 0xf040u
+#define DO_STOP 0xf041u     /* and its place in started */
 #define MENU_PASS 0u
 #define MENU_CONSUMED 0xffffu
 /** Draw the bar. No menu is open afterwards. */
@@ -103,8 +105,9 @@ uint8_t menu_open(void);
 uint16_t menu_event(const struct ui_event *e);
 /** Ignore the mouse until all buttons are up. */
 extern uint8_t menu_suppress;
-/** Show alert, or what this is. */
+/** Show alert, what this is, or the question before Stop. */
 void panel(void);
+enum { PANEL_GONE, PANEL_STAYS, PANEL_STOP };
 uint8_t panel_event(const struct ui_event *e);
 
 /* --- pages.c: the private page of a window ----------------------------- */
@@ -343,7 +346,20 @@ void browser_open(uint8_t n);
 /** The folder that it still has to be told about, or an empty text. */
 extern char folder[KOS_PATH_MAX];
 extern uint8_t folder_due;
-extern struct kos_pid browser;
+/** Programs that KView started and must collect. The file browser has the
+ * last place, so that all others stay for programs. A free place has no
+ * name. Any process slot is possible, also zero after an earlier desktop. */
+#define BESIDE 8u
+struct started {
+    struct kos_pid id;
+    char name[16];
+};
+extern struct started started[BESIDE+1];
+#define browser started[BESIDE].id
+/** Place plus one of the program that the panel asks about, or zero. */
+extern uint8_t stopping;
+/** End it and all programs that it started, without asking them. */
+void launch_stop(void);
 /** Run the frozen program on the whole screen. */
 void launch_run(void);
 void launch_collect(void);

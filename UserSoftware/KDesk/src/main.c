@@ -1,16 +1,13 @@
-/** The desktop: its session on the screen and its one loop. */
+/** The one loop of the desktop. */
 #include "act.h"
 #include "kos/keyboard.h"
-#include "kos/timer.h"
-#include "kos/kres_konaos.h"
-#include "zones.h"
 
-int timer;
 uint8_t work;
-static struct mouse state;
+struct mouse state;
 struct ui_event e;
 uint8_t about;
-static uint8_t stirred,held; /* the mouse did something during long work */
+uint8_t held;
+static uint8_t stirred; /* the mouse did something during long work */
 
 /** Called from long drawing. Clicks stay in state until the next poll. */
 void follow(void)
@@ -77,26 +74,6 @@ int desk_wait(int keys, uint8_t busy)
     }
 }
 
-/** After another program had the screen: drop its last keys and wait until
- * the mouse is released. */
-static int settle(int keys, uint8_t *wait_up)
-{
-    struct mouse_report last;
-    uint8_t left=160;
-    int rc;
-    while (left--) {
-        rc=keyboard_getc(keys);
-        if (rc==-KOS_EAGAIN) break;
-        if (rc<0) return rc;
-    }
-    rc=mouse_read(state.handle,&last);
-    if (rc<0) return rc;
-    state.present=(last.flags & MOUSE_PRESENT)!=0;
-    state.buttons=held=last.buttons;
-    *wait_up=!state.present || state.buttons;
-    return 0;
-}
-
 /**
  * Implementation walkthrough:
  * 1. Build the whole picture before the display is switched on.
@@ -105,7 +82,7 @@ static int settle(int keys, uint8_t *wait_up)
  * 3. One owner for each event: panel, title, held widget, menu, then the
  *    shortcuts of the desktop and the window in front.
  */
-static int session(int keys, uint8_t resume)
+int session(int keys, uint8_t resume)
 {
     uint8_t wait_up=0,shown=0;
     uint16_t cmd;
@@ -114,7 +91,7 @@ static int session(int keys, uint8_t resume)
     ui_keys_begin(keys);
     desk.clicked=0;
     desk.tracking=desk.outline=0;
-    input_held=stirred=about=0;
+    input_held=stirred=about=stopping=0;
     e.x=state.x;
     e.y=state.y;
     input_delay=KOS_FOREVER;
@@ -132,7 +109,7 @@ static int session(int keys, uint8_t resume)
     if (!rc) rc=gfx_display_enable(1);
     browser_start();
     while (!rc) {
-        if ((alert[0] || about) && !shown && !menu_open() && !desk.tracking) {
+        if ((alert[0] || about || stopping) && !shown && !menu_open() && !desk.tracking) {
             panel();
             about=0;
             shown=1;
@@ -175,7 +152,9 @@ static int session(int keys, uint8_t resume)
         }
         /* Phase 3. */
         if (shown) {
-            if (panel_event(&e)) shown=0;
+            shown=panel_event(&e);
+            if (shown==PANEL_STOP) launch_stop();
+            if (shown!=PANEL_STAYS) shown=stopping=0;
             continue;
         }
         if (desk.tracking) {
@@ -204,48 +183,5 @@ static int session(int keys, uint8_t resume)
             else if (e.key==KEY_ESC) break;
         } else if (e.present && (e.pressed || e.wheel)) rc=pointer();
     }
-    return rc;
-}
-
-/** Give the screen away and take it back, until the user leaves. */
-static int sessions(int keys, int mouse)
-{
-    uint8_t resume=0;
-    int rc;
-    for (;;) {
-        rc=gfx_open();
-        if (rc) return rc;
-        rc=session(keys,resume);
-        (void)gfx_pointer_hide();
-        gfx_close();
-        if (rc!=LAUNCH) return rc;
-        /* The child needs the pointer. The next wait claims it again. */
-        rc=mouse_notify(mouse,0);
-        if (rc<0) return rc;
-        link_away(1);
-        launch_run();
-        link_away(0);
-        resume=1;
-    }
-}
-
-int main(void)
-{
-    int keyboard=keyboard_open(),mouse,rc;
-    if (keyboard<0) return keyboard;
-    mouse=mouse_open();
-    if (mouse<0) {
-        (void)keyboard_close(keyboard);
-        return mouse;
-    }
-    kres_install(&kres_io_konaos_read,0);
-    mouse_init(&state,mouse,UI_WIDTH,UI_HEIGHT);
-    /* Another desktop may own the page. Then this one has no programs. */
-    (void)link_open(ZONE_PAGE,UI_WIDTH,UI_HEIGHT);
-    timer=timer_open();
-    rc=timer<0 ? timer : sessions(keyboard,mouse);
-    if (timer>=0) (void)unbind((unsigned char)timer);
-    (void)unbind((unsigned char)mouse);
-    (void)keyboard_close(keyboard);
     return rc;
 }

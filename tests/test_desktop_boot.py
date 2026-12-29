@@ -44,7 +44,9 @@ class TestDesktopBoot(unittest.TestCase):
     def reach(self, z, program, symbol, reads=None):
         """Match both the working mapping and the linked instruction bytes."""
         directory = LOCAL / ("kview/user" if program == "kview" else "user")
-        at = read_symbols(directory / program / (program + ".map"))["_" + symbol]
+        names = read_symbols(directory / program / (program + ".map"))
+        # The start of KView lies in an overlay. Its resident entry does not.
+        at = names.get("__vn_" + symbol) or names["_" + symbol]
         exe = (LOCAL / "modules" / (program + ".exe")).read_bytes()
         off = int.from_bytes(exe[24:28], "little") + at - 0x100
         code = exe[off:off + 8]

@@ -25,6 +25,12 @@
 struct queue { uint8_t head, tail; };
 static struct queue queues[QUEUE_COUNT];
 static uint8_t turns, exclusive, live;
+/* The root has ended while others live. They have until leave_at to save,
+ * then all are ended as KILL does it. No program starts meanwhile. */
+#define LEAVE_TICKS 781u /* 5 s */
+enum { STAYING, SAVING, ENDING };
+static uint8_t leaving;
+static uint16_t leave_at;
 /* Latched reasons and the selection of a sleeping WAIT_MASK, by slot.
  * INPUT is a level and never latched. Publication clears both. Global
  * only for the map. */
@@ -84,11 +90,17 @@ static uint8_t take(uint8_t pid, uint8_t mask, uint8_t input)
 	return bits | (input & mask);
 }
 
-/** Ticks left of an active limit, zero once it has passed. */
+/** Ticks left until a process_clock value, zero once it has passed. */
+static uint16_t until(uint16_t when)
+{
+	uint16_t left = when - process_clock;
+	return left > KOS_TICKS_MAX ? 0 : left;
+}
+
+/** Ticks left of an active limit. */
 static uint16_t remaining(uint8_t pid)
 {
-	uint16_t left = ev_deadline[pid] - process_clock;
-	return left > KOS_TICKS_MAX ? 0 : left;
+	return until(ev_deadline[pid]);
 }
 
 /** Complete a sleeping WAIT_MASK in its saved HL before it becomes ready.
@@ -245,6 +257,13 @@ static void input_tick(uint8_t hints)
 		if (input_delay < limit) limit = input_delay;
 		routes |= INPUT_RETRY;
 	}
+	/* The end of the saving time needs the tick, even if every program
+	 * sleeps or a single one is busy. */
+	if (leaving == SAVING) {
+		uint16_t left = until(leave_at);
+		if (left < limit) limit = left;
+		routes |= INPUT_RETRY;
+	}
 	/* A due repair can precede turn expiry. Keep CTC2 checking for
 	 * selection even if there is no other waiting or ready process. */
 	if (input_work) routes |= INPUT_RETRY;
@@ -314,7 +333,9 @@ static int publish(const struct process_child *child)
 		for (i = 0; i < QUEUE_COUNT; ++i) queues[i].head = queues[i].tail = NONE;
 		exclusive = NONE;
 		live = turns = 0;
+		leaving = STAYING;
 	} else {
+		if (leaving) return -KOS_EBUSY;
 		if ((flags & KOS_START_EXCLUSIVE) && exclusive != NONE) return -KOS_EBUSY;
 		p->parent_gen = CURRENT.generation;
 		p->level = CURRENT.level;
@@ -391,10 +412,26 @@ static uint8_t below(uint8_t pid, uint8_t top)
 }
 
 /**
- * Mark a process and all its living descendants. Each one retires itself
- * through the return trap at its next turn, see choose(). Nothing is
- * released here. The caller may be a member.
- *
+ * Mark a process and its living descendants, or with NONE every process.
+ * Each one retires itself through the return trap at its next turn, see
+ * choose(). Nothing is released here. The caller may be a member.
+ */
+static void mark(uint8_t top)
+{
+	uint8_t i;
+	for (i = 0; i < PROCESS_TABLE_SIZE; ++i) {
+		struct process *p = &PROCESS(i);
+		if (p->state == PROCESS_FREE || p->state == PROCESS_DONE ||
+		    p->state == PROCESS_HELD || (top != NONE && !below(i, top))) continue;
+		p->flags |= PROCESS_FLAG_KILLED;
+		if (p->state == PROCESS_WAITING) wake(i);
+	}
+	/* A running member must not return to its program. */
+	if (process_running_pid != NONE && (CURRENT.flags & PROCESS_FLAG_KILLED))
+		process_forced = 1;
+}
+
+/**
  * The leader of the active exclusive chain must outlive its blocked
  * descendants, so refuse a request that touches the chain. The root and a
  * never-admitted process are refused also. A held descendant is discarded
@@ -403,19 +440,10 @@ static uint8_t below(uint8_t pid, uint8_t top)
 static int kill_family(uint8_t top)
 {
 	struct process *p = &PROCESS(top);
-	uint8_t i;
 	if (p->state == PROCESS_HELD) return -KOS_EHELD;
 	if (p->flags & PROCESS_FLAG_KERNEL_PARENT) return -KOS_ENOTSUP;
 	if (exclusive != NONE && (eligible(p) || below(exclusive, top))) return -KOS_EBUSY;
-	for (i = 0; i < PROCESS_TABLE_SIZE; ++i) {
-		p = &PROCESS(i);
-		if (p->state == PROCESS_FREE || p->state == PROCESS_DONE ||
-		    p->state == PROCESS_HELD || !below(i, top)) continue;
-		p->flags |= PROCESS_FLAG_KILLED;
-		if (p->state == PROCESS_WAITING) wake(i);
-	}
-	/* A member that asked must not return to its program. */
-	if (CURRENT.flags & PROCESS_FLAG_KILLED) process_forced = 1;
+	mark(top);
 	return 0;
 }
 
@@ -462,6 +490,16 @@ static int finish(uint8_t pid)
 	if (p->flags & PROCESS_FLAG_KERNEL_PARENT) {
 		process_last_status = p->status;
 		process_last_load_failed = p->load_failed;
+		/* The next root starts after the last program has ended. No
+		 * exclusive chain is active: a root blocks while it runs. */
+		if (live) {
+			uint8_t token = irq_arch_lock();
+			leaving = SAVING;
+			leave_at = process_clock + LEAVE_TICKS;
+			if (!process_input) process_age = 0;
+			input_tick(0);
+			irq_arch_unlock(token);
+		}
 	}
 	/* Phase 3: caller saves precede any child execution. Patch the saved
 	 * result before callback delivery or direct restoration. */
@@ -799,7 +837,13 @@ int kos_process_service(uint8_t selector, uint16_t argument)
 	char *origin;
 	switch (selector) {
 	case KOS_SERVICE_CHOOSE: return choose();
-	case KOS_SERVICE_INPUT: input_tick(pid); return 0;
+	case KOS_SERVICE_INPUT:
+		if (leaving == SAVING && !until(leave_at)) {
+			leaving = ENDING;
+			mark(NONE);
+		}
+		input_tick(pid);
+		return 0;
 	case KOS_SERVICE_PUBLISH: return publish((const struct process_child *)argument);
 	case KOS_SERVICE_FINISH: return finish(pid);
 	case KOS_SYSCALL_WAIT: return wait_request(argument);

@@ -317,6 +317,8 @@ KILL marks a process and every living process below it, and wakes those that sle
 
 The parent collects the ordinary status 137 (`KOS_STATUS_KILLED`). Each member retires in its own turn, in any order. Orphans of an earlier exit are not below the target and survive. KILL refuses the root, a held process, and any request that touches the active exclusive chain, whose leader must outlive its blocked descendants. A program that hangs with interrupts disabled, an exclusive program or a stuck driver still needs a reset.
 
+When the root itself ends while other processes live, FINISH notes a deadline 781 ticks (5 s) ahead. PUBLISH refuses every new child from then on. The deadline takes part in the input tick like a WAIT limit, so it is found while all processes sleep and also while a single busy one runs. It then marks every process the same way, and the boot launcher continues after the last one. A new root clears the state.
+
 ## 6. Crossing into the nucleus
 
 SDCC's C calling convention governs a call between linked functions. The ABI governs a call from any compatible program into a separately built nucleus. An SDK wrapper can change its C implementation while continuing to load the same registers or marshal the same argument record. The distinction also lets an assembly program call the system directly.

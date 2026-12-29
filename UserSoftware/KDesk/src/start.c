@@ -1,0 +1,72 @@
+/** Start and end of the desktop, and giving the screen away. None of this runs
+ * often, so it is not resident. */
+#include "act.h"
+#include "kos/keyboard.h"
+#include "kos/timer.h"
+#include "kos/kres_konaos.h"
+#include "zones.h"
+
+int timer;
+
+/** After another program had the screen: drop its last keys and wait until
+ * the mouse is released. */
+int settle(int keys, uint8_t *wait_up)
+{
+    struct mouse_report last;
+    uint8_t left=160;
+    int rc;
+    while (left--) {
+        rc=keyboard_getc(keys);
+        if (rc==-KOS_EAGAIN) break;
+        if (rc<0) return rc;
+    }
+    rc=mouse_read(state.handle,&last);
+    if (rc<0) return rc;
+    state.present=(last.flags & MOUSE_PRESENT)!=0;
+    state.buttons=held=last.buttons;
+    *wait_up=!state.present || state.buttons;
+    return 0;
+}
+
+/** Give the screen away and take it back, until the user leaves. */
+static int sessions(int keys, int mouse)
+{
+    uint8_t resume=0;
+    int rc;
+    for (;;) {
+        rc=gfx_open();
+        if (rc) return rc;
+        rc=session(keys,resume);
+        (void)gfx_pointer_hide();
+        gfx_close();
+        if (rc!=LAUNCH) return rc;
+        /* The child needs the pointer. The next wait claims it again. */
+        rc=mouse_notify(mouse,0);
+        if (rc<0) return rc;
+        link_away(1);
+        launch_run();
+        link_away(0);
+        resume=1;
+    }
+}
+
+int main(void)
+{
+    int keyboard=keyboard_open(),mouse,rc;
+    if (keyboard<0) return keyboard;
+    mouse=mouse_open();
+    if (mouse<0) {
+        (void)keyboard_close(keyboard);
+        return mouse;
+    }
+    kres_install(&kres_io_konaos_read,0);
+    mouse_init(&state,mouse,UI_WIDTH,UI_HEIGHT);
+    /* Another desktop may own the page. Then this one has no programs. */
+    (void)link_open(ZONE_PAGE,UI_WIDTH,UI_HEIGHT);
+    timer=timer_open();
+    rc=timer<0 ? timer : sessions(keyboard,mouse);
+    if (timer>=0) (void)unbind((unsigned char)timer);
+    (void)unbind((unsigned char)mouse);
+    (void)keyboard_close(keyboard);
+    return rc;
+}

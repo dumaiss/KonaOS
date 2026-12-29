@@ -43,6 +43,14 @@ class Desktop(unittest.TestCase):
     def data(self, addr, n):
         return bytes(self.z.rd(addr+i) for i in range(n))
 
+    def root(self):
+        """The slot of the desktop: zero after a reset, any other later."""
+        for pid in range(32):
+            row = self.r.process_bytes(self.z, pid, 49, 5)
+            if row[0] and row[2] & 1:
+                return pid
+        return None
+
     def reach(self, label):
         r, z = self.r, self.z
         at = self.symbols["_" + label]
@@ -52,8 +60,8 @@ class Desktop(unittest.TestCase):
 
         def hit(_):
             if (z.mapper.map_enable and z.mapper.dat_bank == 1 and
-                    r.read(z, "_process_running_pid") == 0 and
-                    z.mapper.entries[8] == r.process_bytes(z, 0, 21, 1)[0] and
+                    r.read(z, "_process_running_pid") == self.root() and
+                    z.mapper.entries[8] == r.process_bytes(z, self.root(), 21, 1)[0] and
                     self.data(at, 8) == code):
                 return True
         z.step()

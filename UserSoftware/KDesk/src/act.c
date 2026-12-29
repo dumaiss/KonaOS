@@ -38,6 +38,10 @@ void tracking(void)
 int act(uint16_t command)
 {
     uint8_t i=desk.front;
+    if (command>=DO_STOP) {
+        stopping=command-DO_STOP+1;
+        return 0;
+    }
     if (command>=DO_START) return launch(command-DO_START);
     work|=WORK_EVENTS;
     if (command<KV_COMMANDS_END) {

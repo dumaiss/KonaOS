@@ -6,6 +6,8 @@
 #include "zones.h"
 
 volatile uint8_t go, mute;
+/* Without a desktop: 0 end at once, else work so many ticks first. */
+uint16_t late;
 uint16_t a[8], value;
 char text[80];
 int status;
@@ -21,6 +23,8 @@ static void perform(void)
 	case 's': status = kv_show(a[0]); break;
 	case 'x': status = kv_close(a[0]); break;
 	case 'd': kv_disconnect(); status = 0; break;
+	case 'h': for (;;) ++value; /* hangs, and go stays */
+	case 'z': (void)kos_wait_any(0, KOS_EV_CHILD, KOS_FOREVER, 0); break;
 	case 'k': status = kv_connect(ZONE_PAGE); break;
 	case 'r': /* a raw packet: op, length, then up to six words */
 		p.op = (uint8_t)a[0];
@@ -44,7 +48,13 @@ int main(void)
 		if (mute) rc = kos_wait_any(0, 0, 3u, 0);
 		else {
 			rc = kv_wait(0, 3u);
-			if (rc == -KOS_ESTALE) return 2;
+			if (rc == -KOS_ESTALE) {
+				struct kos_pid id;
+				if (!late) return 2;
+				status = kos_start("/system/files.exe", "", KOS_START_BACKGROUND, 0, 0, &id);
+				(void)kos_wait_any(0, 0, late, 0);
+				return 2;
+			}
 			while (kv_event(log + (events & 31u)) == 1) ++events;
 		}
 	}

@@ -354,7 +354,7 @@ int main(void)
 
 - **EHELD** means that the desktop has given its display away, usually to this very program. End with `KV_RESTART` and KView starts it again beside itself with the same arguments. A program started in a shell inside KView gets the same answer.
 - **Positive results** of the window calls are refusals by KView, such as `KV_NO_ROOM`. Negative ones are errors of the connection.
-- **ESTALE** is reported once when the desktop has ended. Save without asking and end. The next desktop or shell starts only after all programs have ended.
+- **ESTALE** is reported once when the desktop has ended. Save without asking and end. The next desktop or shell starts only after all programs have ended. After five seconds KonaOS ends those that remain, and it refuses new programs until then.
 - Use `kv_wait` instead of `kos_wait_any` while connected. It accepts your own reasons and limits as well.
 - The [notes example](../user/sdk/examples/notes.c) opens two windows and declines the first close request.
 - `kv_widgets` fills a window with widgets: panels, labels, buttons, text fields, lists, tabs, toggles, cycles, scrollbars, matrices, text grids and pictures. The program hands over one block of records and texts, KView keeps a copy, draws it and handles the mouse and keyboard. `kv_update` and `kv_text` change single widgets. For a list KView asks for the visible rows with `KV_NEED_ROWS`, and `kv_rows` delivers them. The [gallery example](../user/sdk/examples/gallery.c) shows all of them.

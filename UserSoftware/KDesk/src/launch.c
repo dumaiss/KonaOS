@@ -19,9 +19,8 @@ static struct {
     uint8_t app,resolved;
     struct app_extent image;
 } job;
-/** Programs that KView started and must collect. Slot zero is never one. */
-static struct kos_pid started[WINDOWS];
-struct kos_pid browser;
+struct started started[BESIDE+1];
+uint8_t stopping;
 char folder[KOS_PATH_MAX];
 uint8_t folder_due,launch_due;
 
@@ -84,14 +83,20 @@ static int beside(void)
 {
     uint8_t i;
     int rc;
-    for (i=0; i<WINDOWS && started[i].slot; ++i) ;
-    if (i==WINDOWS) return -KOS_EMFILE;
+    char *dot;
+    struct started *s=started;
+    for (i=0; i<BESIDE && s->name[0]; ++i) ++s;
+    if (i==BESIDE) return -KOS_EMFILE;
     rc=enter();
     if (rc) return rc;
     rc=job.app ? kos_start_extent(job.path,job.args,job.image.base,job.image.length,
-                                  KOS_START_BACKGROUND,0,0,started+i)
-               : kos_start(job.path,job.args,KOS_START_BACKGROUND,0,0,started+i);
-    if (rc) started[i].slot=0;
+                                  KOS_START_BACKGROUND,0,0,&s->id)
+               : kos_start(job.path,job.args,KOS_START_BACKGROUND,0,0,&s->id);
+    if (!rc) {
+        (void)strlcpy(s->name,job.name,sizeof s->name);
+        dot=strrchr(s->name+1,'.');
+        if (dot) *dot=0;
+    }
     (void)chdir(job.cwd);
     return rc;
 }
@@ -145,13 +150,17 @@ uint8_t launch_request(uint16_t length)
     return KV_OK;
 }
 
-/** It has a place of its own, so that all others stay for programs. */
 void browser_start(void)
 {
     uint16_t status;
-    if (browser.slot && kos_alive(&browser)==1) return;
-    if (browser.slot) (void)kos_wait(&browser,1,&status);
-    if (kos_start(BROWSER,"",KOS_START_BACKGROUND,0,0,&browser)) browser.slot=0;
+    char *name=started[BESIDE].name;
+    if (*name) {
+        if (kos_alive(&browser)==1) return;
+        (void)kos_wait(&browser,1,&status);
+        *name=0;
+    }
+    if (!kos_start(BROWSER,"",KOS_START_BACKGROUND,0,0,&browser))
+        (void)strlcpy(name,"Files",sizeof started->name);
 }
 
 void browser_open(uint8_t n)
@@ -192,13 +201,21 @@ void launch_collect(void)
     uint8_t i;
     uint16_t status;
     int rc;
-    for (i=0; i<WINDOWS; ++i) {
-        if (!started[i].slot) continue;
-        rc=kos_wait(started+i,1,&status);
-        if (rc!=-KOS_EAGAIN && rc!=-KOS_EHELD) started[i].slot=0;
+    for (i=0; i<=BESIDE; ++i) {
+        if (!started[i].name[0]) continue;
+        rc=kos_wait(&started[i].id,1,&status);
+        if (rc!=-KOS_EAGAIN && rc!=-KOS_EHELD) started[i].name[0]=0;
     }
-    if (browser.slot) {
-        rc=kos_wait(&browser,1,&status);
-        if (rc!=-KOS_EAGAIN && rc!=-KOS_EHELD) browser.slot=0;
-    }
+}
+
+/** Its windows go when the desktop learns of the end. */
+void launch_stop(void)
+{
+    struct started *s=started+stopping-1;
+    int rc;
+    stopping=0;
+    rc=kos_kill(&s->id);
+    if (!rc || rc==-KOS_ESTALE) return;
+    job.name=s->name;
+    complain(rc);
 }

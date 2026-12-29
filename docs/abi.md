@@ -345,7 +345,7 @@ Diagnostic public constants and monitor guards do not all describe the implement
 
 ### Handling a refusal
 
-START reports EINVAL for malformed blocks, tails and images, EBOARD for a mismatched board, ENOENT for an absent source and ENOSPC for exhausted backing. A conflicting exclusive launch or channel loan reports EBUSY. Check carry before interpreting a WAIT result. A malformed EXIT block terminates its caller with EFAULT.
+START reports EINVAL for malformed blocks, tails and images, EBOARD for a mismatched board, ENOENT for an absent source and ENOSPC for exhausted backing. A conflicting exclusive launch or channel loan reports EBUSY. So does every START after the root program has ended. Check carry before interpreting a WAIT result. A malformed EXIT block terminates its caller with EFAULT.
 
 For a channel call, check carry before the reply. A stale handle, a buffer outside `0100h–DFFFh` or in a closed zone, a zero or oversized length, a buffer word without a direction or with the forward bit set refuse with carry and EINVAL before dispatch; an absent endpoint, a busy non-reentrant endpoint or a full call depth refuse with ENODEV, EBUSY or ENOSPC. A buffer the operation cannot use (the wrong direction or too short) and a provider I/O error surface as a negative HL. Check the result before consuming reply words or assuming the provider filled an OUT buffer.
 

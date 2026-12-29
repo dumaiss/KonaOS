@@ -208,7 +208,7 @@ static uint8_t field(uint8_t n, uint8_t i, const struct kv_packet *p)
 
 static uint8_t is_browser(uint8_t n)
 {
-    return browser.slot && client[n].id.slot==browser.slot &&
+    return client[n].id.slot==browser.slot &&
            client[n].id.generation==browser.generation;
 }
 

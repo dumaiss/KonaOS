@@ -68,9 +68,9 @@ class Clients(unittest.TestCase):
         return pid
 
     def kview(self, name, size):
-        """KView keeps its page table in slot zero like every program."""
+        """KView keeps its page table in its slot like every program."""
         a = self.d.symbols["_" + name]
-        at = (self.r.process_bytes(self.z, 0, 21 + (a >> 13), 1)[0] << 13) | (a & 0x1fff)
+        at = (self.r.process_bytes(self.z, self.d.root() or 0, 21 + (a >> 13), 1)[0] << 13) | (a & 0x1fff)
         return bytes(self.z.phys[at:at+size])
 
     def used(self):

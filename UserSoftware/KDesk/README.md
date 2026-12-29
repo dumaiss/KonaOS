@@ -4,12 +4,14 @@ The desktop of the local image, `/system/kview.exe`. It has the screen, keyboard
 
 - A click on the card or the chip shows its folder in the file browser. If the browser has ended, KView starts it again.
 - The cup menu opens the file browser and ZShell, and under **Applications** up to 16 programs from `/fs/apps`. An APP of type `kview` runs beside the desktop, others get the whole screen.
+- **Stop a program** in the cup menu lists every program that KView has started, also those without a window. Stop ends it without asking it, with all programs that it started itself. Unsaved work is lost, so KView asks first. Close (**Ctrl+W**) is the polite way. Programs started in ZShell are not in the list, use `kill` there.
 - **F10** opens the menu, **F6** goes to the next window, **Ctrl+W** asks a window to close, **Ctrl+R** maximizes or restores it. The Window menu also minimizes, moves and sizes, and lists all windows. Tab, arrows, Enter and the space bar belong to the widgets, all other keys to the program in front.
-- Escape leaves the desktop, but only when no window is open.
+- Escape leaves the desktop, but only when no window is open. Programs that still run have five seconds to end, then KonaOS stops them.
 
 | File | |
 |---|---|
-| `main.c`, `act.c` | the loop, sessions on the screen, commands |
+| `main.c`, `act.c` | the loop, commands |
+| `start.c` | start and end, giving the screen away |
 | `menu.c` | menu bar, menus, the panel |
 | `windows.c` | order of the windows, moving and sizing |
 | `clients.c`, `link.c` | commands and events of programs |
@@ -18,4 +20,4 @@ The desktop of the local image, `/system/kview.exe`. It has the screen, keyboard
 | `more.c`, `looks.c`, `cells.c` | looks of fields; tabs, toggles and cycles; bars, matrices, grids and pictures |
 | `input.c`, `use.c` | mouse and keys for widgets |
 | `scene.c`, `draw.c`, `pages.c` | windows, clipped drawing, private pages |
-| `launch.c` | starting programs |
+| `launch.c` | starting and stopping programs |

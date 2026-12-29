@@ -3,11 +3,12 @@
 #include "widgets.h"
 #include "kos/keyboard.h"
 
-/** Cup, menus of the front window, Window. APPS opens beside the cup. */
+/** Cup, menus of the front window, Window. APPS and STOPS open beside the cup. */
 #define HEADS (KV_MENUS_EACH+2u)
 #define CUP 0
 #define APPS HEADS
-#define ITEMS (HEADS+1u) /* of a cycle, not in the bar */
+#define STOPS (HEADS+1u)
+#define ITEMS (HEADS+2u) /* of a cycle, not in the bar */
 struct head {
     int x;
     uint8_t span;
@@ -31,7 +32,23 @@ static uint8_t armed,lit; /* of the panel */
 extern struct ui_event e;
 uint8_t menu_suppress;
 static struct ui_rect box;
-static struct ui_rect under; /* the cup menu below APPS */
+static struct ui_rect under; /* the cup menu below APPS or STOPS */
+/** Their lines in the cup menu, and how far down these are. */
+#define APPS_LINE 1u
+#define STOPS_LINE 5u
+#define APPS_DOWN 10
+#define STOPS_DOWN 45
+
+static uint8_t beside(void)
+{
+    return open_head==APPS || open_head==STOPS;
+}
+
+/** The menu that opens beside a line of the cup menu, or CUP. */
+static uint8_t side_menu(uint8_t i)
+{
+    return open_head!=CUP ? CUP : i==APPS_LINE ? APPS : i==STOPS_LINE ? STOPS : CUP;
+}
 
 uint8_t menu_open(void)
 {
@@ -157,6 +174,33 @@ static uint8_t item_line(uint8_t i)
     return ok;
 }
 
+/** A program that the desktop started, and the first of its windows. */
+static uint8_t stop_line(uint8_t i)
+{
+    uint8_t k,w,n,found=0;
+    for (k=0; k<=BESIDE; ++k) {
+        if (!started[k].name[0]) continue;
+        found=1;
+        if (i--) continue;
+        line(started[k].name,DO_STOP+k,0);
+        n=strlen(it.text);
+        for (w=0; w<WINDOWS; ++w)
+            if (window[w].owner && !memcmp(&client[window[w].owner-1].id,&started[k].id,sizeof started->id)) {
+                if (window[w].title[0]) {
+                    (void)strlcpy(it.text+n,": ",3);
+                    (void)strlcpy(it.text+n+2,window[w].title,sizeof it.text-n-2);
+                }
+                return 1;
+            }
+        (void)strlcpy(it.text+n," (no window)",sizeof it.text-n);
+        return 1;
+    }
+    if (i || found) return 0;
+    line("(no programs)",DO_STOP,0);
+    it.flags=KV_GRAY;
+    return 1;
+}
+
 /** Make line i of a menu in it. Return zero after the last one. */
 static uint8_t entry(uint8_t head, uint8_t i)
 {
@@ -167,11 +211,13 @@ static uint8_t entry(uint8_t head, uint8_t i)
         case 1: line("Applications",DO_APPS,0); break;
         case 3: line("Files",DO_FILES,0); break;
         case 4: line("ZShell",DO_START,0); break;
-        case 5: line("Return to Shell",DO_QUIT,0); break;
+        case 5: line("Stop a program",DO_STOPS,0); break;
+        case 6: line("Return to Shell",DO_QUIT,0); break;
         }
-        return i<6;
+        return i<7;
     }
     if (head==ITEMS) return item_line(i);
+    if (head==STOPS) return stop_line(i);
     if (head==last) return window_line(i);
     if (head!=APPS) return program_line(head-1,i);
     if (i>=programs+2) return 0;
@@ -277,7 +323,7 @@ void bar_update(void)
 
 static void head_invert(void)
 {
-    uint8_t i=open_head==APPS ? CUP : open_head;
+    uint8_t i=beside() ? CUP : open_head;
     invert(heads[i].x,0,heads[i].span,10);
 }
 
@@ -297,7 +343,7 @@ static void draw_line(uint8_t i, int y, uint8_t lit)
     if (it.flags & KV_MARKED) fill(x+6,y+3,4,4,fg);
     text(x+14,y+1,it.text,strlen(it.text),fg,bg,GFX_FONT_6X8);
     n=key_name(name);
-    if (it.command==DO_APPS) {
+    if (it.command==DO_APPS || it.command==DO_STOPS) {
         name[0]=0x10;
         n=1;
     }
@@ -332,7 +378,7 @@ static uint8_t measure(uint8_t head, int *height)
         kind[i]=!it.command ? 0 : it.flags & KV_GRAY ? 2 : 1;
         *height+=kind[i] ? 10 : 5;
         n=key_name(name);
-        if (it.command==DO_APPS) n=1;
+        if (it.command==DO_APPS || it.command==DO_STOPS) n=1;
         n=strlen(it.text)+(n ? n+2 : 0);
         if (n>widest) widest=n;
     }
@@ -340,16 +386,16 @@ static uint8_t measure(uint8_t head, int *height)
     return widest;
 }
 
-/** Save what is below, then draw. APPS starts beside its line. */
+/** Save what is below, then draw. APPS and STOPS start beside their lines. */
 static void popup(uint8_t head)
 {
     uint8_t i;
     int h,w=6*measure(head,&h)+22;
     if (w<100) w=100;
-    if (head==APPS) {
+    if (beside()) {
         under=box;
         box.left=under.right;
-        box.top+=10;
+        box.top+=head==APPS ? APPS_DOWN : STOPS_DOWN;
         if (box.top+h>UI_HEIGHT) box.top=UI_HEIGHT-h;
     } else if (head==ITEMS) {
         /* Below the cycle, above it, or where there is room. here is still
@@ -379,19 +425,20 @@ static void restore(void)
     copy_raw(box.left,256,box.left,box.top,box.right-box.left,box.bottom-box.top);
 }
 
-/** From the applications back to the cup menu. */
-static void leave_apps(void)
+/** From a menu beside it back to the cup menu. */
+static void leave_side(void)
 {
     int h;
+    uint8_t was=open_head;
     restore();
     box=under;
     (void)measure(CUP,&h);
-    row=1; /* its line is still inverted */
+    row=was==APPS ? APPS_LINE : STOPS_LINE; /* it is still inverted */
 }
 
 static void put_away(void)
 {
-    if (open_head==APPS) leave_apps();
+    if (beside()) leave_side();
     if (open_head!=ITEMS) head_invert();
     restore();
     open_head=NONE;
@@ -498,19 +545,21 @@ uint16_t menu_event(const struct ui_event *e)
         if (!menu_open()) popup(CUP);
         else if (key==KEY_ESC || key==KEY_F10) return finish(NONE);
         else if (key=='\r') {
-            if (row!=1 || open_head!=CUP) return row==NONE ? MENU_CONSUMED : finish(row);
-            popup(APPS);
+            i=side_menu(row);
+            if (!i) return row==NONE ? MENU_CONSUMED : finish(row);
+            popup(i);
         }
         else if (open_head==ITEMS && (key==KEY_LEFT || key==KEY_RIGHT)) return MENU_CONSUMED;
         else if (key==KEY_LEFT) {
-            if (open_head==APPS) {
-                leave_apps();
+            if (beside()) {
+                leave_side();
                 return MENU_CONSUMED;
             }
             change(open_head ? open_head-1 : last);
         } else if (key==KEY_RIGHT) {
-            if (row==1 && open_head==CUP) popup(APPS);
-            else change(open_head>=last ? CUP : open_head+1);
+            i=side_menu(row);
+            if (i) popup(i);
+            else change(beside() || open_head>=last ? CUP : open_head+1);
         }
         step(key==KEY_UP);
         return MENU_CONSUMED;
@@ -534,26 +583,27 @@ uint16_t menu_event(const struct ui_event *e)
     if (left) held=MOUSE_LEFT;
     if (i!=NONE) {
         held=down;
-        if (i==CUP && open_head==APPS) leave_apps();
+        if (i==CUP && beside()) leave_side();
         if (i==open_head) choose(NONE);
         else change(i);
         return MENU_CONSUMED;
     }
-    /* The cup menu stays usable beside the applications. */
-    if (open_head==APPS && e->x<box.left && e->y>=under.top && e->y<under.bottom &&
+    /* The cup menu stays usable beside the other one. */
+    if (beside() && e->x<box.left && e->y>=under.top && e->y<under.bottom &&
         e->x>=under.left) {
-        if (e->y>=under.top+11 && e->y<under.top+21) {
+        int at=e->y-under.top-1-(open_head==APPS ? APPS_DOWN : STOPS_DOWN);
+        if (at>=0 && at<10) {
             choose(NONE);
             held=down;
             return MENU_CONSUMED;
         }
-        leave_apps();
+        leave_side();
     }
     i=line_at(e->x,e->y);
-    if (i==1 && open_head==CUP) {
+    if (side_menu(i)) {
         held=down;
         choose(i);
-        popup(APPS);
+        popup(side_menu(i));
         return MENU_CONSUMED;
     }
     if (left && i==NONE) {
@@ -571,53 +621,107 @@ uint16_t menu_event(const struct ui_event *e)
 
 /* --- The desktop's own panel ------------------------------------------------ */
 
+/** OK in the middle, or Cancel and Stop. chosen is the one for Enter. */
+static uint8_t chosen;
+static const int button_x[]={224,168,280};
+
 static void panel_button(void)
 {
-    invert(224,116,64,15);
+    invert(button_x[armed-1],116,64,15);
     lit^=1;
 }
 
-/** Two lines and a button. The covered pixels wait beside the screen. */
+/** A second line inside marks the button for Enter. */
+static void panel_chosen(uint8_t colour)
+{
+    frame(button_x[chosen]+4,118,56,11,1,colour);
+}
+
+static void centred(int x, int y, const char *s)
+{
+    uint8_t n=strlen(s);
+    text(x-((3*n+1)&~1),y,s,n,UI_BLACK,UI_WHITE,GFX_FONT_6X8);
+}
+
+static void panel_box(uint8_t i, const char *s)
+{
+    frame(button_x[i],116,64,15,2,UI_BLACK);
+    centred(button_x[i]+32,119,s);
+}
+
+/** Two lines and one or two buttons. The covered pixels wait beside the
+ * screen. */
 void panel(void)
 {
     const char *first="KView, the KonaOS desktop",*second="Files, windows and programs";
+    uint8_t n;
     if (alert[0]) {
         first=alert;
         second="";
+    } else if (stopping) {
+        n=strlcpy(it.text,"Stop ",sizeof it.text);
+        n+=strlcpy(it.text+n,started[stopping-1].name,sizeof started->name);
+        (void)strlcpy(it.text+n,"?",2);
+        first=it.text;
+        second="Its unsaved work will be lost.";
     }
-    armed=lit=0;
+    armed=lit=chosen=0;
     clip=&screen;
     copy_raw(100,76,100,256,312,64);
     fill(100,76,312,64,UI_WHITE);
     frame(100,76,312,64,2,UI_BLACK);
-    text(256-((3*strlen(first)+1)&~1),86,first,strlen(first),UI_BLACK,UI_WHITE,GFX_FONT_6X8);
-    text(256-((3*strlen(second)+1)&~1),98,second,strlen(second),UI_BLACK,UI_WHITE,GFX_FONT_6X8);
-    frame(224,116,64,15,2,UI_BLACK);
-    text(250,119,"OK",2,UI_BLACK,UI_WHITE,GFX_FONT_6X8);
+    centred(256,86,first);
+    centred(256,98,second);
+    if (!alert[0] && stopping) {
+        panel_box(1,"Cancel");
+        panel_box(2,"Stop");
+        chosen=1;
+        panel_chosen(UI_BLACK);
+    } else panel_box(0,"OK");
 }
 
-/** Return one when the panel has gone. */
+/** Button under the pointer plus one, or zero. */
+static uint8_t panel_at(const struct ui_event *e)
+{
+    uint8_t i=chosen ? 1 : 0,end=chosen ? 2 : 0;
+    if (e->present && e->y>=116 && e->y<131)
+        for (; i<=end; ++i)
+            if (e->x>=button_x[i] && e->x<button_x[i]+64) return i+1;
+    return 0;
+}
+
+/** Keys and the mouse both name a button in done, plus one. armed is the one
+ * that the mouse holds. */
 uint8_t panel_event(const struct ui_event *e)
 {
-    uint8_t inside=e->x>=224 && e->x<288 && e->y>=116 && e->y<131;
-    uint8_t done=e->key==KEY_ESC || e->key=='\r';
+    uint8_t over=panel_at(e),done=0;
     clip=&screen;
+    if (e->key=='\r') done=chosen+1;
+    else if (e->key==KEY_ESC) done=chosen ? 2 : 1;
+    else if (chosen && (e->key==KEY_LEFT || e->key==KEY_RIGHT || e->key=='\t')) {
+        if (lit) panel_button();
+        armed=0;
+        panel_chosen(UI_WHITE);
+        chosen^=3;
+        panel_chosen(UI_BLACK);
+    }
     if (menu_suppress) {
         if (e->present && !e->buttons) menu_suppress=0;
-    } else if (!e->present) armed=0;
-    else {
-        if ((e->pressed & MOUSE_LEFT) && inside) armed=1;
-        if (armed && !(e->buttons & MOUSE_LEFT)) {
-            done|=inside;
-            armed=0;
-        }
+    } else if (armed && !(e->buttons & MOUSE_LEFT) && e->present && !done) {
+        if (over==armed) done=over;
     }
     if (!done) {
-        if (lit!=(armed && inside)) panel_button();
-        return 0;
+        if (armed && lit!=(over==armed)) panel_button();
+        if (!e->present || !(e->buttons & MOUSE_LEFT)) armed=0;
+        if (!menu_suppress && over && (e->pressed & MOUSE_LEFT)) {
+            armed=over;
+            if (e->buttons & MOUSE_LEFT) panel_button();
+            else done=over;
+        }
+        if (!done) return PANEL_STAYS;
     }
     menu_suppress=e->buttons;
     alert[0]=0;
     copy_raw(100,256,100,76,312,64);
-    return 1;
+    return done==3 ? PANEL_STOP : PANEL_GONE;
 }

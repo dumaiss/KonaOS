@@ -76,8 +76,8 @@ SDK_EVENT_ASM = os.path.join(ROOT, "user", "sdk", "src", "event_entry.asm")
 MODPACK = os.path.join(ROOT, "tools", "modpack.py")
 MAKEFILE = os.path.join(ROOT, "Makefile")
 FS_JSON = os.path.join(ROOT, "systems", "fs.json")
-PRODUCTION_JSON = os.path.join(ROOT, "systems",
-                              "production.json")
+SERIAL_JSON = os.path.join(ROOT, "systems",
+                              "serial.json")
 BEAT_C = os.path.join(ROOT, "tests", "beat", "beat.c")
 
 IMAGE_SUBDIR = "build-fs-selftest"
@@ -640,7 +640,7 @@ class TestBeatBoardCheck(unittest.TestCase):
         # delivery frame, so the reservation is the SDK default rather
         # than the 256 the delivery-less programs use.
         self.assertIn("beat.c,STACK=384,STAGE=1", makefile)
-        with open(PRODUCTION_JSON, encoding="utf-8") as handle:
+        with open(SERIAL_JSON, encoding="utf-8") as handle:
             system = json.load(handle)
         self.assertIn("beat.exe", system["store"])
 

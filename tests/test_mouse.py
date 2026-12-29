@@ -42,7 +42,7 @@ sys.path.insert(0, os.path.join(ROOT, "tools"))
 import modpack  # noqa: E402
 from linked_entry import ChildCalls, LinkedProgram  # noqa: E402
 from maptools import evaluate, parse_c_header  # noqa: E402
-from test_hwtest_sim import HwtestReplay, SHELL_PROMPT_NO_CARD  # noqa: E402
+from test_hwtest_sim import HwtestReplay, SHELL_PROMPT  # noqa: E402
 
 IOC_PROTOCOL_H = os.path.join(ROOT, "drivers", "include", "ioc_protocol.h")
 PROTOCOL_H = os.path.join(ROOT, "abi", "kos", "protocol.h")
@@ -278,7 +278,7 @@ def slot_entries(vram_writes):
 
 
 class TestMouseReplay(HwtestReplay):
-    """`mouse stage` at the production shell, the controller scripted."""
+    """`mouse stage` from the card at the production shell, the controller scripted."""
 
     def setUp(self):
         self.load_image()
@@ -286,7 +286,7 @@ class TestMouseReplay(HwtestReplay):
             self.fail("%s missing; run make" % MOUSE_EXE)
 
     def test_the_stage_tracks_clamps_latches_and_backs_off(self):
-        z = self.start(card=False)
+        z = self.start(card=True, extra_files=self.on_card("mouse"))
         peer = z.ioc_peer
         peer.mouse_reports.extend(SCRIPT)
         program = LinkedProgram(MOUSE_EXE)
@@ -342,10 +342,10 @@ class TestMouseReplay(HwtestReplay):
         self.check_pointer(z, marks.marks)
 
         # Back at the prompt, and the keyboard still types.
-        self.run_to(z, SHELL_PROMPT_NO_CARD, since=since)
+        self.run_to(z, SHELL_PROMPT, since=since)
         since = len(z.glyphs)
         z.hid.hid_queue.extend(b"echo typed\r")
-        self.run_to(z, "typed\n" + SHELL_PROMPT_NO_CARD, since=since)
+        self.run_to(z, "typed\n" + SHELL_PROMPT, since=since)
 
     def check_pointer(self, z, marks):
         self.assertEqual(sorted(marks), list(range(1, 14)))

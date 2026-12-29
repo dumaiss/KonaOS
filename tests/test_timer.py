@@ -400,7 +400,8 @@ class TestTimerContract(unittest.TestCase):
         for path in (PRODUCTION_SYSTEM, CONSOLE_SERIAL_SYSTEM):
             system = json.loads(read(path))
             self.assertIn("timer", system["drivers"], path)
-            self.assertIn("timer.exe", system["store"], path)
+            if path != PRODUCTION_SYSTEM:
+                self.assertIn("timer.exe", system["store"], path)
             # Before the filesystem provider: nothing but data and
             # programs loads after `iocfat` (tests/test_iocfat.py).
             self.assertLess(system["drivers"].index("timer"),
@@ -427,7 +428,6 @@ class TestTimerContract(unittest.TestCase):
         self.assertEqual(sum(state), 17)
         names = [item["name"] for item in json.loads(read(STORE))["files"]]
         self.assertIn("timer.mod", names)
-        self.assertIn("timer.exe", names)
 
 
 class TestTheCtcModelHonoursTheMode(unittest.TestCase):
@@ -807,10 +807,10 @@ class TimerSession(HwtestReplay):
 
 
 class TestTimerReplay(TimerSession):
-    """`timer stage` in the production image, with the CTC ticking."""
+    """`timer stage` from the card on the production image, with the CTC ticking."""
 
     def test_the_stage_checks_the_clock_and_the_latches_match(self):
-        z = self.start(card=False)
+        z = self.start(card=True, extra_files=self.on_card("timer"))
         ctc = z.ctc
         probe = IrqCostProbe(self,
                              self.driver_address("_timer_irq_handler"))
@@ -940,7 +940,8 @@ class TestTimerReplay(TimerSession):
         decides whether the strict two-tick form holds, and that is
         reported rather than asserted (see the validation record)."""
         big = b"0123456789abcdef" * (CARD_BYTES // 16)
-        z = self.start(card=True, extra_files={"BIG.BIN": big})
+        z = self.start(card=True, extra_files={
+            "BIG.BIN": big, **self.on_card("timer")})
         peer = z.ioc_peer
         ctc = z.ctc
         windows = MaskWindowProbe(*self.ioc_hot_range(), self)
@@ -977,7 +978,8 @@ class TestTimerReplay(TimerSession):
         self.assertEqual(written, big)
         self.assertEqual({parts: bytes(content)
                           for parts, content in peer.fs2_files.items()},
-                         {KEEP_NAME: KEEP_CONTENT, ("BIG.BIN",): big})
+                         {KEEP_NAME: KEEP_CONTENT, ("BIG.BIN",): big,
+                          ("TIMER.EXE",): self.on_card("timer")["TIMER.EXE"]})
         self.assertEqual(peer.fs2_dirs, {()})
 
         # The clock: the program's reading against the model's, with the

@@ -391,12 +391,13 @@ class TestDesktopBoot(unittest.TestCase):
                 self.assertIn(b"monitor.exe " + (b"exit 514" if setup else b"failed 34"), trace)
                 self.assertEqual(trace.count(b"boot: "), 3)
 
-    def test_shipping_hwtest_refuses_before_scratch_work(self):
+    def test_hwtest_on_a_card_refuses_before_scratch_work(self):
         z = self.start(b"\x1b", card=True)
+        z.hid.fs2_add("HWTEST.EXE", (LOCAL / "user/hwtest.exe").read_bytes())
         self.r.run_to(z, "/> ")
         self.line(z, "hwtest", "/> ")
         self.assertIn(b"use the validation image", bytes(z.sio_tx))
-        self.assertEqual(dict(z.hid.fs2_files), {("NOTE.TXT",): b"private"})
+        self.assertEqual(set(z.hid.fs2_files), {("NOTE.TXT",), ("HWTEST.EXE",)})
 
 
 if __name__ == "__main__":

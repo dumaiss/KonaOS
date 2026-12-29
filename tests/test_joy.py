@@ -40,7 +40,7 @@ sys.path.insert(0, os.path.join(ROOT, "tools"))
 import modpack  # noqa: E402
 from linked_entry import ChildCalls, LinkedProgram  # noqa: E402
 from maptools import evaluate, parse_asm_inc, parse_c_header  # noqa: E402
-from test_hwtest_sim import HwtestReplay, SHELL_PROMPT_NO_CARD  # noqa: E402
+from test_hwtest_sim import HwtestReplay, SHELL_PROMPT  # noqa: E402
 
 PROTOCOL_H = os.path.join(ROOT, "abi", "kos", "protocol.h")
 OBJECT_H = os.path.join(ROOT, "abi", "kos", "object.h")
@@ -180,9 +180,9 @@ class TestJoyContract(unittest.TestCase):
             self.assertEqual("joy" in drivers, wanted, name)
             if "iocfat" in drivers and "joy" in drivers:
                 self.assertLess(drivers.index("joy"), drivers.index("iocfat"))
-        production = json.loads(read(os.path.join(SYSTEMS,
-                                                  "production.json")))
-        self.assertIn("joy.exe", production["store"])
+        validation = json.loads(read(os.path.join(SYSTEMS,
+                                                  "validation.json")))
+        self.assertIn("joy.exe", validation["store"])
 
     def test_the_sdk_header(self):
         for name, number in (("JOY_UP", 0x01), ("JOY_RIGHT", 0x02),
@@ -326,7 +326,7 @@ class TestJoyArtifacts(unittest.TestCase):
 
 
 class TestJoyReplay(HwtestReplay):
-    """`joy stage` at the production shell, the latches scripted."""
+    """`joy stage` from the card at the production shell, the latches scripted."""
 
     def setUp(self):
         self.load_image()
@@ -334,7 +334,7 @@ class TestJoyReplay(HwtestReplay):
             self.fail("%s missing; run make" % JOY_EXE)
 
     def test_the_stage_reads_the_latches(self):
-        z = self.start(card=False)
+        z = self.start(card=True, extra_files=self.on_card("joy"))
         latch = z.controller_latch
         program = LinkedProgram(JOY_EXE)
         calls = ChildCalls(self, z, program)
@@ -390,10 +390,10 @@ class TestJoyReplay(HwtestReplay):
                  len(costs["_joy_read"])))
 
         # Back at the prompt, and the keyboard still types.
-        self.run_to(z, SHELL_PROMPT_NO_CARD, since=since)
+        self.run_to(z, SHELL_PROMPT, since=since)
         since = len(z.glyphs)
         z.hid.hid_queue.extend(b"echo typed\r")
-        self.run_to(z, "typed\n" + SHELL_PROMPT_NO_CARD, since=since)
+        self.run_to(z, "typed\n" + SHELL_PROMPT, since=since)
 
 
 if __name__ == "__main__":

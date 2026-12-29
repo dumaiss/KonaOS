@@ -590,10 +590,9 @@ Store contents are selected by [the production system file](../systems/productio
 | `kview.exe` | Local desktop and application launcher. |
 | `shell.exe` | Local recovery and serial root shell. Resolves commands, invokes child programs and reports their status. |
 | `monitor.exe` | Recovery console, memory/I/O inspection and explicit program launch. |
-| `hwtest.exe` | System exerciser. Full diagnostics require the validation image. |
-| `timer.exe` | Stopwatch and timer checks, including timed file transfer. |
-| `beat.exe` | Device-event exerciser with audible timing and missed-event reporting. |
-| `mouse.exe`, `joy.exe` | Interactive input exercisers. |
+| `files.exe` | File browser of the desktop. |
+
+The hardware exercisers are not in the local image. The validation and serial images carry them, and they run from a card: `hwtest.exe` (its full diagnostics require the validation image), `timer.exe` (stopwatch, timed file transfer), `beat.exe` (device events with audible timing, serial image only), `mouse.exe` and `joy.exe`. `make all` builds them in `build/sys/user`.
 
 The [validation system](../systems/validation.json) starts the shell and replaces KView with the extended-memory fixtures `xmem_selftest.exe`, `xmem_child.exe`, `xmem_far.exe` and the filesystem fixtures `fs_selftest.exe`, `fs_child.exe`. The [shipping serial system](../systems/serial.json) omits KView and these fixtures.
 

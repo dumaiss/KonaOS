@@ -16,11 +16,6 @@
   "store": [
     "shell.exe",
     "monitor.exe",
-    "hwtest.exe",
-    "timer.exe",
-    "beat.exe",
-    "mouse.exe",
-    "joy.exe",
     "kview.exe",
     "files.exe"
   ],

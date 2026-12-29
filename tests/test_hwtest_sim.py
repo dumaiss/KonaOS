@@ -151,6 +151,13 @@ class HwtestReplay(ConsoleReplay, unittest.TestCase):
     def setUp(self):
         self.load_image()
 
+    def on_card(self, name):
+        """A hardware test program for `start`'s extra_files: the
+        production store leaves them to the card."""
+        with open(os.path.join(ROOT, "build", "sys", "user",
+                               name + ".exe"), "rb") as stream:
+            return {name.upper() + ".EXE": stream.read()}
+
     def start(self, card, extra_files=None):
         """Boot to the shell's prompt with an IOC card present or not.
 

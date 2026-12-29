@@ -214,7 +214,7 @@ static void visible(uint8_t above, const struct ui_rect *r)
     struct ui_rect parts[4];
     uint8_t n;
     if (above<desk.count) {
-        n=ui_exposed(parts,r,&desk.slot[desk.order[above]].bounds);
+        n=exposed(parts,r,&desk.slot[desk.order[above]].bounds);
         while (n) visible(above+1,&parts[--n]);
         return;
     }

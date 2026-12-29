@@ -64,8 +64,8 @@ static void destroy(uint8_t i)
     if (desk.front==i) scene_back(1);
     else {
         /* Take it out of the order below, without a change of the focus. */
-        ui_window_focus(&desk,i);
-        ui_window_back(&desk,1);
+        window_front(i);
+        window_back(1);
         scene_damage(&desk.slot[i].bounds);
     }
 }
@@ -86,7 +86,7 @@ static uint8_t make(uint8_t n, const uint16_t *w)
     uint8_t i,room=NONE,own=0;
     uint16_t x=w[1],y=w[2];
     struct ui_window *s;
-    if (w[5] || (w[3]&1) || w[3]<KV_MIN_WIDTH || w[3]>UI_WIDTH ||
+    if ((w[5] & ~(KV_MAXIMIZED|KV_SIZABLE)) || (w[3]&1) || w[3]<KV_MIN_WIDTH || w[3]>UI_WIDTH ||
         w[4]<KV_MIN_HEIGHT || w[4]>UI_HEIGHT-UI_BAR_HEIGHT) return KV_BAD;
     if (find(n,w[0])!=NONE) return KV_DUPLICATE;
     for (i=0; i<WINDOWS; ++i)
@@ -100,6 +100,7 @@ static uint8_t make(uint8_t n, const uint16_t *w)
     window[room].y=y;
     window[room].page=-1;
     window[room].focus=NONE;
+    window[room].flags=w[5];
     if (x>UI_WIDTH-w[3]) x=UI_WIDTH-w[3];
     if (y<UI_BAR_HEIGHT) y=UI_BAR_HEIGHT;
     if (y>UI_HEIGHT-w[4]) y=UI_HEIGHT-w[4];
@@ -110,6 +111,11 @@ static uint8_t make(uint8_t n, const uint16_t *w)
     s->bounds.top=y;
     s->bounds.right=x+w[3];
     s->bounds.bottom=y+w[4];
+    s->saved=s->bounds;
+    if (w[5] & KV_MAXIMIZED) {
+        s->full=1;
+        s->bounds=desktop;
+    }
     return KV_OK;
 }
 
@@ -149,11 +155,8 @@ static uint8_t set_widgets(uint8_t n, uint8_t i, const struct kv_packet *p)
     client_forget(i);
     status=widgets_set(i,length,count);
     if (!status && desk.slot[i].open) {
-        struct ui_rect r=desk.slot[i].bounds;
-        r.left+=2;
-        r.right-=2;
-        r.top+=TITLE_HEIGHT;
-        --r.bottom;
+        struct ui_rect r;
+        window_inside(i,0,&r);
         scene_damage(&r);
     }
     return status;
@@ -233,13 +236,35 @@ static uint8_t event(const struct program_window *w, uint8_t op, uint8_t length)
     return 1;
 }
 
+/** The place is that of the normal size. */
+static void tell_place(struct program_window *w, const struct ui_window *s)
+{
+    struct ui_rect r;
+    if (w->x!=s->saved.left || w->y!=s->saved.top) {
+        out.data.w[1]=s->saved.left;
+        out.data.w[2]=s->saved.top;
+        if (event(w,KV_MOVED,6)) {
+            w->x=s->saved.left;
+            w->y=s->saved.top;
+        }
+        memset(&out,0,sizeof out);
+    }
+    if (w->tell_size) {
+        window_inside(w-window,0,&r);
+        out.data.w[1]=r.right-r.left;
+        out.data.w[2]=r.bottom-r.top;
+        out.data.b[6]=w->minimized ? KV_MINIMIZED : s->full;
+        if (event(w,KV_SIZE,7)) w->tell_size=0;
+        memset(&out,0,sizeof out);
+    }
+}
+
 /** Tell programs where their windows are and which one is in front. A lost
  * front comes before a new one. */
 static void tell(void)
 {
     uint8_t pass,i,active;
     struct program_window *w;
-    const struct ui_rect *r;
     for (pass=0; pass<2; ++pass)
         for (i=0,w=window; i<WINDOWS; ++i,++w) {
             if (!w->owner) continue;
@@ -248,16 +273,7 @@ static void tell(void)
                 if (w->active && !active && event(w,KV_FOCUS,3)) w->active=0;
                 continue;
             }
-            r=&desk.slot[i].bounds;
-            if (w->x!=r->left || w->y!=r->top) {
-                out.data.w[1]=r->left;
-                out.data.w[2]=r->top;
-                if (event(w,KV_MOVED,6)) {
-                    w->x=r->left;
-                    w->y=r->top;
-                }
-                memset(&out,0,sizeof out);
-            }
+            tell_place(w,desk.slot+i);
             if (active && !w->active) {
                 out.data.b[2]=1;
                 if (event(w,KV_FOCUS,3)) w->active=1;

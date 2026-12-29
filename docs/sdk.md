@@ -329,7 +329,7 @@ A server that keeps something for its clients selects `KOS_EV_DEATH` too and the
 
 ### Windows on the desktop
 
-[desktop.h](../user/sdk/include/kos/desktop.h) connects a program to KView. The program chooses window numbers and keeps its own record of what it shows. KView draws, moves and stacks the windows and repaints them without asking. The inside is a plain background for now, and a program gets no keys or clicks yet.
+[desktop.h](../user/sdk/include/kos/desktop.h) connects a program to KView. The program chooses window numbers and keeps its own record of what it shows. KView draws, moves and stacks the windows and repaints them without asking.
 
 Declare one page as a DATA zone, for example `ZONES=page=4+1/data`. The library maps the shared page there only during its own calls.
 
@@ -358,7 +358,8 @@ int main(void)
 - Use `kv_wait` instead of `kos_wait_any` while connected. It accepts your own reasons and limits as well.
 - The [notes example](../user/sdk/examples/notes.c) opens two windows and declines the first close request.
 - `kv_widgets` fills a window with panels, labels, buttons and lists. The program hands over one block of records and texts, KView keeps a copy, draws it and handles the mouse and keyboard. `kv_update` and `kv_text` change single widgets. For a list KView asks for the visible rows with `KV_NEED_ROWS`, and `kv_rows` delivers them. The [gallery example](../user/sdk/examples/gallery.c) shows all of them. Only the new desktop in `UserSoftware/KDesk` has widgets, the present KView refuses these calls.
-- `KV_FOCUS`, `KV_MOVED` and `KV_CLOSE_REQUEST` tell the latest state. A program that is busy for a while gets no backlog.
+- **A window opens maximized.** `kv_create` makes it so, with a frame and the given rectangle after Restore. Ctrl+R and the Window menu maximize, restore, size and minimize it. Place widgets with `KV_RIGHT` and `KV_BOTTOM` and they follow the edges; `KV_SIZE` tells the new size inside the frame if you need more than that. A small tool of fixed size uses `kv_create_flags` with 0. The present KView knows only those.
+- `KV_FOCUS`, `KV_MOVED`, `KV_SIZE` and `KV_CLOSE_REQUEST` tell the latest state. A program that is busy for a while gets no backlog.
 
 ### Wait for work without polling
 

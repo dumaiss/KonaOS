@@ -105,6 +105,23 @@ void list_forget(uint8_t i, uint8_t n, uint16_t from)
     page_unmap();
 }
 
+void list_resized(uint8_t i)
+{
+    uint8_t k;
+    uint16_t old;
+    if (!window[i].records || page_map(i)) return;
+    for (k=0; k<LISTS; ++k) {
+        if (!LIST(k)->at) continue;
+        aim(i,LIST(k)->record);
+        old=what->pos;
+        if (old<=last_top()) continue;
+        ((struct kv_widget *)what)->pos=last_top();
+        forget(what->pos,old-what->pos<ls->rows ? old : what->pos+ls->rows);
+        window[i].want_rows=1;
+    }
+    page_unmap();
+}
+
 /** Return one if the row is part of the list and may be visible. */
 static uint8_t kept(uint16_t row)
 {

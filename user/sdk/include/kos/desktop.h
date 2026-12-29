@@ -91,6 +91,7 @@ _Static_assert(KV_TEXT == KV_EVENTS + 16u + KV_EVENT_PLACES * 16u, "event ring")
 #define KV_CLOSE_REQUEST 0x81u /* id */
 #define KV_MOVED 0x82u         /* id, x, y */
 #define KV_FOCUS 0x83u         /* id, active b[2] */
+#define KV_SIZE 0x93u          /* id, width, height, mode b[6] */
 #define KV_WIDGET 0x90u        /* window, id b[2], reason b[3], value, second value */
 #define KV_KEY 0x91u           /* window, id b[2], keys b[3], up to four keys */
 #define KV_NEED_ROWS 0x92u     /* window, id b[2], rows b[3], first */
@@ -220,13 +221,28 @@ int kv_wait(uint8_t mask, uint16_t ticks);
 
 /* --- Windows --------------------------------------------------------- */
 
-/** Create a hidden window without a title. Choose a number from 1 to 65535
- * and do not use it again for a later window. The rectangle is the outer
- * frame: width even from KV_MIN_WIDTH, height from KV_MIN_HEIGHT, both at
- * most the free desktop. A window off the desktop is moved onto it and
- * KV_MOVED tells where. All four calls return KV_OK, another positive
- * status, or a negative error as for kv_call. */
+/** Flags of kv_create_flags. Without any the window keeps its size. */
+#define KV_MAXIMIZED 1u /* opens over the whole desktop, without a frame */
+#define KV_SIZABLE 2u   /* the user can maximize, restore and size it */
+
+/** Mode of KV_SIZE. The size is that inside the frame. The event comes after
+ * a window is shown and after every change. Only the latest size is sent. */
+#define KV_NORMAL 0u
+#define KV_FULL_SIZE 1u
+#define KV_MINIMIZED 2u
+
+/** Create a hidden window without a title. It opens maximized, and the user
+ * can change its size: place the widgets with KV_RIGHT and KV_BOTTOM. The
+ * rectangle is the outer frame after Restore: width even from KV_MIN_WIDTH,
+ * height from KV_MIN_HEIGHT, both at most the free desktop. Choose a number
+ * from 1 to 65535 and do not use it again for a later window. A window off
+ * the desktop is moved onto it and KV_MOVED tells where. All calls here
+ * return KV_OK, another positive status, or a negative error as for
+ * kv_call. */
 int kv_create(uint16_t id, uint16_t x, uint16_t y, uint16_t width, uint16_t height);
+/** The same with your own flags. 0 suits a small tool of fixed size. */
+int kv_create_flags(uint16_t id, uint16_t x, uint16_t y, uint16_t width, uint16_t height,
+		    uint8_t flags);
 /** Set the title, at most KV_TITLE_MAX characters of CP850. A longer one is
  * KV_BAD. */
 int kv_title(uint16_t id, const char *title);

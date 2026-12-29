@@ -19,8 +19,10 @@ int main(void)
 	 * beside itself when it sees this status. */
 	if (rc == -KOS_EHELD) return KV_RESTART;
 	if (rc) return 1;
-	if (kv_create(NOTES, 60, 40, 240, 100) || kv_title(NOTES, "Notes") || kv_show(NOTES) ||
-	    kv_create(TOOLS, 320, 90, 120, 80) || kv_title(TOOLS, "Tools") || kv_show(TOOLS))
+	/* Two small windows of fixed size. Most programs use kv_create. */
+	if (kv_create_flags(NOTES, 60, 40, 240, 100, 0) || kv_title(NOTES, "Notes") ||
+	    kv_show(NOTES) || kv_create_flags(TOOLS, 320, 90, 120, 80, 0) ||
+	    kv_title(TOOLS, "Tools") || kv_show(TOOLS))
 		return 2;
 	while ((rc = kv_wait(0, KOS_FOREVER)) > 0) {
 		while (kv_event(&e) > 0) {

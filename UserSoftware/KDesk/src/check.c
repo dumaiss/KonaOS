@@ -48,7 +48,8 @@ uint8_t check_widgets(uint8_t i, uint16_t length, uint8_t count)
     texts=block+count*20u;
     size=length-count*20u;
     records=(struct kv_widget *)block;
-    widget_root(i);
+    /* Row memory is given for the largest size, so it never moves. */
+    widget_root(i,window[i].flags & KV_SIZABLE);
     for (n=0; n<count; ++n,++w) {
         /* Phase 1. */
         result_value=n;

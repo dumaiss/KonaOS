@@ -21,15 +21,15 @@ EXE_CFLAGS += --opt-code-size --max-allocs-per-node 50000
 # The loop, the pages and clipped drawing stay resident. Everything they
 # call lies in one window of code: a window or widget is drawn through the
 # letters of libgfx, which borrow text from the page that is mapped.
-SOURCES := main.c pages.c draw.c link.c scene.c place.c widgets.c lists.c check.c input.c clients.c launch.c
-PINS := scene.c=widgets:widgets.c=widgets:lists.c=lists:check.c=check:input.c=input:clients.c=clients
+SOURCES := main.c pages.c draw.c link.c scene.c windows.c menu.c place.c widgets.c lists.c check.c input.c clients.c launch.c
+PINS := scene.c=frames:widgets.c=widgets:lists.c=lists:check.c=lists:windows.c=frames:menu.c=input:input.c=input:clients.c=clients
 PINS += PLACE=link.c=clients:launch.c=package
 PINS += $(foreach m,gfx_font gfx_font4 gfx_emit gfx_atlas gfx_atlas_draw,PLACE=libgfx.lib($(m).rel)=glyphs)
-PINS += PLACE=libui.lib(ui_menu.rel)=input
+PINS += $(foreach m,ui_key,PLACE=libui.lib($(m).rel)=frames)
 PINS += $(foreach m,container preview,PLACE=libapp.lib($(m).rel)=package)
 PINS += $(foreach m,kres_util kres_verify,PLACE=libkres.lib($(m).rel)=package)
 $(eval $(call exe_program,kview,src,$(SOURCES),STACK=1024,LIBS=ui:gfx:app:kres,\
-    ZONES=paint=5+1/code:page=4+1/data,OVERLAYS=widgets@paint:lists@paint:check@paint:input@paint:clients@paint:glyphs@paint:package@paint,PLACE=$(PINS)))
+    ZONES=paint=5+1/code:page=4+1/data,OVERLAYS=widgets@paint:lists@paint:input@paint:frames@paint:clients@paint:glyphs@paint:package@paint,PLACE=$(PINS)))
 $(addprefix $(kview_OBJDIR)/,$(SOURCES:.c=.rel)): $(KOS_BUILD)/.sdk src/desk.h src/widgets.h src/link.h
 all: kview
 endif

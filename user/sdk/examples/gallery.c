@@ -3,7 +3,10 @@
  * The desktop draws and scrolls everything by itself. This program hands
  * over rows when asked, and says in the last line what the user did. Press
  * "Busy 5 s" and go on using the window: the lists and buttons still react,
- * only new rows and the last line have to wait. */
+ * only new rows and the last line have to wait.
+ *
+ * The window opens maximized. Ctrl+R gives it a frame, and the Window menu
+ * can move and size it. */
 #include "kos.h"
 #include "kos/desktop.h"
 #include "zones.h"
@@ -28,9 +31,11 @@ struct item {
 #define TEXTS 2u
 
 static const struct item items[] = {
-	{{0, KV_PANEL, KV_ROOT, SHOWN | KV_BORDER, 8, 3, 200, 112, 0, 0, 0, 0}, "1000 rows"},
-	{{0, KV_PANEL, KV_ROOT, SHOWN | KV_BORDER, 216, 3, 212, 62, 0, 0, 0, 0}, "Small letters"},
-	{{LABELS, KV_PANEL, KV_ROOT, SHOWN | KV_BORDER, 216, 67, 212, 48, 0, 0, 0, 0}, "Labels"},
+	{{0, KV_PANEL, KV_ROOT, SHOWN | KV_BORDER, 8, 3, 200, KV_BOTTOM(50), 0, 0, 0, 0}, "1000 rows"},
+	{{0, KV_PANEL, KV_ROOT, SHOWN | KV_BORDER, 216, 3, KV_RIGHT(8), KV_BOTTOM(100),
+	  0, 0, 0, 0}, "Small letters"},
+	{{LABELS, KV_PANEL, KV_ROOT, SHOWN | KV_BORDER, 216, KV_BOTTOM(98), KV_RIGHT(8), 48,
+	  0, 0, 0, 0}, "Labels"},
 	{{MANY, KV_LIST, LEFT, SHOWN | KV_BORDER | KV_FOCUSED, 10, 14, KV_RIGHT(10),
 	  KV_BOTTOM(7), 0, 0, MANY_ROWS, 0}, 0},
 	{{FEW, KV_LIST, SMALL, SHOWN | KV_BORDER | KV_SMALL, 10, 14, KV_RIGHT(10),
@@ -45,16 +50,18 @@ static const struct item items[] = {
 	{{0, KV_LABEL, TEXTS, KV_VISIBLE, 142, 23, 60, 8, KV_ALIGN_RIGHT, 0, 0, 0}, "Disabled"},
 	{{0, KV_LABEL, TEXTS, SHOWN | KV_BORDER | KV_SMALL, 10, 33, KV_RIGHT(10), 12, KV_CENTRE,
 	  0, 0, 0}, "A frame with small letters"},
-	{{STEP, KV_BUTTON, KV_ROOT, SHOWN | KV_DEFAULT, 8, 120, 64, 15, 0, 0, 0, 0}, "Step"},
-	{{HIDE, KV_BUTTON, KV_ROOT, SHOWN, 80, 120, 64, 15, 0, 0, 6, 0}, "Hide"},
-	{{BUSY, KV_BUTTON, KV_ROOT, SHOWN, 152, 120, 64, 15, 0, 0, 0, 0}, "Busy 5 s"},
-	{{OFF, KV_BUTTON, KV_ROOT, KV_VISIBLE, 224, 120, 64, 15, 0, 0, 0, 0}, "Disabled"},
-	{{FIRST, KV_BUTTON, KV_ROOT, SHOWN | KV_SMALL, 306, 121, 62, 12, 0, 0, 0, 0}, "First row"},
-	{{LAST, KV_BUTTON, KV_ROOT, SHOWN | KV_SMALL, 366, 121, 62, 12, 0, 0, 0, 0}, "Last row"},
-	{{GAUGE, KV_PANEL, KV_ROOT, SHOWN | KV_BORDER, 8, 140, KV_RIGHT(8), 9, KV_GAUGE, 0, 10, 0},
-	 0},
-	{{SAID, KV_LABEL, KV_ROOT, SHOWN, 8, 153, KV_RIGHT(8), 9, 0, 0, SAID_ROOM, 0},
-	 "Use the mouse, the arrows, Tab, Enter"},
+	{{STEP, KV_BUTTON, KV_ROOT, SHOWN | KV_DEFAULT, 8, KV_BOTTOM(45), 64, 15, 0, 0, 0, 0}, "Step"},
+	{{HIDE, KV_BUTTON, KV_ROOT, SHOWN, 80, KV_BOTTOM(45), 64, 15, 0, 0, 6, 0}, "Hide"},
+	{{BUSY, KV_BUTTON, KV_ROOT, SHOWN, 152, KV_BOTTOM(45), 64, 15, 0, 0, 0, 0}, "Busy 5 s"},
+	{{OFF, KV_BUTTON, KV_ROOT, KV_VISIBLE, 224, KV_BOTTOM(45), 64, 15, 0, 0, 0, 0}, "Disabled"},
+	{{FIRST, KV_BUTTON, KV_ROOT, SHOWN | KV_SMALL, KV_RIGHT(130), KV_BOTTOM(44), 62, 12,
+	  0, 0, 0, 0}, "First row"},
+	{{LAST, KV_BUTTON, KV_ROOT, SHOWN | KV_SMALL, KV_RIGHT(70), KV_BOTTOM(44), 62, 12,
+	  0, 0, 0, 0}, "Last row"},
+	{{GAUGE, KV_PANEL, KV_ROOT, SHOWN | KV_BORDER, 8, KV_BOTTOM(25), KV_RIGHT(8), 9,
+	  KV_GAUGE, 0, 10, 0}, 0},
+	{{SAID, KV_LABEL, KV_ROOT, SHOWN, 8, KV_BOTTOM(12), KV_RIGHT(8), 9,
+	  0, 0, SAID_ROOM, 0}, "Use the mouse, the arrows, Tab, Enter"},
 };
 #define ITEMS (sizeof items / sizeof *items)
 
@@ -159,6 +166,7 @@ static void pressed(uint8_t id)
 int main(void)
 {
 	struct kv_packet e;
+	uint8_t sized = 0;
 	int rc = kv_connect(ZONE_PAGE);
 
 	if (rc == -KOS_EHELD) return KV_RESTART;
@@ -172,6 +180,11 @@ int main(void)
 				return 0;
 			case KV_NEED_ROWS:
 				rows(e.data.b[2], e.data.w[2], e.data.b[3]);
+				break;
+			case KV_SIZE:
+				/* Nothing to arrange: the widgets follow the edges. */
+				if (sized++) say(e.data.b[6] ? "Maximized, width" : "Restored, width",
+						 e.data.w[1]);
 				break;
 			case KV_KEY:
 				say("Key", e.data.w[2]);

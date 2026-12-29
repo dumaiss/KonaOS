@@ -28,7 +28,7 @@ int page_map(uint8_t i)
     rc=vopen(&pool[last].view);
     if (!rc) {
         records=pool[last].view.ptr;
-        widget_root(i);
+        widget_root(i,0);
     }
     return rc;
 }

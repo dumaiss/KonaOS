@@ -58,6 +58,35 @@ void copy(int from_x, int from_y, int x, int y, int w, int h)
                             r.right-r.left,r.bottom-r.top);
 }
 
+void copy_raw(int from_x, int from_y, int x, int y, int w, int h)
+{
+    if (!error) error=gfx_copy_rect(from_x,from_y,x,y,w,h);
+}
+
+static uint8_t band(struct ui_rect *r, int x, int y, int right, int bottom)
+{
+    if (x>=right || y>=bottom) return 0;
+    r->left=x;
+    r->top=y;
+    r->right=right;
+    r->bottom=bottom;
+    return 1;
+}
+
+uint8_t exposed(struct ui_rect *out, const struct ui_rect *a, const struct ui_rect *b)
+{
+    struct ui_rect r;
+    uint8_t n;
+    if (!ui_intersect(&r,a,b)) {
+        *out=*a;
+        return 1;
+    }
+    n=band(out,a->left,a->top,a->right,r.top);
+    n+=band(out+n,a->left,r.bottom,a->right,a->bottom);
+    n+=band(out+n,a->left,r.top,r.left,r.bottom);
+    return n+band(out+n,r.right,r.top,a->right,r.bottom);
+}
+
 int char_width(uint8_t font)
 {
     return font==GFX_FONT_4X6 ? 4 : 6;

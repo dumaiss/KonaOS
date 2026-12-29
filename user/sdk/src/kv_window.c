@@ -18,7 +18,8 @@ int kv_command(struct kv_packet *packet, uint8_t op, uint8_t length, uint16_t id
 	return packet->data.b[3];
 }
 
-int kv_create(uint16_t id, uint16_t x, uint16_t y, uint16_t width, uint16_t height)
+int kv_create_flags(uint16_t id, uint16_t x, uint16_t y, uint16_t width, uint16_t height,
+		    uint8_t flags)
 {
 	struct kv_packet packet;
 
@@ -26,8 +27,13 @@ int kv_create(uint16_t id, uint16_t x, uint16_t y, uint16_t width, uint16_t heig
 	packet.data.w[2] = y;
 	packet.data.w[3] = width;
 	packet.data.w[4] = height;
-	packet.data.w[5] = 0;
+	packet.data.w[5] = flags;
 	return kv_command(&packet, KV_CREATE_WINDOW, 12, id);
+}
+
+int kv_create(uint16_t id, uint16_t x, uint16_t y, uint16_t width, uint16_t height)
+{
+	return kv_create_flags(id, x, y, width, height, KV_MAXIMIZED | KV_SIZABLE);
 }
 
 /** The desktop copies the text before it replies, so one place is enough. */

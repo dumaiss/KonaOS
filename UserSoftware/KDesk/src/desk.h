@@ -11,6 +11,7 @@
 #define NONE 255u
 #define WINDOWS KV_WINDOWS_ALL
 #define TITLE_HEIGHT 12         /* with its rule */
+extern const struct ui_rect desktop; /* below the menu bar */
 
 /** One window of a connected program, beside desk.slot[i] with its place. x,
  * y and active are what the program knows. Whatever differs is sent when
@@ -24,6 +25,9 @@ struct program_window {
     int page;         /* private page or -1, valid while records != 0 */
     uint8_t records;
     uint8_t focus;    /* record with the focus or NONE */
+    uint8_t flags;    /* KV_MAXIMIZED and so on, from its creation */
+    uint8_t minimized;
+    uint8_t tell_size;
     char title[KV_TITLE_MAX+1];
 };
 extern struct program_window window[WINDOWS];
@@ -33,6 +37,56 @@ extern struct ui_windows desk;
  * in the place of INPUT. */
 #define WORK_EVENTS KOS_EV_INPUT
 extern uint8_t work;
+
+/* --- windows.c: order and frames ------------------------------------------ */
+
+/** Open a window or bring it to the front. */
+void window_front(uint8_t id);
+/** The front window goes behind the others, or away. */
+void window_back(uint8_t close);
+/** Window under a point or NONE. */
+uint8_t window_at(int x, int y);
+/** Values of desk.tracking. TITLE needs a held button, the other two end
+ * with a click or Enter. */
+enum { TRACK_TITLE=1, TRACK_MOVE, TRACK_SIZE };
+enum { TRACK_DONE=1, TRACK_TWICE };
+void track_start(uint8_t mode, const struct ui_event *e);
+uint8_t track_title(const struct ui_event *e, uint32_t now);
+/** Give it every event while desk.tracking is set. TRACK_DONE: the frame of
+ * the front window has changed. */
+uint8_t track_event(const struct ui_event *e);
+
+/* --- menu.c: menu bar, menus and the desktop's own panel ------------------ */
+
+#define ENTRY_TEXT 32u
+#define CTRL_R 18
+#define CTRL_W 23
+/** Commands. Those of programs are below. */
+#define DO_ABOUT 0xf001u
+#define DO_QUIT 0xf002u
+#define DO_RESCAN 0xf003u
+#define DO_FULL 0xf004u     /* maximize or restore */
+#define DO_MINIMIZE 0xf005u
+#define DO_MOVE 0xf006u
+#define DO_SIZE 0xf007u
+#define DO_CLOSE 0xf008u
+#define DO_NEXT 0xf009u
+#define DO_WINDOW 0xf010u   /* and its index */
+#define DO_START 0xf020u    /* the shell, then the programs */
+#define MENU_PASS 0u
+#define MENU_CONSUMED 0xffffu
+/** Draw the bar. No menu is open afterwards. */
+void bar_draw(void);
+void bar_title(void);
+uint8_t menu_open(void);
+/** A command after its menu has gone, MENU_CONSUMED, or MENU_PASS if the
+ * event is for the windows. */
+uint16_t menu_event(const struct ui_event *e);
+/** Ignore the mouse until all buttons are up. */
+extern uint8_t menu_suppress;
+/** Show alert, or what this is. */
+void panel(void);
+uint8_t panel_event(const struct ui_event *e);
 
 /* --- pages.c: the private page of a window ----------------------------- */
 
@@ -77,6 +131,10 @@ void frame(int x, int y, int w, int h, uint8_t side, uint8_t colour);
 void text(int x, int y, const char *s, uint8_t n, uint8_t fg, uint8_t bg, uint8_t font);
 void copy(int from_x, int from_y, int x, int y, int w, int h);
 int char_width(uint8_t font);
+/** Between the screen and the lines beside it, without clip. */
+void copy_raw(int from_x, int from_y, int x, int y, int w, int h);
+/** The parts of a that b leaves, up to four. */
+uint8_t exposed(struct ui_rect *out, const struct ui_rect *a, const struct ui_rect *b);
 
 /** Move the pointer during long work. Nothing gets lost: desk_wait reports
  * the clicks later. */
@@ -94,6 +152,12 @@ void scene_damage(const struct ui_rect *r);
 void scene_title(uint8_t i);
 /** Copy the front window from its old place and repair what it left. */
 void scene_move(const struct ui_rect *old);
+/** The front window has another size than here. */
+void scene_size(const struct ui_rect *old);
+/** Maximize or restore the front window. */
+void scene_full(void);
+/** The bar shows an old title. */
+extern uint8_t bar_stale;
 /** Bring window i to the front. Draw as little as possible. */
 void scene_raise(uint8_t i);
 /** Send the front window back, or take it away. */
@@ -105,8 +169,10 @@ void scene_back(uint8_t close);
 struct place {
     struct ui_rect r,seen;
 };
+/** What a window has inside its frame, now or with its largest size. */
+void window_inside(uint8_t i, uint8_t largest, struct ui_rect *r);
 /** Place of the contents of window i. Calculate again after moving. */
-void widget_root(uint8_t i);
+void widget_root(uint8_t i, uint8_t largest);
 void widget_place(uint8_t n, struct place *p);
 /** Measures of a list. */
 struct list_place {
@@ -141,6 +207,8 @@ uint8_t list_select(uint8_t i, uint8_t n, uint16_t row, uint8_t show);
 /** The first visible row becomes pos, or the nearest one possible. */
 void list_scroll(uint8_t i, uint8_t n, int32_t pos);
 void list_forget(uint8_t i, uint8_t n, uint16_t from);
+/** The window has another size. Fill the lists up to their ends. */
+void list_resized(uint8_t i);
 /** Rows in block: length byte and characters. */
 uint8_t list_rows(uint8_t i, uint8_t n, uint16_t first, uint8_t rows, uint16_t length);
 /** The next request for rows of window i. Return zero if there is none. The
@@ -197,13 +265,12 @@ void client_forget(uint8_t i);
 /* --- launch.c ------------------------------------------------------------- */
 
 #define PROGRAMS 16u
-enum { ABOUT=1, QUIT, NEXT, CLOSE, BACK, REFRESH, START };
+#define NAME_BYTES sizeof(((struct kos_ns_entry *)0)->name)
 enum { LAUNCH=300 };
-extern struct ui_heading menus[3];
+extern char names[PROGRAMS][NAME_BYTES];
+extern uint8_t programs;
 /** Programs of the menu. */
 void launch_scan(void);
-/** Enable what is possible. */
-void launch_options(void);
 /** Start the chosen program. Return LAUNCH if it needs the screen, else
  * zero. alert says why it could not start. */
 int launch(uint8_t n);
@@ -212,7 +279,4 @@ void launch_run(void);
 void launch_collect(void);
 /** Text for the next panel, empty if there is none. */
 extern char alert[64];
-/** Show a panel with alert, or about KView. Restore what it covered. */
-extern const struct ui_rect panel_button;
-int panel(uint8_t restore);
 #endif

@@ -1,9 +1,8 @@
 /** Frames, background and the order of the windows. */
 #include "desk.h"
 
-struct ui_windows desk;
 struct program_window window[WINDOWS];
-static const struct ui_rect desktop={0,UI_BAR_HEIGHT,UI_WIDTH,UI_HEIGHT};
+uint8_t bar_stale;
 
 /** Fixed arrow. G6 crops the footprint beyond its top-left hot pair. */
 static const uint8_t arrow[64]={
@@ -44,17 +43,25 @@ static void title(uint8_t i)
     const struct ui_rect *r=&desk.slot[i].bounds;
     int x=r->left,y=r->top,w=r->right-x,centre,half;
     const char *s=window[i].title;
-    uint8_t n=strlen(s),front=i==desk.front,k,room=(uint16_t)(w-64)/6;
+    uint8_t n=strlen(s),front=i==desk.front,k,room=(uint16_t)(w-76)/6;
+    int end=r->right-4;
     if (n>room) n=room;
     half=(3*n+1) & ~1;
     centre=x+((w>>1) & ~1);
     fill(x+2,y+1,w-4,TITLE_HEIGHT-2,UI_WHITE);
     if (front) {
         frame(x+10,y+2,16,8,1,UI_BLACK);
+        if (window[i].flags & KV_SIZABLE) {
+            end-=26;
+            frame(end+4,y+2,16,8,1,UI_BLACK);
+            fill(end+4,y+6,10,1,UI_BLACK);
+            fill(end+12,y+2,2,4,UI_BLACK);
+        }
         for (k=3; k<=9; k+=3) {
             fill(x+4,y+k,4,1,UI_DARK);
-            fill(x+28,y+k,(n ? centre-half-4 : r->right-4)-(x+28),1,UI_DARK);
-            if (n) fill(centre+half+4,y+k,r->right-4-(centre+half+4),1,UI_DARK);
+            fill(x+28,y+k,(n ? centre-half-4 : end)-(x+28),1,UI_DARK);
+            if (n) fill(centre+half+4,y+k,end-(centre+half+4),1,UI_DARK);
+            if (end!=r->right-4) fill(r->right-8,y+k,4,1,UI_DARK);
         }
     }
     text(centre-half,y+2,s,n,front ? UI_BLACK : UI_DARK,UI_WHITE,GFX_FONT_6X8);
@@ -65,13 +72,17 @@ static void paint(uint8_t i, const struct ui_rect *r)
     const struct ui_rect *b=&desk.slot[i].bounds;
     int x=b->left,y=b->top,w=b->right-x,h=b->bottom-y;
     clip=r;
-    frame(x,y,w,h,1,UI_BLACK);
-    if (r->top<y+TITLE_HEIGHT) {
-        title(i);
-        fill(x,y+TITLE_HEIGHT-1,w,1,UI_BLACK);
+    if (desk.slot[i].full) fill(x,y,w,h,UI_WHITE);
+    else {
+        frame(x,y,w,h,1,UI_BLACK);
+        if (r->top<y+TITLE_HEIGHT) {
+            title(i);
+            fill(x,y+TITLE_HEIGHT-1,w,1,UI_BLACK);
+        }
+        fill(x+2,y+TITLE_HEIGHT,w-4,h-TITLE_HEIGHT-1,UI_WHITE);
+        if (r->bottom<=y+TITLE_HEIGHT) return;
     }
-    fill(x+2,y+TITLE_HEIGHT,w-4,h-TITLE_HEIGHT-1,UI_WHITE);
-    if (r->bottom>y+TITLE_HEIGHT && window[i].records && !page_map(i)) {
+    if (window[i].records && !page_map(i)) {
         widget_all(i);
         page_unmap();
     }
@@ -91,7 +102,7 @@ static void repair(int8_t k, const struct ui_rect *r)
         }
         if (ui_intersect(&overlap,r,&desk.slot[desk.order[k]].bounds)) break;
     }
-    n=ui_exposed(parts,r,&overlap);
+    n=exposed(parts,r,&overlap);
     while (n) repair(k-1,&parts[--n]);
     paint(desk.order[k],&overlap);
 }
@@ -110,6 +121,8 @@ void scene_title(uint8_t i)
 {
     struct ui_rect r=desk.slot[i].bounds;
     if (!desk.slot[i].open) return;
+    bar_stale=1;
+    if (desk.slot[i].full) return;
     r.bottom=r.top+TITLE_HEIGHT;
     scene_damage(&r);
 }
@@ -121,8 +134,29 @@ void scene_move(const struct ui_rect *old)
     uint8_t n;
     clip=&desktop;
     copy(old->left,old->top,r->left,r->top,old->right-old->left,old->bottom-old->top);
-    n=ui_exposed(parts,old,r);
+    n=exposed(parts,old,r);
     while (n) repair((int8_t)desk.count-2,&parts[--n]);
+}
+
+void scene_size(const struct ui_rect *old)
+{
+    const struct ui_rect *r=&desk.slot[desk.front].bounds;
+    struct ui_rect parts[4];
+    uint8_t n=exposed(parts,old,r);
+    window[desk.front].tell_size=1;
+    bar_stale=1;
+    list_resized(desk.front);
+    while (n) scene_damage(&parts[--n]);
+    scene_damage(r);
+}
+
+void scene_full(void)
+{
+    struct ui_window *s=desk.slot+desk.front;
+    struct ui_rect old=s->bounds;
+    s->full^=1;
+    s->bounds=s->full ? desktop : s->saved;
+    scene_size(&old);
 }
 
 /** A window that gained or lost the front, with unchanged surroundings. */
@@ -137,16 +171,18 @@ void scene_raise(uint8_t i)
     uint8_t old=desk.front,any=desk.count,k,covered=0;
     struct ui_rect r;
     if (!desk.slot[i].open) {
-        r=desk.slot[i].bounds;
-        ui_window_open(&desk,i,&r);
+        window_front(i);
+        window[i].minimized=0;
+        window[i].tell_size=1;
         covered=1;
     } else {
         if (old==i) return;
         for (k=desk.count; desk.order[--k]!=i; )
             covered|=ui_intersect(&r,&desk.slot[i].bounds,&desk.slot[desk.order[k]].bounds);
-        ui_window_focus(&desk,i);
+        window_front(i);
     }
-    if (any) depth(old);
+    bar_stale=1;
+    if (any && !desk.slot[i].full) depth(old);
     if (covered) scene_damage(&desk.slot[i].bounds);
     else depth(i);
 }
@@ -154,7 +190,8 @@ void scene_raise(uint8_t i)
 void scene_back(uint8_t close)
 {
     uint8_t i=desk.front;
-    ui_window_back(&desk,close);
+    window_back(close);
+    bar_stale=1;
     scene_damage(&desk.slot[i].bounds);
     if (desk.count && desk.front!=i) depth(desk.front);
 }

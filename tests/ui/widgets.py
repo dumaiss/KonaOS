@@ -15,7 +15,7 @@ from tests.ui.clients import BAD, FOCUS, MS, NO_ROOM, OK, UNKNOWN, USER, picture
 
 UNSUPPORTED = 5
 SET_WIDGETS, UPDATE, SET_TEXT, ROWS = 0x20, 0x21, 0x22, 0x24
-WIDGET, KEY, NEED_ROWS, INPUT_LOST = 0x90, 0x91, 0x92, 0x95
+WIDGET, KEY, NEED_ROWS, SIZE, INPUT_LOST = 0x90, 0x91, 0x92, 0x93, 0x95
 PRESSED, CHANGED, OPENED = 1, 2, 3
 PANEL, LABEL, BUTTON, LIST = 0, 1, 3, 8
 VISIBLE, ENABLED, FOCUSED, DEFAULT, BORDER, SMALL = 1, 2, 4, 8, 32, 64
@@ -74,10 +74,10 @@ class Widgets(clients.Clients):
     def begin(self):
         """Programs menu, third entry: the shell, a line, the program."""
         before = [self.state(p) for p in range(32)]
-        self.e(pos=(60, 5), pressed=1, buttons=1, ready="ui_poll")
-        self.e(pos=(60, 5), ready="ui_poll")
-        self.e(pos=(70, 31), ready="ui_poll")
-        self.e(pos=(70, 31), pressed=1, buttons=1, ready="ui_poll")
+        self.e(pos=(60, 5), pressed=1, buttons=1)
+        self.e(pos=(60, 5))
+        self.e(pos=(70, 31))
+        self.e(pos=(70, 31), pressed=1, buttons=1)
         self.e(pos=(70, 31))
         self.until(lambda: any(not before[p] and self.state(p) for p in range(1, 32)))
         self.until(lambda: any(self.used()[n] and not before[self.owner(n)] for n in range(6)),
@@ -118,7 +118,7 @@ class Widgets(clients.Clients):
         return out
 
     def windows(self):
-        size = 64 + 16
+        size = 64 + 19
         w = self.kview("window", 8 * size)
         return sum(1 for i in range(8) if w[size * i + 2])
 
@@ -344,6 +344,62 @@ class Widgets(clients.Clients):
                 self.log(p)
             self.assertEqual(self.screen(), clean)
             self.assertEqual(audit.ledger(memory, self.z), first)
+
+
+    def test_sizes(self):
+        """Maximize, restore, size by keys and minimize. Lists keep their rows."""
+        p = self.begin()
+        sizes = lambda: [w[1:] for w in self.log(p) if w[0] == SIZE]
+        self.assertEqual(self.raw(p, 0x10, 1, 60, 40, 200, 100, 0x100)[0], BAD)
+        self.assertEqual(self.raw(p, 0x10, 1, 60, 40, 200, 100, 3)[0], OK)
+        # Row memory filled to the last byte, then two bytes too many. Then
+        # lists that would fit now, but not maximized.
+        full = [rec(k, LIST, ROOT, ON, 0, 0, 198, 1020, 0, 0, 5) for k in (1, 2)]
+        self.assertEqual(self.widgets(p, 1, full), (OK, 0))
+        self.assertEqual(self.widgets(p, 1, full + [rec(3, LIST, ROOT, ON, 0, 0, 18, 10, 0, 0, 5)]),
+                         (NO_ROOM, 2))
+        wide = [rec(k, LIST, ROOT, ON, 0, 0, 0, 0, 0, 0, 5) for k in (1, 2, 3, 4)]
+        self.assertEqual(self.widgets(p, 1, wide), (NO_ROOM, 3))
+        self.assertEqual(self.widgets(p, 1, [
+            rec(10, LIST, ROOT, ON | BORDER | FOCUSED, 8, 6, -8, -20, 0, 0, 100),
+            rec(1, BUTTON, ROOT, ON, -72, -16, 64, 15, 0, 1)], b"\0OK\0"), (OK, 0))
+        self.log(p)
+        self.do(p, "s", 1)
+        self.assertEqual(sizes(), [(1, 512, 201, 1)])
+        self.feed(p)
+        self.check_repaint()
+        self.log(p)
+        # At the end of the list a smaller and then a larger window.
+        self.e(END)
+        self.feed(p)
+        self.log(p)
+        for size in ((1, 196, 87, 0), (1, 512, 201, 1), (1, 196, 87, 0)):
+            self.e(b"\x12")
+            self.run_ms(300)
+            self.assertEqual(sizes(), [size])
+            self.update(p, 1, 10, 0x10)  # all rows again
+            self.feed(p)
+            self.check_repaint()
+            self.log(p)
+        # Window menu, Size, with the arrows. Then Minimize and back.
+        def command(y):
+            self.gesture((130, 5))
+            self.gesture((150, y))
+        command(46)
+        for key in (b"\x1b[C", b"\x1b[C", b"\x1b[B", b"\r"):
+            self.e(key)
+        self.run_ms(400)
+        self.assertEqual(sizes(), [(1, 212, 91, 0)])
+        self.feed(p)
+        self.check_repaint()
+        self.log(p)
+        command(26)
+        self.run_ms(200)
+        self.assertEqual(sizes(), [(1, 212, 91, 2)])
+        command(76)
+        self.run_ms(400)
+        self.assertEqual(sizes(), [(1, 212, 91, 0)])
+        self.check_repaint()
 
 
 def load_tests(loader, tests, pattern):

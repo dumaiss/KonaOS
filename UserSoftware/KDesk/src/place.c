@@ -5,14 +5,25 @@
 static struct place root,parent;
 static uint8_t parent_of; /* record whose place is in parent */
 
-/** Contents of a window: inside the frame, below the title. */
-void widget_root(uint8_t i)
+const struct ui_rect desktop={0,UI_BAR_HEIGHT,UI_WIDTH,UI_HEIGHT};
+
+/** A maximized window has neither frame nor title. */
+void window_inside(uint8_t i, uint8_t largest, struct ui_rect *r)
 {
-    const struct ui_rect *b=&desk.slot[i].bounds;
-    root.r.left=b->left+2;
-    root.r.top=b->top+TITLE_HEIGHT;
-    root.r.right=b->right-2;
-    root.r.bottom=b->bottom-1;
+    if (largest || desk.slot[i].full) {
+        *r=desktop;
+        return;
+    }
+    *r=desk.slot[i].bounds;
+    r->left+=2;
+    r->top+=TITLE_HEIGHT;
+    r->right-=2;
+    --r->bottom;
+}
+
+void widget_root(uint8_t i, uint8_t largest)
+{
+    window_inside(i,largest,&root.r);
     root.seen=root.r;
     parent_of=KV_ROOT;
     parent=root;

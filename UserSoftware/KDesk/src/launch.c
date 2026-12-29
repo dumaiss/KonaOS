@@ -1,25 +1,15 @@
-/** The menu bar, starting programs, and the one panel of the desktop. */
+/** Starting programs, and collecting them. */
 #include "desk.h"
 #include "kos/app.h"
 #include "kos/kres_konaos.h"
 
 #define FOLDER "/fs/apps"
 #define ZSHELL "/system/shell.exe"
-#define NAME_BYTES sizeof(((struct kos_ns_entry *)0)->name)
 
-static char names[PROGRAMS][NAME_BYTES];
-static uint8_t programs;
+char names[PROGRAMS][NAME_BYTES];
+uint8_t programs;
 char alert[64];
-static struct ui_item starts[PROGRAMS+3];
-static struct ui_item view_items[3];
-static const struct ui_item cup_items[]={
-    {"About KView...",ABOUT,0},{0,0,0},{"Return to Shell",QUIT,0}
-};
-struct ui_heading menus[3]; /* what the bar shows */
-
-static const struct ui_item view_text[3]={
-    {"Next              F6",NEXT,0},{"Send to Back",BACK,0},{"Close         Ctrl+W",CLOSE,0}
-};
+static const char shell_name[]="ZShell";
 
 /** What will run, chosen while the desktop still has the screen. */
 static struct {
@@ -50,41 +40,6 @@ void launch_scan(void)
             memcpy(names[i],names[i-1],NAME_BYTES);
         memcpy(names[i],e.name,NAME_BYTES);
     }
-    starts[0].text="ZShell";
-    starts[0].command=START;
-    starts[1].text=0;
-    for (i=0; i<programs; ++i) {
-        starts[i+2].text=names[i];
-        starts[i+2].command=START+1+i;
-    }
-    starts[i+2].text="Read the folder again";
-    starts[i+2].command=REFRESH;
-    menus[1].count=i+3;
-}
-
-void launch_options(void)
-{
-    if (!menus[0].items) {
-        memcpy(view_items,view_text,sizeof view_items);
-        menus[0].items=cup_items;
-        menus[0].x=4;
-        menus[0].span=36;
-        menus[0].width=106;
-        menus[0].count=3;
-        menus[1].title="Programs";
-        menus[1].items=starts;
-        menus[1].x=40;
-        menus[1].span=60;
-        menus[1].width=172;
-        menus[2].title="Window";
-        menus[2].items=view_items;
-        menus[2].x=100;
-        menus[2].span=48;
-        menus[2].width=136;
-        menus[2].count=3;
-    }
-    view_items[0].disabled=view_items[1].disabled=desk.count<2;
-    view_items[2].disabled=!desk.count;
 }
 
 /** Say in one line what went wrong. */
@@ -111,7 +66,7 @@ static int enter(void)
 {
     int rc=getcwd(job.cwd,sizeof job.cwd);
         if (rc<0) return rc;
-    return job.name==starts[0].text ? chdir("/fs") : chdir(FOLDER);
+    return job.name==shell_name ? chdir("/fs") : chdir(FOLDER);
 }
 
 /** Beside the desktop. The program gets no console and no input, only what
@@ -138,7 +93,7 @@ int launch(uint8_t n)
     const char *s;
     memset(&job,0,sizeof job);
     if (!n) {
-        job.name=starts[0].text;
+        job.name=shell_name;
         (void)strlcpy(job.path,ZSHELL,sizeof job.path);
         return LAUNCH;
     }
@@ -173,7 +128,7 @@ void launch_run(void)
         rc=beside();
     }
     if (rc) complain(rc);
-    else if (status && job.name!=starts[0].text) {
+    else if (status && job.name!=shell_name) {
         uint8_t i,n=strlcpy(alert,job.name,32);
         n+=strlcpy(alert+n," ended with code ",18);
         for (i=4; i--; status>>=4) alert[n+i]="0123456789ABCDEF"[status&15];
@@ -191,30 +146,4 @@ void launch_collect(void)
         rc=kos_wait(started+i,1,&status);
         if (rc!=-KOS_EAGAIN && rc!=-KOS_EHELD) started[i].slot=0;
     }
-}
-
-const struct ui_rect panel_button={224,116,288,131};
-
-/** Two lines and a button. The covered pixels wait beside the screen. */
-int panel(uint8_t restore)
-{
-    static const struct ui_rect all={100,76,412,140};
-    const char *first="KView, the KonaOS desktop",*second="New version with widgets, step 1";
-    if (alert[0]) {
-        first=alert;
-        second="";
-    }
-    if (restore) {
-        alert[0]=0;
-        return gfx_copy_rect(all.left,256,all.left,all.top,312,64);
-    }
-    (void)gfx_copy_rect(all.left,all.top,all.left,256,312,64);
-    clip=&all;
-    fill(all.left,all.top,312,64,UI_WHITE);
-    frame(all.left,all.top,312,64,2,UI_BLACK);
-    text(256-((3*strlen(first)+1)&~1),86,first,strlen(first),UI_BLACK,UI_WHITE,GFX_FONT_6X8);
-    text(256-((3*strlen(second)+1)&~1),98,second,strlen(second),UI_BLACK,UI_WHITE,GFX_FONT_6X8);
-    frame(224,116,64,15,2,UI_BLACK);
-    text(250,119,"OK",2,UI_BLACK,UI_WHITE,GFX_FONT_6X8);
-    return draw_error();
 }

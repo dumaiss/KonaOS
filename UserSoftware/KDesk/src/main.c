@@ -5,13 +5,11 @@
 #include "kos/kres_konaos.h"
 #include "zones.h"
 
-#define CTRL_W 23
-
 int timer;
 uint8_t work;
 static struct mouse state;
 static struct ui_event e;
-static struct ui_menu menu;
+static uint8_t about; /* show the panel without an alert */
 static uint8_t stirred,held; /* the mouse did something during long work */
 
 /** Called from long drawing. Clicks stay in state until the next poll. */
@@ -22,29 +20,27 @@ void follow(void)
     (void)gfx_pointer_show(state.x,state.y);
 }
 
-/** Like ui_poll, but without losing what follow has seen. */
-static int poll(void)
+/** Take what mouse and keyboard have, and what follow has seen. Return one
+ * for a new event. */
+int desk_poll(void)
 {
-    int rc=ui_poll(&state,&e);
-    if (rc<0) return rc;
-    if (!rc) {
-        if (!stirred) return 0;
-        e.key=0;
-        e.x=state.x;
-        e.y=state.y;
-        e.present=state.present;
-        e.pressed=state.pressed;
-        e.buttons=state.buttons;
-        e.released=state.released;
-        e.wheel=state.wheel;
-        state.pressed=state.released=0;
-        state.wheel=0;
-    }
-    if (stirred) {
-        e.moved=1;
-        e.released|=(held|e.pressed) & ~e.buttons;
-        stirred=0;
-    }
+    int x=e.x,y=e.y,key,changed=mouse_track(&state);
+    if (changed<0) return changed;
+    key=ui_key_poll();
+    if (key<0) return key;
+    if (!key && !changed && !stirred) return 0;
+    stirred=0;
+    e.key=key;
+    e.x=state.x;
+    e.y=state.y;
+    e.moved=x!=e.x || y!=e.y;
+    e.present=state.present;
+    e.pressed=state.pressed;
+    e.buttons=state.buttons;
+    e.released=state.released | ((held|e.pressed) & ~e.buttons);
+    e.wheel=state.wheel;
+    state.pressed=state.released=0;
+    state.wheel=0;
     held=e.buttons;
     return 1;
 }
@@ -56,7 +52,7 @@ int desk_wait(int keys, uint8_t busy)
 {
     int rc;
     for (;;) {
-        rc=poll();
+        rc=desk_poll();
         if (rc || (work && !busy)) return rc;
         rc=kos_wait_any(keys,KOS_EV_INPUT|KOS_EV_CHILD|KOS_EV_DEATH|KV_REG|KV_MAIL|KV_SPACE,
                         busy ? KOS_FOREVER : input_delay,KOS_WAIT_WITH_POINTER);
@@ -71,74 +67,91 @@ int desk_wait(int keys, uint8_t busy)
     }
 }
 
-/** Parts of a window. The box is there only in front. */
-enum { AT_TITLE, AT_BOX, AT_CONTENTS };
+/** Parts of a window. The boxes are there only in front. */
+enum { AT_TITLE, AT_BOX, AT_ZOOM, AT_CONTENTS };
 static uint8_t part(uint8_t i)
 {
     const struct ui_rect *r=&desk.slot[i].bounds;
-    int x=e.x-r->left,y=e.y-r->top;
-    if (y>=TITLE_HEIGHT) return AT_CONTENTS;
-    return i==desk.front && x>=8 && x<28 && y>=1 && y<11 ? AT_BOX : AT_TITLE;
+    int x=e.x-r->left,y=e.y-r->top,right=r->right-e.x;
+    if (desk.slot[i].full || y>=TITLE_HEIGHT) return AT_CONTENTS;
+    if (y<1 || y>=11) return AT_TITLE;
+    if (x>=8 && x<28) return AT_BOX;
+    return right>8 && right<=28 && (window[i].flags & KV_SIZABLE) ? AT_ZOOM : AT_TITLE;
 }
 
-/** Follow a title until it is released. */
-static int drag_title(void)
+/** Bring window i to the front. */
+static void raise(uint8_t i)
+{
+    input_drop(desk.front);
+    scene_raise(i);
+}
+
+/** Follow an outline. */
+static void tracking(void)
 {
     struct ui_rect old=desk.slot[desk.front].bounds;
-    uint32_t now=0;
-    int rc;
-    if (!desk.tracking) (void)timer_now(timer,&now);
-    rc=ui_title_event(&desk,&e,now);
-    if (!desk.tracking) menu.suppress=!e.present || e.buttons;
-    if (rc==UI_MOVED) {
+    uint8_t mode=desk.tracking;
+    if (track_event(&e)==TRACK_DONE) {
+        if (mode==TRACK_SIZE) scene_size(&old);
+        else scene_move(&old);
         work|=WORK_EVENTS;
-        scene_move(&old);
     }
-    return rc<0 ? rc : 0;
+    if (!desk.tracking) menu_suppress=!e.present || e.buttons;
+}
+
+/** Commands of the menus, their keys and the boxes. */
+static int act(uint16_t command)
+{
+    uint8_t i=desk.front;
+    if (command>=DO_START) return launch(command-DO_START);
+    work|=WORK_EVENTS;
+    if (command>=DO_WINDOW) {
+        raise(command-DO_WINDOW);
+        return 0;
+    }
+    if (command==DO_RESCAN) launch_scan();
+    if (command==DO_ABOUT) about=1;
+    if (!desk.count) return 0;
+    switch (command) {
+    case DO_CLOSE: window[i].close=1; break;
+    case DO_NEXT:
+        if (desk.count>1) raise(desk.order[0]);
+        break;
+    case DO_FULL:
+        if (!(window[i].flags & KV_SIZABLE)) break;
+        input_drop(i);
+        scene_full();
+        break;
+    case DO_MINIMIZE:
+        input_drop(i);
+        window[i].minimized=window[i].tell_size=1;
+        scene_back(1);
+        break;
+    case DO_MOVE: track_start(TRACK_MOVE,&e); break;
+    case DO_SIZE: track_start(TRACK_SIZE,&e); break;
+    }
+    return 0;
 }
 
 /** Depth first: a press on a window behind only brings it forward. */
 static int pointer(void)
 {
-    uint8_t i=ui_target(&desk,e.x,e.y),at;
-    if (i==UI_DESKTOP) return 0;
+    uint8_t i=window_at(e.x,e.y),at;
+    uint32_t now=0;
+    if (i==NONE) return 0;
     if (!e.pressed) {
         if (e.wheel) input_wheel(i,&e);
         return 0;
     }
-    if (i!=desk.front) {
-        scene_raise(i);
-        work|=WORK_EVENTS;
-        return 0;
-    }
+    if (i!=desk.front) return act(DO_WINDOW+i);
     at=part(i);
     if (at==AT_CONTENTS) input_press(i,&e);
     else if (!(e.pressed & MOUSE_LEFT)) return 0;
-    else if (at==AT_TITLE) return drag_title();
-    else {
-        window[i].close=1;
-        work|=WORK_EVENTS;
-    }
+    else if (at==AT_TITLE) {
+        (void)timer_now(timer,&now);
+        return track_title(&e,now)==TRACK_TWICE ? act(DO_FULL) : 0;
+    } else (void)act(at==AT_BOX ? DO_CLOSE : DO_FULL);
     desk.clicked=0;
-    return 0;
-}
-
-static int act(uint8_t command)
-{
-    uint8_t i=desk.front;
-    if (command>=START) return launch(command-START);
-    if (command==REFRESH) {
-        launch_scan();
-        return 0;
-    }
-    if (!desk.count) return 0;
-    if (command==CLOSE) window[i].close=1;
-    else if (desk.count>1) {
-        input_drop(i);
-        if (command==NEXT) scene_raise(desk.order[0]);
-        else scene_back(0);
-    }
-    work|=WORK_EVENTS;
     return 0;
 }
 
@@ -170,47 +183,52 @@ static int settle(int keys, uint8_t *wait_up)
  * 3. One owner for each event: panel, title, held widget, menu, then the
  *    shortcuts of the desktop and the window in front.
  */
-static int desktop(int keys, uint8_t resume)
+static int session(int keys, uint8_t resume)
 {
     uint8_t wait_up=0,shown=0;
-    int rc,key,cmd;
+    uint16_t cmd;
+    int rc;
     /* Phase 1. */
     ui_keys_begin(keys);
     desk.clicked=0;
-    input_held=stirred=0;
+    desk.tracking=desk.outline=0;
+    input_held=stirred=about=0;
+    e.x=state.x;
+    e.y=state.y;
     input_delay=KOS_FOREVER;
     pressed_window=NONE;
     rc=gfx_set_mode(GFX_MODE_512x212_16);
     if (!rc) rc=scene_init();
-    launch_options();
     launch_scan();
     scene_draw();
+    bar_draw();
     if (!rc) rc=draw_error();
-    if (!rc) rc=ui_bar(&menu,menus,3);
     scene_pointer(0);
     if (!rc) rc=gfx_pointer_show(state.x,state.y);
     if (!rc && resume) rc=settle(keys,&wait_up);
     if (!rc) rc=gfx_wait();
     if (!rc) rc=gfx_display_enable(1);
     while (!rc) {
-        if (alert[0] && !shown) {
-            rc=panel(0);
+        if ((alert[0] || about) && !shown && !menu_open() && !desk.tracking) {
+            panel();
+            about=0;
             shown=1;
-            if (rc) break;
+        }
+        if (bar_stale && !shown && !menu_open() && !desk.tracking) {
+            bar_stale=0;
+            bar_title();
         }
         /* Phase 2. */
-        if (work && !shown && !menu.open && !desk.tracking) {
+        rc=draw_error();
+        if (rc) break;
+        if (work && !shown && !menu_open() && !desk.tracking) {
             clients_turn();
-            launch_options();
             rc=draw_error();
             if (rc) break;
-            rc=poll();
-        } else rc=desk_wait(keys,shown || menu.open || desk.tracking);
+            rc=desk_poll();
+        } else rc=desk_wait(keys,shown || menu_open() || desk.tracking);
         if (rc<0) return rc;
-        if (!rc) {
-            rc=draw_error();
-            continue;
-        }
+        if (!rc) continue;
         rc=0;
         if (e.moved) {
             rc=gfx_pointer_show(e.x,e.y);
@@ -223,55 +241,33 @@ static int desktop(int keys, uint8_t resume)
         }
         /* Phase 3. */
         if (shown) {
-            cmd=ui_dialog_event(&menu,&e,&panel_button);
-            if (cmd<0) return cmd;
-            if (cmd) {
-                rc=panel(1);
-                shown=0;
-            }
+            if (panel_event(&e)) shown=0;
             continue;
         }
         if (desk.tracking) {
-            rc=drag_title();
-            if (!rc) rc=draw_error();
+            tracking();
             continue;
         }
         if (input_held) {
             input_drag(&e);
-            rc=draw_error();
             if (!e.key || e.key==KEY_ESC) continue;
             e.pressed=e.released=0;
         }
-        /* The library opens the menu with the letter m. That belongs to the
-         * programs here, and F10 takes its place. */
-        key=e.key;
-        if (!menu.open) {
-            if (key==KEY_F10) e.key='m';
-            else if (key=='m' || key=='M') e.key=0;
-        }
-        cmd=ui_menu_event(&menu,&e,0);
-        if (cmd<0) return cmd;
-        e.key=key;
-        if (cmd==UI_CONSUMED) continue;
-        if (cmd==QUIT) break;
-        if (cmd==ABOUT) {
-            rc=panel(0);
-            shown=1;
-            continue;
-        }
+        cmd=menu_event(&e);
+        if (cmd==MENU_CONSUMED) continue;
+        if (cmd==DO_QUIT) break;
         if (cmd) {
-            if (cmd>=START) scene_pointer(1);
+            if (cmd>=DO_START) scene_pointer(1);
             rc=act(cmd);
-            if (rc!=LAUNCH) scene_pointer(0);
-        } else if (key) {
+            if (cmd>=DO_START && rc!=LAUNCH) scene_pointer(0);
+        } else if (e.key) {
             desk.clicked=0;
-            if (key==KEY_F6) rc=act(NEXT);
-            else if (key==CTRL_W) rc=act(CLOSE);
-            else if (desk.count) input_key(desk.front,key);
-            else if (key==KEY_ESC) break;
+            if (e.key==KEY_F6) rc=act(DO_NEXT);
+            else if (e.key==CTRL_W) rc=act(DO_CLOSE);
+            else if (e.key==CTRL_R) rc=act(DO_FULL);
+            else if (desk.count) input_key(desk.front,e.key);
+            else if (e.key==KEY_ESC) break;
         } else if (e.present && (e.pressed || e.wheel)) rc=pointer();
-        launch_options();
-        if (!rc) rc=draw_error();
     }
     return rc;
 }
@@ -284,7 +280,7 @@ static int sessions(int keys, int mouse)
     for (;;) {
         rc=gfx_open();
         if (rc) return rc;
-        rc=desktop(keys,resume);
+        rc=session(keys,resume);
         (void)gfx_pointer_hide();
         gfx_close();
         if (rc!=LAUNCH) return rc;

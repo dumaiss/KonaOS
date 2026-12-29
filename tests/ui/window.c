@@ -16,7 +16,7 @@ static void perform(void)
 {
 	static struct kv_packet p;
 	switch (go) {
-	case 'c': status = kv_create(a[0], a[1], a[2], a[3], a[4]); break;
+	case 'c': status = kv_create_flags(a[0], a[1], a[2], a[3], a[4], 0); break;
 	case 't': status = kv_title(a[0], text); break;
 	case 's': status = kv_show(a[0]); break;
 	case 'x': status = kv_close(a[0]); break;

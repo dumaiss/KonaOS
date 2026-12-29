@@ -68,6 +68,7 @@ static int client(uint8_t idle)
 {
 	struct kos_pid self, server;
 	uint16_t next;
+	int rc;
 	page = xopen("ZMAIL");
 	if (page < 0) return 11;
 	if (kos_self(&self) < 0 || xwrite(page, AT(client), &self, sizeof self) < 0 ||
@@ -78,7 +79,9 @@ static int client(uint8_t idle)
 			if (kos_wait_any(0, SPACE, KOS_FOREVER, 0) != SPACE) return 13;
 		put(AT(ring) + (next % RING) * 2u, next);
 		put(AT(head), next + 1u);
-		if (kos_notify(&server, MAIL) < 0) return 14;
+		rc = kos_notify(&server, MAIL);
+		/* The server may read the last message and leave before this. */
+		if (rc < 0 && (rc != -KOS_ESTALE || next != COUNT - 1u)) return 14;
 	}
 	return 0;
 }

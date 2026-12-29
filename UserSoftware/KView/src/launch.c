@@ -23,6 +23,8 @@ int command(uint8_t cmd, uint8_t id)
     if (cmd==BACK && (id!=desk.front || disabled(BACK))) return 0;
     if (id==desk.front && (cmd==SELECT || cmd==CLEAR))
         return scene_select(cmd==CLEAR ? NONE : n);
+    /* A program decides about its window, so nothing is drawn here. */
+    if (id<UI_WINDOWS && !IS_FOLDER(id) && cmd==CLOSE) return client_ask(id);
     rc=scene_busy();
     if (rc) return rc;
     /* Phase 2. Never dereference a device as a directory slot. */
@@ -49,7 +51,6 @@ int command(uint8_t cmd, uint8_t id)
             if (cmd==ARGS && job.request[0]) return edit(0);
             return LAUNCH;
         }
-        if (!IS_FOLDER(id) && cmd==CLOSE) return client_ask(id);
         ui_window_focus(&desk,id);
         if (cmd==BACK || cmd==CLOSE) ui_window_back(&desk,cmd==CLOSE);
         else if (cmd==FULL) {

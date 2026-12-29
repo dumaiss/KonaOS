@@ -81,11 +81,11 @@ and the simulator library. Run these commands from the source checkout:
 
 ```sh
 make KOS_JOBS=1                         # build/konaos.bin
-make sdk KOS_JOBS=1                     # build/sys/kos-sdk-0.6.1.tar.gz
+make sdk KOS_JOBS=1                     # build/sys/kos-sdk-0.7.0.tar.gz
 ```
 
 The SDK version is selected by [config/sdk.mk](config/sdk.mk). Its unpacked
-root is `build/sys/kos-sdk-0.6.1/`. Follow the
+root is `build/sys/kos-sdk-0.7.0/`. Follow the
 [standalone tutorial](docs/tutorials.md#1-build-and-run-a-program) to build a
 program without rebuilding the OS. Emulator execution additionally needs MAME,
 a compatible image/map and the KonaOS plugin; ordinary compilation does not.

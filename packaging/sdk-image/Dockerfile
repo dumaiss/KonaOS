@@ -1,5 +1,5 @@
 FROM ubuntu:26.04
-ARG SDK_VERSION=0.6.1
+ARG SDK_VERSION=0.7.0
 # Pin the compiler series; fail rather than silently changing the target ABI.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     sdcc='4.5.0*' make python3 python3-pil ca-certificates curl xz-utils sudo \

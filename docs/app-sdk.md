@@ -22,7 +22,7 @@ python3 "$KOS_SDK_ROOT/tools/apppack.py" build/user/signal.exe build/SIGNAL.APP 
 cmp build/user/signal.exe build/check.exe
 ```
 
-`--type` tells the desktop how the program runs: `kview` for windows on the desktop, `null` for a program without any display, `exclusive` for one that needs the machine for itself, `tui` or `cli` for text programs. The default `none`, `tui` and `cli` all run full screen for now. The present KView ignores the type, the new desktop in `UserSoftware/KDesk` uses it. KonaOS versions before this one refuse a package with a type.
+`--type` tells the desktop how the program runs: `kview` for windows on the desktop, `null` for a program without any display, `exclusive` for one that needs the machine for itself, `tui` or `cli` for text programs. The default `none`, `tui` and `cli` all run full screen for now. The present KView ignores the type, the new desktop in `UserSoftware/KDesk` uses it. KonaOS from before SDK 0.7.0 refuses a package with a type.
 
 In a source checkout, set `--kres` to the host binary from `make kres-host`. Put the output outside the optional resource directory. Files below the directory become ordinary KRES keys. Reserve the exact keys `APPINFO` and `EXEC.Z80` for the packer. The optional icon text file has six rows of ten digits and sixteen rows of 32 digits, using 0 through 3. Blank separator lines are allowed. The packer validates native bytes, metadata and icon dimensions before replacing an existing destination. Rebuilding from identical inputs produces identical bytes.
 

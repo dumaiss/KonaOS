@@ -1537,15 +1537,15 @@ class TestHeadroom(unittest.TestCase):
 
 class TestUnplaced(unittest.TestCase):
     def test_a_program_that_fits_links_as_written(self):
-        lk = os.path.join(BUILD, "gfxtest", "gfxtest.lk")
+        lk = os.path.join(BUILD, "hello", "hello.lk")
         if not os.path.exists(lk):
             self.fail("required artifact missing; run make")
-        with open(os.path.join(BUILD, "gfxtest", "place",
+        with open(os.path.join(BUILD, "hello", "place",
                                "placed.lk")) as handle:
             placed = handle.read()
         with open(lk) as handle:
             self.assertEqual(handle.read(), placed)
-        with open(os.path.join(BUILD, "gfxtest", "place",
+        with open(os.path.join(BUILD, "hello", "place",
                                "placement.json")) as handle:
             self.assertIsNone(json.load(handle))
 

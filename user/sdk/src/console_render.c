@@ -50,6 +50,7 @@ int console_render(const void *stream, unsigned int length)
     rc = console_flush();
     if (rc < 0) return rc;
     if (con_type(kos_stdout_channel()) != KOS_TYPE_VIDEO) return -KOS_ENOTSUP;
+    (void)con_grid();
     if (validate(p, length) < 0) return -KOS_EINVAL;
     rc = console_start();
     if (rc < 0) return rc;

@@ -485,6 +485,18 @@ int gfx_set_palette(uint8_t first, uint8_t count,
 		    const struct gfx_rgb *colors);
 
 /**
+ * Show the page from another line on. The display wraps around after line
+ * 255, and the pointer keeps its place on it. All drawing still counts from
+ * line 0 of the page. A mode set returns to line 0.
+ * @param[in] line First line of the display, 0..255.
+ * @return Zero, or -KOS_EINVAL without a mode.
+ */
+int gfx_set_origin(uint8_t line);
+/** Copy the record of the ports, for a program that shares the display
+ * (kos/screen.h). Return zero, or -KOS_EINVAL without a mode. */
+int gfx_ports(struct kvideo_direct_info *info);
+
+/**
  * Validate ready state and visible coordinates, install sprite tables on
  * first use and show the sprite. During a streaming upload a valid show
  * returns zero without installing, moving or enabling sprites. Reissue

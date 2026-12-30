@@ -3,9 +3,10 @@
 #define KOS_TERMINAL_H
 #include "kos.h"
 #include "kos/console_render.h"
+#include "../src/con_internal.h"
 
 #define TERM_COLUMNS 85u
-#define TERM_ROWS 26u
+#define TERM_ROWS con_rows
 #define TERM_SCROLL_BOTTOM (TERM_ROWS - 1u)
 #define TERM_NORMAL 0u
 #define TERM_ESC 1u
@@ -34,6 +35,10 @@ void term_set_defaults(void);
 void term_write(const uint8_t *bytes, uint16_t length);
 void term_records(const uint8_t *bytes, uint16_t length);
 void screen_init(void);
+/** Get ready to draw below the bar with the ports that KView has published.
+ * Hold the lock. screen_unshare forgets them. */
+void screen_share(void);
+void screen_unshare(void);
 void screen_sync(void);
 void screen_clear(void);
 void screen_copy_rows(uint8_t src, uint8_t dst, uint8_t count, uint8_t bottom_up);

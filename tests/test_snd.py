@@ -1351,7 +1351,8 @@ class TestSndZvg(SndCase):
 
     def test_stalled_reader_underruns_mutes_and_resumes_exactly(self):
         z, since = self.run_zvg("run-shortwaits", 0, stall=True)
-        self.run_to_pattern(z, "zvgstall served", since=since)
+        # The program has ended at the next prompt, its last reset included.
+        self.run_to_pattern(z, r"zvgstall served[^\n]*\n[^\n]*> ", since=since)
         transcript = self.trace(z, since)
         self.assertIn("sndtest: zvgstall served 2", transcript)
         self.assertIn("sndtest: zvg PASS state 5 ", transcript)

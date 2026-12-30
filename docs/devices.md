@@ -242,6 +242,17 @@ Scrolling is a particularly important example of hardware-aware policy. Instead 
 
 The SDK validates an entire semantic stream before changing cells. It renders TEXT, INVERT, SCROLL and final STATE records locally. Serial output and mirrored sessions require ANSI instead. A fresh root resets the ordinary device before its first direct command wait, then acquires separate guard and drawing rights. A healthy invited child skips reset and restores local mode metadata only after independently validating the preserved session.
 
+### Text programs below the menu bar
+
+KView can start a text program below its menu bar. Two programs then draw on one display: the program its text, KView the bar, the menus and the pointer. KView keeps the exclusive VIDEO claim. The program gets the port record from the **screen place**, 48 bytes in common memory at `EF40h` that every program sees at any time. [kos/screen.h](../abi/kos/screen.h) describes the fields. The kernel only clears the place at boot.
+
+- **Finding out.** The SDK's terminal looks at `place` when it first opens the console. Below the bar it has 25 rows of 85 columns instead of 26, and uses the colours of the desktop. Programs ask for the size and need nothing else. A program built with an SDK before the screen place cannot open VIDEO there and fails with `KOS_EBUSY`.
+- **Lock.** One `SRL (HL)` takes the lock, so no other program can come in between. Each holder keeps it for one run of text, one scroll or one pointer move, and lets the command engine finish first. KView sets `want` to be next, and keeps the lock while a menu is open. The program then sleeps at its next output. If a program ends with the lock, the next one gets it after about a second.
+- **Keys** go straight to the program. While `menu` is set KView reads them, and console input in the program reports no key.
+- **Scrolling** moves the display through the circular page, and the bar with it. The new row is cleared while still hidden, the bar is copied to its next place after the beam has passed it, and the display moves during the retrace. A clear `smooth` leaves out both waits.
+
+Only KView and the SDK's terminal use the lock. Other programs use the console calls.
+
 ### Console composition
 
 The SDK selects standard input and output separately. A local console uses INPUT for typed keyboard service and VIDEO for display. SERIAL retains the rescue gesture prefix, held byte, owner and sticky tee across processes. The foreground scanner and renderer implement policy. Serial-only presentation needs just SERIAL. See [foreground presentation](sdk.md#foreground-presentation) for launch and retirement.

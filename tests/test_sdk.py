@@ -89,11 +89,13 @@ HELLO_LIBRARY_MODULES = {
     "exit_flush", "kos_sdcc_calls",
     "nsgate", "ipc", "exec", "shm", "xmem", "key_state",
     "con_route", "con_window", "con_lifetime", "session", "terminal",
-    "gfx", "gfx_console", "gfx_cmd", "gfx_mode", "gfx_v9958_io",
+    "gfx", "gfx_console", "gfx_console_bar", "gfx_console_assets", "gfx_cmd", "gfx_mode", "gfx_v9958_io",
     "gfx_emit", "gfx_font", "v9958_gfx",
     "kos_memcpy", "kos_memset", "kos_memcmp", "kos_mul",
     "kos_gate", "kos_ipcgate", "kos_segstart", "printf",
     "kos_strlen", "utoa", "ultoa", "itoa", "ltoa", "kos_divmod",
+    # Drawing below the menu bar of the desktop.
+    "screen_try", "screen_take", "wait_any", "alive",
 }
 
 # Kernel drivers a program must not link: the filesystem, the diagnostic

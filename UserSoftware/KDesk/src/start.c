@@ -49,15 +49,23 @@ int settle(int keys, uint8_t *wait_up)
 /** Give the screen away and take it back, until the user leaves. */
 static int sessions(int keys, int mouse)
 {
-    uint8_t resume=0;
+    uint8_t resume=0,below;
     int rc;
     for (;;) {
         rc=gfx_open();
         if (rc) return rc;
         rc=session(keys,resume);
+        below=rc==LAUNCH && launch_below();
+        if (below) {
+            link_away(1);
+            terminal_run(keys);
+            link_away(0);
+            resume=1;
+        }
         (void)gfx_pointer_hide();
         gfx_close();
         if (rc!=LAUNCH) return rc;
+        if (below) continue;
         /* The child needs the pointer. The next wait claims it again. */
         rc=mouse_notify(mouse,0);
         if (rc<0) return rc;

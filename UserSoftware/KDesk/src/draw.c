@@ -1,11 +1,8 @@
 /** Clipped fills and texts. */
 #include "desk.h"
 
-/** Free lines of video memory. Menus and panels save at most 199 lines from
- * 256, the pointer owns those from 496. */
-#define STRIP 464
-
 const struct ui_rect *clip;
+uint8_t shift;
 static int error;
 static uint8_t drawn;
 
@@ -26,18 +23,30 @@ static uint8_t cut(struct ui_rect *r, int x, int y, int w, int h)
     return !error && ui_intersect(r,r,clip);
 }
 
+/** Draw a visible rectangle, which can lie around the end of the page. */
+static void area(const struct ui_rect *r, uint8_t colour, enum gfx_op op)
+{
+    int y=(uint8_t)(r->top+shift),h=r->bottom-r->top,first=256-y;
+    if (h>first) {
+        error=gfx_fill_rect(r->left,y,r->right-r->left,first,colour,op);
+        y=0;
+        h-=first;
+    }
+    error|=gfx_fill_rect(r->left,y,r->right-r->left,h,colour,op);
+}
+
 void fill(int x, int y, int w, int h, uint8_t colour)
 {
     struct ui_rect r;
     if (cut(&r,x,y,w,h))
-        error=gfx_fill_rect(r.left,r.top,r.right-r.left,r.bottom-r.top,colour,GFX_OP_COPY);
+        area(&r,colour,GFX_OP_COPY);
 }
 
 void invert(int x, int y, int w, int h)
 {
     struct ui_rect r;
     if (cut(&r,x,y,w,h))
-        error=gfx_fill_rect(r.left,r.top,r.right-r.left,r.bottom-r.top,3,GFX_OP_XOR);
+        area(&r,3,GFX_OP_XOR);
 }
 
 /** side 1: one row and two pixels, side 2: twice that. */
@@ -54,13 +63,24 @@ void copy(int from_x, int from_y, int x, int y, int w, int h)
 {
     struct ui_rect r;
     if (cut(&r,x,y,w,h))
-        error=gfx_copy_rect(from_x+r.left-x,from_y+r.top-y,r.left,r.top,
-                            r.right-r.left,r.bottom-r.top);
+        copy_raw(from_x+r.left-x,from_y+r.top-y,r.left,r.top,r.right-r.left,r.bottom-r.top);
 }
 
+/** On a shifted display one side is always beside the screen, so the order
+ * of the parts does not matter. */
 void copy_raw(int from_x, int from_y, int x, int y, int w, int h)
 {
-    if (!error) error=gfx_copy_rect(from_x,from_y,x,y,w,h);
+    int part=h,*line=from_y<256 ? &from_y : &y;
+    if (shift) {
+        *line=(uint8_t)(*line+shift);
+        if (h>256-*line) part=256-*line;
+    }
+    if (!error) error=gfx_copy_rect(from_x,from_y,x,y,w,part);
+    if (part==h || error) return;
+    from_y+=part;
+    y+=part;
+    *line=0;
+    error=gfx_copy_rect(from_x,from_y,x,y,w,h-part);
 }
 
 static uint8_t band(struct ui_rect *r, int x, int y, int right, int bottom)
@@ -116,8 +136,9 @@ void text(int x, int y, const char *s, uint8_t n, uint8_t fg, uint8_t bg, uint8_
     style.bg=bg;
     style.flags=0;
     style.font=font;
-    if (x>=clip->left && x+w<=clip->right && y>=clip->top && y+h<=clip->bottom)
-        error=gfx_text_n(x,y,s,n,&style);
+    if (x>=clip->left && x+w<=clip->right && y>=clip->top && y+h<=clip->bottom &&
+        (uint8_t)(y+shift)<=248)
+        error=gfx_text_n(x,(uint8_t)(y+shift),s,n,&style);
     else {
         error=gfx_text_n(0,STRIP,s,n,&style);
         copy(0,STRIP,x,y,w,h);

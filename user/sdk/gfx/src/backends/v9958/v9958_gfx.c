@@ -110,6 +110,7 @@ void v9958_set_mode(struct gfx_state *state, enum gfx_mode mode)
 	 * and the next show installs the tables anew. */
 	gfx_v9958_r1 = GFX_V9958_R1_DISPLAY_OFF;
 	gfx_pointer_flags = 0u;
+	gfx_pointer_origin = 0u;
 }
 
 /**

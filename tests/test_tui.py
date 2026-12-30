@@ -640,7 +640,7 @@ class TestTuiProbeLinks(unittest.TestCase):
         for name in ("_mouse_open", "_mouse_read", "_mouse_init", "_mouse_track"):
             self.assertEqual(probe[name][1], "mouse")
         self.assertEqual(probe["_console_pointer"][1], "con_draw")
-        self.assertEqual(probe["_screen_pointer"][1], "gfx_console")
+        self.assertEqual(probe["_screen_pointer"][1], "gfx_console_draw")
         dialog = _symbols(DIALOG_MAP)
         modules = _linked_modules(dialog)
         self.assertNotIn("tui_mouse", modules)
@@ -650,10 +650,10 @@ class TestTuiProbeLinks(unittest.TestCase):
         self.assertEqual(sorted(name for name in dialog
                                 if "mouse" in name.lower() or
                                 "pointer" in name.lower()),
-                         ["_gfx_pointer_flags", "_gfx_pointer_sat",
-                          "_screen_pointer", "_tui_mouse_hook"])
+                         ["_gfx_pointer_flags", "_gfx_pointer_origin", "_gfx_pointer_sat",
+                          "_pointer_visible", "_pointer_x", "_pointer_y",
+                          "_screen_move_pointer", "_tui_mouse_hook"])
         self.assertNotIn("_console_pointer", dialog)
-        self.assertEqual(dialog["_screen_pointer"][1], "gfx_console")
         self.assertEqual(dialog["_tui_mouse_hook"][1], "tui_core")
 
     def test_modal_member_has_a_measurable_data_cost(self):

@@ -14,7 +14,7 @@ int console_info(struct kconsole_info *out)
     } else if (type != KOS_TYPE_SERIAL) return -KOS_ENOTSUP;
     memset(out, 0, sizeof *out);
     out->cols = TERM_COLUMNS;
-    out->rows = TERM_ROWS;
+    out->rows = con_grid();
     out->attr_bits = KCONSOLE_ATTR_REVERSE;
     if (type == KOS_TYPE_VIDEO && !(state & KSIO_RESCUE_TEE))
         out->flags = KCONSOLE_INFO_RENDER;

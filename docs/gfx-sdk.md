@@ -239,6 +239,10 @@ Use `gfx_pointer_shape` for a single mask or `gfx_pointer_shape2` for separate o
 
 Keep the last 16 rows of page one free from the first successful installation through mode reset or release. A shape change copies its bytes, so a caller may reuse its buffer immediately. A streaming upload defers both installation and motion. Finish or cancel the stream and call `gfx_pointer_show` again with the latest position, even if the coordinates did not change. Hide keeps the reservation. After a mode change, show reinstalls the retained shape. A terminal uses its own sprite layout under its separate drawing lease.
 
+### Showing the page from another line
+
+`gfx_set_origin` selects the first line of the display. The page wraps around after line 255, and a pointer shown by libGFX keeps its place on the display. All drawing still counts from line 0 of the page, so a rectangle across line 255 has to be split. A mode set returns to line 0. KView uses this for [text programs below its menu bar](devices.md#text-programs-below-the-menu-bar), where the terminal scrolls by moving the origin.
+
 ## Port and buffer ownership
 
 Keep the exclusive VIDEO handle open, select a mode, and keep the graphics code, data and stack mapped while using the library. Its shared state supports one operation at a time. During an upload, avoid drawing or other CPU VRAM accesses that would change the upload address. The ownership mechanism relies on programs cooperating; it cannot stop unrelated code from writing the same ports.

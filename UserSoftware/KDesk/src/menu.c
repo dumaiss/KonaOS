@@ -2,6 +2,7 @@
  * makes one line of it at a time, from tables, names or window titles. */
 #include "widgets.h"
 #include "kos/keyboard.h"
+#include "kos/screen.h"
 
 /** Cup, menus of the front window, Window. APPS and STOPS open beside the cup. */
 #define HEADS (KV_MENUS_EACH+2u)
@@ -205,6 +206,14 @@ static uint8_t stop_line(uint8_t i)
 static uint8_t entry(uint8_t head, uint8_t i)
 {
     memset(&it,0,sizeof it);
+    if (terminal && head==1) {
+        if (!i) line("Quit",DO_LEAVE,0);
+        else if (i==1) {
+            line("Smooth scrolling",DO_SMOOTH,0);
+            if (KOS_SCREEN->smooth) it.flags=KV_MARKED;
+        }
+        return i<2;
+    }
     if (head==CUP) {
         switch (i) {
         case 0: line("About KView...",DO_ABOUT,0); break;
@@ -215,6 +224,8 @@ static uint8_t entry(uint8_t head, uint8_t i)
         case 6: line("Stop a program",DO_STOPS,0); break;
         case 7: line("Return to Shell",DO_QUIT,0); break;
         }
+        /* One terminal at a time, and the windows are not there. */
+        if (terminal && i && i!=6) it.flags=KV_GRAY;
         return i<8;
     }
     if (head==ITEMS) return item_line(i);
@@ -297,12 +308,19 @@ void bar_draw(void)
     clip=&screen;
     fill(0,0,UI_WIDTH,10,UI_WHITE);
     fill(0,10,UI_WIDTH,1,UI_BLACK);
-    if (gfx_upload_begin(10,1,24,9)>=0) {
+    if (gfx_upload_begin(0,STRIP,24,9)>=0) {
         (void)gfx_upload_write(cup,sizeof cup);
         (void)gfx_upload_end();
+        copy_raw(0,STRIP,10,1,24,9);
     }
     heads[CUP].x=4;
     heads[CUP].span=36;
+    if (terminal) {
+        shown=NONE;
+        last=1;
+        KOS_SCREEN->bar=head(1,x,"ZShell")>>1;
+        return;
+    }
     shown=desk.count && window[desk.front].menus ? desk.front : NONE;
     if (shown!=NONE && !page_map(shown)) {
         /* Leave room for Window, whatever a program calls its menus. */

@@ -1,5 +1,6 @@
 /** Standard input does not depend on terminal graphics. */
 #include "con_internal.h"
+#include "kos/screen.h"
 
 /** Follow just the input binding. POLL never consumes the retained byte. */
 static int input(char *buf, unsigned int len)
@@ -16,7 +17,13 @@ static int input(char *buf, unsigned int len)
     if (type == KOS_TYPE_FILE)
         return len ? con_call(tag, KFILE_OP_READ, 0, buf, word) : -KOS_ENOTSUP;
     if (type == KOS_TYPE_INPUT) {
-        int state = con_scan(0);
+        int state;
+        /* A menu of the desktop is open and gets the keys. */
+        if (con_below && KOS_SCREEN->menu) {
+            (void)kos_wait_any(0, 0, 3u, 0);
+            return 0;
+        }
+        state = con_scan(0);
         if (state < 0) return state;
         if (!(state & KSIO_RESCUE_OWNER))
             return con_call(tag, len ? KHID_OP_READ_TEXT : KHID_OP_POLL, 0, buf, word);

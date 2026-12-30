@@ -70,7 +70,7 @@ Clipping prevents an operation relative to a window from modifying another part 
 
 ## Surface and window storage
 
-The model has byte glyphs, two packed attribute nibbles per byte, dirty/invert bitmaps and row-pending hints. Even capacity stride indexes rows independently of the smaller actual grid. Init clamps console geometry to the linked archive capacity; SDK builds supply 85×26 or 128×35 grids.
+The model has byte glyphs, two packed attribute nibbles per byte, dirty/invert bitmaps and row-pending hints. Even capacity stride indexes rows independently of the smaller actual grid. Init clamps console geometry to the linked archive capacity; SDK builds supply 85×26 or 128×35 grids. Below the menu bar of KView the console has 85×25.
 
 There are four saved window rectangles and a transaction depth capped at eight. Push/pop saves rectangles only and homes the cursor; it does not snapshot style/cursor history. Saved-cell records contain glyph/attribute only, with no geometry. Caller retains nonaliasing storage and the matching clipped rectangle/window for restore.
 

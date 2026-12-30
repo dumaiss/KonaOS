@@ -4,6 +4,7 @@
 #include "../src/con_internal.h"
 #include "../src/key_internal.h"
 #include "../gfx/src/gfx_internal.h"
+#include "kos/screen_lock.h"
 
 #define SESSION_NAME "KOS.TERM"
 #define REQUEST 0x51u
@@ -26,6 +27,28 @@ static struct kos_invitation parent, expected;
 static uint16_t page, high, generation;
 static uint8_t guard, owner, active, broken, leased, displaced;
 static const uint8_t zeros[128];
+
+/** Below the bar there is no guard. The desktop has the display and this
+ * process shares it, one short piece of drawing at a time. */
+#define LOCAL (guard || con_below)
+static void take(void)
+{
+    if (con_below) kos_screen_take();
+}
+static void give(void)
+{
+    if (con_below) kos_screen_give();
+}
+
+/** Set up a new screen, or continue on that of another program. */
+static void begin(uint8_t fresh)
+{
+    if (!LOCAL) return;
+    take();
+    if (fresh) screen_init();
+    else screen_resume();
+    give();
+}
 
 /** Read the current device generation through this process's ordinary row. */
 static int epoch(void)
@@ -136,6 +159,12 @@ static int create(void)
 static int drawing(void)
 {
     int rc;
+    if (con_below && !leased) {
+        take();
+        screen_share();
+        give();
+        leased = 1;
+    }
     if (!guard) return 0;
     if (gfx_state.video_handle) return -KOS_EBUSY;
     rc = gfx_open();
@@ -159,7 +188,8 @@ static int release(void)
         leased = 0;
         if (unbind(guard) < 0) rc = -KOS_EIO;
         guard = 0;
-    }
+    } else if (leased) screen_unshare();
+    leased = 0;
     if (page) {
         if (owner && (mark(0) < 0 || xwithdraw(SESSION_NAME, page) < 0)) rc = -KOS_EIO;
         if (xfree(page) < 0) rc = -KOS_EIO;
@@ -221,7 +251,9 @@ int con_start(void)
         if (rc < 0) goto fail;
     }
     /* Phase 2. Serial and redirected output never claim VIDEO. */
-    if (parent.output == KOS_TYPE_VIDEO) {
+    (void)con_grid();
+    if (con_below) (void)drawing();
+    else if (parent.output == KOS_TYPE_VIDEO) {
         /* A displaced root cannot assume WAIT, S#2 or a stopped command.
          * Reset through the ordinary row before any direct status read.
          * A busy display refuses this operation without being touched. */
@@ -245,7 +277,7 @@ int con_start(void)
             if (rc < 0) goto fail;
         }
         term_set_defaults();
-        if (guard) screen_init();
+        begin(1);
     } else if (guard && gfx_released && rc > parent.epoch) {
         /* A graphics application reporting its own result has released
          * its mode. Drawing reacquisition and EPOCH above prove health.
@@ -257,7 +289,7 @@ int con_start(void)
     } else {
         rc = receive(&parent, REQUEST, rc);
         if (rc < 0) goto fail;
-        if (guard) screen_resume();
+        begin(0);
     }
     con_pause = pause;
     active = 1;
@@ -273,9 +305,11 @@ fail:
 static int yield_to(const struct kos_invitation *id, uint8_t phase)
 {
     int rc;
-    if (guard) {
+    if (LOCAL) {
         if (gfx_upload_active || gfx_batch_depth || gfx_flush() < 0) return -KOS_EBUSY;
+        take();
         screen_suspend();
+        give();
     }
     rc = publish(id, phase);
     if (!rc && guard) {
@@ -289,7 +323,9 @@ static int yield_to(const struct kos_invitation *id, uint8_t phase)
     }
     if (rc < 0) {
         if (mark(0) < 0) { broken = 1; con_lost = 1; }
-        if (guard && gfx_state.video_handle) screen_sync();
+        take();
+        if (con_below || (guard && gfx_state.video_handle)) screen_sync();
+        give();
     }
     return rc;
 }
@@ -352,14 +388,14 @@ int con_resume(uint8_t ran)
              * the fresh screen. New delivery can arm the pending request. */
             if (con_pause) con_pause = 1;
             term_set_defaults();
-            if (guard) screen_init();
+            begin(1);
             /* A publisher can retire and issue a new session. A nested
              * recipient must finish its original acquisition without a
              * reply, propagating uncertainty to that publisher. */
             return high == 65535u && owner ? CONSOLE_RESTART : CONSOLE_FRESH;
         }
     }
-    if (guard) screen_resume();
+    begin(0);
     return 0;
 refuse:
     broken = 1;
@@ -425,7 +461,9 @@ int con_send(const uint8_t *bytes, uint16_t length)
 {
     int state = con_rescue();
     if (state < 0) return state;
+    take();
     term_write(bytes, length);
+    give();
     if (con_pause) con_pause = 2;
     if (state & KSIO_RESCUE_TEE)
         (void)con_call(con_serial, KSIO_OP_WRITE, 0, (void *)bytes,
@@ -439,7 +477,9 @@ int con_render(const uint8_t *bytes, uint16_t length)
     int state = con_rescue();
     if (state < 0) return state;
     if (state & KSIO_RESCUE_TEE) return -KOS_ENOTSUP;
+    take();
     term_records(bytes, length);
+    give();
     if (con_pause) con_pause = 2;
     return length;
 }

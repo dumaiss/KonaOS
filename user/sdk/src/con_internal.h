@@ -11,6 +11,12 @@ int con_rescue(void);
 int con_scan(uint8_t reset);
 int con_type(uint8_t tag);
 extern uint8_t con_serial, con_lost;
+/** Rows of the terminal, zero until con_grid has found out where the program
+ * runs. It has fewer of them below the desktop's menu bar. */
+extern uint8_t con_rows;
+#define CON_ROWS_BELOW 25u
+#define con_below (con_rows == CON_ROWS_BELOW)
+uint8_t con_grid(void);
 extern const struct kos_invitation kos_pause_tag;
 extern uint8_t con_pause;
 extern uint8_t con_stage[128];

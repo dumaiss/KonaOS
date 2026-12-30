@@ -62,6 +62,10 @@ _V9958_PAIRS = ((0x44, 0x4F, 0xF4, 0xFF), (0xFF, 0xF4, 0x4F, 0x44))
 _V9958_CELLS = None
 
 
+_BELOW_BAR = bytes(({15: 3, 4: 5}.get(b >> 4, 0) << 4) | {15: 3, 4: 5}.get(b & 15, 0)
+                   for b in range(256))
+
+
 def v9958_cell_table():
     """{24-byte cell pattern: (character, attribute)} from the pinned
     font.  Printable ASCII is entered first in both attributes, so it wins
@@ -82,6 +86,8 @@ def v9958_cell_table():
                     for shift in (6, 4, 2):
                         cell.append(pairs[(bits >> shift) & 3])
                 table.setdefault(bytes(cell), (chr(code), attr))
+                # The same below the menu bar, in the palette of the desktop.
+                table.setdefault(bytes(cell).translate(_BELOW_BAR), (chr(code), attr))
         _V9958_CELLS = table
     return _V9958_CELLS
 

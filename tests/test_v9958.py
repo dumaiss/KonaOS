@@ -387,12 +387,13 @@ class TestDriverSourceDiscipline(unittest.TestCase):
     def test_sdk_cursor_pointer_and_text_share_the_session(self):
         backend = _code_only(os.path.join(ROOT, "user/sdk/gfx/src/backends/v9958/gfx_console.c"))
         init = backend.split("void screen_init(void)")[1].split("void screen_text")[0]
+        init = init.split("return;", 1)[1]  # below the menu bar
         steps = ["gfx_set_mode(", "gfx_v9958_io_palette_byte(", "screen_clear();",
                  "sprite(0xf800u", "sprite(0xf000u", "sprite(0xf208u",
                  "screen_sync();", "gfx_display_enable(1)"]
         positions = [init.index(step) for step in steps]
         self.assertEqual(positions, sorted(positions))
-        for op in ("slot(0xf200u, term.text_col", "slot(0xf204u, pointer_x",
+        for op in ("slot(0xf200u, x, y", "slot(0xf204u, pointer_x",
                    "gfx_opaque();", "gfx_copy_rect(", "gfx_fill_rect(", "GFX_OP_XOR",
                    "gfx_v9958_io_wait_command();"):
             self.assertIn(op, backend)

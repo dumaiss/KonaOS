@@ -191,6 +191,25 @@ void browser_open(uint8_t n)
     browser_start();
 }
 
+uint8_t launch_below(void)
+{
+    return job.name==shell_name;
+}
+
+int launch_text(struct kos_pid *id)
+{
+    int rc=enter();
+    if (rc) return rc;
+    rc=kos_start(job.path,job.args,KOS_START_FOREGROUND,0,0,id);
+    (void)chdir(job.cwd);
+    return rc;
+}
+
+void launch_ended(int rc)
+{
+    if (rc) complain(rc);
+}
+
 void launch_run(void)
 {
     uint16_t status=0;

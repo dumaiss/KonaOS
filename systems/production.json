@@ -17,7 +17,8 @@
     "shell.exe",
     "monitor.exe",
     "kview.exe",
-    "files.exe"
+    "files.exe",
+    "settings.exe"
   ],
   "cflags": []
 }

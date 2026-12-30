@@ -842,15 +842,14 @@ $(MODULES)/files.exe: $(KOS_SDK_TARBALL) UserSoftware/sdk.mk \
 		KOS_SDK_ARCHIVE="$(abspath $<)" KOS_SDK_ROOT="$(KFILES_BUILD)/$(KOS_SDK_NAME)" all
 	cp "$(KFILES_BUILD)/user/files.exe" $@
 
-# Settings, an APP for the folder /fs/apps of the card. In no store.
+# Settings, in the cup menu of the desktop, built the same way.
 KSETTINGS_DIR := UserSoftware/KSettings
 KSETTINGS_BUILD := $(abspath $(BUILD)/ksettings)
-$(BUILD)/SETTINGS.APP: $(KOS_SDK_TARBALL) UserSoftware/sdk.mk $(KSETTINGS_DIR)/Makefile \
-		$(KSETTINGS_DIR)/icon.txt $(wildcard $(KSETTINGS_DIR)/src/*)
+$(MODULES)/settings.exe: $(KOS_SDK_TARBALL) UserSoftware/sdk.mk \
+		$(KSETTINGS_DIR)/Makefile $(wildcard $(KSETTINGS_DIR)/src/*) | $(MODULES)
 	$(MAKE) -C $(KSETTINGS_DIR) KOS_BUILD="$(KSETTINGS_BUILD)" \
 		KOS_SDK_ARCHIVE="$(abspath $<)" KOS_SDK_ROOT="$(KSETTINGS_BUILD)/$(KOS_SDK_NAME)" all
-	cp "$(KSETTINGS_BUILD)/SETTINGS.APP" $@
-all: $(BUILD)/SETTINGS.APP
+	cp "$(KSETTINGS_BUILD)/user/settings.exe" $@
 
 # --- ROMFS recovery store (ROM pages 08h-2Bh) ------------------------------------
 # Every image packs the store tools/systemgen.py wrote for its system file:

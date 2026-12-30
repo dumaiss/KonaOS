@@ -591,6 +591,7 @@ Store contents are selected by [the production system file](../systems/productio
 | `shell.exe` | Local recovery and serial root shell. Resolves commands, invokes child programs and reports their status. |
 | `monitor.exe` | Recovery console, memory/I/O inspection and explicit program launch. |
 | `files.exe` | File browser of the desktop. |
+| `settings.exe` | Which program opens which kind of document. |
 
 The hardware exercisers are not in the local image. The validation and serial images carry them, and they run from a card: `hwtest.exe` (its full diagnostics require the validation image), `timer.exe` (stopwatch, timed file transfer), `beat.exe` (device events with audible timing, serial image only), `mouse.exe` and `joy.exe`. `make all` builds them in `build/sys/user`.
 

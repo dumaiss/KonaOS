@@ -35,9 +35,9 @@ static struct ui_rect box;
 static struct ui_rect under; /* the cup menu below APPS or STOPS */
 /** Their lines in the cup menu, and how far down these are. */
 #define APPS_LINE 1u
-#define STOPS_LINE 5u
+#define STOPS_LINE 6u
 #define APPS_DOWN 10
-#define STOPS_DOWN 45
+#define STOPS_DOWN 55
 
 static uint8_t beside(void)
 {
@@ -211,10 +211,11 @@ static uint8_t entry(uint8_t head, uint8_t i)
         case 1: line("Applications",DO_APPS,0); break;
         case 3: line("Files",DO_FILES,0); break;
         case 4: line("ZShell",DO_START,0); break;
-        case 5: line("Stop a program",DO_STOPS,0); break;
-        case 6: line("Return to Shell",DO_QUIT,0); break;
+        case 5: line("Settings",DO_SETTINGS,0); break;
+        case 6: line("Stop a program",DO_STOPS,0); break;
+        case 7: line("Return to Shell",DO_QUIT,0); break;
         }
-        return i<7;
+        return i<8;
     }
     if (head==ITEMS) return item_line(i);
     if (head==STOPS) return stop_line(i);

@@ -55,6 +55,11 @@ int act(uint16_t command)
     if (command==DO_RESCAN) launch_scan();
     if (command==DO_ABOUT) about=1;
     if (command==DO_FILES) browser_open(0);
+    if (command==DO_SETTINGS) {
+        i=launch_settings();
+        if (i<WINDOWS) raise(i);
+        return 0;
+    }
     if (!desk.count) return 0;
     switch (command) {
     case DO_CLOSE: window[i].close=1; break;

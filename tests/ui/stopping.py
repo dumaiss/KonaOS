@@ -7,7 +7,7 @@ from tests.ui.clients import MS, OK, picture
 from tests.ui.widgets import F10
 
 DOWN, UP, RIGHT, LEFT = desktop.DOWN, b"\x1b[A", b"\x1b[C", b"\x1b[D"
-STOP_LINE, FIRST = (40, 62), (160, 62)
+STOP_LINE, FIRST = (40, 71), (160, 71)
 CANCEL, STOP = (200, 123), (312, 123)
 BUSY = -4
 
@@ -41,7 +41,7 @@ class Stopping(widgets.Widgets):
     def test_stop_with_the_keyboard(self):
         p = self.program(b"h")
         clean = self.screen()
-        for key in [F10] + [DOWN] * 4 + [RIGHT]:
+        for key in [F10] + [DOWN] * 5 + [RIGHT]:
             self.e(key)
         self.run_ms(300)
         picture(self.screen(), "stop-menu")

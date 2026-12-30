@@ -2,7 +2,7 @@
 
 A window with the endings of documents, such as `.TXT`, and the program that opens each. [The file browser](../KFiles/README.md) uses this list when you open a document.
 
-`make` builds it as `build/sys/SETTINGS.APP`. Copy it to `/fs/apps` on the card, and it is in the cup menu under Applications.
+It is `/system/settings.exe` in ROM. Choose **Settings** in the cup menu. If it is open already, its window comes to the front.
 
 - **Add** (Ctrl+N) asks for an ending of 1 to 3 characters, then for the program. If the ending is already there, its program is replaced.
 - **Change** (Ctrl+O, Enter or a double click) chooses another program.

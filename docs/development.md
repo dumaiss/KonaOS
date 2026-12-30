@@ -92,8 +92,8 @@ Review its ordered drivers, `boot`, `store` and after-exit policy before buildin
 `systems/production.json` boots `/system/kview.exe`. The SDK archive is built
 from headers, libraries and tools before the KView project in
 `UserSoftware/KDesk` extracts it and builds under `build/sys/kview`. The file
-browser in `UserSoftware/KFiles` does the same under `build/sys/kfiles`. The
-image packer stages both alongside the other ROM programs. This path needs no installed SDK or card.
+browser in `UserSoftware/KFiles` does the same under `build/sys/kfiles`, and `UserSoftware/KSettings` under
+`build/sys/ksettings`. The image packer stages them alongside the other ROM programs. This path needs no installed SDK or card.
 The [launcher](../kernel/main_policy.c) falls back to shell and then monitor.
 See [startup and recovery](boot.md#reset-to-launcher). Required-driver failure
 stops startup before the launcher.

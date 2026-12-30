@@ -1,5 +1,5 @@
-# Settings, a program with a window on the KView desktop. An APP, which
-# belongs in the folder /fs/apps of the card.
+# Settings, a program with a window on the KView desktop. KView starts it
+# from ROM.
 include ../sdk.mk
 KOS_BUILD ?= build
 .DEFAULT_GOAL := all
@@ -20,9 +20,5 @@ include $(KOS_SDK_ROOT)/mk/kos.mk
 EXE_CFLAGS += --opt-code-size
 $(eval $(call exe_program,settings,src,main.c,STACK=768,ZONES=page=5+1/data))
 $(settings_OBJDIR)/main.rel: $(KOS_BUILD)/.sdk
-$(KOS_BUILD)/SETTINGS.APP: $(KOS_BUILD)/user/settings.exe icon.txt
-	python3 $(KOS_SDK_ROOT)/tools/apppack.py $< $@ --name "Settings" --version "1.0" \
-		--author "KonaOS" --description "Which program opens which kind of document." \
-		--icons icon.txt --type kview
-all: $(KOS_BUILD)/SETTINGS.APP
+all: settings
 endif

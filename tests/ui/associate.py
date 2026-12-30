@@ -15,8 +15,7 @@ class Associate(widgets.Widgets):
     def setUp(self):
         self.d = widgets.NewDesktop()
         self.symbols = read_symbols(USER / "window/window.map")
-        self.d.start({"SETTINGS.APP": (desktop.ROOT / "build/sys/SETTINGS.APP").read_bytes(),
-                      "WINDOW.EXE": (USER / "window.exe").read_bytes()})
+        self.d.start({"WINDOW.EXE": (USER / "window.exe").read_bytes()})
         self.z, self.r, self.e = self.d.z, self.d.r, self.d.event
         self.z.hid.fs2_add("README.TXT", b"Read me\r\n")
         self.z.hid.fs2_add("NOTES.DOC", b"Notes\r\n")
@@ -55,9 +54,21 @@ class Associate(widgets.Widgets):
         pid, = self.program() - before
         return self.r.process_bytes(self.z, pid, 21, 1) and pid
 
+    def choose_settings(self):
+        """Settings in the cup menu."""
+        self.gesture((20, 5))
+        self.shot("menu")
+        self.gesture((40, 62))
+
     def test_settings_window(self):
-        self.begin()
+        self.choose_settings()
+        self.until(lambda: self.windows() == 1, 8000)
         self.run_ms(1500)
+        # Again: the same window, not a second program.
+        before = self.program()
+        self.choose_settings()
+        self.run_ms(3000)
+        self.assertEqual((1, before), (self.windows(), self.program()))
         self.shot("empty")
         self.keys(b"\x0e", wait=1000)
         self.shot("ending")
@@ -70,7 +81,7 @@ class Associate(widgets.Widgets):
         # A second one goes before it. Then remove the first again.
         self.keys(b"\x0e", wait=1000)
         self.keys(b".doc\r", wait=2500)
-        self.keys(b"\t", b"/fs/APPS/SETTINGS.APP\r", wait=3000)
+        self.keys(b"\t", b"/system/settings.exe\r", wait=3000)
         self.assertEqual({"open.TXT", "open.DOC"}, set(self.settings()))
         self.shot("two")
         self.keys(DOWN, b"\x04", wait=1000)

@@ -91,6 +91,7 @@ uint8_t track_event(const struct ui_event *e);
 #define DO_NEXT 0xf009u
 #define DO_APPS 0xf00au
 #define DO_FILES 0xf00bu
+#define DO_SETTINGS 0xf00cu
 #define DO_WINDOW 0xf010u   /* and its index */
 #define DO_START 0xf020u    /* the shell, then the programs */
 #define DO_STOPS 0xf040u
@@ -369,6 +370,8 @@ extern struct started started[BESIDE+1];
 #define browser started[BESIDE].id
 /** Place plus one of the program that the panel asks about, or zero. */
 extern uint8_t stopping;
+/** Start Settings. If it runs already, return its window, otherwise WINDOWS. */
+uint8_t launch_settings(void);
 /** End it and all programs that it started, without asking them. */
 void launch_stop(void);
 /** Run the frozen program on the whole screen. */

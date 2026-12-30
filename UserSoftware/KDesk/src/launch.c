@@ -6,6 +6,7 @@
 #define FOLDER "/fs/apps"
 #define ZSHELL "/system/shell.exe"
 #define BROWSER "/system/files.exe"
+#define SETTINGS "/system/settings.exe"
 
 char names[PROGRAMS][NAME_BYTES];
 uint8_t programs;
@@ -130,6 +131,25 @@ int launch(uint8_t n)
     (void)strlcpy(job.path,FOLDER "/",sizeof job.path);
     (void)strlcpy(job.path+sizeof FOLDER,names[n-1],sizeof job.path-sizeof FOLDER);
     return launch_go();
+}
+
+uint8_t launch_settings(void)
+{
+    uint8_t k,w;
+    int rc;
+    for (k=0; k<BESIDE; ++k) {
+        if (strcmp(started[k].name,"settings")) continue;
+        for (w=0; w<WINDOWS; ++w)
+            if (window[w].owner && !memcmp(&client[window[w].owner-1].id,&started[k].id,sizeof started->id))
+                break;
+        return w;
+    }
+    memset(&job,0,sizeof job);
+    (void)strlcpy(job.path,SETTINGS,sizeof job.path);
+    job.name=strrchr(job.path,'/')+1;
+    rc=beside();
+    if (rc) complain(rc);
+    return WINDOWS;
 }
 
 uint8_t launch_request(uint16_t length)

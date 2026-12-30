@@ -3,7 +3,7 @@
 The desktop of the local image, `/system/kview.exe`. It has the screen, keyboard and mouse, draws the windows and widgets of programs, and starts programs. It opens no folders itself: that is the work of [the file browser](../KFiles/README.md), which it starts in the background. Programs connect with [desktop.h](../../user/sdk/include/kos/desktop.h).
 
 - A click on the card or the chip shows its folder in the file browser. If the browser has ended, KView starts it again.
-- The cup menu opens the file browser and ZShell, and under **Applications** up to 16 programs from `/fs/apps`. An APP of type `kview` runs beside the desktop, others get the whole screen.
+- The cup menu opens the file browser, ZShell and [Settings](../KSettings/README.md), and under **Applications** up to 16 programs from `/fs/apps`. An APP of type `kview` runs beside the desktop, others get the whole screen.
 - **Stop a program** in the cup menu lists every program that KView has started, also those without a window. Stop ends it without asking it, with all programs that it started itself. Unsaved work is lost, so KView asks first. Close (**Ctrl+W**) is the polite way. Programs started in ZShell are not in the list, use `kill` there.
 - **F10** opens the menu, **F6** goes to the next window, **Ctrl+W** asks a window to close, **Ctrl+R** maximizes or restores it. The Window menu also minimizes, moves and sizes, and lists all windows. Tab, arrows, Enter and the space bar belong to the widgets, all other keys to the program in front.
 - **Text fields:** select with the mouse, or everything with **Ctrl+A**. **Ctrl+C**, **Ctrl+X** and **Ctrl+V** copy, cut and paste. KView keeps the text for all programs in the page `KVCLIP`, see [clip.h](../../user/sdk/include/kos/clip.h).

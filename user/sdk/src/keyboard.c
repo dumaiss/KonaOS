@@ -39,6 +39,26 @@ static int keyboard_call(int handle, uint8_t op, uint8_t *dst, unsigned int leng
 	return kos_call((unsigned char)handle, &msg);
 }
 
+/** The provider takes what has room. */
+int keyboard_type(int handle, const void *text, unsigned int length)
+{
+	struct kos_msg msg;
+
+	if (length == 0u) {
+		return 0;
+	}
+	if (handle <= 0 || handle > 255 || text == (const void *)0 ||
+	    length > KOS_IPC_BUF_MAX) {
+		return -KOS_EINVAL;
+	}
+	msg.op = KHID_OP_TYPE;
+	msg.de = 0u;
+	msg.hl = 0u;
+	msg.buffer = (void *)text;
+	msg.word = KOS_IPC_BUF_WORD(KOS_IPC_DIR_IN, length);
+	return kos_call((unsigned char)handle, &msg);
+}
+
 /** The HID ring retains any bytes fetched by this call. */
 int keyboard_poll(int handle)
 {

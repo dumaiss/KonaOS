@@ -104,7 +104,7 @@ def apps():
             bars_shown, keys=b" ", after="gfxdemo: done"),
         App("KonaEdit", "kedit", "/fs/kedit.exe /fs/ALPHA.TXT", r"alpha",
             files={"ALPHA.TXT": b"alpha\n"}, keys=b"X", after=r"Xalpha",
-            leave=F2 + F10, where="screen", check=ke_saved),
+            leave=F2 + b"\x11", where="screen", check=ke_saved),
         App("KonaCommander", "kc", "/fs/kc.exe", r"File Edit View Help",
             keys=b"\x1b[B", leave=b"q", where="screen",
             files={"ALPHA.TXT": b"alpha\n", "BETA.TXT": b"beta\n"}),

@@ -160,7 +160,9 @@ extern uint8_t shift;
 int draw_error(void);
 /** Colours 0 to 15. */
 void fill(int x, int y, int w, int h, uint8_t colour);
-/** Invert colours 0 to 7. */
+/** Exchange each colour with the one that differs by these bits. */
+void flip(int x, int y, int w, int h, uint8_t colour);
+/** Invert colours 0 to 3. */
 void invert(int x, int y, int w, int h);
 void frame(int x, int y, int w, int h, uint8_t side, uint8_t colour);
 /** x is even. Only the part inside clip appears. Follow the mouse after
@@ -349,6 +351,7 @@ void client_forget(uint8_t i);
 extern uint8_t terminal;
 #define DO_LEAVE 0xf00du    /* Quit in its menu */
 #define DO_SMOOTH 0xf00eu
+#define DO_PASTE 0xf00fu
 /** Run what launch has noted until it ends. */
 void terminal_run(int keys);
 /** Start it with keyboard and display on loan. */
@@ -358,6 +361,22 @@ void launch_ended(int rc, uint16_t status);
 extern char text_name[16];
 /** The noted program is a text program that knows the bar. */
 uint8_t launch_below(void);
+
+/* --- copy.c: the text on the display of a terminal ------------------------- */
+
+/** Handle an event in the text of a program that does not use the mouse. Return
+ * one if it belongs to a selection. selecting: the button is still held. */
+uint8_t text_select(void);
+extern uint8_t selecting;
+/** Type the clipboard for the program in front. paste_more returns the ticks
+ * until the next piece, or KOS_FOREVER after the last one. */
+void paste_begin(void);
+uint16_t paste_more(int keys);
+/** Keep the text while a program has the whole display. text_restore returns
+ * one if it is there again. Both need the display for themselves. */
+void text_save(void);
+uint8_t text_restore(void);
+void text_drop(void);
 
 /* --- launch.c ------------------------------------------------------------- */
 

@@ -207,12 +207,12 @@ static uint8_t entry(uint8_t head, uint8_t i)
 {
     memset(&it,0,sizeof it);
     if (terminal && head==1 && shown==NONE) {
-        if (!i) line("Quit",DO_LEAVE,0);
+        if (!i) line("Paste",DO_PASTE,0);
         else if (i==1) {
             line("Smooth scrolling",DO_SMOOTH,0);
             if (KOS_SCREEN->smooth) it.flags=KV_MARKED;
-        }
-        return i<2;
+        } else line("Quit",DO_LEAVE,0);
+        return i<3;
     }
     if (head==CUP) {
         switch (i) {

@@ -154,6 +154,7 @@ static void begin(void)
     s->want=1;
     terminal=have=1;
     memset(&app,0,sizeof app);
+    selecting=0;
     (void)check_menus(TEXT_APP,0);
     shift=16-KOS_SCREEN_BAR;
     (void)gfx_set_origin(shift);
@@ -163,17 +164,19 @@ static void begin(void)
     (void)gfx_pointer_show(state.x,state.y);
     (void)gfx_ports(&s->video);
     (void)kos_self(&s->desktop);
+    s->kept=text_restore();
     s->place=1;
     leave();
 }
 
-/** A program needs the whole display and the mouse. Its launcher clears away
- * after it. The keys belong to them, so only the mouse is set anew. */
+/** A program needs the whole display and the mouse. The text comes back after
+ * it if there is memory to keep it. The keys belong to them, so only the mouse is set anew. */
 static int lend(const struct kos_pid *id)
 {
     uint8_t up;
     int rc=mouse_notify(state.handle,0);
     (void)gfx_pointer_hide();
+    text_save();
     gfx_close();
     KOS_SCREEN->place=0;
     while (!rc && KOS_SCREEN->away) {
@@ -217,6 +220,10 @@ void terminal_run(int keys)
             break;
         }
         ticks=send();
+        if (!KOS_SCREEN->menu) {
+            uint16_t more=paste_more(keys);
+            if (more<ticks) ticks=more;
+        }
         if (KOS_SCREEN->call || (stopping && !shown && !menu_open())) {
             /* F10 in the program, or it does not answer. */
             if (!rc) {
@@ -253,25 +260,30 @@ void terminal_run(int keys)
                     (void)timer_now(timer,&app.since);
                 }
             } else {
-                cmd=menu_event(&e);
+                cmd=selecting ? MENU_PASS : menu_event(&e);
                 if (cmd==DO_LEAVE) (void)kos_kill(&id);
                 else if (cmd==DO_SMOOTH) KOS_SCREEN->smooth=!(rough^=1);
+                else if (cmd==DO_PASTE) paste_begin();
                 else if (cmd && cmd<KV_COMMANDS_END) app.command=cmd;
                 else if (cmd && cmd!=MENU_CONSUMED) (void)act(cmd);
-                else if (!cmd && (KOS_SCREEN->app & KOS_APP_MOUSE)) mouse();
+                else if (cmd) ;
+                else if (KOS_SCREEN->app & KOS_APP_MOUSE) mouse();
+                else if (!text_select() && (e.pressed & MOUSE_RIGHT) && e.y>=KOS_SCREEN_BAR)
+                    paste_begin();
             }
-            if ((alert[0] || about || stopping) && !shown && !menu_open()) {
+            if ((alert[0] || about || stopping) && !shown && !menu_open() && !selecting) {
                 panel();
                 about=0;
                 shown=1;
             }
-            KOS_SCREEN->menu=shown || menu_open();
+            KOS_SCREEN->menu=shown || menu_open() || selecting;
             if (!KOS_SCREEN->menu) leave();
         }
         if (rc) (void)kos_kill(&id);
     }
     KOS_SCREEN->place=KOS_SCREEN->menu=0;
     terminal=have=shift=0;
+    text_drop();
     (void)check_menus(TEXT_APP,0);
     /* Reasons that went by. */
     work|=KOS_EV_CHILD|KOS_EV_DEATH;

@@ -40,6 +40,7 @@ HELLO_DIR = os.path.join("build", "sys", "user", "hello")
 HELLO_LK = os.path.join(HELLO_DIR, "hello.lk")
 HELLO_MAP = os.path.join(HELLO_DIR, "hello.map")
 DIALOG_MAP = os.path.join("build", "sys", "user", "tui_dialog", "tui_dialog.map")
+MENU_MAP = os.path.join("build", "sys", "user", "tui_menu", "tui_menu.map")
 MPROBE_MAP = os.path.join("build", "sys", "user", "tui_mprobe", "tui_mprobe.map")
 CORE_PROBE_DIR = os.path.join("build", "sys", "user", "tui_core_probe")
 CORE_PROBE_LK = os.path.join(CORE_PROBE_DIR, "tui_core_probe.lk")
@@ -50,6 +51,7 @@ WIDGET_PROBE_MAP = os.path.join(WIDGET_PROBE_DIR, "tui_widget_probe.map")
 
 # The complete core surface from the architecture's tui.h.
 TUI_FUNCTIONS = {
+    "tui_bar_open", "tui_bar_key", "tui_bar_gray", "tui_bar_update", "tui_bar_pause",
     "tui_init", "tui_shutdown", "tui_flush", "tui_begin", "tui_end",
     "tui_get_size",
     "tui_gotoxy", "tui_wherex", "tui_wherey",
@@ -122,7 +124,7 @@ TUI_KEYS = {
 
 # One archive member per coherent function group; later parts of the API
 # add their own members instead of growing these.
-TUI_MEMBERS = {"tui_core.rel", "tui_state.rel", "tui_screen.rel", "tui_lifecycle.rel",
+TUI_MEMBERS = {"tui_bar.rel", "tui_core.rel", "tui_state.rel", "tui_screen.rel", "tui_lifecycle.rel",
                "tui_flush.rel", "tui_printf.rel", "tui_window.rel",
                "tui_style.rel", "tui_key.rel", "tui_region.rel",
                "tui_mouse.rel", "tui_scroll.rel", "tui_text.rel"}
@@ -442,8 +444,9 @@ class TestTuiLink(unittest.TestCase):
             self.assertIn(symbol, self.symbols)
 
     def test_every_public_declaration_has_a_linked_definition(self):
+        menus = _symbols(MENU_MAP)
         for name in TUI_FUNCTIONS | WIDGET_FUNCTIONS:
-            self.assertIn("_" + name, self.symbols)
+            self.assertIn("_" + name, menus if name.startswith("tui_bar_") else self.symbols)
         # The keys come from libkos's decoder; the waiting key_get (and
         # its input pacing) is not linked by a TUI program.
         self.assertIn("key", _linked_modules(self.symbols))
@@ -651,7 +654,7 @@ class TestTuiProbeLinks(unittest.TestCase):
                                 if "mouse" in name.lower() or
                                 "pointer" in name.lower()),
                          ["_gfx_pointer_flags", "_gfx_pointer_origin", "_gfx_pointer_sat",
-                          "_pointer_visible", "_pointer_x", "_pointer_y",
+                          "_kos_wait_pointer", "_pointer_visible", "_pointer_x", "_pointer_y",
                           "_screen_move_pointer", "_tui_mouse_hook"])
         self.assertNotIn("_console_pointer", dialog)
         self.assertEqual(dialog["_tui_mouse_hook"][1], "tui_core")

@@ -7,6 +7,7 @@ from tests.ui import desktop, files, terminal, widgets
 
 DOWN, HOME = desktop.DOWN, b"\x1b[H"
 CARD, CUP, MENU, QUIT = files.CARD, terminal.CUP, terminal.MENU, terminal.QUIT
+PROGRAM_QUIT = terminal.PROGRAM_QUIT
 APPLICATIONS = (40, 27)
 USER = desktop.ROOT / "build/sys/user"
 
@@ -108,7 +109,7 @@ class Start(terminal.Terminal):
         self.below()
         self.until(lambda: self.place(33) & 1, 3000)
         self.assertIn("Count: 0", self.text())
-        self.gesture(MENU, QUIT)
+        self.gesture(MENU, PROGRAM_QUIT)
         self.again()
 
     def test_whole_display(self):
@@ -147,7 +148,7 @@ class Start(terminal.Terminal):
             self.assertIn(what, self.text())
             if line == 2:
                 self.until(lambda: self.place(33) & 1, 3000)
-                self.gesture(MENU, QUIT)
+                self.gesture(MENU, PROGRAM_QUIT)
             else:
                 self.assertRegex(self.text().rstrip(), "\n/apps>$")
                 self.type(b"exit\r")

@@ -25,7 +25,8 @@ kedit /fs/NAME.TXT    open a file
 ```
 
 The screen has three parts:
-- the **menu bar** on the top row (File, Edit, Search, Help);
+- the **menu bar** on the top row (File, Edit, Search, Help). On the desktop
+  the menus are in its bar, after one with the name of the program;
 - the **editing area**;
 - the **status line** on the bottom row.
 
@@ -70,26 +71,30 @@ mode:
 |---|---|
 | F7 | Start marking at the cursor (`MARK`); move the cursor to extend the selection; F7 again ends mark mode |
 | Escape | Clear the selection |
-| F8 | Copy the selection |
-| F9 | Paste at the cursor; a selection is replaced |
+| Ctrl+A | Select all |
+| Ctrl+X | Cut the selection |
+| Ctrl+C, F8 | Copy the selection |
+| Ctrl+V, F9 | Paste at the cursor; a selection is replaced |
 | Delete | Delete the selection |
 | any character | Replace the selection |
 
-Cut, Delete and Select All are in the Edit menu. The clipboard holds up to 32
-KiB.
+All of them are in the Edit menu, too. The clipboard holds up to 32
+KiB. On the desktop it is shared with the other programs, up to 8,176
+characters. A longer text stays in KonaEdit.
 
 ### Direct keys
 
 | Key | Action |
 |---|---|
-| F1 | Open the menu bar |
+| F1 | Show the keys |
 | F2 | Save |
 | F3 | Open |
 | F4 | Find |
 | F5 | Find Next |
 | F7 | Mark mode |
 | F8 / F9 | Copy / Paste |
-| F10 | Exit |
+| F10 | Open the menus |
+| Ctrl+Q | Exit |
 
 ## Mouse
 
@@ -111,19 +116,16 @@ mouse driver) KonaEdit is keyboard-only.
 
 ## Menus
 
-- **Opening:** F1 opens the menu bar. Left/Right chooses a menu, and
-  Down or Enter opens it.
+- **Opening:** F10 opens the menus. Left/Right goes to another menu.
 - **Choosing:** Up/Down moves between items, and Enter runs the item.
-  Left/Right moves to the next menu while one is open.
-- **Closing:** Escape closes the open menu, and a second Escape leaves the
-  menu bar.
+- **Closing:** Escape or F10.
 
 | Menu | Items |
 |---|---|
-| File | New, Open (F3), Save (F2), Save As, Exit (F10) |
-| Edit | Undo, Redo, Cut, Copy (F8), Paste (F9), Delete, Select All |
+| File | New, Open (F3), Save (F2), Save As, Exit (Ctrl+Q) |
+| Edit | Undo, Redo, Cut (Ctrl+X), Copy (Ctrl+C), Paste (Ctrl+V), Delete, Select All (Ctrl+A) |
 | Search | Find (F4), Find Next (F5), Replace, Go To Line |
-| Help | Keys, About |
+| Help | Keys (F1), About |
 
 The menu bar is shown in reverse, with the chosen menu's name in normal
 video. Items that can't apply right now are disabled: their gaps show as
@@ -179,7 +181,7 @@ Undo and Redo are in the Edit menu, and the last three edits can be undone:
 
 ## Exiting
 
-F10 or File > Exit returns to the KonaOS shell, leaving a clear screen with
+Ctrl+Q or File > Exit returns to the KonaOS shell, leaving a clear screen with
 the cursor at the top left. With unsaved changes, it asks first.
 
 ## File and resource rules
@@ -199,27 +201,6 @@ temporary file, syncs it, preserves an existing destination under a recovery
 name, and installs the new file by rename; an unrecoverable cleanup path is
 reported rather than silently discarded.
 
-## Known issues
-
-- **Dialog text can run past the box.** A message box is 36 columns wide,
-  and its message is drawn with `ke_label` without wrapping or clipping. A
-  longer message, such as "YES saves, NO discards, CANCEL returns to the
-  editor." in the Modified document box, writes over the right border and
-  beyond. The fix is to wrap the message to the box width, or size the box
-  to the message.
-- **Enter makes the screen jitter briefly.** A newline or a join moves part
-  of the screen by a hardware scroll (`v9958_render_scroll` in the V9958
-  driver). The driver first copies the rows that must stay put (the menu
-  bar, the status row, and the rows on the side that does not move) into
-  their new places in the circular bitmap, clears the exposed row, and only
-  then moves the display origin (R#23).
-  - **The cause:** while those VDP copies run, the old origin is still on
-    screen, so the rows being rewritten are visible half-moved. None of it
-    is synchronised to the vertical blank.
-  - **The fix:** in the driver, wait for the vertical blank before the
-    origin write, or arrange the copies so they only touch rows the old
-    origin doesn't show. Either costs some speed.
-
 ## Owner hardware checklist
 
 - [ ] Edit, save and reopen CP850 text containing literal TABs.
@@ -236,7 +217,7 @@ reported rather than silently discarded.
 - [ ] Insert and remove newlines near or below 0.1 seconds per displayed key.
 - [ ] Exercise three undo and redo operations plus copy/cut/paste.
 - [ ] Scroll both axes and judge key-to-screen responsiveness.
-- [ ] Confirm F10 restores the ordinary KonaOS shell display and cursor.
+- [ ] Confirm Ctrl+Q restores the ordinary KonaOS shell display and cursor.
 - [ ] With a mouse: click to place the cursor in plain, TAB and sideways
       scrolled lines, drag to select then copy and paste, and turn the wheel.
 - [ ] With a mouse: open every menu by its title and run an item, and drive a

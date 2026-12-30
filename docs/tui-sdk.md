@@ -123,6 +123,17 @@ Mouse input comes from a separate relative-report service. TUI tracks position i
 
 The application retains the higher-level state. For example, the listbox knows how to draw a selection and normalize visible top/selection values, but the caller's event loop decides whether an arrow changes the selected file, whether Enter opens it or whether a mouse press triggers a different operation. A modal helper implements a particular bounded interaction; it is not a general message dispatch or window manager. This keeps the application responsive to other foreground work, such as servicing a music stream, when it chooses its own polling loop.
 
+### Menus
+
+`tui_bar_open` takes one constant description of all menus. Where the program runs decides who shows them:
+
+| Place | Menus |
+|---|---|
+| below the menu bar of the desktop | KView shows them in its bar, after one with the name of the program and **Quit**. They open even while the program is busy |
+| plain console, serial port | `tui_bar_key` draws them in row 0 |
+
+The loop passes every key to `tui_bar_key`, which returns the ID of a chosen item or zero. F10 opens the menus everywhere. Row 0 belongs to the bar in all places, so the program always has the same size. `tui_bar_gray` and `tui_bar_update` make items gray, and `tui_bar_pause` keeps the menus closed while a dialog has a loop of its own. [tui_menu.c](../user/sdk/examples/tui_menu.c) is a complete example.
+
 ### Drawing and restoring a dialog
 
 Query the screen once after successful `tui_init`. Push a window for the dialog so its child controls use local coordinates and clip at the same edge. Save the covered cells before drawing. Begin a transaction, draw the frame and widgets, then end it to flush the outermost transaction. On a failed outer flush the depth has already decreased. Inspect the error and deliberately flush/redraw the pending cells. Pop the window and restore the saved region before releasing its storage.

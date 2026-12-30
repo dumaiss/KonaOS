@@ -463,8 +463,33 @@ static int16_t hid_driver_read(struct kos_request *r)
 }
 
 /**
+ * KHID_OP_TYPE: append the IN buffer to the ring, as far as there is room.
+ * Return the number of bytes taken, zero if the ring is full. The desktop
+ * pastes this way. A reader cannot tell them from keys.
+ */
+static int16_t hid_driver_type(struct kos_request *r)
+{
+	struct khid_state *s = &hid_state;
+	uint16_t length = KOS_REQ_LENGTH(r);
+	const uint8_t *src = s->read_buffer;
+	uint8_t n = KHID_RING_SIZE - s->count;
+
+	if ((KOS_REQ_DIR(r) & KOS_IPC_DIR_IN) == 0u) return -KOS_EINVAL;
+	if (length < n) n = (uint8_t)length;
+	if (!n) return 0;
+	if (kos_copy_in(r->token, 0u, s->read_buffer, n) < 0) return -KOS_EINVAL;
+	length = n;
+	do {
+		s->ring[s->head] = *src++;
+		s->head = (s->head + 1u) & (KHID_RING_SIZE - 1u);
+		++s->count;
+	} while (--n);
+	return (int16_t)length;
+}
+
+/**
  * Keyboard channel-call handler (the generated shim's body): READ_TEXT into
- * an OUT buffer, POLL, GETC, READY, HINT; EINVAL for anything else. READY tests the
+ * an OUT buffer, POLL, GETC, READY, HINT, TYPE; EINVAL for anything else. READY tests the
  * stored nonzero IOC dependency, not a fresh link probe; transport failure is
  * empty input through the fetch policy.
  */
@@ -493,6 +518,8 @@ int16_t hid_driver_dispatch(struct kos_request *r)
 		return (int16_t)hid_poll(&hid_state);
 	case KHID_OP_GETC:
 		return (int16_t)hid_getc(&hid_state);
+	case KHID_OP_TYPE:
+		return hid_driver_type(r);
 	case KHID_OP_READY:
 		/*
 		 * Stored dependency availability, not a live link probe.

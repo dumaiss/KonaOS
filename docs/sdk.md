@@ -238,7 +238,8 @@ int read_keyboard_once(uint8_t *bytes, unsigned int capacity)
 ```
 
 Process exactly the returned byte count. For one byte, `keyboard_getc()`
-returns NUL as 0 and reports empty input as `-KOS_EAGAIN`. A poll leaves
+returns NUL as 0 and reports empty input as `-KOS_EAGAIN`. `keyboard_type()`
+puts bytes behind the keys that wait, for whoever reads next. A poll leaves
 fetched bytes in the driver queue. An unavailable link can look empty.
 The OS handles transport and backoff. Never repeat a consuming request
 on the assumption that a failed transfer left the original data intact.

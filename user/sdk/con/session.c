@@ -245,12 +245,15 @@ static void fresh(void)
     begin(1);
 }
 
-/** Go on with an empty screen on the display that is there now. */
-int con_fresh(void)
+int con_fresh(const struct terminal *kept)
 {
     int rc = acquire(1);
     if (rc < 0) broken = 1;
-    else fresh();
+    else if (!kept) fresh();
+    else {
+        term = *kept;
+        begin(0);
+    }
     return rc;
 }
 

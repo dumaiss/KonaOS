@@ -133,6 +133,9 @@
 #define KHID_OP_GETC      2u
 #define KHID_OP_READY     3u
 #define KHID_OP_HINT      4u /* buffered byte or usable doorbell, no fetch */
+/* IN buffer: bytes to append behind the buffered keys, as if typed. Returns
+ * how many had room, zero if none, or a negative error. */
+#define KHID_OP_TYPE      5u
 
 /* --- mouse (class KOS_CLASS_MOUSE, type KOS_TYPE_MOUSE) -----------------
  *

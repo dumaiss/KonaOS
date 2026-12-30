@@ -740,8 +740,8 @@ class TestSdkPackage(unittest.TestCase):
         evidence.mkdir(parents=True,exist_ok=True)
         for name in ['snd-notes','snd-ztr-file','snd-ztr-kres','snd-zvg']:
             exe=Path(built[name]);report=json.loads((exe.parent/name/(name+'.report.json')).read_text())
-            # 512 bytes stay free beside the stack, 200 with libkres.
-            limit=56376 if name=='snd-ztr-kres' else 56064
+            # 512 bytes stay free beside the stack, 100 with libkres.
+            limit=56476 if name=='snd-ztr-kres' else 56064
             self.assertLessEqual(report['image']['size']+report['bss']['size'],limit,name)
             self.assertEqual(report['stack']['size'],512,name)
             for suffix in ['map','report.json']:

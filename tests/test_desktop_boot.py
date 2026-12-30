@@ -189,7 +189,10 @@ class TestDesktopBoot(unittest.TestCase):
                 peer.mouse_mount()
                 peer.mouse_event()
                 peer.fs2_add("APPS", directory=True)
-                peer.fs2_add("APPS/TUI.EXE", (LOCAL / "user/tui_mouse.exe").read_bytes())
+                # Without the mark of a text program, so it gets the display.
+                exe = bytearray((LOCAL / "user/tui_mouse.exe").read_bytes())
+                exe[6] = 0
+                peer.fs2_add("APPS/TUI.EXE", bytes(exe))
 
                 def idle(owner):
                     # Owner is the encoded PID plus one, or zero for none.

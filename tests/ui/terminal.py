@@ -15,7 +15,9 @@ ROOT = Path(__file__).resolve().parents[2]
 EDITOR = ROOT / "UserSoftware/KonaEdit"
 SHEET = ROOT / "UserSoftware/SC2"
 PICTURE = ROOT / "UserSoftware/GfxDemo"
-SHELL, CUP, MENU, QUIT, SMOOTH = (40, 52), (20, 5), (60, 5), (60, 17), (60, 27)
+SHELL, CUP, MENU = (40, 52), (20, 5), (60, 5)
+PASTE, SMOOTH, QUIT = (60, 17), (60, 27), (60, 37)
+PROGRAM_QUIT = (60, 17)
 PLACE = 0x1FE000 + 0xF40
 AWAY = 32
 LINE = 166667 / 262
@@ -44,6 +46,10 @@ class Terminal(widgets.Widgets):
         self.free = self.r.read(self.z, "_kos_page_free")
         self.desktop = self.display()
         self.open()
+
+    def tearDown(self):
+        if self.stack is not None:
+            super().tearDown()
 
     def open(self):
         for at in (CUP, SHELL):
@@ -234,7 +240,7 @@ class Terminal(widgets.Widgets):
         self.type(b"\x01")
         self.assertEqual(self.words(3), one)
         # Its Quit is the one below its name.
-        self.gesture(MENU, QUIT)
+        self.gesture(MENU, PROGRAM_QUIT)
         self.settle()
         self.assertEqual(self.display()[:12 * 256], self.shell)
         self.assertEqual((self.place(2), self.place(33)), (1, 0))
@@ -282,7 +288,7 @@ class Terminal(widgets.Widgets):
         self.type(b"\x1b")
         self.assertNotEqual(self.words(0), marked)
         # Its question keeps the menus off.
-        self.gesture(MENU, QUIT)
+        self.gesture(MENU, PROGRAM_QUIT)
         self.settle()
         question = self.display()
         self.gesture((117, 5), (117, 17))
@@ -298,6 +304,9 @@ class Terminal(widgets.Widgets):
         self.type(b"exit\r")
         self.back()
         self.gesture(CUP)
+        # Other programs get its stack page when this desktop has ended.
+        self.tearDown()
+        self.stack = None
         self.gesture((60, 80))
         self.run_ms(4000)
         self.z.hid.hid_queue.extend(b"/system/kview.exe\r")
@@ -308,6 +317,114 @@ class Terminal(widgets.Widgets):
         self.type(b"help\r" * 5)
         self.assertEqual(self.display()[:12 * 256], bar)
         self.menus()
+
+    # --- copy and paste
+    def clip(self):
+        """What the clipboard holds."""
+        at = self.z.phys.find(b"KC01")
+        while at % 8192:
+            at = self.z.phys.find(b"KC01", at + 1)
+            self.assertGreaterEqual(at, 0)
+        n = self.z.phys[at + 4] | self.z.phys[at + 5] << 8
+        return bytes(self.z.phys[at + 16:at + 16 + n])
+
+    def drag(self, start, end):
+        """Between two (column, row), at the left edges of the characters."""
+        self.gesture(*[(max(6 * col, 1), 15 + 8 * row) for col, row in (start, end)])
+        self.until(lambda: not self.place(3), 3000)
+        self.settle()
+
+    def rows(self):
+        """All text, by copying it."""
+        self.drag((0, 0), (85, 24))
+        return self.clip().split(b"\n")
+
+    def right(self):
+        for buttons in (2, 0):
+            self.z.hid.mouse_event(buttons, 0, 0)
+            self.run_ms(100)
+
+    def test_copy(self):
+        """KView reads the letters from the display."""
+        letters = bytes(c for c in range(33, 127) if c not in b'"\'\\')
+        self.type(b"echo one two three\recho " + letters[1:60] + b"\recho " + letters[60:] + b"\r")
+        clean = self.display()
+        rows = self.rows()
+        self.assertEqual(self.display(), clean)
+        at = rows.index(b"one two three")
+        self.assertTrue(rows[at - 1].endswith(b"echo one two three"), rows)
+        # Forwards, backwards, and over a line end.
+        self.drag((4, at), (7, at))
+        self.assertEqual(self.clip(), b"two")
+        self.drag((13, at), (8, at))
+        self.assertEqual(self.clip(), b"three")
+        self.drag((8, at), (0, at + 1))
+        self.assertEqual(self.clip(), b"three")
+        self.drag((8, at), (2, at + 1))
+        self.assertEqual(self.clip(), b"three\n" + rows[at + 1][:2])
+        # A click copies nothing, and Escape ends a selection.
+        self.drag((4, at), (4, at))
+        self.assertEqual(self.clip(), b"three\n" + rows[at + 1][:2])
+        d = self.d
+        for x, buttons in ((1, 0), (1, 1), (40, 1)):
+            self.z.hid.mouse_event(buttons, x - d.x, 15 + 8 * at - d.y)
+            d.x, d.y = x, 15 + 8 * at
+            self.run_ms(150)
+        self.assertNotEqual(self.display(), clean)
+        self.assertEqual(self.place(3), 1)
+        self.z.hid.hid_queue.extend(b"\x1b")
+        self.run_ms(300)
+        self.assertEqual((self.display(), self.place(3)), (clean, 0))
+        self.z.hid.mouse_event(0, 0, 0)
+        self.run_ms(200)
+        self.assertEqual(self.clip(), b"three\n" + rows[at + 1][:2])
+        # The same after the display has moved.
+        self.type(b"help\r" * 5 + b"echo " + letters[:40] + b"\r")
+        self.assertIn(letters[:40], self.rows())
+        self.type(b"exit\r")
+        self.back()
+
+    def test_paste(self):
+        self.type(b"echo first second\r")
+        rows = self.rows()
+        at = rows.index(b"first second")
+        self.drag((6, at), (12, at))
+        self.type(b"echo ")
+        self.right()
+        self.settle()
+        self.type(b"\r")
+        self.assertIn(b"second", self.rows())
+        # With the menu, and more than fits into the driver at once. Enter
+        # comes with each line.
+        self.type(b"cls\r")
+        text = b"echo a longer line with thirty and more characters 1\recho and one more 2\r"
+        self.type(text)
+        rows = self.rows()
+        first = next(i for i, row in enumerate(rows) if b"thirty" in row)
+        col = rows[first].index(b"echo")
+        self.drag((col, first), (85, first))
+        self.assertEqual(self.clip(), text.split(b"\r")[0])
+        self.drag((0, first + 1), (0, first + 2))
+        self.drag((0, first + 1), (3, first + 2))
+        copied = self.clip()
+        self.assertIn(b"\n", copied)
+        self.gesture(MENU, PASTE)
+        self.settle(4000)
+        after = self.rows()
+        self.assertTrue(any(row.endswith(copied.split(b"\n")[0]) and row not in rows for row in after), after)
+        self.type(b"\rexit\r")
+        self.back()
+
+    def test_copy_into_the_editor(self):
+        self.type(b"echo from the prompt\r")
+        at = self.rows().index(b"from the prompt")
+        self.drag((0, at), (15, at))
+        self.edit()
+        self.type(b"\x16\r\x16")
+        first = self.display()[12 * 256:20 * 256]
+        self.assertNotEqual(first, bytes([PAPER * 17]) * 2048)
+        self.type(b"!\x01\x03")
+        self.assertEqual(self.clip(), b"from the prompt\nfrom the prompt!")
 
     # --- who gets what
     def test_keys_belong_to_the_menu_while_it_is_open(self):
@@ -379,28 +496,61 @@ class Terminal(widgets.Widgets):
         self.type(b"help\r" * 5)
         self.assertEqual(self.display()[:12 * 256], self.bar)
 
+    def returned(self, before):
+        """The text from before is there, with the command below it. It moves
+        up if the command was in the last row. The logo loses its second
+        shade."""
+        shade = bytes((3 if b >> 4 == 2 else b >> 4) << 4 | (3 if b & 15 == 2 else b & 15)
+                      for b in range(256))
+        text, now = (d[12 * 256:].translate(shade) for d in (before, self.display()))
+        rows = [n for n in range(3) if text[n * 2048:16 * 2048] == now[:(16 - n) * 2048]]
+        self.assertTrue(rows)
+        self.assertEqual(self.place(48), 1)
+
     def test_full_display_and_back(self):
         self.bar = self.display()[:12 * 256]
         self.run_ms(1500)
         self.type(b"/fs/absent.exe\r")
+        self.type(b"help\r" * 2)
+        before = self.display()
         # Pictures.
         self.add("PICTURE.EXE", "UserSoftware/GfxDemo/build/user/gfxdemo.exe")
         self.start(b"/fs/picture.exe", True)
         self.key()
-        empty = self.display()
-        self.assertEqual(empty[20 * 256:], bytes([PAPER * 17]) * 256 * 192)
+        self.returned(before)
         self.alive()
+        before = self.display()
         # Without the mark, as from an older SDK. It leaves text to read.
         self.add("OLD.EXE", "build/sys/user/hello.exe", 0)
         self.start(b"/fs/old.exe", True)
         self.run_ms(1000)
         self.assertEqual(self.place(2), 0)
         self.key()
-        self.assertEqual(self.display(), empty)
+        self.returned(before)
         self.add("HELLO.EXE", "build/sys/user/hello.exe")
         self.start(b"/fs/hello.exe", False)
         self.start(b"exclusive /fs/hello.exe", True)
         self.key()
+        self.alive()
+        self.type(b"exit\r")
+        self.back()
+
+    def test_full_display_without_memory(self):
+        """The text is gone then, and all else is as usual."""
+        self.bar = self.display()[:12 * 256]
+        self.add("OLD.EXE", "build/sys/user/hello.exe", 0)
+        self.z.hid.hid_queue.extend(b"/fs/old.exe\r")
+        self.until(lambda: self.place(AWAY), 3000)
+        at = self.r.nucleus_address(self.r.syms["_kos_page_free"])
+        free = self.r.read(self.z, "_kos_page_free")
+        self.assertEqual(self.z.phys[at], free)
+        self.z.phys[at] = 1
+        self.until(lambda: not self.place(2), 3000)
+        self.z.phys[at] += free - 1
+        self.run_ms(1500)
+        self.key()
+        self.assertEqual(self.place(48), 0)
+        self.assertEqual(self.display()[20 * 256:], bytes([PAPER * 17]) * 256 * 192)
         self.alive()
         self.type(b"exit\r")
         self.back()
@@ -450,7 +600,7 @@ class Terminal(widgets.Widgets):
         self.type(b"/fs/board.exe\r")
         self.until(lambda: self.place(2), 3000)
         self.settle()
-        self.assertNotEqual(self.display()[12 * 256:20 * 256], above[:8 * 256])
+        self.assertEqual(self.display()[12 * 256:44 * 256], above)
         self.type(b"exit\r")
         self.back()
 

@@ -40,6 +40,7 @@ struct kos_screen {
 	uint8_t event;     /* KOS_APP_*, or zero after the program has read it */
 	uint8_t col, row, buttons, pressed, released;
 	int8_t wheel;
+	uint8_t kept;      /* the text from before away is on the display again */
 };
 
 /** Notifies KView after a change of away, news or call. It answers away with

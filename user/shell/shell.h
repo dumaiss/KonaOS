@@ -21,6 +21,11 @@
 extern char shell_path[SHELL_PATH_MAX][KOS_PATH_MAX];
 extern unsigned char shell_path_count;
 
+/* For one built-in at a time: data of cat and cp, new entries of path. A
+ * second buffer would push the shell into overlays. */
+#define SHELL_BUFFER 512u
+extern uint8_t shell_buffer[SHELL_BUFFER];
+
 /** Root identity and ordinary exit policy established in main.c. */
 extern unsigned char shell_root;
 int shell_status(int status);

@@ -41,6 +41,16 @@ int keyboard_getc(int handle);
 int keyboard_read(int handle, uint8_t *dst, unsigned int length);
 
 /**
+ * Append bytes behind the keys that wait to be read, as if somebody had typed
+ * them. All readers share one queue, so this is for the program that decides
+ * who reads next, such as a desktop that pastes. Return how many of the length
+ * bytes had room, zero if none, or a negative error. The queue is short: wait
+ * a tick, then send the rest. Null text with a length and lengths above 4096
+ * return -KOS_EINVAL.
+ */
+int keyboard_type(int handle, const void *text, unsigned int length);
+
+/**
  * Release a channel from keyboard_open. Return 0 or a negative unbind
  * error. This does not drain the keyboard queue. Discard the handle on
  * success. Supplying another live channel would close that channel.

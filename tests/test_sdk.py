@@ -96,6 +96,7 @@ HELLO_LIBRARY_MODULES = {
     "kos_strlen", "utoa", "ultoa", "itoa", "ltoa", "kos_divmod",
     # Drawing below the menu bar of the desktop.
     "screen_try", "screen_take", "wait_any", "alive",
+    "bar", "self", "notify_mask",
 }
 
 # Kernel drivers a program must not link: the filesystem, the diagnostic

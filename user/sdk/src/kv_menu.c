@@ -54,18 +54,27 @@ int kv_cursor(uint16_t window, uint8_t id, uint8_t show, uint16_t column, uint16
 
 int kv_start(const char *path, const char *args)
 {
+	return kv_start_as(path, args, 0);
+}
+
+int kv_start_as(const char *path, const char *args, const struct kv_start_as *as)
+{
 	struct kv_packet packet;
 	uint16_t n = strlen(path) + 1u, length = n + strlen(args) + 1u;
 	uint8_t *to;
 	int rc;
 
 	if (!kv.on) return -KOS_ENODEV;
-	if (length > KV_BLOCK_BYTES) return KV_BAD;
+	if (length > KV_BLOCK_BYTES - sizeof *as) return KV_BAD;
 	rc = vopen(&kv.view);
 	if (rc) return rc;
 	to = (uint8_t *)kv.view.ptr + (KV_SLOT(kv.slot) + KV_TEXT);
 	memcpy(to, path, n);
 	memcpy(to + n, args, length - n);
+	if (as) {
+		memcpy(to + length, as, sizeof *as);
+		length += sizeof *as;
+	}
 	(void)vclose(&kv.view);
 	packet.data.w[1] = length;
 	return kv_command(&packet, KV_START, 4, KV_TEXT);

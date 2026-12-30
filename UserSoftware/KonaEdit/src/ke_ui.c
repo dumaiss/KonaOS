@@ -14,7 +14,7 @@
 #define KE_MIN_COLS 60u
 #define KE_MIN_ROWS 16u
 #define KE_POPUP_WIDTH 18u
-#define KE_POPUP_ROWS 9u
+#define KE_POPUP_ROWS 9u /* the longest menu, with its frame */
 #define KE_DIALOG_WIDTH 36u
 #define KE_DIALOG_HEIGHT 18u
 #define KE_DIR_PAGE 8u
@@ -41,11 +41,11 @@ enum ke_action {
 	ACT_REPLACE,
 	ACT_GOTO,
 	ACT_KEYS,
-	ACT_ABOUT,
-	ACT_MENU_LEFT = 250,
-	ACT_MENU_RIGHT,
-	ACT_MENU_CLOSE
+	ACT_ABOUT
 };
+
+/* The keys of the desktop. */
+#define CTRL(letter) ((letter) - 64)
 
 /* What a key did to the document lines on screen. */
 enum ke_view_edit {
@@ -56,34 +56,35 @@ enum ke_view_edit {
 	VIEW_REBUILD   /* anything else */
 };
 
-struct ke_action_item {
-	const char *label;
-	uint8_t action;
+/* The menus. An action is the ID of its item. */
+#define ITEM(text, key, action) {text, key, action}
+static const struct tui_bar_item file_menu[] = {
+	ITEM("New", TUI_KEY_NONE, ACT_NEW), ITEM("Open", TUI_KEY_F3, ACT_OPEN),
+	ITEM("Save", TUI_KEY_F2, ACT_SAVE),
+	ITEM("Save As", TUI_KEY_NONE, ACT_SAVE_AS),
+	ITEM("Exit", CTRL('Q'), ACT_EXIT)
 };
-
-static const struct tui_menu_item menu_bar[] = {
-	{"File", TUI_KEY_NONE, 10u},
-	{"Edit", TUI_KEY_NONE, 11u},
-	{"Search", TUI_KEY_NONE, 12u},
-	{"Help", TUI_KEY_NONE, 13u}
+static const struct tui_bar_item edit_menu[] = {
+	ITEM("Undo", TUI_KEY_NONE, ACT_UNDO), ITEM("Redo", TUI_KEY_NONE, ACT_REDO),
+	ITEM("Cut", CTRL('X'), ACT_CUT), ITEM("Copy", CTRL('C'), ACT_COPY),
+	ITEM("Paste", CTRL('V'), ACT_PASTE),
+	ITEM("Delete", TUI_KEY_NONE, ACT_DELETE),
+	ITEM("Select All", CTRL('A'), ACT_SELECT_ALL)
 };
-static const struct ke_action_item file_menu[] = {
-	{"New", ACT_NEW}, {"Open        F3", ACT_OPEN},
-	{"Save        F2", ACT_SAVE}, {"Save As", ACT_SAVE_AS},
-	{"Exit       F10", ACT_EXIT}
+static const struct tui_bar_item search_menu[] = {
+	ITEM("Find", TUI_KEY_F4, ACT_FIND), ITEM("Find Next", TUI_KEY_F5, ACT_FIND_NEXT),
+	ITEM("Replace", TUI_KEY_NONE, ACT_REPLACE),
+	ITEM("Go To Line", TUI_KEY_NONE, ACT_GOTO)
 };
-static const struct ke_action_item edit_menu[] = {
-	{"Undo", ACT_UNDO}, {"Redo", ACT_REDO}, {"Cut", ACT_CUT},
-	{"Copy        F8", ACT_COPY}, {"Paste       F9", ACT_PASTE},
-	{"Delete", ACT_DELETE}, {"Select All", ACT_SELECT_ALL}
+static const struct tui_bar_item help_menu[] = {
+	ITEM("Keys", TUI_KEY_F1, ACT_KEYS), ITEM("About", TUI_KEY_NONE, ACT_ABOUT)
 };
-static const struct ke_action_item search_menu[] = {
-	{"Find        F4", ACT_FIND}, {"Find Next   F5", ACT_FIND_NEXT},
-	{"Replace", ACT_REPLACE}, {"Go To Line", ACT_GOTO}
+#define MENU(title, items) {title, items, sizeof items / sizeof *items}
+static const struct tui_bar_menu menus[] = {
+	MENU("File", file_menu), MENU("Edit", edit_menu),
+	MENU("Search", search_menu), MENU("Help", help_menu)
 };
-static const struct ke_action_item help_menu[] = {
-	{"Keys", ACT_KEYS}, {"About", ACT_ABOUT}
-};
+static uint8_t gray;  /* one bit for each action of changing[] */
 
 static struct ke_store document;
 static struct ke_history history;
@@ -97,8 +98,11 @@ static union {
 	struct tui_cell dialog[KE_DIALOG_WIDTH * KE_DIALOG_HEIGHT];
 	struct ke_store fresh;
 } modal_saved;
-#define popup_saved modal_saved.popup
 #define dialog_saved modal_saved.dialog
+static const struct tui_bar bar = {
+	"KonaEdit", ACT_EXIT, menus, 4u, (struct tui_cell *)&modal_saved,
+	KE_POPUP_WIDTH * KE_POPUP_ROWS * sizeof(struct tui_cell)
+};
 static struct ke_dir_entry directory_entries[KE_DIR_PAGE];
 static char current_path[KE_PATH_MAX];
 static char dialog_path[KE_PATH_MAX];
@@ -317,17 +321,14 @@ static void set_view_selection(void)
 	selection(&ke_view.select_first, &ke_view.select_last);
 }
 
-/* The whole screen: the menu bar, every row, the status row.  Used at
+/* The whole screen below the menu bar: every row, the status row.  Used at
  * start and after actions; modal surfaces restore what they covered, so
  * only changed cells reach the console.  KonaEdit never narrows the
  * window, so the window is always the whole screen. */
 static void render_all(void)
 {
-	tui_id_t none = TUI_ID_NONE;
-
 	tui_begin();
 	(void)tui_set_style(TUI_STYLE_NORMAL);
-	(void)ke_menubar(menu_bar, 4u, none);
 	set_view_selection();
 	rebuild_view();
 	status_valid = 0u;
@@ -382,6 +383,31 @@ static const char *button_text(tui_id_t id)
 	       id == TUI_ID_NO ? "NO" : "CANCEL";
 }
 
+/* Up to five lines, ended by a newline or else at a blank. */
+static void draw_message(uint8_t x, uint8_t y, const char *text)
+{
+	char line[KE_DIALOG_WIDTH - 3u];
+	uint8_t left = 5u;
+
+	while (*text != '\0' && left-- != 0u) {
+		uint8_t length = 0u;
+		uint8_t end = 0u;
+
+		while (length < sizeof line - 1u && text[length] != '\0' &&
+		       text[length] != '\n') {
+			if (text[length] == ' ') end = length;
+			++length;
+		}
+		if (length < sizeof line - 1u || text[length] <= ' ' || end == 0u)
+			end = length;
+		memcpy(line, text, end);
+		line[end] = '\0';
+		(void)ke_label(x, y++, line);
+		text += end;
+		while (*text == ' ' || *text == '\n') ++text;
+	}
+}
+
 static tui_id_t message_box(const char *title, const char *message,
 			    uint16_t buttons)
 {
@@ -413,8 +439,7 @@ static tui_id_t message_box(const char *title, const char *message,
 		(void)tui_fill(&box, ' ', TUI_STYLE_NORMAL);
 		(void)tui_frame_title(&box, TUI_FRAME_SINGLE, TUI_STYLE_TITLE,
 				      title);
-		(void)ke_label((uint8_t)(box.x + 2u), (uint8_t)(box.y + 3u),
-				message);
+		draw_message((uint8_t)(box.x + 2u), (uint8_t)(box.y + 2u), message);
 		for (i = 0u; i < count; ++i) {
 			(void)ke_button((uint8_t)(box.x + 3u + i * 10u),
 					 (uint8_t)(box.y + 7u),
@@ -811,197 +836,30 @@ static uint8_t action_enabled(uint8_t action)
 	if (action == ACT_REDO) return history.cursor < history.count;
 	if (action == ACT_COPY || action == ACT_CUT || action == ACT_DELETE)
 		return first != last;
-	if (action == ACT_PASTE) return history.clipboard_length != 0ul;
 	if (action == ACT_FIND_NEXT || action == ACT_REPLACE)
 		return find_text[0] != '\0';
 	return 1u;
 }
 
-static void popup_items(uint8_t menu, const struct ke_action_item **items,
-			uint8_t *count)
+/* Show what can be done now. Paste is always there: another program can
+ * copy at any time. */
+static void update_menus(void)
 {
-	if (menu == 0u) { *items = file_menu; *count = 5u; }
-	else if (menu == 1u) { *items = edit_menu; *count = 7u; }
-	else if (menu == 2u) { *items = search_menu; *count = 4u; }
-	else { *items = help_menu; *count = 2u; }
-}
-
-/* A disabled item shows its gaps as middle dots (CP850 FAh): the console
- * has only normal and reverse, so it cannot be greyed. */
-static void draw_popup_row(const struct tui_rect *box,
-			   const struct ke_action_item *item, uint8_t row,
-			   uint8_t selected_row)
-{
-	char label[KE_POPUP_WIDTH];
-	uint8_t width = (uint8_t)(box->w - 2u);
-	uint8_t enabled = action_enabled(item->action);
+	static const uint8_t changing[] = {
+		ACT_UNDO, ACT_REDO, ACT_CUT, ACT_COPY, ACT_DELETE, ACT_FIND_NEXT,
+		ACT_REPLACE
+	};
 	uint8_t i;
+	uint8_t bit = 1u;
 
-	for (i = 0u; i < width; ++i) {
-		char ch = item->label[i];
+	for (i = 0u; i < sizeof changing; ++i, bit <<= 1) {
+		uint8_t now = action_enabled(changing[i]) != 0u ? 0u : bit;
 
-		if (ch == '\0') {
-			for (; i < width; ++i) label[i] = ' ';
-			break;
-		}
-		label[i] = ch == ' ' && !enabled ? (char)0xFA : ch;
+		if (((gray ^ now) & bit) == 0u) continue;
+		gray ^= bit;
+		tui_bar_gray(changing[i], now != 0u);
 	}
-	(void)tui_set_style(row == selected_row ? TUI_STYLE_SELECTED :
-			    TUI_STYLE_NORMAL);
-	(void)tui_put_text((uint8_t)(box->x + 1u), (uint8_t)(box->y + 1u + row),
-			   label, width, tui_get_attr());
-}
-
-/* The column of a menu's title in the bar, as ke_menubar lays the
- * titles out (a blank between): a pop-up opens under it. */
-static uint8_t menu_column(uint8_t menu)
-{
-	uint8_t x = 0u;
-	uint8_t i;
-
-	for (i = 0u; i < menu; ++i)
-		x = (uint8_t)(x + strlen(menu_bar[i].label) + 1u);
-	return x;
-}
-
-static uint8_t run_popup(uint8_t menu)
-{
-	const struct ke_action_item *items;
-	struct tui_rect box;
-	uint8_t count;
-	uint8_t selected_row = 0u;
-	uint16_t need;
-
-	popup_items(menu, &items, &count);
-	box.x = menu_column(menu);
-	box.y = 1u;
-	box.w = KE_POPUP_WIDTH;
-	box.h = (uint8_t)(count + 2u);
-	need = tui_saved_size(&box);
-	if (need == 0u || need > sizeof(popup_saved) ||
-	    tui_save(&box, popup_saved, sizeof(popup_saved)) < 0) return ACT_NONE;
-	tui_begin();
-	(void)tui_fill(&box, ' ', TUI_STYLE_NORMAL);
-	(void)tui_frame(&box, TUI_FRAME_SINGLE, TUI_STYLE_NORMAL);
-	{
-		uint8_t row;
-		for (row = 0u; row < count; ++row)
-			draw_popup_row(&box, &items[row], row, selected_row);
-	}
-	(void)tui_end();
-	for (;;) {
-		struct tui_mouse ev;
-		tui_key_t key = next_key(&ev, 0u);
-		uint8_t old = selected_row;
-
-		if (key == TUI_KEY_MOUSE) {
-			if (ev.kind == TUI_MOUSE_WHEEL) {
-				key = ev.wheel > 0 ? TUI_KEY_UP : TUI_KEY_DOWN;
-			} else if (ev.col > box.x && ev.col < box.x + box.w - 1u &&
-				   ev.row > box.y && ev.row < box.y + box.h - 1u) {
-				/* A click on an item runs it, as Enter does. */
-				uint8_t action = items[ev.row - box.y - 1u].action;
-
-				if (!action_enabled(action)) continue;
-				(void)tui_restore(&box, popup_saved, sizeof(popup_saved));
-				return action;
-			} else if (ev.col >= box.x && ev.col < box.x + box.w &&
-				   ev.row >= box.y && ev.row < box.y + box.h) {
-				continue;
-			} else {
-				selected_row = ACT_MENU_CLOSE;
-				break;
-			}
-		}
-		if (key == TUI_KEY_ESC) { selected_row = ACT_NONE; break; }
-		if (key == TUI_KEY_LEFT) { selected_row = ACT_MENU_LEFT; break; }
-		if (key == TUI_KEY_RIGHT) { selected_row = ACT_MENU_RIGHT; break; }
-		if (key == TUI_KEY_UP || key == TUI_KEY_DOWN) {
-			/* Every item can be reached; a disabled one does
-			 * nothing on Enter. */
-			if (key == TUI_KEY_UP)
-				selected_row = selected_row == 0u ?
-					(uint8_t)(count - 1u) :
-					(uint8_t)(selected_row - 1u);
-			else selected_row = (uint8_t)((selected_row + 1u) % count);
-			tui_begin();
-			draw_popup_row(&box, &items[old], old, selected_row);
-			draw_popup_row(&box, &items[selected_row], selected_row,
-				       selected_row);
-			(void)tui_end();
-		} else if ((key == 13u || key == 10u) &&
-			   action_enabled(items[selected_row].action)) {
-			uint8_t action = items[selected_row].action;
-			(void)tui_restore(&box, popup_saved, sizeof(popup_saved));
-			return action;
-		}
-	}
-	(void)tui_restore(&box, popup_saved, sizeof(popup_saved));
-	return selected_row;
-}
-
-/* The menu whose title is under `column` of the bar, as ke_menubar lays
- * them out (a blank between), or 0xFF. */
-static uint8_t menu_at(uint8_t column)
-{
-	uint8_t x = 0u;
-	uint8_t menu;
-
-	for (menu = 0u; menu < 4u; ++menu) {
-		uint8_t end = (uint8_t)(x + strlen(menu_bar[menu].label));
-
-		if (column >= x && column < end) return menu;
-		x = (uint8_t)(end + 1u);
-	}
-	return 0xFFu;
-}
-
-/* The menu bar from `menu`; with `open` its pop-up opens at once. */
-static uint8_t run_menu(uint8_t menu, uint8_t open)
-{
-	for (;;) {
-		tui_id_t selected_id = menu_bar[menu].id;
-		struct tui_mouse ev;
-		tui_key_t key;
-
-		tui_begin();
-		(void)ke_menubar(menu_bar, 4u, selected_id);
-		(void)tui_cursor_hide();
-		(void)tui_end();
-		if (open != 0u) {
-			key = TUI_KEY_DOWN;
-			open = 0u;
-		} else {
-			key = next_key(&ev, 0u);
-		}
-		if (key == TUI_KEY_MOUSE) {
-			/* A press on a title opens it; anywhere else leaves. */
-			if (ev.kind == TUI_MOUSE_WHEEL) continue;
-			if (ev.row != 0u || menu_at(ev.col) == 0xFFu) break;
-			menu = menu_at(ev.col);
-			key = TUI_KEY_DOWN;
-		}
-		if (key == TUI_KEY_ESC || key == TUI_KEY_F1) break;
-		if (key == TUI_KEY_LEFT) menu = menu == 0u ? 3u : (uint8_t)(menu - 1u);
-		else if (key == TUI_KEY_RIGHT) menu = (uint8_t)((menu + 1u) % 4u);
-		else if (key == TUI_KEY_DOWN || key == 13u || key == 10u) {
-			uint8_t action = run_popup(menu);
-			if (action == ACT_MENU_LEFT) menu = menu == 0u ? 3u :
-							 (uint8_t)(menu - 1u);
-			else if (action == ACT_MENU_RIGHT) menu = (uint8_t)((menu + 1u) % 4u);
-			else if (action == ACT_MENU_CLOSE) break;
-			else if (action != ACT_NONE) return action;
-		}
-	}
-	{
-		tui_id_t none = TUI_ID_NONE;
-
-		tui_begin();
-		(void)ke_menubar(menu_bar, 4u, none);
-		show_cursor(follow_cursor());
-		(void)tui_end();
-	}
-	return ACT_NONE;
+	tui_bar_update();
 }
 
 static int save_current(uint8_t force_dialog)
@@ -1041,7 +899,7 @@ static int confirm_discard(void)
 
 	if (modified == 0u) return 1;
 	answer = message_box("Modified document",
-		"YES saves, NO discards, \nCANCEL returns to the editor.",
+		"YES saves, NO discards, CANCEL returns to the editor.",
 		TUI_BUTTON(TUI_ID_YES) | TUI_BUTTON(TUI_ID_NO) |
 		TUI_BUTTON(TUI_ID_CANCEL));
 	if (answer == TUI_ID_YES) return save_current(0u);
@@ -1190,12 +1048,25 @@ static uint8_t perform_action(uint8_t action)
 	} else if (action == ACT_REDO && ke_history_redo(&history, &document) == 0) {
 		modified = 1u; if (cursor_position > ke_store_length(&document))
 			cursor_position = ke_store_length(&document);
-	} else if (action == ACT_COPY) {
+	} else if (action == ACT_COPY || action == ACT_CUT) {
 		selection(&first, &last);
-		(void)ke_history_copy(&history, &document, first, last - first);
-	} else if (action == ACT_CUT) erase_selection(1u);
+		if (last - first > KE_CLIPBOARD_CAPACITY)
+			(void)message_box("Copy", "At most 32 KiB can be copied.",
+					  TUI_BUTTON(TUI_ID_OK));
+		else if (action == ACT_CUT) erase_selection(1u);
+		else (void)ke_history_copy(&history, &document, first, last - first);
+	}
 	else if (action == ACT_DELETE) erase_selection(0u);
 	else if (action == ACT_PASTE) {
+		ke_history_fetch(&history);
+		if (history.clipboard_length == 0ul) return 0u;
+		selection(&first, &last);
+		if (history.clipboard_length > KE_DOCUMENT_CAPACITY -
+		    (ke_store_length(&document) - (last - first))) {
+			(void)message_box("Paste", "The text would get too long.",
+					  TUI_BUTTON(TUI_ID_OK));
+			return 0u;
+		}
 		erase_selection(0u);
 		if (ke_history_paste(&history, &document, cursor_position) == 0) {
 			cursor_position += history.clipboard_length;
@@ -1233,7 +1104,7 @@ static uint8_t perform_action(uint8_t action)
 		}
 	} else if (action == ACT_KEYS) {
 		(void)message_box("Keys",
-			"F1 menus  F2 Save  F3 Open  F4 Find  F5 Next  F7 Mark  F8 Copy  F9 Paste  F10 Exit",
+			"F1 Keys   F2 Save   F3 Open\nF4 Find   F5 Next   F7 Mark\nF8 Copy   F9 Paste  F10 Menus\n^Q Exit",
 			TUI_BUTTON(TUI_ID_OK));
 	} else if (action == ACT_ABOUT) {
 		(void)message_box("KonaEdit",
@@ -1285,18 +1156,12 @@ static void wheel_view(int16_t wheel)
 	(void)tui_end();
 }
 
-/* A mouse event in the editor: the menu bar, a click or drag in the text,
- * the wheel.  Returns the menu's action, if one was chosen. */
-static uint8_t mouse_edit(const struct tui_mouse *ev)
+/* A mouse event in the text: a click or drag, the wheel. */
+static void mouse_edit(const struct tui_mouse *ev)
 {
 	if (ev->kind == TUI_MOUSE_WHEEL) {
 		wheel_view(ev->wheel);
-		return ACT_NONE;
-	}
-	if (left_press(ev) && ev->row == 0u) {
-		uint8_t menu = menu_at(ev->col);
-
-		return menu == 0xFFu ? ACT_NONE : run_menu(menu, 1u);
+		return;
 	}
 	if (left_press(ev) && ev->row >= ke_view.first_row &&
 	    ev->row < ke_view.first_row + ke_view.rows) {
@@ -1319,7 +1184,6 @@ static uint8_t mouse_edit(const struct tui_mouse *ev)
 		}
 	}
 	if ((ev->released & TUI_MOUSE_LEFT) != 0u) drag_active = 0u;
-	return ACT_NONE;
 }
 
 static void move_vertical(int direction)
@@ -1367,6 +1231,12 @@ static void move_page(int direction)
 	ke_view_rebuild(top, ke_view.top_line);
 }
 
+static tui_key_t wait_key(struct tui_mouse *ev)
+{
+	update_menus();
+	return next_key(ev, 1u);
+}
+
 int ke_ui_run(const char *initial_path)
 {
 	int result;
@@ -1386,7 +1256,7 @@ int ke_ui_run(const char *initial_path)
 		ke_store_dispose(&document);
 		return 1;
 	}
-	if (tui_get_size(&screen) < 0) {
+	if (tui_bar_open(&bar) < 0 || tui_get_size(&screen) < 0) {
 		tui_shutdown();
 		ke_history_dispose(&history);
 		ke_store_dispose(&document);
@@ -1425,14 +1295,14 @@ int ke_ui_run(const char *initial_path)
 	render_all();
 	for (;;) {
 		struct tui_mouse ev;
-		tui_key_t key = next_key(&ev, 1u);
+		tui_key_t key = wait_key(&ev);
 		uint8_t row = ke_view_row_of(cursor_position);
 		ke_pos_t old_cursor = cursor_position;
 		uint32_t old_top = ke_view.top_line;
 		uint8_t old_mark = mark_active;
 		ke_pos_t old_first;
 		ke_pos_t old_last;
-		uint8_t action = ACT_NONE;
+		uint8_t action = (uint8_t)tui_bar_key(key);
 		uint8_t view_edit = VIEW_NONE;
 		int8_t delta = 0;
 		ke_pos_t at = cursor_position;
@@ -1447,8 +1317,8 @@ int ke_ui_run(const char *initial_path)
 			/* The named keys share the high byte: one switch on
 			 * the low one. */
 			switch ((uint8_t)key) {
-			case (uint8_t)TUI_KEY_F1: action = run_menu(0u, 0u); break;
-			case (uint8_t)TUI_KEY_MOUSE: action = mouse_edit(&ev); break;
+			case (uint8_t)TUI_KEY_F1: action = ACT_KEYS; break;
+			case (uint8_t)TUI_KEY_MOUSE: mouse_edit(&ev); break;
 			case (uint8_t)TUI_KEY_F2: action = ACT_SAVE; break;
 			case (uint8_t)TUI_KEY_F3: action = ACT_OPEN; break;
 			case (uint8_t)TUI_KEY_F4: action = ACT_FIND; break;
@@ -1459,7 +1329,6 @@ int ke_ui_run(const char *initial_path)
 				break;
 			case (uint8_t)TUI_KEY_F8: action = ACT_COPY; break;
 			case (uint8_t)TUI_KEY_F9: action = ACT_PASTE; break;
-			case (uint8_t)TUI_KEY_F10: action = ACT_EXIT; break;
 			case (uint8_t)TUI_KEY_LEFT:
 				if (cursor_position != 0ul) --cursor_position;
 				break;
@@ -1505,7 +1374,12 @@ int ke_ui_run(const char *initial_path)
 			}
 		} else if (key == TUI_KEY_ESC) {
 			mark_active = 0u;
-		} else if ((key == 8u || key == 127u) && cursor_position != 0ul) {
+		} else if (key == CTRL('A')) action = ACT_SELECT_ALL;
+		else if (key == CTRL('C')) action = ACT_COPY;
+		else if (key == CTRL('X')) action = ACT_CUT;
+		else if (key == CTRL('V')) action = ACT_PASTE;
+		else if (key == CTRL('Q')) action = ACT_EXIT;
+		else if ((key == 8u || key == 127u) && cursor_position != 0ul) {
 			ke_pos_t changed = cursor_position - 1ul;
 			uint8_t removed = 0u;
 			(void)ke_store_byte(&document, changed, &removed);
@@ -1542,7 +1416,12 @@ int ke_ui_run(const char *initial_path)
 			}
 		}
 		if (action != ACT_NONE) {
-			if (perform_action(action) != 0u) break;
+			uint8_t end;
+
+			tui_bar_pause(1u);
+			end = perform_action(action);
+			tui_bar_pause(0u);
+			if (end != 0u) break;
 			render_all();
 			continue;
 		}

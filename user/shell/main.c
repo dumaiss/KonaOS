@@ -161,6 +161,7 @@ static int shell_readline(char *buffer, unsigned int capacity)
 			shell_line_show(buffer, &length, capacity,
 				back ? (const char *)shell_history_line(back) : "");
 		}
+		if (ch == KEY_F10) console_menu();
 		if (ch > 255) continue;
 		byte = (unsigned char)ch;
 		if (byte == SHELL_KEY_LF && cr_pending != 0u && length == 0u) {
@@ -243,16 +244,22 @@ int shell_status(int status)
  * the recovery monitor. A nested console failure reports an ordinary error. */
 int main(int argc, char **argv)
 {
-	int status = 0;
+	int status = 0, count;
 	struct kos_info_record info;
 
-	(void)argc;
-	(void)argv;
 	if (getinfo(&info) != sizeof info) return KOS_ROOT_SHELL_FAILED;
 	shell_root = (info.flags & KOS_PROCESS_FLAG_KERNEL_PARENT) != 0u;
 	if (console_start() < 0) return shell_root ? KOS_ROOT_SHELL_FAILED : KOS_EIO;
 	shell_path_default();
 	shell_history = &shell_history_store[0][0];
+	/* The desktop starts a command in its own folder. */
+	if (argc > 1) {
+		shell_prompt();
+		for (count = 1; count < argc; ++count) printf("%s ", argv[count]);
+		console_puts("\r\n");
+		status = shell_command(argc - 1, argv + 1);
+		goto prompt;
+	}
 	shell_banner();
 	/* The display root is /fs; a machine with no card keeps /system,
 	 * the store every image carries. */
@@ -260,8 +267,8 @@ int main(int argc, char **argv)
 		(void)chdir("/system");
 		console_puts("shell: no filesystem, starting in /system\r\n");
 	}
+prompt:
 	for (;;) {
-		int count;
 		int length;
 
 		shell_prompt();

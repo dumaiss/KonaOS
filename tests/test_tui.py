@@ -357,7 +357,7 @@ class TestTuiLibrary(unittest.TestCase):
                 if name == "tui_key.c" and include == "kos/key.h":
                     continue  # the keys are libkos's decoder
                 self.assertIn(include, ("tui.h", "tui_internal.h",
-                           "kos.h", "kos/console.h",
+                           "kos.h", "kos/console.h", "kos/below.h",
                            "kos/console_render.h",
                                         "kos/types.h", "kos/errno.h",
                                         "klibc/fmt.h", "klibc/stdarg.h",

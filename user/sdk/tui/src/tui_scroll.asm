@@ -31,6 +31,7 @@ TUI_SCREEN_ROWS       = 2
 TUI_ATTR              = 11
 TUI_RENDER_SUPPORT    = 34
 TUI_STRIDE            = 36
+TUI_BELOW             = 38
 
 KCONSOLE_RENDER_VERSION     = 1
 KCONSOLE_RENDER_SCROLL      = 4
@@ -100,6 +101,10 @@ _tui_scroll_rows::
 	cp	b
 	jp	c,tui_scroll_einval
 	jp	z,tui_scroll_einval
+	ld	a,(_tui_state+TUI_BELOW)	; row 0 may be the desktop's bar
+	dec	a
+	cp	b
+	jp	z,tui_scroll_einval
 	ld	a,(tui_scroll_stream+7)
 	add	a,b
 	ld	b,a
@@ -134,9 +139,18 @@ _tui_scroll_rows::
 	ld	(tui_scroll_stream+5),a
 	ld	a,(_tui_state+TUI_ATTR)
 	ld	(tui_scroll_stream+9),a
+	ld	hl,#tui_scroll_stream+6	; the console has no row for the bar
+	ld	a,(_tui_state+TUI_BELOW)
+	neg
+	add	a,(hl)
+	ld	(hl),a
 	ld	hl,#tui_scroll_stream
 	ld	de,#10
 	call	_console_render
+	ld	hl,#tui_scroll_stream+6
+	ld	a,(_tui_state+TUI_BELOW)
+	add	a,(hl)
+	ld	(hl),a
 	bit	7,d
 	jp	nz,tui_scroll_return
 	ld	a,d

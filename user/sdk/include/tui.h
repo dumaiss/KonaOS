@@ -639,7 +639,8 @@ enum {
 	TUI_KEY_F11       = KEY_F11,
 	TUI_KEY_F12       = KEY_F12,
 
-	TUI_KEY_MOUSE     = 0x0140  /* the TUI's own: a mouse event */
+	TUI_KEY_MOUSE     = 0x0140, /* the TUI's own: a mouse event */
+	TUI_KEY_BAR       = 0x0141  /* a choice from the menus, for tui_bar_key */
 };
 
 /**
@@ -799,6 +800,69 @@ struct tui_mouse_hook {
  * handles.
  */
 extern const struct tui_mouse_hook *tui_mouse_hook;
+
+/* ---- menu bar --------------------------------------------------------- */
+
+/*
+ * One set of menus for all places a program can run in. Below the desktop's
+ * menu bar the desktop shows them, there also while the program is busy.
+ * On the plain console and over serial, tui_bar_key() draws them in row 0.
+ *
+ *	tui_init();
+ *	tui_bar_open(&bar);             before tui_get_size() and drawing
+ *	for (;;) {
+ *		key = tui_getkey();
+ *		id = tui_bar_key(key);  F10, a click in row 0, or a choice
+ *		if (id) ...
+ *
+ * Row 0 is the bar in every place, so the size is the same with and without
+ * the desktop. What a program draws there below the desktop is dropped.
+ * Only the loop that calls tui_bar_key() gets a choice. Pause the menus
+ * around a dialog, which has a loop of its own.
+ */
+
+/** One line of a menu, or a rule if text is null. id is from 1 to EFFFh. key
+ * is only shown: F1 to F12 or Ctrl+letter (1 to 26), else TUI_KEY_NONE.
+ * tui_bar_gray makes an item gray. Texts have up to 32 characters. */
+struct tui_bar_item {
+	const char *text;
+	tui_key_t key;
+	uint16_t id;
+};
+
+/** One title of up to 16 characters with 1 to 16 lines. */
+struct tui_bar_menu {
+	const char *title;
+	const struct tui_bar_item *items;
+	uint8_t count;
+};
+
+/** Up to five menus. The desktop shows them after one with the program's name,
+ * which has a Quit that returns the ID in quit. saved keeps what a pull-down
+ * covers, and is only used while one is open: two bytes for each of its
+ * cells, with its frame. All of this stays readable while the bar is open. */
+struct tui_bar {
+	const char *name;
+	uint16_t quit;
+	const struct tui_bar_menu *menus;
+	uint8_t count;
+	struct tui_cell *saved;
+	uint16_t saved_size;
+};
+
+/** After tui_init. Draw the titles, or hand the menus to the desktop, which
+ * adds a row to the screen. Return zero or a negative error. tui_shutdown
+ * closes the bar. */
+int tui_bar_open(const struct tui_bar *bar);
+/** Return the ID chosen by the event key, or zero. Without the desktop this
+ * runs the menus and flushes. Then F10 or Escape leave them. */
+uint16_t tui_bar_key(tui_key_t key);
+/** Gray items can't be chosen. Shown at the next tui_bar_update. */
+void tui_bar_gray(uint16_t id, uint8_t gray);
+/** Tell the desktop what tui_bar_gray has changed, if anything. */
+void tui_bar_update(void);
+/** Nothing can be chosen while on is set. */
+void tui_bar_pause(uint8_t on);
 
 /* ---- save / restore ------------------------------------------------- */
 

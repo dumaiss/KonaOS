@@ -143,6 +143,8 @@ class KonaEditTuiSmoke(unittest.TestCase):
         caller = z.rd16(z.sp)
         caller_sp = (z.sp + 2) & 0xFFFF
         returned = {"done": False}
+        # Another overlay has other code at the address of getkey.
+        entry = bytes(z.rd(getkey + i) for i in range(16))
 
         def hook(_step):
             if process_here(replay, z) == app:
@@ -157,7 +159,8 @@ class KonaEditTuiSmoke(unittest.TestCase):
                     renders.append(z.de)
                 if z.pc == caller and z.sp == caller_sp:
                     returned["done"] = True
-                elif z.pc == getkey and returned["done"]:
+                elif (z.pc == getkey and returned["done"] and
+                      bytes(z.rd(getkey + i) for i in range(16)) == entry):
                     return True
             return None
 
@@ -239,7 +242,7 @@ class KonaEditTuiSmoke(unittest.TestCase):
         self.assertEqual(unnewline["renders"][0], 10, unnewline)
         self.assertLessEqual(unnewline["cycles"], 150_000, unnewline)
 
-        self.press_and_measure(replay, z, app, b"\x1bOP")  # F1
+        self.press_and_measure(replay, z, app, b"\x1b[21~")  # F10
         self.press_and_measure(replay, z, app, b"\x1b[B")  # open File
         menu_move = self.press_and_measure(replay, z, app, b"\x1b[B")
         self.assertEqual(menu_move["cells"], 0, menu_move)
@@ -282,7 +285,7 @@ class KonaEditTuiSmoke(unittest.TestCase):
               (typed, newline, unnewline, menu_move, picker_move, name_key,
                page_move, opened))
 
-        z.hid.hid_queue.extend(b"\x1b[21~")               # F10
+        z.hid.hid_queue.extend(b"\x11")  # Ctrl+Q
         start = len(z.glyphs)
         replay.run_to_pattern(z, r"/\n?> ", since=start)
 
@@ -292,7 +295,7 @@ class KonaEditTuiSmoke(unittest.TestCase):
         nested_screen = self.screen_text(z)
         self.assertEqual(nested_screen[1].rstrip(), "MODULE List;")
         self.assertEqual(nested_screen[2].rstrip(), "END List.")
-        z.hid.hid_queue.extend(b"\x1b[21~")               # F10
+        z.hid.hid_queue.extend(b"\x11")  # Ctrl+Q
         start = len(z.glyphs)
         replay.run_to_pattern(z, r"/\n?> ", since=start)
 
@@ -330,7 +333,7 @@ class KonaEditTuiSmoke(unittest.TestCase):
         self.assertIn(10, reverse["renders"], reverse)
         self.assertEqual(reverse["origin_delta"], 0xF8, reverse)
         self.assertLessEqual(reverse["cycles"], 1_475_000, reverse)
-        z.hid.hid_queue.extend(b"\x1b[21~")               # F10
+        z.hid.hid_queue.extend(b"\x11")  # Ctrl+Q
         start = len(z.glyphs)
         replay.run_to_pattern(z, r"/\n?> ", since=start)
 
@@ -346,7 +349,7 @@ BODY = 24
 
 UP, DOWN, LEFT, RIGHT = b"\x1b[A", b"\x1b[B", b"\x1b[D", b"\x1b[C"
 PGUP, PGDN, DELETE = b"\x1b[5~", b"\x1b[6~", b"\x1b[3~"
-F1, F7 = b"\x1bOP", b"\x1b[18~"
+F10, F7 = b"\x1b[21~", b"\x1b[18~"
 
 
 def shown(line):
@@ -518,13 +521,13 @@ class KonaEditViewBudgets(KonaEditTuiSmoke):
         before = self.body(z)
         press(b"Q")
         self.assertNotEqual(self.body(z), before)
-        for key in (F1, RIGHT, DOWN, b"\r"):
+        for key in (F10, RIGHT, DOWN, b"\r"):
             press(key)
         self.assertEqual(self.body(z), before)
 
         # Go To Line 40 (Search > Go To Line, below Find, Find Next and
         # Replace).
-        for key in (F1, RIGHT, RIGHT, DOWN, DOWN, DOWN, DOWN, b"\r", b"\x08",
+        for key in (F10, RIGHT, RIGHT, DOWN, DOWN, DOWN, DOWN, b"\r", b"\x08",
                     b"4", b"0", b"\r"):
             press(key)
         self.assertIn("Ln 40 ", self.status(z))
@@ -535,7 +538,7 @@ class KonaEditViewBudgets(KonaEditTuiSmoke):
                   right["tstates"], typed["tstates"], erased["tstates"],
                   deleted["tstates"], split["tstates"],
                   joined["tstates"]))
-        z.hid.hid_queue.extend(b"\x1b[21~")               # F10
+        z.hid.hid_queue.extend(b"\x11")  # Ctrl+Q
         for key in (RIGHT, b"\r"):                       # discard
             z.hid.hid_queue.extend(key)
     # -- the mouse -------------------------------------------------------
@@ -769,7 +772,7 @@ class KonaEditViewBudgets(KonaEditTuiSmoke):
         entry = tuple(z.vdp.vram[POINTER_SLOT:POINTER_SLOT + 4])
         self.assertEqual((entry[1], entry[2]), ((30 * 6 + 3) // 2, 1))
         start = len(z.glyphs)
-        z.hid.hid_queue.extend(b"\x1b[21~")                # F10
+        z.hid.hid_queue.extend(b"\x11")  # Ctrl+Q
         replay.run_to_pattern(z, r"/\n?> ", since=start)
         self.assertEqual(tuple(z.vdp.vram[POINTER_SLOT:POINTER_SLOT + 4]),
                          POINTER_HIDDEN)

@@ -67,6 +67,10 @@ int console_run(const char *path, const char *args, int *status);
 int console_run_extent(const char *path, const char *args, uint32_t base,
 		       uint32_t length, int *status);
 
+/** Open the menus of the desktop if the program runs below its menu bar, for
+ * F10 in a program without menus of its own. No effect elsewhere. */
+void console_menu(void);
+
 /** Flush text then place the local arrow at x=0..509, y=0..207. Negative x
  * hides it. Returns zero or a negative error, including ENOTSUP remotely. */
 int console_pointer(int x, int y);

@@ -615,7 +615,7 @@ $(eval $(call exe_program,tui_mplaced,tests/tui,\
 	PLACE=libtui.lib(tui_mouse.rel)=permanent))
 $(eval $(call exe_program,tui_mdeclared,tests/tui,\
 	tui_mprobe.c,STACK=256,LIBS=tui_widgets:tui,\
-	ZONES=exec=4+2/code,OVERLAYS=probe@exec,PLACE=tui_mprobe.c=probe))
+	ZONES=exec=4+2/code,OVERLAYS=probe@exec:more@exec,PLACE=tui_mprobe.c=probe))
 
 all: $(EXE_USER_ROOT)/tui_test.exe $(EXE_USER_ROOT)/tui_core_probe.exe \
 	$(EXE_USER_ROOT)/tui_widget_probe.exe $(EXE_USER_ROOT)/tui_wide.exe \
@@ -628,6 +628,8 @@ $(eval $(call exe_program,tui_demo,user/sdk/examples,\
 	tui_demo.c,STACK=512,LIBS=tui))
 $(eval $(call exe_program,tui_keys,user/sdk/examples,\
 	tui_keys.c,STACK=512,LIBS=tui))
+$(eval $(call exe_program,tui_menu,user/sdk/examples,\
+	tui_menu.c,STACK=512,LIBS=tui))
 $(eval $(call exe_program,tui_dialog,user/sdk/examples,\
 	tui_dialog.c,STACK=512,LIBS=tui_widgets:tui))
 $(eval $(call exe_program,tui_mouse,user/sdk/examples,\
@@ -637,6 +639,7 @@ $(eval $(call exe_program,gfx_mouse,user/sdk/examples,\
 
 all: $(EXE_USER_ROOT)/tui_demo.exe $(EXE_USER_ROOT)/tui_keys.exe \
 	$(EXE_USER_ROOT)/tui_dialog.exe $(EXE_USER_ROOT)/tui_mouse.exe \
+	$(EXE_USER_ROOT)/tui_menu.exe \
 	$(EXE_USER_ROOT)/gfx_mouse.exe
 
 # SDK outcome programs for the console-order and stream replays

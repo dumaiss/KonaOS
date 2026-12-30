@@ -3,6 +3,7 @@
  * KView starts it with the desktop and sends KV_OPEN when the user wants to
  * see a folder. Between two windows it only sleeps. */
 #include "files.h"
+#include "kos/kres_konaos.h"
 
 uint8_t open_due;
 
@@ -12,7 +13,7 @@ static void others(const struct kv_packet *p)
 	struct window *w;
 
 	if (p->op == KV_OPEN) {
-		open_due = 1;
+		open_due = p->data.b[2] ? 2 + p->data.b[3] : 1;
 		return;
 	}
 	w = window_find(p->data.w[0]);
@@ -53,17 +54,21 @@ int main(void)
 	static char path[KOS_PATH_MAX];
 	struct kv_packet p;
 	struct window *w;
-	uint8_t busy;
+	uint8_t busy, due;
 	int rc = kv_connect(ZONE_PAGE);
 
 	if (rc) return rc == -KOS_EHELD ? KV_RESTART : 1;
 	kv_others = others;
+	kres_install(&kres_io_konaos_read, 0);
 	for (;;) {
 		while ((rc = kv_event(&p)) > 0) handle(&p);
 		if (rc < 0) break;
 		if (open_due) {
+			due = open_due;
 			open_due = 0;
-			if (!kv_get_text(0, 0, path, sizeof path)) window_folder(path);
+			if (kv_get_text(0, 0, path, sizeof path)) continue;
+			if (due == 1) window_folder(path);
+			else start_for(path, due == 2);
 			continue;
 		}
 		/* Sizes arrive while nothing else is to do, the front first. */

@@ -33,7 +33,9 @@ struct program_window {
     uint8_t menus;    /* in its page */
     char title[KV_TITLE_MAX+1];
 };
-extern struct program_window window[WINDOWS];
+extern struct program_window window[WINDOWS+1];
+/** The menus of a text program lie in a page as those of a window. */
+#define TEXT_APP WINDOWS
 struct frame {
     struct ui_rect bounds,saved;
     uint8_t open,full;
@@ -110,7 +112,9 @@ uint8_t menu_open(void);
 uint16_t menu_event(const struct ui_event *e);
 /** Ignore the mouse until all buttons are up. */
 extern uint8_t menu_suppress;
-/** Show alert, what this is, or the question before Stop. */
+/** Show alert, what this is, or the question before Stop. stopping can be
+ * SILENT for a text program that does not take a command. */
+#define SILENT (BESIDE+2u)
 void panel(void);
 enum { PANEL_GONE, PANEL_STAYS, PANEL_STOP };
 uint8_t panel_event(const struct ui_event *e);
@@ -349,7 +353,9 @@ extern uint8_t terminal;
 void terminal_run(int keys);
 /** Start it with keyboard and display on loan. */
 int launch_text(struct kos_pid *id);
-void launch_ended(int rc);
+void launch_ended(int rc, uint16_t status);
+/** What the bar calls it. */
+extern char text_name[16];
 /** The noted program is a text program that knows the bar. */
 uint8_t launch_below(void);
 
@@ -362,19 +368,20 @@ extern char names[PROGRAMS][NAME_BYTES];
 extern uint8_t programs;
 /** Programs of the menu. */
 void launch_scan(void);
-/** Start a program of the menu. Return LAUNCH if it needs the screen, else
- * zero. alert says why it could not start. */
+/** Start ZShell, which returns LAUNCH, or have the browser look at a program
+ * of the menu, which returns zero. */
 int launch(uint8_t n);
 /** Note the request of a program in block: path and arguments, each with its
- * zero. Return its status. */
+ * zero, and from the browser a struct kv_start_as. Return its status. */
 uint8_t launch_request(uint16_t length);
 extern uint8_t launch_due;
-/** Start what was noted. Result as for launch. */
+/** Start what the browser has looked at. LAUNCH if it needs the screen. */
 int launch_go(void);
 /** The file browser runs all the time. Start it, or let it show a folder. */
 void browser_start(void);
 void browser_open(uint8_t n);
-/** The folder that it still has to be told about, or an empty text. */
+/** What it still has to be told about, or an empty text. due is 1 for a folder
+ * to show, 2 for a program, and 3 if that has arguments. */
 extern char folder[KOS_PATH_MAX];
 extern uint8_t folder_due;
 /** Programs that KView started and must collect. The file browser has the

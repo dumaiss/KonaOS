@@ -166,9 +166,7 @@ static void clear_row(uint8_t row, uint8_t attr)
  *
  * Implementation walkthrough:
  * 1. Below the bar KView may want the screen first, for its pointer or a
- *    menu. Repair the fixed rows below the region, then clear the new row.
- *    At the end of the screen it is still hidden and can be cleared at any
- *    time.
+ *    menu. Without fixed rows below the region the new row is still hidden.
  * 2. The bar's new place is still visible as text. Change it right after the
  *    beam has passed, then there is nearly a whole frame of time. Scrolling
  *    up the bar lands on the old row 0, scrolling down the new row 0 lands
@@ -182,7 +180,7 @@ void screen_scroll(uint8_t top, uint8_t height, uint8_t direction, uint8_t attr)
     uint8_t under = TERM_ROWS - after;
     uint8_t smooth = con_below && KOS_SCREEN->smooth;
     uint8_t up = direction == KCONSOLE_SCROLL_UP;
-    uint8_t early = up && !top;
+    uint8_t early = up && !under;
     uint8_t old, start;
     /* Phase 1. */
     if (con_below && KOS_SCREEN->want) {
@@ -192,7 +190,7 @@ void screen_scroll(uint8_t top, uint8_t height, uint8_t direction, uint8_t attr)
     }
     old = screen_origin;
     screen_origin += up ? 8u : -8u;
-    if (under) screen_copy_rows(up ? after - 1u : after + 1u, after, under, up);
+    if (under) screen_before_scroll(under, up);
     if (early) clear_row(after - 1u, attr);
     /* Phase 2. */
     start = screen_origin - (con_below ? KOS_SCREEN_BAR : 4u);
@@ -200,13 +198,17 @@ void screen_scroll(uint8_t top, uint8_t height, uint8_t direction, uint8_t attr)
     if (smooth) gfx_v9958_io_wait_display();
     if (con_below && !up) screen_move_bar(old - KOS_SCREEN_BAR, start, 0);
     if (top) screen_copy_rows(up ? 255u : 1u, 0, top, up);
-    if (!early) clear_row(up ? after - 1u : top, attr);
+    if (!up) clear_row(top, attr);
     if (!con_below) screen_area(0, 512, start, 4, paper);
     else if (up) screen_move_bar(old - KOS_SCREEN_BAR, start, 1);
     gfx_v9958_io_wait_command();
     /* Phase 3. */
     if (smooth) gfx_v9958_io_wait_retrace();
     gfx_v9958_io_reg(start, 23);
+    if (under) {
+        screen_after_scroll(after, under, up);
+        if (up) clear_row(after - 1u, attr);
+    }
     if (con_below) {
         screen_move_pointer();
         screen_sync();

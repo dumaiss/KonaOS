@@ -106,6 +106,7 @@ SDK_FILES = {
     "include/kos/xmem.h",
     "include/kos/setting.h",
     "include/kos/screen_lock.h",
+    "include/kos/below.h",
     "include/kos/rt.h",
     "include/klibc/fmt.h",
     "include/klibc/stdarg.h",
@@ -165,6 +166,7 @@ SDK_FILES = {
     "examples/levels.c",
     "examples/tui_demo.c",
     "examples/tui_keys.c",
+    "examples/tui_menu.c",
     "examples/tui_dialog.c",
     "examples/tui_mouse.c",
     "examples/gfx_mouse.c", "examples/ui_menu.c", "examples/notes.c", "examples/gallery.c",
@@ -362,7 +364,7 @@ class TestSdkPackage(unittest.TestCase):
             for directory, programs in (("template", ["hello"]),
                                         ("examples", ["hello", "fardemo",
                                                       "files", "fardata",
-                                                      "tui_demo", "tui_keys",
+                                                      "tui_demo", "tui_keys", "tui_menu",
                                                       "tui_dialog",
                                                       "tui_mouse",
                                                       "gfx_mouse", "ui_menu", "notes", "gallery", "snd-notes", "snd-ztr-file",
@@ -587,7 +589,7 @@ class TestSdkPackage(unittest.TestCase):
         self.assertEqual(sorted(self._build()),
                          ["fardata", "fardemo", "files", "gallery", "gfx_mouse",
                           "hello", "notes", "snd-notes", "snd-ztr-file", "snd-ztr-kres", "snd-zvg",
-                          "tui_demo", "tui_dialog", "tui_keys",
+                          "tui_demo", "tui_dialog", "tui_keys", "tui_menu",
                           "tui_mouse", "tui_sdkprobe", "ui_menu", "widget_sdkprobe"])
 
     def test_the_run_target_alone_needs_the_emulator(self):

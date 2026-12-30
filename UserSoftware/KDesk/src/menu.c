@@ -206,7 +206,7 @@ static uint8_t stop_line(uint8_t i)
 static uint8_t entry(uint8_t head, uint8_t i)
 {
     memset(&it,0,sizeof it);
-    if (terminal && head==1) {
+    if (terminal && head==1 && shown==NONE) {
         if (!i) line("Quit",DO_LEAVE,0);
         else if (i==1) {
             line("Smooth scrolling",DO_SMOOTH,0);
@@ -230,8 +230,12 @@ static uint8_t entry(uint8_t head, uint8_t i)
     }
     if (head==ITEMS) return item_line(i);
     if (head==STOPS) return stop_line(i);
-    if (head==last) return window_line(i);
-    if (head!=APPS) return program_line(head-1,i);
+    if (head==last && !terminal) return window_line(i);
+    if (head!=APPS) {
+        i=program_line(head-1,i);
+        if (terminal && (KOS_SCREEN->app & KOS_APP_PAUSED)) it.flags|=KV_GRAY;
+        return i;
+    }
     if (i>=programs+2) return 0;
     if (i<programs) line(names[i],DO_START+1+i,0);
     else if (i>programs) line("Read the folder again",DO_RESCAN,0);
@@ -315,18 +319,18 @@ void bar_draw(void)
     }
     heads[CUP].x=4;
     heads[CUP].span=36;
-    if (terminal) {
-        shown=NONE;
-        last=1;
-        KOS_SCREEN->bar=head(1,x,"ZShell")>>1;
-        return;
-    }
-    shown=desk.count && window[desk.front].menus ? desk.front : NONE;
+    shown=terminal ? window[TEXT_APP].menus ? TEXT_APP : NONE : desk.count && window[desk.front].menus ? desk.front : NONE;
     if (shown!=NONE && !page_map(shown)) {
         /* Leave room for Window, whatever a program calls its menus. */
         for (; i<=window[shown].menus && x<UI_WIDTH-160; ++i)
             x=head(i,x,(const char *)menu_at(i-1));
         page_unmap();
+    }
+    if (terminal) {
+        if (i==1) x=head(i++,x,text_name);
+        last=i-1;
+        KOS_SCREEN->bar=x>>1;
+        return;
     }
     last=i;
     (void)head(last,x,"Window");
@@ -561,7 +565,8 @@ uint16_t menu_event(const struct ui_event *e)
                                          key==KEY_LEFT || key==KEY_RIGHT || key=='\r'))) {
         held=0;
         menu_suppress=e->buttons || (blocked && !e->present);
-        if (!menu_open()) popup(CUP);
+        /* In a terminal the first own menu of the program, if it has any. */
+        if (!menu_open()) popup(!terminal ? CUP : last>1 ? 2 : 1);
         else if (key==KEY_ESC || key==KEY_F10) return finish(NONE);
         else if (key=='\r') {
             i=side_menu(row);
@@ -677,6 +682,9 @@ void panel(void)
     if (alert[0]) {
         first=alert;
         second="";
+    } else if (stopping==SILENT) {
+        first="The program does not answer. Stop it?";
+        second="Its unsaved work will be lost.";
     } else if (stopping) {
         n=strlcpy(it.text,"Stop ",sizeof it.text);
         n+=strlcpy(it.text+n,started[stopping-1].name,sizeof started->name);

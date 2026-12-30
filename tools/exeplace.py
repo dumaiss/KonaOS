@@ -655,13 +655,13 @@ def pointed_units(modules, edges, declared):
 # the runtime: the keyboard key decoder (kos/key.h) and its waiting read,
 # the sound and real-time wrappers (kos/sound.h, kos/rt.h) and the
 # formatted output with its number conversions and the segment query
-# (seginfo, blob): leaf calls no trampoline,
+# (seginfo, blob) and the clipboard (kos/clip.h): leaf calls no trampoline,
 # stub, event path or handler runs.
 PLACEABLE_RUNTIME = ("libkos.lib(key.rel)", "libkos.lib(key_get.rel)",
                      "libkos.lib(sound.rel)", "libkos.lib(rt.rel)",
                      "libkos.lib(printf.rel)", "libkos.lib(ltoa.rel)",
                      "libkos.lib(ultoa.rel)", "libkos.lib(itoa.rel)",
-                     "libkos.lib(seg.rel)")
+                     "libkos.lib(seg.rel)", "libkos.lib(clip.rel)")
 
 
 def fits_bank(modules, stack, top=STACK_TOP):

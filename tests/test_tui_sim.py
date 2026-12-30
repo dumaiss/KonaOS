@@ -40,6 +40,7 @@ from z80sim import IocCommandPeer, read_symbols  # noqa: E402
 TUI_TEST_EXE = os.path.join(ROOT, "build", "sys", "user", "tui_test.exe")
 TUI_DEMO_EXE = os.path.join(ROOT, "build", "sys", "user", "tui_demo.exe")
 TUI_KEYS_EXE = os.path.join(ROOT, "build", "sys", "user", "tui_keys.exe")
+TUI_MENU_EXE = os.path.join(ROOT, "build", "sys", "user", "tui_menu.exe")
 TUI_DIALOG_EXE = os.path.join(ROOT, "build", "sys", "user", "tui_dialog.exe")
 TUI_WIDE_EXE = os.path.join(ROOT, "build", "sys", "user", "tui_wide.exe")
 TUI_PUTWIDE_EXE = os.path.join(ROOT, "build", "sys", "user", "tui_putwide.exe")
@@ -424,6 +425,7 @@ class TuiSimBase(unittest.TestCase):
                    ("tui_demo.exe", TUI_DEMO_EXE),
                    ("tui_keys.exe", TUI_KEYS_EXE),
                    ("tui_dialog.exe", TUI_DIALOG_EXE),
+                   ("tui_menu.exe", TUI_MENU_EXE),
                    ("tui_wide.exe", TUI_WIDE_EXE),
                    ("tui_putwide.exe", TUI_PUTWIDE_EXE))
 
@@ -794,6 +796,19 @@ class TuiModeChecks:
                         expected=b"TUI KEYS PASS")
         self.assertIn("TUI KEYS PASS", self._text(run))
         self.assertIn("0041 BYTE", self._text(run))
+
+    def test_menu_example_runs(self):
+        """Its menus are drawn here and work with the keys."""
+        self._require_example(TUI_MENU_EXE)
+        up, down, right = b"\x1b[A", b"\x1b[B", b"\x1b[C"
+        menu = b"\x1b[21~"
+        # Clear is gray and Return does nothing there.
+        keys = (menu + down + down + b"\r" + up + b"\r" +
+                b"\x01" * 2 + menu + b"\r\r" +
+                menu + right + b"\r\r")
+        run = self._run("menu", keys, program="tui_menu",
+                        expected=b"TUI MENU PASS count=4")
+        self.assertIn("Program", self._text(run))
 
     def test_dialog_example_runs(self):
         self._require_example(TUI_DIALOG_EXE)

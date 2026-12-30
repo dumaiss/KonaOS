@@ -585,7 +585,7 @@ class TestSdkBoundary(unittest.TestCase):
                           "sndprobe", "sndstress", "sndtest", "sound", "spin",
                           "textbench", "timer",
                           "tui_core_probe", "tui_demo", "tui_dialog",
-                          "tui_keys", "tui_mdeclared", "tui_mouse",
+                          "tui_keys", "tui_mdeclared", "tui_menu", "tui_mouse",
                           "tui_mplaced", "tui_mprobe", "tui_putwide", "tui_test",
                           "tui_wide",
                           "tui_widget_probe",

@@ -114,7 +114,7 @@ KOS_TUI_SRC     := $(KOS_SDK_ROOT)/tui/src
 KOS_TUI_PRIVATE := $(KOS_TUI_SRC)/tui_internal.h
 KOS_TUI_C_SRC   := tui_core.c tui_state.c tui_screen.c tui_lifecycle.c tui_flush.c \
 	tui_printf.c tui_window.c tui_style.c tui_key.c tui_region.c \
-	tui_mouse.c
+	tui_mouse.c tui_bar.c
 KOS_TUI_ASM_SRC := tui_scroll.asm tui_text.asm
 EXE_TUI_OBJS    := $(addprefix $(EXE_SDK_BUILD)/tui/,\
 	$(patsubst %.c,%.rel,$(KOS_TUI_C_SRC)) \
@@ -347,7 +347,7 @@ $(EXE_LIBSND): $(EXE_SND_OBJS) $(KOS_RULES)
 # Private terminal engine and session. The borrowed-range front remains
 # in the permanent runtime. Both flat and placed links extract on demand.
 EXE_LIBCON := $(EXE_SDK_BUILD)/libcon.lib
-CON_OBJS := $(addprefix $(EXE_SDK_BUILD)/con/,terminal.rel session.rel away.rel hold.rel)
+CON_OBJS := $(addprefix $(EXE_SDK_BUILD)/con/,terminal.rel session.rel away.rel hold.rel bar.rel)
 $(EXE_SDK_BUILD)/con/%.rel: user/sdk/con/%.c $(EXE_HEADERS) user/sdk/con/terminal.h user/sdk/src/con_internal.h user/sdk/src/key_internal.h user/sdk/src/kos_internal.h $(KOS_GFX_PRIVATE)
 	@mkdir -p $(dir $@)
 	$(SDCC) $(EXE_CFLAGS) -c $< -o $@
@@ -358,6 +358,6 @@ $(EXE_LIBCON): $(CON_OBJS) $(KOS_RULES)
 $(addprefix $(EXE_SDK_BUILD)/gfx/backends/v9958/,gfx_console.rel gfx_console_draw.rel gfx_console_bar.rel gfx_console_assets.rel): user/sdk/con/terminal.h \
 	$(KOS_GFX_SRC)/backends/v9958/gfx_console.h
 # Their speed is that of the commands and the assembly they call.
-$(addprefix $(EXE_SDK_BUILD)/,$(addprefix gfx/backends/v9958/,gfx_console.rel gfx_console_draw.rel gfx_console_bar.rel gfx_console_assets.rel) con/session.rel con/away.rel con/hold.rel): EXE_CFLAGS += --opt-code-size --max-allocs-per-node 20000
+$(addprefix $(EXE_SDK_BUILD)/,$(addprefix gfx/backends/v9958/,gfx_console.rel gfx_console_draw.rel gfx_console_bar.rel gfx_console_assets.rel) con/session.rel con/away.rel con/hold.rel con/bar.rel): EXE_CFLAGS += --opt-code-size --max-allocs-per-node 20000
 
 $(addprefix $(EXE_SDK_BUILD)/,con_draw.rel con_launch.rel con_lifetime.rel console_proto.rel console_render.rel console_info.rel): user/sdk/con/terminal.h

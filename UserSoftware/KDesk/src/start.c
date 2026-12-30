@@ -3,7 +3,6 @@
 #include "act.h"
 #include "kos/keyboard.h"
 #include "kos/timer.h"
-#include "kos/kres_konaos.h"
 #include "zones.h"
 #include "kos/clip.h"
 
@@ -85,7 +84,6 @@ int main(void)
         (void)keyboard_close(keyboard);
         return mouse;
     }
-    kres_install(&kres_io_konaos_read,0);
     mouse_init(&state,mouse,UI_WIDTH,UI_HEIGHT);
     /* Another desktop may own the page. Then this one has no programs. */
     (void)link_open(ZONE_PAGE,UI_WIDTH,UI_HEIGHT);

@@ -153,25 +153,161 @@ class Terminal(widgets.Widgets):
             if smooth:
                 self.assertFalse(bad)
 
-    def test_scrolling_between_fixed_rows(self):
-        """An editor moves the lines between its menu and its status line,
-        in both directions."""
-        self.z.hid.fs2_add("KEDIT.EXE", (EDITOR / "build/user/kedit.exe").read_bytes())
-        bar = self.display()[:12 * 256]
-        self.z.hid.hid_queue.extend(b"/fs/kedit.exe\r")
-        self.until(lambda: self.display()[13 * 256 + 200:][:8] == bytes([INK * 17]) * 8, 9000)
+    def edit(self):
+        self.add("KEDIT.EXE", "UserSoftware/KonaEdit/build/user/kedit.exe")
+        self.start(b"/fs/kedit.exe", False)
+        self.ready()
+
+    def ready(self):
+        """A program has its menus in the bar."""
+        self.until(lambda: self.place(33) & 1, 3000)
+        self.run_ms(300)
         self.settle()
-        menu = self.display()[12 * 256:20 * 256]
-        origins = set()
-        for i in range(36):
+
+    def test_scrolling_above_a_status_line(self):
+        """An editor moves the lines above its last row in both directions.
+        The beam never meets another row there."""
+        self.edit()
+        bar = self.display()[:12 * 256]
+        for i in range(26):
             self.type(b"line %d\r" % i)
-            origins.add(self.place(4))
-            self.assertEqual(self.display()[:20 * 256], bar + menu, i)
-        for i in range(36):
-            self.type(b"\x1b[A")
-            origins.add(self.place(4))
-            self.assertEqual(self.display()[:20 * 256], bar + menu, i)
+        self.assertEqual(self.display()[:12 * 256], bar)
+        status = self.display()[204 * 256:]
+        v, origins = self.z.vdp, set()
+        for key in (b"\r", b"\x1b[A"):
+            bad, origin, scrolls = set(), self.place(4), 0
+            for _ in range(30):
+                self.z.hid.hid_queue.extend(key)
+                end = self.z.tstates + 160 * MS
+                while self.z.tstates < end:
+                    self.z.run(200)
+                    if self.place(4) != origin:
+                        origin, scrolls = self.place(4), scrolls + 1
+                        origins.add(origin)
+                    y = int(v.frame_clock / LINE)
+                    if 204 <= y < 212:
+                        at = 256 * ((y + v.regs[23]) & 255) + 160
+                        if v.vram[at:at + 90] != status[256 * (y - 204) + 160:][:90]:
+                            bad.add(v.frames)
+            print("status line:", scrolls, "lines,", len(bad), "frames with a wrong one")
+            self.assertGreater(scrolls, 4)
+            self.assertEqual(self.display()[:12 * 256], bar)
+            self.assertFalse(bad)
         self.assertGreater(len(origins), 9)
+
+    # --- menus of a program
+    COUNT, WORDS = (100, 5), (150, 5)
+
+    def words(self, row):
+        """The dark pixels of a text row, to compare it."""
+        return self.display()[(12 + 8 * row) * 256:][:8 * 256]
+
+    def menus(self):
+        self.add("MENUS.EXE", "build/sys/user/tui_menu.exe")
+        self.shell = self.display()[:12 * 256]
+        self.start(b"/fs/menus.exe", False)
+        self.ready()
+        self.assertNotEqual(self.display()[:12 * 256], self.shell)
+
+    def test_menus_of_a_program(self):
+        self.menus()
+        zero = self.words(3)
+        clean = self.display()
+        # Gray: only the menu closes there.
+        self.gesture(self.COUNT, (100, 27))
+        self.settle()
+        self.assertEqual(self.words(3), zero)
+        self.assertEqual(self.display(), clean)
+        self.gesture(self.COUNT, (100, 17))
+        self.settle()
+        one = self.words(3)
+        self.assertNotEqual(one, zero)
+        # With the keys. F10 begins at the first menu of the program.
+        self.z.hid.hid_queue.extend(b"\x1b[21~")
+        self.until(lambda: self.place(3), 500)
+        self.run_ms(200)
+        for key in (widgets.desktop.DOWN, b"\r"):
+            self.z.hid.hid_queue.extend(key)
+            self.run_ms(300)
+        self.settle()
+        self.assertEqual(self.words(3), zero)
+        self.type(b"\x01")
+        self.assertEqual(self.words(3), one)
+        # Its Quit is the one below its name.
+        self.gesture(MENU, QUIT)
+        self.settle()
+        self.assertEqual(self.display()[:12 * 256], self.shell)
+        self.assertEqual((self.place(2), self.place(33)), (1, 0))
+        self.type(b"exit\r")
+        self.back()
+
+    def test_a_program_that_does_not_answer(self):
+        self.menus()
+        clean = self.display()
+        for stop in (0, 1):
+            self.gesture(self.COUNT, (100, 41))
+            self.run_ms(300)
+            self.gesture(self.COUNT, (100, 17))
+            self.run_ms(2000)
+            self.assertEqual(self.place(3), 0)
+            self.until(lambda: self.place(3), 2500)
+            self.run_ms(300)
+            self.assertNotEqual(self.display(), clean)
+            self.z.hid.hid_queue.extend(b"\x1b[C\r" if stop else b"\x1b")
+            self.run_ms(500)
+            if not stop:
+                self.assertEqual(self.place(3), 0)
+                # It goes on, and what was chosen is not lost.
+                self.run_ms(3000)
+                if self.place(3):
+                    self.z.hid.hid_queue.extend(b"\x1b")
+                self.run_ms(9000)
+                self.settle()
+                self.assertNotEqual(self.display(), clean)
+                self.assertEqual(self.place(3), 0)
+        self.settle()
+        self.assertEqual(self.display()[:12 * 256], self.shell)
+        self.type(b"exit\r")
+        self.back()
+
+    def test_editor(self):
+        """Mouse, dialogs and Quit."""
+        self.edit()
+        self.type(b"hello there\rsecond line")
+        self.gesture((30, 16))
+        self.type(b"X")
+        self.gesture((6, 16), (60, 24))
+        marked = self.words(0)
+        self.type(b"\x03\x1b[F")
+        self.type(b"\x1b")
+        self.assertNotEqual(self.words(0), marked)
+        # Its question keeps the menus off.
+        self.gesture(MENU, QUIT)
+        self.settle()
+        question = self.display()
+        self.gesture((117, 5), (117, 17))
+        self.assertEqual(self.display(), question)
+        self.type(b"\x1b[C\r")
+        self.until(lambda: not self.place(33), 3000)
+        self.settle()
+        self.type(b"exit\r")
+        self.back()
+
+    def test_a_desktop_from_the_prompt(self):
+        """The shell below it holds the page of its session."""
+        self.type(b"exit\r")
+        self.back()
+        self.gesture(CUP)
+        self.gesture((60, 80))
+        self.run_ms(4000)
+        self.z.hid.hid_queue.extend(b"/system/kview.exe\r")
+        self.run_ms(8000)
+        self.d.x, self.d.y = 256, 106
+        self.open()
+        bar = self.display()[:12 * 256]
+        self.type(b"help\r" * 5)
+        self.assertEqual(self.display()[:12 * 256], bar)
+        self.menus()
 
     # --- who gets what
     def test_keys_belong_to_the_menu_while_it_is_open(self):

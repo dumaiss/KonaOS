@@ -1,5 +1,6 @@
 /** The terminal below the desktop's menu bar, see kos/screen.h. A module of
- * its own, so that the linker can place it apart from the terminal. */
+ * its own, so that the linker can place it apart from the terminal. It also has
+ * the rows that stay when others scroll. */
 #include "gfx_internal.h"
 #include "../../../../con/terminal.h"
 #include "gfx_console.h"
@@ -21,6 +22,31 @@ void screen_move_bar(uint8_t s, uint8_t d, uint8_t up)
     screen_area(w, rest, d, 10, KOS_SCREEN_INK);
     screen_area(w, rest, d + 10u, 1, 0);
     screen_area(w, rest, d + 11u, 1, KOS_SCREEN_PAPER);
+}
+
+/** Fixed rows below a scrolled region move in video memory. The last is often
+ * a status line and must not blink. Scrolling up, its new place is still
+ * hidden. Scrolling down, that is where the row above it stands, so save this
+ * one in hidden lines. */
+void screen_before_scroll(uint8_t count, uint8_t up)
+{
+    uint8_t last = con_rows - 1u;
+    if (up) screen_copy_rows(last - 1u, last, 1, 0);
+    else if (count > 1u) screen_copy_rows(last, last + 2u, 1, 0);
+}
+
+/** The other rows, from row first on, after the display has moved. */
+void screen_after_scroll(uint8_t first, uint8_t count, uint8_t up)
+{
+    uint8_t last = con_rows - 1u;
+    if (up) {
+        screen_copy_rows(first - 1u, first, count - 1u, 1);
+        return;
+    }
+    screen_copy_rows(last + 1u, last, 1, 0);
+    if (count == 1u) return;
+    screen_copy_rows(first + 1u, first, count - 2u, 0);
+    screen_copy_rows(last + 2u, last - 1u, 1, 0);
 }
 
 /** The pointer stays where it is on the display. */

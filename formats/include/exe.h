@@ -36,9 +36,14 @@
 #define EXE_FLAG_NONE      0u
 /* The program writes text through the SDK's console or has windows on the
  * desktop. It never needs the whole display, so it can start below the
- * desktop's menu bar. The kernel
- * accepts the flag and does not use it. Any other bit is refused. */
+ * desktop's menu bar. */
 #define EXE_FLAG_TEXT      1u
+/* With TEXT: it has windows on the desktop, or it is a text program that
+ * fills the screen. Without both it is a command. */
+#define EXE_FLAG_WINDOWS   2u
+#define EXE_FLAG_SCREEN    4u
+/* The kernel accepts these and does not use them. It refuses all others. */
+#define EXE_FLAGS          7u
 
 /* The board byte; any other value is EXE_EXEC_ERR_BOARD. */
 #define EXE_BOARD_ZEPHYR80 1u /* Zephyr-80: the LS612 DAT mapper */

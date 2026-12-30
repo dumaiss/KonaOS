@@ -16,6 +16,7 @@
 #include "kernel/syscall/service.h"
 #include "kernel/memory/view.h"
 #include "kernel.h"
+#include "kos/setting.h"
 #include "kos/syscall.h"
 #include "kos/ipc.h"
 #include "kos/seg.h"
@@ -466,6 +467,7 @@ void kernel_syscall_body(void)
 		break;
 	case KOS_SYSCALL_WAIT:
 	case KOS_SYSCALL_EXEC_ORIGIN:
+	case KOS_SYSCALL_SETTING:
 	case KOS_SYSCALL_PERSONALITY:
 	case KOS_SYSCALL_NOTIFY:
 	case KOS_SYSCALL_DIAG_MEM_READ:
@@ -480,7 +482,8 @@ void kernel_syscall_body(void)
 
 		if (result < 0) {
 			syscall_error((uint8_t)-result);
-		} else if (selector == KOS_SYSCALL_EXEC_ORIGIN) {
+		} else if (selector == KOS_SYSCALL_EXEC_ORIGIN ||
+			   selector == KOS_SYSCALL_SETTING) {
 			syscall_success((uint16_t)result);
 		}
 		break;

@@ -692,7 +692,9 @@ $(eval $(call exe_program,kboot,user/update,\
 	kboot.c mover.asm,STACK=512,\
 	INCLUDES=user/sdk/include/kos:platform/zephyr80/private:platform/zephyr80/public))
 $(kflash_OBJDIR)/kflash.rel $(kboot_OBJDIR)/kboot.rel: user/update/update.c
-all: $(EXE_USER_ROOT)/kflash.exe $(EXE_USER_ROOT)/kboot.exe
+# The settings in flash, from the command line.
+$(eval $(call exe_program,kset,user/kset,kset.c,STACK=384))
+all: $(EXE_USER_ROOT)/kflash.exe $(EXE_USER_ROOT)/kboot.exe $(EXE_USER_ROOT)/kset.exe
 
 # In no production store. On the board they run from a card.
 all: $(foreach name,hwtest timer mouse joy beat,$(EXE_USER_ROOT)/$(name).exe)

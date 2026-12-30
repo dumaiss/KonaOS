@@ -137,6 +137,8 @@ Local production starts `/system/kview.exe` directly from ROM. KView starts its 
 
 **To boot the recovery shell**, hold Escape through reset and release it when the prompt appears. The launcher samples the translated keyboard queue once, before the first launch. A leading Escape followed by an empty queue or eight consecutive Escape bytes selects the shell. Other bytes within that sample, including a queued arrow-key continuation, select KView. The probe consumes the sampled bytes. It cannot read physical key state. An absent keyboard endpoint, an empty first read or a visible call error leaves the desktop selected. HID may report a transport failure as an empty queue. The three-Escape serial rescue sequence belongs to a running terminal and is separate from this local gesture.
 
+**To always start with the shell**, set the [setting](settings.md) `root` to `shell`.
+
 **To switch roots**, press Escape in KView with no window open, or choose **Return to Shell** in the cup menu. Programs with windows, among them the file browser, end first. They have five seconds for it, see below. All desktop exits, including startup errors and load refusals, start a fresh `/system/shell.exe`. The shell uses `/fs` when present and falls back to `/system`. Type `desktop` with no arguments to retire this shell and start a fresh desktop. Ordinary root shell exits start another shell. Running `kview.exe` as a command instead starts a child and keeps its parent suspended.
 
 If the root shell cannot load or initialize, the launcher tries `/system/monitor.exe`. Quit with `q` to retry the shell. Failure to load the monitor or a nonzero monitor result stops the machine with interrupts disabled. No failure automatically retries KView.

@@ -26,6 +26,7 @@
 #include "kernel/vfs/nucleus_policy.h"
 #include "kernel/irq/irq_private.h"
 #include "kernel/memory/pages.h"
+#include "kernel/syscall/service.h"
 
 /*
  * Hardware-smoke host sync.  Diagnostic images built with
@@ -273,7 +274,10 @@ void kernel_boot_launcher(void)
 
 	/* Phase 1. The startup gesture does not apply to a later restart. */
 #if KOS_BOOT_DESKTOP
-	if (kernel_shell_override()) program = kernel_boot_shell;
+	if (kernel_shell_override() ||
+	    kos_service_invoke(KOS_SERVICE_ROOT_SHELL, 0u) > 0) {
+		program = kernel_boot_shell;
+	}
 #endif
 	for (;;) {
 		uint16_t status = 0;

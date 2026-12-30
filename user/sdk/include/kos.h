@@ -12,6 +12,7 @@
 #include "kos/process.h"
 #include "kos/rt.h"
 #include "kos/seg.h"
+#include "kos/setting.h"
 #include "kos/stream.h"
 #include "kos/xmem.h"
 #include "klibc/stdio.h"

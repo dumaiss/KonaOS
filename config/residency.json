@@ -459,6 +459,12 @@
         "compile": {"data": "_SERVICES_DATA", "const": "_SERVICES_CONST"},
         "sections": ["_SERVICES", "_SERVICES_DATA", "_SERVICES_CONST"]
       },
+      "setting": {
+        "source": "kernel/syscall/setting.c",
+        "place": "services",
+        "compile": {"data": "_SERVICES_DATA", "const": "_SERVICES_CONST"},
+        "sections": ["_SERVICES", "_SERVICES_DATA", "_SERVICES_CONST"]
+      },
       "early_console": {
         "source": "kernel/early_console.c",
         "place": "common",
@@ -516,7 +522,7 @@
           "romfs", "romfs_placement", "romfs_endpoint", "romfs_endpoint_entry", "rom_access", "main_policy", "ipc_install", "process", "process_exec",
           "name", "vfs_path", "vfs_handles", "vfs_workspace", "ipc", "driver_loader",
           "vfs_nucleus_policy", "vfs_router", "vfs_dev", "vfs_fs", "vfs_system", "object", "pages",
-          "view", "personality", "early_console", "panic", "boot_prepare", "boot_inputs", "view_static",
+          "view", "personality", "setting", "early_console", "panic", "boot_prepare", "boot_inputs", "view_static",
           "view_dynamic", "view_manager", "view_boot", "entry", "irq_code_end"
         ],
         "seed": {

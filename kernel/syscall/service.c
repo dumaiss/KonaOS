@@ -5,9 +5,11 @@
 #include "kernel/memory/pages.h"
 #include "kos/syscall.h"
 #include "kernel/syscall/rt.h"
+#include "kernel/syscall/setting.h"
 #include "kernel/syscall/xmem.h"
 #include "kos/errno.h"
 #include "kos/rt.h"
+#include "kos/setting.h"
 
 
 /** Execute the selected diagnostic or RT operation with service CODE mapped. */
@@ -44,6 +46,10 @@ int kos_service_dispatch(uint8_t number, uint16_t block)
 	case KOS_SYSCALL_RT_INFO:
 		kos_rt_info(block);
 		break;
+	case KOS_SYSCALL_SETTING:
+		return kos_setting(block);
+	case KOS_SERVICE_ROOT_SHELL:
+		return kos_setting_root_shell();
 	case KOS_SERVICE_RT_BOOT:
 		kos_rt_boot();
 		break;

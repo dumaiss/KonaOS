@@ -13,6 +13,7 @@
 #include "kos/seg.h"
 #include "kos/xmem.h"
 #include "kos/rt.h"
+#include "kos/setting.h"
 
 /**
  * SDK-private typed overlay over runtime.asm16-byte low-data scratch. Every
@@ -47,6 +48,7 @@ union kos_syscall_block {
 	struct kos_view_prepare_args view_prepare;
 	struct kos_view_release_args view_release;
 	struct kos_personality_args personality;
+	struct kos_setting_args    setting;
 	struct kos_seg_info_args   seg_info;
 	struct kos_rt_register_args rt_register;
 	struct kos_rt_info_args     rt_info;

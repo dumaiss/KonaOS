@@ -66,6 +66,8 @@ KOS_IMAGE_MAX_PAGES     = 60
 KOS_IMAGE_RAM           = 0xC3
 ; "KLOAD" and the version of its entry for kflash, in flash page 00h.
 KOS_LOADER_MARK         = 0x0070
+; The flash page of the settings. No image and no update touches it.
+KOS_SETTING_PAGE        = 0x3E
 
 ; SRAM page pairs for the boot-installed CODE groups in entries 3–4.
 KOS_VFS_FIRST_PAGE      = 0x83

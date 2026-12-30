@@ -563,7 +563,8 @@ class TestSdkBoundary(unittest.TestCase):
         # the stand-in desktops and their client
         # (`tests/test_desktop_link.py`), `zmail` the pair that wakes each
         # other through notifications; `wild` runs into a closed zone;
-        # `kflash` and `kboot` start another KonaOS (`tests/test_update.py`).
+        # `kflash` and `kboot` start another KonaOS (`tests/test_update.py`), `kset` shows
+        # the settings (`tests/test_setting.py`).
         self.assertEqual(sorted(set(name for name, _d, _s, _o in programs)),
                          ["beat", "devtest", "drv", "events",
                           "exe2big", "exe2probe", "exe2seg", "exetest",
@@ -573,7 +574,7 @@ class TestSdkBoundary(unittest.TestCase):
                           "hello",
                           "hwtest", "iobench", "iomix", "iomix_child",
                           "iostream", "joy", "kboot", "kflash",
-                          "kresload", "kresread", "krestest", "monitor",
+                          "kresload", "kresread", "krestest", "kset", "monitor",
                           "mouse", "ns",
                           "nschild", "perf_printf", "perf_probe", "persona", "readermap", "readertest",
                           "readphase", "rt", "serial",

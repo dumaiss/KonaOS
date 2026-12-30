@@ -63,7 +63,7 @@ $(EXE_RUNTIME): $(KOS_SDK_SRC)/runtime.asm
 	$(SDASZ80) $(EXE_ASFLAGS) -o $@ $<
 
 KOS_SDK_C_SRC := args.c fs.c fs_ns.c truncate.c ipc.c exec.c jobs.c start_extent.c kill.c self.c alive.c notify_mask.c wait_any.c kv_state.c kv_connect.c kv_call.c kv_wait.c kv_window.c kv_widget.c kv_menu.c kv_dialog.c kv_alert.c kv_prompt.c kv_choice.c kv_file.c kv_progress.c clip.c waits.c exec_extent.c exec_origin.c console_io.c console_line.c key_state.c key.c key_get.c keyboard.c exit_flush.c \
-    xmem.c shm.c personality.c seg.c xload.c event.c rt.c \
+    xmem.c shm.c personality.c setting.c seg.c xload.c event.c rt.c \
     console_proto.c con_route.c con_input.c con_window.c con_lifetime.c con_launch.c con_draw.c console_render.c console_info.c timer.c mouse.c firmware.c sound.c serial.c joy.c joy_decode.c idle.c idle_input.c stream.c \
     stdio.c fread.c fwrite.c fseek.c feof.c \
     reader.c reader_full.c reader_handle.c reader_stdio.c \

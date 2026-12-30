@@ -9,7 +9,7 @@ The loader is a program of its own in flash page `00h`. It starts KonaOS, and it
 | `00h` | 8 KiB | loader |
 | `01h–3Ch` | 480 KiB | KonaOS, at most 60 pages |
 | `3Dh` | 8 KiB | free |
-| `3Eh` | 8 KiB | kept for settings |
+| `3Eh` | 8 KiB | [settings](settings.md) |
 | `3Fh` | 8 KiB | always erased, for [closed zones](memory.md) |
 
 `make flash-image` writes `build/konaos-flash.bin`: 512 KiB with loader and KonaOS, for a programmer. `make image` writes `build/konaos.img`, which the loader takes over the serial port, and `build/konaos.bin`, KonaOS alone from page `00h` on.

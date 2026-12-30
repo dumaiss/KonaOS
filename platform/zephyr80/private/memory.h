@@ -61,6 +61,8 @@
 #define KOS_IMAGE_RAM               0xC3u
 /* "KLOAD" and the version of its entry for kflash, in flash page 00h. */
 #define KOS_LOADER_MARK             0x0070u
+/* The flash page of the settings. No image and no update touches it. */
+#define KOS_SETTING_PAGE            0x3Eu
 
 /* SRAM page pairs for the boot-installed CODE groups in entries 3–4. */
 #define KOS_VFS_FIRST_PAGE          0x83u

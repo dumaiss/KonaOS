@@ -125,7 +125,7 @@ Fields are listed in increasing address order. The widths are in bits. A field o
 | `11h` | `RT_RELEASE` | none | Carry clear: `HL` = 0, including when the caller owns nothing. Leaves another owner unchanged; does not stop the clock. No operation-specific error. | [RT release](snd-sdk.md#stopping-playback-is-an-ownership-transition) |
 | `12h` | `RT_INFO` | `{buffer:u16}` | Carry clear: `HL` = 0 and an 8-byte record at `buffer`. Carry set: A = `EINVAL` for an invalid block/output range, or `EFAULT` if the copy fails. | [Returned record](#returned-records), [PCM region](snd-sdk.md#pcm-common-region) |
 | `13h` | `NS_OP` | `{op:u8, reserved:u8, path:u16, length:u16, path2:u16, length2:u16}` | `HL` = 0. RENAME names the new path in `path2`/`length2`; STAT writes a 16-byte `struct kfs_stat` at `path2`. | [Namespace operations](vfs.md#namespace-operations) |
-| `14h` | Unassigned | — | ENOSYS | — |
+| `14h` | `SETTING` | `{operation:u8, length:u8, name:u16, value:u16}` | GET: `HL` = size of the value. SET, NAME: `HL` = 0. Carry set: A = `ENOENT`, `EINVAL`, `ENOSPC` or `EIO`. | [Settings](settings.md), [request](../abi/kos/setting.h) |
 | `15h` | `EXEC_ORIGIN` | `{buffer:u16, capacity:u16}` | `HL` = canonical origin length excluding the NUL. Copies the entire path plus NUL on success. | [Origin lifetime](vfs.md#current-directories-and-synchronous-children), [output rules](../abi/kos/syscall.h) |
 | `16h` | `WAIT` | Slot byte, u32 generation or sequence, operation byte | A collected child returns its entire 16-bit status in HL. | [Process operations](#process-operations) |
 | `20h` | `XMEM_ALLOC` | `{size:u16, flags:u16}` | `HL` = object handle | [Objects and allocation](memory.md#object-and-view-admission) |

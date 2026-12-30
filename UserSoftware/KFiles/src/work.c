@@ -180,7 +180,8 @@ static void document(struct window *w)
 	rc = strlen(draft);
 	rc = rc > KOS_SETTING_VALUE_MAX ? -KOS_EINVAL : setting_set(name, draft, rc);
 	if (rc) tell("Not kept", draft, rc == -KOS_EINVAL ? "This path is longer than 64 characters."
-							   : "The settings have no more room.");
+			: rc == -KOS_ENOSPC ? "There is no room for more settings."
+			: "The flash did not take the change.");
 	launch(w, draft, path);
 }
 

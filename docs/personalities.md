@@ -59,11 +59,53 @@ Takeover requires eight resolved pages and valid transition storage. No return-l
 
 [Syscall implementation](../kernel/syscall/personality.c) owns admission/shutdown ordering. [DAT switch](../kernel/memory/dat_map.asm) owns the irreversible mapping/entry. [SDK wrapper](../user/sdk/src/personality.c), [RT route](../kernel/syscall/rt.c) and [CTC operations](../kernel/irq/ctc.c) define their respective contracts.
 
-## Proposed returning CP/M environment
+## Running CP/M programs
 
-A CP/M transient program expects a guest page zero, BDOS entry points, a command tail and guest file control blocks. A returning design would need a resident guest runtime to translate console and file operations into native services. It would also need storage for the suspended native map and stack, a bridge reachable with the guest map installed, interrupt routing that works in both environments, and an exit path that restores the native parent and releases guest resources.
+**Nothing here is built.** There are two ways, for two purposes:
 
-These are requirements for a proposed compatibility environment. The implemented takeover consumes an eight-page image and abandons the continuation. Supplying a CP/M-shaped page zero to that syscall does not create BDOS services or a return bridge.
+| | A runner for `.COM` files | A CP/M system as an image |
+|---|---|---|
+| What runs | one program, as an ordinary KonaOS process | ZSDOS or another CP/M, alone on the machine |
+| Afterwards | back in the shell or on the desktop | reset |
+| Files | those of the card | its own disks |
+| Needs | a new program, probably no change in the kernel | a port of the CP/M system |
+
+### A runner, `cpm FILE.COM`
+
+It takes the place of BDOS and the console part of the BIOS, and passes the work on to KonaOS. No CP/M system is needed, no takeover and no bridge back: it is a normal program that ends normally.
+
+A `.COM` file suits a KonaOS process, because both load at `0100h`. The first page is shared like this:
+
+| Address | CP/M | KonaOS |
+|---|---|---|
+| `0000h`, `0005h` | warm boot, BDOS | free |
+| `0020h–003Ah` | restarts, rarely used | `RST 20h`, `28h`, `30h`, `38h` |
+| `0040h–005Bh` | mostly unused | [private spans of a launch](abi.md) |
+| `005Ch–007Fh` | default file control blocks | **NMI entry at `0066h`** |
+| `0080h–00FFh` | arguments, then the default record buffer | startup block, console handles at `00FEh` |
+
+What follows from it:
+
+- **The NMI entry is overwritten** as soon as the program uses its control block, and a real-time interrupt would then run into a file name. The runner must own the real-time clock with `RT_REGISTER` while the program runs, and leave the clock stopped. If another program owns it, the runner refuses to start.
+- **Copy the arguments and handles out of `0080h–00FFh`** before the program starts.
+- **System calls take no buffer below `0100h`.** Records for the default buffer at `0080h` go through a buffer of the runner.
+- The runner lies at the top of the program's memory, below `E000h`, and the word at `0006h` points to its start. Programs take this as the end of their memory. About 48 KB should remain, an estimate.
+
+The work is in the files: control blocks and records of 128 bytes become file operations, with random access and searches such as `*.*`. The console needs a translation if a program expects another terminal.
+
+Programs that use hardware directly, read sectors of a disk, or rely on extras of ZSDOS such as file dates will not run.
+
+### A CP/M system as an image
+
+[`kboot`](loader.md#from-konaos) starts any image that keeps the [rules for the start](boot.md#where-the-image-starts), and a reset returns to KonaOS. The system must:
+
+- have the header with the signature `KonaOS`, page count and checksums
+- run in mapped mode and count its pages from register I
+- set up interrupts and all devices itself. IOC, video, sound and serial chip have not been reset
+- not use the pages from `C3h` on as free memory while its image is still needed there
+- not write sectors to a card with files of KonaOS. A disk image in a file avoids this
+
+It can also be flashed in place of KonaOS. `kflash` is then missing, so the way back is the [monitor](loader.md#the-monitor) on the serial port.
 
 ## Further reading
 

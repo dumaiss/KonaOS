@@ -338,7 +338,7 @@ class TestPages(ProcessFixtureCase):
         self.assertEqual(cached(z), self.image_addr(0))
         self.assertEqual(self.kword(z, "_kos_dat_running"),
                          self.image_addr(0))
-        # Page zero: the four entry stubs, the startup block, zeroes.
+        # Page zero: the five entry stubs, the startup block, zeroes.
         entry = self.sym("kos_syscall_entry")
         views = self.sym("kos_view_entry")
         calls = self.sym("kos_call_entry")
@@ -351,8 +351,11 @@ class TestPages(ProcessFixtureCase):
                          bytes([0xC3, entry & 0xFF, entry >> 8]))
         self.assertEqual(page0[0x66:0x69], NMI_STUB)
         self.assertEqual(page0[0x80:0x83], bytes([1, 0, 0]))
+        # RST 38h, which a closed zone runs into: LD SP,2000h, then EXIT
+        # with a block that is refused.
+        self.assertEqual(page0[0x38:0x3F], bytes.fromhex("310020AF676FF7"))
         rest = (page0[:0x20] + page0[0x23:0x28] + page0[0x2B:0x30] +
-                page0[0x33:0x66] +
+                page0[0x33:0x38] + page0[0x3F:0x66] +
                 page0[0x69:0x80])
         self.assertEqual(rest, bytes(len(rest)))
         # The image from ROM, then its BSS.
@@ -774,11 +777,11 @@ class TestScheduling(ViewCase):
         self.assertEqual(self.field(z, 2, 53, 1), b"\xff")
         self.assertEqual(self.kword(z, "_process_last_status"), 0xa512)
         self.assertEqual(self.tick(z), 2)
-        child = self.start_job(z)
-        self.assertIn(child[0], (0, 1))
-        self.assertEqual(self.turn(z), child[0])
-        self.exit(z, 7)
-        self.assertEqual(self.ok(z, WAIT, child + b"\1"), 7)
+        # The survivor may finish, but nothing new starts meanwhile.
+        self.call(z, START, le16(0x600) + le16(1) + bytes(9),
+                  stops=("p_idle", "p_return"))
+        self.assertEqual((z.f & 1, z.a, self.running(z)), (1, 4, 2))
+        self.assertEqual(self.states(z)[:3], bytes([0, 0, 1]))
         self.call(z, EXIT, le16(42), stops=("_t_launcher_done",))
         self.assertEqual(self.kword(z, "_process_test_launcher_status"), 0xa512)
         self.assertFalse(any(self.states(z)))

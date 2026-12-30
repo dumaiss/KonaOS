@@ -926,12 +926,13 @@ class TestEventDeadlineReplay(EventsReplayMixin, FsSelftestSimBase):
                        for key in ("handoff", "save", "restore"))
         # Handoff includes the durable delivery epoch. The private load
         # check adds LD A,C / SUB F6h / JP Z (21 T) to ordinary dispatch.
-        # CTC2 intervenes seven times during saves and once during restore.
-        self.assertEqual(totals, (50 * 1876, 50 * 1083 + 33410, 50 * 3443 + 3979))
+        # The syscall selector of SETTING adds 33 T to EVENT_RETURN.
+        # CTC2 intervenes six times during saves and twice during restores.
+        self.assertEqual(totals, (50 * 1876, 50 * 1083 + 28658, 50 * 3476 + 8515))
         for key, expected in (
             ("handoff", [1876] * 50),
-            ("save", [1083] * 43 + [5835] * 5 + [5908] * 2),
-            ("restore", [3443] * 49 + [7422]),
+            ("save", [1083] * 44 + [5835] * 4 + [5908] * 2),
+            ("restore", [3476] * 48 + [7528, 7939]),
         ):
             self.assertEqual(sorted(row[key] for row in self.delivery_spans), expected)
         self.assertEqual(per_delivery, sum(totals) / deliveries)

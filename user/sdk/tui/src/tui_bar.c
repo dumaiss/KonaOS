@@ -346,7 +346,8 @@ uint16_t tui_bar_key(tui_key_t key)
 		if (key == TUI_KEY_F10) console_menu();
 		return 0u;
 	}
-	if (key == TUI_KEY_F10) return browse(0u, 0u);
+	/* Ctrl+O, because the serial receiver can lose a part of F10. */
+	if (key == TUI_KEY_F10 || key == 15) return browse(0u, 0u);
 	if (key == TUI_KEY_MOUSE && tui_mouse_hook->get(&ev) >= 0 &&
 	    (ev.pressed & TUI_MOUSE_LEFT) != 0u && ev.row == 0u) {
 		m = title_at(ev.col);

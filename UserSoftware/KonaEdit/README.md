@@ -116,7 +116,8 @@ mouse driver) KonaEdit is keyboard-only.
 
 ## Menus
 
-- **Opening:** F10 opens the menus. Left/Right goes to another menu.
+- **Opening:** F10 opens the menus. Over serial use Ctrl+O, because F5 and
+  the higher function keys can get lost there. Left/Right goes to another menu.
 - **Choosing:** Up/Down moves between items, and Enter runs the item.
 - **Closing:** Escape or F10.
 

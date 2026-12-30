@@ -807,6 +807,8 @@ extern const struct tui_mouse_hook *tui_mouse_hook;
  * One set of menus for all places a program can run in. Below the desktop's
  * menu bar the desktop shows them, there also while the program is busy.
  * On the plain console and over serial, tui_bar_key() draws them in row 0.
+ * There Ctrl+O opens them like F10. Over serial a key of more than three bytes
+ * can get lost.
  *
  *	tui_init();
  *	tui_bar_open(&bar);             before tui_get_size() and drawing

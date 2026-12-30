@@ -132,7 +132,7 @@ The application retains the higher-level state. For example, the listbox knows h
 | below the menu bar of the desktop | KView shows them in its bar, after one with the name of the program and **Quit**. They open even while the program is busy |
 | plain console, serial port | `tui_bar_key` draws them in row 0 |
 
-The loop passes every key to `tui_bar_key`, which returns the ID of a chosen item or zero. F10 opens the menus everywhere. Row 0 belongs to the bar in all places, so the program always has the same size. `tui_bar_gray` and `tui_bar_update` make items gray, and `tui_bar_pause` keeps the menus closed while a dialog has a loop of its own. [tui_menu.c](../user/sdk/examples/tui_menu.c) is a complete example.
+The loop passes every key to `tui_bar_key`, which returns the ID of a chosen item or zero. F10 opens the menus everywhere, and without the desktop also Ctrl+O: over serial a key of more than three bytes, such as F5 to F12, can get lost. Row 0 belongs to the bar in all places, so the program always has the same size. `tui_bar_gray` and `tui_bar_update` make items gray, and `tui_bar_pause` keeps the menus closed while a dialog has a loop of its own. [tui_menu.c](../user/sdk/examples/tui_menu.c) is a complete example.
 
 ### Drawing and restoring a dialog
 

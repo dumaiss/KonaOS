@@ -801,7 +801,7 @@ class TuiModeChecks:
         """Its menus are drawn here and work with the keys."""
         self._require_example(TUI_MENU_EXE)
         up, down, right = b"\x1b[A", b"\x1b[B", b"\x1b[C"
-        menu = b"\x1b[21~"
+        menu = b"\x0f"
         # Clear is gray and Return does nothing there.
         keys = (menu + down + down + b"\r" + up + b"\r" +
                 b"\x01" * 2 + menu + b"\r\r" +

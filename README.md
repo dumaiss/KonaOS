@@ -67,7 +67,7 @@ limitations and release details, then follow the [application tutorials](docs/tu
 | Write an application | [VS Code starter setup](#start-writing-an-application-with-vs-code), then [tutorials](docs/tutorials.md) | [SDK](docs/sdk.md), public headers linked there |
 | Write or change a driver | [Driver development](docs/driver-development.md) | [Devices](docs/devices.md), [module format](docs/module-format.md), [driver callbacks](drivers/include/driver.h) |
 | Work on the kernel | [Kernel development](docs/development.md#kernel-development) | [Architecture](docs/architecture.md), [memory](docs/memory.md), [ABI](docs/abi.md) |
-| Build or diagnose an image | [Build and debug](docs/development.md#build-and-debug) | [Boot](docs/boot.md), [monitor](docs/monitor.md) |
+| Build or diagnose an image | [Build and debug](docs/development.md#build-and-debug) | [Boot](docs/boot.md), [boot loader](docs/loader.md), [monitor](docs/monitor.md) |
 | Maintain documentation | [Structure](docs/documentation/STRUCTURE.md), [style](docs/documentation/STYLE.md) | [Templates](docs/documentation/TEMPLATES.md), [traceability](docs/documentation/TRACEABILITY.md) |
 
 ## Building KonaOS and the SDK from source

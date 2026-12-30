@@ -1339,6 +1339,29 @@ $(SYSTEM_IMAGE): $(SYSTEM_DIR)/konaos.checked.json $(BUILD)/recovery.romfs \
 		$(if $(filter console-serial-missing,$(SYSTEM)),--test-omit-sio) \
 		--label "$(IMAGE_LABEL)"
 
+# --- the boot loader ---------------------------------------------------------
+# One flash page, independent of KonaOS (docs/loader.md). flash-image makes
+# the contents of a whole chip: the loader and the KonaOS image behind it.
+
+LOADER_DIR := build/loader
+
+$(LOADER_DIR)/loader.bin: boot/loader.asm platform/zephyr80/public/hardware.inc \
+		platform/zephyr80/private/memory.inc
+	@mkdir -p $(LOADER_DIR)
+	$(SDASZ80) -plosgff -Iplatform/zephyr80/public -Iplatform/zephyr80/private \
+		-o $(LOADER_DIR)/loader.rel boot/loader.asm
+	$(SDLDZ80) -m -w -u -i $(LOADER_DIR)/loader.ihx $(LOADER_DIR)/loader.rel
+	makebin -s 8192 $(LOADER_DIR)/loader.ihx $@
+
+loader: $(LOADER_DIR)/loader.bin
+
+flash-image: $(SYSTEM_DIR)/konaos-flash.bin
+
+$(SYSTEM_DIR)/konaos-flash.bin: $(LOADER_DIR)/loader.bin $(SYSTEM_IMAGE) tools/flashimage.py
+	$(PYTHON) tools/flashimage.py $(LOADER_DIR)/loader.bin $(SYSTEM_IMAGE:.bin=.img) $@
+
+.PHONY: loader flash-image
+
 # --- physical-hardware serial smoke checks ----------------------------------
 # Requires the board connected at 115200 8N1 on SIO0/B and the matching image
 # programmed.  Pass SERIAL_PORT=/dev/ttyUSB0 (or export KOS_SERIAL_PORT).

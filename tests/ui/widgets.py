@@ -142,11 +142,11 @@ class Widgets(clients.Clients):
             self.fail(f"{len(diff)} bytes differ, first at x={diff[0] % 256 * 2} "
                       f"y={diff[0] // 256}")
 
-    def gesture(self, *places):
+    def gesture(self, *places, button=1):
         """Press at the first place, release at the last. The simulated mouse
         is absent when its queue is empty, so queue everything at once."""
         d = self.d
-        steps = [(places[0], 0, 0), (places[0], 1, 1)] + [(at, 0, 1) for at in places] + [(places[-1], 0, 0)] * 3
+        steps = [(places[0], 0, 0), (places[0], button, button)] + [(at, 0, button) for at in places] + [(places[-1], 0, 0)] * 3
         for (x, y), pressed, buttons in steps:
             self.z.hid.mouse_reports.append((3, buttons, pressed, x - d.x, y - d.y, 0))
             d.x, d.y = x, y
@@ -494,6 +494,69 @@ class Widgets(clients.Clients):
         self.assertEqual(self.log(p)[-1:], [(MENU, 1, 3)])
         self.assertEqual(put(b""), OK)
         self.check_repaint()
+
+    def test_context(self):
+        """The right button opens a menu for what is under it, and the middle
+        one goes to the next window."""
+        p = self.begin()
+        self.form(p)
+        self.feed(p)
+        block = b"\1File\0\2" + self.item(1, b"Open") + self.item(2, b"Close")
+        self.assertEqual(self.raw(p, 0x28, 1, 0xe0, len(block), data=block)[0], OK)
+        self.log(p)
+        # The first row is at y=58. A click selects it, and the menu stays.
+        before = self.screen()
+        self.gesture((150, 58), button=2)
+        picture(self.screen(), "context")
+        self.assertNotEqual(self.screen(), before)
+        self.gesture((170, 76))
+        log = self.log(p)
+        self.assertEqual(log[-1], (MENU, 1, 2))
+        self.assertIn((WIDGET, 1, 10 | 8 << 8, 0, 0), log)
+        self.check_repaint()
+        # Press, drag and release. Trembling is no choice, Escape ends it.
+        self.gesture((150, 58), (170, 65), (170, 66), button=2)
+        self.assertEqual(self.log(p)[-1], (MENU, 1, 1))
+        before = self.screen()
+        self.gesture((150, 58), (156, 62), button=2)
+        self.assertNotEqual(self.screen(), before)
+        self.e(b"\x1b")
+        self.run_ms(100)
+        self.assertEqual(self.screen(), before)
+        self.assertFalse([w for w in self.log(p) if w[0] == MENU])
+        # At the edge the menu covers the pointer. The cup menu and its side.
+        for at in ((500, 200), (300, 180)):
+            self.gesture(at, button=2)
+            picture(self.screen(), "context-cup")
+            for key in (b"\x1b[D", b"\x1b[B", b"\x1b[B", b"\x1b[C"):
+                self.e(key)
+            self.run_ms(100)
+            picture(self.screen(), "context-side")
+            self.e(b"\x1b")
+            self.run_ms(100)
+            self.assertEqual(self.screen(), before)
+        # The title has the Window menu.
+        self.gesture((200, 35), button=2)
+        picture(self.screen(), "context-title")
+        self.e(b"\x1b")
+        self.run_ms(100)
+        self.assertEqual(self.screen(), before)
+        # Three windows in turn, wherever the pointer is.
+        for n in (2, 3):
+            self.assertEqual(self.do(p, "c", n, 20 * n, 100, 160, 60), OK)
+            self.do(p, "s", n)
+        self.run_ms(200)
+        first = self.screen()
+        seen = []
+        for _ in range(3):
+            self.gesture((480, 190), button=4)
+            seen.append(self.screen())
+        self.assertEqual(len(set(seen)), 3)
+        self.assertEqual(seen[2], first)
+        # One behind comes forward together with its menu.
+        self.gesture((150, 58), button=2)
+        self.gesture((170, 66))
+        self.assertEqual(self.log(p)[-1], (MENU, 1, 1))
 
     def test_dialog(self):
         p = self.begin()

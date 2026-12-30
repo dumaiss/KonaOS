@@ -83,11 +83,34 @@ int act(uint16_t command)
     return 0;
 }
 
+/** The menu of what is under the pointer. A window behind comes forward
+ * first. A row is selected, so that the menu is about it. */
+static int context(uint8_t i)
+{
+    int rc=0;
+    if (e.y<UI_BAR_HEIGHT) return 0;
+    popup_widget=POPUP_CUP;
+    if (i!=NONE) {
+        if (i!=desk.front) rc=act(DO_WINDOW+i);
+        if (i!=desk.front) return rc; /* a modal one is above it */
+        popup_widget=POPUP_WINDOW;
+    }
+    popup_due=POPUP_POINTER;
+    if (i!=NONE && part(i)==AT_CONTENTS) {
+        popup_widget=POPUP_PROGRAM;
+        input_press(i,&e);
+    }
+    desk.clicked=0;
+    return rc;
+}
+
 /** Depth first: a press on a window behind only brings it forward. */
 int pointer(void)
 {
     uint8_t i=window_at(e.x,e.y),at;
     uint32_t now=0;
+    if (e.pressed & MOUSE_MIDDLE) return act(DO_NEXT);
+    if (e.pressed & MOUSE_RIGHT) return context(i);
     if (i==NONE) {
         if (e.pressed & MOUSE_LEFT) {
             i=scene_icon(e.x,e.y);
@@ -102,7 +125,6 @@ int pointer(void)
     if (i!=desk.front) return act(DO_WINDOW+i);
     at=part(i);
     if (at==AT_CONTENTS) input_press(i,&e);
-    else if (!(e.pressed & MOUSE_LEFT)) return 0;
     else if (at==AT_TITLE) {
         (void)timer_now(timer,&now);
         return track_title(&e,now)==TRACK_TWICE ? act(DO_FULL) : 0;

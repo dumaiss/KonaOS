@@ -260,6 +260,9 @@ void use_item(uint8_t i, uint8_t n, uint8_t item);
 /** Open the items of a cycle as a menu. popup_due holds the window plus one
  * until the loop can do it. */
 extern uint8_t popup_due,popup_widget;
+/** As popup_due: a menu at the pointer, and popup_widget says which. */
+#define POPUP_POINTER 254u
+enum { POPUP_CUP, POPUP_PROGRAM, POPUP_WINDOW, POPUP_FIELD };
 void menu_popup(void);
 
 /** Select a row, or KV_NO_ROW. show scrolls until it is visible. Return one

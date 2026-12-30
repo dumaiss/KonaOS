@@ -27,7 +27,7 @@ PINS += $(foreach m,gfx_font gfx_font4 gfx_emit gfx_atlas gfx_atlas_draw,PLACE=l
 PINS += PLACE=libui.lib(ui_key.rel)=input
 # Only for the start of a session.
 PINS += PLACE=libgfx.lib(v9958_gfx.rel)=clients
-PINS += $(foreach m,gfx_upload gfx_origin,PLACE=libgfx.lib($(m).rel)=menu)
+PINS += $(foreach m,gfx_upload gfx_origin,PLACE=libgfx.lib($(m).rel)=frames)
 PINS += $(foreach m,gfx_mode gfx_palette,PLACE=libgfx.lib($(m).rel)=lists)
 $(eval $(call exe_program,kview,src,$(SOURCES),STACK=1024,LIBS=ui:gfx,\
     ZONES=paint=5+1/code:page=4+1/data,OVERLAYS=widgets@paint:lists@paint:menu@paint:input@paint:frames@paint:clients@paint:glyphs@paint:package@paint,PLACE=$(PINS)))

@@ -149,7 +149,13 @@ void input_press(uint8_t i, const struct ui_event *e)
     /* Phase 1. */
     if (k==KV_LIST || k==KV_GRID || k==KV_SCROLLBAR) list_hit(i,n,e->x,e->y,&h);
     if (e->pressed & MOUSE_RIGHT) {
+        if (k==KV_INPUT) {
+            widget_focus(i,n);
+            popup_widget=POPUP_FIELD;
+        }
         if (!(k==KV_LIST && h.part==LIST_ROW) && !(k==KV_GRID && h.part==LIST_CELLS)) return;
+        /* A grid is the program's own, with all its buttons. */
+        if (k==KV_GRID) popup_due=0;
         widget_focus(i,n);
         if (k==KV_LIST) choose(i,n,id,h.row);
         client_note(i,KV_WIDGET,id,KV_RIGHT_CLICK,h.column,h.row);

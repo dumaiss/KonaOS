@@ -214,18 +214,15 @@ static uint8_t entry(uint8_t head, uint8_t i)
     memset(&it,0,sizeof it);
     if (terminal && head==1 && shown==NONE) {
         if (!i) line("Paste",DO_PASTE,0);
-        else if (i==1) {
-            line("Smooth scrolling",DO_SMOOTH,0);
-            if (KOS_SCREEN->smooth) it.flags=KV_MARKED;
-        } else line("Quit",DO_LEAVE,0);
-        return i<3;
+        else line("Quit",DO_LEAVE,0);
+        return i<2;
     }
     if (head==CUP) {
         switch (i) {
         case 0: line("About KView...",DO_ABOUT,0); break;
         case 1: line("Applications",DO_APPS,0); break;
         case 3: line("Files",DO_FILES,0); break;
-        case 4: line("ZShell",DO_START,0); break;
+        case 4: line("Shell",DO_START,0); break;
         case 5: line("Settings",DO_SETTINGS,0); break;
         case 6: line("Stop a program",DO_STOPS,0); break;
         case 7: line("Return to Shell",DO_QUIT,0); break;

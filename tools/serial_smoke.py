@@ -25,7 +25,7 @@ import sys
 import time
 
 BANNER = (
-    b"KonaOS 0.0\r\n"
+    b"KonaOS 1.0.0\r\n"
     b"platform: Zephyr-80\r\n"
     b"kernel entry: OK\r\n"
     b"serial: OK\r\n"
@@ -46,7 +46,7 @@ MODULE_UNAVAILABLE = b": unavailable 0x"
 
 # --- console-serial variant --------------------------------------------------
 CONSOLE_SERIAL_SYSINFO = \
-    b"system: abi 02 common E000\r\n"
+    b"system: abi 06 common E000\r\n"
 
 
 def _serial_result(data):

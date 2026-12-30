@@ -47,7 +47,7 @@ ROMFS_FIRST_PAGE = 0x17
 CTC2_PORT, CTC2_VECTOR = 0x41, 0x04
 IRQ_CTC2 = 2
 
-TRANSCRIPT = (b"KonaOS 0.0\r\n"
+TRANSCRIPT = (b"KonaOS 1.0.0\r\n"
               b"platform: Zephyr-80\r\n"
               b"kernel entry: OK\r\n"
               b"serial: OK\r\n")

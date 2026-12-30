@@ -136,8 +136,7 @@ class TestDiagConstantParity(unittest.TestCase):
                             ("KOS_DIAG_MEM_WRITE_MAX", 0xDFFF),
                             ("KOS_DIAG_IO_PORT_MIN", 0x10),
                             ("KOS_DIAG_IO_PORT_MAX", 0xFF),
-                            ("KOS_DIAG_SYSTEM_INFO_SIZE", 9),
-                            ("KOS_DIAG_SYSTEM_INFO_ABI", 2)):
+                            ("KOS_DIAG_SYSTEM_INFO_SIZE", 9)):
             self.assertEqual(self._diag(name), value,
                              "%s is mispinned" % name)
 

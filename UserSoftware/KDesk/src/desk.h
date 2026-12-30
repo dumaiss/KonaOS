@@ -353,7 +353,6 @@ void client_forget(uint8_t i);
 /** The bar belongs to a text program. */
 extern uint8_t terminal;
 #define DO_LEAVE 0xf00du    /* Quit in its menu */
-#define DO_SMOOTH 0xf00eu
 #define DO_PASTE 0xf00fu
 /** Run what launch has noted until it ends. */
 void terminal_run(int keys);
@@ -390,7 +389,7 @@ extern char names[PROGRAMS][NAME_BYTES];
 extern uint8_t programs;
 /** Programs of the menu. */
 void launch_scan(void);
-/** Start ZShell, which returns LAUNCH, or have the browser look at a program
+/** Start the shell, which returns LAUNCH, or have the browser look at a program
  * of the menu, which returns zero. */
 int launch(uint8_t n);
 /** Note the request of a program in block: path and arguments, each with its

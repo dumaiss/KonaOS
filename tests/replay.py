@@ -41,7 +41,7 @@ MARKER_SETTLE_STEPS = 64  # steps of quiet after a matched marker
 
 # The monitor and shell prompts. Local production shell tests opt into
 # the startup key once per reset. Ordinary desktop boots have no key.
-BANNER = "KonaOS 0.0"
+BANNER = "KonaOS 1.0.0"
 PROMPT = "Z80>"
 MONITOR_EXIT = "monitor: exit"
 SHELL_PROMPT = "/> "
@@ -672,7 +672,7 @@ class ConsoleReplay(Replay):
 
 IMAGE_PATHS = {"subdir": "build", "image": "konaos.bin",
                "map": "konaos.map", "store": "sys/store.json",
-               "modules": "sys/modules", "sdk": "kos-sdk-0.7.0"}
+               "modules": "sys/modules", "sdk": "kos-sdk-1.0.0"}
 SYSTEM_MEMORY_INC = os.path.join(ROOT, "platform", "zephyr80", "private",
                               "memory.inc")
 
@@ -828,7 +828,7 @@ def _nucleus_bytes(replay, z, name, count):
 
 
 def idle_prompt(replay, z):
-    """ZShell has entered its input wait and the kernel is idle under EI."""
+    """The shell has entered its input wait and the kernel is idle under EI."""
     return (z.halted and z.iff1 and not z.mapper.dat_bank and
             _nucleus_bytes(replay, z, "_process_running_pid", 1)[0] == 255 and
             replay.process_bytes(z, 0, 49, 1) == b"\4" and

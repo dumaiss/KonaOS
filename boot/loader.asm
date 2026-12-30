@@ -1057,7 +1057,7 @@ MAGIC_SIZE	= . - magic
 
 text_title:
 	.db	CR, LF
-	.asciz	"KonaOS loader 1.0\r\n"
+	.asciz	"KonaOS loader 1.0.0\r\n"
 text_konaos:
 	.asciz	"KonaOS "
 text_pages:

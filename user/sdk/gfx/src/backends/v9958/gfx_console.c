@@ -178,7 +178,6 @@ void screen_scroll(uint8_t top, uint8_t height, uint8_t direction, uint8_t attr)
 {
     uint8_t after = top + height;
     uint8_t under = TERM_ROWS - after;
-    uint8_t smooth = con_below && KOS_SCREEN->smooth;
     uint8_t up = direction == KCONSOLE_SCROLL_UP;
     uint8_t early = up && !under;
     uint8_t old, start;
@@ -195,7 +194,7 @@ void screen_scroll(uint8_t top, uint8_t height, uint8_t direction, uint8_t attr)
     /* Phase 2. */
     start = screen_origin - (con_below ? KOS_SCREEN_BAR : 4u);
     gfx_v9958_io_wait_command();
-    if (smooth) gfx_v9958_io_wait_display();
+    if (con_below) gfx_v9958_io_wait_display();
     if (con_below && !up) screen_move_bar(old - KOS_SCREEN_BAR, start, 0);
     if (top) screen_copy_rows(up ? 255u : 1u, 0, top, up);
     if (!up) clear_row(top, attr);
@@ -203,7 +202,7 @@ void screen_scroll(uint8_t top, uint8_t height, uint8_t direction, uint8_t attr)
     else if (up) screen_move_bar(old - KOS_SCREEN_BAR, start, 1);
     gfx_v9958_io_wait_command();
     /* Phase 3. */
-    if (smooth) gfx_v9958_io_wait_retrace();
+    if (con_below) gfx_v9958_io_wait_retrace();
     gfx_v9958_io_reg(start, 23);
     if (under) {
         screen_after_scroll(after, under, up);

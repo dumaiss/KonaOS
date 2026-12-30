@@ -125,7 +125,7 @@ class TestFsSelftestWritableCard(FsSelftestSimBase):
     def test_boot_and_outcomes(self):
         z, sio = self.boot()
 
-        for line in ("KonaOS 0.0", "platform: Zephyr-80",
+        for line in ("KonaOS 1.0.0", "platform: Zephyr-80",
                      "kernel entry: OK", "serial: OK",
                      "drivers: ready"):
             self.assertIn(line + "\r\n", sio)

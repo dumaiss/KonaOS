@@ -8,7 +8,7 @@ stream against the file for both codecs, the report, and the state every
 exit path must restore: the real-time interrupt released (the NMI vector
 idle, the IO controller's RT clock stopped) and the card.
 
-Skipped when the ZephyrOS image or its test harness is not there.
+Skipped when the KonaOS image or its test harness is not there.
 """
 
 import io
@@ -56,7 +56,7 @@ def pattern(count, seed=0):
 
 
 @unittest.skipUnless(HARNESS and os.path.isfile(EXE),
-                     "needs ZephyrOS build/konaos.bin and pcmplay.exe")
+                     "needs KonaOS build/konaos.bin and pcmplay.exe")
 class PcmPlaySim(SndReplay):
 
     def setUp(self):

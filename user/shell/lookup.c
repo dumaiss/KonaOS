@@ -1,4 +1,4 @@
-/** ZShell selects a command before handing it to the foreground console. */
+/** The shell selects a command before handing it to the foreground console. */
 #include "shell.h"
 #include "kos/app.h"
 #include "kos/desktop.h"

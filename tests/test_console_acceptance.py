@@ -21,14 +21,14 @@ import romfspack  # noqa: E402
 # The packed monitor artifact (pinned by user/monitor/ and the tooling
 # tests; the store must deliver these exact bytes).  The identity moves
 # with every relink of the monitor or of the libkos members it links.
-MONITOR_SIZE = 23908
+MONITOR_SIZE = 23875
 MONITOR_SHA256 = (
-    "b1463b439adbf5bf6b52a5a63610bbf9aab22c8b6afac40e2c2401a49774d679")
+    "ad54f9e6d8a100ccf17c0f63085256431df67ad723ea24b7199da357108ff411")
 
 # The monitor's visible rows, decoded from the V9958 trace.
 PROMPT = "Z80> "
 BANNER = "KonaOS monitor"
-SYSINFO = "system: abi 02 common E000"
+SYSINFO = "system: abi 06 common E000"
 # The monitor runs as the shell's child here, so its rows name the child's
 # slot and bank (and no kernel-parent flag).
 PROCESS = "process: pid 1 page0 %d flags 0000"
@@ -96,7 +96,7 @@ class TestProductionImage(ConsoleReplayBase):
         sio = self.read_sio(z)
         trace = self.read_trace(z)
 
-        for line in (b"KonaOS 0.0\r\n", b"platform: Zephyr-80\r\n",
+        for line in (b"KonaOS 1.0.0\r\n", b"platform: Zephyr-80\r\n",
                      b"kernel entry: OK\r\n", b"serial: OK\r\n", b"drivers: ready\r\n"):
             self.assertIn(line, sio)
         self.assertEqual(sio.count(b"\n"), 5, sio)

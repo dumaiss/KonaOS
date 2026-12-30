@@ -9,7 +9,6 @@
 
 uint8_t terminal;
 static uint8_t have; /* the lock */
-static uint8_t rough; /* scroll without waiting for the beam */
 
 /** The program holds it for one piece of drawing, and looks at want before
  * the next. If it ended with the lock, a second is long enough to know. */
@@ -149,7 +148,7 @@ static void begin(void)
 {
     struct kos_screen *s=(struct kos_screen *)KOS_SCREEN_BASE;
     memset(s,0,sizeof *s);
-    s->smooth=!rough;
+    s->smooth=1;
     s->origin=16;
     s->want=1;
     terminal=have=1;
@@ -262,7 +261,6 @@ void terminal_run(int keys)
             } else {
                 cmd=selecting ? MENU_PASS : menu_event(&e);
                 if (cmd==DO_LEAVE) (void)kos_kill(&id);
-                else if (cmd==DO_SMOOTH) KOS_SCREEN->smooth=!(rough^=1);
                 else if (cmd==DO_PASTE) paste_begin();
                 else if (cmd && cmd<KV_COMMANDS_END) app.command=cmd;
                 else if (cmd && cmd!=MENU_CONSUMED) (void)act(cmd);

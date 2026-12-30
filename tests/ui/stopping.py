@@ -131,7 +131,7 @@ class Stopping(widgets.Widgets):
         return start
 
     def back(self, start):
-        """Milliseconds until ZShell runs, alone and usable."""
+        """Milliseconds until the shell runs, alone and usable."""
         z = self.z
         self.until(lambda: b"kview.exe exit" in bytes(z.sio_tx), 8000)
         spent = (z.tstates - start) / MS
@@ -148,7 +148,7 @@ class Stopping(widgets.Widgets):
         self.until(lambda: any(self.used()), 8000)
         self.run_ms(500)
         self.assertEqual(self.free(), self.before)
-        print("ZShell after", round(spent), "ms")
+        print("The shell after", round(spent), "ms")
         return spent
 
     def test_crash_beside_a_busy_program(self):

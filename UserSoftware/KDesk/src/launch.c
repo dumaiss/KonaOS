@@ -2,14 +2,14 @@
 #include "desk.h"
 
 #define FOLDER "/fs/apps"
-#define ZSHELL "/system/shell.exe"
+#define SHELL "/system/shell.exe"
 #define BROWSER "/system/files.exe"
 #define SETTINGS "/system/settings.exe"
 
 char names[PROGRAMS][NAME_BYTES];
 uint8_t programs;
 char alert[64];
-static const char shell_name[]="ZShell";
+static const char shell_name[]="Shell";
 char text_name[16];
 
 /** What will run, chosen while the desktop still has the screen. */
@@ -132,7 +132,7 @@ int launch(uint8_t n)
     if (!n) {
         job.name=shell_name;
         job.as.how=KV_AS_COMMAND;
-        (void)strlcpy(job.path,ZSHELL,sizeof job.path);
+        (void)strlcpy(job.path,SHELL,sizeof job.path);
         return LAUNCH;
     }
     (void)strlcpy(job.path,FOLDER "/",sizeof job.path);
@@ -210,7 +210,7 @@ void browser_open(uint8_t n)
     browser_start();
 }
 
-/** A command runs in ZShell, in the folder of the program, if there is room
+/** A command runs in the shell, in the folder of the program, if there is room
  * for its name. */
 static uint8_t in_shell;
 uint8_t launch_below(void)
@@ -238,7 +238,7 @@ int launch_text(struct kos_pid *id)
         (void)strlcat(line,job.name,sizeof line);
         (void)strlcat(line," ",sizeof line);
         (void)strlcat(line,job.args,sizeof line);
-        rc=kos_start(ZSHELL,line,KOS_START_FOREGROUND,0,0,id);
+        rc=kos_start(SHELL,line,KOS_START_FOREGROUND,0,0,id);
     }
     (void)chdir(job.cwd);
     return rc;

@@ -1,4 +1,4 @@
-"""Observe the production serial ZShell, IOC-FAT launcher, CTC and user code."""
+"""Observe the production serial shell, IOC-FAT launcher, CTC and user code."""
 from pathlib import Path
 import statistics
 import subprocess
@@ -470,7 +470,7 @@ class JobReplay(unittest.TestCase):
                                           for pid in (2, 3)])
             counts.append(total / (self.z.tstates - start))
         print("spin alone, with sleepers", counts, counts[1] / counts[0])
-        # ZShell polls each job at its own keyboard deadline, 0.2 % per job.
+        # The shell polls each job at its own keyboard deadline, 0.2 % per job.
         # The sleepers get no turn at all.
         self.assertGreater(counts[1], counts[0] * 0.99)
         for job in (2, 3):

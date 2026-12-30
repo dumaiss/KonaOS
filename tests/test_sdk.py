@@ -1174,7 +1174,7 @@ class TestHelloWorldImage(ConsoleReplay, unittest.TestCase):
 
     def test_early_console_still_reports_the_machine(self):
         self.assertIn(b"kernel entry: OK", self.serial)
-        self.assertIn(b"KonaOS 0.0", self.serial)
+        self.assertIn(b"KonaOS 1.0.0", self.serial)
 
 
 if __name__ == "__main__":

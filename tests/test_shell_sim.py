@@ -68,8 +68,8 @@ SHELL_EXIT = b"boot: /system/shell.exe exit %d\r\n"
 # ABI level is the kernel's system-info record's; the IOC level is the
 # emulated controller's PING answer (4Bh, IOC_FW_LEVEL_PINNED).
 SHELL_BANNER_RE = (
-    r"KonaOS v1\.0 \(build date: \d{4}-\d{2}-\d{2}\)\n"
-    r"ABI version 2\n"
+    r"KonaOS v1\.0\.0 \(build date: \d{4}-\d{2}-\d{2}\)\n"
+    r"ABI version 6\n"
     r"IOC version 76\n"
     r"Copyright \(C\) Sebastien Dumais 2026\n")
 
@@ -135,7 +135,7 @@ SESSION = (
      "fs-child: PASS\n[exit 42]\n/> ", "/> ", False),
     ("path . /BIN /system", "/> ", "/> ", False),
     ("path", ".\n/BIN\n/system\n/> ", "/> ", False),
-    ("exit 3", "KonaOS v1.0 (build date: ", "/> ", False),
+    ("exit 3", "KonaOS v1.0.0 (build date: ", "/> ", False),
 )
 
 # The file built-ins' session: one row per line.  Every write is under
@@ -175,7 +175,7 @@ def file_session():
         ("rmdir /SHTEST", "/> ", "/> ", False),
         ("cp /SUB/ORIG.TXT /system/X.TXT",
          "cp: /system/X.TXT: read-only\n/> ", "/> ", False),
-        ("exit 0", "KonaOS v1.0 (build date: ", "/> ", False),
+        ("exit 0", "KonaOS v1.0.0 (build date: ", "/> ", False),
     )
 
 

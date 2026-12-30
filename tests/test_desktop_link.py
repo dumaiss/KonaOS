@@ -1,4 +1,4 @@
-"""KView's transport and the SDK client library as real programs under ZShell."""
+"""KView's transport and the SDK client library as real programs under the shell."""
 import unittest
 
 from tests import test_process_jobs as jobs

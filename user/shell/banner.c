@@ -2,6 +2,7 @@
  * and scrolling may overwrite any part of the artwork. */
 #include "kos.h"
 #include "diag.h" /* the SDK diag wrappers */
+#include "kos/version.h"
 
 #include "shell.h"
 #include "logo.h"
@@ -65,8 +66,8 @@ static void shell_logo_blit(void)
     }
 }
 
-/* The ABI level the running kernel reports (its system-info
- * record), or -1 when it does not answer. */
+/* The ABI of the programs that the running kernel starts, from its
+ * system-info record, or -1 when it does not answer. */
 static int shell_abi_level(void)
 {
 	struct kos_diag_system_info info;
@@ -93,7 +94,7 @@ void shell_banner(void)
 	char date[11];
 
 	shell_build_date(date);
-	console_puts(BANNER_TITLE_POS "KonaOS v1.0 (build date: ");
+	console_puts(BANNER_TITLE_POS "KonaOS v" KOS_VERSION " (build date: ");
 	console_puts(date);
 	console_puts(")");
 	shell_banner_level(BANNER_VERSION_POS "ABI version ", shell_abi_level());

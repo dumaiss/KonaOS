@@ -1,3 +1,3 @@
 # The SDK. Applications may override either path for an SDK kept elsewhere.
-KOS_SDK_ARCHIVE ?= ../../build/sys/kos-sdk-0.7.0.tar.gz
-KOS_SDK_ROOT ?= build/kos-sdk-0.7.0
+KOS_SDK_ARCHIVE ?= ../../build/sys/kos-sdk-1.0.0.tar.gz
+KOS_SDK_ROOT ?= build/kos-sdk-1.0.0

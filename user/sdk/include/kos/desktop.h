@@ -371,7 +371,7 @@ int kv_start(const char *path, const char *args);
 #define KV_AS_WHOLE 0u    /* with the whole display */
 #define KV_AS_BESIDE 1u   /* beside the desktop */
 #define KV_AS_SCREEN 2u   /* below the menu bar, then back to the desktop */
-#define KV_AS_COMMAND 3u  /* the same in ZShell, which stays */
+#define KV_AS_COMMAND 3u  /* the same in the shell, which stays */
 #define KV_AS_ALONE 4u    /* the others stand still */
 #define KV_AS_ANSWER 0x80u
 #define KV_OPEN_START 1u  /* and in b[3]: the question has args */

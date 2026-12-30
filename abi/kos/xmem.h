@@ -271,10 +271,17 @@ struct kos_view_release_args {
 #define KOS_SYSCALL_PERSONALITY 0x0Fu
 #define KOS_PERSONALITY_PAGES   8u
 
+/* Operations. ENTER is the takeover. RESOLVE changes nothing: it stores the
+ * physical page of each of the eight records in the 8 bytes at `entry`, and
+ * returns the first page of the running KonaOS image, 0 when no boot loader
+ * started it. The numbers are for code that owns the machine after a
+ * takeover and has to find pages outside its map (docs/personalities.md). */
+#define KOS_PERSONALITY_ENTER   0u
+#define KOS_PERSONALITY_RESOLVE 1u
+
 /**
  * Four-byte borrowed takeover page selector {owned object,page
- * index,reserved0}. Eight rows provide complete logical0..7 map, physical
- * identities stay private. Caller holds list/object lifetime through validated
+ * index,reserved0}. Eight rows provide complete logical0..7 map. Caller holds list/object lifetime through validated
  * one-way handoff. SDCC layout is packed without inserted field
  * padding; multibyte fields are little-endian. Size/offset assertions pin layout where present. This record owns no allocation.
  */
@@ -286,7 +293,7 @@ struct kos_personality_page {
 
 /**
  * Six-byte low-window takeover request pointing to eight page
- * records,count8,reserved0,entry. Accepted transition abandons KonaOS with no
+ * records,count8,operation,entry. Accepted transition abandons KonaOS with no
  * return/rollback; controller stop requests are attempted without
  * acknowledgement guarantee. SDCC layout is packed without inserted
  * field padding; multibyte fields are little-endian. Size/offset assertions pin layout where present. This record owns no allocation.
@@ -294,8 +301,8 @@ struct kos_personality_page {
 struct kos_personality_args {
 	uint16_t list;     /* count kos_personality_page records */
 	uint8_t  count;    /* KOS_PERSONALITY_PAGES              */
-	uint8_t  reserved; /* 0                                  */
-	uint16_t entry;    /* the first instruction              */
+	uint8_t  operation; /* KOS_PERSONALITY_ENTER or _RESOLVE  */
+	uint16_t entry;    /* the first instruction, or a buffer */
 };
 
 #if defined(__SDCC)

@@ -683,6 +683,17 @@ $(eval $(call exe_program,beat,tests/beat,\
 	beat.c,STACK=384,STAGE=1,\
 	INCLUDES=user/sdk/include/kos))
 
+# kflash writes another KonaOS to flash, kboot starts one from RAM
+# (docs/loader.md). Both come from one source and run from a card.
+$(eval $(call exe_program,kflash,user/update,\
+	kflash.c mover.asm,STACK=512,\
+	INCLUDES=user/sdk/include/kos:platform/zephyr80/private:platform/zephyr80/public))
+$(eval $(call exe_program,kboot,user/update,\
+	kboot.c mover.asm,STACK=512,\
+	INCLUDES=user/sdk/include/kos:platform/zephyr80/private:platform/zephyr80/public))
+$(kflash_OBJDIR)/kflash.rel $(kboot_OBJDIR)/kboot.rel: user/update/update.c
+all: $(EXE_USER_ROOT)/kflash.exe $(EXE_USER_ROOT)/kboot.exe
+
 # In no production store. On the board they run from a card.
 all: $(foreach name,hwtest timer mouse joy beat,$(EXE_USER_ROOT)/$(name).exe)
 

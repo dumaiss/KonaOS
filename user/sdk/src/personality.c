@@ -16,8 +16,20 @@ int personality(const struct kos_personality_page *pages, unsigned char count,
 {
 	kos_scratch.personality.list = (unsigned int)pages;
 	kos_scratch.personality.count = count;
-	kos_scratch.personality.reserved = 0u;
+	kos_scratch.personality.operation = KOS_PERSONALITY_ENTER;
 	kos_scratch.personality.entry = entry;
+	return kos_syscall(KOS_SYSCALL_PERSONALITY,
+			   &kos_scratch.personality);
+}
+
+/** Resolve one list of pages without a takeover. */
+int personality_pages(const struct kos_personality_page *pages,
+		      unsigned char *physical)
+{
+	kos_scratch.personality.list = (unsigned int)pages;
+	kos_scratch.personality.count = KOS_PERSONALITY_PAGES;
+	kos_scratch.personality.operation = KOS_PERSONALITY_RESOLVE;
+	kos_scratch.personality.entry = (unsigned int)physical;
 	return kos_syscall(KOS_SYSCALL_PERSONALITY,
 			   &kos_scratch.personality);
 }

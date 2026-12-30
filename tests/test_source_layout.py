@@ -1320,6 +1320,7 @@ class TestConstantParity(unittest.TestCase):
 LATCH_WRITERS = (
     "kernel/memory/map_ops.inc",
     "boot/loader.asm",          # no part of KonaOS: it runs before it
+    "user/update/mover.asm",    # it runs after a takeover ended KonaOS
 )
 LATCH_PORT_DEFINITIONS = (
     "platform/zephyr80/public/hardware.h",

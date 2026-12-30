@@ -562,7 +562,8 @@ class TestSdkBoundary(unittest.TestCase):
         # (`tests/test_exec_zones.py`); `zdesk`, `zdeskm` and `zlink` are
         # the stand-in desktops and their client
         # (`tests/test_desktop_link.py`), `zmail` the pair that wakes each
-        # other through notifications.
+        # other through notifications; `wild` runs into a closed zone;
+        # `kflash` and `kboot` start another KonaOS (`tests/test_update.py`).
         self.assertEqual(sorted(set(name for name, _d, _s, _o in programs)),
                          ["beat", "devtest", "drv", "events",
                           "exe2big", "exe2probe", "exe2seg", "exetest",
@@ -571,7 +572,7 @@ class TestSdkBoundary(unittest.TestCase):
                           "gfx_mouse", "gfxtest",
                           "hello",
                           "hwtest", "iobench", "iomix", "iomix_child",
-                          "iostream", "joy",
+                          "iostream", "joy", "kboot", "kflash",
                           "kresload", "kresread", "krestest", "monitor",
                           "mouse", "ns",
                           "nschild", "perf_printf", "perf_probe", "persona", "readermap", "readertest",
@@ -584,7 +585,7 @@ class TestSdkBoundary(unittest.TestCase):
                           "tui_mplaced", "tui_mprobe", "tui_putwide", "tui_test",
                           "tui_wide",
                           "tui_widget_probe",
-                          "vblank",
+                          "vblank", "wild",
                           "xmem_child",
                           "xmem_far",
                           "xmem_selftest", "xobject", "xzone", "zaccept",

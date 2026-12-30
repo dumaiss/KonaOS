@@ -30,7 +30,7 @@
 LOADER_PAGE	= 0x80
 WORK_PAGE	= 0x81
 FLASH_IMAGE	= 0x01		; the first page of the installed image
-RAM_IMAGE	= 0xC3		; the first page of an image from the PC
+RAM_IMAGE	= KOS_IMAGE_RAM	; the first page of an image in RAM
 
 SRC		= 0x8000
 SRC_ENTRY	= 4
@@ -56,6 +56,7 @@ xm_size		= VARS + 6	; the 128-byte pieces of this block
 fl_block	= VARS + 7	; the 4 KiB block being written
 fl_blocks	= VARS + 8	; blocks of the image
 fl_written	= VARS + 9	; blocks that differed
+entry_page	= VARS + 10	; register I as it was at the start
 
 SOH		= 0x01
 STX		= 0x02
@@ -84,11 +85,17 @@ LF		= 0x0A
 	.org	0x0066
 	retn
 
+; kflash looks for this before it hands an image over (docs/loader.md).
+	.org	KOS_LOADER_MARK
+	.ascii	"KLOAD"
+	.db	1
+
 	.org	0x0080
 boot_map:
 	.db	0x00, WORK_PAGE, 0x02, 0x01, FLASH_IMAGE, LOADER_PAGE, 0x82, 0xFF
 
-; In mapped mode (command R) this writes the entries that are in force.
+; In mapped mode (command R, kflash) this writes entries that are in force.
+; BC, HL, A change here; I stays until it has been read below.
 start:
 	ld	hl,#boot_map
 	ld	bc,#0			; the entry, and A15 = 0
@@ -112,12 +119,18 @@ map_entries:
 	out	(c),a			; the same code, now in SRAM
 	ld	sp,#STACK_TOP
 
+	ld	a,i
+	ld	(entry_page),a
 	xor	a,a
+	ld	i,a			; R after this is an ordinary start
 	ld	(ram_valid),a
 	call	serial_init
 	call	crc_table
 	ld	hl,#text_title
 	call	puts
+	ld	a,(entry_page)
+	cp	#RAM_IMAGE
+	jr	z,update
 	ld	a,#FLASH_IMAGE
 	call	show_image		; carry: nothing to start
 	jr	c,monitor
@@ -140,6 +153,21 @@ no_byte:
 	jr	nz,wait_escape
 	ld	a,#FLASH_IMAGE
 	jp	launch
+
+; kflash enters with I = RAM_IMAGE and a complete image there. The user has
+; agreed already. A failure leaves the image for another F.
+update:
+	ld	hl,#text_update
+	call	puts
+	ld	a,#RAM_IMAGE
+	call	verify
+	jp	c,monitor
+	ld	a,#1
+	ld	(ram_valid),a
+	call	flash_check
+	call	nc,flash_image
+	jp	c,monitor
+	jp	0			; look at the new header, then start it
 
 ; ---- the monitor --------------------------------------------------------------
 
@@ -807,14 +835,8 @@ cmd_flash:
 	ld	a,#RAM_IMAGE
 	call	verify
 	ret	c
-	call	flash_id
-	ld	hl,#text_wrong_chip
-	ld	a,d
-	cp	#0xBF
-	jp	nz,puts
-	ld	a,e
-	cp	#0xB7
-	jp	nz,puts
+	call	flash_check
+	ret	c
 	ld	hl,#text_sure
 	call	puts
 	call	getc
@@ -826,6 +848,8 @@ cmd_flash:
 	pop	af
 	ret	nz
 
+; Write the checked image in RAM. Carry: the flash is not right.
+flash_image:
 	ld	a,#RAM_IMAGE
 	call	check_header
 	add	a,a
@@ -886,7 +910,24 @@ flash_failed:
 	call	puts
 	ld	a,(fl_block)
 	call	put_decimal
-	jp	newline
+	call	newline
+	scf
+	ret
+
+; Is it the chip whose commands we know? Carry: no.
+flash_check:
+	call	flash_id
+	ld	a,d
+	cp	#0xBF
+	jr	nz,flash_unknown
+	ld	a,e
+	cp	#0xB7
+	ret	z
+flash_unknown:
+	ld	hl,#text_wrong_chip
+	call	puts
+	scf
+	ret
 
 ; Map the 4 KiB block fl_block. HL = it in RAM, DE = it in flash. A, BC change.
 map_block:
@@ -1023,6 +1064,8 @@ text_pages:
 	.asciz	" pages\r\n"
 text_none:
 	.asciz	"no KonaOS\r\n"
+text_update:
+	.asciz	"Update from KonaOS\r\nRAM    "
 text_escape:
 	.asciz	"Escape for the monitor\r\n"
 text_help:

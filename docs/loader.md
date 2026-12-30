@@ -45,10 +45,25 @@ A normal start checks only the header of KonaOS with the first 256 bytes. The ch
 
 `L` never writes to flash. `F` refuses to work without a complete image with the right checksums in RAM, or on another flash chip.
 
+## From KonaOS
+
+`kflash.exe` and `kboot.exe` run from the card. In `/fs/BIN` the shell finds them by name. Copy `konaos.img` to the card too. [Source](../user/update/update.c)
+
+| | |
+|---|---|
+| `kflash /fs/konaos.img` | replaces the installed KonaOS and starts the new one |
+| `kboot /fs/konaos.img` | starts a KonaOS from RAM. The flash stays as it is, and a reset returns to the installed one |
+
+Both read the whole file first, about 10 s, and check it. Then they ask. **Every running program ends without a chance to save.** They refuse a damaged file, one that needs newer IOC firmware than the machine has, and `kflash` also a machine without the boot loader. Until the answer `Y` nothing has changed.
+
+`kflash` needs about 20 s if every block is new. The screen stands still meanwhile, and the serial port shows the progress. If something goes wrong, the loader stays in its monitor on the serial port.
+
 ## If the power fails
 
 The block with the header is erased first and written last, and in it the 256 bytes that the header covers come last of all. An unfinished KonaOS therefore has no valid header. The loader stays in its monitor, and `L` and `F` repair it. The loader's own page is never erased.
 
 ## For the next system
 
-What the loader hands to KonaOS is described in [Where the image starts](boot.md#where-the-image-starts). It must stay the same for as long as the loader does. [Tests](../tests/test_loader.py) bring up an empty chip, damage the serial line and cut the power during `F`.
+`kflash` enters the loader like a KonaOS image, by a jump to `0000h` in the system bank with interrupts off, flash page `00h` in entry 0 and SRAM page `FFh` in entry 7. Register I is `C3h`, and the complete image lies in SRAM from page `C3h` on. The loader checks the image, writes it without asking and starts again. A reset clears I, so nothing else gets there. `KLOAD` and the version 1 at `0070h` show that a loader knows this entry.
+
+What the loader hands to KonaOS is described in [Where the image starts](boot.md#where-the-image-starts). It must stay the same for as long as the loader does. [Tests](../tests/test_loader.py) bring up an empty chip, damage the serial line and cut the power during `F`. [More tests](../tests/test_update.py) do the same with `kflash` and `kboot`.

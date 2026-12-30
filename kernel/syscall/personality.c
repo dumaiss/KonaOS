@@ -70,7 +70,9 @@ static uint8_t personality_in_switch(uint16_t address)
 }
 
 /**
- * Validate eight page records and resolve caller-owned SRAM pages before
+ * With operation RESOLVE, store the eight physical page numbers at entry and
+ * return the first page of the running KonaOS image, without a takeover.
+ * Otherwise validate eight page records and resolve caller-owned SRAM pages before
  * irreversible takeover. Invalid block/list/count/reserved/handle/page or
  * entry push overlap with fixed switch returns EINVAL. After DI, reset RT
  * routing, attempt IOC RT release and sound reset without checking IPC
@@ -98,6 +100,7 @@ void kos_personality_enter(uint16_t block)
 	struct kos_personality_page list[KOS_PERSONALITY_PAGES];
 	uint8_t pages[KOS_PERSONALITY_PAGES];
 	uint8_t pid = process_current_pid();
+	uint8_t resolve;
 	uint16_t entry;
 	struct kos_xmem_system_request request;
 
@@ -105,12 +108,18 @@ void kos_personality_enter(uint16_t block)
 	 * resolving pages.
 	 */
 	if (!kos_syscall_block_ok(block, sizeof(*args)) ||
-	    args->count != KOS_PERSONALITY_PAGES || args->reserved != 0u ||
+	    args->count != KOS_PERSONALITY_PAGES ||
+	    args->operation > KOS_PERSONALITY_RESOLVE ||
 	    !kos_syscall_buffer_ok(args->list, (uint16_t)sizeof(list))) {
 		kos_syscall_error(KOS_EINVAL);
 		return;
 	}
 	entry = args->entry;
+	resolve = args->operation;
+	if (resolve != 0u && !kos_syscall_buffer_ok(entry, KOS_PERSONALITY_PAGES)) {
+		kos_syscall_error(KOS_EINVAL);
+		return;
+	}
 	kos_driver_copy(kos_caller_map(), args->list, (const uint8_t *)0,
 			(uint16_t)list, (uint16_t)sizeof(list));
 	/* Phase 2: Resolve all eight pages atomically with respect to manager ownership. */
@@ -125,6 +134,13 @@ void kos_personality_enter(uint16_t block)
 			kos_syscall_error((uint8_t)-result);
 			return;
 		}
+	}
+	/* RESOLVE only tells what the takeover would map, and changes nothing. */
+	if (resolve != 0u) {
+		kos_driver_copy((const uint8_t *)0, (uint16_t)pages,
+				kos_caller_map(), entry, KOS_PERSONALITY_PAGES);
+		kos_syscall_success(kos_image_first);
+		return;
 	}
 	/* Phase 3: Refuse entry push bytes overlapping fixed switch; this is not general
 	 * code validation.

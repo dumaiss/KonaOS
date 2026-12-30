@@ -62,6 +62,10 @@ KOS_IMAGE_IOC_LEVEL     = 13
 KOS_IMAGE_LABEL         = 14
 KOS_IMAGE_CHECK         = 30
 KOS_IMAGE_MAX_PAGES     = 60
+; An image that starts in SRAM, or waits there for the loader, begins here.
+KOS_IMAGE_RAM           = 0xC3
+; "KLOAD" and the version of its entry for kflash, in flash page 00h.
+KOS_LOADER_MARK         = 0x0070
 
 ; SRAM page pairs for the boot-installed CODE groups in entries 3–4.
 KOS_VFS_FIRST_PAGE      = 0x83

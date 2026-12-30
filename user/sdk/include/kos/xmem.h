@@ -114,6 +114,16 @@ int personality(const struct kos_personality_page *pages, unsigned char count,
 		unsigned int entry);
 
 /**
+ * Store the physical page numbers of eight owned object pages, without a
+ * takeover. Code that runs after personality() can reach pages outside its
+ * map with them. They stay right while the objects exist. Return the first
+ * page of the running KonaOS image, 0 when no boot loader started it, or
+ * -KOS_EINVAL for a bad list.
+ */
+int personality_pages(const struct kos_personality_page *pages,
+		      unsigned char *physical);
+
+/**
  * Caller-owned DATA-view descriptor borrowing object and kernel prepared id.
  * ptr/length describe prepared span, valid to access only while opened on top
  * of zone. xview does not activate; vfree clears ONLY id on success, retaining

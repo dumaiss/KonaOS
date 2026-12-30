@@ -29,7 +29,11 @@ The caller owns the eight page records and target image. The prepared service CO
 
 ## Admission record
 
-The request contains exactly eight object-page records, reserved fields zero and a target entry address. Each object handle/page must resolve to caller-owned SRAM. The SDK wrapper stages the request; it does not implement a loader, filesystem bridge or emulator for the destination machine.
+The request contains exactly eight object-page records with reserved fields zero, an operation and a target entry address. Each object handle/page must resolve to caller-owned SRAM. The SDK wrapper stages the request; it does not implement a loader, filesystem bridge or emulator for the destination machine.
+
+## Pages outside the map
+
+A target can be larger than 64 KiB. Its code then has to map further pages itself, and needs their physical numbers. The operation `RESOLVE` (SDK: `personality_pages()`) stores the numbers of eight records in a buffer and changes nothing else. A launcher calls it for as many lists as it needs and leaves the result in the target image. The call returns the first page of the running KonaOS image, which is 0 when no boot loader started it. [`kflash` and `kboot`](../user/update/update.c) are examples.
 
 ## Eight-page map and entry constraints
 

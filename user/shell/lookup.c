@@ -1,6 +1,7 @@
 /** ZShell selects a command before handing it to the foreground console. */
 #include "shell.h"
 #include "kos/app.h"
+#include "kos/desktop.h"
 #include "kos/kres_konaos.h"
 
 char shell_path[SHELL_PATH_MAX][KOS_PATH_MAX];
@@ -156,7 +157,8 @@ static int lookup_report(const char *name, int launch, int status)
 	if (launch == CONSOLE_RESTART &&
 	    (console_close() < 0 || console_start() < 0)) launch = CONSOLE_LOST;
 	if (launch == CONSOLE_LOST) exit(shell_status(status));
-	if (status != 0) {
+	if (status == KV_RESTART) printf("%s: runs only on the desktop\r\n", name);
+	else if (status != 0) {
 		printf("[exit %u]\r\n", (unsigned int)status);
 	}
 	return status;

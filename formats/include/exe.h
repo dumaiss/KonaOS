@@ -2,7 +2,7 @@
  *
  * Packed little-endian 40-byte header, primary payload, segment table,
  * then segment payloads. Header offsets:
- * 00 magic[4] "KEX2"; 04 format; 05 ABI; 06 flags (0); 07 board;
+ * 00 magic[4] "KEX2"; 04 format; 05 ABI; 06 flags; 07 board;
  * 08 header_size; 0A segment_count; 0B total_segment_pages;
  * 0C image_size; 0E bss_size; 10 entry_offset; 12 stack_size;
  * 14 segment_table_offset:u32; 18 primary_payload_offset:u32;
@@ -34,6 +34,11 @@
 #define EXE_MAGIC_3 '2' /* 0x32 */
 
 #define EXE_FLAG_NONE      0u
+/* The program writes text through the SDK's console or has windows on the
+ * desktop. It never needs the whole display, so it can start below the
+ * desktop's menu bar. The kernel
+ * accepts the flag and does not use it. Any other bit is refused. */
+#define EXE_FLAG_TEXT      1u
 
 /* The board byte; any other value is EXE_EXEC_ERR_BOARD. */
 #define EXE_BOARD_ZEPHYR80 1u /* Zephyr-80: the LS612 DAT mapper */

@@ -38,6 +38,11 @@
 #                       resolve against the program's object directory.
 #   PLACE=MOD=SEG      pin a source or library member to a named segment
 #                       or `permanent`; calls across segments use veneers
+#   DISPLAY=full        the program opens the display itself although it does
+#                       not link gfx or ui, so the desktop has to step away.
+#                       Other programs with the SDK's console, or with
+#                       windows, are marked in the header. They start below
+#                       its menu bar
 #   HEADROOM=N          permanent bytes the placer leaves unused (64)
 #   BLOBS=a.bin:b.bin   unbound DATA payload files, at most 32 KiB each;
 #                       blob(n) returns the n-th handle for xread
@@ -212,6 +217,7 @@ $(1)_HEADERS:= $$(EXE_HEADERS) $$(wildcard $(2)/*.h) $$($(1)_ZONESH)
 $(1)_RESIDENT := $$(foreach s,$$(subst :, ,$$(patsubst PERMANENT=%,%,$$(filter PERMANENT=%,$$($(1)_OPTS)))),$$($(1)_OBJDIR)/$$(patsubst %.c,%.rel,$$(patsubst %.asm,%.rel,$$(notdir $$(s)))))
 $(1)_PINS   := $$(foreach p,$$(subst :, ,$$(patsubst PLACE=%,%,$$(filter PLACE=%,$$($(1)_OPTS)))),$$(if $$(findstring .lib,$$(p)),$$(p),$$($(1)_OBJDIR)/$$(basename $$(word 1,$$(subst =, ,$$(p)))).rel=$$(word 2,$$(subst =, ,$$(p)))))
 $(1)_HEADROOM := $$(if $$(filter HEADROOM=%,$$($(1)_OPTS)),--headroom=$$(patsubst HEADROOM=%,%,$$(filter HEADROOM=%,$$($(1)_OPTS))),)
+$(1)_TEXT   := $$(if $$(filter gfx ui,$$(subst :, ,$$(patsubst LIBS=%,%,$$(filter LIBS=%,$$($(1)_OPTS)))))$$(filter DISPLAY=full,$$($(1)_OPTS))$$(filter-out 85x26,$$(patsubst TUI_GRID=%,%,$$(filter TUI_GRID=%,$$($(1)_OPTS)))),,--text)
 $(1)_STACK  := $$(if $$(filter STACK=%,$$($(1)_OPTS)),$$(patsubst STACK=%,%,$$(filter STACK=%,$$($(1)_OPTS))),256)
 $(1)_SCRATCH:= $$(if $$(filter SCRATCH=%,$$($(1)_OPTS)),$$(patsubst SCRATCH=%,%,$$(filter SCRATCH=%,$$($(1)_OPTS))),kos_scratch:16)
 $(1)_SCRATCHARG := $$(if $$($(1)_SCRATCH), --scratch $$($(1)_SCRATCH),)
@@ -319,7 +325,7 @@ $$($(1)_OBJDIR)/$(1).json: $$($(1)_OBJDIR)/$(1).link $$($(1)_SEGMENTSDEP) \
 	    $$($(1)_SCRATCHARG) $$($(1)_SEGMENTSARG) \
 	    --placement $$($(1)_OBJDIR)/place/placement.json \
 	    $$(if $$($(1)_ZONES),--zones '$$($(1)_ZONES)',) \
-	    --stack-top $$(or $$($(1)_STACKTOP),0xE000) \
+	    --stack-top $$(or $$($(1)_STACKTOP),0xE000) $$($(1)_TEXT) \
 	    $$(if $$($(1)_BLOBRELS),--blobs $$(subst $$(kos_space),:,$$(addprefix blobs/,$$($(1)_BLOBRELS))),)
 
 $$($(1)_EXE): $$($(1)_OBJDIR)/$(1).json $$($(1)_BLOBCOPIES) \

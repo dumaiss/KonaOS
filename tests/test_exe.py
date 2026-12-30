@@ -51,6 +51,7 @@ class TestExeConstantParity(unittest.TestCase):
     def test_format_constants_match(self):
         expected = {
             "EXE_FLAG_NONE": exepack.FLAGS_NONE,
+            "EXE_FLAG_TEXT": exepack.FLAG_TEXT,
             "EXE_SEGMENT_ENTRY_SIZE": exepack.SEGMENT_ENTRY_SIZE,
             "EXE_LOAD_BASE": exepack.LOAD_BASE,
             "EXE_STACK_TOP": exepack.STACK_TOP,

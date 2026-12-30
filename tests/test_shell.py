@@ -569,6 +569,9 @@ class TestShellFileErrors(ShellImage):
 
     # ld de,#FFF Dh ; ret : -KOS_ENODEV from `stat`, `list` and `mkdir`.
     ENODEV_STUB = bytes((0x11, 0xFD, 0xFF, 0xC9))
+    # `list` also takes two words from the stack: pop hl ; pop af ; pop af,
+    # then the same, ending in jp (hl).
+    ENODEV_STUB_2 = bytes((0xE1, 0xF1, 0xF1, 0x11, 0xFD, 0xFF, 0xE9))
 
     # HL = the message, DE = its length: record both, then report a
     # successful write (a formatted message shorter than printf's 32-byte
@@ -585,10 +588,10 @@ class TestShellFileErrors(ShellImage):
         self.stream_len = 0
 
     def service(self, z, bank):
-        for name in ("_stat", "_list", "_mkdir"):
+        for name, stub in (("_stat", self.ENODEV_STUB), ("_list", self.ENODEV_STUB_2),
+                           ("_mkdir", self.ENODEV_STUB)):
             address = self.symbols[name]
-            bank[address:address + len(self.ENODEV_STUB)] = \
-                self.ENODEV_STUB
+            bank[address:address + len(stub)] = stub
         address = self.symbols["_console_write"]
         bank[address:address + len(self.CAPTURE_STUB)] = self.CAPTURE_STUB
         self.capture_console(z, bank)

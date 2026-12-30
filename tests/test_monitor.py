@@ -75,6 +75,8 @@ MONITOR_MODULES = {
     "v9958_gfx", "xmem",
     "ipc", "monitor", "monitor_exec", "monitor_mem", "monitor_io",
     "hexfmt", "hexdump", "status", "exec", "kos_memset",
+    # Programs that need the whole display.
+    "away", "hold", "fs", "notify_mask",
 }
 
 # Private kernel symbols that must never appear in a user EXE.  The

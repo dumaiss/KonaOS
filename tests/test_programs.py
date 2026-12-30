@@ -266,8 +266,8 @@ class TestLargeObjects(ProgramCase):
 
 
 ZONE_ERR = 0x43                 # EXE_EXEC_ERR_ZONE, negated
-# Pages 3-5: `hello` and its BSS end below 6000h, its stack is in page 6.
-HELLO_ZONES = (exepack.zone_byte(4, 2), 0, 0, exepack.zone_byte(3, 1))
+# Pages 4 and 5: `hello` and its BSS end below 8000h, its stack is in page 6.
+HELLO_ZONES = (exepack.zone_byte(5, 1), 0, 0, exepack.zone_byte(4, 1))
 
 
 def zoned_hello(zones):
@@ -350,11 +350,11 @@ class TestZones(ProgramCase):
         # The program owns the pages outside its zones. The others name one
         # ROM page, as this image never opens a view.
         owned = self.pages_owned(z, pid)
-        self.assertEqual((len(plain), len(owned)), (7, 4))
+        self.assertEqual((len(plain), len(owned)), (7, 5))
         images = self.process_address(z, pid, 21)
         home = list(z.phys[images:images + 8])
         self.assertEqual([page for page in home[:7] if page != 0x3F], owned)
-        self.assertEqual([i for i in range(7) if home[i] == 0x3F], [3, 4, 5])
+        self.assertEqual([i for i in range(7) if home[i] == 0x3F], [4, 5])
         self.run_to_pattern(z, r"\n/> $", since=since)
         self.assertIn("Hello, KonaOS!", self.trace(z, since))
         self.assertEqual(self.free_pages(z), free)

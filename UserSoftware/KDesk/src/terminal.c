@@ -51,6 +51,28 @@ static void begin(void)
     leave();
 }
 
+/** A program needs the whole display and the mouse. Its launcher clears away
+ * after it. The keys belong to them, so only the mouse is set anew. */
+static int lend(const struct kos_pid *id)
+{
+    uint8_t up;
+    int rc=mouse_notify(state.handle,0);
+    (void)gfx_pointer_hide();
+    gfx_close();
+    KOS_SCREEN->place=0;
+    while (!rc && KOS_SCREEN->away) {
+        if (kos_alive(id)!=1) return 0;
+        if (kos_wait_any(0,KOS_EV_CHILD|KOS_SCREEN_WAKE,KOS_FOREVER,0)<0) rc=-KOS_EIO;
+    }
+    if (!rc) rc=gfx_open();
+    if (!rc) rc=gfx_set_mode(GFX_MODE_512x212_16);
+    if (!rc) rc=scene_init();
+    if (!rc) rc=settle(0,&up);
+    if (rc) return rc;
+    begin();
+    return gfx_display_enable(1);
+}
+
 /**
  * Implementation walkthrough:
  * 1. The program gets keyboard and display on loan, so the wait without a
@@ -69,8 +91,11 @@ void terminal_run(int keys)
         /* Phase 1. */
         rc=kos_wait(&id,1,&status);
         if (rc!=-KOS_EAGAIN && rc!=-KOS_EHELD) break;
-        rc=desk_poll();
-        if (!rc) rc=kos_wait_any(KOS_SCREEN->menu ? keys : 0,KOS_EV_INPUT|KOS_EV_CHILD,
+        if (KOS_SCREEN->away && !have) {
+            rc=lend(&id);
+            if (!rc) continue;
+        } else rc=desk_poll();
+        if (!rc) rc=kos_wait_any(KOS_SCREEN->menu ? keys : 0,KOS_EV_INPUT|KOS_EV_CHILD|KOS_SCREEN_WAKE,
                                  KOS_FOREVER,KOS_WAIT_WITH_POINTER)<0 ? -KOS_EIO : 0;
         else if (rc>0) {
             /* Phase 2. */

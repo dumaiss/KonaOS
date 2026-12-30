@@ -489,6 +489,7 @@ While the views are open, loads and stores go straight to the page without a ker
 | `PLACE=module=segment` | Pins a source or library member to a named segment or `permanent`. |
 | `PERMANENT=source:...` | Keeps the selected sources and their call closure permanent. |
 | `PRIVATE=source:...` | Keeps designated CODE-segment sources' data/constants with their segment and rejects outside references. |
+| `DISPLAY=full` | For a program that opens the display itself without `gfx` or `ui` in `LIBS`. The desktop then steps aside for it. Other programs with the console or with windows are [marked](exe-format.md#segment-and-residency-rules) as able to start below the menu bar. |
 | `HEADROOM=N` | Leaves the configured number of permanent bytes unused during placement. |
 | `STACK_TOP=address` | Sets the stack's exclusive top in permanent memory; image and BSS must fit below the stack. |
 

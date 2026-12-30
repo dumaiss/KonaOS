@@ -347,7 +347,7 @@ $(EXE_LIBSND): $(EXE_SND_OBJS) $(KOS_RULES)
 # Private terminal engine and session. The borrowed-range front remains
 # in the permanent runtime. Both flat and placed links extract on demand.
 EXE_LIBCON := $(EXE_SDK_BUILD)/libcon.lib
-CON_OBJS := $(addprefix $(EXE_SDK_BUILD)/con/,terminal.rel session.rel)
+CON_OBJS := $(addprefix $(EXE_SDK_BUILD)/con/,terminal.rel session.rel away.rel hold.rel)
 $(EXE_SDK_BUILD)/con/%.rel: user/sdk/con/%.c $(EXE_HEADERS) user/sdk/con/terminal.h user/sdk/src/con_internal.h user/sdk/src/key_internal.h user/sdk/src/kos_internal.h $(KOS_GFX_PRIVATE)
 	@mkdir -p $(dir $@)
 	$(SDCC) $(EXE_CFLAGS) -c $< -o $@
@@ -358,6 +358,6 @@ $(EXE_LIBCON): $(CON_OBJS) $(KOS_RULES)
 $(addprefix $(EXE_SDK_BUILD)/gfx/backends/v9958/,gfx_console.rel gfx_console_draw.rel gfx_console_bar.rel gfx_console_assets.rel): user/sdk/con/terminal.h \
 	$(KOS_GFX_SRC)/backends/v9958/gfx_console.h
 # Their speed is that of the commands and the assembly they call.
-$(addprefix $(EXE_SDK_BUILD)/,$(addprefix gfx/backends/v9958/,gfx_console.rel gfx_console_draw.rel gfx_console_bar.rel gfx_console_assets.rel) con/session.rel): EXE_CFLAGS += --opt-code-size --max-allocs-per-node 20000
+$(addprefix $(EXE_SDK_BUILD)/,$(addprefix gfx/backends/v9958/,gfx_console.rel gfx_console_draw.rel gfx_console_bar.rel gfx_console_assets.rel) con/session.rel con/away.rel con/hold.rel): EXE_CFLAGS += --opt-code-size --max-allocs-per-node 20000
 
 $(addprefix $(EXE_SDK_BUILD)/,con_draw.rel con_launch.rel con_lifetime.rel console_proto.rel console_render.rel console_info.rel): user/sdk/con/terminal.h

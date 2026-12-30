@@ -40,7 +40,7 @@ include $(KOS_SDK_ROOT)/mk/kos.mk
 COLECO_TERM := $(foreach m,terminal session,libcon.lib($(m).rel)) $(foreach m,gfx_console gfx gfx_mode gfx_font v9958_gfx v9958_io gfx_cmd gfx_emit,libgfx.lib($(m).rel))
 
 $(eval $(call exe_program,colecogo,.,colecogo.c video.asm cart.c,\
-	STACK=512,STACK_TOP=0x6000,INCLUDES=$(KOS_SDK_ROOT)/include/kos,\
+	DISPLAY=full,STACK=512,STACK_TOP=0x6000,INCLUDES=$(KOS_SDK_ROOT)/include/kos,\
 	ZONES=exec=3+4/code,OVERLAYS=term@exec,DATASEGS=cart@exec,\
 	PLACE=cart.c=cart:colecogo.c=permanent))
 colecogo_PRIVATE += $(COLECO_TERM)

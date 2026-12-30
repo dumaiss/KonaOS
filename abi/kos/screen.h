@@ -32,7 +32,11 @@ struct kos_screen {
 	uint8_t smooth;    /* scrolling follows the beam */
 	struct kos_pid desktop;
 	struct kvideo_direct_info video;
+	uint8_t away;      /* a program needs the whole display */
 };
+
+/** Notifies KView after a change of away. It answers with place. */
+#define KOS_SCREEN_WAKE 0x80u
 
 #define KOS_SCREEN ((volatile struct kos_screen *)KOS_SCREEN_BASE)
 #define KOS_SCREEN_BAR  12u

@@ -26,14 +26,14 @@ static void clip_begin(void)
     clip_page=-1;
 }
 
-/** After another program had the screen: drop its last keys and wait until
- * the mouse is released. */
+/** After another program had the screen: drop its last keys, unless keys is
+ * zero, and wait until the mouse is released. */
 int settle(int keys, uint8_t *wait_up)
 {
     struct mouse_report last;
     uint8_t left=160;
     int rc;
-    while (left--) {
+    while (keys && left--) {
         rc=keyboard_getc(keys);
         if (rc==-KOS_EAGAIN) break;
         if (rc<0) return rc;

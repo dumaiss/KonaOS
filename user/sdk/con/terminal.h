@@ -31,6 +31,17 @@ int con_start(void);
 int con_finish(void);
 int con_offer(struct kos_invitation *inv);
 int con_resume(uint8_t ran);
+/** Keep the final display until the keys that end a pause. */
+void con_hold(uint8_t input);
+int con_drop(void);
+int con_fresh(void);
+/** The cursor has moved since the screen was empty. */
+uint8_t con_shown(void);
+/** Before con_offer: get the whole display if the program at path, or the one
+ * at base in a container, does not run below the bar. Return one if so. */
+int con_away(const char *path, uint32_t base);
+/** After con_resume: give it back. rc is the result of con_resume. */
+int con_back(int rc, uint8_t ran);
 void term_set_defaults(void);
 void term_write(const uint8_t *bytes, uint16_t length);
 void term_records(const uint8_t *bytes, uint16_t length);

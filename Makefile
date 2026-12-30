@@ -299,9 +299,14 @@ $(eval $(call exe_program,monitor,user/monitor,\
 # The shell: `/system/shell.exe`, the local recovery and serial root,
 # an ordinary SDK program with no far code.  STAGE=1 puts the packed
 # program where a system file's store consumes it, beside its monitor.
+# It waits for keys and files, so its size matters and its speed does not.
+# With these flags it fits without overlays. The rules take them now.
+EXE_CFLAGS_PLAIN := $(EXE_CFLAGS)
+EXE_CFLAGS += --opt-code-size --max-allocs-per-node 20000
 $(eval $(call exe_program,shell,user/shell,\
 	main.c parse.c path.c lookup.c builtin.c fscmd.c banner.c logo.c,\
 	STACK=512,STAGE=1,LIBS=app:kres,INCLUDES=user/sdk/include/kos))
+EXE_CFLAGS := $(EXE_CFLAGS_PLAIN)
 
 # The device-release outcome program: tests/test_device_release.py starts
 # it from the monitor or the shell with one mode tail.  It holds the card

@@ -117,7 +117,7 @@ A failed START publishes no identity. A later short read, EOF or I/O failure ret
 
 ## Segment and residency rules
 
-Header flags and reserved fields are zero. Segment kind 2 denotes DATA and kind 3 denotes CODE. Each segment id ascends from 1; kinds/zone use/link base agree. Segment image+BSS is at most `FFFFh` and a bound row also fits its zone. There are at most eight rows and at most 128 rounded segment pages in the container. Runtime free-page/object/view availability can impose tighter limits.
+Bit 0 of the header flags, `EXE_FLAG_TEXT`, says that the program never needs the whole display: it writes text through the SDK's console, or has windows on the desktop. The build sets it, the kernel only accepts it, and [the SDK's launchers](devices.md#programs-that-need-the-whole-display) read it. KonaOS before this flag refuses a program that has it. All other flags and the reserved fields are zero. Segment kind 2 denotes DATA and kind 3 denotes CODE. Each segment id ascends from 1; kinds/zone use/link base agree. Segment image+BSS is at most `FFFFh` and a bound row also fits its zone. There are at most eight rows and at most 128 rounded segment pages in the container. Runtime free-page/object/view availability can impose tighter limits.
 
 Permanent handlers and their call/data closure, veneer state and stack cannot be hidden by CODE activation. The loader copies metadata needed across a CODE selection to a stable stack or common state before the crossing.
 

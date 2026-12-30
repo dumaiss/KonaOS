@@ -31,6 +31,7 @@ import ihx  # noqa: E402  (parse_ihx, parse_map_symbols)
 
 MAGIC = b"KEX2"
 FLAGS_NONE = 0
+FLAG_TEXT = 1
 # The header's board field (formats/include/exe.h EXE_BOARD_*).
 BOARDS = {"zephyr80": 1}
 BOARD_NAMES = {value: name for name, value in BOARDS.items()}
@@ -97,7 +98,7 @@ CODE_BY_NAME = dict(RESULT_CODES)
 MANIFEST_KEYS = {
     "format", "name", "input", "map", "entry", "entry_offset",
     "image_size", "bss_size", "stack_size", "scratch", "segments",
-    "placement", "zones", "stack_top",
+    "placement", "zones", "stack_top", "text",
 }
 ZONE_MANIFEST_KEYS = {"id", "name", "first", "pages", "use"}
 # A Zephyr-80 row: a CODE or bound DATA segment names its linked area
@@ -346,7 +347,7 @@ def _validate_fields(fields, file_size):
         return "EXE_EXEC_ERR_FORMAT"
     if fields["abi_version"] != ABI_VERSION:
         return "EXE_EXEC_ERR_ABI"
-    if fields["flags"] != FLAGS_NONE:
+    if fields["flags"] & ~FLAG_TEXT:
         return "EXE_EXEC_ERR_FLAGS"
     if fields["board"] != BOARDS["zephyr80"]:
         return "EXE_EXEC_ERR_BOARD"
@@ -1458,6 +1459,7 @@ def pack(manifest_path, out_path, objdir=None, report_path=None):
         "entry_offset": manifest["entry_offset"], "stack_size": stack_size,
         "segment_table_offset": table, "file_size": cursor,
         "zones": zone_bytes(zones), "stack_top": stack_top,
+        "flags": FLAG_TEXT if manifest.get("text") else FLAGS_NONE,
     })
     output = bytearray(build_header(fields))
     output += image

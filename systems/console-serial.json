@@ -22,7 +22,6 @@
     "xmem_far.exe",
     "fs_selftest.exe",
     "fs_child.exe",
-    "far_data.exe",
     "known.bin"
   ],
   "cflags": [

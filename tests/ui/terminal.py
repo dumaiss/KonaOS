@@ -4,14 +4,20 @@ The program draws the text and the desktop the bar, so most checks compare
 the display after both have worked with one where only one had to."""
 from pathlib import Path
 import subprocess
+import sys
+import tempfile
 import unittest
 
 from tests.ui import widgets
 from tests.ui.clients import MS
 
-EDITOR = Path(__file__).resolve().parents[2] / "UserSoftware/KonaEdit"
+ROOT = Path(__file__).resolve().parents[2]
+EDITOR = ROOT / "UserSoftware/KonaEdit"
+SHEET = ROOT / "UserSoftware/SC2"
+PICTURE = ROOT / "UserSoftware/GfxDemo"
 SHELL, CUP, MENU, QUIT, SMOOTH = (40, 52), (20, 5), (60, 5), (60, 17), (60, 27)
 PLACE = 0x1FE000 + 0xF40
+AWAY = 32
 LINE = 166667 / 262
 INK, PAPER = 3, 5
 
@@ -20,7 +26,8 @@ class Terminal(widgets.Widgets):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        subprocess.run(["make", "-C", str(EDITOR)], check=True, stdout=subprocess.DEVNULL)
+        for program in (EDITOR, SHEET, PICTURE):
+            subprocess.run(["make", "-C", str(program)], check=True, stdout=subprocess.DEVNULL)
 
     def setUp(self):
         self.d = widgets.NewDesktop()
@@ -199,6 +206,198 @@ class Terminal(widgets.Widgets):
         for i in range(12):
             self.gesture((100 + 20 * i, 60 + 9 * i))
             self.assertEqual(self.sprite(0), (100 + 20 * i, 60 + 9 * i))
+
+    # --- programs from the prompt
+    def add(self, name, path, text=None):
+        """Put a program on the card, with another mark if text is given."""
+        exe = bytearray((ROOT / path).read_bytes())
+        if text is not None:
+            exe[6] = text
+        self.z.hid.fs2_add(name, bytes(exe))
+
+    def start(self, command, full):
+        self.z.hid.hid_queue.extend(command + b"\r")
+        if full:
+            self.until(lambda: self.place(AWAY) and not self.place(2), 3000)
+        self.until(lambda: not self.z.hid.hid_queue, 9000)
+        self.run_ms(1500)
+        self.settle()
+        self.assertEqual((self.place(2), self.place(AWAY)), (0, 1) if full else (1, 0))
+
+    def key(self, keys=b" "):
+        """The key that ends a program on the whole display."""
+        self.z.hid.hid_queue.extend(keys)
+        self.until(lambda: self.place(2), 3000)
+        self.run_ms(500)
+        self.settle()
+
+    def alive(self):
+        """Pointer, menus and scrolling work."""
+        clean = self.display()
+        self.gesture(CUP)
+        self.assertEqual(self.sprite(0), CUP)
+        self.assertNotEqual(self.display(), clean)
+        self.e(b"\x1b", ready="desk_poll")
+        self.run_ms(200)
+        self.assertEqual(self.display(), clean)
+        self.type(b"help\r" * 5)
+        self.assertEqual(self.display()[:12 * 256], self.bar)
+
+    def test_full_display_and_back(self):
+        self.bar = self.display()[:12 * 256]
+        self.run_ms(1500)
+        self.type(b"/fs/absent.exe\r")
+        # Pictures.
+        self.add("PICTURE.EXE", "UserSoftware/GfxDemo/build/user/gfxdemo.exe")
+        self.start(b"/fs/picture.exe", True)
+        self.key()
+        empty = self.display()
+        self.assertEqual(empty[20 * 256:], bytes([PAPER * 17]) * 256 * 192)
+        self.alive()
+        # Without the mark, as from an older SDK. It leaves text to read.
+        self.add("OLD.EXE", "build/sys/user/hello.exe", 0)
+        self.start(b"/fs/old.exe", True)
+        self.run_ms(1000)
+        self.assertEqual(self.place(2), 0)
+        self.key()
+        self.assertEqual(self.display(), empty)
+        self.add("HELLO.EXE", "build/sys/user/hello.exe")
+        self.start(b"/fs/hello.exe", False)
+        self.start(b"exclusive /fs/hello.exe", True)
+        self.key()
+        self.alive()
+        self.type(b"exit\r")
+        self.back()
+
+    def test_containers(self):
+        """The mark of the program inside counts."""
+        exe = (ROOT / "build/sys/user/hello.exe").read_bytes()
+        with tempfile.TemporaryDirectory() as folder:
+            for name, mark in (("NEW", 1), ("OLD", 0)):
+                source, app = Path(folder) / "HELLO.EXE", Path(folder) / "HELLO.APP"
+                source.write_bytes(exe[:6] + bytes([mark]) + exe[7:])
+                subprocess.run([sys.executable, str(ROOT / "tools/apppack.py"), str(source), str(app),
+                                "--name", "Hello", "--version", "1.0", "--author", "KonaOS",
+                                "--description", "Test", "--kres", str(ROOT / "build/sys/host/kres"),
+                                "--icons", str(ROOT / "user/sdk/examples/app/icon.txt")],
+                               check=True, stdout=subprocess.DEVNULL)
+                self.z.hid.fs2_add(name + ".APP", app.read_bytes())
+        self.type(b"echo one\r")
+        self.start(b"/fs/new.app", False)
+        self.start(b"/fs/old.app", True)
+        self.key()
+        self.start(b"/fs/new.app", False)
+        self.type(b"exit\r")
+        self.back()
+
+    def test_a_program_of_the_desktop(self):
+        """It says so and the text stays."""
+        self.type(b"echo one\r")
+        above = self.display()[12 * 256:44 * 256]
+        self.start(b"/system/files.exe", False)
+        self.assertEqual(self.display()[12 * 256:44 * 256], above)
+        self.type(b"exit\r")
+        self.back()
+
+    def test_programs_that_cannot_start(self):
+        self.z.hid.fs2_add("TEXT.EXE", b"no program" * 9)
+        self.z.hid.fs2_add("SHORT.EXE", b"KEX2")
+        self.add("BAD.EXE", "build/sys/user/hello.exe", 0)
+        exe = bytearray((ROOT / "build/sys/user/hello.exe").read_bytes())
+        exe[6], exe[7] = 0, 9
+        self.z.hid.fs2_add("BOARD.EXE", bytes(exe))
+        self.type(b"echo one\r")
+        above = self.display()[12 * 256:44 * 256]
+        for name in (b"absent", b"text", b"short"):
+            self.type(b"/fs/" + name + b".exe\r")
+            self.assertEqual(self.display()[12 * 256:44 * 256], above, name)
+        self.type(b"/fs/board.exe\r")
+        self.until(lambda: self.place(2), 3000)
+        self.settle()
+        self.assertNotEqual(self.display()[12 * 256:20 * 256], above[:8 * 256])
+        self.type(b"exit\r")
+        self.back()
+
+    def test_a_shell_in_the_shell(self):
+        self.bar = self.display()[:12 * 256]
+        self.add("OLD.EXE", "build/sys/user/hello.exe", 0)
+        self.start(b"/system/shell.exe", False)
+        self.start(b"/fs/old.exe", True)
+        # The one on the whole display starts others there.
+        self.key()
+        self.alive()
+        self.type(b"exit\r")
+        self.start(b"/fs/old.exe", True)
+        self.key()
+        self.alive()
+        self.start(b"exclusive /system/shell.exe", True)
+        for command in (b"/fs/old.exe\r", b"exit\r"):
+            self.z.hid.hid_queue.extend(command)
+            self.run_ms(3000)
+            self.assertEqual(self.place(2), 0)
+        self.key()
+        self.alive()
+        self.type(b"exit\r")
+        self.back()
+
+    def test_desktop_works_beside_a_busy_program(self):
+        """It never waits. Quit ends it with the shell."""
+        self.add("BUSY.EXE", "build/sys/user/spin.exe", 1)
+        self.start(b"/fs/busy.exe 0", False)
+        for i in range(8):
+            at = (100 + 30 * i, 60 + 9 * i)
+            self.gesture(at)
+            self.assertEqual(self.sprite(0), at)
+        clean = self.display()
+        self.gesture(CUP)
+        self.assertNotEqual(self.display(), clean)
+        self.gesture((300, 150))
+        self.assertEqual(self.display(), clean)
+        self.gesture(MENU, QUIT)
+        self.back()
+
+    def test_a_menu_at_the_same_moment(self):
+        """KView steps away only after its menu has gone."""
+        self.add("OLD.EXE", "build/sys/user/hello.exe", 0)
+        self.gesture((300, 150))
+        menus = 0
+        for ms in range(0, 28, 4):
+            self.type(b"/fs/old.exe")
+            self.gesture((CUP[0], CUP[1] + 40))
+            self.z.hid.mouse_event(0, 0, -40)
+            self.d.y -= 40
+            self.run_ms(80)
+            self.z.hid.mouse_event(1, 0, 0)
+            self.run_ms(ms)
+            self.z.hid.hid_queue.extend(b"\r")
+            self.run_ms(80)
+            self.z.hid.mouse_event(0, 0, 0)
+            self.run_ms(500)
+            if self.place(3):
+                menus += 1
+                self.run_ms(1000)
+                self.assertEqual(self.place(2), 1)
+                self.z.hid.hid_queue.extend(b"\x1b")
+            self.until(lambda: self.place(AWAY) and not self.place(2), 3000)
+            self.run_ms(1500)
+            self.settle()
+            self.key()
+        print("menu first:", menus, "of 7")
+        self.assertGreater(menus, 0)
+        self.type(b"exit\r")
+        self.back()
+
+    def test_worksheet(self):
+        """A program that fills all rows."""
+        self.add("SC2KOS.EXE", "UserSoftware/SC2/build/user/sc2kos.exe")
+        bar = self.display()[:12 * 256]
+        self.start(b"/fs/sc2kos.exe", False)
+        title = self.display()[12 * 256:20 * 256]
+        for key in (b"\x1b[B", b"\x1b[B" * 20, b"12\r", b"?", b" ", b"/", b"b"):
+            self.type(key)
+            self.assertEqual(self.display()[:12 * 256], bar, key)
+            self.assertEqual(self.place(4), 16, key)
+        self.assertEqual(self.display()[12 * 256:12 * 256 + 60], title[:60])
 
     # --- the end
     def back(self):

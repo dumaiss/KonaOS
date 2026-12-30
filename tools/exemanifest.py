@@ -30,7 +30,7 @@ Usage:
     exemanifest.py MAP OUT --name NAME [--entry SYM] [--stack N]
                    [--scratch SYM:SIZE] [--input FILE] [--segments FILE]
                    [--placement FILE] [--zones SPEC] [--stack-top N]
-                   [--blobs FILE:FILE]
+                   [--blobs FILE:FILE] [--text]
 
 Reads the map, writes the manifest.  Exit 1 on a geometry error.
 """
@@ -58,7 +58,7 @@ class ManifestError(Exception):
 
 def build_manifest(map_path, name, entry, stack_size, scratch, input_name=None,
                    segments_path=None, placement_path=None, zones=None,
-                   stack_top=STACK_TOP, blobs=None):
+                   stack_top=STACK_TOP, blobs=None, text_only=False):
     """Derive an exe-v2 manifest dictionary from linked geometry and placement.
 
     Args:
@@ -73,6 +73,8 @@ def build_manifest(map_path, name, entry, stack_size, scratch, input_name=None,
         zones: Optional ZONES declaration text, ignored when placement supplies zones.
         stack_top: Exclusive logical stack top, default E000h; None suppresses this check/key.
         blobs: Optional colon-separated file paths appended as unbound DATA rows.
+        text_only: Set `text` if the map shows the SDK's terminal or its
+            link to the desktop: such a program never needs the whole display.
     Returns:
         dict: New manifest; nested placement/list rows may share parsed JSON values.
     Raises:
@@ -135,6 +137,8 @@ def build_manifest(map_path, name, entry, stack_size, scratch, input_name=None,
     }
     if stack_top is not None:
         manifest["stack_top"] = stack_top
+    if text_only and ("_screen_share" in symbols or "_kv_connect" in symbols):
+        manifest["text"] = True
     if scratch is not None:
         if ":" not in scratch:
             raise ManifestError("scratch must be SYMBOL:SIZE")
@@ -235,12 +239,14 @@ def main(argv):
     parser.add_argument("--stack-top", default=STACK_TOP,
                         type=lambda text: int(text, 0))
     parser.add_argument("--blobs", default=None)
+    parser.add_argument("--text", action="store_true")
     args = parser.parse_args(argv)
     try:
         manifest = build_manifest(args.map, args.name, args.entry,
                                   args.stack, args.scratch, args.input,
                                   args.segments, args.placement,
-                                  args.zones, args.stack_top, args.blobs)
+                                  args.zones, args.stack_top, args.blobs,
+                                  args.text)
     except (ManifestError, OSError, ValueError) as exc:
         print("exemanifest: %s" % exc, file=sys.stderr)
         return 1

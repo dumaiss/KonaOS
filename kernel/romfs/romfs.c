@@ -51,7 +51,7 @@ static uint32_t romfs_le32(const uint8_t *p)
 /**
  * Split logical recovery-stream offset into physical 8-KiB page and
  * within-page offset using subtraction. Return EIO outside configured ROM
- * pages; write nonnull outputs only on success. No actual DAT change.
+ * pages of the running image; write nonnull outputs only on success. No actual DAT change.
  */
 static int romfs_window(uint32_t logical, uint8_t *page, uint16_t *offset)
 {
@@ -64,7 +64,7 @@ static int romfs_window(uint32_t logical, uint8_t *page, uint16_t *offset)
 	if (window >= KOS_ROMFS_PAGE_COUNT) {
 		return -KOS_EIO;
 	}
-	*page = (uint8_t)(KOS_ROMFS_FIRST_PAGE + window);
+	*page = (uint8_t)(kos_image_first + KOS_ROMFS_FIRST_PAGE + window);
 	*offset = (uint16_t)logical;
 	return 0;
 }

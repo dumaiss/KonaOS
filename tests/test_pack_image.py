@@ -95,7 +95,7 @@ class MinimalImageCase:
                       "vectors": [0xFDFF, 2, "common", "const"]},
             "rom_load": {name: {"slots": [slot], "pages": [page]}
                          for name, slot, page in (("reset", 0, 0), ("core", 1, 1),
-                                                  ("policy", 3, 0x2C), ("manager", 3, 0x2E),
+                                                  ("policy", 3, 0x08), ("manager", 3, 0x0A),
                                                   ("common", 7, 7))},
         }
 
@@ -120,13 +120,13 @@ class TestSyntheticPacking(unittest.TestCase):
     def test_fill_bytes(self):
         image = self.case.pack()
         for addr in (0x33, 0x100, 0x5D00, 0x8000, 0xC000, 0xFF00, 0xFFFF,
-                     0x10010, 0x57FFF, 0x58001, 0x7FFFF):
+                     0x10001, 0x2DFFF, 0x2E010, 0x7FFFF):
             self.assertEqual(image[addr], 0xFF, hex(addr))
 
     def test_overlaid_groups_have_distinct_physical_pages(self):
         image = self.case.pack()
-        self.assertEqual(image[0x58000], 0x42)
-        self.assertEqual(image[0x5C000], 0x43)
+        self.assertEqual(image[0x10000], 0x42)
+        self.assertEqual(image[0x14000], 0x43)
         self.assertEqual(image[0x16000], 0xFF)
 
     def test_map_symbols_parsed(self):
@@ -160,21 +160,20 @@ class TestRecoveryPlacement(unittest.TestCase):
         return b'KRFS' + bytes((i * 7 + 3) & 255 for i in range(size - 4))
 
     def test_stream_is_placed_across_windows(self):
-        stream = self.make_stream(0x48000)
+        stream = self.make_stream(0x4A000)
         image = MinimalImageCase().pack(stream)
-        self.assertEqual(image[0x10000:0x58000], stream)
-        for page in range(8, 0x2C):
-            offset = (page - 8) * 0x2000
+        self.assertEqual(image[0x2E000:0x78000], stream)
+        for page in range(0x17, 0x3C):
+            offset = (page - 0x17) * 0x2000
             self.assertEqual(image[page * 0x2000:(page + 1) * 0x2000],
                              stream[offset:offset + 0x2000])
-        tail = bytearray(b"\xFF" * 0x28000)
-        tail[0], tail[0x4000] = 0x42, 0x43
-        self.assertEqual(image[0x58000:], tail)
+        self.assertEqual(image[0x78000:], b"\xFF" * 0x8000)
 
     def test_boot_pages_are_independent_of_the_recovery_stream(self):
         case = MinimalImageCase()
-        self.assertEqual(case.pack()[:0x10000],
-                         case.pack(self.make_stream(0x3000))[:0x10000])
+        # Only the header differs: it counts and checks the whole image.
+        self.assertEqual(case.pack()[0x100:0x2E000],
+                         case.pack(self.make_stream(0x3000))[0x100:0x2E000])
 
     def test_empty_or_short_stream_rejected(self):
         for stream, error in ((b'', 'empty'), (b'KRFS', 'shorter')):
@@ -183,7 +182,7 @@ class TestRecoveryPlacement(unittest.TestCase):
 
     def test_capacity_excess_rejected(self):
         with self.assertRaisesRegex(ihx.LayoutError, 'capacity'):
-            MinimalImageCase().pack(self.make_stream(0x48001))
+            MinimalImageCase().pack(self.make_stream(0x4A001))
 
 
 class TestOutOfRegionContent(unittest.TestCase):
@@ -212,8 +211,8 @@ class TestCheckedPacking(unittest.TestCase):
 
     def test_declared_physical_backing_preserves_recovery(self):
         image = self.pack()
-        self.assertEqual((image[0x58000], image[0x5C000]), (0x42, 0x43))
-        self.assertEqual(image[0x10000:0x10010], self.case.store)
+        self.assertEqual((image[0x10000], image[0x14000]), (0x42, 0x43))
+        self.assertEqual(image[0x2E000:0x2E010], self.case.store)
 
     def test_no_placement_cannot_pack(self):
         with self.assertRaisesRegex(ihx.LayoutError, "complete checked placement"):
@@ -230,7 +229,7 @@ class TestCheckedPacking(unittest.TestCase):
             self.pack()
 
     def test_recovery_or_alias_backing_refused(self):
-        for page in (0x2B, 0x2E):
+        for page in (0x3B, 0x0A):
             with self.subTest(page=page), self.assertRaisesRegex(ihx.LayoutError, "overlapping or unavailable"):
                 self.case.placement["rom_load"]["policy"]["pages"] = [page]
                 self.pack()
@@ -241,14 +240,20 @@ def read_checked_placement():
 
 
 class TestRealArtifacts(unittest.TestCase):
+    def label(self):
+        """The commit in the built header; it changes from build to build."""
+        header = (BUILD / 'konaos.bin').read_bytes()[pack_image.HEADER:pack_image.HEADER_END]
+        return header[14:30].rstrip(b"\0").decode("ascii")
+
     def test_artifacts_exist_and_match(self):
         image, facts = pack_image.pack((BUILD / 'konaos.ihx').read_text(),
             (BUILD / 'konaos.map').read_text(), (BUILD / 'sys/recovery.romfs').read_bytes(), MEMORY,
-            placement=read_checked_placement())
+            placement=read_checked_placement(), label=self.label())
         self.assertEqual(image, (BUILD / 'konaos.bin').read_bytes())
+        self.assertEqual(image[:facts['pages'] * 0x2000], (BUILD / 'konaos.img').read_bytes())
         self.assertEqual(len(image), 0x80000)
-        self.assertEqual(facts['romfs_first_page'], 8)
-        self.assertEqual(facts['romfs_capacity'], 0x48000)
+        self.assertEqual(facts['romfs_first_page'], 0x17)
+        self.assertEqual(facts['romfs_capacity'], 0x4A000)
 
     def test_real_image_regions(self):
         image = (BUILD / 'konaos.bin').read_bytes()
@@ -261,6 +266,7 @@ class TestRealArtifacts(unittest.TestCase):
         expected = bytearray(b'\xff' * geometry['KOS_ROM_IMAGE_SIZE'])
         for address, value in owned.items():
             expected[address] = value
+        pack_image.write_header(expected, image[pack_image.HEADER + 7], self.label())
         self.assertEqual(image, expected)
         self.assertEqual(image[0], 0xF3)
 

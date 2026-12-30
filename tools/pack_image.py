@@ -5,6 +5,7 @@ Each linked byte belongs to a checked contribution with explicit ROM backing.
 The image is 512 KiB. Unwritten bytes remain FFh.
 """
 
+import binascii
 import json
 import re
 import sys
@@ -20,6 +21,18 @@ FILL = 0xFF
 
 # ROMFS recovery-store geometry (defaults; overridden from memory.inc).
 ROMFS_HEADER_SIZE = 16  # tools/romfspack.py owns full content validation
+# The image header (memory.inc, docs/boot.md): 32 bytes at 00E0h of the
+# first page. The checksum of the first 256 bytes comes out as zero, that of
+# the rest is a field.
+HEADER = 0x00E0
+HEADER_END = 0x0100
+HEADER_MAGIC = b"KonaOS"
+HEADER_FORMAT = 1
+HEADER_LABEL_SIZE = 16
+MAX_IMAGE_PAGES = 60
+IOC_LEVEL = 77  # IOC_HID_SERVICE_LEVEL, drivers/include/ioc_protocol.h
+KONAOS_VERSION = (1, 0, 0)  # user/shell/banner.c
+
 DRIVER_GENERATION_SIZE = 32  # Private KDRV trailer in formats/include/mod.h
 
 COMMON_BASE = 0xE000
@@ -287,6 +300,31 @@ def placed_rom_bytes(mem, placement, geometry):
     return result
 
 
+def crc16(data, crc=0xFFFF):
+    """CRC-16/CCITT: polynomial 1021h, unreflected, start FFFFh."""
+    return binascii.crc_hqx(bytes(data), crc)
+
+
+def write_header(image, pages, label=""):
+    """Describe the image of `pages` pages in its first page, in place.
+
+    Raises LayoutError when linked bytes occupy the header, the label is too
+    long, or the image does not fit between the boot loader and the settings.
+    """
+    if any(byte != FILL for byte in image[HEADER:HEADER_END]):
+        raise LayoutError("linked bytes occupy the image header")
+    text = label.encode("ascii")
+    if len(text) > HEADER_LABEL_SIZE:
+        raise LayoutError("the image label is longer than %d bytes" % HEADER_LABEL_SIZE)
+    if not 0 < pages <= MAX_IMAGE_PAGES:
+        raise LayoutError("the image has %d pages, more than %d" % (pages, MAX_IMAGE_PAGES))
+    crc = crc16(image[HEADER_END:pages * SYSTEM_PAGE])
+    image[HEADER:HEADER_END - 2] = (
+        HEADER_MAGIC + bytes((HEADER_FORMAT, pages)) + crc.to_bytes(2, "little") +
+        bytes(KONAOS_VERSION) + bytes((IOC_LEVEL,)) + text.ljust(HEADER_LABEL_SIZE, b"\0"))
+    image[HEADER_END - 2:HEADER_END] = crc16(image[:HEADER_END - 2]).to_bytes(2, "big")
+
+
 def driver_link_generation(artifacts):
     """Identify the exact checked executable and map, independent of filenames."""
     digests = []
@@ -340,7 +378,7 @@ def check_driver_store(romfs, placement, memory_inc, *, test_omit_sio=False):
 
 
 def pack(ihx_text, map_text, romfs, memory_inc, *, placement=None,
-         test_omit_sio=False):
+         test_omit_sio=False, label=""):
     """Build a physical ROM from a checked link and a recovery store.
 
     The placement receipt must identify both linked inputs. The vectors,
@@ -353,6 +391,7 @@ def pack(ihx_text, map_text, romfs, memory_inc, *, placement=None,
     1. Authenticate the placement and validate the selected store and vectors.
     2. Apply checked physical backing for every emitted byte.
     3. Validate and append the recovery store in its own ROM extent.
+    4. Write the image header. The image ends with the last page of the store.
     """
     # Phase 1: Authenticate the link and check the reset/syscall/IRQ vectors.
     lay = layout(memory_inc)
@@ -379,7 +418,8 @@ def pack(ihx_text, map_text, romfs, memory_inc, *, placement=None,
 
     # Phase 2: Place linked bytes in their assigned physical pages.
     image = bytearray(b"\xFF" * lay["KOS_ROM_IMAGE_SIZE"])
-    for address, value in placed_rom_bytes(mem, placement, lay).items():
+    placed = placed_rom_bytes(mem, placement, lay)
+    for address, value in placed.items():
         image[address] = value
 
     # Phase 3: Bound and copy the recovery extent.
@@ -398,8 +438,14 @@ def pack(ihx_text, map_text, romfs, memory_inc, *, placement=None,
         raise LayoutError("recovery store is %d bytes, capacity %d"
                           % (len(romfs), capacity))
     image[first:first + len(romfs)] = romfs
+    # Phase 4: The header covers everything that a loader has to copy.
+    pages = lay["KOS_ROMFS_FIRST_PAGE"] + (len(romfs) + SYSTEM_PAGE - 1) // SYSTEM_PAGE
+    if any(address >= pages * SYSTEM_PAGE for address in placed):
+        raise LayoutError("linked bytes lie behind the recovery store")
+    write_header(image, pages, label)
     return bytes(image), {
         "image_bytes": len(mem),
+        "pages": pages,
         "romfs_bytes": len(romfs),
         "romfs_first_page": lay["KOS_ROMFS_FIRST_PAGE"],
         "romfs_last_page": lay["KOS_ROMFS_FIRST_PAGE"] +
@@ -415,8 +461,14 @@ def pack(ihx_text, map_text, romfs, memory_inc, *, placement=None,
 # a new BIN with old/missing ledger. Writes are neither atomic nor rolled back.
 def pack_cli(argv):
     """pack_image.py <ihx> <map> <recovery.romfs> <out.bin>
-    <memory.inc> <checked-placement.json> [--test-omit-sio]"""
+    <memory.inc> <checked-placement.json> [--test-omit-sio] [--label TEXT]
+
+    Writes the 512 KiB <out.bin> and beside it <out.img>, the pages of the
+    image alone, which the boot loader receives and places."""
     # Phase 1: Admit positional paths, then prepare full image and ledger before writes.
+    label = ""
+    if len(argv) > 2 and argv[-2] == "--label":
+        label, argv = argv[-1], argv[:-2]
     test_omit_sio = len(argv) == 7 and argv[6] == "--test-omit-sio"
     if len(argv) != 6 and not test_omit_sio:
         print(pack_cli.__doc__, file=sys.stderr)
@@ -428,18 +480,20 @@ def pack_cli(argv):
         map_text = map_file.read_text()
         image, facts = pack(Path(ihx_path).read_text(), map_text, Path(romfs_path).read_bytes(),
                             memory_inc, placement=placement,
-                            test_omit_sio=test_omit_sio)
+                            test_omit_sio=test_omit_sio, label=label)
         ledger = common_symbol_ledger(map_text, object_directory=map_file.parent)
     except LayoutError as exc:
         print("pack_image.py: layout error: %s" % exc, file=sys.stderr)
         return 1
     # Phase 2: Publish BIN before ledger; later failure does not roll BIN back.
     Path(out_path).write_bytes(image)
+    Path(out_path).with_suffix(".img").write_bytes(image[:facts["pages"] * SYSTEM_PAGE])
     Path(out_path).with_suffix(".common.json").write_text(
         json.dumps(ledger, indent=2) + "\n")
     # Phase 3: Report accepted byte/hash/placement facts after both writes.
     print("pack_image.py: %d bytes, sha256 %s"
           % (len(image), hashlib.sha256(image).hexdigest()))
+    print("pack_image.py: image of %d pages, at most %d" % (facts["pages"], MAX_IMAGE_PAGES))
     if test_omit_sio:
         print("pack_image.py: intentional boot refusal fixture, sio.mod omitted")
     print("pack_image.py: romfs %d bytes in ROM pages %02Xh-%02Xh "

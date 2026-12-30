@@ -24,7 +24,7 @@
 uint8_t rom_access_staging[ROMFS_STAGING_SIZE];
 
 /**
- * Copy borrowed nonnull req from one configured recovery ROM page to
+ * Copy borrowed nonnull req from one recovery page, counted from the start of the image, to
  * serialized rom_access_staging. Require 1..ROMFS_STAGING_SIZE bytes wholly
  * inside the selected 8 KiB page. Return positive KOS_EINVAL on refusal and
  * zero on success. The raw copy leaves the requested ROM page selected in
@@ -44,7 +44,7 @@ uint8_t rom_access_copy(const struct rom_access_req *req)
 		return (uint8_t)KOS_EINVAL;
 	}
 	copy.flags = KOS_PAGE_COPY_DST_DIRECT;
-	copy.src_page = req->page;
+	copy.src_page = (uint8_t)(kos_image_first + req->page);
 	copy.dst_page = 0u;
 	copy.src = req->offset;
 	copy.dst = (uint16_t)rom_access_staging;

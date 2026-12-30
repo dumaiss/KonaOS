@@ -6,7 +6,7 @@ ROMFS is the immutable recovery/boot container. [romfs.h](../formats/include/rom
 
 ## Addressing the ROM stream
 
-The ROM image reserves physical pages `08h–2Bh` for a logical stream up to 288 KiB. Offsets are relative to the stream, not CPU logical addresses. Runtime reads map ROM source pages through fixed nucleus copy windows; [memory](memory.md) owns DAT geometry.
+The image keeps its pages `17h–3Bh` for a logical stream up to 296 KiB. Image pages count from the first page of the image, see [where the image starts](boot.md#where-the-image-starts). Offsets are relative to the stream, not CPU logical addresses. Runtime reads map ROM source pages through fixed nucleus copy windows; [memory](memory.md) owns DAT geometry.
 
 ## Building and consuming the store
 
@@ -63,11 +63,11 @@ Media values are 1 for MOD, 2 for EXE and 3 for DATA. A name uses 1–23 printab
 
 ## Offset translation
 
-A stream offset resolves to `page = 08h + offset/2000h`, within-page offset `offset & 1FFFh`. There are 36 capacity pages; the actual payload can end earlier. A singleton 128-byte nucleus staging array serves metadata/diagnostics. File reads can copy directly into destination page lists rather than staging the payload.
+A stream offset resolves to `page = 17h + offset/2000h`, within-page offset `offset & 1FFFh`. There are 37 capacity pages; the actual payload can end earlier. A singleton 128-byte nucleus staging array serves metadata/diagnostics. File reads can copy directly into destination page lists rather than staging the payload.
 
 ### Checking an extent by hand
 
-With two entries, the directory is 72 bytes and the first payload can start at stream offset 88. A payload that begins at 1FF0h crosses from physical ROM page 08h to 09h after its first sixteen bytes. Read those sixteen, advance the destination, then resume at offset zero of the next ROM page. Check file-relative offset and remaining length before translating to a page. An extent reaching past the declared image size or starting inside the directory must be refused.
+With two entries, the directory is 72 bytes and the first payload can start at stream offset 88. A payload that begins at 1FF0h crosses from image page 17h to 18h after its first sixteen bytes. Read those sixteen, advance the destination, then resume at offset zero of the next ROM page. Check file-relative offset and remaining length before translating to a page. An extent reaching past the declared image size or starting inside the directory must be refused.
 
 ## Validation and reads
 
@@ -85,7 +85,7 @@ Corrupt metadata keeps ready state clear and prevents normal boot. Lower read er
 
 ## ROM capacity
 
-Recovery capacity is `36 * 8192 = 294912` bytes. Image size remains 512 KiB. Metadata staging is 128 bytes; the lower stream API has bounded target count/address representation. These limits do not imply every recovery byte is occupied or every API accepts a 288 KiB transfer.
+Recovery capacity is `37 * 8192 = 303104` bytes. Image size remains 512 KiB. Metadata staging is 128 bytes; the lower stream API has bounded target count/address representation. These limits do not imply every recovery byte is occupied or every API accepts a 288 KiB transfer.
 
 ## Implementation locator
 

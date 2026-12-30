@@ -41,6 +41,7 @@ KOS_DAT_PAGE_SIZE       = 0x2000
 KOS_DAT_PAGE_MASK       = 0xFF
 KOS_DAT_ROM_FIRST       = 0x00	; 00h-3Fh: the 512 KiB ROM
 KOS_DAT_ROM_PAGES       = 0x40
+KOS_DAT_ABSENT          = 0x3F	; under a program page without memory (hardware.h)
 KOS_DAT_PMA_FIRST       = 0x40	; 40h-7Fh: absent physical memory
 KOS_DAT_PMA_PAGES       = 0x40
 KOS_DAT_SRAM_FIRST      = 0x80	; 80h-FFh: the 1 MiB SRAM

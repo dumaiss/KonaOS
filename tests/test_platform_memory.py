@@ -79,7 +79,7 @@ class TestPlatformMemoryDeclarations(unittest.TestCase):
                           memory["KOS_ROMFS_FIRST_PAGE"],
                           memory["KOS_ROMFS_PAGE_COUNT"],
                           memory["KOS_ROMFS_CAPACITY"]),
-                         (0x80000, 8, 8, 36, 0x48000))
+                         (0x80000, 8, 0x17, 37, 0x4A000))
 
     def test_declared_nucleus_and_code_backing_are_disjoint(self):
         memory, _ = constants(PAIRS[1])

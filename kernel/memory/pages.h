@@ -53,6 +53,14 @@ extern uint8_t kos_page_free;
 void kos_pages_init(const uint8_t *nucleus);
 
 /**
+ * The first physical page of the running image and its number of pages, set
+ * by boot/start.asm before C runs. Image page numbers count from the first:
+ * the image runs from any flash page, or from SRAM.
+ */
+extern uint8_t kos_image_first;
+extern uint8_t kos_image_pages;
+
+/**
  * Allocate count>0 pages lowest-free-first for pid, writing count bytes to
  * borrowed pages. Returns 0, -KOS_EINVAL for zero count or encoded
  * owner>NUCLEUS, -KOS_ENOSPC for capacity; checked errors leave state/output

@@ -34,15 +34,29 @@
 #define KOS_NUCLEUS_FIRST_PAGE      0x81u
 #define KOS_COMMON_PAGE             0xFFu
 
-/* Startup and fixed backing occupy ROM pages 00h–07h. The recovery
- * store follows, with additional linked backing beyond it. */
+/* Image pages, counted from the first page of the image, wherever that is
+ * (kos_image_first): 00h-07h startup and fixed backing, 08h-16h the movable
+ * groups and drivers, then the recovery store. */
 #define KOS_ROM_IMAGE_SIZE          0x80000u
 #define KOS_ROM_IMAGE_PAGES         0x08u
-#define KOS_ROMFS_FIRST_PAGE        0x08u
-#define KOS_ROMFS_PAGE_COUNT        36u
+#define KOS_ROMFS_FIRST_PAGE        0x17u
+#define KOS_ROMFS_PAGE_COUNT        37u
 #define KOS_ROMFS_WINDOW_SIZE       0x2000u
-#define KOS_ROMFS_CAPACITY          0x48000u
+#define KOS_ROMFS_CAPACITY          0x4A000u
 #define KOS_ROMFS_STAGING_SIZE      128u
+
+/* The image header in the first page, written by tools/pack_image.py and
+ * read by the boot loader (docs/boot.md). Offsets from KOS_IMAGE_HEADER. */
+#define KOS_IMAGE_HEADER            0x00E0u
+#define KOS_IMAGE_HEADER_SIZE       0x20u
+#define KOS_IMAGE_FORMAT            6u
+#define KOS_IMAGE_PAGES             7u
+#define KOS_IMAGE_CRC               8u
+#define KOS_IMAGE_VERSION           10u
+#define KOS_IMAGE_IOC_LEVEL         13u
+#define KOS_IMAGE_LABEL             14u
+#define KOS_IMAGE_CHECK             30u
+#define KOS_IMAGE_MAX_PAGES         60u
 
 /* SRAM page pairs for the boot-installed CODE groups in entries 3–4. */
 #define KOS_VFS_FIRST_PAGE          0x83u

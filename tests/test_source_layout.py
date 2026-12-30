@@ -1319,6 +1319,7 @@ class TestConstantParity(unittest.TestCase):
 # cannot call the nucleus).  The board headers only define the port.
 LATCH_WRITERS = (
     "kernel/memory/map_ops.inc",
+    "boot/loader.asm",          # no part of KonaOS: it runs before it
 )
 LATCH_PORT_DEFINITIONS = (
     "platform/zephyr80/public/hardware.h",

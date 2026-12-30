@@ -53,27 +53,60 @@ These vectors provide the bridge between the initial machine setup and later pro
 
 ## ROM layout
 
-All page numbers in this table are physical 8 KiB page numbers in the 512 KiB ROM, not DAT entries or logical addresses.
+All page numbers in this table count 8 KiB pages from the first page of the image. They are physical flash pages only when the image starts at flash page 0.
 
-| Physical ROM pages | Contents |
+| Image pages | Contents |
 |---|---|
-| `00h` | Stackless reset/bootstrap |
+| `00h` | Stackless reset/bootstrap, [image header](#image-header) at `00E0h` |
 | `01h–02h` | Fixed nucleus |
 | `03h–06h` | Movable service and diagnostic CODE and data |
 | `07h` | Common image |
-| `08h–2Bh` | Recovery capacity: 36 pages / 288 KiB |
-| `2Ch–2Fh` | Loader, object manager and pre-service boot CODE |
-| `30h–3Bh` | Driver CODE, canonical DATA, font and cache boot backing |
-| `3Ch–3Fh` | Remaining ROM capacity |
+| `08h–0Bh` | Loader, object manager and pre-service boot CODE |
+| `0Ch–16h` | Driver CODE, canonical DATA, font and cache boot backing |
+| `17h–3Bh` | Recovery capacity: 37 pages / 296 KiB |
 
-The file is 512 KiB, with unused bytes filled with `FFh`. The recovery store has a **fixed reserved area** at physical pages `08h–2Bh`; its **used extent** varies with the files selected for the image. Adding a driver can change file offsets inside ROMFS and increase the last page used, but it does not move the store's start or enlarge its reserved area.
+The recovery store is last, so an image ends with the last page that the store uses. Its largest size is 60 pages: so many lie in SRAM between the fixed pages and the common page, and an image that fits there can also be started there. In flash it lies behind the 8 KiB [boot loader](loader.md), and two pages stay out of it: `3Eh` for settings and `3Fh`, always erased, for closed zones.
+
+### Where the image starts
+
+**The same image starts from any page, in flash or in SRAM.** The bootstrap adds register I to every image page it uses. The Z80 clears I at reset, so an image at flash page 0 starts by itself. A boot loader enters an image elsewhere like this:
+
+| | |
+|---|---|
+| Mapping | mapped mode, system bank; entry 0 = first page of the image, entry 7 = SRAM page `FFh` |
+| I | the first page of the image |
+| Interrupts | off, IOC clock stopped |
+| Jump | `0000h` |
+
+The bootstrap keeps the place in `kos_image_first`. After it only ROMFS reads the image. An image in SRAM must begin above every fixed page (`C3h` or higher) and end below `FFh`. Boot preparation takes the pages of its store out of the free memory; the pages before the store have been copied and are free.
+
+### Image header
+
+[The packer](../tools/pack_image.py) writes 32 bytes at `00E0h` of the first page.
+
+| Offset | Size | Field |
+|---:|---:|---|
+| 0 | 6 | `KonaOS` |
+| 6 | 1 | format, 1 |
+| 7 | 1 | number of pages |
+| 8 | 2 | CRC-16 of the image from `0100h` to its end, low byte first |
+| 10 | 3 | version |
+| 13 | 1 | oldest IOC firmware level that serves this image fully |
+| 14 | 16 | label, padded with zeros: the commit, `+` after it for local changes |
+| 30 | 2 | CRC-16 of `0000h–00FDh`, high byte first |
+
+Both are CRC-16/CCITT (polynomial `1021h`, start `FFFFh`). Over the first 256 bytes the result is 0, which is a quick check of the header.
+
+The build writes two files: `konaos.img` has the pages of the image alone, `konaos.bin` the same filled up to 512 KiB, for a flash chip or emulator without the boot loader.
+
+The `.bin` file is 512 KiB, with unused bytes filled with `FFh`. The recovery store has a **fixed reserved area** at image pages `17h–3Bh`; its **used extent** varies with the files selected for the image. Adding a driver can change file offsets inside ROMFS and increase the last page used, but it does not move the store's start or enlarge its reserved area.
 
 The [placement declaration](../config/residency.json) supplies ROM backing to the build. Reset uses its generated ROM/SRAM copy table, and the [image packer](../tools/pack_image.py) places bytes using the checked contributions. The packer handles growth as follows:
 
 | Change | Build behaviour |
 |---|---|
-| The store grows but still fits within 288 KiB | Packing succeeds. More of the reserved area contains files instead of `FFh` padding, and the packer reports the new last page used. |
-| The store exceeds 288 KiB | Packing fails with `recovery store is … bytes, capacity …`. The tool exits with status 1 without writing a new image. It does not merely warn, truncate the store or spill into pages `2Ch–3Fh`. |
+| The store grows but still fits within 296 KiB | Packing succeeds. More of the reserved area contains files instead of `FFh` padding, and the packer reports the new last page used. |
+| The store exceeds 296 KiB | Packing fails with `recovery store is … bytes, capacity …`. The tool exits with status 1 without writing a new image. It does not merely warn, truncate the store or write behind its area. |
 | The configured store overlaps the nucleus image or extends beyond the ROM | Packing fails with a layout error; the tool does not shift either region to make it fit. |
 
 The reserved area comes from `KOS_ROMFS_FIRST_PAGE`, `KOS_ROMFS_PAGE_COUNT` and `KOS_ROMFS_CAPACITY` in the [platform memory layout](../platform/zephyr80/private/memory.inc), with matching definitions for the target reader in [memory.h](../platform/zephyr80/private/memory.h). Enlarging or moving it is an explicit layout change, not something that adding a driver triggers automatically. The build checks the configured boundary; it does not choose a new one. A failed pack leaves any existing output image untouched, so that file still belongs to the earlier successful build.

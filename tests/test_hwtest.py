@@ -43,7 +43,7 @@ STORE_PROGRAMS = ("monitor.exe", "hwtest.exe", "timer.exe",
                   "fs_selftest.exe", "fs_child.exe")
 
 # The store the exerciser shares with everything else.
-STORE_CAPACITY = 0x48000
+STORE_CAPACITY = 0x4A000
 
 
 def read(path):

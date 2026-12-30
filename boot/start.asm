@@ -80,6 +80,9 @@ kos_system_stack_top = KOS_STACK_INIT_SP
 	; Phase 2: continue stackless bootstrap in the reset ROM view.
 	jp	boot_pass
 
+; tools/pack_image.py writes the image header at KOS_IMAGE_HEADER
+; (memory.inc), between the vectors and boot_pass.
+
 ; The NMI entry of the boot view (architecture 2.7.3).
 	.org	KOS_NMI_ENTRY
 
@@ -129,12 +132,39 @@ loop_label:
 	jr	nz,loop_label
 	.endm
 
+; Macro: BOOT_IMAGE_MAP
+; BOOT_MAP for the reset view. A table byte below 80h is a page of this
+; image, counted from its first page, and register I is added to it. SRAM
+; pages are absolute. The boot loader enters with I = the first page of the
+; image; reset clears I, so an image at flash page 0 needs no loader.
+	.macro BOOT_IMAGE_MAP table,loop_label
+	ld	hl,#table
+	ld	de,#KOS_DAT_SYSTEM
+	ld	bc,#0
+loop_label:
+	ld	a,i
+	bit	7,(hl)
+	jr	z,.+3
+	xor	a,a
+	add	a,(hl)
+	ld	(de),a
+	out	(c),a
+	inc	hl
+	inc	e
+	inc	c
+	ld	a,c
+	cp	#16
+	jr	nz,loop_label
+	.endm
+
 ; ----------------------------------------------------------------------
 ; Routine: boot_pass
 ; Purpose:
 ;   Install DAT from ROM, copy SRAM image and form system page zero.
 ; Entry:
-;   Reset DI; pass mapping, no stack, RT clock stopped.
+;   Reset DI; pass mapping, no stack, RT clock stopped, I = 0. Or from the
+;   boot loader: mapped system context, entry 0 = the first page of this
+;   image, entry 7 = SRAM, I = that page.
 ; Exit:
 ;   JP boot_common_entry after nucleus/common copies and page-zero stubs
 ;   exist.
@@ -158,7 +188,7 @@ loop_label:
 ; ----------------------------------------------------------------------
 boot_pass:
 	; Phase 1: load both contexts while the instruction stream stays in ROM.
-	BOOT_MAP kos_boot_pass_dat,boot_pass_entries
+	BOOT_IMAGE_MAP kos_boot_pass_dat,boot_pass_entries
 	ld	a,#KOS_DAT_CTL_SYSTEM
 	KOS_DAT_SELECT
 	; Mapped, system bank: entry 7 is the SRAM common page.
@@ -168,6 +198,9 @@ boot_copy:
 	ld	a,(hl)
 	cp	#0xFF
 	jr	z,boot_page0
+	ld	d,a
+	ld	a,i
+	add	a,d
 	KOS_DAT_SET KOS_DAT_COPY_SRC_ENTRY
 	inc	hl
 	ld	a,(hl)
@@ -182,6 +215,11 @@ boot_copy:
 	jr	boot_copy
 	; Phase 3: construct low RAM stubs before abandoning ROM entry zero.
 boot_page0:
+	; The common page is SRAM now: keep where this image is.
+	ld	a,i
+	ld	(_kos_image_first),a
+	ld	a,(KOS_IMAGE_HEADER + KOS_IMAGE_PAGES)
+	ld	(_kos_image_pages),a
 	ld	a,#KOS_SYSTEM_PAGE0
 	KOS_DAT_SET KOS_DAT_COPY_DST_ENTRY
 	ld	hl,#KOS_DAT_COPY_DST_BASE
@@ -199,7 +237,7 @@ boot_page0:
 	ldir
 	jp	boot_common_entry
 
-; The boot DAT.  System bank: ROM pages 00h-04h identity (00h runs this
+; The boot DAT.  System bank: image pages 00h-04h (00h runs this
 ; code across the MAP_ENABLE write), the first copy pair in the windows,
 ; the SRAM common page.  Working bank: the final placeholder.
 kos_boot_pass_dat::
@@ -213,6 +251,13 @@ kos_boot_pass_dat::
 ; zero is assembled from its low vectors separately by boot_page0.
 kos_boot_copies::
 	.include "boot-copies.inc"
+
+	.area _COMMON_DATA
+; The first page of the running image and its number of pages.
+_kos_image_first::
+	.ds	1
+_kos_image_pages::
+	.ds	1
 
 ; ---- common: the final DAT, the stack, the C runtime ------------------------
 

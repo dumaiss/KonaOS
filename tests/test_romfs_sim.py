@@ -12,6 +12,7 @@ from tests.subsys.gen_crosspage import pattern
 import romfspack
 
 KOS_EINVAL = 2
+STORE, STORE_END = 0x17, 0x3C      # image pages (memory.inc)
 KOS_ENOENT = 5
 
 
@@ -42,7 +43,7 @@ class RomfsSimBase(NucleusCase):
         self.scratch = self.syms["kos_gate_stack"]
 
     def patch_rom(self, z, logical, data):
-        start = 8 * PAGE + logical
+        start = STORE * PAGE + logical
         z.phys[start:start + len(data)] = data
 
     def boot_romfs(self):
@@ -144,27 +145,28 @@ class TestRomAccessPrimitive(RomfsSimBase):
     def test_valid_copy_stages_window_bytes(self):
         z = self.boot_romfs()
         entries = bytes(z.mapper.entries)
-        self.assertEqual(self.call_rom_access(z, 8, 0x100, 16), 0)
-        self.assertEqual(self.staging(z)[:16], self.rom[8 * PAGE + 0x100:8 * PAGE + 0x110])
+        self.assertEqual(self.call_rom_access(z, STORE, 0x100, 16), 0)
+        self.assertEqual(self.staging(z)[:16], self.rom[STORE * PAGE + 0x100:STORE * PAGE + 0x110])
         # The raw reader owns entry 5 and leaves its selected ROM page there.
-        expected = entries[:5] + bytes([8]) + entries[6:]
+        expected = entries[:5] + bytes([STORE]) + entries[6:]
         self.assertEqual(bytes(z.mapper.entries), expected)
 
     def test_page_selection_reads_the_requested_page(self):
         z = self.boot_romfs()
-        self.assertEqual(self.call_rom_access(z, 9, 0, 32), 0)
-        self.assertEqual(self.staging(z)[:32], self.rom[9 * PAGE:9 * PAGE + 32])
-        self.assertNotEqual(self.rom[9 * PAGE:9 * PAGE + 32], self.rom[8 * PAGE:8 * PAGE + 32])
+        self.assertEqual(self.call_rom_access(z, STORE + 1, 0, 32), 0)
+        self.assertEqual(self.staging(z)[:32], self.rom[(STORE + 1) * PAGE:(STORE + 1) * PAGE + 32])
+        self.assertNotEqual(self.rom[(STORE + 1) * PAGE:(STORE + 1) * PAGE + 32], self.rom[STORE * PAGE:STORE * PAGE + 32])
 
     def test_window_edge_is_allowed(self):
         z = self.boot_romfs()
-        self.assertEqual(self.call_rom_access(z, 8, 0x1F80, 128), 0)
-        self.assertEqual(self.staging(z), self.rom[9 * PAGE - 128:9 * PAGE])
+        self.assertEqual(self.call_rom_access(z, STORE, 0x1F80, 128), 0)
+        self.assertEqual(self.staging(z), self.rom[(STORE + 1) * PAGE - 128:(STORE + 1) * PAGE])
 
     def test_window_overrun_is_rejected_before_mapping(self):
         z = self.boot_romfs()
         before, canary = bytes(z.mapper.entries), self.staging(z)
-        for page, offset, length in ((8, 0x1F81, 128), (8, 0x2000, 1), (0x2B, 0x1FFF, 2)):
+        for page, offset, length in ((STORE, 0x1F81, 128), (STORE, 0x2000, 1),
+                                     (STORE_END - 1, 0x1FFF, 2)):
             self.assertEqual(self.call_rom_access(z, page, offset, length), KOS_EINVAL)
         self.assertEqual(bytes(z.mapper.entries), before)
         self.assertEqual(self.staging(z), canary)
@@ -172,9 +174,10 @@ class TestRomAccessPrimitive(RomfsSimBase):
     def test_invalid_page_length_and_null_are_rejected(self):
         z = self.boot_romfs()
         before, canary = bytes(z.mapper.entries), self.staging(z)
-        for page, offset, length in ((7, 0, 1), (0x2C, 0, 1), (8, 0, 0), (8, 0, 129), (8, 0x1F80, 129)):
+        for page, offset, length in ((STORE - 1, 0, 1), (STORE_END, 0, 1), (STORE, 0, 0),
+                                     (STORE, 0, 129), (STORE, 0x1F80, 129)):
             self.assertEqual(self.call_rom_access(z, page, offset, length), KOS_EINVAL)
-        self.assertEqual(self.call_rom_access(z, 8, 0, 1, null=True), KOS_EINVAL)
+        self.assertEqual(self.call_rom_access(z, STORE, 0, 1, null=True), KOS_EINVAL)
         self.assertEqual(bytes(z.mapper.entries), before)
         self.assertEqual(self.staging(z), canary)
 
@@ -182,13 +185,13 @@ class TestRomAccessPrimitive(RomfsSimBase):
         for enabled in (False, True):
             z = self.boot_romfs()
             z.iff1 = z.iff2 = enabled
-            self.assertEqual(self.call_rom_access(z, 8, 0x40, 8), 0)
+            self.assertEqual(self.call_rom_access(z, STORE, 0x40, 8), 0)
             self.assertEqual((z.iff1, z.iff2), (enabled, enabled))
 
     def test_last_recovery_page_is_usable(self):
         z = self.boot_romfs()
-        self.assertEqual(self.call_rom_access(z, 0x2B, 0, 128), 0)
-        self.assertEqual(self.staging(z), self.rom[0x2B * PAGE:0x2B * PAGE + 128])
+        self.assertEqual(self.call_rom_access(z, STORE_END - 1, 0, 128), 0)
+        self.assertEqual(self.staging(z), self.rom[(STORE_END - 1) * PAGE:(STORE_END - 1) * PAGE + 128])
 
 
 class TestRomfsReaderRejections(RomfsSimBase):

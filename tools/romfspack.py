@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """KonaOS ROMFS v1 recovery-image packer, validator, and inspector.
 
-ROMFS is the tiny read-only recovery store placed in ROM pages 08h-2Bh by
+ROMFS is the tiny read-only recovery store placed in image pages 17h-3Bh by
 tools/pack_image.py (see docs/romfs-format.md).  It is built from a JSON
 manifest:
 

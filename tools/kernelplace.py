@@ -1277,6 +1277,15 @@ def writer_span(rule, image, address, site, symbols):
                     0x7E, 0x12, 0xED, 0x79, 0x23, 0x1C, 0x0C, 0x79, 0xFE, 16, 0x20, 0xF4]
         require([image.get(address - 11 + i) for i in range(len(expected))] == expected and
                 rule["slots"] == list(range(16)), f"{site}: boot DAT loop or linked seed differs")
+    elif form == "boot-image":
+        # Table bytes below 80h are image pages: the loop adds I to them.
+        seed = symbols[rule["seed"]] & 65535
+        mirror = symbols["kos_dat_state"]
+        expected = [0x21, seed & 255, seed >> 8, 0x11, mirror & 255, mirror >> 8, 0x01, 0, 0,
+                    0xED, 0x57, 0xCB, 0x7E, 0x28, 1, 0xAF, 0x86,
+                    0x12, 0xED, 0x79, 0x23, 0x1C, 0x0C, 0x79, 0xFE, 16, 0x20, 0xED]
+        require([image.get(address - 18 + i) for i in range(len(expected))] == expected and
+                rule["slots"] == list(range(16)), f"{site}: image DAT loop or linked seed differs")
     elif form in ("irq-force", "irq-restore"):
         bc = [0x01, 3, 0] if form == "irq-force" else [0x0E, 3]
         low = address - 6 - len(bc)

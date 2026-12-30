@@ -106,9 +106,12 @@ class TestValidatorCLISuccess(ValidatorCLI):
     def test_valid_image_passes_packer(self):
         result = self.run_tool("pack_image")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.output.read_bytes(), (BUILD / "konaos.bin").read_bytes())
+        built, packed = (BUILD / "konaos.bin").read_bytes(), self.output.read_bytes()
+        # The label in the header names the commit; this run gives none.
+        self.assertEqual(packed[:0xE0] + packed[0x100:], built[:0xE0] + built[0x100:])
+        self.assertEqual(packed[0xE0:0xEE], built[0xE0:0xEE])
         self.assertIn("524288 bytes", result.stdout)
-        self.assertIn("ROM pages 08h-", result.stdout)
+        self.assertIn("ROM pages 17h-", result.stdout)
 
 
 class TestMapcheckRejections(ValidatorCLI):
@@ -248,5 +251,5 @@ class TestPackerRejections(ValidatorCLI):
         self.rejects("recovery.romfs")
 
     def test_oversized_recovery_romfs(self):
-        self.store = bytes(0x48001)
-        self.rejects("capacity 294912")
+        self.store = bytes(0x4A001)
+        self.rejects("capacity 303104")

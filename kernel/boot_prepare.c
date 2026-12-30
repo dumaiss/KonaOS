@@ -115,6 +115,26 @@ static void kernel_host_sync_wait(void)
 #endif /* KOS_SMOKE_HOST_SYNC */
 
 /**
+ * An image that was started in SRAM keeps its recovery store there: take
+ * those pages out of the free memory before anything can allocate. The rest
+ * of such an image has been copied and is free. The loader places the image
+ * above every fixed page, and below the common page.
+ */
+static void kernel_reserve_store(void)
+{
+	uint8_t page = (uint8_t)(kos_image_first + KOS_ROMFS_FIRST_PAGE);
+	uint8_t end = (uint8_t)(kos_image_first + kos_image_pages);
+
+	if (kos_image_first < KOS_DAT_SRAM_FIRST) {
+		return;
+	}
+	for (; page != end; ++page) {
+		kos_page_owner[page - KOS_DAT_SRAM_FIRST] = KOS_PAGE_OWNER_NUCLEUS;
+		--kos_page_free;
+	}
+}
+
+/**
  * Initialize the pre-service runtime on the common stack with IRQs masked.
  * The linked input carries the manager view IDs, prepared views, boot object
  * rows and a zero-terminated list of reserved SRAM pages, in that order.
@@ -136,5 +156,6 @@ int kernel_boot_prepare(const uint8_t *input)
 		return -KOS_EINVAL;
 	}
 	kos_pages_init(reserved);
+	kernel_reserve_store();
 	return kos_views_bootstrap(input, objects);
 }

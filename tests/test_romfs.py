@@ -75,10 +75,10 @@ class TestRomfsConstants(unittest.TestCase):
         hardware = parse_asm_inc(str(Path(MEMORY_INC).parent.parent / "public/hardware.inc"))
         self.assertEqual(evaluate("KOS_DAT_PAGE_SIZE", hardware), 0x2000)
         self.assertEqual(layout["KOS_ROM_IMAGE_SIZE"], 64 * 0x2000)
-        self.assertEqual(layout["KOS_ROMFS_FIRST_PAGE"], 8)
-        self.assertEqual(layout["KOS_ROMFS_PAGE_COUNT"], 36)
+        self.assertEqual(layout["KOS_ROMFS_FIRST_PAGE"], 0x17)
+        self.assertEqual(layout["KOS_ROMFS_PAGE_COUNT"], 37)
         self.assertEqual(layout["KOS_ROMFS_WINDOW_SIZE"], 0x2000)
-        self.assertEqual(layout["KOS_ROMFS_CAPACITY"], 0x48000)
+        self.assertEqual(layout["KOS_ROMFS_CAPACITY"], 0x4A000)
         self.assertEqual(layout["KOS_ROMFS_STAGING_SIZE"], ROMFS_STAGING)
 
     def test_staging_size_is_single_sourced(self):
@@ -145,20 +145,20 @@ class TestRomfspack(unittest.TestCase):
             self.assertEqual(
                 romfspack.format_physical(entries[0]["offset"],
                                           entries[0]["size"], geom),
-                "page 08h 0034h-1FFFh, page 09h 0000h-0073h")
-            self.assertIn("page 08h", report)
-            self.assertIn("page 09h", report)
+                "page 17h 0034h-1FFFh, page 18h 0000h-0073h")
+            self.assertIn("page 17h", report)
+            self.assertIn("page 18h", report)
 
     def test_logical_to_physical_mapping(self):
         geom = romfspack.load_geometry()
-        self.assertEqual(romfspack.logical_to_physical(0, geom), (8, 0))
+        self.assertEqual(romfspack.logical_to_physical(0, geom), (0x17, 0))
         self.assertEqual(romfspack.logical_to_physical(0x1FFF, geom),
-                         (8, 0x1FFF))
-        self.assertEqual(romfspack.logical_to_physical(0x2000, geom), (9, 0))
-        self.assertEqual(romfspack.logical_to_physical(0x48000 - 1, geom),
-                         (0x2B, 0x1FFF))
+                         (0x17, 0x1FFF))
+        self.assertEqual(romfspack.logical_to_physical(0x2000, geom), (0x18, 0))
+        self.assertEqual(romfspack.logical_to_physical(0x4A000 - 1, geom),
+                         (0x3B, 0x1FFF))
         with self.assertRaises(romfspack.RomfsError):
-            romfspack.logical_to_physical(0x48000, geom)
+            romfspack.logical_to_physical(0x4A000, geom)
 
     def _expect_pack_error(self, files, pattern, manifest_mutate=None):
         with tempfile.TemporaryDirectory(prefix="romfs-") as tmp:
@@ -354,13 +354,13 @@ class TestBuiltArtifacts(unittest.TestCase):
         self.assertEqual(entries["sio.mod"]["flags"], romfspack.FLAG_MOD)
         self.assertEqual(entries["sio.mod"]["payload"], (self.build / "sys/modules/sio.mod").read_bytes())
 
-    def test_production_image_places_recovery_stream_only_in_pages_08_2b(self):
+    def test_production_image_places_recovery_stream_only_in_its_pages(self):
         geom = romfspack.load_geometry(MEMORY_INC)
         for logical, byte in enumerate(self.stream):
             page, offset = romfspack.logical_to_physical(logical, geom)
             self.assertEqual(self.image[page * 0x2000 + offset], byte)
-        self.assertEqual(self.image[0x10000 + len(self.stream):0x58000],
-                         b"\xFF" * (0x48000 - len(self.stream)))
+        self.assertEqual(self.image[0x2E000 + len(self.stream):0x78000],
+                         b"\xFF" * (0x4A000 - len(self.stream)))
         self.assertEqual(self.image[0], 0xF3)
 
     def test_acceptance_manifest_matches_constants(self):
@@ -394,7 +394,7 @@ class TestBuiltArtifacts(unittest.TestCase):
         with self.assertRaises(romfspack.RomfsError):
             romfspack.parse_image(corrupt)
         image = splice_store(self.image, bytes(corrupt))
-        self.assertEqual([i for i, (a, b) in enumerate(zip(self.image, image)) if a != b], [0x1000A])
+        self.assertEqual([i for i, (a, b) in enumerate(zip(self.image, image)) if a != b], [0x2E00A])
 
     def test_smoke_constants_match_the_images(self):
         import serial_smoke

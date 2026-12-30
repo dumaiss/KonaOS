@@ -253,11 +253,11 @@ int main(int argc, char **argv)
 	shell_path_default();
 	shell_history = &shell_history_store[0][0];
 	/* The desktop starts a command in its own folder. */
-	if (argc > 1) {
+	if (argc != 0) {
 		shell_prompt();
-		for (count = 1; count < argc; ++count) printf("%s ", argv[count]);
+		for (count = 0; count < argc; ++count) printf("%s ", argv[count]);
 		console_puts("\r\n");
-		status = shell_command(argc - 1, argv + 1);
+		status = shell_command(argc, argv);
 		goto prompt;
 	}
 	shell_banner();

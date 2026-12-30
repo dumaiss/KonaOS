@@ -109,19 +109,14 @@ static void changed(const char *folder, const char *select)
 /** A .TTP always wants arguments. */
 static uint8_t asks(const char *name)
 {
-	const char *end = strrchr(name, '.');
-
-	return end && strlen(end) == 4 && (end[1] | 32) == 't' && (end[2] | 32) == 't' &&
-	       (end[3] | 32) == 'p';
+	return !compare(ending(name), "TTP");
 }
 
 static uint8_t starts(void)
 {
-	const char *end = strrchr(e.name, '.');
+	const char *end = ending(e.name);
 
-	if (!end || strlen(end) != 4) return 0;
-	return ((end[1] | 32) == 'e' && (end[2] | 32) == 'x' && (end[3] | 32) == 'e') ||
-	       ((end[1] | 32) == 'a' && (end[2] | 32) == 'p' && (end[3] | 32) == 'p') || asks(e.name);
+	return !compare(end, "EXE") || !compare(end, "APP") || asks(e.name);
 }
 
 static void up(struct window *w)

@@ -58,6 +58,8 @@ void folder_sort(struct window *w);
 uint8_t folder_entry(struct window *w, uint16_t row, struct entry *e);
 /** Compare like the card, which does not tell capitals from small letters. */
 int compare(const char *a, const char *b);
+/** The part of a name after its last dot, or an empty text. */
+const char *ending(const char *name);
 /** Find a name. Return its row or KV_NO_ROW. */
 uint16_t folder_find(struct window *w, const char *name);
 /** Send rows to the list. */

@@ -9,6 +9,7 @@ A setting has a name of 1 to 15 characters and a value of 1 to 64 bytes. There c
 | Name | Value | Used by |
 |---|---|---|
 | `root` | `shell`: the machine starts with ZShell. Anything else, or none: with the desktop | [the boot](boot.md). Escape at a reset still brings the shell |
+| `open.TXT` | path of the program that opens documents with this ending, in capitals | [the file browser](../UserSoftware/KFiles/README.md). [Settings](../UserSoftware/KSettings/README.md) is the window for it |
 
 Name yours after your program, such as `edit.tabs`.
 
@@ -25,7 +26,7 @@ Name yours after your program, such as `edit.tabs`.
 
 ## From a program
 
-`setting_get`, `setting_set`, `setting_delete` and `setting_name` in [setting.h](../user/sdk/include/kos/setting.h). They come with `kos.h`.
+`setting_get`, `setting_set`, `setting_delete` and `setting_name` in [setting.h](../user/sdk/include/kos/setting.h). They come with `kos.h`. `setting_opener` makes the name `open.TXT` from a file name.
 
 **A write stops the whole system,** for some 20 ms, and when a block is full for up to about a second. Write when the user confirms, not while a slider moves. Setting the same value again costs nothing.
 

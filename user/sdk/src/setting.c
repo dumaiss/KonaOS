@@ -43,3 +43,19 @@ int setting_name(unsigned char index, char *name)
 	}
 	return result;
 }
+
+int setting_opener(const char *file, char *name)
+{
+	const char *ending = strrchr(file, '.');
+	unsigned char n = 5u;
+	char c;
+
+	if (!ending || !ending[1]) return -KOS_ENOENT;
+	memcpy(name, "open.", 5u);
+	while ((c = *++ending) != '\0') {
+		if (n == 8u || c == '/') return -KOS_ENOENT;
+		name[n++] = c >= 'a' && c <= 'z' ? c - 32 : c;
+	}
+	name[n] = '\0';
+	return 0;
+}

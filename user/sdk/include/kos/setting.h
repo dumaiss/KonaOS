@@ -25,5 +25,10 @@ int setting_delete(const char *name);
 /** Store the name of the index-th setting, from 0 on, in 16 bytes. Return 0,
  * or -KOS_ENOENT behind the last. A write can change the order. */
 int setting_name(unsigned char index, char *name);
+/** The program for a kind of document is the setting "open.TXT", with the
+ * complete path of an EXE or APP as its value. Store the name of that setting
+ * for a file, or for a bare ending such as ".txt", in 16 bytes. Return zero,
+ * or -KOS_ENOENT if the name has no ending of 1 to 3 characters. */
+int setting_opener(const char *file, char *name);
 
 #endif /* KOS_SDK_SETTING_H */

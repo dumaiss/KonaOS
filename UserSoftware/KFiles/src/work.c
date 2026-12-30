@@ -125,21 +125,63 @@ static void up(struct window *w)
 	window_go(w, path, draft);
 }
 
-static void start(struct window *w, uint8_t ask)
+static void launch(struct window *w, const char *program, const char *args)
 {
-	int rc = KV_ACCEPT;
+	int rc = kv_start(program, args);
 
-	draft[0] = 0;
-	if (ask) rc = kv_prompt("Open with Arguments", e.name, draft, KOS_STARTUP_TAIL_MAX);
-	if (rc != KV_ACCEPT) return;
-	rc = kv_start(path, draft);
-	if (rc == KV_NO_ROOM) tell("Open", path, "KView is still starting another one.");
+	if (rc == KV_NO_ROOM) tell("Open", program, "KView is still starting another one.");
 	if (rc) return;
 	/* A program with the whole screen may change files. The next call
 	 * waits until it has ended. */
 	(void)kv_wait(0, 30);
 	(void)kv_show(w->id);
 	window_refresh(w, 0);
+}
+
+static void start(struct window *w, uint8_t ask)
+{
+	draft[0] = 0;
+	if (ask && kv_prompt("Open with Arguments", e.name, draft, KOS_STARTUP_TAIL_MAX) != KV_ACCEPT)
+		return;
+	launch(w, path, draft);
+}
+
+/** A document goes to the program that Settings has for its ending. Without
+ * one, the user can choose it here, and it is kept. */
+static void document(struct window *w)
+{
+	static char name[KOS_SETTING_NAME_MAX + 1u], names[1024];
+	struct kfs_stat info;
+	const char *why = "No program opens this kind of file yet.";
+	int rc;
+
+	if (setting_opener(e.name, name)) {
+		tell("Open", e.name, "Its name has no ending, so no program is known.");
+		return;
+	}
+	rc = setting_get(name, draft, KOS_SETTING_VALUE_MAX);
+	if (rc > 0) {
+		draft[rc] = 0;
+		rc = stat(draft, &info);
+		if (!rc) {
+			if (strlen(path) > KOS_STARTUP_TAIL_MAX) tell("Open", path, "This path is too long.");
+			else launch(w, draft, path);
+			return;
+		}
+		why = "The program for it is not there.";
+	} else {
+		(void)put(draft, "/fs");
+	}
+	(void)put(names, e.name);
+	(void)put(names + strlen(names), "\n");
+	(void)put(names + strlen(names), why);
+	if (kv_alert("Open", names, "Choose...", 0, "Cancel") != KV_ACCEPT) return;
+	if (kv_file(KV_FILE_OPEN, "EXE APP", draft, names, sizeof names) != KV_ACCEPT) return;
+	rc = strlen(draft);
+	rc = rc > KOS_SETTING_VALUE_MAX ? -KOS_EINVAL : setting_set(name, draft, rc);
+	if (rc) tell("Not kept", draft, rc == -KOS_EINVAL ? "This path is longer than 64 characters."
+							   : "The settings have no more room.");
+	launch(w, draft, path);
 }
 
 static void rename_entry(struct window *w)
@@ -241,7 +283,7 @@ void command(struct window *w, uint8_t what)
 	case OPEN_ARGS:
 		if (e.flags & FOLDER) window_go(w, path, 0);
 		else if (starts()) start(w, what == OPEN_ARGS);
-		else tell("Open", e.name, "No program opens this kind of file yet.");
+		else document(w);
 		break;
 	case OPEN_NEW: if (e.flags & FOLDER) window_folder(path); break;
 	case RENAME: rename_entry(w); break;

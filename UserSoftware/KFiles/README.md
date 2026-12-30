@@ -3,7 +3,7 @@
 An ordinary program with windows, `/system/files.exe`. [KView](../KDesk/README.md) starts it with the desktop and tells it which folder to show. It sleeps while it has no window.
 
 - **Folders:** up to four windows. Enter or a double click opens a folder in the same window, **Ctrl+N** in a new one. Backspace, Ctrl+U or the line `..` goes up. If a folder is already open, its window comes to the front.
-- **Programs:** Enter starts an EXE or APP, **Ctrl+A** asks for arguments first. Other files have no program yet.
+- **Programs:** Enter starts an EXE or APP, **Ctrl+A** asks for arguments first. A document opens in the program that [Settings](../KSettings/README.md) has for its ending. If there is none, Files asks for it and keeps the answer.
 - **Order:** by name, size or kind, in the View menu. Folders come first. **F5** reads the folder again. Sizes appear a moment after the names, because the card has to look up each file.
 - **Files:** New Folder, Rename, Copy File (**Ctrl+C**), Delete (**Ctrl+D** or Delete) and Information (**Ctrl+I**). Copy proposes the folder of another window on the card. It never replaces a file, compares the copy with the original, and deletes it again if anything went wrong or you cancel. Only empty folders can be deleted.
 - **Limits:** the first 255 entries of a folder. Names on the card have at most 8 and 3 characters. `/system` is read-only.

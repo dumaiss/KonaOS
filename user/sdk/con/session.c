@@ -6,7 +6,7 @@
 #include "../gfx/src/gfx_internal.h"
 #include "kos/screen_lock.h"
 
-#define SESSION_NAME "KOS.TERM"
+#define SESSION_NAME KOS_SCREEN_PAGE
 #define REQUEST 0x51u
 #define REPLY 0xa2u
 
@@ -25,6 +25,7 @@ static struct snapshot wire;
 static struct key_decoder suspended;
 static struct kos_invitation parent, expected;
 static uint16_t page, high, generation;
+/* owner is 2 on the page of a session around this one. */
 static uint8_t guard, owner, active, broken, leased, displaced;
 static const uint8_t zeros[128];
 
@@ -139,8 +140,10 @@ static int receive(const struct kos_invitation *id, uint8_t phase, int current)
     return 0;
 }
 
-/** Initialize all public bytes before exposing the name. The foreground
- * chain retires all aliases before the root can publish a new session. */
+/** Initialize all public bytes before exposing the name. A shell can have
+ * started the desktop that this root comes from. It waits with its session
+ * open, so use the same page. It then finds no reply and starts anew. Only
+ * a program in front has VIDEO. */
 static int create(void)
 {
     uint16_t at;
@@ -150,8 +153,17 @@ static int create(void)
     for (at = 0; at < 8192; at += sizeof zeros)
         if (xwrite(page, at, zeros, sizeof zeros) != sizeof zeros) return -KOS_EIO;
     rc = xpublish(SESSION_NAME, page);
-    if (rc < 0) return rc;
     owner = 1;
+    if (rc == -KOS_EEXIST && parent.output == KOS_TYPE_VIDEO) {
+        (void)xfree(page);
+        page = 0;
+        rc = xopen(SESSION_NAME);
+        if (rc < 0) return rc;
+        page = rc;
+        owner = 2;
+        return mark(0);
+    }
+    if (rc < 0) return rc;
     return 0;
 }
 
@@ -197,7 +209,8 @@ static int release(void)
 {
     int rc = con_drop();
     if (page) {
-        if (owner && (mark(0) < 0 || xwithdraw(SESSION_NAME, page) < 0)) rc = -KOS_EIO;
+        if (owner && (mark(0) < 0 || (owner == 1 && xwithdraw(SESSION_NAME, page) < 0)))
+            rc = -KOS_EIO;
         if (xfree(page) < 0) rc = -KOS_EIO;
         page = 0;
     }
@@ -232,12 +245,15 @@ static void fresh(void)
     begin(1);
 }
 
-/** Go on with an empty screen on the display that is there now. */
-int con_fresh(void)
+int con_fresh(const struct terminal *kept)
 {
     int rc = acquire(1);
     if (rc < 0) broken = 1;
-    else fresh();
+    else if (!kept) fresh();
+    else {
+        term = *kept;
+        begin(0);
+    }
     return rc;
 }
 
@@ -389,6 +405,8 @@ int con_resume(uint8_t ran)
     int current;
     int rc;
     if (ran) {
+        /* Its menus, if it could not take them away itself. */
+        if (con_below && KOS_SCREEN->app) con_app(0, 2);
         suspended = decoder;
         memset(&decoder, 0, sizeof decoder);
     }

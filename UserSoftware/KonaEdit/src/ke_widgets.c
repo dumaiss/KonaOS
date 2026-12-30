@@ -16,33 +16,6 @@ static uint8_t draw_text(uint8_t x, uint8_t y, const char *text,
 	return drawn;
 }
 
-int ke_menubar(const struct tui_menu_item *items, uint8_t count,
-	       tui_id_t selected)
-{
-	struct tui_size size;
-	struct tui_rect row;
-	uint8_t x = 0u;
-	uint8_t i;
-
-	if (tui_get_size(&size) < 0) return -KOS_EINVAL;
-	/* The bar is reverse, like the status line; the chosen menu is the
-	 * one name in normal video. */
-	row.x = 0u; row.y = 0u; row.w = size.cols; row.h = 1u;
-	(void)tui_fill(&row, ' ', TUI_STYLE_STATUS);
-	for (i = 0u; i < count && x < size.cols; ++i) {
-		uint8_t room = (uint8_t)(size.cols - x);
-		uint8_t used = draw_text(x, 0u, items[i].label, room,
-			items[i].id == selected ? TUI_STYLE_NORMAL :
-			TUI_STYLE_STATUS);
-		x = (uint8_t)(x + used);
-		if (x < size.cols) ++x;
-	}
-	/* Back to normal: a later scroll blanks its exposed row in the
-	 * current attribute. */
-	(void)tui_set_style(TUI_STYLE_NORMAL);
-	return 0;
-}
-
 int ke_button(uint8_t x, uint8_t y, const char *label, uint8_t focused)
 {
 	struct tui_rect area;

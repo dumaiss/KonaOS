@@ -16,7 +16,7 @@
 
 /* The one shared transfer buffer (requirement 1): `cat` and `cp` never
  * hold a file whole. */
-static uint8_t io_buf[512];
+uint8_t shell_buffer[SHELL_BUFFER];
 
 /* The current command's paths, translated.  The shell is single-tasked,
  * so these are static and the whole 512-byte stack stays for the call
@@ -212,11 +212,11 @@ static int fscmd_cat_one(const char *path)
 		return fscmd_error("cat", path, -handle);
 	}
 	for (;;) {
-		status = read((unsigned int)handle, io_buf, sizeof io_buf);
+		status = read((unsigned int)handle, shell_buffer, sizeof shell_buffer);
 		if (status <= 0) {
 			break;                     /* end of file, or failed */
 		}
-		status = console_write((const char *)io_buf,
+		status = console_write((const char *)shell_buffer,
 				       (unsigned int)status);
 		if (status < 0) {
 			break;
@@ -317,7 +317,7 @@ static int fscmd_target_of(const char *src, const char *dst, char *out)
 	return shell_fscmd_target(src, dst, directory, out, KOS_PATH_MAX);
 }
 
-/* Copy `src` to the translated `target` through io_buf, then flush and
+/* Copy `src` to the translated `target` through shell_buffer, then flush and
  * release both handles.  A failed transfer (read, write or flush)
  * removes the partial target and reports that error
  * (requirement 5). */
@@ -337,7 +337,7 @@ static int fscmd_copy_data(const char *command, const char *src,
 		return fscmd_error(command, target, -out);
 	}
 	for (;;) {
-		int count = read((unsigned int)in, io_buf, sizeof io_buf);
+		int count = read((unsigned int)in, shell_buffer, sizeof shell_buffer);
 		int done = 0;
 
 		if (count < 0) {
@@ -350,7 +350,7 @@ static int fscmd_copy_data(const char *command, const char *src,
 		/* A write may complete in part: the position advanced
 		 * with it, so the rest goes out as the next chunk. */
 		while (done < count) {
-			int written = write((unsigned int)out, &io_buf[done],
+			int written = write((unsigned int)out, &shell_buffer[done],
 					    (unsigned int)(count - done));
 
 			if (written < 0) {

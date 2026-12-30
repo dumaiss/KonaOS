@@ -96,6 +96,35 @@ int ke_xmem_write(uint16_t handle, uint16_t offset, const void *buffer,
 	return length;
 }
 
+/* The shared text of a desktop. Without one every call fails. */
+static uint8_t shared[KE_SHARED_MOST];
+static int shared_length = -1;
+
+int ke_shared_length(void)
+{
+	return shared_length;
+}
+
+int ke_shared_read(uint16_t from, void *text, uint16_t room)
+{
+	int length = shared_length - from;
+
+	if (shared_length < 0) return -1;
+	if (length > room) length = room;
+	if (length > 0) memcpy(text, shared + from, (size_t)length);
+	return length > 0 ? length : 0;
+}
+
+int ke_shared_write(uint16_t from, const void *text, uint16_t length)
+{
+	if (shared_length < 0) return -1;
+	assert(from + length <= KE_SHARED_MOST);
+	assert(from == 0u || from == shared_length);
+	memcpy(shared + from, text, length);
+	shared_length = from + length;
+	return 0;
+}
+
 int ke_fs_open(const char *path, uint8_t flags)
 {
 	int file = find_file(path);
@@ -290,6 +319,37 @@ static void test_history_and_clipboard(void)
 	ke_store_dispose(&store);
 }
 
+static void test_shared_clipboard(void)
+{
+	static uint8_t big[9000];
+	struct ke_store store;
+	struct ke_history history;
+
+	assert(ke_store_init(&store) == 0);
+	assert(ke_history_init(&history) == 0);
+	shared_length = 0;
+	memset(big, 'b', sizeof big);
+	assert(ke_store_insert(&store, 0, (const uint8_t *)"abcdef", 6) == 0);
+	assert(ke_history_copy(&history, &store, 1, 3) == 0);
+	assert(shared_length == 3 && memcmp(shared, "bcd", 3) == 0);
+	/* Another program copies. Line ends and end marks as in a file. */
+	shared_length = 11;
+	memcpy(shared, "1\r\n2\n3\r4\x1A\0", 11);
+	ke_history_fetch(&history);
+	assert(ke_history_paste(&history, &store, 0) == 0);
+	assert_bytes(&store, (const uint8_t *)"1\n2\n3\n4abcdef", 13);
+	/* Too long for the others: here it still works. */
+	assert(ke_store_insert(&store, 0, big, sizeof big) == 0);
+	assert(ke_history_copy(&history, &store, 0, sizeof big) == 0);
+	assert(shared_length == 0);
+	ke_history_fetch(&history);
+	assert(ke_history_paste(&history, &store, 0) == 0);
+	assert(ke_store_length(&store) == 2 * sizeof big + 13);
+	ke_history_dispose(&history);
+	ke_store_dispose(&store);
+	shared_length = -1;
+}
+
 static void test_grouped_edits(void)
 {
 	struct ke_store store;
@@ -438,6 +498,7 @@ int main(void)
 	test_boundaries_and_capacity();
 	test_mid_page_splits();
 	test_history_and_clipboard();
+	test_shared_clipboard();
 	test_grouped_edits();
 	test_typing_history_staging();
 	test_text_semantics();

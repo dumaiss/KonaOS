@@ -83,7 +83,8 @@ static int builtin_echo(int argc, char **argv)
 
 /* The translated entries of a `path` edit, applied only when every one
  * of them fits. */
-static char builtin_path_table[SHELL_PATH_MAX][KOS_PATH_MAX];
+#define path_entry(i) ((char *)shell_buffer + (uint16_t)(i) * KOS_PATH_MAX)
+_Static_assert(SHELL_PATH_MAX * KOS_PATH_MAX <= SHELL_BUFFER, "path entries");
 
 static int builtin_path_show(void)
 {
@@ -108,7 +109,7 @@ static int builtin_path_set(int count, char **words)
 		return builtin_usage("path [dir ...]");
 	}
 	for (index = 0; index < count; ++index) {
-		if (shell_path_translate(words[index], builtin_path_table[index],
+		if (shell_path_translate(words[index], path_entry(index),
 					 KOS_PATH_MAX) < 0) {
 			printf("path: %s: %s\r\n", words[index],
 			       shell_strerror(KOS_EINVAL));
@@ -116,7 +117,7 @@ static int builtin_path_set(int count, char **words)
 		}
 	}
 	for (index = 0; index < count; ++index) {
-		(void)strlcpy(shell_path[index], builtin_path_table[index],
+		(void)strlcpy(shell_path[index], path_entry(index),
 			      KOS_PATH_MAX);
 	}
 	shell_path_count = (unsigned char)count;

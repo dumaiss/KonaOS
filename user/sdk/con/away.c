@@ -34,6 +34,9 @@ static void change(uint8_t away)
     con_rows = 0;
 }
 
+/** Where the text stopped that KView keeps. */
+static struct terminal before;
+
 int con_away(const char *path, uint32_t base)
 {
     int rc;
@@ -41,9 +44,10 @@ int con_away(const char *path, uint32_t base)
     kos_screen_take();
     screen_suspend();
     kos_screen_give();
+    before = term;
     (void)con_drop();
     change(1);
-    rc = con_fresh();
+    rc = con_fresh(0);
     if (rc < 0) return con_back(rc, 0);
     return 1;
 }
@@ -63,11 +67,13 @@ static void pause(void)
 int con_back(int rc, uint8_t ran)
 {
     int again;
+    uint8_t kept;
     if (!rc && ran) pause();
     (void)con_drop();
     change(0);
-    again = con_fresh();
+    kept = KOS_SCREEN->kept;
+    again = con_fresh(kept ? &before : 0);
     if (rc < 0) return rc;
     if (again < 0) return again;
-    return rc == CONSOLE_RESTART ? rc : CONSOLE_FRESH;
+    return rc == CONSOLE_RESTART ? rc : kept ? 0 : CONSOLE_FRESH;
 }

@@ -199,7 +199,7 @@ def tree_files(root, headers, abi, libkos, libcon, libtui, libtui_wide,
               for name in ("Makefile", "hello.c", "fardemo.c",
                            "fardemo_far.c", "files.c", "fardata.c",
                            "fardata_far.c", "levels.c", "tui_demo.c",
-                           "tui_keys.c", "tui_dialog.c", "tui_mouse.c",
+                           "tui_keys.c", "tui_menu.c", "tui_dialog.c", "tui_mouse.c",
                            "gfx_mouse.c", "ui_menu.c", "notes.c",
                            "gallery.c", "gallery.h", "controls.c", "editor.c")]
     files += [("tools/snd/" + name, root / "UserSoftware" / "SNTracker" / "tools" / name)

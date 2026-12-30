@@ -10,6 +10,7 @@
 #define APPS HEADS
 #define STOPS (HEADS+1u)
 #define ITEMS (HEADS+2u) /* of a cycle, not in the bar */
+#define FIELD (HEADS+3u) /* of a text field */
 struct head {
     int x;
     uint8_t span;
@@ -33,6 +34,11 @@ static uint8_t armed,lit; /* of the panel */
 extern struct ui_event e;
 uint8_t menu_suppress;
 static struct ui_rect box;
+/** The menu is at the pointer, not at the bar. FRESH: the button that opened
+ * it is down, and the mouse still in its place. */
+enum { FRESH=1, SETTLED };
+static uint8_t context;
+static int from_x,from_y;
 static struct ui_rect under; /* the cup menu below APPS or STOPS */
 /** Their lines in the cup menu, and how far down these are. */
 #define APPS_LINE 1u
@@ -206,13 +212,13 @@ static uint8_t stop_line(uint8_t i)
 static uint8_t entry(uint8_t head, uint8_t i)
 {
     memset(&it,0,sizeof it);
-    if (terminal && head==1) {
-        if (!i) line("Quit",DO_LEAVE,0);
+    if (terminal && head==1 && shown==NONE) {
+        if (!i) line("Paste",DO_PASTE,0);
         else if (i==1) {
             line("Smooth scrolling",DO_SMOOTH,0);
             if (KOS_SCREEN->smooth) it.flags=KV_MARKED;
-        }
-        return i<2;
+        } else line("Quit",DO_LEAVE,0);
+        return i<3;
     }
     if (head==CUP) {
         switch (i) {
@@ -229,9 +235,22 @@ static uint8_t entry(uint8_t head, uint8_t i)
         return i<8;
     }
     if (head==ITEMS) return item_line(i);
+    if (head==FIELD) {
+        switch (i) {
+        case 0: line("Cut",1,CTRL_X); break;
+        case 1: line("Copy",1,CTRL_C); break;
+        case 2: line("Paste",1,CTRL_V); break;
+        case 4: line("Select All",1,CTRL_A); break;
+        }
+        return i<5;
+    }
     if (head==STOPS) return stop_line(i);
-    if (head==last) return window_line(i);
-    if (head!=APPS) return program_line(head-1,i);
+    if (head==last && !terminal) return window_line(i);
+    if (head!=APPS) {
+        i=program_line(head-1,i);
+        if (terminal && (KOS_SCREEN->app & KOS_APP_PAUSED)) it.flags|=KV_GRAY;
+        return i;
+    }
     if (i>=programs+2) return 0;
     if (i<programs) line(names[i],DO_START+1+i,0);
     else if (i>programs) line("Read the folder again",DO_RESCAN,0);
@@ -315,18 +334,18 @@ void bar_draw(void)
     }
     heads[CUP].x=4;
     heads[CUP].span=36;
-    if (terminal) {
-        shown=NONE;
-        last=1;
-        KOS_SCREEN->bar=head(1,x,"ZShell")>>1;
-        return;
-    }
-    shown=desk.count && window[desk.front].menus ? desk.front : NONE;
+    shown=terminal ? window[TEXT_APP].menus ? TEXT_APP : NONE : desk.count && window[desk.front].menus ? desk.front : NONE;
     if (shown!=NONE && !page_map(shown)) {
         /* Leave room for Window, whatever a program calls its menus. */
         for (; i<=window[shown].menus && x<UI_WIDTH-160; ++i)
             x=head(i,x,(const char *)menu_at(i-1));
         page_unmap();
+    }
+    if (terminal) {
+        if (i==1) x=head(i++,x,text_name);
+        last=i-1;
+        KOS_SCREEN->bar=x>>1;
+        return;
     }
     last=i;
     (void)head(last,x,"Window");
@@ -414,6 +433,7 @@ static void popup(uint8_t head)
     if (beside()) {
         under=box;
         box.left=under.right;
+        if (box.left+w>UI_WIDTH) box.left=under.left-w;
         box.top+=head==APPS ? APPS_DOWN : STOPS_DOWN;
         if (box.top+h>UI_HEIGHT) box.top=UI_HEIGHT-h;
     } else if (head==ITEMS) {
@@ -425,6 +445,11 @@ static void popup(uint8_t head)
         box.top=here.r.bottom-1;
         if (box.top+h>UI_HEIGHT) box.top=here.r.top+1-h;
         if (box.top<0) box.top=UI_HEIGHT-h;
+    } else if (context) {
+        box.left=(from_x+5)&~1;
+        if (box.left+w>UI_WIDTH) box.left=UI_WIDTH-w;
+        box.top=from_y+2;
+        if (box.top+h>UI_HEIGHT) box.top=UI_HEIGHT-h;
     } else {
         box.left=heads[head].x;
         if (box.left+w>UI_WIDTH) box.left=UI_WIDTH-w;
@@ -458,10 +483,10 @@ static void leave_side(void)
 static void put_away(void)
 {
     if (beside()) leave_side();
-    if (open_head!=ITEMS) head_invert();
+    if (open_head!=ITEMS && !context) head_invert();
     restore();
     open_head=NONE;
-    held=0;
+    held=context=0;
 }
 
 static uint16_t finish(uint8_t i)
@@ -473,6 +498,11 @@ static uint16_t finish(uint8_t i)
         return command;
     }
     if (i!=NONE && entry(open_head,i)) command=it.command;
+    if (open_head==FIELD) {
+        put_away();
+        if (i!=NONE) (void)input_clip(desk.front,it.key);
+        return MENU_CONSUMED;
+    }
     put_away();
     return command;
 }
@@ -501,6 +531,20 @@ static void step(uint8_t up)
 
 void menu_popup(void)
 {
+    uint8_t head=popup_widget;
+    if (popup_due==POPUP_POINTER) {
+        popup_due=0;
+        if (head==POPUP_WINDOW) head=last;
+        else if (head==POPUP_FIELD) head=FIELD;
+        else if (head==POPUP_PROGRAM && shown==NONE) return;
+        from_x=e.x;
+        from_y=e.y;
+        held=e.buttons & MOUSE_RIGHT;
+        context=held ? FRESH : SETTLED;
+        clip=&screen;
+        popup(head);
+        return;
+    }
     popup_window=popup_due-1;
     popup_due=0;
     clip=&screen;
@@ -517,7 +561,7 @@ void menu_popup(void)
 static uint8_t head_at(int x, int y)
 {
     uint8_t i;
-    if (y<10 && open_head!=ITEMS)
+    if (y<10 && open_head!=ITEMS && !context)
         for (i=0; i<=last; ++i)
             if (x>=heads[i].x && x<heads[i].x+heads[i].span) return i;
     return NONE;
@@ -548,6 +592,7 @@ uint16_t menu_event(const struct ui_event *e)
     int key=e->key;
     uint8_t left=e->pressed & MOUSE_LEFT,down=e->buttons & MOUSE_LEFT,i;
     uint8_t blocked=menu_suppress;
+    if (held==MOUSE_RIGHT) down=e->buttons & MOUSE_RIGHT;
     /* Phase 1. */
     if (!e->present && held) {
         menu_suppress=1;
@@ -561,14 +606,17 @@ uint16_t menu_event(const struct ui_event *e)
                                          key==KEY_LEFT || key==KEY_RIGHT || key=='\r'))) {
         held=0;
         menu_suppress=e->buttons || (blocked && !e->present);
-        if (!menu_open()) popup(CUP);
+        /* In a terminal the first own menu of the program, if it has any. */
+        if (!menu_open()) popup(!terminal ? CUP : last>1 ? 2 : 1);
         else if (key==KEY_ESC || key==KEY_F10) return finish(NONE);
         else if (key=='\r') {
             i=side_menu(row);
             if (!i) return row==NONE ? MENU_CONSUMED : finish(row);
             popup(i);
         }
-        else if (open_head==ITEMS && (key==KEY_LEFT || key==KEY_RIGHT)) return MENU_CONSUMED;
+        else if ((key==KEY_LEFT || key==KEY_RIGHT) && !beside() &&
+                 (open_head==ITEMS || (context && (key==KEY_LEFT || !side_menu(row)))))
+            return MENU_CONSUMED;
         else if (key==KEY_LEFT) {
             if (beside()) {
                 leave_side();
@@ -578,7 +626,7 @@ uint16_t menu_event(const struct ui_event *e)
         } else if (key==KEY_RIGHT) {
             i=side_menu(row);
             if (i) popup(i);
-            else change(beside() || open_head>=last ? CUP : open_head+1);
+            else if (!context) change(beside() || open_head>=last ? CUP : open_head+1);
         }
         step(key==KEY_UP);
         return MENU_CONSUMED;
@@ -599,6 +647,17 @@ uint16_t menu_event(const struct ui_event *e)
         menu_suppress=e->buttons;
         return finish(NONE);
     }
+    /* A click that only opened it, even if the mouse has trembled. */
+    if (context==FRESH) {
+        if ((uint16_t)(e->x-from_x+8)<=16 && (uint16_t)(e->y-from_y+5)<=10) {
+            if (!down) {
+                context=SETTLED;
+                held=0;
+            }
+            return MENU_CONSUMED;
+        }
+        context=SETTLED;
+    }
     if (left) held=MOUSE_LEFT;
     if (i!=NONE) {
         held=down;
@@ -608,8 +667,8 @@ uint16_t menu_event(const struct ui_event *e)
         return MENU_CONSUMED;
     }
     /* The cup menu stays usable beside the other one. */
-    if (beside() && e->x<box.left && e->y>=under.top && e->y<under.bottom &&
-        e->x>=under.left) {
+    if (beside() && e->y>=under.top && e->y<under.bottom &&
+        e->x>=under.left && e->x<under.right) {
         int at=e->y-under.top-1-(open_head==APPS ? APPS_DOWN : STOPS_DOWN);
         if (at>=0 && at<10) {
             choose(NONE);
@@ -631,7 +690,7 @@ uint16_t menu_event(const struct ui_event *e)
     }
     if (held && !down) {
         /* Released where it was opened: the items stay. */
-        if (i!=NONE || open_head!=ITEMS) return finish(i);
+        if (i!=NONE || (open_head!=ITEMS && !context)) return finish(i);
         held=0;
     }
     choose(i);
@@ -677,6 +736,9 @@ void panel(void)
     if (alert[0]) {
         first=alert;
         second="";
+    } else if (stopping==SILENT) {
+        first="The program does not answer. Stop it?";
+        second="Its unsaved work will be lost.";
     } else if (stopping) {
         n=strlcpy(it.text,"Stop ",sizeof it.text);
         n+=strlcpy(it.text+n,started[stopping-1].name,sizeof started->name);

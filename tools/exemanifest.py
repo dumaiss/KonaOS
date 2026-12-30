@@ -30,7 +30,7 @@ Usage:
     exemanifest.py MAP OUT --name NAME [--entry SYM] [--stack N]
                    [--scratch SYM:SIZE] [--input FILE] [--segments FILE]
                    [--placement FILE] [--zones SPEC] [--stack-top N]
-                   [--blobs FILE:FILE] [--text]
+                   [--blobs FILE:FILE] [--text] [--screen]
 
 Reads the map, writes the manifest.  Exit 1 on a geometry error.
 """
@@ -58,7 +58,8 @@ class ManifestError(Exception):
 
 def build_manifest(map_path, name, entry, stack_size, scratch, input_name=None,
                    segments_path=None, placement_path=None, zones=None,
-                   stack_top=STACK_TOP, blobs=None, text_only=False):
+                   stack_top=STACK_TOP, blobs=None, text_only=False,
+                   screen=False):
     """Derive an exe-v2 manifest dictionary from linked geometry and placement.
 
     Args:
@@ -139,6 +140,10 @@ def build_manifest(map_path, name, entry, stack_size, scratch, input_name=None,
         manifest["stack_top"] = stack_top
     if text_only and ("_screen_share" in symbols or "_kv_connect" in symbols):
         manifest["text"] = True
+        if "_kv_connect" in symbols:
+            manifest["windows"] = True
+        elif screen or "_tui_init" in symbols:
+            manifest["screen"] = True
     if scratch is not None:
         if ":" not in scratch:
             raise ManifestError("scratch must be SYMBOL:SIZE")
@@ -240,13 +245,14 @@ def main(argv):
                         type=lambda text: int(text, 0))
     parser.add_argument("--blobs", default=None)
     parser.add_argument("--text", action="store_true")
+    parser.add_argument("--screen", action="store_true")
     args = parser.parse_args(argv)
     try:
         manifest = build_manifest(args.map, args.name, args.entry,
                                   args.stack, args.scratch, args.input,
                                   args.segments, args.placement,
                                   args.zones, args.stack_top, args.blobs,
-                                  args.text)
+                                  args.text, args.screen)
     except (ManifestError, OSError, ValueError) as exc:
         print("exemanifest: %s" % exc, file=sys.stderr)
         return 1

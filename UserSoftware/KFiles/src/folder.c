@@ -47,7 +47,7 @@ int folder_read(struct window *w)
 	return n < 0 ? n : 0;
 }
 
-static const char *ending(const char *name)
+const char *ending(const char *name)
 {
 	const char *dot = strrchr(name, '.');
 
@@ -149,6 +149,7 @@ static uint8_t *write_row(struct window *w, uint16_t row, uint8_t *to)
 		(void)strlcpy(kind, ending(e.name), 6);
 		if (!compare(kind, "EXE")) (void)put(kind, "Program");
 		else if (!compare(kind, "APP")) (void)put(kind, "Application");
+		else if (!compare(kind, "TTP")) (void)put(kind, "Command");
 		else (void)put(kind + strlen(kind), *kind ? " file" : "File");
 	}
 	n = KIND + strlen(kind);

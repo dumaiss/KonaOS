@@ -107,6 +107,30 @@ class Clip(widgets.Widgets):
         self.assertEqual((self.text(p, 1), self.text(p, 2)), (b"1  two", b" two"))
         self.check_repaint()
 
+    def test_menu(self):
+        """The right button in a field: cut, copy, paste, select all."""
+        p = self.begin()
+        self.fields(p)
+        self.gesture(self.at_letter(4), self.at_letter(7))
+        x, y = self.at_letter(2)
+        def use(line, x=x, y=y):
+            self.gesture((x, y), button=2)
+            picture(self.screen(), "context-field")
+            self.gesture((x + 30, y + 8 + 10 * line))
+        use(1)
+        self.assertEqual((self.text(p, 1), self.clip(p)), (b"one two", b"two"))
+        use(0)
+        self.assertEqual(self.text(p, 1), b"one ")
+        use(2, *self.at_letter(0, 1))
+        self.assertEqual(self.text(p, 2), b"two")
+        # Below the rule.
+        x, y = self.at_letter(0, 1)
+        self.gesture((x, y), button=2)
+        self.gesture((x + 30, y + 43))
+        self.keys(b"z")
+        self.assertEqual(self.text(p, 2), b"z")
+        self.check_repaint()
+
     def test_long_text(self):
         """A text that is wider than its field."""
         p = self.begin()

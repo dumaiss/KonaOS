@@ -52,6 +52,9 @@ class TestExeConstantParity(unittest.TestCase):
         expected = {
             "EXE_FLAG_NONE": exepack.FLAGS_NONE,
             "EXE_FLAG_TEXT": exepack.FLAG_TEXT,
+            "EXE_FLAG_WINDOWS": exepack.FLAG_WINDOWS,
+            "EXE_FLAG_SCREEN": exepack.FLAG_SCREEN,
+            "EXE_FLAGS": exepack.FLAGS_ALL,
             "EXE_SEGMENT_ENTRY_SIZE": exepack.SEGMENT_ENTRY_SIZE,
             "EXE_LOAD_BASE": exepack.LOAD_BASE,
             "EXE_STACK_TOP": exepack.STACK_TOP,

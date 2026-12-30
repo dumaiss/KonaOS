@@ -261,7 +261,7 @@ class TestHidSourceDiscipline(unittest.TestCase):
     def test_dispatch_serves_the_hid_protocol_only(self):
         self.assertIn("hid_driver_dispatch", self.c)
         for op in ("KHID_OP_READ_TEXT", "KHID_OP_POLL", "KHID_OP_GETC",
-                   "KHID_OP_READY"):
+                   "KHID_OP_READY", "KHID_OP_TYPE"):
             self.assertIn(op, self.c, op)
         # Input-only: the driver exposes no output path at all.
         self.assertNotIn("KCAP_CHAR_OUT", self.c)

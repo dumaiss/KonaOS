@@ -101,7 +101,7 @@ _Static_assert(KV_TEXT == KV_EVENTS + 16u + KV_EVENT_PLACES * 16u, "event ring")
 #define KV_KEY 0x91u           /* window, id b[2], keys b[3], up to four keys */
 #define KV_NEED_ROWS 0x92u     /* window, id b[2], rows b[3], first */
 #define KV_MENU 0x94u          /* window, command */
-#define KV_OPEN 0x96u          /* length: see kv_start */
+#define KV_OPEN 0x96u          /* length, KV_OPEN_START b[2], args b[3]: see kv_start_as */
 #define KV_INPUT_LOST 0x95u    /* window */
 
 /** Status of a window command. */
@@ -363,6 +363,23 @@ int kv_item(uint16_t window, uint16_t command, uint8_t flags);
  * KV_OPEN goes only to the desktop's own file browser. It reads the folder
  * that the user wants to see with kv_get_text(0, 0, ...). */
 int kv_start(const char *path, const char *args);
+
+/** For the file browser, which looks into the file: how to run it, and the
+ * range of an APP, zero for a whole file. KV_OPEN with KV_OPEN_START in b[2]
+ * asks it for that about the program named by the text. Its answer has
+ * KV_AS_ANSWER, and empty args keep those of the question. */
+#define KV_AS_WHOLE 0u    /* with the whole display */
+#define KV_AS_BESIDE 1u   /* beside the desktop */
+#define KV_AS_SCREEN 2u   /* below the menu bar, then back to the desktop */
+#define KV_AS_COMMAND 3u  /* the same in ZShell, which stays */
+#define KV_AS_ALONE 4u    /* the others stand still */
+#define KV_AS_ANSWER 0x80u
+#define KV_OPEN_START 1u  /* and in b[3]: the question has args */
+struct kv_start_as {
+	uint8_t how;
+	uint32_t base, length;
+};
+int kv_start_as(const char *path, const char *args, const struct kv_start_as *as);
 
 /* --- Dialogs --------------------------------------------------------- */
 

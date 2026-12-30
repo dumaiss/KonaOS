@@ -250,7 +250,7 @@ The addresses below locate the reserved state and stacks. [DAT write ordering](#
 | RT vector / idle target | `EF08h` / `EF0Bh` (idle `RETN`) |
 | DAT system/working mirrors | `EF10h` / `EF18h`, eight bytes each |
 | DAT control/cache | `EF20h`: control-register mirror; `EF21h`: pointer identifying the cached eight-byte working image |
-| Screen place | `EF40h–EF6Fh`: [text programs below the menu bar](devices.md#text-programs-below-the-menu-bar) |
+| Screen place | `EF40h–EF7Fh`: [text programs below the menu bar](devices.md#text-programs-below-the-menu-bar) |
 | RT owner region | `F000h–FCFFh` |
 | IM2 table / FF guard | `FD00h–FDFFh` / `FE00h` |
 | IRQ transition state/stack | `FE01h–FE07h` / `FE08h–FE87h` |

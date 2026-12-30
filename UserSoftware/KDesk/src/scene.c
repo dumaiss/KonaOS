@@ -1,7 +1,7 @@
 /** Frames, background and the order of the windows. */
 #include "desk.h"
 
-struct program_window window[WINDOWS];
+struct program_window window[WINDOWS+1];
 uint8_t bar_stale;
 
 /** Fixed arrow. G6 crops the footprint beyond its top-left hot pair. */

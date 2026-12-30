@@ -42,11 +42,16 @@ void fill(int x, int y, int w, int h, uint8_t colour)
         area(&r,colour,GFX_OP_COPY);
 }
 
-void invert(int x, int y, int w, int h)
+void flip(int x, int y, int w, int h, uint8_t colour)
 {
     struct ui_rect r;
     if (cut(&r,x,y,w,h))
-        area(&r,3,GFX_OP_XOR);
+        area(&r,colour,GFX_OP_XOR);
+}
+
+void invert(int x, int y, int w, int h)
+{
+    flip(x,y,w,h,3);
 }
 
 /** side 1: one row and two pixels, side 2: twice that. */

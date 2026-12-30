@@ -30,6 +30,12 @@ int ke_xmem_read(uint16_t handle, uint16_t offset, void *buffer,
 		 uint16_t length);
 int ke_xmem_write(uint16_t handle, uint16_t offset, const void *buffer,
 		  uint16_t length);
+/* The text that all programs share (kos/clip.h). Without a desktop there is
+ * none, and every call fails. */
+#define KE_SHARED_MOST 8176u
+int ke_shared_length(void);
+int ke_shared_read(uint16_t from, void *text, uint16_t room);
+int ke_shared_write(uint16_t from, const void *text, uint16_t length);
 int ke_fs_open(const char *path, uint8_t flags);
 int ke_fs_close(uint16_t handle);
 int ke_fs_read(uint16_t handle, void *buffer, uint16_t length);

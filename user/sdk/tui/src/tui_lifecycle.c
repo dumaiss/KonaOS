@@ -14,6 +14,7 @@
 
 #include "tui_internal.h"
 #include "kos/console.h"
+#include "kos/below.h"
 
 #define TUI_INIT_OUTPUT "\033[0m\033[2J\033[H\033[?7l\033[?25h"
 #define TUI_SHUTDOWN_OUTPUT "\033[0m\033[?7h\033[?25h"
@@ -59,6 +60,7 @@ static void tui_reset_model(uint8_t cols, uint8_t rows)
 	tui_state.render_support = 0u;
 	tui_state.model_only = 0u;
 	tui_state.stride = TUI_STRIDE;
+	tui_state.below = 0u;
 }
 
 /**
@@ -129,6 +131,9 @@ void tui_shutdown(void)
 	(void)console_write(TUI_SHUTDOWN_OUTPUT,
 			    sizeof(TUI_SHUTDOWN_OUTPUT) - 1u);
 	(void)console_flush();
+	if (con_below && KOS_SCREEN->app != 0u) {
+		con_app(0u, 2u);
+	}
 	tui_state.transaction_depth = 0u;
 	tui_state.initialized = 0u;
 }

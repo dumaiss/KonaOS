@@ -77,6 +77,7 @@ MONITOR_MODULES = {
     "hexfmt", "hexdump", "status", "exec", "kos_memset",
     # Programs that need the whole display.
     "away", "hold", "fs", "notify_mask",
+    "bar", "self",
 }
 
 # Private kernel symbols that must never appear in a user EXE.  The

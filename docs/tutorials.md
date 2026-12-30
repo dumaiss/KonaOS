@@ -247,12 +247,13 @@ own inputs and do not follow from compiling this tutorial.
 
 ## 5. Build a text interface
 
-Build `tui_demo`, `tui_keys`, `tui_dialog` and `tui_mouse` from the copied SDK
-examples. The first two use `LIBS=tui`; widgets use `LIBS=tui_widgets:tui`.
+Build `tui_demo`, `tui_keys`, `tui_menu`, `tui_dialog` and `tui_mouse` from the
+copied SDK examples. The first three use `LIBS=tui`; widgets use `LIBS=tui_widgets:tui`.
 Run them on a compatible console. `tui_demo` requires at least 40 columns and
 16 rows for its demonstration layout, not as a library minimum. It displays
 nested panels and exits on q or ESC. `tui_keys` lets you
-observe symbolic keys; dialog/mouse examples add caller-owned form state.
+observe symbolic keys. `tui_menu` has menus, which the desktop shows in its bar.
+The dialog/mouse examples add caller-owned form state.
 
 Use [tui_demo.c](../user/sdk/examples/tui_demo.c) as the first task: initialize,
 query geometry, reject an undersized surface, push a window, draw using local

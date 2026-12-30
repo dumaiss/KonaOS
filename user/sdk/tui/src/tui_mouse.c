@@ -22,6 +22,7 @@
 #include "tui_internal.h"
 #include "kos.h"
 #include "kos/mouse.h"
+#include "kos/below.h"
 
 #define TUI_CELL_PIXELS_X 6u
 #define TUI_CELL_PIXELS_Y 8u
@@ -92,6 +93,23 @@ static uint8_t tui_mouse_cell(int pixel, uint8_t size, uint8_t limit)
 	return cell < limit ? cell : (uint8_t)(limit - 1u);
 }
 
+/* The desktop has the mouse and passes one event at a time. */
+static int tui_mouse_below(void)
+{
+	uint8_t kind = KOS_SCREEN->event;
+
+	if (kind == 0u || kind == KOS_APP_COMMAND) return 0;
+	tui_mouse_event.kind = kind;
+	tui_mouse_event.col = KOS_SCREEN->col;
+	tui_mouse_event.row = (uint8_t)(KOS_SCREEN->row + tui_state.below);
+	tui_mouse_event.buttons = KOS_SCREEN->buttons;
+	tui_mouse_event.pressed = KOS_SCREEN->pressed;
+	tui_mouse_event.released = KOS_SCREEN->released;
+	tui_mouse_event.wheel = KOS_SCREEN->wheel;
+	KOS_SCREEN->event = 0u;
+	return 1;
+}
+
 /* One read: 1 when it made an event, else 0 (a read error is no event). */
 /**
  * @brief Read tracked mouse, attempt pointer movement, prioritize press/release/wheel/motion and
@@ -105,6 +123,8 @@ static uint8_t tui_mouse_cell(int pixel, uint8_t size, uint8_t limit)
  */
 static int tui_mouse_poll(void)
 {
+	if (con_below) return tui_mouse_below();
+	{
 	struct mouse *m = &tui_mouse_track;
 	uint8_t col;
 	uint8_t row;
@@ -168,6 +188,7 @@ static int tui_mouse_poll(void)
 		tui_mouse_event.wheel = 0;
 	}
 	return 1;
+	}
 }
 
 /**
@@ -193,6 +214,14 @@ int tui_mouse_enable(uint8_t flags)
 		return -KOS_ENOTSUP;
 	}
 	tui_mouse_flags = flags;
+	if (con_below) {
+		tui_mouse_event.kind = TUI_MOUSE_NONE;
+		con_app((uint8_t)((KOS_SCREEN->app & KOS_APP_MENUS) |
+			KOS_APP_MOUSE | ((flags & TUI_MOUSE_MOTION) != 0u ?
+					 KOS_APP_MOTION : 0u)), 1u);
+		tui_mouse_hook = &tui_mouse_ops;
+		return 0;
+	}
 	if (tui_mouse_hook != (const struct tui_mouse_hook *)0) {
 		return 0;
 	}
@@ -234,6 +263,10 @@ void tui_mouse_disable(void)
 		return;
 	}
 	tui_mouse_hook = (const struct tui_mouse_hook *)0;
+	if (con_below) {
+		con_app(KOS_SCREEN->app & KOS_APP_MENUS, 1u);
+		return;
+	}
 	(void)console_pointer(-1, 0);
 	(void)unbind((unsigned char)tui_mouse_track.handle);
 }

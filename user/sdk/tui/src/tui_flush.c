@@ -320,7 +320,7 @@ static uint8_t tui_render_add_span(uint8_t at, uint8_t op, uint8_t row,
 	tui_render[at++] = op;
 	tui_render[at++] = (uint8_t)(KCONSOLE_RENDER_SPAN_BASE + count);
 	tui_render[at++] = col;
-	tui_render[at++] = row;
+	tui_render[at++] = (uint8_t)(row - tui_state.below);
 	tui_render[at++] = attr;
 	tui_render[at++] = count;
 	for (i = 0u; i < count; ++i) {
@@ -351,7 +351,8 @@ static void tui_render_commit(uint8_t length)
 		if (op == KCONSOLE_RENDER_TEXT ||
 		    op == KCONSOLE_RENDER_INVERT) {
 			uint8_t col = tui_render[(uint8_t)(at + 2u)];
-			uint8_t row = tui_render[(uint8_t)(at + 3u)];
+			uint8_t row = (uint8_t)(tui_render[(uint8_t)(at + 3u)] +
+						tui_state.below);
 			uint8_t count = tui_render[(uint8_t)(at + 5u)];
 			uint16_t index = TUI_CELL_INDEX(col, row);
 
@@ -390,7 +391,8 @@ static int tui_render_send(uint8_t at)
 	tui_render[at++] = KCONSOLE_RENDER_STATE;
 	tui_render[at++] = KCONSOLE_RENDER_STATE_SIZE;
 	tui_render[at++] = cursor_x;
-	tui_render[at++] = cursor_y;
+	tui_render[at++] = cursor_y >= tui_state.below ?
+			   (uint8_t)(cursor_y - tui_state.below) : 0u;
 	tui_render[at++] = tui_state.attr;
 	tui_render[at++] = tui_state.cursor_visible;
 	tui_render[2] = (uint8_t)(at & 0xFFu);
@@ -435,6 +437,8 @@ static uint8_t tui_next_pending(uint8_t row)
 	return row;
 }
 
+/* Row 0 belongs to the desktop's bar while tui_state.below is set: it is
+ * never sent, and the console's rows count from the one below it. */
 /**
  * @brief Scan TEXT then INVERT bitmaps, coalesce same-attribute spans and submit bounded
  * requests with state. Each successful request commits immediately; failure can follow prior
@@ -471,7 +475,7 @@ static int tui_flush_render(void)
 				tui_dirty : tui_invert;
 		/* Clean rows are skipped by a pointer scan; only a pending
 		 * row computes its first cell index. */
-		for (row = tui_next_pending(0u); row < tui_state.screen.rows;
+		for (row = tui_next_pending(tui_state.below); row < tui_state.screen.rows;
 		     row = tui_next_pending((uint8_t)(row + 1u))) {
 			uint16_t index;
 			uint8_t bits;

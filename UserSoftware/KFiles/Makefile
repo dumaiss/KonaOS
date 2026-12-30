@@ -18,8 +18,8 @@ $(KOS_BUILD)/.sdk: $(KOS_SDK_ARCHIVE) Makefile ../sdk.mk
 else
 include $(KOS_SDK_ROOT)/mk/kos.mk
 EXE_CFLAGS += --opt-code-size
-SOURCES := main.c window.c folder.c work.c copy.c
-$(eval $(call exe_program,files,src,$(SOURCES),STACK=768,ZONES=page=5+1/data))
+SOURCES := main.c window.c folder.c work.c copy.c look.c
+$(eval $(call exe_program,files,src,$(SOURCES),STACK=1024,LIBS=app:kres,ZONES=page=5+1/data))
 $(addprefix $(files_OBJDIR)/,$(SOURCES:.c=.rel)): $(KOS_BUILD)/.sdk src/files.h
 all: files
 endif

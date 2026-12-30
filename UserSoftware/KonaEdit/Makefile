@@ -38,10 +38,10 @@ EXE_CFLAGS += --opt-code-size --max-allocs-per-node 50000
 # UI, file work and the private terminal share one CODE window.
 KE_ZONES := ZONES=exec=3+3/code
 KE_OVERLAYS := OVERLAYS=ui@exec:cold@exec:term@exec
-KE_PLACE := PLACE=ke_file.c=cold:ke_widgets.c=cold:libtui.lib(tui_lifecycle.rel)=cold:ke_ui.c=ui:libtui.lib(tui_style.rel)=cold:ke_history.c=cold:ke_view.c=cold:ke_text.c=cold:libtui.lib(tui_flush.rel)=cold
+KE_PLACE := PLACE=ke_file.c=cold:ke_widgets.c=cold:libtui.lib(tui_lifecycle.rel)=cold:ke_ui.c=ui:libtui.lib(tui_style.rel)=cold:ke_history.c=cold:ke_view.c=cold:ke_text.c=cold:libkos.lib(clip.rel)=cold:libtui.lib(tui_flush.rel)=cold:libtui.lib(tui_bar.rel)=ui:libtui.lib(tui_region.rel)=ui
 KE_TERM := $(foreach m,terminal session,libcon.lib($(m).rel)) $(foreach m,gfx_console gfx gfx_mode gfx_font v9958_gfx v9958_io gfx_cmd gfx_emit,libgfx.lib($(m).rel))
 
-$(eval $(call exe_program,kedit,src,main.c ke_store.c ke_platform.c ke_history.c ke_text.c ke_file.c ke_widgets.c ke_view.c ke_ui.c,STACK=1024,LIBS=tui,$(KE_PLACE),$(KE_ZONES),$(KE_OVERLAYS)))
+$(eval $(call exe_program,kedit,src,main.c ke_store.c ke_platform.c ke_history.c ke_text.c ke_file.c ke_widgets.c ke_view.c ke_ui.c,STACK=1024,HEADROOM=512,LIBS=tui,$(KE_PLACE),$(KE_ZONES),$(KE_OVERLAYS)))
 kedit_PRIVATE += $(KE_TERM)
 kedit_PINS += $(addsuffix =term,$(KE_TERM))
 

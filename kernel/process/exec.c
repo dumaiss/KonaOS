@@ -162,7 +162,7 @@ int exe_validate_header(const struct exe_header *header, uint32_t file_size,
 	if (header->abi_version != EXE_ABI_VERSION) {
 		return EXE_EXEC_ERR_ABI;
 	}
-	if (header->flags & (uint8_t)~EXE_FLAG_TEXT) {
+	if (header->flags & (uint8_t)~EXE_FLAGS) {
 		return EXE_EXEC_ERR_FLAGS;
 	}
 	if (header->board != EXEC_BOARD) {

@@ -20,9 +20,10 @@ $(eval $(call exe_program,fardemo,.,fardemo.c fardemo_far.c,STACK=256,\
 $(eval $(call exe_program,files,.,files.c,STACK=256))
 
 # TUI SDK examples: core screen/window/style/key use, the symbolic key
-# report, the optional widget form, and the form driven by the mouse.
+# report, menus, the optional widget form, and the form driven by the mouse.
 $(eval $(call exe_program,tui_demo,.,tui_demo.c,STACK=512,LIBS=tui))
 $(eval $(call exe_program,tui_keys,.,tui_keys.c,STACK=512,LIBS=tui))
+$(eval $(call exe_program,tui_menu,.,tui_menu.c,STACK=512,LIBS=tui))
 $(eval $(call exe_program,tui_dialog,.,tui_dialog.c,STACK=512,\
 	LIBS=tui_widgets:tui))
 $(eval $(call exe_program,tui_mouse,.,tui_mouse.c,STACK=512,\
@@ -50,7 +51,7 @@ $(eval $(call exe_program,fardata,.,fardata.c levels.c fardata_far.c,\
 # `make` packs every program listed here; each declaration is a target of
 # its own name too (`make fardemo`).
 .DEFAULT_GOAL := all
-all: hello fardemo files fardata tui_demo tui_keys tui_dialog tui_mouse \
+all: hello fardemo files fardata tui_demo tui_keys tui_dialog tui_mouse tui_menu \
 	gfx_mouse ui_menu notes gallery
 
 # Sound examples retain caller buffers/readers while timer callbacks tick.

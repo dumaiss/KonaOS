@@ -1,5 +1,6 @@
 /** What the user can do with an entry. */
 #include "files.h"
+#include "kos/kres.h"
 
 /** Subtracting is much faster than a 32-bit division. */
 char *decimal(char *to, uint32_t value)
@@ -105,13 +106,17 @@ static void changed(const char *folder, const char *select)
 		if (w->id && !compare(w->path, folder)) window_refresh(w, select);
 }
 
+/** A .TTP always wants arguments. */
+static uint8_t asks(const char *name)
+{
+	return !compare(ending(name), "TTP");
+}
+
 static uint8_t starts(void)
 {
-	const char *end = strrchr(e.name, '.');
+	const char *end = ending(e.name);
 
-	if (!end || strlen(end) != 4) return 0;
-	return ((end[1] | 32) == 'e' && (end[2] | 32) == 'x' && (end[3] | 32) == 'e') ||
-	       ((end[1] | 32) == 'a' && (end[2] | 32) == 'p' && (end[3] | 32) == 'p');
+	return !compare(end, "EXE") || !compare(end, "APP") || asks(e.name);
 }
 
 static void up(struct window *w)
@@ -125,12 +130,21 @@ static void up(struct window *w)
 	window_go(w, path, draft);
 }
 
+/** w is null for KView, whose question is answered then. */
 static void launch(struct window *w, const char *program, const char *args)
 {
-	int rc = kv_start(program, args);
+	struct kv_start_as as;
+	int rc = look(program, &as);
 
+	if (rc) {
+		tell("Open", program, rc == KRES_E_BAD || rc == -KRES_E_BAD || rc == -KOS_EINVAL ?
+		     "This is not a program." : reason(rc));
+		return;
+	}
+	if (!w) as.how |= KV_AS_ANSWER;
+	rc = kv_start_as(program, args, &as);
 	if (rc == KV_NO_ROOM) tell("Open", program, "KView is still starting another one.");
-	if (rc) return;
+	if (rc || !w) return;
 	/* A program with the whole screen may change files. The next call
 	 * waits until it has ended. */
 	(void)kv_wait(0, 30);
@@ -141,9 +155,15 @@ static void launch(struct window *w, const char *program, const char *args)
 static void start(struct window *w, uint8_t ask)
 {
 	draft[0] = 0;
-	if (ask && kv_prompt("Open with Arguments", e.name, draft, KOS_STARTUP_TAIL_MAX) != KV_ACCEPT)
+	if (ask && kv_prompt("Open with Arguments", strrchr(path, '/') + 1, draft, KOS_STARTUP_TAIL_MAX) != KV_ACCEPT)
 		return;
 	launch(w, path, draft);
+}
+
+void start_for(const char *program, uint8_t ask)
+{
+	(void)put(path, program);
+	start(0, ask && asks(path));
 }
 
 /** A document goes to the program that Settings has for its ending. Without
@@ -176,7 +196,7 @@ static void document(struct window *w)
 	(void)put(names + strlen(names), "\n");
 	(void)put(names + strlen(names), why);
 	if (kv_alert("Open", names, "Choose...", 0, "Cancel") != KV_ACCEPT) return;
-	if (kv_file(KV_FILE_OPEN, "EXE APP", draft, names, sizeof names) != KV_ACCEPT) return;
+	if (kv_file(KV_FILE_OPEN, "EXE APP TTP", draft, names, sizeof names) != KV_ACCEPT) return;
 	rc = strlen(draft);
 	rc = rc > KOS_SETTING_VALUE_MAX ? -KOS_EINVAL : setting_set(name, draft, rc);
 	if (rc) tell("Not kept", draft, rc == -KOS_EINVAL ? "This path is longer than 64 characters."
@@ -283,7 +303,7 @@ void command(struct window *w, uint8_t what)
 	case OPEN:
 	case OPEN_ARGS:
 		if (e.flags & FOLDER) window_go(w, path, 0);
-		else if (starts()) start(w, what == OPEN_ARGS);
+		else if (starts()) start(w, what == OPEN_ARGS || asks(e.name));
 		else document(w);
 		break;
 	case OPEN_NEW: if (e.flags & FOLDER) window_folder(path); break;

@@ -34,7 +34,9 @@ int con_resume(uint8_t ran);
 /** Keep the final display until the keys that end a pause. */
 void con_hold(uint8_t input);
 int con_drop(void);
-int con_fresh(void);
+/** Go on with an empty screen on the display that is there now, or with the
+ * text from before, which kept belongs to. */
+int con_fresh(const struct terminal *kept);
 /** The cursor has moved since the screen was empty. */
 uint8_t con_shown(void);
 /** Before con_offer: get the whole display if the program at path, or the one

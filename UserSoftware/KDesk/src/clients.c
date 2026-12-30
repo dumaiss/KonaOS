@@ -392,6 +392,11 @@ static void deliver(uint8_t n)
         out.op=KV_OPEN;
         out.length=2;
         out.data.w[0]=strlen(folder);
+        if (folder_due>1) {
+            out.data.b[2]=KV_OPEN_START;
+            out.data.b[3]=folder_due-2;
+            out.length=4;
+        }
         link_send(n,&out);
         memset(&out,0,sizeof out);
         folder_due=0;

@@ -45,7 +45,8 @@ struct window {
 #define WINDOWS KV_WINDOWS_EACH
 extern struct window window[WINDOWS];
 extern struct window *front; /* null without a window */
-extern uint8_t open_due;     /* KView wants a folder shown */
+extern uint8_t open_due;     /* KView wants a folder shown, 2: a program started, 3: with
+			      * arguments that it has already */
 
 /* folder.c. The page of a window may be open only between two calls of the
  * desktop library, because both use the same addresses. */
@@ -57,6 +58,8 @@ void folder_sort(struct window *w);
 uint8_t folder_entry(struct window *w, uint16_t row, struct entry *e);
 /** Compare like the card, which does not tell capitals from small letters. */
 int compare(const char *a, const char *b);
+/** The part of a name after its last dot, or an empty text. */
+const char *ending(const char *name);
 /** Find a name. Return its row or KV_NO_ROW. */
 uint16_t folder_find(struct window *w, const char *name);
 /** Send rows to the list. */
@@ -78,6 +81,8 @@ struct window *window_find(uint16_t id);
 /* work.c */
 /** Carry out a command, always with the selected row. */
 void command(struct window *w, uint8_t what);
+/** Start the program at path for KView. ask: it has no arguments yet. */
+void start_for(const char *path, uint8_t ask);
 /** Path of an entry. Return zero if it is too long. */
 uint8_t join(char *to, const char *folder, const char *name);
 /** An alert of a path and a sentence. */
@@ -86,6 +91,10 @@ const char *reason(int rc);
 char *decimal(char *to, uint32_t value);
 /** Copy a text whose room is known. Return its end. */
 char *put(char *to, const char *from);
+
+/* look.c */
+/** Find out how a program wants to run. Return zero or an error. */
+int look(const char *path, struct kv_start_as *as);
 
 /* copy.c */
 /** Copy a file to a new one and compare both. Return zero, KV_CANCEL, or an

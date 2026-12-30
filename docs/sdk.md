@@ -238,7 +238,8 @@ int read_keyboard_once(uint8_t *bytes, unsigned int capacity)
 ```
 
 Process exactly the returned byte count. For one byte, `keyboard_getc()`
-returns NUL as 0 and reports empty input as `-KOS_EAGAIN`. A poll leaves
+returns NUL as 0 and reports empty input as `-KOS_EAGAIN`. `keyboard_type()`
+puts bytes behind the keys that wait, for whoever reads next. A poll leaves
 fetched bytes in the driver queue. An unavailable link can look empty.
 The OS handles transport and backoff. Never repeat a consuming request
 on the assumption that a failed transfer left the original data intact.
@@ -363,7 +364,7 @@ int main(void)
 - **A picture is a list of pixel rows** and is asked for in the same way. It must fit into the 6.5 KB that a window has for all its rows: 160 × 100 with four colours needs 4.1 KB. For scrolling put a `KV_SCROLLBAR` beside it and answer its `KV_CHANGED` with `kv_update` and `KV_POS`.
 - `kv_file` lets the user open, save or choose a folder. It asks before a file is replaced and returns a complete path. You lend it memory for the names, 2 KB is enough for about 140.
 - **A window opens maximized.** `kv_create` makes it so, with a frame and the given rectangle after Restore. Ctrl+R and the Window menu maximize, restore, size and minimize it. Place widgets with `KV_RIGHT` and `KV_BOTTOM` and they follow the edges; `KV_SIZE` tells the new size inside the frame if you need more than that. A small tool of fixed size uses `kv_create_flags` with 0.
-- **Menus:** `kv_menu` puts up to six menus into the bar while the window is in front. They are one constant string made with `KV_ITEM`. A choice, by mouse or shortcut, arrives as `KV_MENU` with your command. `kv_item` grays or marks one line.
+- **Menus:** `kv_menu` puts up to six menus into the bar while the window is in front. They are one constant string made with `KV_ITEM`. A choice, by mouse or shortcut, arrives as `KV_MENU` with your command. `kv_item` grays or marks one line. The right mouse button in the window opens the first menu at the pointer, so put there what can be done with a selected row.
 - **Dialogs:** `kv_alert`, `kv_prompt`, `kv_choice`, `kv_file` and `kv_progress` open a window, wait and return the answer. Only those that you call are linked. Set `kv_others` to a function that answers events of your other windows meanwhile, above all `KV_NEED_ROWS`.
 - `kv_get_text` reads a text field. KView handles its keys, and tells every change with `KV_CHANGED`. Selecting, Ctrl+A, Ctrl+C, Ctrl+X and Ctrl+V work in every field without the program, and come before menu lines with the same keys.
 - **The clipboard** is one text for all programs, at most 8176 characters. Include [`kos/clip.h`](../user/sdk/include/kos/clip.h): `clip_write` copies, `clip_read` and `clip_length` paste. Your own menu needs the lines Cut, Copy and Paste, as in the [editor example](../user/sdk/examples/editor.c). Full-screen programs can use the same calls. The text outlives the program that copied it and ends with the desktop. Without a desktop the calls return `-KOS_ENOENT`.

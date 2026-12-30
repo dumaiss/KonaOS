@@ -33,5 +33,7 @@ void screen_lend(uint8_t open);
 void screen_move_bar(uint8_t s, uint8_t d, uint8_t up);
 /** The desktop's pointer stays where it is on the display. */
 void screen_move_pointer(void);
+void screen_before_scroll(uint8_t count, uint8_t up);
+void screen_after_scroll(uint8_t first, uint8_t count, uint8_t up);
 
 #endif

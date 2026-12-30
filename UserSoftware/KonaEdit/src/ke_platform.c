@@ -1,4 +1,5 @@
 #include "kos.h"
+#include "kos/clip.h"
 
 #include "ke_platform.h"
 
@@ -22,6 +23,23 @@ int ke_xmem_write(uint16_t handle, uint16_t offset, const void *buffer,
 		  uint16_t length)
 {
 	return xwrite(handle, offset, buffer, length);
+}
+
+_Static_assert(KE_SHARED_MOST == CLIP_MOST, "size of the shared clipboard");
+
+int ke_shared_length(void)
+{
+	return clip_length();
+}
+
+int ke_shared_read(uint16_t from, void *text, uint16_t room)
+{
+	return clip_read(from, text, room);
+}
+
+int ke_shared_write(uint16_t from, const void *text, uint16_t length)
+{
+	return clip_write(from, text, length);
 }
 
 int ke_fs_open(const char *path, uint8_t flags)

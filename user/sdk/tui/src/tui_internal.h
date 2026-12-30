@@ -90,6 +90,8 @@ struct tui_state {
 	uint8_t model_only;     /* update cells without scheduling output */
 	uint8_t stride;         /* the cell map's row stride (TUI_STRIDE) */
 	uint8_t console_flags;  /* KCONSOLE_INFO_* from tui_init's INFO */
+	uint8_t below;          /* 1: row 0 is the desktop's menu bar */
+	uint16_t chosen;        /* ID of the desktop's TUI_KEY_BAR */
 };
 
 /**
@@ -107,7 +109,8 @@ _Static_assert(__builtin_offsetof(struct tui_state, initialized) == 0 &&
                __builtin_offsetof(struct tui_state, attr) == 11 &&
                __builtin_offsetof(struct tui_state, render_support) == 34 &&
                __builtin_offsetof(struct tui_state, model_only) == 35 &&
-               __builtin_offsetof(struct tui_state, stride) == 36,
+               __builtin_offsetof(struct tui_state, stride) == 36 &&
+               __builtin_offsetof(struct tui_state, below) == 38,
                "tui_text and tui_scroll state offsets");
 /* The cell map: one byte per character, one 4-bit attribute per cell
  * (the even cell in the low nibble).  Read and write through the

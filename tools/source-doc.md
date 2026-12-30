@@ -14,7 +14,7 @@ inferred call graphs. Unmarked labels remain available in the source listing.
 
 `tools/source_doc.py` selects production inputs in the ABI, boot, drivers,
 formats, kernel, platform, recovery, user, UserSoftware and tools trees.
-It excludes test directories, `test_` files, build trees, symlinks and DonkeyKong.
+It excludes test directories, `test_` files, build trees and symlinks.
 `docs/source-doc/inputs.json` records every selected input and its SHA256.
 The tool does not import or execute those inputs.
 

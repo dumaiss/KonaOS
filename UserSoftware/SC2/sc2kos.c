@@ -264,11 +264,9 @@ static void redraw(void)
 	write_line(line, 0u);
 
 	line_clear(line);
-	line_text(line, 0u, message);
-	write_line(line, 0u);
-
-	line_clear(line);
-	line_text(line, 0u, "Arrows move | type to enter | Enter edits | Ctrl-Z cancels prompts");
+	/* Below the desktop's menu bar there are only 25 rows. */
+	if (message[0] != '\0') { line_text(line, 0u, message); }
+	else { line_text(line, 0u, "Arrows move | type to enter | Enter edits | Ctrl-Z cancels prompts"); }
 	write_line(line, 1u);
 	output_send();
 	(void)console_flush();
@@ -334,7 +332,7 @@ static int prompt_line(const char *prompt, char *buffer, unsigned int size)
 {
 	int result;
 
-	console_puts("\x1b[26;1H\x1b[2K\x1b[?25h");
+	console_puts("\x1b[25;1H\x1b[2K\x1b[?25h");
 	console_puts(prompt);
 	result = console_readline(buffer, size);
 	console_write("\x1b[?25l", 6u);
@@ -373,7 +371,7 @@ static void edit_cell(int initial)
 	buffer[length] = '\0';
 	sheet_ref(prompt, current_col, current_row);
 	strlcat(prompt, "> ", sizeof(prompt));
-	console_puts("\x1b[26;1H\x1b[2K\x1b[?25h");
+	console_puts("\x1b[25;1H\x1b[2K\x1b[?25h");
 	console_puts(prompt);
 	console_puts(buffer);
 	(void)console_flush();

@@ -28,6 +28,7 @@
 	.globl _gfx_pointer_install
 	.globl _gfx_pointer_flags
 	.globl _gfx_pointer_sat
+	.globl _gfx_pointer_origin
 	.globl _gfx_upload_active
 	.globl _gfx_v9958_r1
 	.globl _gfx_v9958_port_cmd
@@ -107,7 +108,10 @@ _gfx_pointer_show::
 	ld	a,e
 	cp	#GFX_HEIGHT
 	jr	nc,gfx_pointer_einval
-	; D = Y: one line up, never the terminator
+	; D = Y: from the first line of the display, one up, never the
+	; terminator
+	ld	a,(_gfx_pointer_origin)
+	add	a,e
 	dec	a
 	cp	#GFX_SAT_TERMINATOR
 	jr	nz,gfx_pointer_y

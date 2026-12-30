@@ -99,6 +99,9 @@
 #define KOS_DAT_CACHED              0xEF21u
 #define KOS_DAT_STATE_SIZE          0x0013u
 
+/* The screen place EF40h..EF6Fh belongs to the desktop and the programs
+ * below its bar (abi/kos/screen.h). */
+
 /* The nucleus's copy windows: two system entries it remaps to move bytes
  * between pages (an object, a caller's buffer, a program image) without
  * staging them.  No interrupt path uses them. */

@@ -69,11 +69,14 @@ MONITOR_MODULES = {
     "kos_ipcgate", "nsgate", "args", "console_io", "console_proto",
     "exit_flush", "kos_sdcc_calls", "con_input", "con_launch", "con_lifetime",
     "con_route", "con_window", "gfx", "gfx_cmd", "gfx_console", "gfx_emit",
+    "gfx_console_bar", "gfx_console_assets", "screen_try", "screen_take", "wait_any", "alive",
     "gfx_font", "gfx_mode", "gfx_v9958_io", "key", "key_state", "kos_memcmp",
     "kos_memcpy", "kos_mul", "kos_strlen", "session", "shm", "terminal",
     "v9958_gfx", "xmem",
     "ipc", "monitor", "monitor_exec", "monitor_mem", "monitor_io",
     "hexfmt", "hexdump", "status", "exec", "kos_memset",
+    # Programs that need the whole display.
+    "away", "hold", "fs", "notify_mask",
 }
 
 # Private kernel symbols that must never appear in a user EXE.  The

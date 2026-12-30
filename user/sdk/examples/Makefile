@@ -58,7 +58,7 @@ SND_TERM := $(foreach m,terminal session,libcon.lib($(m).rel)) \
 	$(foreach m,gfx_console gfx gfx_mode gfx_font gfx_emit,libgfx.lib($(m).rel))
 define snd_program
 $(call exe_program,$(1),.,$(1).c snd-example.c,STACK=512,LIBS=$(2),\
-	PERMANENT=snd-example.c,ZONES=exec=4+2/code,OVERLAYS=work@exec:term@exec)
+	PERMANENT=snd-example.c,HEADROOM=512,ZONES=exec=4+2/code,OVERLAYS=work@exec:term@exec)
 $(1)_PRIVATE += $$(SND_TERM)
 $(1)_PINS += $$(addsuffix =term,$$(SND_TERM)) libgfx.lib(gfx_cmd.rel)=term \
 	libgfx.lib(v9958_io.rel)=permanent libgfx.lib(v9958_gfx.rel)=permanent

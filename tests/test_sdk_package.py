@@ -105,6 +105,7 @@ SDK_FILES = {
     "include/kos/serial.h",
     "include/kos/xmem.h",
     "include/kos/setting.h",
+    "include/kos/screen_lock.h",
     "include/kos/rt.h",
     "include/klibc/fmt.h",
     "include/klibc/stdarg.h",
@@ -125,6 +126,7 @@ SDK_FILES = {
     "include/abi/kos/types.h",
     "include/abi/kos/xmem.h",
     "include/abi/kos/setting.h",
+    "include/abi/kos/screen.h",
     "include/abi/kos/rt.h",
     "lib/libkos.lib",
     "lib/libcon.lib",
@@ -736,7 +738,9 @@ class TestSdkPackage(unittest.TestCase):
         evidence.mkdir(parents=True,exist_ok=True)
         for name in ['snd-notes','snd-ztr-file','snd-ztr-kres','snd-zvg']:
             exe=Path(built[name]);report=json.loads((exe.parent/name/(name+'.report.json')).read_text())
-            self.assertLessEqual(report['image']['size']+report['bss']['size'],56064,name)
+            # 512 bytes stay free beside the stack, 200 with libkres.
+            limit=56376 if name=='snd-ztr-kres' else 56064
+            self.assertLessEqual(report['image']['size']+report['bss']['size'],limit,name)
             self.assertEqual(report['stack']['size'],512,name)
             for suffix in ['map','report.json']:
                 shutil.copyfile(exe.parent/name/(name+'.'+suffix),evidence/(name+'.'+suffix))

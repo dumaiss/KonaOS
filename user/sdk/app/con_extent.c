@@ -12,6 +12,7 @@ int console_run_extent(const char *path, const char *args, uint32_t base,
 {
 	struct kos_invitation id;
 	uint16_t child;
+	uint8_t away;
 	int rc, result;
 
 	if (!CON_RANGE(status, sizeof *status)) return -KOS_EINVAL;
@@ -19,12 +20,16 @@ int console_run_extent(const char *path, const char *args, uint32_t base,
 	if (rc < 0) return rc;
 	rc = console_start();
 	if (rc < 0) return rc;
-	rc = con_offer(&id);
+	rc = con_away(path, base);
 	if (rc < 0) return rc;
+	away = rc;
+	rc = con_offer(&id);
+	if (rc < 0) return away ? con_back(rc, 0) : rc;
 
 	result = kos_exec_extent(path, args, base, length, &child, &id, 0);
 	if (!result) *status = (int)child;
 	rc = con_resume(result == 0);
+	if (away) rc = con_back(rc, result == 0);
 	if (rc < 0) {
 		(void)console_close();
 		return result ? rc : CONSOLE_LOST;

@@ -1,6 +1,7 @@
 /** Independent foreground standard routes. A raw keyboard client need
  * never call this code or open the display. */
 #include "con_internal.h"
+#include "kos/screen.h"
 
 uint8_t con_serial;
 
@@ -21,6 +22,19 @@ int console_aux_read(void)
 int con_type(uint8_t tag)
 {
     return tag ? channel_control(tag, KOS_CHANNEL_TYPE) : 0;
+}
+
+uint8_t con_rows;
+
+/** The place is a hint from the desktop, so ask whether that still runs. */
+uint8_t con_grid(void)
+{
+    if (!con_rows) {
+        struct kos_pid id = *(const struct kos_pid *)&KOS_SCREEN->desktop;
+        con_rows = KOS_SCREEN->place && con_type(kos_stdout_channel()) == KOS_TYPE_VIDEO &&
+                   kos_alive(&id) == 1 ? CON_ROWS_BELOW : 26u;
+    }
+    return con_rows;
 }
 
 /** Issue one operation, including consuming reads, without retry. */

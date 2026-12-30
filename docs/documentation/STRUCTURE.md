@@ -204,6 +204,6 @@ build report rather than copying its measurements into mechanism explanations.
 
 Tests have catalogue-only coverage as defined in [STYLE](STYLE.md#writing-and-scope).
 Production Python contracts live at definitions; build usage belongs in development
-guidance and subsystem synthesis in architecture. The whole DonkeyKong application
-is outside scope. Preserve external project sources and identify their prerequisites
+guidance and subsystem synthesis in architecture.
+Preserve external project sources and identify their prerequisites
 when describing supported workflows.

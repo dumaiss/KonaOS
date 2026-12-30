@@ -29,6 +29,8 @@
 	.globl _gfx_v9958_io_reg
 	.globl _gfx_v9958_io_wait_command
 	.globl _gfx_v9958_io_wait_vblank
+	.globl _gfx_v9958_io_wait_retrace
+	.globl _gfx_v9958_io_wait_display
 	.globl _gfx_v9958_io_set_vram
 	.globl _gfx_v9958_io_stream_vram
 	.globl _gfx_v9958_io_palette_byte
@@ -39,6 +41,7 @@
 	.globl _gfx_v9958_r1
 	.globl _gfx_pointer_flags
 	.globl _gfx_pointer_sat
+	.globl _gfx_pointer_origin
 	.globl _gfx_upload_active
 	.globl _gfx_font_transpose6
 	.globl _gfx_font_transpose4
@@ -74,6 +77,9 @@ _gfx_pointer_flags::
 	.ds 1
 _gfx_pointer_sat::
 	.ds 2
+; The first line of the display. Sprites count from line 0 of the page.
+_gfx_pointer_origin::
+	.ds 1
 
 ; 1 between gfx_upload_begin and gfx_upload_end (gfx_upload.asm): the
 ; stream keeps its VRAM address across calls, so a pointer move waits.
@@ -191,6 +197,60 @@ gfx_v9958_vblank_set:
 	in	a,(c)
 	and	#GFX_V9958_STATUS2_VR
 	jr	z,gfx_v9958_vblank_set
+	ret
+
+; ---------------------------------------------------------------------------
+; Routine: _gfx_v9958_io_wait_retrace
+; Purpose:
+;   Return at once inside a vertical retrace, otherwise at its start.
+; Entry:
+;   As _gfx_v9958_io_wait_vblank.
+; Exit:
+;   C=command port.
+; Clobbers:
+;   AF, C
+; Stack:
+;   RET only.
+; Interrupts:
+;   IFF unchanged. A long interruption can lead to the next frame.
+; Mapping:
+;   No mapping transition.
+_gfx_v9958_io_wait_retrace::
+	ld	a,(_gfx_v9958_port_cmd)
+	ld	c,a
+	jr	gfx_v9958_vblank_set
+
+; ---------------------------------------------------------------------------
+; Routine: _gfx_v9958_io_wait_display
+; Purpose:
+;   Return when the beam has just left the top of the picture: some 24 lines
+;   after the end of a retrace. Those lines can then change unseen until the
+;   next frame.
+; Entry:
+;   As _gfx_v9958_io_wait_vblank.
+; Exit:
+;   C=command port.
+; Clobbers:
+;   AF, BC
+; Stack:
+;   One return address.
+; Interrupts:
+;   IFF unchanged. An interruption only makes the wait longer.
+; Mapping:
+;   No mapping transition.
+_gfx_v9958_io_wait_display::
+	call	_gfx_v9958_io_wait_retrace
+gfx_v9958_display_start:
+	in	a,(c)
+	and	#GFX_V9958_STATUS2_VR
+	jr	nz,gfx_v9958_display_start
+	; 5 x 256 x 13 T = 1.6 ms at 10 MHz, 25 lines
+	ld	a,#5
+	ld	b,#0
+gfx_v9958_display_lines:
+	djnz	gfx_v9958_display_lines
+	dec	a
+	jr	nz,gfx_v9958_display_lines
 	ret
 
 ; ---------------------------------------------------------------------------

@@ -58,7 +58,7 @@ class SourceDocumentationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             for name in ("kernel/a.c", "kernel/tests/b.c", "kernel/test_c.py",
-                         "user/build/generated.h", "UserSoftware/DonkeyKong/a.c",
+                         "user/build/generated.h",
                          "tools/pack.py", "formats/include/exe.h"):
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)

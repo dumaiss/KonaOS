@@ -47,7 +47,8 @@ $(eval $(call exe_program,sntview,.,sntview.c sntview_tick.c ztrdoc.c view.c,ZON
 # Keep the complete span renderer in one segment. Shared atlas and mode
 # operands stay visible to both it and the application drawing routines.
 sntview_PRIVATE += libgfx.lib(gfx_font.rel)
-sntview_PINS += $(addsuffix =display,$(foreach m,terminal session,libcon.lib($(m).rel)) \
+# The console itself is only for messages before and after the pictures.
+sntview_PINS += libcon.lib(terminal.rel)=work $(addsuffix =display,libcon.lib(session.rel) \
        $(foreach m,gfx_console gfx_font gfx_emit gfx_font4,libgfx.lib($(m).rel)))
 
 .PHONY: all clean test

@@ -1,6 +1,7 @@
 /** The one loop of the desktop. */
 #include "act.h"
 #include "kos/keyboard.h"
+#include "kos/screen.h"
 
 uint8_t work;
 struct mouse state;
@@ -21,9 +22,10 @@ void follow(void)
  * for a new event. */
 int desk_poll(void)
 {
-    int x=e.x,y=e.y,key,changed=mouse_track(&state);
+    int x=e.x,y=e.y,key=0,changed=mouse_track(&state);
     if (changed<0) return changed;
-    key=input_next();
+    /* In a terminal the keys belong to the program, except for a menu. */
+    if (!terminal || KOS_SCREEN->menu) key=input_next();
     if (key<0) return key;
     if (!key && !changed && !stirred) return 0;
     stirred=0;

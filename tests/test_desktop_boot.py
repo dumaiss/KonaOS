@@ -16,6 +16,8 @@ LOCAL = Path(ROOT) / "build/sys"
 PROMPT = "/system> "
 # The cup menu of the desktop, down to ZShell.
 ZSHELL = b"\x1b[21~" + b"\x1b[B" * 3 + b"\r"
+# Applications in the same menu, first entry.
+FIRST_APP = b"\x1b[21~" + b"\x1b[B" + b"\x1b[C" + b"\r"
 DESKTOP, FAILED = 0x4B56, 0x4B45
 
 
@@ -117,8 +119,12 @@ class TestDesktopBoot(unittest.TestCase):
         """KView, its file browser, and perhaps a shell. Return KView's page."""
         def alive(_=None):
             return [r for r in (self.r.process_bytes(z, i, 0, 54) for i in range(32)) if r[49]]
-        self.assertIsNotNone(self.r.drive(
-            z, STEP_LIMIT, tick=lambda _: len(alive()) >= 2 + nested, every=1023))
+        # Beside a shell KView looks at the mouse now and then.
+        def ready(_):
+            rows = alive()
+            return len(rows) >= 2 + nested and (not nested or all(
+                r[49] == 4 for r in rows if r[53] == 0xff))
+        self.assertIsNotNone(self.r.drive(z, STEP_LIMIT, tick=ready, every=1023))
         rows = alive()
         self.assertEqual(len(rows), 2 + nested)
         root = [r for r in rows if r[53] == 0xff]
@@ -182,7 +188,8 @@ class TestDesktopBoot(unittest.TestCase):
                 peer.level = 77
                 peer.mouse_mount()
                 peer.mouse_event()
-                peer.fs2_add("TUI.EXE", (LOCAL / "user/tui_mouse.exe").read_bytes())
+                peer.fs2_add("APPS", directory=True)
+                peer.fs2_add("APPS/TUI.EXE", (LOCAL / "user/tui_mouse.exe").read_bytes())
 
                 def idle(owner):
                     # Owner is the encoded PID plus one, or zero for none.
@@ -201,7 +208,7 @@ class TestDesktopBoot(unittest.TestCase):
                 idle(1)
                 tag = self.r.read(z, "_input_mouse_tag")
                 self.assertNotEqual(tag, 0)
-                peer.hid_queue.extend(ZSHELL)
+                peer.hid_queue.extend(FIRST_APP)
                 self.reach(z, "kview", "kos_exec_options")
                 self.assertEqual(self.r.read(z, "_input_mouse_owner"), 0)
 
@@ -213,30 +220,25 @@ class TestDesktopBoot(unittest.TestCase):
                     def message():
                         return bytes(z.rd(request + i) for i in range(62)).split(b"\0")[0]
 
-                    self.assertEqual(message(), b"/system/shell.exe")
-                    z.wr(request + 8, ord("x"))
+                    self.assertEqual(message(), b"/fs/apps/TUI.EXE")
+                    z.wr(request + 1, ord("x"))
                     self.reach(z, "kview", "desk_wait")
                     at = read_symbols(LOCAL / "kview/user/kview/kview.map")["_alert"]
-                    said = bytes(z.rd(at + i) for i in range(17))
-                    self.assertEqual(said, b"ZShell: Not found")
+                    said = bytes(z.rd(at + i) for i in range(18))
+                    self.assertEqual(said, b"TUI.EXE: Not found")
                     peer.hid_queue.append(13)
                     self.reach(z, "kview", "desk_wait")
                 else:
-                    self.r.run_to(z, "/> ")
-                    idle(0)
-                    peer.hid_queue.extend(b"/fs/TUI.EXE\r")
-                    idle(4)
+                    idle(3)
                     peer.mouse_event(1, -231, -80)
-                    idle(4)
+                    idle(3)
                     peer.mouse_event()
-                    idle(4)
+                    idle(3)
                     peer.hid_queue.append(27)
                     self.r.run_to(z, "example?")
-                    idle(4)
+                    idle(3)
                     peer.hid_queue.append(13)
                     self.r.run_to(z, "TUI MOUSE PASS mouse=1 checked=1")
-                    idle(0)
-                    peer.hid_queue.extend(b"exit\r")
                     self.reach(z, "kview", "desk_wait")
 
                 self.assertEqual(self.desktop(z), page)

@@ -42,12 +42,13 @@ EXE_CFLAGS += --opt-code-size --max-allocs-per-node 50000
 # Keep the logical input path permanently visible.
 # UI, remote protocol and private presentation share a CODE window.
 KC_PIN_RESIDENT := libtui.lib(tui_mouse.rel)=permanent:libtui.lib(tui_key.rel)=permanent:libkos.lib(key.rel)=permanent
-KC_PIN_FAR := kc_ui.c=ui:kc_remote.c=cold:kc_protocol.c=cold:libkos.lib(itoa.rel)=cold:libkos.lib(ltoa.rel)=cold:libkos.lib(ultoa.rel)=cold
+KC_PIN_FAR := kc_ui.c=ui:kc_remote.c=cold:kc_protocol.c=cold:kc_serial.c=cold:libkos.lib(itoa.rel)=cold:libkos.lib(ltoa.rel)=cold:libkos.lib(ultoa.rel)=cold
+# The frame buffers of kc_serial.c are used only there and by kc_protocol.c.
 KC_ZONES := ZONES=exec=3+3/code
 KC_OVERLAYS := OVERLAYS=ui@exec:cold@exec:term@exec
 KC_PLACE := PLACE=$(KC_PIN_RESIDENT):$(KC_PIN_FAR)
 
-$(eval $(call exe_program,kc,src,main.c kc_protocol.c kc_serial.c kc_remote.c kc_ui.c,HEADROOM=768,STACK=896,LIBS=tui_widgets:tui,$(KC_PLACE),$(KC_ZONES),$(KC_OVERLAYS)))
+$(eval $(call exe_program,kc,src,main.c kc_protocol.c kc_serial.c kc_remote.c kc_ui.c,HEADROOM=768,STACK=896,LIBS=tui_widgets:tui,PRIVATE=kc_serial.c,$(KC_PLACE),$(KC_ZONES),$(KC_OVERLAYS)))
 
 KC_TERM := $(foreach m,terminal session,libcon.lib($(m).rel)) $(foreach m,gfx_console gfx gfx_mode gfx_font v9958_gfx v9958_io gfx_cmd gfx_emit,libgfx.lib($(m).rel))
 kc_PRIVATE += $(KC_TERM)

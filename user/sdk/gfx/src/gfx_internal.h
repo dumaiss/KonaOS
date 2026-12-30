@@ -377,6 +377,10 @@ void gfx_v9958_io_wait_command(void);
  * the selector and serializes other direct accesses.
  */
 void gfx_v9958_io_wait_vblank(void);
+/** Inside a retrace return at once, else at the start of the next one. */
+void gfx_v9958_io_wait_retrace(void);
+/** Return when the beam has left the first 24 lines of the display. */
+void gfx_v9958_io_wait_display(void);
 /**
  * Wait for command completion, select R14 and write the CPU VRAM write
  * address. Caller supplies correctly encoded address and preserves it from
@@ -443,6 +447,8 @@ extern uint8_t gfx_pointer_flags;
  * a deferred-position queue.
  */
 extern uint8_t gfx_pointer_sat[2];  /* Y, X as last written */
+/** First line of the display, zero after a mode set (gfx_origin.c). */
+extern uint8_t gfx_pointer_origin;
 
 #define GFX_POINTER_A16_A14     0x07u   /* R#14 for the band          */
 #define GFX_POINTER_COLOR_ADDR  0x3000u /* 1F000h, low 14 bits        */

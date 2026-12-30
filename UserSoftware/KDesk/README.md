@@ -4,6 +4,7 @@ The desktop of the local image, `/system/kview.exe`. It has the screen, keyboard
 
 - A click on the card or the chip shows its folder in the file browser. If the browser has ended, KView starts it again.
 - The cup menu opens the file browser, ZShell and [Settings](../KSettings/README.md), and under **Applications** up to 16 programs from `/fs/apps`. An APP of type `kview` runs beside the desktop, others get the whole screen.
+- **ZShell** runs below the menu bar, also the text programs started from its prompt. The pointer and the menus work while they are busy. Keys go to ZShell, or to a menu while one is open. Programs with graphics and programs built with an older SDK get the whole screen, and the bar comes back when they end. The ZShell menu has **Quit**, which also stops a running command, and **Smooth scrolling**, a switch for comparing that will be removed.
 - **Stop a program** in the cup menu lists every program that KView has started, also those without a window. Stop ends it without asking it, with all programs that it started itself. Unsaved work is lost, so KView asks first. Close (**Ctrl+W**) is the polite way. Programs started in ZShell are not in the list, use `kill` there.
 - **F10** opens the menu, **F6** goes to the next window, **Ctrl+W** asks a window to close, **Ctrl+R** maximizes or restores it. The Window menu also minimizes, moves and sizes, and lists all windows. Tab, arrows, Enter and the space bar belong to the widgets, all other keys to the program in front.
 - **Text fields:** select with the mouse, or everything with **Ctrl+A**. **Ctrl+C**, **Ctrl+X** and **Ctrl+V** copy, cut and paste. KView keeps the text for all programs in the page `KVCLIP`, see [clip.h](../../user/sdk/include/kos/clip.h).
@@ -20,5 +21,6 @@ The desktop of the local image, `/system/kview.exe`. It has the screen, keyboard
 | `place.c`, `widgets.c`, `lists.c` | places, looks, and everything with rows: lists, grids, pictures |
 | `more.c`, `looks.c`, `cells.c` | looks and keys of fields; tabs, toggles and cycles; bars, matrices, grids and pictures |
 | `input.c`, `use.c` | mouse and keys for widgets |
+| `terminal.c` | text programs below the menu bar |
 | `scene.c`, `draw.c`, `pages.c` | windows, clipped drawing, private pages |
 | `launch.c` | starting and stopping programs |

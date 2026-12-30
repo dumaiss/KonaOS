@@ -19,6 +19,7 @@
 #include "kernel/event/event.h"
 
 #include "kos/protocol.h"
+#include "kos/screen.h"
 
 #include "kernel/ipc/ipc.h"
 #include "kernel/vfs/vfs.h"
@@ -58,6 +59,8 @@ void kernel_main(void)
 	 * to ROM or perform CTC shutdown in this C body.
 	 */
 	kos_event_init();
+	/* A desktop from before the reset has no programs any more. */
+	KOS_SCREEN->place = 0u;
 	if (process_init()) panic("process backing unavailable");
 	/*
 	 * The channel-call tables start empty (no endpoint, every channel

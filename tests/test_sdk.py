@@ -88,12 +88,14 @@ HELLO_LIBRARY_MODULES = {
     "kos_crt0", "kos_runtime", "hello", "args", "console_proto",
     "exit_flush", "kos_sdcc_calls",
     "nsgate", "ipc", "exec", "shm", "xmem", "key_state",
-    "con_route", "con_window", "con_lifetime", "session", "terminal",
-    "gfx", "gfx_console", "gfx_cmd", "gfx_mode", "gfx_v9958_io",
+    "con_route", "con_window", "con_lifetime", "session", "hold", "terminal",
+    "gfx", "gfx_console", "gfx_console_bar", "gfx_console_assets", "gfx_cmd", "gfx_mode", "gfx_v9958_io",
     "gfx_emit", "gfx_font", "v9958_gfx",
     "kos_memcpy", "kos_memset", "kos_memcmp", "kos_mul",
     "kos_gate", "kos_ipcgate", "kos_segstart", "printf",
     "kos_strlen", "utoa", "ultoa", "itoa", "ltoa", "kos_divmod",
+    # Drawing below the menu bar of the desktop.
+    "screen_try", "screen_take", "wait_any", "alive",
 }
 
 # Kernel drivers a program must not link: the filesystem, the diagnostic
@@ -327,7 +329,8 @@ class TestHelloExe(unittest.TestCase):
     def test_manifest_is_exactly_what_the_link_map_implies(self):
         derived = exemanifest.build_manifest(
             os.path.join(ROOT, HELLO_MAP), "hello.exe", "kos_entry", 256,
-            "kos_scratch:16", stack_top=STACK_TOP)
+            "kos_scratch:16", stack_top=STACK_TOP, text_only=True)
+        self.assertTrue(derived["text"])
         self.assertEqual(derived, self.manifest)
 
     def test_sizes_come_from_the_map(self):

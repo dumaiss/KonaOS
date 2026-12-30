@@ -148,6 +148,11 @@ void page_free(uint8_t i);
 
 /** The first error stops all drawing until it is taken with draw_error. */
 extern const struct ui_rect *clip;
+/** First line of the display, zero on the desktop. A terminal scrolls. */
+extern uint8_t shift;
+/** Free lines of video memory. Menus and panels save at most 199 lines from
+ * 256, the pointer owns those from 496. */
+#define STRIP 464
 int draw_error(void);
 /** Colours 0 to 15. */
 void fill(int x, int y, int w, int h, uint8_t colour);
@@ -333,6 +338,20 @@ void clients_turn(void);
 void client_note(uint8_t i, uint8_t op, uint8_t id, uint8_t reason, uint16_t a, uint16_t b);
 /** Forget the notes of a window. */
 void client_forget(uint8_t i);
+
+/* --- terminal.c: text programs below the bar ------------------------------ */
+
+/** The bar belongs to a text program. */
+extern uint8_t terminal;
+#define DO_LEAVE 0xf00du    /* Quit in its menu */
+#define DO_SMOOTH 0xf00eu
+/** Run what launch has noted until it ends. */
+void terminal_run(int keys);
+/** Start it with keyboard and display on loan. */
+int launch_text(struct kos_pid *id);
+void launch_ended(int rc);
+/** The noted program is a text program that knows the bar. */
+uint8_t launch_below(void);
 
 /* --- launch.c ------------------------------------------------------------- */
 

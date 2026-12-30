@@ -3,8 +3,8 @@
 
 Run through `make source-doc`; output is docs/source-doc/index.html. C/header
 and Python inputs go to Doxygen unchanged. Assembly contracts become .dox pages
-linked to escaped, line-numbered listings of the original files. Tests, build
-trees and DonkeyKong are excluded. This is extraction, not documentation review.
+linked to escaped, line-numbered listings of the original files. Tests and build
+trees are excluded. This is extraction, not documentation review.
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ COMMENT = re.compile(r"^\s*;(.*)$")
 
 
 def source_paths() -> list[Path]:
-    """Return sorted production inputs; omit tests, build trees and DonkeyKong.
+    """Return sorted production inputs; omit tests and build trees.
 
     Paths are repository-relative. Symlinks are omitted so documentation cannot
     follow source aliases outside the checkout. No input is modified.
@@ -40,7 +40,7 @@ def source_paths() -> list[Path]:
         for path in (ROOT / name).rglob("*"):
             rel = path.relative_to(ROOT)
             parts = [part.lower() for part in rel.parts]
-            if any(part in {"tests", "test", "donkeykong", "__pycache__"}
+            if any(part in {"tests", "test", "__pycache__"}
                    or part.startswith("build") for part in parts):
                 continue
             if (path.suffix in EXTENSIONS and path.is_file()

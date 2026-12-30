@@ -310,5 +310,5 @@ Use KonaOS and Zephyr-80 without hardware-revision labels or comparisons to earl
 Production contract rules do not apply to tests: tests have one purpose/prerequisite
 catalogue at tests/README.md, including application-local tests by path. Do not
 edit test code or document its functions, fixtures or infrastructure as production.
-The whole DonkeyKong application is outside scope. Historical validation remains
+Historical validation remains
 immutable. Preservation and review gates are defined in [TRACEABILITY](TRACEABILITY.md).

@@ -82,8 +82,7 @@ contract requirements; methods and nested functions use qualified names.
 Inventory collections are files, sources, entities, assembly_labels, documents,
 parser_warnings, counts, baseline identity, subsystems and supported workflows.
 Keep tests as EXCLUDED with catalogue ownership and explicit justification;
-exclude them from all contract/walkthrough denominators. DonkeyKong is absent
-from active rows and every package scope. Data labels remain file-owned state
+exclude them from all contract/walkthrough denominators. Data labels remain file-owned state
 and layout obligations even when excluded from callable routine coverage.
 
 The six assembly categories are defined in [STYLE](STYLE.md#assembly-contracts).

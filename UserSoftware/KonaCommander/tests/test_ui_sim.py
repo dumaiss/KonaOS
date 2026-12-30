@@ -240,32 +240,21 @@ class CommanderTuiSmoke(unittest.TestCase):
         self.assertEqual(move["sat_writes"], 0, move)
         self.assertEqual(focus["sat_writes"], 0, focus)
 
-        # F1, Right twice (View), Down (open), Down (move its selection),
-        # Tab (close and focus left), then quit.  Moving inside an open popup
-        # changes only the old and new 18-cell item rows.
-        menu_focus = self.press_and_measure(replay, z, b"\x1bOP")
-        menu_switch = self.press_and_measure(replay, z, b"\x1b[C")
-        menu_switch_view = self.press_and_measure(replay, z, b"\x1b[C")
-        menu_open = self.press_and_measure(replay, z, b"\x1b[B")
+        # F10, Down opens File, Right and Down go on to View, Down moves,
+        # Escape twice leaves. Moving changes only two lines of the menu.
+        self.press_and_measure(replay, z, b"\x1b[21~")
+        self.press_and_measure(replay, z, b"\x1b[B")
+        self.assertIn("Open", self.screen_text(z)[2])
+        self.press_and_measure(replay, z, b"\x1b[C")
+        self.press_and_measure(replay, z, b"\x1b[B")
+        self.assertIn("View text", self.screen_text(z)[2])
         menu_move = self.press_and_measure(replay, z, b"\x1b[B")
-        menu_close = self.press_and_measure(replay, z, b"\t")
-        if os.environ.get("KC_REPORT_TRAFFIC"):
-            print("Menu focus traffic:", menu_focus)
-            print("Menu switch traffic:", menu_switch)
-            print("Menu View traffic:", menu_switch_view)
-            print("Menu open traffic:", menu_open)
-            print("Menu move traffic:", menu_move)
-            print("Menu close traffic:", menu_close)
         self.assertLessEqual(menu_move["cells"], 36, menu_move)
-        self.assertEqual(len(menu_switch["renders"]), 1, menu_switch)
-        self.assertEqual(menu_switch["inversions"], 2, menu_switch)
-        self.assertEqual(menu_switch["cells"], 0, menu_switch)
-        self.assertEqual(len(menu_switch_view["renders"]), 1,
-                         menu_switch_view)
-        self.assertEqual(menu_switch_view["inversions"], 2,
-                         menu_switch_view)
-        self.assertEqual(menu_switch_view["cells"], 0,
-                         menu_switch_view)
+        z.hid.hid_queue.extend(b"\x1b")
+        replay.drive(z, 2_000_000, set(), lambda _step: None)
+        z.hid.hid_queue.extend(b"\x1b")
+        replay.drive(z, 2_000_000, set(), lambda _step: None)
+        self.assertNotIn("View text", self.screen_text(z)[2])
 
         keys = b"q"
         start = len(z.glyphs)
@@ -397,15 +386,15 @@ class CommanderTuiSmoke(unittest.TestCase):
         text = self.screen_text(z)
         self.assertIn("TEXT viewer", text[24])
         self.assertIn("offset 00000000", text[24])
-        self.assertEqual(text[1].rstrip(), "line00")
+        self.assertEqual(text[2].rstrip(), "line00")
         self.mouse(replay, z, ptr.wheel(40, 12, -1))
         text = self.screen_text(z)
         self.assertNotIn("offset 00000000", text[24])
-        self.assertEqual(text[1].rstrip(), "line22")
+        self.assertEqual(text[2].rstrip(), "line22")
         self.mouse(replay, z, ptr.wheel(40, 12, 1))
         text = self.screen_text(z)
         self.assertIn("offset 00000000", text[24])
-        self.assertEqual(text[1].rstrip(), "line00")
+        self.assertEqual(text[2].rstrip(), "line00")
         self.mouse(replay, z, ptr.right_click(40, 12))
         text = self.screen_text(z)
         self.assertNotIn("viewer", text[24])
@@ -414,10 +403,10 @@ class CommanderTuiSmoke(unittest.TestCase):
         # A click on the Help button shows the help; the button's release
         # does not dismiss it, a later press does.
         self.mouse(replay, z, ptr.click(2, 24))
-        self.assertIn("KonaCommander help", self.screen_text(z)[0])
+        self.assertIn("KonaCommander help", self.screen_text(z)[1])
         self.mouse(replay, z, ptr.click(20, 10))
         text = self.screen_text(z)
-        self.assertNotIn("KonaCommander help", text[0])
+        self.assertNotIn("KonaCommander help", text[1])
         self.assertIn("ALPHA.TXT", text[alpha])
 
     def test_local_list_view_refresh_across_sessions(self):
@@ -435,7 +424,7 @@ class CommanderTuiSmoke(unittest.TestCase):
             self.mouse(replay, z, ptr.click(5, row) + ptr.click(5, row))
             text = self.screen_text(z)
             self.assertIn("TEXT viewer", text[24])
-            self.assertEqual(text[1].rstrip(), "first line")
+            self.assertEqual(text[2].rstrip(), "first line")
             self.mouse(replay, z, ptr.right_click(40, 12))
             self.assertEqual(self.row_of(z, "FULL.TXT", 0), row)
             name = "NEW%d.TXT" % session
@@ -455,14 +444,14 @@ class CommanderTuiSmoke(unittest.TestCase):
 
         # A click on a title opens its pop-up, a click on an item runs it
         # (View > View hex), a click outside the pop-up closes it.
-        self.mouse(replay, z, ptr.click(11, 0))
+        self.mouse(replay, z, ptr.click(6, 0))
         text = self.screen_text(z)
         self.assertIn("View text", text[2])
         self.assertIn("View hex", text[3])
-        self.mouse(replay, z, ptr.click(13, 3))
+        self.mouse(replay, z, ptr.click(9, 3))
         text = self.screen_text(z)
         self.assertIn("HEX viewer", text[24])
-        self.assertIn("616C7068610A", text[1].replace(" ", ""))
+        self.assertIn("616C7068610A", text[2].replace(" ", ""))
         self.mouse(replay, z, ptr.right_click(40, 12))
         self.assertNotIn("viewer", self.screen_text(z)[24])
         self.mouse(replay, z, ptr.click(2, 0))
@@ -479,6 +468,10 @@ class CommanderTuiSmoke(unittest.TestCase):
         self.mouse(replay, z, ptr.right_click(40, 12))
         start = len(z.glyphs)
         self.mouse(replay, z, ptr.move(55, 24) + ptr.press(), extra=0)
+        # The panes that lose the focus look like a prompt, too.
+        self.assertIsNotNone(replay.drive(
+            z, 8_000_000, every=0x3FF,
+            tick=lambda _s: self.pointer_entry(z) == POINTER_HIDDEN))
         replay.run_to_pattern(z, r"/\n?> ", since=start)
         self.assertEqual(self.pointer_entry(z), POINTER_HIDDEN)
 

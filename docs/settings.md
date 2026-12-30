@@ -8,7 +8,7 @@ A setting has a name of 1 to 15 characters and a value of 1 to 64 bytes. There c
 
 | Name | Value | Used by |
 |---|---|---|
-| `root` | `shell`: the machine starts with ZShell. Anything else, or none: with the desktop | [the boot](boot.md). Escape at a reset still brings the shell |
+| `root` | `shell`: the machine starts with the shell. Anything else, or none: with the desktop | [the boot](boot.md). Escape at a reset still brings the shell |
 | `open.TXT` | path of the program that opens documents with this ending, in capitals | [the file browser](../UserSoftware/KFiles/README.md). [Settings](../UserSoftware/KSettings/README.md) is the window for it |
 
 Name yours after your program, such as `edit.tabs`.

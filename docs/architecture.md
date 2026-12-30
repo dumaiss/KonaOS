@@ -25,6 +25,11 @@ This document explains how KonaOS works: how it starts, uses memory, runs progra
 | [tui-sdk.md](tui-sdk.md) | Text UI programming, rendering and widget interfaces. |
 | [kres-sdk.md](kres-sdk.md) | Named resource loading, reader integration and resource lifetimes. |
 | [kres-format.md](kres-format.md) | KRES container records and storage layout. |
+| [app-sdk.md](app-sdk.md) | Programs with their resources in one file. |
+| [ui-sdk.md](ui-sdk.md) | Drawing and interaction for programs that have the whole screen. |
+| [loader.md](loader.md) | The boot loader, updates and the flash layout. |
+| [settings.md](settings.md) | Values that survive a reset, and their place in flash. |
+| [user-guide.md](user-guide.md) | Working at the machine: desktop, files, shell. |
 | [development.md](development.md) | Application and kernel build workflows, execution, debugging and prerequisites. |
 | [driver-development.md](driver-development.md) | Implementing, packaging and integrating a resident driver. |
 | [tutorials.md](tutorials.md) | Worked application examples using the SDK and system services. |
@@ -64,7 +69,7 @@ Compatibility environments such as CP/M do not define the kernel. The [personali
 
 1. **KonaOS owns the machine while the system is running.** The nucleus sets up CPU and interrupt state, page-zero entries, DAT mappings, transition stacks and entry paths into resident code. Programs and drivers use their defined interfaces rather than depending on private kernel layouts. For direct device access, a program first asks the system for ownership, then lets its SDK backend operate the hardware. Programs are trusted to follow these rules; there is no hardware sandbox.
 2. **Precompute work when the host has the necessary information.** Driver placement, endpoint numbering, dependency resolution, device publications, executable geometry and recovery-store layout are prepared and checked during the build. At runtime, the target checks what it loads, allocates resources and sets up mappings. Doing the planning on the host keeps this work manageable on the Z80. If initialization fails partway through, some resources or services may already be in place.
-3. **Build mechanisms for the execution model the machine actually uses.** A scheduler chooses among ready processes. Synchronous launch uses a child wait and a saved application continuation. Typed endpoints and IPC provide modular interfaces across changing mappings. IRQ, NMI and event paths still require explicit rules for shared state, reentrancy, stacks and code visibility.
+3. **Build mechanisms for the execution model the machine actually uses.** A scheduler chooses among ready processes, up to 32 of them. Synchronous launch uses a child wait and a saved application continuation. Typed endpoints and IPC provide modular interfaces across changing mappings. IRQ, NMI and event paths still require explicit rules for shared state, reentrancy, stacks and code visibility.
 4. **Keep track of resident memory.** KonaOS divides nucleus code among fixed regions, mapped CODE groups and common memory; resident drivers use prepared CODE views and canonical DATA objects. [Residency configuration](../config/residency.json), the linker and host tools check that each part fits in its assigned space. Common memory holds only code and state that must survive mapping changes. Capacity decisions follow these regions and their measured use. See [memory and residency](memory.md) for the actual budgets.
 5. **Keep the simple program model simple.** A process has seven primary 8 KiB pages below the shared common page, less those it declares as zones. A program that fits its primary image need not declare zones, open extended-memory views or enter additional CODE segments. Programs that use those facilities explicitly accept their placement, lifetime and permanent-stack constraints. The [EXE format](exe-format.md) defines the startup, image, BSS and stack reservations within that address space.
 6. **Platform describes the machine; executable components operate it.** Machine constants and build configuration belong in `platform/zephyr80/`. Bootstrap code belongs in `boot/`, mapping and execution mechanisms in `kernel/`, and active device behaviour in `drivers/`. A mechanism remains kernel code even when it is specific to the Zephyr-80.
@@ -301,7 +306,7 @@ A driver post while arming a signal or input wait can leave a matching pending e
 
 An exclusive launch parks unrelated ready lists and input probes. An exclusive parent may start children, but only a blocking direct-child wait admits one. Poll reports EHELD before admission. If the parent exits first, never-admitted children are discarded. Other exits and faults release exclusivity at the end of the chain. Interrupt service continues. **Use exclusive mode for sustained serial reception** because the serial driver is polled. Indefinite DI or an uncooperative exclusive program can still require reset.
 
-ZShell's ordinary external command path uses synchronous SDK execution. `bg /fs/WORK.EXE` requests a background native image or sealed APP without standard channels, and `jobs` lists the outstanding ones as running or held. `exclusive /fs/WORK.EXE` asks for foreground exclusivity. ZShell checks job completion before sleeping and warns on exit with outstanding jobs. After printing one or more completion notices during line editing, it redraws the current directory prompt once and restores any text already typed. If the root exits unexpectedly, surviving programs drain before the boot launcher can return. `kill 1` ends job 1.
+The shell's ordinary external command path uses synchronous SDK execution. `bg /fs/WORK.EXE` requests a background native image or sealed APP without standard channels, and `jobs` lists the outstanding ones as running or held. `exclusive /fs/WORK.EXE` asks for foreground exclusivity. The shell checks job completion before sleeping and warns on exit with outstanding jobs. After printing one or more completion notices during line editing, it redraws the current directory prompt once and restores any text already typed. If the root exits unexpectedly, surviving programs drain before the boot launcher can return. `kill 1` ends job 1.
 
 ### Notification reasons
 
@@ -560,7 +565,7 @@ Composition follows service dependencies. HID and IOC-FAT use IOC transport. App
 
 ## 12. Programming with the SDK
 
-A application is an ordinary EXE. Its startup code sets up the runtime, interprets the argument tail and calls main. Returning from main follows the SDK exit path. The program rule selects startup, libraries and placement for SDCC. Use zero-initialized writable globals and initialize them at runtime. Constants, permanent state and declared segments have distinct placement requirements.
+An application is an ordinary EXE. Windows on the desktop, the clipboard and settings are calls of `libkos`. Its startup code sets up the runtime, interprets the argument tail and calls main. Returning from main follows the SDK exit path. The program rule selects startup, libraries and placement for SDCC. Use zero-initialized writable globals and initialize them at runtime. Constants, permanent state and declared segments have distinct placement requirements.
 
 | Library | Work it does for an application |
 |---|---|
@@ -569,6 +574,9 @@ A application is an ordinary EXE. Its startup code sets up the runtime, interpre
 | `libgfx` | Acquires VIDEO, negotiates direct access and draws through V9958 ports. Applications own mode selection, presentation, upload lifetime and the layout of their VRAM resources. |
 | `libsnd` | Acquires SOUND and renders manual PSG voices, ZTR tracker songs or pre-rendered ZVG commands. Foreground service supplies data, resident ticks advance playback, and the PCM path uses common-memory NMI output. |
 | `libtui` and widgets | Maintain a logical surface of character/attribute cells, clip windows, decode input and flush changed cells to the console. Optional controls add interaction and layout above this surface. |
+| `libcon` | Shows text on the local screen or a serial line and hands the screen to child programs. |
+| `libui` | Draws bars, menus and dialogs and follows the mouse for a program that has the whole screen. |
+| `libapp` | Opens the resources of the program's own APP and resolves an APP for its start. |
 | `libkres` | Looks up named resources inside an ordinary file, supplies readers and stages data into memory objects. A container remains the owner of access needed by borrowed descriptors. |
 
 A reader packages read, seek and size operations with a context. A loader can consume memory, a file stream or a KRES entry through this interface. Copying the reader copies access to its backing state, including any shared cursor. Keep the context alive until the last player or loader releases it. Close dependent consumers before releasing the handle, view, object or exclusive device they require.
@@ -766,7 +774,7 @@ Checks are still worthwhile on a hobby machine. They catch bad sizes and address
 | Foreground execution | Timer-preemptible applications, serialized kernel calls, explicit exclusive execution and synchronous SDK calls built on START and WAIT. |
 | Service calls | Synchronous, bounded-depth IPC. Events defer notifications; they do not create queued asynchronous RPC or independent threads. |
 | Driver lifecycle | Drivers are selected and linked into a system image and remain resident. There is no general hot unload, restart or revocation mechanism. |
-| Memory | Explicit page ownership and prepared views; no demand paging, swap or protection domain. objects are process-accounted, not a general shared-writable interprocess memory facility. |
+| Memory | Explicit page ownership and prepared views; no demand paging, swap or protection domain. Each process accounts for its own objects. A published object can be opened by name and written by all that hold it, without a lock. |
 | Executable loading | Prelinked primary images and declared CODE/DATA segments; no general dynamic linker or runtime relocation service. |
 | Namespace | Static providers and build-time device publications. No general runtime mount, hardware discovery or device registration service. |
 | Filesystem abstraction | Paths, typed handles and provider operations; the model supplies no Unix permission/security model, symbolic-link layer or pipe abstraction. |
@@ -837,6 +845,7 @@ The SDK's [ordinary veneers](../user/sdk/src/vcall.asm) and [banked-call adapter
 | Implement a provider or handle an interrupt | [Devices and IPC](devices.md), [driver development](driver-development.md), [MOD records](module-format.md), [event and RT ABI](abi.md) |
 | Resolve a path or implement file access | [Namespace and handles](vfs.md), [filesystem behavior](filesystem.md), [ROMFS records](romfs-format.md) |
 | Draw, play sound or build a terminal application | [Graphics](gfx-sdk.md), [sound](snd-sdk.md), [text UI](tui-sdk.md), [worked tutorials](tutorials.md) |
+| Put windows on the desktop | [SDK](sdk.md#windows-on-the-desktop), [tutorial](tutorials.md#6-write-a-desktop-program) |
 | Prepare graphics, scores or named resources | [KIMG conversion quality](kimg-quality.md), [CSM language](csm-language.md), [ZTR format](ZTR-Format.md), [KRES programming](kres-sdk.md), [KRES storage format](kres-format.md) |
 | Build or debug the system, inspect a failure or take over the machine | [Development](development.md), [monitor](monitor.md), [personalities](personalities.md) |
 | Understand the tracker application's screen and controls | [SNTracker UI](sntrack-ui.md) |

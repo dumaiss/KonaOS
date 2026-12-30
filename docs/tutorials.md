@@ -11,7 +11,7 @@ troubleshooting and [SDK contracts](sdk.md) for reference navigation.
 Prerequisites: the supported SDCC 4.5 Z80 tools, GNU Make, Python 3 and an
 unpacked KonaOS SDK. Obtain the SDK through either path:
 
-- **From a checkout:** run `make sdk KOS_JOBS=1` at the repository root. The kit is written to `build/sys/kos-sdk-0.7.0/`.
+- **From a checkout:** run `make sdk KOS_JOBS=1` at the repository root. The kit is written to `build/sys/kos-sdk-1.0.0/`.
 - **From a release:** unpack the SDK release archive. Its extracted root is your `KOS_SDK_ROOT`.
 
 Use an absolute `KOS_SDK_ROOT` when working outside the kit's parent directory.
@@ -33,7 +33,7 @@ int main(int argc, char **argv)
 Create `Makefile` in the same directory (the `$(...)` syntax is GNU Make):
 
 ```make
-KOS_SDK_ROOT ?= ../kos-sdk-0.7.0
+KOS_SDK_ROOT ?= ../kos-sdk-1.0.0
 include $(KOS_SDK_ROOT)/mk/kos.mk
 $(eval $(call exe_program,hello,.,hello.c,STACK=256))
 .DEFAULT_GOAL := all
@@ -43,9 +43,9 @@ all: hello
 Run from that directory:
 
 ```sh
-make KOS_SDK_ROOT=/absolute/path/to/kos-sdk-0.7.0
-python3 /absolute/path/to/kos-sdk-0.7.0/tools/exepack.py validate build/user/hello.exe
-python3 /absolute/path/to/kos-sdk-0.7.0/tools/exepack.py dump build/user/hello.exe
+make KOS_SDK_ROOT=/absolute/path/to/kos-sdk-1.0.0
+python3 /absolute/path/to/kos-sdk-1.0.0/tools/exepack.py validate build/user/hello.exe
+python3 /absolute/path/to/kos-sdk-1.0.0/tools/exepack.py dump build/user/hello.exe
 ```
 
 The rule compiles, links, places and packs a format-4, ABI-6, board-1
@@ -164,7 +164,7 @@ ENTER/LEAVE operations, not fixed physical banks.
 Copy the kit's `examples/` directory to your working area, then run:
 
 ```sh
-make -C examples KOS_SDK_ROOT=/absolute/path/to/kos-sdk-0.7.0 fardemo fardata
+make -C examples KOS_SDK_ROOT=/absolute/path/to/kos-sdk-1.0.0 fardemo fardata
 ```
 
 Read [the declaration](../user/sdk/examples/Makefile) alongside
@@ -252,7 +252,8 @@ copied SDK examples. The first three use `LIBS=tui`; widgets use `LIBS=tui_widge
 Run them on a compatible console. `tui_demo` requires at least 40 columns and
 16 rows for its demonstration layout, not as a library minimum. It displays
 nested panels and exits on q or ESC. `tui_keys` lets you
-observe symbolic keys. `tui_menu` has menus, which the desktop shows in its bar.
+observe symbolic keys. `tui_menu` has menus, which the desktop
+shows in its bar; without the desktop the library draws them, see [menus](tui-sdk.md).
 The dialog/mouse examples add caller-owned form state.
 
 Use [tui_demo.c](../user/sdk/examples/tui_demo.c) as the first task: initialize,
@@ -276,7 +277,177 @@ Modal helpers have one bounded save buffer and best-effort restore/final flush;
 do not nest modal calls or promise restoration after a device error.
 See [TUI](tui-sdk.md) and [widget contracts](../user/sdk/include/tui_widgets.h).
 
-## 6. Load resources and retain ownership
+## 6. Write a desktop program
+
+This program keeps a list of tasks in a window. KView draws the window, its
+widgets and its menu, and handles mouse and keys. The program says what is there
+and answers events.
+
+Save as `tasks.c`:
+
+```c
+#include "kos.h"
+#include "kos/desktop.h"
+#include "zones.h"
+
+#define WINDOW 1u
+#define MOST 20u    /* tasks */
+#define LONGEST 30u /* characters of one */
+
+enum { TASKS = 1, FIELD, ADD };  /* the widgets */
+enum { REMOVE = 1, QUIT };       /* the commands of the menu */
+
+static const char menus[] = "\1"
+	"Tasks\0" "\3"
+	KV_ITEM("\1\0", "\0", KV_CTRL("\4"), "Remove")
+	KV_LINE
+	KV_ITEM("\2\0", "\0", KV_CTRL("\21"), "Quit");
+
+#define ON (KV_VISIBLE | KV_ENABLED)
+
+/* The records, then their texts. A record says where its text begins. */
+static const struct {
+	struct kv_widget widgets[3];
+	char none, field[LONGEST + 1], add[4];
+} block = {
+	{
+		{TASKS, KV_LIST, KV_ROOT, ON | KV_BORDER,
+		 8, 4, KV_RIGHT(8), KV_BOTTOM(24), KV_NO_ROW, 0, 0, 0},
+		{FIELD, KV_INPUT, KV_ROOT, ON | KV_FOCUSED,
+		 8, KV_BOTTOM(18), KV_RIGHT(80), 12, 0, 1, LONGEST, 0},
+		{ADD, KV_BUTTON, KV_ROOT, ON | KV_DEFAULT,
+		 KV_RIGHT(72), KV_BOTTOM(20), 64, 15, 0, 1 + LONGEST + 1, 0, 0},
+	},
+	0, "", "Add"
+};
+
+static char task[MOST][LONGEST + 1];
+static uint8_t tasks;
+static uint16_t selected;
+
+/** KView asks for these rows. Each is a length, then the characters. */
+static void send_rows(uint8_t first, uint8_t count)
+{
+	static uint8_t bytes[MOST * (LONGEST + 1)];
+	uint8_t *p = bytes;
+	uint8_t i;
+
+	for (i = first; i < first + count; ++i) {
+		*p = strlen(task[i]);
+		memcpy(p + 1, task[i], *p);
+		p += 1 + *p;
+	}
+	(void)kv_rows(WINDOW, TASKS, first, count, bytes, p - bytes);
+}
+
+/** The list has changed: KView forgets its rows and asks again. */
+static void show(void)
+{
+	struct kv_widget w;
+
+	w.count = tasks;
+	w.state = selected;
+	(void)kv_update(WINDOW, TASKS, KV_COUNT | KV_STATE | KV_FORGET, &w);
+}
+
+static void add(void)
+{
+	if (tasks == MOST) {
+		(void)kv_alert("Tasks", "The list is full.", "OK", 0, 0);
+		return;
+	}
+	if (kv_get_text(WINDOW, FIELD, task[tasks], sizeof task[0]) || !task[tasks][0])
+		return;
+	selected = tasks++;
+	(void)kv_text(WINDOW, FIELD, "");
+	show();
+}
+
+static void remove_selected(void)
+{
+	uint8_t i;
+
+	if (selected >= tasks) return;
+	for (i = selected; i + 1u < tasks; ++i)
+		memcpy(task[i], task[i + 1u], sizeof task[0]);
+	--tasks;
+	if (selected == tasks) selected = tasks ? tasks - 1u : KV_NO_ROW;
+	show();
+}
+
+int main(void)
+{
+	struct kv_packet e;
+	int rc = kv_connect(ZONE_PAGE);
+
+	if (rc == -KOS_EHELD) return KV_RESTART; /* KView starts it again */
+	if (rc) return 1;
+	selected = KV_NO_ROW;
+	if (kv_create(WINDOW, 60, 30, 320, 140) || kv_title(WINDOW, "Tasks") ||
+	    kv_menu(WINDOW, menus, sizeof menus - 1u) ||
+	    kv_widgets(WINDOW, &block, sizeof block, 3) || kv_show(WINDOW))
+		return 2;
+	while ((rc = kv_wait(0, KOS_FOREVER)) > 0) {
+		while (kv_event(&e) > 0) {
+			switch (e.op) {
+			case KV_NEED_ROWS:
+				send_rows(e.data.w[2], e.data.b[3]);
+				break;
+			case KV_WIDGET:
+				if (e.data.b[2] == ADD) add();
+				else if (e.data.b[2] == TASKS && e.data.b[3] == KV_CHANGED)
+					selected = e.data.w[2];
+				break;
+			case KV_MENU:
+				if (e.data.w[1] == QUIT) return 0;
+				remove_selected();
+				break;
+			case KV_CLOSE_REQUEST:
+				return 0;
+			}
+		}
+	}
+	return rc == -KOS_ESTALE ? 0 : 3; /* the desktop has gone */
+}
+```
+
+The `Makefile` needs a DATA zone of one page. The library shows the page that it
+shares with KView there, only during its own calls:
+
+```make
+KOS_SDK_ROOT ?= ../kos-sdk-1.0.0
+include $(KOS_SDK_ROOT)/mk/kos.mk
+$(eval $(call exe_program,tasks,.,tasks.c,STACK=512,ZONES=page=4+1/data))
+.DEFAULT_GOAL := all
+all: tasks
+```
+
+Run `make`, copy `build/user/tasks.exe` to the folder `apps` of the card, and
+choose it in the cup menu under **Applications**. Type a task, press Enter, and
+type the next one. Select a line and press Ctrl+D to remove it. Press the right
+button on a line: the first menu of a program opens at the pointer too, without
+any code for it.
+
+What to notice:
+
+- **Places follow the window.** `KV_RIGHT` and `KV_BOTTOM` count from the edges, so
+  the program need not react when the size changes. Try Ctrl+R.
+- **KView asks for rows.** It keeps only those of a list that can be seen. After a
+  change, `KV_FORGET` makes it ask again. A list of 1000 rows works the same way.
+- **The button has `KV_DEFAULT`,** so Enter in the field presses it.
+- **Closing is a request.** With unsaved work, ask first with `kv_alert`, or do
+  nothing and the window stays.
+- **`-KOS_ESTALE`** means that the desktop has ended. Save without asking and end.
+- **`-KOS_EHELD`** comes when KView has given the whole screen away for this very
+  program. After `KV_RESTART` it starts the program again beside itself.
+
+To make it an APP, with a name and icons, use
+[apppack.py](app-sdk.md#build-and-inspect) with `--type kview`. For more, read
+[the calls and their rules](sdk.md#windows-on-the-desktop) and the
+[gallery example](../user/sdk/examples/gallery.c), which has every widget and
+dialog.
+
+## 7. Load resources and retain ownership
 
 Link `LIBS=kres` and include `kos.h`, `kos/kres.h` and
 `kos/kres_konaos.h` in that order. For a read-only asset task, install
@@ -328,7 +499,7 @@ use [KRES recovery constraints](kres-sdk.md#partial-effects-and-recovery)
 before trusting a replacement file. Host CLI syntax and packaging are separate
 from the target API and belong with [the host utility](../tools/kres/main.c).
 
-## 7. Play one audio stream
+## 8. Play one audio stream
 
 Link `LIBS=snd` (and `kres` only for a KRES reader). The
 [audio reference](snd-sdk.md) and [snd.h](../user/sdk/include/kos/snd.h) define
@@ -372,7 +543,7 @@ refills and observe status. Keep tick/RT code and data resident. Stop delivery b
 staging or reader state; route/clock cleanup is best effort. Do not run competing
 RT owners to test ordinary playback.
 
-## 8. Follow complete consumer workflows
+## 9. Follow complete consumer workflows
 
 For a read-only tracker viewer, follow
 [SNTracker UI](sntrack-ui.md) and inspect

@@ -18,13 +18,13 @@ make          # build/user/pcmplay.exe
 make test     # the simulator replays
 ```
 
-The replays use ZephyrOS's `build/konaos.bin` and `tests/` harness and are
+The replays use KonaOS's `build/konaos.bin` and `tests/` harness and are
 skipped without them.
 
 ## Convert
 
 ```sh
-T=build/sys/kos-sdk-0.7.0/tools
+T=build/sys/kos-sdk-1.0.0/tools
 python3 $T/pcmconv.py "West of House.wav" -o westhouse.pcm --title "West of House"
 python3 $T/pcmconv.py music.mp3 -o music.pcm --normalize --codec dpcm4
 python3 $T/pcmconv.py music.pcm -o music4.pcm --codec dpcm4   # exact re-encode

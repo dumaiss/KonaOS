@@ -133,7 +133,7 @@ Runtime initialization copies initialized fixed data and zeros the fixed and mov
 
 Before services run, boot preparation checks the final DAT mirrors and reserves the image pages. It initializes the prepared views and manager metadata and publishes readiness as the last store. Refusal returns to the common startup diagnostic with IRQs still masked. If it occurs after allocator reservation, startup stops with ownership initialized and service readiness clear. After this boundary, kernel initialization establishes events and the idle RT vector and enables the IRQ executive. VFS validates the recovery store; the loader resolves `drivers.man`, installs the linked driver metadata and invokes required boot and init entries.
 
-Local production starts `/system/kview.exe` directly from ROM. KView starts its file browser, `/system/files.exe`, in the background. Choose **ZShell** in the cup menu for a child shell, with or without a card. Type `exit` to return to that desktop.
+Local production starts `/system/kview.exe` directly from ROM. KView starts its file browser, `/system/files.exe`, in the background. Choose **Shell** in the cup menu for a child shell, with or without a card. Type `exit` to return to that desktop.
 
 **To boot the recovery shell**, hold Escape through reset and release it when the prompt appears. The launcher samples the translated keyboard queue once, before the first launch. A leading Escape followed by an empty queue or eight consecutive Escape bytes selects the shell. Other bytes within that sample, including a queued arrow-key continuation, select KView. The probe consumes the sampled bytes. It cannot read physical key state. An absent keyboard endpoint, an empty first read or a visible call error leaves the desktop selected. HID may report a transport failure as an empty queue. The three-Escape serial rescue sequence belongs to a running terminal and is separate from this local gesture.
 
@@ -143,7 +143,7 @@ Local production starts `/system/kview.exe` directly from ROM. KView starts its 
 
 If the root shell cannot load or initialize, the launcher tries `/system/monitor.exe`. Quit with `q` to retry the shell. Failure to load the monitor or a nonzero monitor result stops the machine with interrupts disabled. No failure automatically retries KView.
 
-**The next root starts when the last other program has ended.** This holds after a crash of the desktop as well as after a wanted exit. Programs that are still alive when the root ends get five seconds, for example to save. No program can start in this time. Then KonaOS ends the rest as [KILL](architecture.md) does, so a hanging program does not block the way back. Only a program that hangs with interrupts off still needs a reset. A desktop that hangs but does not end is not noticed.
+**The next root starts when the last other program has ended.** This holds after a crash of the desktop as well as after a wanted exit. Programs that are still alive when the root ends get five seconds, for example to save. No program can start in this time. Then KonaOS ends the rest as [KILL](architecture.md#ending-another-program) does, so a hanging program does not block the way back. Only a program that hangs with interrupts off still needs a reset. A desktop that hangs but does not end is not noticed.
 
 The new root can have any process slot, not only slot 0.
 

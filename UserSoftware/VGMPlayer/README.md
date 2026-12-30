@@ -2,7 +2,7 @@
 
 This is the KonaOS C port of `Code/HOST/VGMPlayer`. It plays the same
 compiled ZVGC v1/v2 streams on Afternoon Blend PSG0 and is built solely with
-the standalone KonaOS 0.7.0 application SDK supplied by ZephyrOS.
+the standalone KonaOS 1.0.0 application SDK supplied by KonaOS.
 
 ## Build
 
@@ -13,7 +13,7 @@ make
 ```
 
 The first build unpacks
-`../../build/sys/kos-sdk-0.7.0.tar.gz` beneath the ignored local
+`../../build/sys/kos-sdk-1.0.0.tar.gz` beneath the ignored local
 `build/` directory. The packed application is:
 
 ```text

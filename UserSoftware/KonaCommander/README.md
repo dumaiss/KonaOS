@@ -20,7 +20,7 @@ make
 ```
 
 The Makefile hashes and unpacks the current SDK at
-`../../build/sys/kos-sdk-0.7.0.tar.gz`. The target is:
+`../../build/sys/kos-sdk-1.0.0.tar.gz`. The target is:
 
 ```text
 build/user/kc.exe

@@ -1,5 +1,7 @@
 # Drawing and interaction with libui
 
+libui is for programs that have the whole screen and draw it themselves. For windows on the desktop, beside those of other programs, use [desktop.h](sdk.md#windows-on-the-desktop) instead.
+
 Link an SDK application with `LIBS=ui:gfx` and include [kos/ui.h](../user/sdk/include/kos/ui.h). The application owns the event loop, storage, graphics lease and content. Acquire VIDEO with `gfx_open`, select `GFX_MODE_512x212_16` after each open and check both results. See [graphics sessions](gfx-sdk.md) for completion, streaming and release rules.
 
 Call `ui_palette()` for four greys at 0–3 and a black sprite colour at 15. Supply any application colours at 4–14. The white menu bar occupies rows 0–10 including its black bottom rule. A vertical rule is two native pixels wide. Native horizontal pixels are about half as wide as they are tall.
@@ -16,7 +18,7 @@ Check the result before continuing. Use `ui_intersect` to calculate the same vis
 
 ## Build the keyboard example
 
-From the unpacked kit, run `make -C examples ui_menu`. Copy `examples/build/user/ui_menu.exe` to `bin/UIMENU.EXE` on the card. Run `UIMENU` in ZShell. Press **M** and **Enter** to toggle the black box. Repeat to remove it. Choose **Quit** with **M**, **Down**, **Enter**. Escape cancels a menu or exits from the bare scene.
+From the unpacked kit, run `make -C examples ui_menu`. Copy `examples/build/user/ui_menu.exe` to `bin/UIMENU.EXE` on the card. Run `UIMENU` in the shell. Press **M** and **Enter** to toggle the black box. Repeat to remove it. Choose **Quit** with **M**, **Down**, **Enter**. Escape cancels a menu or exits from the bare scene.
 
 The example uses only the keyboard. It passes a zero-initialized event with one decoded key to the same menu tracker used by pointer clients. Keep the application in charge of commands. A nonzero command ID names one operation across all headings, context menus and shortcuts. A null row label draws a rule. Disable unavailable actions before opening the menu and keep the borrowed descriptions live and unchanged until closure.
 

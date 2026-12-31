@@ -544,7 +544,14 @@ class TestInstrumentedReadPath(ReadphaseReplay):
                     "sent": BLOCKS, "reply": BLOCKS, "admit": BLOCKS,
                     "first": BLOCKS, "last": BLOCKS, "copy": BLOCKS,
                     "caller": READS[2], "return": READS[2]}
-        for number, expected in ((1, reads_direct), (2, reads_direct),
+        # A buffer across a page boundary cannot be borrowed as one window,
+        # so its reads are staged. Where it lies depends on the link.
+        def direct(number):
+            at = int(passes[number]["line"].group(3), 16)
+            crosses = at >> 13 != (at + 511) >> 13
+            return dict(reads_direct, copy=READS[number - 1] if crosses else 0)
+
+        for number, expected in ((1, direct(1)), (2, direct(2)),
                                  (3, hit_rows)):
             torn = int(passes[number]["sum"].group(4))
             samples = {phase: row[0] for phase, row

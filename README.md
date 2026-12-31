@@ -64,8 +64,8 @@ limitations and release details, then follow the [application tutorials](docs/tu
 | Task | Practical route | Contracts and explanation |
 |---|---|---|
 | Use the machine | [User guide](docs/user-guide.md) | [Settings](docs/settings.md), [boot and recovery](docs/boot.md#reset-to-launcher) |
-| Understand the operating system | [KonaOS architecture](docs/architecture.md) | [Glossary and reading map](docs/architecture.md#19-glossary-and-reading-map) |
-| Write an application | [VS Code starter setup](#start-writing-an-application-with-vs-code), then [tutorials](docs/tutorials.md), among them [a desktop program](docs/tutorials.md#6-write-a-desktop-program) | [SDK](docs/sdk.md), public headers linked there |
+| Understand the operating system | [KonaOS architecture](docs/architecture.md), [measurements](docs/measurements.md) | [Glossary and reading map](docs/architecture.md#19-glossary-and-reading-map) |
+| Write an application | [VS Code starter setup](#start-writing-an-application-with-vs-code), then [tutorials](docs/tutorials.md), among them [a desktop program](docs/tutorials.md#6-write-a-desktop-program) | [SDK](docs/sdk.md), [KView SDK](docs/kview-sdk.md), public headers linked there |
 | Write or change a driver | [Driver development](docs/driver-development.md) | [Devices](docs/devices.md), [module format](docs/module-format.md), [driver callbacks](drivers/include/driver.h) |
 | Work on the kernel | [Kernel development](docs/development.md#kernel-development) | [Architecture](docs/architecture.md), [memory](docs/memory.md), [ABI](docs/abi.md) |
 | Build or diagnose an image | [Build and debug](docs/development.md#build-and-debug) | [Boot](docs/boot.md), [boot loader](docs/loader.md), [monitor](docs/monitor.md) |

@@ -443,7 +443,8 @@ What to notice:
 
 To make it an APP, with a name and icons, use
 [apppack.py](app-sdk.md#build-and-inspect) with `--type kview`. For more, read
-[the calls and their rules](sdk.md#windows-on-the-desktop) and the
+the [KView SDK](kview-sdk.md), which has every widget with a picture and an
+example, [the calls and their rules](sdk.md#windows-on-the-desktop) and the
 [gallery example](../user/sdk/examples/gallery.c), which has every widget and
 dialog.
 

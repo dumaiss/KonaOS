@@ -247,6 +247,19 @@ void idle_input_ready(void)
 {
 }
 
+/* No desktop is around the probe. */
+int kos_alive(const struct kos_pid *id)
+{
+	(void)id;
+	return 0;
+}
+
+int kos_wait_any(uint8_t input, uint8_t mask, uint16_t ticks, uint8_t flags)
+{
+	(void)input; (void)mask; (void)ticks; (void)flags;
+	return 0;
+}
+
 char probe_log[512];
 unsigned int probe_log_len;
 

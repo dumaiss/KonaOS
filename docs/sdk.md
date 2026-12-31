@@ -330,7 +330,7 @@ A server that keeps something for its clients selects `KOS_EV_DEATH` too and the
 
 ### Windows on the desktop
 
-[desktop.h](../user/sdk/include/kos/desktop.h) connects a program to KView. The program chooses window numbers and keeps its own record of what it shows. KView draws, moves and stacks the windows and repaints them without asking.
+[desktop.h](../user/sdk/include/kos/desktop.h) connects a program to KView. The program chooses window numbers and keeps its own record of what it shows. KView draws, moves and stacks the windows and repaints them without asking. The [KView SDK](kview-sdk.md) shows every widget, menu and dialog with a picture and an example.
 
 Declare one page as a DATA zone, for example `ZONES=page=4+1/data`. The library maps the shared page there only during its own calls.
 

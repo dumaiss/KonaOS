@@ -974,7 +974,7 @@ check:
 	@$(MAKE) check-fast
 
 .PHONY: test-fixtures
-test-fixtures: all kres-host \
+test-fixtures: all flash-image kres-host \
 		$(addprefix $(EXE_USER_ROOT)/,$(addsuffix .exe,$(KOS_PROGRAMS)))
 
 check-fast: test-fixtures sdk boot_test transitions_test process_test acceptance-images apps
@@ -1363,8 +1363,13 @@ $(SYSTEM_DIR)/boot_program.h: $(BOOT_PROGRAM_H)
 
 # What the boot loader shows for the image: the commit, with + for changes.
 IMAGE_LABEL := $(shell git describe --always --dirty=+ --exclude='*' 2>/dev/null)
+# A new commit alone also makes a new image.
+.PHONY: image-label
+$(SYSTEM_DIR)/image.label: image-label
+	@mkdir -p $(@D)
+	@echo '$(IMAGE_LABEL)' | cmp -s - $@ || echo '$(IMAGE_LABEL)' > $@
 
-$(SYSTEM_IMAGE): $(SYSTEM_DIR)/konaos.checked.json $(BUILD)/recovery.romfs \
+$(SYSTEM_IMAGE): $(SYSTEM_DIR)/konaos.checked.json $(BUILD)/recovery.romfs $(SYSTEM_DIR)/image.label \
 		tools/pack_image.py tools/romfspack.py platform/zephyr80/private/memory.inc
 	$(PYTHON) tools/pack_image.py $(SYSTEM_DIR)/konaos.ihx $(SYSTEM_DIR)/konaos.map \
 		$(BUILD)/recovery.romfs $@ platform/zephyr80/private/memory.inc $(SYSTEM_DIR)/konaos.checked.json \

@@ -154,7 +154,7 @@ class TestDirectTextSpike(unittest.TestCase):
             seen = False
         else:
             # The console row starts at its clear: a new full-screen
-            # 512 x 256 background fill after the launch.
+            # 512 x 200 background fill after the launch.
             seen = False
 
         def program_started():
@@ -167,7 +167,7 @@ class TestDirectTextSpike(unittest.TestCase):
                         block = command["block"]
                         if (command["code"] == 0xC0 and
                                 block[8] | (block[9] << 8) == 512 and
-                                block[10] | (block[11] << 8) == 256 and
+                                block[10] | (block[11] << 8) == 200 and
                                 block[12] == 0x44):
                             seen = True
                             break

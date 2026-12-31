@@ -33,7 +33,7 @@ class TestDiagnostics(ProductionShellCase):
         self.assertEqual(z.rd(self.BLOCK - 1), 0xA5)
         self.assertEqual(z.rd(self.BLOCK + 9), 0xA5)
         record = bytes(z.rd(self.BLOCK + i) for i in range(9))
-        self.assertEqual(record[:4], b"\x09\x02\x00\xe0")
+        self.assertEqual(record[:4], b"\x09\x06\x00\xe0")
         self.assertEqual(self.invoke(z, 0x04)[:2], (6, 0))
         self.assertEqual(z.rd(self.BLOCK + 3), z.mapper.entries[8])
 

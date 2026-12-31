@@ -974,7 +974,7 @@ check:
 	@$(MAKE) check-fast
 
 .PHONY: test-fixtures
-test-fixtures: all kres-host \
+test-fixtures: all flash-image kres-host \
 		$(addprefix $(EXE_USER_ROOT)/,$(addsuffix .exe,$(KOS_PROGRAMS)))
 
 check-fast: test-fixtures sdk boot_test transitions_test process_test acceptance-images apps

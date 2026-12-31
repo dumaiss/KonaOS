@@ -157,7 +157,9 @@ class Presentation(unittest.TestCase):
                 if mode == "s":
                     self.assertEqual(bytes(z.vdp.vram), self.before)
                     self.assertEqual(bytes(z.sio_tx[self.tx:]), b"REMOTE")
-                self.finish(mode in "ahu")
+                # Without its invitation z counts as a new root. It is refused,
+                # but only after the reset of the display.
+                self.finish(mode in "ahuz")
 
     def test_torn_requests(self):
         for offset in (0, 2, 3, 5, 7, 9, 11, 13, 15, 16, 24, 32):

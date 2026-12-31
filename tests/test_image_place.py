@@ -43,8 +43,8 @@ class ImagePlaceTests(unittest.TestCase):
         with open(os.path.join(ROOT, "drivers/include/ioc_protocol.h")) as stream:
             level = re.search(r"IOC_HID_SERVICE_LEVEL (\d+)u", stream.read())
         self.assertEqual(int(level[1]), header[13])
-        with open(os.path.join(ROOT, "user/shell/banner.c")) as stream:
-            self.assertIn("KonaOS v%d.%d " % tuple(header[10:12]), stream.read())
+        with open(os.path.join(ROOT, "abi/kos/version.h")) as stream:
+            self.assertIn('KOS_VERSION "%d.%d.' % tuple(header[10:12]), stream.read())
 
     def free_pages(self, z):
         at = self.r.nucleus_address(self.r.syms["_kos_page_owner"])

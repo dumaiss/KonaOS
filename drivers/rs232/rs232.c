@@ -74,6 +74,71 @@ static int16_t rs232_put(uint8_t byte)
 	return 0;
 }
 
+/** Return one received byte, or -KOS_EAGAIN when there is none. */
+static int16_t rs232_get(void)
+{
+	if ((rs232_ctrl & KOS_SIO_RR0_RX_AVAILABLE) == 0u) {
+		return (int16_t)-KOS_EAGAIN;
+	}
+	return (int16_t)rs232_data;
+}
+
+/** The copy between the caller's buffer and the ports, one piece at a time. */
+#define RS232_BATCH 32u
+static uint8_t rs232_batch[RS232_BATCH];
+
+/**
+ * Send the request's IN buffer. Return the bytes sent, or the error when
+ * nothing was sent.
+ */
+static int16_t rs232_write(struct kos_request *r)
+{
+	uint16_t length = KOS_REQ_LENGTH(r);
+	uint16_t done = 0u;
+
+	while (done < length) {
+		uint16_t part = length - done;
+		uint8_t i;
+		int16_t result;
+
+		if (part > RS232_BATCH) {
+			part = RS232_BATCH;
+		}
+		result = kos_copy_in(r->token, done, rs232_batch, part);
+		for (i = 0u; result >= 0 && i < (uint8_t)part; ++i) {
+			result = rs232_put(rs232_batch[i]);
+			if (result >= 0) {
+				++done;
+			}
+		}
+		if (result < 0) {
+			return done != 0u ? (int16_t)done : result;
+		}
+	}
+	return (int16_t)done;
+}
+
+/**
+ * Copy what the receiver holds to the request's OUT buffer. Return the
+ * count, 0 when nothing has arrived.
+ */
+static int16_t rs232_read(struct kos_request *r)
+{
+	uint16_t length = KOS_REQ_LENGTH(r);
+	uint8_t count = 0u;
+	int16_t byte;
+
+	while (count < RS232_BATCH && count < length) {
+		byte = rs232_get();
+		if (byte < 0) {
+			break;
+		}
+		rs232_batch[count++] = (uint8_t)byte;
+	}
+	return count == 0u ? 0
+			   : kos_copy_out(r->token, 0u, rs232_batch, count);
+}
+
 /** Answer KSIO_OP_INFO: copy the record to the request's OUT buffer. */
 static int16_t rs232_tell(struct kos_request *r)
 {
@@ -90,10 +155,24 @@ static int16_t rs232_tell(struct kos_request *r)
 /** Channel-call handler. Unknown operations and wrong buffers: EINVAL. */
 int16_t rs232_dispatch(struct kos_request *r)
 {
-	if (r->op == KSIO_OP_PUTC) {
+	uint8_t op = r->op;
+
+	if (op == KSIO_OP_PUTC) {
 		return rs232_put((uint8_t)r->de);
 	}
-	if (r->op == KSIO_OP_INFO) {
+	if (op == KSIO_OP_WRITE && (KOS_REQ_DIR(r) & KOS_IPC_DIR_IN) != 0u) {
+		return rs232_write(r);
+	}
+	if (op == KSIO_OP_POLL) {
+		return (rs232_ctrl & KOS_SIO_RR0_RX_AVAILABLE) != 0u;
+	}
+	if (op == KSIO_OP_GETC) {
+		return rs232_get();
+	}
+	if (op == KSIO_OP_READ && (KOS_REQ_DIR(r) & KOS_IPC_DIR_OUT) != 0u) {
+		return rs232_read(r);
+	}
+	if (op == KSIO_OP_INFO) {
 		return rs232_tell(r);
 	}
 	return (int16_t)-KOS_EINVAL;

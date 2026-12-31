@@ -18,14 +18,14 @@ nothing protects one from another.
 
 Download the starter project, open its folder in VS Code, and reopen it in a
 Dev Container. The starter automatically pulls the prebuilt
-`ghcr.io/dumaiss/konaos-sdk:0.3.0` image, which includes SDCC, the KonaOS SDK,
+`ghcr.io/dumaiss/konaos-sdk:1.0.0` image, which includes SDCC, the KonaOS SDK,
 MAME, and the matching OS image. No local SDK or emulator build is required.
 
 1. Install **VS Code**, its **Dev Containers** extension
    (`ms-vscode-remote.remote-containers`), and **Docker**. On Windows, start
    Docker Desktop with its WSL 2 backend and Linux containers enabled.
-2. Download [konaos-starter-0.3.0.tar.gz](https://github.com/dumaiss/KonaOS/releases/download/sdk-0.3.0/konaos-starter-0.3.0.tar.gz)
-   from the [SDK release](https://github.com/dumaiss/KonaOS/releases/tag/sdk-0.3.0)
+2. Download [konaos-starter-1.0.0.tar.gz](https://github.com/dumaiss/KonaOS/releases/download/sdk-1.0.0/konaos-starter-1.0.0.tar.gz)
+   from the [SDK release](https://github.com/dumaiss/KonaOS/releases/tag/sdk-1.0.0)
    and extract it into a new, empty project folder. Keep both `.devcontainer`
    and `.vscode`, including their contents. These folders may be hidden in your
    file browser.

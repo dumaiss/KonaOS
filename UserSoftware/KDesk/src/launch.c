@@ -100,6 +100,7 @@ static int beside(void)
         (void)strlcpy(s->name,job.name,sizeof s->name);
         dot=strrchr(s->name+1,'.');
         if (dot) *dot=0;
+        if (job.as.how!=KV_AS_HIDDEN) launch_wait(i+1);
     }
     (void)chdir(job.cwd);
     return rc;
@@ -109,9 +110,9 @@ static int beside(void)
 int launch_go(void)
 {
     int rc;
-    launch_due=0;
+    launch_due=starting=0;
     job.name=strrchr(job.path,'/')+1;
-    if (job.as.how!=KV_AS_BESIDE) return LAUNCH;
+    if (job.as.how!=KV_AS_BESIDE && job.as.how!=KV_AS_HIDDEN) return LAUNCH;
     rc=beside();
     if (rc) complain(rc);
     return 0;
@@ -124,6 +125,7 @@ static void ask(void)
     folder_due=2+(job.args[0]!=0);
     work|=WORK_EVENTS;
     browser_start();
+    launch_wait(BESIDE+1);
 }
 
 int launch(uint8_t n)
@@ -176,7 +178,7 @@ uint8_t launch_request(uint16_t length)
     if (all!=length) {
         answer=block[all] & KV_AS_ANSWER;
         block[all]&=~KV_AS_ANSWER;
-        if (block[all]>KV_AS_ALONE) return KV_BAD;
+        if (block[all]>KV_AS_HIDDEN) return KV_BAD;
     }
     /* The arguments of the question stay there. */
     if (!answer || *args || strcmp(job.path,(char *)block)) memcpy(job.args,args,all-n);
@@ -232,6 +234,7 @@ int launch_text(struct kos_pid *id)
     static char line[KOS_STARTUP_TAIL_MAX+1];
     int rc=enter();
     if (rc) return rc;
+    launch_since();
     if (!in_shell) rc=begin(KOS_START_FOREGROUND,id);
     else {
         (void)strlcpy(line,"./",sizeof line);
@@ -283,7 +286,10 @@ void launch_collect(void)
     for (i=0; i<=BESIDE; ++i) {
         if (!started[i].name[0]) continue;
         rc=kos_wait(&started[i].id,1,&status);
-        if (rc!=-KOS_EAGAIN && rc!=-KOS_EHELD) started[i].name[0]=0;
+        if (rc!=-KOS_EAGAIN && rc!=-KOS_EHELD) {
+            started[i].name[0]=0;
+            if (starting==i+1) launch_arrived();
+        }
     }
 }
 

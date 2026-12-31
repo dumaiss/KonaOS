@@ -57,8 +57,10 @@ static void upload(void)
  * Implementation walkthrough:
  * 1. Quiesce the engine. Establish hidden bases on first use or suppress
  *    scanout of a changing pair without losing the caller's SI setting.
- * 2. Replace the assets and, when needed, write both positions and the
- *    new terminator even if the next show will hit the coordinate cache.
+ * 2. Replace the assets. If the number of planes changes, write both
+ *    positions and the new terminator even if the next show will hit the
+ *    coordinate cache. Otherwise the table stays: below the desktop's menu
+ *    bar the entry after the pointer is the cursor of another program.
  * 3. Publish the installed plane count, consume dirty and restore visibility.
  */
 void gfx_pointer_install(void)
@@ -66,8 +68,9 @@ void gfx_pointer_install(void)
     uint8_t sat[9];
     uint8_t first = !(gfx_pointer_flags & GFX_POINTER_INSTALLED);
     uint8_t pair = planes == 2;
-    uint8_t layout = first || pair || (gfx_pointer_flags & GFX_POINTER_PAIR);
-    uint8_t suppress = layout && (gfx_pointer_flags & GFX_POINTER_SHOWN);
+    uint8_t same = pair == ((gfx_pointer_flags & GFX_POINTER_PAIR) != 0);
+    uint8_t layout = first || !same;
+    uint8_t suppress = (layout || pair) && (gfx_pointer_flags & GFX_POINTER_SHOWN);
 
     /* Phase 1. The first Y sentinel forces placement before enabling SI. */
     gfx_v9958_io_wait_command();
@@ -81,7 +84,7 @@ void gfx_pointer_install(void)
         gfx_v9958_io_reg(GFX_V9958_R8_64K_DRAM | GFX_V9958_R8_SPRITES_OFF,
                          GFX_V9958_REG_R8);
     }
-    /* Phase 2. A single-to-single change leaves the SAT untouched. */
+    /* Phase 2. A change without a new plane count leaves the SAT untouched. */
     upload();
     if (layout) {
         sat[0] = gfx_pointer_sat[0];

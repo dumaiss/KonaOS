@@ -19,7 +19,7 @@ SHELL, CUP, MENU = (40, 52), (20, 5), (60, 5)
 PASTE, QUIT = (60, 17), (60, 27)
 PROGRAM_QUIT = (60, 17)
 PLACE = 0x1FE000 + 0xF40
-AWAY = 32
+AWAY, BEGUN = 32, 49
 LINE = 166667 / 262
 INK, PAPER = 3, 5
 
@@ -55,6 +55,8 @@ class Terminal(widgets.Widgets):
         for at in (CUP, SHELL):
             self.gesture(at)
         self.until(lambda: self.place(2), 3000)
+        self.until(lambda: self.place(BEGUN), 3000)
+        self.run_ms(300)
         self.settle()
 
     def gesture(self, *places):

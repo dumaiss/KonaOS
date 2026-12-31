@@ -3,7 +3,7 @@ import subprocess
 import unittest
 from pathlib import Path
 from tests import test_gfx
-from tests.ui import clip, files, stopping, widgets
+from tests.ui import clip, files, hourglass, stopping, widgets
 
 
 class TestUi(test_gfx.GfxReplay):
@@ -66,6 +66,6 @@ class TestUiEvents(unittest.TestCase):
 
 def load_tests(loader, tests, pattern):
     """Add the desktop and its file browser to the normal discovery."""
-    for module in (widgets, files, stopping, clip):
+    for module in (widgets, files, stopping, clip, hourglass):
         tests.addTests(module.load_tests(loader, None, pattern))
     return tests

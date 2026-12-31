@@ -90,6 +90,7 @@ void screen_init(void)
     uint8_t i;
     sat[0][2] = sat[1][2] = 0xffu;
     if (con_below) {
+        KOS_SCREEN->begun = 1u;
         screen_origin = KOS_SCREEN->origin;
         screen_clear();
         screen_sync();

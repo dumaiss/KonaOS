@@ -63,8 +63,10 @@ int desk_wait(int keys, uint8_t busy)
         if (rc>0 && !busy) collect();
         if (rc || (work && !busy)) return rc;
         rc=kos_wait_any(keys,KOS_EV_INPUT|KOS_EV_CHILD|KOS_EV_DEATH|KV_REG|KV_MAIL|KV_SPACE,
-                        keys_wait ? 2u : busy ? KOS_FOREVER : input_delay,KOS_WAIT_WITH_POINTER);
+                        keys_wait ? 2u : busy ? KOS_FOREVER :
+                        starting && input_delay==KOS_FOREVER ? 160u : input_delay,KOS_WAIT_WITH_POINTER);
         if (rc<0) return rc;
+        if (starting) launch_tick();
         if (keys_wait) rc&=~KOS_EV_TIMEOUT;
         work|=rc&~(KOS_EV_INPUT|KOS_EV_TIMEOUT);
         if (rc & KOS_EV_TIMEOUT) {
@@ -104,7 +106,7 @@ int session(int keys, uint8_t resume)
     scene_draw();
     bar_draw();
     if (!rc) rc=draw_error();
-    scene_pointer(0);
+    scene_pointer(starting);
     if (!rc) rc=gfx_pointer_show(state.x,state.y);
     if (!rc && resume) rc=settle(keys,&wait_up);
     if (!rc) rc=gfx_wait();
@@ -134,7 +136,7 @@ int session(int keys, uint8_t resume)
                 scene_pointer(1);
                 rc=launch_go();
                 if (rc) break;
-                scene_pointer(0);
+                scene_pointer(starting);
             }
             rc=draw_error();
             if (rc) break;
@@ -174,7 +176,7 @@ int session(int keys, uint8_t resume)
         if (cmd) {
             if (cmd>=DO_START) scene_pointer(1);
             rc=act(cmd);
-            if (cmd>=DO_START && rc!=LAUNCH) scene_pointer(0);
+            if (cmd>=DO_START && rc!=LAUNCH) scene_pointer(starting);
         } else if (e.key) {
             desk.clicked=0;
             if (e.key==KEY_F6) rc=act(DO_NEXT);

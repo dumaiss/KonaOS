@@ -58,6 +58,7 @@ int act(uint16_t command)
     if (command==DO_SETTINGS) {
         i=launch_settings();
         if (i<WINDOWS) raise(i);
+        else scene_pointer(starting);
         return 0;
     }
     if (!desk.count) return 0;

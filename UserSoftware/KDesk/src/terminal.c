@@ -144,7 +144,7 @@ static uint16_t send(void)
 }
 
 /** The bar on an empty text area. Row 0 begins at a multiple of 8. */
-static void begin(void)
+static void begin(uint8_t busy)
 {
     struct kos_screen *s=(struct kos_screen *)KOS_SCREEN_BASE;
     memset(s,0,sizeof *s);
@@ -159,7 +159,7 @@ static void begin(void)
     (void)gfx_set_origin(shift);
     bar_draw();
     fill(0,UI_BAR_HEIGHT,UI_WIDTH,UI_HEIGHT-UI_BAR_HEIGHT,KOS_SCREEN_PAPER);
-    scene_pointer(0);
+    scene_pointer(busy);
     (void)gfx_pointer_show(state.x,state.y);
     (void)gfx_ports(&s->video);
     (void)kos_self(&s->desktop);
@@ -187,7 +187,7 @@ static int lend(const struct kos_pid *id)
     if (!rc) rc=scene_init();
     if (!rc) rc=settle(0,&up);
     if (rc) return rc;
-    begin();
+    begin(0);
     return gfx_display_enable(1);
 }
 
@@ -201,16 +201,17 @@ void terminal_run(int keys)
 {
     struct kos_pid id;
     uint16_t status=0,cmd;
-    uint8_t shown=0;
+    uint8_t shown=0,waiting=1; /* the hourglass is there */
     uint16_t ticks;
     int rc;
-    begin();
+    begin(1);
     rc=launch_text(&id);
     while (!rc) {
         /* Phase 1. */
         rc=kos_wait(&id,1,&status);
         if (rc!=-KOS_EAGAIN && rc!=-KOS_EHELD) break;
         if (KOS_SCREEN->away && !have) {
+            waiting=0;
             rc=lend(&id);
             if (!rc) continue;
         } else rc=desk_poll();
@@ -222,6 +223,15 @@ void terminal_run(int keys)
         if (!KOS_SCREEN->menu) {
             uint16_t more=paste_more(keys);
             if (more<ticks) ticks=more;
+        }
+        if (waiting && !have) {
+            /* Programs from the first builds of the SDK only set app. */
+            if (KOS_SCREEN->begun || KOS_SCREEN->app || launch_late()) {
+                waiting=0;
+                hold();
+                scene_pointer(0);
+                leave();
+            } else if (ticks>16) ticks=16;
         }
         if (KOS_SCREEN->call || (stopping && !shown && !menu_open())) {
             /* F10 in the program, or it does not answer. */

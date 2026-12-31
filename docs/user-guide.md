@@ -57,6 +57,8 @@ Copy a program to the card. If you put it into the folder `apps`, it is also in 
 - **Text programs** such as KonaEdit take the screen below the bar, and their menus are in it. The desktop returns when they end.
 - **Games and other programs with graphics** take the whole screen.
 
+While a program starts, the pointer is an hourglass. You can go on working meanwhile.
+
 A program that no longer answers: choose **Stop a program** in the cup menu. What it has not saved is lost.
 
 ## Copy and paste

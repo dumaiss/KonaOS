@@ -249,6 +249,7 @@ static uint8_t perform(uint8_t n, const struct kv_packet *p)
     case KV_SHOW:
         input_drop(desk.front);
         scene_raise(i);
+        launch_shown(n);
         return KV_OK;
     case KV_CLOSE: destroy(i); return KV_OK;
     case KV_SET_WIDGETS: return set_widgets(n,i,p);

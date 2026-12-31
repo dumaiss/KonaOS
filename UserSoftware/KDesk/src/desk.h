@@ -417,6 +417,22 @@ extern struct started started[BESIDE+1];
 #define browser started[BESIDE].id
 /** Place plus one of the program that the panel asks about, or zero. */
 extern uint8_t stopping;
+/** The place plus one of the program that the hourglass waits for, or zero. It
+ * ends with the first window of the program, with its end, or after a while.
+ * The place of the browser means that it still looks into the file. */
+extern uint8_t starting;
+extern int timer;
+/** Wait for this one, from now on. */
+void launch_wait(uint8_t place);
+void launch_since(void);
+/** Back to the arrow. */
+void launch_arrived(void);
+/** Client n shows a window. */
+void launch_shown(uint8_t n);
+/** Give up on a program that shows nothing. */
+void launch_tick(void);
+/** The hourglass has been there for long enough. */
+uint8_t launch_late(void);
 /** Start Settings. If it runs already, return its window, otherwise WINDOWS. */
 uint8_t launch_settings(void);
 /** End it and all programs that it started, without asking them. */

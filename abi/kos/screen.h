@@ -41,6 +41,7 @@ struct kos_screen {
 	uint8_t col, row, buttons, pressed, released;
 	int8_t wheel;
 	uint8_t kept;      /* the text from before away is on the display again */
+	uint8_t begun;     /* a program has begun to draw, until then the pointer waits */
 };
 
 /** Notifies KView after a change of away, news or call. It answers away with

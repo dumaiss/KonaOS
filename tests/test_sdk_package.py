@@ -177,8 +177,11 @@ SDK_FILES = {
     "docs/sdk.md", "docs/tui-sdk.md", "docs/gfx-sdk.md",
     "docs/kres-sdk.md", "docs/kres-format.md",
 
-    "docs/exe-format.md",
-}
+    "docs/exe-format.md", "docs/kview-sdk.md",
+} | {"docs/images/kview/%s.png" % name for name in (
+    "alert", "button", "choice", "cycle", "cycle-open", "file", "grid", "image", "input",
+    "label", "list", "matrix", "menu", "panel", "progress", "prompt", "scrollbar", "tabs",
+    "toggle")}
 
 # Paths a copied file may not name; the docs describe the OS tree too and
 # are the tree's documentation, so they are exempt.

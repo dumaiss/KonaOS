@@ -21,7 +21,7 @@
       examples/        hello, fardemo (__banked), files (open/read/list),
                        fardata (bound DATA and independent CODE views),
                        tui_demo, tui_keys, tui_dialog, tui_mouse, gfx_mouse, ui_menu, notes, gallery
-      docs/            sdk.md, tui-sdk.md, exe-format.md
+      docs/            sdk.md, tui-sdk.md, kview-sdk.md with images/, exe-format.md
 
 Nothing in the tree names a path outside it: every copied file is checked
 (the docs are the tree's documentation and describe the OS tree too, so
@@ -51,7 +51,9 @@ from pathlib import Path
 TOOL_FILES = ("exepack.py", "exemanifest.py", "exeplace.py", "ihx.py", "kimg.py", "kimglz.py",
               "exerun.py", "exerun-font.lua", "fontpack.py", "pcmconv.py", "apppack.py")
 DOC_FILES = ("sdk.md", "tui-sdk.md", "ui-sdk.md", "gfx-sdk.md", "kres-sdk.md", "kres-format.md",
-             "exe-format.md", "snd-sdk.md", "csm-language.md", "ZTR-Format.md", "app-sdk.md")
+             "exe-format.md", "snd-sdk.md", "csm-language.md", "ZTR-Format.md", "app-sdk.md",
+             "kview-sdk.md")
+DOC_IMAGES = "images/kview" # pictures of kview-sdk.md
 SDK_INCLUDE = "user/sdk/include"
 SDK_TEMPLATE = "user/sdk/template"
 SDK_EXAMPLES = "user/sdk/examples"
@@ -215,6 +217,8 @@ def tree_files(root, headers, abi, libkos, libcon, libtui, libtui_wide,
                            "resources/NOTES.TXT")]
     files += [("docs/%s" % name, root / "docs" / name)
               for name in DOC_FILES]
+    files += [("docs/%s/%s" % (DOC_IMAGES, path.name), path)
+              for path in sorted((root / "docs" / DOC_IMAGES).glob("*.png"))]
     # One maintained guide, with the documented distribution alias.
     files.append(("docs/CSM-Language.md", root / "docs" / "csm-language.md"))
     return files
@@ -311,7 +315,7 @@ def build_tree(root, out, version, libkos, libcon, libtui, libtui_wide,
     for dest, source in files:
         target = out / dest
         target.parent.mkdir(parents=True, exist_ok=True)
-        if dest.startswith("docs/"):
+        if dest.startswith("docs/") and dest.endswith(".md"):
             target.write_text(installed_guide(source, dest, files))
         else:
             shutil.copyfile(source, target)

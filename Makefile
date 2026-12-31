@@ -803,7 +803,7 @@ SDK_INPUTS := $(wildcard abi/kos/*.h) \
 	$(wildcard user/sdk/ui/src/*) $(wildcard user/sdk/gfx/src/*) \
 	$(wildcard user/sdk/gfx/src/backends/v9958/*) \
 	$(wildcard user/sdk/template/*) $(wildcard user/sdk/examples/*) \
-	docs/sdk.md docs/tui-sdk.md docs/ui-sdk.md docs/gfx-sdk.md docs/kres-sdk.md docs/kres-format.md docs/app-sdk.md docs/exe-format.md docs/snd-sdk.md docs/csm-language.md docs/ZTR-Format.md mk/kos.mk \
+	docs/sdk.md docs/tui-sdk.md docs/ui-sdk.md docs/gfx-sdk.md docs/kres-sdk.md docs/kres-format.md docs/app-sdk.md docs/exe-format.md docs/snd-sdk.md docs/csm-language.md docs/ZTR-Format.md docs/kview-sdk.md $(wildcard docs/images/kview/*.png) mk/kos.mk \
 	formats/include/exe.h \
 	tools/exepack.py tools/exemanifest.py tools/exeplace.py tools/ihx.py tools/kimg.py tools/kimglz.py \
 	tools/exerun.py tools/exerun-font.lua tools/fontpack.py \

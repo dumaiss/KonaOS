@@ -1,5 +1,5 @@
 # SC2Kos for KonaOS.  The first build unpacks the standalone application SDK
-# supplied by the sibling ZephyrOS checkout, then re-enters this makefile.
+# supplied by the KonaOS checkout, then re-enters this makefile.
 
 include ../sdk.mk
 KOS_SDK_HASH := $(shell sha256sum "$(KOS_SDK_ARCHIVE)" 2>/dev/null | cut -c1-64)

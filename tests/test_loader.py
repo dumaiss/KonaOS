@@ -161,7 +161,7 @@ class LoaderTests(LoaderCase):
     def test_empty_flash_goes_to_the_monitor(self):
         z = self.machine(self.loader)
         text = self.run_to(z, "> ")
-        self.assertIn("KonaOS loader 1.0", text)
+        self.assertIn("KonaOS loader 1.0.0", text)
         self.assertIn("no KonaOS", text)
         self.assertIn("chip   BFB7", self.key(z, "i"))
         self.assertIn("no KonaOS", self.key(z, "b"))

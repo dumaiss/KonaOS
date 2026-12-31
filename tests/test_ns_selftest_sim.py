@@ -75,7 +75,7 @@ PANIC = "PANIC"
 # Handles are channel tags (generation << 5 | row); the first process's
 # standard channels are rows 0 and 1 in their first generation.
 TRANSCRIPT = [
-    "KonaOS 0.0\r\n",
+    "KonaOS 1.0.0\r\n",
     "platform: Zephyr-80\r\n",
     "kernel entry: OK\r\n",
     "serial: OK\r\n",

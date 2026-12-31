@@ -3,7 +3,6 @@
 #define KDESK_ACT_H
 #include "desk.h"
 
-extern int timer;
 extern struct ui_event e;   /* the one being handled */
 extern struct mouse state;  /* what the next event is made of */
 extern uint8_t held;        /* its buttons in the last one */

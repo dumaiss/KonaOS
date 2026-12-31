@@ -77,12 +77,11 @@ struct kos_diag_io_out_args {
 };
 
 #define KOS_DIAG_SYSTEM_INFO_SIZE 9u
-#define KOS_DIAG_SYSTEM_INFO_ABI  2u
 
 /** Caller-owned system snapshot; IRQ fields are sampled atomically. */
 struct kos_diag_system_info {
 	uint8_t size;              /* = KOS_DIAG_SYSTEM_INFO_SIZE */
-	uint8_t abi;               /* = KOS_DIAG_SYSTEM_INFO_ABI */
+	uint8_t abi;               /* the ABI of programs that this system starts */
 	uint16_t common_base;
 	uint16_t irq_unexpected;   /* dispatches with no source */
 	uint16_t irq_unclaimed;    /* dispatches with no handler */

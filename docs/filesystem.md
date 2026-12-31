@@ -53,7 +53,7 @@ A reader is not itself an open file. Copying its callback descriptor copies refe
 
 ## Transfer semantics
 
-SDK 0.7.0 checks a raw read or write's complete span against 0100h–DFFFh before sending any part. An empty span, a length over 4096 or a range that crosses the limit returns `-KOS_EINVAL`. For a larger transfer within that limit the SDK checks the bound protocol. Only FILE transfers split into requests of at most 512 bytes. A direct `kos_call` retains its original message boundary.
+The SDK checks a raw read or write's complete span against 0100h–DFFFh before sending any part. An empty span, a length over 4096 or a range that crosses the limit returns `-KOS_EINVAL`. For a larger transfer within that limit the SDK checks the bound protocol. Only FILE transfers split into requests of at most 512 bytes. A direct `kos_call` retains its original message boundary.
 
 Each completed FILE request gives the scheduler its ordinary chance to run another application. No yield is forced. Keep the handle and buffer mapping valid through the last return. The operation stops at the first short result, EOF or error. An initial error returns its negative code. After progress, the count includes all bytes completed before the stop. Other programs can observe intermediate file contents. Rebuild statically linked clients to use this behavior.
 

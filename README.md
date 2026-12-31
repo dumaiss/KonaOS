@@ -1,12 +1,12 @@
 # KonaOS
 
-KonaOS is the native operating system for the Zephyr-80: a trusted,
-single-tasking Z80 system with LS612 mapped memory, resident drivers, typed
-handles and one namespace (`/system`, `/fs`, `/dev`). The local image
-starts [KView](UserSoftware/KDesk/README.md) from ROM with or without a card.
-Hold Escape through reset for the recovery shell and release it at the prompt.
-Type `desktop` there to start KView again. See [boot and recovery](docs/boot.md)
-for the serial image and monitor fallback.
+KonaOS is the native operating system for the Zephyr-80, a Z80 computer with
+LS612 mapped memory. It runs several programs at once, with windows on the
+desktop [KView](UserSoftware/KDesk/README.md) or from a shell. Drivers, desktop
+and shell are in ROM, so it starts with or without a card. Programs are trusted:
+nothing protects one from another.
+
+**[Using KonaOS](docs/user-guide.md)** explains the desktop, the files and the shell.
 
 ## Online documentation
 
@@ -63,8 +63,9 @@ limitations and release details, then follow the [application tutorials](docs/tu
 
 | Task | Practical route | Contracts and explanation |
 |---|---|---|
+| Use the machine | [User guide](docs/user-guide.md) | [Settings](docs/settings.md), [boot and recovery](docs/boot.md#reset-to-launcher) |
 | Understand the operating system | [KonaOS architecture](docs/architecture.md) | [Glossary and reading map](docs/architecture.md#19-glossary-and-reading-map) |
-| Write an application | [VS Code starter setup](#start-writing-an-application-with-vs-code), then [tutorials](docs/tutorials.md) | [SDK](docs/sdk.md), public headers linked there |
+| Write an application | [VS Code starter setup](#start-writing-an-application-with-vs-code), then [tutorials](docs/tutorials.md), among them [a desktop program](docs/tutorials.md#6-write-a-desktop-program) | [SDK](docs/sdk.md), public headers linked there |
 | Write or change a driver | [Driver development](docs/driver-development.md) | [Devices](docs/devices.md), [module format](docs/module-format.md), [driver callbacks](drivers/include/driver.h) |
 | Work on the kernel | [Kernel development](docs/development.md#kernel-development) | [Architecture](docs/architecture.md), [memory](docs/memory.md), [ABI](docs/abi.md) |
 | Build or diagnose an image | [Build and debug](docs/development.md#build-and-debug) | [Boot](docs/boot.md), [boot loader](docs/loader.md), [monitor](docs/monitor.md) |
@@ -80,12 +81,13 @@ Use GNU Make, SDCC 4.5 with Z80 tools (`sdcc`, `sdasz80`, `sdldz80`,
 and the simulator library. Run these commands from the source checkout:
 
 ```sh
-make KOS_JOBS=1                         # build/konaos.bin
-make sdk KOS_JOBS=1                     # build/sys/kos-sdk-0.7.0.tar.gz
+make KOS_JOBS=1                         # build/konaos.bin, for the emulator
+make flash-image KOS_JOBS=1             # build/konaos-flash.bin, for a flash chip
+make sdk KOS_JOBS=1                     # build/sys/kos-sdk-1.0.0.tar.gz
 ```
 
 The SDK version is selected by [config/sdk.mk](config/sdk.mk). Its unpacked
-root is `build/sys/kos-sdk-0.7.0/`. Follow the
+root is `build/sys/kos-sdk-1.0.0/`. Follow the
 [standalone tutorial](docs/tutorials.md#1-build-and-run-a-program) to build a
 program without rebuilding the OS. Emulator execution additionally needs MAME,
 a compatible image/map and the KonaOS plugin; ordinary compilation does not.
@@ -99,12 +101,13 @@ before either command. A build target's existence is not hardware acceptance.
 
 ## Running on a board
 
-The production image is a 512 KiB ROM image. Follow
-[board bring-up](docs/development.md#board-bring-up) to identify and hash the
-exact file, program the board with its appropriate external programmer, and
-capture reset and device results. Physical board validation remains **PENDING**.
-Production uses the video/HID console; serial diagnostics and a serial-console
-image have distinct roles. Do not expect a production monitor prompt on serial.
+The flash chip gets KonaOS and its [boot loader](docs/loader.md) once with an
+external programmer: `make flash-image` writes `build/konaos-flash.bin`, 512 KiB.
+After that the machine updates itself, from the card with `kflash` or from a PC
+over the serial port. [Board bring-up](docs/development.md#board-bring-up) has the
+checks for the first start. This version has run in the simulator and in MAME;
+its validation on the physical board is **PENDING**. The production image uses
+screen and keyboard, and the serial port for the loader and for diagnostics.
 
 ## Tree
 

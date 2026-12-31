@@ -1,5 +1,5 @@
 # SDBench for KonaOS.  The first build unpacks the standalone application
-# SDK supplied by the sibling ZephyrOS checkout, then re-enters this makefile
+# SDK supplied by the KonaOS checkout, then re-enters this makefile
 # with the SDK available.
 
 include ../sdk.mk

@@ -1,5 +1,5 @@
 # ColecoGo for KonaOS.  The first build unpacks the standalone SDK supplied
-# with ZephyrOS, then re-enters this makefile with the SDK available.
+# with KonaOS, then re-enters this makefile with the SDK available.
 
 include ../sdk.mk
 

@@ -47,7 +47,7 @@ PAGE = 0x2000
 SET0_PAGES = (0x83, 0x84)       # memory.inc KOS_COLD_FIRST_PAGE, set 0
 FIXED_PAGES = (0x81, 0x82)      # system entries 1-2
 SRAM_FIRST, SRAM_PAGES = 0x80, 0x80
-BOOT_SIO = (b"KonaOS 0.0\r\n"
+BOOT_SIO = (b"KonaOS 1.0.0\r\n"
             b"platform: Zephyr-80\r\n"
             b"kernel entry: OK\r\n"
             b"serial: OK\r\n"
@@ -424,7 +424,7 @@ class TestPrograms(ProductionShellCase):
         z = self.start(card=True)
         self.type_line(z, "cp /system/shell.exe /fs/S.EXE", CARD_PROMPT)
         fresh = self.type_line(z, "/S.EXE", CARD_PROMPT)
-        self.assertIn("KonaOS v1.0", fresh)
+        self.assertIn("KonaOS v1.0.0", fresh)
         fresh = self.type_line(z, "exit 3", CARD_PROMPT)
         self.assertIn("[exit 3]", fresh)
 
@@ -1681,7 +1681,9 @@ class TestIpcCost(unittest.TestCase):
 
 class TestLoaderCacheHits(unittest.TestCase):
     """Read the cold executable through IOC-FAT into child pages. Only
-    the final prefix comes from cache. A second run needs no card reads."""
+    the final prefix comes from cache. A second run needs no card reads.
+    The program is smaller than the cache of 16 KiB. It wants a desktop and
+    ends with status 31 without one."""
 
     def run_counting(self, replay, z, line, expect):
         hits = []
@@ -1709,7 +1711,7 @@ class TestLoaderCacheHits(unittest.TestCase):
         return requests()-before, hits
 
     def runs(self, replay, z):
-        with open(os.path.join(ROOT, "build/sys/user/iomix_child.exe"), "rb") as source:
+        with open(os.path.join(ROOT, "build/sys/user/zlink.exe"), "rb") as source:
             program = source.read()
         self.assertTrue(4096 < len(program) <= 16384)
         z.hid.fs2_add("M.EXE", program)
@@ -1717,7 +1719,7 @@ class TestLoaderCacheHits(unittest.TestCase):
         for _ in range(2):
             since = len(z.glyphs)
             counts.append(self.run_counting(replay, z, "/M.EXE", CARD_PROMPT))
-            self.assertIn("iomix: child ran", "".join(z.glyphs[since:]))
+            self.assertIn("[exit 31]", "".join(z.glyphs[since:]))
         return len(program), counts
 
     def test_a_cached_program_loads_from_the_cache(self):

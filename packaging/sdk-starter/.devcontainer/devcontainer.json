@@ -1,6 +1,6 @@
 {
-  "name": "KonaOS SDK 0.4.0",
-  "image": "ghcr.io/dumaiss/konaos-sdk:0.4.0",
+  "name": "KonaOS SDK 1.0.0",
+  "image": "ghcr.io/dumaiss/konaos-sdk:1.0.0",
   "runArgs": ["--init", "--shm-size=1g", "--platform=linux/amd64"],
   "remoteUser": "ubuntu",
   "forwardPorts": [6080],

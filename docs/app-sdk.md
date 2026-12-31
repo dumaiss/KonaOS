@@ -1,10 +1,10 @@
 # APP packages
 
-An APP is a sealed [KRES container](kres-format.md) with a fixed preview, one native Zephyr-80 executable, and ordinary named resources. Copy the resulting file to the card. Open it in [KView](../UserSoftware/KView/README.md#run-a-program). In ZShell, run an explicit path such as `/fs/SIGNAL.APP` or place the file on the command path. Within each search directory a bare command tries the exact name, `.exe`, then `.app`. Explicit EXE and APP suffixes restrict the search to that name. A selected bad package reports its failure before any later directory can supply a different program.
+An APP is a sealed [KRES container](kres-format.md) with a fixed preview, one native Zephyr-80 executable, and ordinary named resources. Copy the resulting file to the card. Open it in [KView](user-guide.md#programs). In the shell, run an explicit path such as `/fs/SIGNAL.APP` or place the file on the command path. Within each search directory a bare command tries the exact name, `.exe`, then `.app`. Explicit EXE and APP suffixes restrict the search to that name. A selected bad package reports its failure before any later directory can supply a different program.
 
 ## Build and inspect
 
-Signal Run is the SDK's hello-world APP. Its source, icon, maze and melody are in `examples/app`. Run `make app` from the kit's `examples` directory to build `build/SIGNAL.APP`. Copy that file to the card root, open it in KView or type `/fs/SIGNAL.APP` in ZShell.
+Signal Run is the SDK's hello-world APP. Its source, icon, maze and melody are in `examples/app`. Run `make app` from the kit's `examples` directory to build `build/SIGNAL.APP`. Copy that file to the card root, open it in KView or type `/fs/SIGNAL.APP` in the shell.
 
 Use WASD to collect both beacons and reach the exit. After reaching the exit, press P to save your move count. Press R to restart or Q to quit. The last saved score appears when you return. Sound plays when SOUND and TIMER are available.
 
@@ -22,7 +22,7 @@ python3 "$KOS_SDK_ROOT/tools/apppack.py" build/user/signal.exe build/SIGNAL.APP 
 cmp build/user/signal.exe build/check.exe
 ```
 
-`--type` tells the desktop how the program runs: `kview` for windows on the desktop, `null` for a program without any display, `exclusive` for one that needs the machine for itself, `tui` or `cli` for text programs. The default `none`, `tui` and `cli` all run full screen for now. The present KView ignores the type, the new desktop in `UserSoftware/KDesk` uses it. KonaOS from before SDK 0.7.0 refuses a package with a type.
+`--type` tells the desktop how the program runs: `kview` for windows on the desktop, `null` for a program without any display, `exclusive` for one that needs the machine for itself, `tui` or `cli` for text programs. Without a type the desktop looks at [the flags of the executable](exe-format.md), which the build sets: programs that write through the console or use libtui run below the menu bar, all others get the whole screen.
 
 In a source checkout, set `--kres` to the host binary from `make kres-host`. Put the output outside the optional resource directory. Files below the directory become ordinary KRES keys. Reserve the exact keys `APPINFO` and `EXEC.Z80` for the packer. The optional icon text file has six rows of ten digits and sixteen rows of 32 digits, using 0 through 3. Blank separator lines are allowed. The packer validates native bytes, metadata and icon dimensions before replacing an existing destination. Rebuilding from identical inputs produces identical bytes.
 

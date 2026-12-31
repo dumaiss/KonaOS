@@ -175,7 +175,7 @@ void kos_diag_system_info(uint16_t block)
 	}
 	record = (uint8_t *)block;
 	record[0] = (uint8_t)KOS_DIAG_SYSTEM_INFO_SIZE;
-	record[1] = (uint8_t)KOS_DIAG_SYSTEM_INFO_ABI;
+	record[1] = (uint8_t)EXE_ABI_VERSION;
 	record[2] = (uint8_t)(KOS_COMMON_BASE & 0xFFu);
 	record[3] = (uint8_t)(KOS_COMMON_BASE >> 8);
 	/*

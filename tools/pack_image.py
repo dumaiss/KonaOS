@@ -31,7 +31,9 @@ HEADER_FORMAT = 1
 HEADER_LABEL_SIZE = 16
 MAX_IMAGE_PAGES = 60
 IOC_LEVEL = 77  # IOC_HID_SERVICE_LEVEL, drivers/include/ioc_protocol.h
-KONAOS_VERSION = (1, 0, 0)  # user/shell/banner.c
+KONAOS_VERSION = tuple(map(int, re.search(  # three bytes, from abi/kos/version.h
+    r'KOS_VERSION "(\d+)\.(\d+)\.(\d+)"',
+    (Path(__file__).resolve().parents[1] / "abi/kos/version.h").read_text(encoding="ascii")).groups()))
 
 DRIVER_GENERATION_SIZE = 32  # Private KDRV trailer in formats/include/mod.h
 

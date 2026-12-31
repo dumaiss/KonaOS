@@ -73,7 +73,7 @@ class Start(terminal.Terminal):
 
     def test_folder(self):
         self.open_card()
-        # A command runs in ZShell, and the output and a prompt stay.
+        # A command runs in the shell, and the output and a prompt stay.
         self.choose(3)
         self.below()
         text = self.text()

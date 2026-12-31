@@ -27,7 +27,8 @@ int look(const char *path, struct kv_start_as *as)
 	}
 	as->base = image.base;
 	as->length = image.length;
-	if (image.type == APP_KVIEW || image.type == APP_NULL) as->how = KV_AS_BESIDE;
+	if (image.type == APP_KVIEW) as->how = KV_AS_BESIDE;
+	else if (image.type == APP_NULL) as->how = KV_AS_HIDDEN;
 	else if (image.type == APP_EXCLUSIVE) as->how = KV_AS_ALONE;
 	else {
 		file = open(path, 0);

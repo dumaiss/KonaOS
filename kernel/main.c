@@ -20,6 +20,7 @@
 
 #include "kos/protocol.h"
 #include "kos/screen.h"
+#include "kos/version.h"
 
 #include "kernel/ipc/ipc.h"
 #include "kernel/vfs/vfs.h"
@@ -79,7 +80,7 @@ void kernel_main(void)
 	}
 	irq_init();
 
-	early_console_puts("KonaOS 0.0\r\n");
+	early_console_puts("KonaOS " KOS_VERSION "\r\n");
 	early_console_puts("platform: Zephyr-80\r\n");
 	early_console_puts("kernel entry: OK\r\n");
 	early_console_puts("serial: OK\r\n");

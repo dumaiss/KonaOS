@@ -1,5 +1,5 @@
 # PCMPlay for KonaOS (experimental PCM player).  The first build unpacks the
-# standalone SDK from the sibling ZephyrOS checkout and then re-enters this
+# standalone SDK from the KonaOS checkout and then re-enters this
 # makefile.
 
 include ../sdk.mk

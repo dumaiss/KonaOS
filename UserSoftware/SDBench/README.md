@@ -2,7 +2,7 @@
 
 This is a C port of the read-only parts of
 `Code/HOST/Utilities/src/ioc_sdbench.asm`. It uses the KonaOS
-application SDK supplied by ZephyrOS. Both normal FILE-API benchmarking and
+application SDK supplied by KonaOS. Both normal FILE-API benchmarking and
 the original controller `/SHARED` benchmark are supported.
 
 The program reads one file in six forward passes, using logical request sizes

@@ -20,8 +20,8 @@ EXE_CFLAGS += --opt-code-size --max-allocs-per-node 50000
 # The loop, the pages and clipped drawing stay resident. Everything they
 # call lies in one window of code: a window or widget is drawn through the
 # letters of libgfx, which borrow text from the page that is mapped.
-SOURCES := main.c start.c act.c pages.c draw.c link.c scene.c windows.c menu.c place.c more.c looks.c cells.c use.c widgets.c lists.c check.c update.c input.c clients.c launch.c terminal.c copy.c bits.asm
-PINS := act.c=package:scene.c=frames:widgets.c=widgets:looks.c=widgets:more.c=input:use.c=frames:lists.c=lists:check.c=lists:windows.c=frames:menu.c=menu:input.c=input:clients.c=clients
+SOURCES := main.c start.c act.c pages.c draw.c link.c scene.c windows.c menu.c place.c more.c looks.c cells.c use.c widgets.c lists.c check.c update.c input.c clients.c launch.c wait.c terminal.c copy.c bits.asm
+PINS := act.c=package:scene.c=frames:widgets.c=widgets:looks.c=widgets:more.c=input:use.c=frames:lists.c=lists:check.c=lists:windows.c=frames:menu.c=menu:input.c=input:clients.c=clients:wait.c=glyphs
 PINS += PLACE=link.c=clients:launch.c=package:terminal.c=package:start.c=package:copy.c=package:bits.asm=package
 PINS += $(foreach m,gfx_font gfx_font4 gfx_emit gfx_atlas gfx_atlas_draw,PLACE=libgfx.lib($(m).rel)=glyphs)
 PINS += PLACE=libui.lib(ui_key.rel)=input

@@ -14,8 +14,8 @@ from replay import (ROOT, STEP_LIMIT, ProductionConsoleReplay, read_symbols,
 
 LOCAL = Path(ROOT) / "build/sys"
 PROMPT = "/system> "
-# The cup menu of the desktop, down to ZShell.
-ZSHELL = b"\x1b[21~" + b"\x1b[B" * 3 + b"\r"
+# The cup menu of the desktop, down to the shell.
+SHELL = b"\x1b[21~" + b"\x1b[B" * 3 + b"\r"
 # Applications in the same menu, first entry.
 FIRST_APP = b"\x1b[21~" + b"\x1b[B" + b"\x1b[C" + b"\r"
 DESKTOP, FAILED = 0x4B56, 0x4B45
@@ -169,7 +169,7 @@ class TestDesktopBoot(unittest.TestCase):
                 z = self.start(card=card)
                 self.reach(z, "kview", "desk_wait")
                 page = self.desktop(z)
-                z.hid.hid_queue.extend(ZSHELL)
+                z.hid.hid_queue.extend(SHELL)
                 prompt = "/> " if card else PROMPT
                 self.r.run_to(z, prompt)
                 self.assertEqual(self.desktop(z, nested=True), page)

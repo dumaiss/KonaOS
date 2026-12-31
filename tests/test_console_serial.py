@@ -31,7 +31,7 @@ DRIVER_SET = ("sio", "ioc", "hid", "v9958", "timer",
 
 DRIVERS_READY = b"drivers: ready\r\n"
 SERIAL_SYSINFO = \
-    b"system: abi 02 common E000\r\n"
+    b"system: abi 06 common E000\r\n"
 # The executive's dispatch counters, one line below the platform rows:
 # nothing unexpected or unclaimed, and the last source dispatched is the
 # timer driver's tick (IRQ_CTC2, 2), the one interrupt the image runs

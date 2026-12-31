@@ -250,11 +250,12 @@ The SDK validates an entire semantic stream before changing cells. It renders TE
 KView can start a text program below its menu bar. Two programs then draw on one display: the program its text, KView the bar, the menus and the pointer. KView keeps the exclusive VIDEO claim. The program gets the port record from the **screen place**, at most 64 bytes in common memory at `EF40h` that every program sees at any time. [kos/screen.h](../abi/kos/screen.h) describes the fields. The kernel only clears the place at boot.
 
 - **Finding out.** The SDK's terminal looks at `place` when it first opens the console. Below the bar it has 25 rows of 85 columns instead of 26, and uses the colours of the desktop. Programs ask for the size and need nothing else.
+- **Start.** The SDK's terminal sets `begun` when it opens the empty text area. Until then KView shows the hourglass, at most ten seconds.
 - **Lock.** One `SRL (HL)` takes the lock, so no other program can come in between. Each holder keeps it for one run of text, one scroll or one pointer move, and lets the command engine finish first. KView sets `want` to be next, and keeps the lock while a menu is open. The program then sleeps at its next output. If a program ends with the lock, the next one gets it after about a second.
 - **Keys** go straight to the program. While `menu` is set KView reads them, and console input in the program reports no key.
 - **Menus and mouse.** The program in front says in `app` what it uses. Its menus lie from byte 128 on in the page `KOS.TERM`, and `news` tells KView to read them. A choice or what the mouse does comes back in `event` and the fields after it, one at a time: KView writes the next one after the program has set `event` to zero. A program that leaves a command there for three seconds gets the question whether to stop it. [libtui](tui-sdk.md#menus) does all of this for its programs.
 - **Copy and paste.** Where the program does not use the mouse, KView lets the user select text. KView does not know the characters. It reads the pixels back and looks for each cell in the letters of libgfx, also in reverse. Pasted text goes to the keyboard ring.
-- **Scrolling** moves the display through the circular page, and the bar with it. The new row is cleared while still hidden, the bar is copied to its next place after the beam has passed it, and the display moves during the retrace. A clear `smooth` leaves out both waits.
+- **Scrolling** moves the display through the circular page, and the bar with it. The new row is cleared while still hidden, the bar is copied to its next place after the beam has passed it, and the display moves during the retrace.
 
 Only KView and the SDK's terminal use the lock. Other programs use the console calls.
 
@@ -266,7 +267,7 @@ Graphics programs and programs built with an older SDK cannot run below the bar.
 2. The launcher claims the display like any program without a desktop, and starts the child from there.
 3. After the child, text that it has left stays until a key is pressed. Then the launcher releases the display and clears `away`. KView draws the bar and the text and sets `kept` and `place`. The launcher goes on where its cursor was.
 
-A program started with `KOS_START_EXCLUSIVE` always gets the whole display, because KView stands still. `run` and `kos_exec_options` do not step aside. Without two free pages the text is lost: `kept` is zero then, and the launcher gets `CONSOLE_FRESH` and an empty screen. One bit per pixel knows only ink and paper, so a picture among the text, such as the logo of ZShell, loses its other colours.
+A program started with `KOS_START_EXCLUSIVE` always gets the whole display, because KView stands still. `run` and `kos_exec_options` do not step aside. Without two free pages the text is lost: `kept` is zero then, and the launcher gets `CONSOLE_FRESH` and an empty screen. One bit per pixel knows only ink and paper, so a picture among the text, such as the logo of the shell, loses its other colours.
 
 ### Console composition
 

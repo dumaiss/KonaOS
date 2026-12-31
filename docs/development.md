@@ -197,10 +197,13 @@ tested. This is a shared-machine workflow, not a memory requirement of the OS.
 1. Select a system whose console matches the available display/HID or serial
    setup. Build the image, record its 512 KiB length and SHA-256, and retain its
    matching map and manifest. Check the board configuration, ROM device and programmer
-   wiring against the actual machine; this repository provides no universal
-   flash command.
-2. Program that exact ROM image using the board's external programmer and verify
-   readback against the retained hash. Connect the early SIO-B diagnostic lane at
+   wiring against the actual machine; an external programmer has its own
+   commands.
+2. For the first start, program `build/konaos-flash.bin` from `make flash-image`
+   with an external programmer and verify readback against the retained hash. It
+   contains the [boot loader](loader.md), which installs later images without a
+   programmer and without changing itself. The serial and test images start
+   without the loader and are programmed as they are. Connect the early SIO-B diagnostic lane at
    115200 8N1 and the configured normal console. Reset and capture the full boot
    transcript. A software restart does not guarantee reset of peripheral state.
 3. Confirm required drivers and the selected program. Local production opens

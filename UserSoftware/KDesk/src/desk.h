@@ -353,7 +353,6 @@ void client_forget(uint8_t i);
 /** The bar belongs to a text program. */
 extern uint8_t terminal;
 #define DO_LEAVE 0xf00du    /* Quit in its menu */
-#define DO_SMOOTH 0xf00eu
 #define DO_PASTE 0xf00fu
 /** Run what launch has noted until it ends. */
 void terminal_run(int keys);
@@ -390,7 +389,7 @@ extern char names[PROGRAMS][NAME_BYTES];
 extern uint8_t programs;
 /** Programs of the menu. */
 void launch_scan(void);
-/** Start ZShell, which returns LAUNCH, or have the browser look at a program
+/** Start the shell, which returns LAUNCH, or have the browser look at a program
  * of the menu, which returns zero. */
 int launch(uint8_t n);
 /** Note the request of a program in block: path and arguments, each with its
@@ -418,6 +417,22 @@ extern struct started started[BESIDE+1];
 #define browser started[BESIDE].id
 /** Place plus one of the program that the panel asks about, or zero. */
 extern uint8_t stopping;
+/** The place plus one of the program that the hourglass waits for, or zero. It
+ * ends with the first window of the program, with its end, or after a while.
+ * The place of the browser means that it still looks into the file. */
+extern uint8_t starting;
+extern int timer;
+/** Wait for this one, from now on. */
+void launch_wait(uint8_t place);
+void launch_since(void);
+/** Back to the arrow. */
+void launch_arrived(void);
+/** Client n shows a window. */
+void launch_shown(uint8_t n);
+/** Give up on a program that shows nothing. */
+void launch_tick(void);
+/** The hourglass has been there for long enough. */
+uint8_t launch_late(void);
 /** Start Settings. If it runs already, return its window, otherwise WINDOWS. */
 uint8_t launch_settings(void);
 /** End it and all programs that it started, without asking them. */

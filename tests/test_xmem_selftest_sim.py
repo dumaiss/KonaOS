@@ -83,7 +83,7 @@ FAR_CONSOLE = "xmem-far: far code says hello\r\n"
 
 # The boot lanes every image prints before the boot program runs.
 BOOT_LINES = [
-    "KonaOS 0.0\r\n",
+    "KonaOS 1.0.0\r\n",
     "platform: Zephyr-80\r\n",
     "kernel entry: OK\r\n",
     "serial: OK\r\n",

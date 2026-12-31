@@ -10,7 +10,7 @@ Its icon view and the pictures of APP files exist only here.
 
 KView starts from ROM. Open **System**, select `shell.exe` and press Enter for a shell that returns to the desktop on `exit`. To leave the desktop for a fresh recovery shell, press Escape outside a menu or dialog. You can also hold Escape through reset and release it at the prompt. Type `desktop` in that root shell to start a fresh desktop. This command is unavailable to a child shell. See [startup and recovery](../../docs/boot.md#reset-to-launcher).
 
-For a standalone card copy, build the kit with `make sdk` at the KonaOS root, then run `make -C UserSoftware/KView` to extract it and link the client. Copy `UserSoftware/KView/build/user/kview.exe` to `bin/KVIEW.EXE` on the card. Type `KVIEW` at the ZShell prompt.
+For a standalone card copy, build the kit with `make sdk` at the KonaOS root, then run `make -C UserSoftware/KView` to extract it and link the client. Copy `UserSoftware/KView/build/user/kview.exe` to `bin/KVIEW.EXE` on the card. Type `KVIEW` at the the shell prompt.
 
 KView opens the available system and card roots. Each window keeps its own path, selection, layout and scroll position. The striped title identifies the front window. The title shows the current directory name. Choose **File → Show Path...** to read the complete path.
 

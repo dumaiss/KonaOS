@@ -29,7 +29,7 @@ struct kos_screen {
 	uint8_t origin;    /* line of text row 0, a multiple of 8 */
 	uint8_t pointer;   /* line of the pointer on the display, 0 to 211 */
 	uint8_t bar;       /* width of the drawn part of the bar, in pairs of pixels */
-	uint8_t smooth;    /* scrolling follows the beam */
+	uint8_t smooth;    /* always 1, only the first builds of SDK 0.7.0 read it */
 	struct kos_pid desktop;
 	struct kvideo_direct_info video;
 	uint8_t away;      /* a program needs the whole display */
@@ -41,6 +41,7 @@ struct kos_screen {
 	uint8_t col, row, buttons, pressed, released;
 	int8_t wheel;
 	uint8_t kept;      /* the text from before away is on the display again */
+	uint8_t begun;     /* a program has begun to draw, until then the pointer waits */
 };
 
 /** Notifies KView after a change of away, news or call. It answers away with

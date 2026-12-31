@@ -1,4 +1,4 @@
-"""ZShell below the menu bar of the desktop. See widgets.py for the image.
+"""The shell below the menu bar of the desktop. See widgets.py for the image.
 
 The program draws the text and the desktop the bar, so most checks compare
 the display after both have worked with one where only one had to."""
@@ -16,10 +16,10 @@ EDITOR = ROOT / "UserSoftware/KonaEdit"
 SHEET = ROOT / "UserSoftware/SC2"
 PICTURE = ROOT / "UserSoftware/GfxDemo"
 SHELL, CUP, MENU = (40, 52), (20, 5), (60, 5)
-PASTE, SMOOTH, QUIT = (60, 17), (60, 27), (60, 37)
+PASTE, QUIT = (60, 17), (60, 27)
 PROGRAM_QUIT = (60, 17)
 PLACE = 0x1FE000 + 0xF40
-AWAY = 32
+AWAY, BEGUN = 32, 49
 LINE = 166667 / 262
 INK, PAPER = 3, 5
 
@@ -55,6 +55,8 @@ class Terminal(widgets.Widgets):
         for at in (CUP, SHELL):
             self.gesture(at)
         self.until(lambda: self.place(2), 3000)
+        self.until(lambda: self.place(BEGUN), 3000)
+        self.run_ms(300)
         self.settle()
 
     def gesture(self, *places):
@@ -135,29 +137,23 @@ class Terminal(widgets.Widgets):
         """Follow the beam: what it shows of the bar is always the bar."""
         bar = self.display()[:12 * 256]
         self.type(b"help\r" * 5)
-        for smooth in (1, 0):
-            if not smooth:
-                self.gesture(MENU, SMOOTH)
-                self.run_ms(200)
-            self.assertEqual(self.place(7), smooth)
-            v, bad = self.z.vdp, set()
-            self.z.hid.hid_queue.extend(b"help\r")
-            start, end = self.z.tstates, 0
-            origin, scrolls = self.place(4), 0
-            while self.z.tstates < start + 900 * MS:
-                self.z.run(200)
-                if self.place(4) != origin:
-                    origin, scrolls, end = self.place(4), scrolls + 1, self.z.tstates
-                y = int(v.frame_clock / LINE)
-                if y < 12:
-                    at = 256 * ((y + v.regs[23]) & 255)
-                    if v.vram[at:at + 256] != bar[256 * y:256 * y + 256]:
-                        bad.add(v.frames)
-            print("smooth" if smooth else "at once", scrolls, "lines,",
-                  round((end - start) / MS), "ms,", len(bad), "frames with a wrong bar")
-            self.assertGreater(scrolls, 4)
-            if smooth:
-                self.assertFalse(bad)
+        v, bad = self.z.vdp, set()
+        self.z.hid.hid_queue.extend(b"help\r")
+        start, end = self.z.tstates, 0
+        origin, scrolls = self.place(4), 0
+        while self.z.tstates < start + 900 * MS:
+            self.z.run(200)
+            if self.place(4) != origin:
+                origin, scrolls, end = self.place(4), scrolls + 1, self.z.tstates
+            y = int(v.frame_clock / LINE)
+            if y < 12:
+                at = 256 * ((y + v.regs[23]) & 255)
+                if v.vram[at:at + 256] != bar[256 * y:256 * y + 256]:
+                    bad.add(v.frames)
+        print(scrolls, "lines,",
+              round((end - start) / MS), "ms,", len(bad), "frames with a wrong bar")
+        self.assertGreater(scrolls, 4)
+        self.assertFalse(bad)
 
     def edit(self):
         self.add("KEDIT.EXE", "UserSoftware/KonaEdit/build/user/kedit.exe")

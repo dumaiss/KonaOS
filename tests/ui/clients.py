@@ -387,7 +387,7 @@ class Clients(unittest.TestCase):
         self.assertEqual(self.do(q, "c", 1, 0, 11, 80, 32), OK)
 
     def test_leaving_the_desktop(self):
-        """Escape ends KView. The programs notice and end, then ZShell starts."""
+        """Escape ends KView. The programs notice and end, then the shell starts."""
         pids = [self.begin(), self.begin()]
         self.do(pids[0], "c", 1, 100, 40, 200, 80)
         self.z.hid.hid_queue.extend(b"\x1b")

@@ -181,7 +181,7 @@ Diagnostic memory access uses the caller's current logical map, including active
 
 Memory addresses resolve through the caller’s current map, including active DATA views. Selector `2Ch` is unassigned and returns `ENOSYS`.
 
-SYSTEM_INFO returns size 9 and record version 2. It reports the common base and an atomic snapshot of IRQ counters and the last source.
+SYSTEM_INFO returns size 9 and the EXE ABI that the loader accepts. It reports the common base and an atomic snapshot of IRQ counters and the last source.
 
 ### Returned records
 

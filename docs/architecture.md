@@ -402,38 +402,42 @@ activation bounds, replacement and linked bootstrap inputs.
 
 ### Crossing and transfer costs
 
-At 10 MHz, one Z80 T-state is 0.1 microsecond. The following CPU costs use the simulator's peripheral peers with maskable interrupts disabled. Raw measurements span the invoking `RST 20h` channel call or `RST 30h` system service through return. SDK measurements include the wrapper through return. Device waits follow the peer model, so these figures describe CPU paths rather than physical card or controller latency.
+At 10 MHz, one Z80 T-state is 0.1 microsecond. The following CPU costs were measured with KonaOS 1.0.0. They use the simulator's peripheral peers with maskable interrupts disabled. Raw measurements span the invoking `RST 20h` channel call or `RST 30h` system service through return. SDK measurements include the wrapper through return. Device waits follow the peer model, so these figures describe CPU paths rather than physical card or controller latency.
 
 | Operation and state | T-states | Time at 10 MHz |
 |---|---:|---:|
-| Unassigned syscall round trip | 1,366 | 136.6 µs |
-| Null channel call, provider change / already resident | 1,901 / 1,860 | 190.1 / 186.0 µs |
-| SOUND write, 32-byte high-memory buffer | 8,440 | 844.0 µs |
-| FILE read, 512 bytes into page zero, provider ring hit | 16,900 | 1.690 ms |
-| FILE read, 512 bytes into page zero, provider block-cache hit | 20,380 | 2.038 ms |
-| FILE read, 512 bytes into page zero or high memory, uncached stream | 66,572 | 6.657 ms |
-| FILE read, 512 bytes into high memory, populating cache miss | 89,946 | 8.995 ms |
-| XMEM read / write, 512 bytes in one high logical page, after FILE | 16,688 / 16,695 | 1.669 / 1.670 ms |
-| XMEM read / write, 512 bytes across a logical-page boundary, after FILE | 18,137 / 18,143 | 1.814 / 1.814 ms |
-| SDK fread, eight 512-byte items, block-cache hit | 147,955 | 14.796 ms |
-| SDK fread, eight 512-byte items, populating cache miss | 687,979 | 68.798 ms |
+| Unassigned syscall round trip | 1,421 | 142.1 µs |
+| Null channel call, provider change / already resident | 2,036 / 1,995 | 203.6 / 199.5 µs |
+| SOUND write, 32-byte high-memory buffer | 8,664 | 866.4 µs |
+| FILE read, 512 bytes into page zero, provider ring hit | 17,124 | 1.712 ms |
+| FILE read, 512 bytes into page zero, provider block-cache hit | 20,587 | 2.059 ms |
+| FILE read, 512 bytes into page zero or high memory, uncached stream | 67,052 | 6.705 ms |
+| FILE read, 512 bytes into high memory, populating cache miss | 90,423 | 9.042 ms |
+| XMEM read / write, 512 bytes in one high logical page, after FILE | 16,800 / 20,086 | 1.680 / 2.009 ms |
+| XMEM read / write, 512 bytes across a logical-page boundary, after FILE | 18,467 / 21,753 | 1.847 / 2.175 ms |
+| SDK fread, eight 512-byte items, block-cache hit | 186,920 | 18.692 ms |
+| SDK fread, eight 512-byte items, populating cache miss | 831,728 | 83.173 ms |
 
 A ring hit uses bytes retained by the reading handle. A block-cache hit avoids controller I/O and delivers bytes to the caller. An uncached aligned block can receive into a captured caller page through an unused provider DATA window in low or high memory. A page crossing or unavailable window invokes the ordinary staged copy. A cache-populating miss also saves the data for subsequent reads. Each operation has its own measured cost.
+
+The SDK splits a file transfer into requests of at most 512 bytes, so that other programs run between them. The two 4 KiB fread rows therefore contain eight FILE requests each. An XMEM read from memory the program owns takes a short path. A write always takes the general path and costs about 0.33 ms more.
+
+Times a user notices, from a key or button until the screen changes, are in [measurements.md](measurements.md).
 
 Prepared views do the descriptor setup once, so opening the view repeatedly only needs the mapping operation. The following transition costs include the calling RST or CALL through its return. Cached veneer overhead subtracts the 27-T direct no-op call. The masked column counts instruction time starting with IFF1 clear; it does not include application work between entry and leave.
 
 | Transition | Total T-states | Masked T-states |
 |---|---:|---:|
-| DATA OPEN, two pages | 829 | 763 |
-| DATA REPLACE, two pages | 1,053 | 987 |
-| DATA CLOSE to preceding view, two pages | 1,000 | 934 |
-| DATA CLOSE to home, two pages | 1,061 | 995 |
-| CODE ENTER, first activation | 1,073 | 1,007 |
-| CODE ENTER, nested over another segment | 1,123 | 1,057 |
-| CODE LEAVE to preceding activation | 1,142 | 1,076 |
-| CODE LEAVE to home | 1,149 | 1,083 |
-| Cached banked veneer overhead | 2,532 | 2,090 |
-| Cached ordinary veneer overhead | 2,936 | 2,090 |
+| DATA OPEN, two pages | 915 | 861 |
+| DATA REPLACE, two pages | 1,092 | 1,038 |
+| DATA CLOSE to preceding view, two pages | 1,046 | 992 |
+| DATA CLOSE to home, two pages | 1,130 | 1,076 |
+| CODE ENTER, first activation | 1,142 | 1,088 |
+| CODE ENTER, nested over another segment | 1,187 | 1,133 |
+| CODE LEAVE to preceding activation | 1,268 | 1,214 |
+| CODE LEAVE to home | 1,264 | 1,210 |
+| Cached banked veneer overhead | 2,711 | 2,298 |
+| Cached ordinary veneer overhead | 3,095 | 2,298 |
 
 Once a DATA view is open, ordinary loads and stores pay no extra per-byte software mapping cost. An application should therefore transfer or process a useful span before closing it. Similarly, batching file, console and sound requests amortizes the fixed service crossing over many bytes or operations. Splitting every byte into its own request repeatedly pays validation, dispatch and map/stack restoration. Buffering saves crossings but adds state, memory demand and delayed error reporting; its benefit depends on the workload.
 

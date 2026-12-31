@@ -9,6 +9,10 @@ unsigned int perf_object, perf_token, perf_far_address;
 int perf_sound;
 FILE *perf_stream;
 static char perf_scratch[512];
+/* Memory outside of the zone view belongs to the program only if it is
+ * linked. The host checks that no page boundary crosses the buffer. */
+static char perf_space[4098 + 511];
+unsigned int perf_buffer;
 
 void perf_ready(void) { __asm nop __endasm; }
 void perf_open_read(void) { perf_stream = fopen("/fs/SMALL.BIN", "rb"); }
@@ -77,6 +81,7 @@ void perf_view_back(void)
 
 int main(void)
 {
+	perf_buffer = ((unsigned int)perf_space + 511u) & 0xFE00u;
 	perf_sound = sound_open(0u);
 	perf_object = (unsigned int)xalloc(2u, KOS_XMEM_FLAG_UNITS);
 	(void)xview(perf_object, 0ul, 0x4000u, ZONE_VIEW, &perf_view);

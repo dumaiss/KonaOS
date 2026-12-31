@@ -817,10 +817,12 @@ class Runner:
     def sdk_rows(self):
         z = self.boot(sdk=True)
         assert self.var('sound') < 0x8000 and 0 < self.var('object') < 0x8000
+        buffer = self.var('buffer')
+        assert buffer >> 13 == buffer + 4096 >> 13 and buffer % 512 == 0, hex(buffer)
         total = 4096
         for state, expect in (('warm', 'cache_hit'), ('cold', 'populating_miss')):
-            forms = [(size, total // size, 0xA000, '') for size in (1, 16, 512, 4096)]
-            forms += [(512, total // 512, 0xA001, '.odd'), (1, 1, 0xA000, '.tiny')]
+            forms = [(size, total // size, buffer, '') for size in (1, 16, 512, 4096)]
+            forms += [(512, total // 512, buffer + 1, '.odd'), (1, 1, buffer, '.tiny')]
             for size, items, address, tag in forms:
                 length = size * items
                 name = 'sdk.fread.item%d%s.%s' % (size, tag, expect) if tag != '.tiny' else 'sdk.fread.tiny.' + expect
@@ -837,8 +839,8 @@ class Runner:
                          initial_stream=initial, final_stream=final,
                          boundary='probe wrapper entry through RET; no clock/report work')
                 self.sdk_call('close')
-        for size, items, address, tag in [(s, 4096 // s, 0xA000, '') for s in (1, 16, 512, 4096)] + \
-                [(512, 8, 0xA001, '.odd'), (1, 1, 0xA000, '.tiny')]:
+        for size, items, address, tag in [(s, 4096 // s, buffer, '') for s in (1, 16, 512, 4096)] + \
+                [(512, 8, buffer + 1, '.odd'), (1, 1, buffer, '.tiny')]:
             length = size * items
             name = 'sdk.fwrite.item%d%s' % (size, tag) if tag != '.tiny' else 'sdk.fwrite.tiny'
             initial = self.sdk_open('write')
@@ -860,12 +862,12 @@ class Runner:
         for length in (1, 16, 128, 512):
             initial = self.sdk_open('write')
             text = (b'abcdefghijklmnopqrstuvwxyz012345' * 17)[:length]
-            put(z, 0xA000, text + b'\0')
-            self.var('address', 0xA000)
+            put(z, buffer, text + b'\0')
+            self.var('address', buffer)
             result = self.sdk_call('fputs')
             assert result['status'] == 0, result
             self.add('sdk.fputs.file.%d' % length, result, length=length, buffer='high',
-                     address=0xA000, alignment=0, interrupt_mode='masked', initial_stream=initial,
+                     address=buffer, alignment=0, interrupt_mode='masked', initial_stream=initial,
                      final_stream=self.stream_state(),
                      boundary='fputs (one-byte items through fwrite) into an empty buffer')
             closed = self.sdk_call('close')
@@ -873,7 +875,7 @@ class Runner:
             self.add('sdk.fputs.file.%d.close' % length, closed, length=length, interrupt_mode='masked',
                      boundary='fclose flush')
         for length in (1, 32, 128, 512):
-            put(z, 0xA000, b'x' * length + b'\0')
+            put(z, buffer, b'x' * length + b'\0')
             result = self.sdk_call('console')
             assert result['status'] == length
             self.add('sdk.console.buffered.%d' % length, result,
@@ -884,7 +886,7 @@ class Runner:
                      length=length, interrupt_mode='masked')
         for pairs in (1, 16, 128):
             data = bytes([4, 0x7F]) * pairs
-            put(z, 0xA000, data)
+            put(z, buffer, data)
             self.var('length', pairs)
             before = len(z.sound_peer.writes)
             result = self.sdk_call('sound_write')
@@ -963,10 +965,10 @@ class Runner:
         """Error and short outcomes, continuing the raw rows' boot (the
         LARGE and OTHER handles are open)."""
         z = self.z
-        meta = dict(buffer='high', address=0xA000, alignment=0, interrupt_mode='masked')
+        meta = dict(buffer='high', address=0xC200, alignment=0, interrupt_mode='masked')
         # The channel gate refuses a handle the process does not hold
         # (carry set, A = KOS_EINVAL).
-        result = self.guarded_read(0xF0, 512, 0xA000)
+        result = self.guarded_read(0xF0, 512, 0xC200)
         assert result['carry'] and result['error'] == 2, result
         self.add('outcome.file.bad_handle', result, length=512, **meta)
         # The channel is valid. IOC-FAT receives the request and rejects
@@ -984,14 +986,14 @@ class Runner:
         self.add('outcome.descriptor.wrap', result, **dict(meta, length=512, address=0xFEF0, alignment=0xF0))
         # End of file: nothing is delivered and the call succeeds.
         self.seek(self.large, 65536)
-        result = self.guarded_read(self.large, 512, 0xA000)
+        result = self.guarded_read(self.large, 512, 0xC200)
         assert result['status'] == 0 and not result['carry'], result
         self.add('outcome.file.eof', result, length=512, **meta)
         # A short read at the end of the file delivers what remains.
         self.seek(self.large, 65536 - 100)
-        result = self.guarded_read(self.large, 512, 0xA000)
+        result = self.guarded_read(self.large, 512, 0xC200)
         assert result['status'] == 100 and not result['carry'], result
-        assert get(z, 0xA000, 100) == PATTERN[-100:]
+        assert get(z, 0xC200, 100) == PATTERN[-100:]
         self.add('outcome.file.short', result, length=512, **meta)
 
     def seek_read(self, handle, span, count=16, length=128):
@@ -1000,15 +1002,15 @@ class Runner:
             offset = (i * 4099 + 777) % (span - length)
             parts.append(self.call(handle, 2, payload=b'\0' + offset.to_bytes(4, 'little')))
             assert parts[-1]['status'] == 0 and not parts[-1]['carry'], parts[-1]
-            parts.append(self.call(handle, 0, length, 0xA000, 1))
+            parts.append(self.call(handle, 0, length, 0xC200, 1))
             assert parts[-1]['status'] == length and not parts[-1]['carry'], parts[-1]
-            assert get(z, 0xA000, length) == PATTERN[offset:offset + length]
+            assert get(z, 0xC200, length) == PATTERN[offset:offset + length]
         result = merge_spans(parts)
         result['status'], result['carry'] = count * length, 0
         return result
 
     def workload_rows(self):
-        meta = dict(buffer='high', address=0xA000, alignment=0, interrupt_mode='masked')
+        meta = dict(buffer='high', address=0xC200, alignment=0, interrupt_mode='masked')
         self.add('workload.seek_read.uncached', self.seek_read(self.large, 65536), length=16 * 128,
                  boundary='16 x (seek, 128-byte read) at scattered offsets of a file the cache does not hold',
                  **meta)

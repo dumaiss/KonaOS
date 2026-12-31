@@ -473,6 +473,12 @@ $(eval $(call exe_program,serial,tests/serial,\
 
 all: $(EXE_USER_ROOT)/serial.exe
 
+# The client of the driver example: a card program for /dev/serial/1.
+$(eval $(call exe_program,rs232,tests/rs232,\
+	rs232.c,STACK=384,STAGE=1))
+
+all: $(EXE_USER_ROOT)/rs232.exe
+
 # The sound-series harness self-test (tests/snd): writes marker ticks
 # through sound_out that tests/snd_harness.py splits and times.
 $(eval $(call exe_program,sndprobe,tests/snd,\
@@ -1057,6 +1063,7 @@ $(eval $(call ACCEPTANCE_IMAGE,ns,build-ns-selftest,ns,,-ns-selftest))
 $(eval $(call ACCEPTANCE_IMAGE,drv,build-drv-selftest,drv,,-drv-selftest))
 $(eval $(call ACCEPTANCE_IMAGE,boot-missing,build-boot-missing-selftest,boot-missing,,-boot-missing-selftest))
 $(eval $(call ACCEPTANCE_IMAGE,boot-corrupt,build-boot-corrupt-selftest,boot-corrupt,,-boot-corrupt-selftest))
+$(eval $(call ACCEPTANCE_IMAGE,rs232,build-rs232,rs232,,))
 $(eval $(call ACCEPTANCE_IMAGE,hello,build-helloworld,helloworld,,-helloworld))
 $(eval $(call ACCEPTANCE_IMAGE,residency-growth,build-residency-growth,residency-growth,,))
 $(eval $(call ACCEPTANCE_IMAGE,phase,build-phase,production,KOS_PHASE_FLAGS=-DKOS_IOC_PHASES=1,))

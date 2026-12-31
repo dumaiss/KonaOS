@@ -1,0 +1,25 @@
+{
+  "schema": "kos-system-1",
+  "name": "rs232",
+  "drivers": [
+    "sio",
+    "ioc",
+    "hid",
+    "v9958",
+    "timer",
+    "sound",
+    "joy",
+    "rs232",
+    "iocfat"
+  ],
+  "boot": "/system/kview.exe",
+  "after_exit": "desktop",
+  "store": [
+    "shell.exe",
+    "monitor.exe",
+    "kview.exe",
+    "files.exe",
+    "settings.exe"
+  ],
+  "cflags": []
+}

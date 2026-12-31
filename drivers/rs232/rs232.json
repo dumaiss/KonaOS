@@ -9,6 +9,7 @@
       "version": 1,
       "dispatch": "rs232_dispatch",
       "flags": 0,
+      "release": true,
       "abi": "c"
     }
   ],

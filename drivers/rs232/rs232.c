@@ -21,11 +21,11 @@ static __sfr __at KOS_CTC0_PORT rs232_clock;
 #define RS232_DIVISOR 12u
 
 /**
- * KSIO_OP_INFO's record: no direct I/O, the two ports and the baud rate,
+ * KSIO_OP_INFO's record: direct I/O for a holder, the two ports and the baud rate,
  * little-endian.
  */
 static const uint8_t rs232_info[KSIO_INFO_SIZE] = {
-	0u, KOS_SIO0A_DATA, KOS_SIO0A_CTRL,
+	KSIO_CAP_DIRECT_IO, KOS_SIO0A_DATA, KOS_SIO0A_CTRL,
 	(uint8_t)(RS232_BAUD & 0xFFu), (uint8_t)(RS232_BAUD >> 8), 0u, 0u
 };
 
@@ -152,11 +152,64 @@ static int16_t rs232_tell(struct kos_request *r)
 	return result < 0 ? result : 0;
 }
 
+/** The port belongs to the holder of an exclusive channel. */
+static uint8_t rs232_held;
+
+/**
+ * The operations that begin and end an exclusive hold. Only the nucleus may
+ * send them. The end of the hold sets the port up again and empties the
+ * receiver, because the holder may have left both in any state.
+ */
+static int16_t rs232_hold(struct kos_request *r)
+{
+	uint8_t i;
+
+	if (r->caller != KOS_IPC_CALLER_PROVIDER) {
+		return (int16_t)-KOS_EINVAL;
+	}
+	if (r->op == KOS_OP_ACQUIRE) {
+		if (rs232_held != 0u) {
+			return (int16_t)-KOS_EBUSY;
+		}
+		rs232_held = 1u;
+		return 0;
+	}
+	if (r->op == KOS_OP_RELEASE) {
+		if (r->de != 0u) {
+			rs232_program();
+			for (i = 0u; i < 4u; ++i) {
+				(void)rs232_get();
+			}
+			rs232_held = 0u;
+		}
+		return 0;
+	}
+	return (int16_t)-KOS_EINVAL;
+}
+
+/**
+ * Answer a data operation while the port is held, without touching it:
+ * output counts as sent, and no input is there.
+ */
+static int16_t rs232_absent(struct kos_request *r)
+{
+	if (r->op == KSIO_OP_WRITE) {
+		return (int16_t)KOS_REQ_LENGTH(r);
+	}
+	return r->op == KSIO_OP_GETC ? (int16_t)-KOS_EAGAIN : 0;
+}
+
 /** Channel-call handler. Unknown operations and wrong buffers: EINVAL. */
 int16_t rs232_dispatch(struct kos_request *r)
 {
 	uint8_t op = r->op;
 
+	if (op >= KOS_OP_SUBSCRIBE) {
+		return rs232_hold(r);
+	}
+	if (rs232_held != 0u && op <= KSIO_OP_READ) {
+		return rs232_absent(r);
+	}
 	if (op == KSIO_OP_PUTC) {
 		return rs232_put((uint8_t)r->de);
 	}

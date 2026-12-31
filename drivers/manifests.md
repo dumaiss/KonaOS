@@ -10,12 +10,13 @@ The production compile and placement declarations live in [config/residency.json
 | [ioc](ioc/ioc.json) | IOC `ioc_driver_dispatch`, `/dev/ioc` object0 and `/dev/rtclock` object1 | None | CODE and primary DATA, boot `ioc_boot_entry`; init `ioc_driver_init`; release notification declared |
 | [iocfat](iocfat/iocfat.json) | FS `iocfat_dispatch`, `/fs` object0 | IOC | FILE CODE, primary and extension DATA, cache extent; init `iocfat_init`; cache extent is owned by dispatched endpoint |
 | [joy](joy/joy.json) | JOY `joy_driver_dispatch`, `/dev/input/joy/0` object0 and `/dev/input/joy/1` object1 | None | Assembly CODE; no init, state, release or events |
+| [rs232](rs232/rs232.json) | SERIAL `rs232_dispatch`, `/dev/serial/1` object0 | None | The [worked example](../docs/driver-example.md), in no production image. CODE and primary DATA; init `rs232_init`; release notification declared |
 | [sio](sio/sio.json) | SERIAL `sio_driver_dispatch`, `/dev/serial/0` object0 | None | CODE and primary DATA, boot `sio_boot_entry`; init `sio_driver_init`; release notification declared |
 | [sound](sound/sound.json) | SOUND `sound_driver_dispatch`, `/dev/sound` object0 | None | CODE and primary DATA; init `sound_driver_init`; release notification declared |
 | [timer](timer/timer.json) | TIMER `timer_driver_dispatch`, `/dev/timer` object0 | None | CODE and primary DATA, boot `timer_boot_entry`; init `timer_driver_init`; release and events declared |
 | [v9958](v9958/v9958.json) | VIDEO `v9958_driver_dispatch`, `/dev/video` object0 | None | UI CODE, primary DATA, boot `v9958_boot_entry`; init `v9958_driver_init`; release/events declared |
 
-All declared endpoints have instance0, version1 and explicit flags0. Optional
+All declared endpoints have instance0 (RS232: instance1), version1 and explicit flags0. Optional
 `release` and `events` booleans augment endpoint capabilities during packing;
 flags0 alone does not mean that those capabilities are absent. Publications
 are distinct from endpoint records: HID has two endpoints, while IOC and JOY

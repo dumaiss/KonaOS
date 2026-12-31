@@ -7,6 +7,9 @@ should use SDK APIs; [kernel work](development.md#kernel-development) is a
 separate boundary. Drivers import the bootstrap API and resolved dependencies,
 not nucleus symbols or application syscall wrappers.
 
+For a complete small driver, built in three steps from an empty folder, see
+[a driver for the second serial port](driver-example.md).
+
 ## Start from a provider
 
 For a timer-style provider inspect [timer.json](../drivers/timer/timer.json),

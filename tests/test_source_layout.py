@@ -823,6 +823,9 @@ class TestProductionTestSeparation(unittest.TestCase):
             sorted(os.listdir(os.path.join(ROOT, "drivers", "joy"))),
             ["joy.json", "joy_io.asm"])
         self.assertEqual(
+            sorted(os.listdir(os.path.join(ROOT, "drivers", "rs232"))),
+            ["rs232.c", "rs232.json"])
+        self.assertEqual(
             sorted(os.listdir(os.path.join(ROOT, "drivers", "iocfat"))),
             ["iocfat.c", "iocfat.json", "iocfat_cache.asm",
              "iocfat_cfile.asm", "iocfat_memo.asm", "iocfat_read.asm",
@@ -842,6 +845,7 @@ class TestProductionTestSeparation(unittest.TestCase):
             "drivers/ioc/ioc.json",
             "drivers/iocfat/iocfat.json",
             "drivers/joy/joy.json",
+            "drivers/rs232/rs232.json",
             "drivers/sio/sio.json",
             "drivers/sound/sound.json",
             "drivers/timer/timer.json",

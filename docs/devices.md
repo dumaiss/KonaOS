@@ -184,7 +184,7 @@ The keyboard ring buffers bytes, including control and VT100 sequences. The driv
 | `KHID_OP_READ_TEXT` | 0 | OUT buffer, its length the maximum | bytes transferred (0 when empty) |
 | `KHID_OP_POLL` | 1 | — | 1 when a byte is buffered |
 | `KHID_OP_GETC` | 2 | — | byte, or `-KOS_EAGAIN` |
-| `KHID_OP_READY` | 3 | — | 1 when the initialization probe retained the IOC dependency |
+| `KHID_OP_READY` | 3 | — | 1 when the link to the IOC is up now; 0 may become 1 later |
 | `KHID_OP_HINT` | 4 | — | 1 for buffered text or a usable pending doorbell, without fetching |
 | `KHID_OP_TYPE` | 5 | IN buffer | bytes that had room in the ring behind the waiting keys, 0 if it is full |
 

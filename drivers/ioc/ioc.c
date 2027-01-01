@@ -138,6 +138,12 @@ struct ioc_state {
  */
 struct ioc_state ioc_state;
 
+/** 1 when no recovery of the link is pending, else 0. No I/O. */
+uint8_t ioc_link_up(void)
+{
+	return ioc_state.recover == 0u;
+}
+
 /*
  * ioc_io_run_read (ioc_io.asm) reads these fields by offset.
  */

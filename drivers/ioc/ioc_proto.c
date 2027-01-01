@@ -48,13 +48,6 @@ static uint8_t ioc_bulk_buffer[KIOC_BULK_MAX];
  */
 uint16_t ioc_reply_address;
 /**
- * Snapshot of whether bounded LINK_SYNC bring-up succeeded at init; later
- * recovery state is separate and does not update this byte; KIOC_OP_READY is
- * the console-side composition probe.
- */
-static uint8_t ioc_link_ready;
-
-/**
  * Execute one command exchange: request type in the low byte of type_length,
  * DATA length (<= KIOC_PROTOCOL_REQUEST_MAX) in the high byte, DATA at data.
  * Return 0 or a transport error; the reply (type, controller status, length,
@@ -356,7 +349,7 @@ int16_t ioc_driver_dispatch(struct kos_request *r)
 	case KIOC_OP_STATUS:
 		return (int16_t)ioc_status((void *)&ioc_state);
 	case KIOC_OP_READY:
-		return (int16_t)(ioc_link_ready != 0u ? 1 : 0);
+		return (int16_t)ioc_link_up();
 	/*
 	 * Phase 3 — Delegate RT lifecycle and unsupported-op refusal to RT decoder.
 	 */
@@ -380,8 +373,8 @@ int16_t ioc_driver_dispatch(struct kos_request *r)
 
 /**
  * Initialize the stage address and the optional phase-table address, then
- * attempt bounded LINK_SYNC. Return 0 even when link unavailable; readiness
- * snapshot reflects init probe, not every subsequent recovery. No IRQ claim.
+ * attempt bounded LINK_SYNC. Return 0 even when link unavailable: the next
+ * command recovers it. No IRQ claim.
  */
 uint8_t ioc_driver_init(const struct driver_boot *boot)
 {
@@ -405,6 +398,6 @@ uint8_t ioc_driver_init(const struct driver_boot *boot)
 	 * recovery. A build whose own dependencies need the link fails its boot
 	 * through those drivers.
 	 */
-	ioc_link_ready = (uint8_t)(ioc_link_bringup() == KIOC_OK ? 1u : 0u);
+	(void)ioc_link_bringup();
 	return 0u;
 }

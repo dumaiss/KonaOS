@@ -253,7 +253,8 @@ class TestHidSourceDiscipline(unittest.TestCase):
         # no run-time lookup at all.
         self.assertIn("boot->deps[HID_DEP_IOC]", self.init)
         self.assertNotIn("lookup", self.init)
-        self.assertIn("KIOC_OP_READY", self.init)
+        # The controller may be late; init must not judge the link.
+        self.assertNotIn("KIOC_OP_READY", self.init)
         # The engine speaks the IOC protocol and never a driver symbol.
         for op in ("KIOC_OP_COMMAND", "KIOC_OP_STATUS"):
             self.assertIn(op, self.c, op)

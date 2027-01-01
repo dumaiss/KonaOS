@@ -25,8 +25,9 @@
  * Further failures grow it while below KHID_STUCK_PENALTY_MAX. Data or a
  * released doorbell clears the penalty and the backoff immediately. -
  * transport failures are reported as "no input" (0 / EAGAIN), never as a poll
- * error, and an init READY failure keeps the endpoint installed with handle 0:
- * later operations remain unavailable without reacquisition. The console is
+ * error. The controller may be busy with USB enumeration when this driver
+ * starts, so init does not test the link; the first command that gets through
+ * recovers it. The console is
  * chosen by the build and does not probe KHID_OP_READY, so a down link is a
  * recoverable condition, not a boot decision. Translation is the MCU's: this
  * driver copies bytes verbatim, including NUL, control bytes and multi-byte
@@ -489,9 +490,9 @@ static int16_t hid_driver_type(struct kos_request *r)
 
 /**
  * Keyboard channel-call handler (the generated shim's body): READ_TEXT into
- * an OUT buffer, POLL, GETC, READY, HINT, TYPE; EINVAL for anything else. READY tests the
- * stored nonzero IOC dependency, not a fresh link probe; transport failure is
- * empty input through the fetch policy.
+ * an OUT buffer, POLL, GETC, READY, HINT, TYPE; EINVAL for anything else. READY asks the
+ * IOC driver for the state of the link, without an exchange; transport failure
+ * is empty input through the fetch policy.
  */
 int16_t hid_driver_dispatch(struct kos_request *r)
 {
@@ -520,11 +521,11 @@ int16_t hid_driver_dispatch(struct kos_request *r)
 		return (int16_t)hid_getc(&hid_state);
 	case KHID_OP_TYPE:
 		return hid_driver_type(r);
-	case KHID_OP_READY:
-		/*
-		 * Stored dependency availability, not a live link probe.
-		 */
-		return (int16_t)(hid_state.ioc_handle != 0u ? 1 : 0);
+	case KHID_OP_READY: {
+		struct kos_ipc_msg msg;
+
+		return hid_ioc(KIOC_OP_READY, 0u, &msg);
+	}
 	default:
 		return (int16_t)-KOS_EINVAL;
 	}
@@ -635,14 +636,12 @@ int16_t hid_mouse_dispatch(struct kos_request *r)
 
 /**
  * Copy the required dependency and clear ring/backoff state.
- * Missing dependency returns 1. Failed READY probe permanently clears stored
- * handle but returns 0; later keyboard/mouse operations do not reacquire it.
- * No IRQ/allocation; init readiness is distinct from live link recovery.
+ * Missing dependency returns 1. The link is not tested: a controller that is
+ * late must not cost the keyboard and mouse. No IRQ/allocation.
  */
 uint8_t hid_driver_init(const struct driver_boot *boot)
 {
 	uint8_t handle;
-	struct kos_ipc_msg msg;
 
 	hid_state.level = hid_state.pending = hid_state.uncertain = 0;
 	hid_state.head = 0u;
@@ -664,16 +663,5 @@ uint8_t hid_driver_init(const struct driver_boot *boot)
 	input_keyboard = &hid_state;
 	handle = boot->deps[HID_DEP_IOC];
 	hid_state.ioc_handle = handle;
-	if (handle == 0u) {
-		return 1u;
-	}
-
-	/*
-	 * Probe once; failure clears stored handle permanently. KHID_OP_READY reports
-	 * this stored availability snapshot.
-	 */
-	if (hid_ioc(KIOC_OP_READY, 0u, &msg) != 1) {
-		hid_state.ioc_handle = 0u;
-	}
-	return 0u;
+	return handle == 0u;
 }

@@ -189,12 +189,15 @@ class LoaderTests(LoaderCase):
         since = len(z.sio_tx)
         z.serial_link.send(b"r", z.tstates)
         self.run_to(z, "Escape for the monitor", since)
-        for _ in range(200):
+        # About 3 s, so that a PC can open its port again after the reset.
+        start = z.tstates
+        for _ in range(2500):
             z.serial_link.send(b"q", z.tstates)
             z.run(20000)
             if z.i == 1 and z.mapper.entries[0] == 1:
                 break
         self.assertEqual((1, 1), (z.i, z.mapper.entries[0]))
+        self.assertGreater(z.tstates - start, 25_000_000)
 
     def test_damaged_images(self):
         good = make_image(pattern(3 * PAGE))
@@ -328,6 +331,21 @@ class BringUpTests(LoaderCase):
     def shell(self, r, z, first):
         r.run_to(z, "/> ")
         self.assertEqual(first, z.phys[r.nucleus_address(r.syms["_kos_image_first"])])
+
+    def test_input_survives_a_busy_ioc(self):
+        """USB enumeration can block the controller while KonaOS tests the
+        link. The keyboard must work afterwards."""
+        r, z = self.board((BUILD / "konaos.bin").read_bytes())
+        while z.tstates < 10_000_000:
+            z.run(5000)
+        z.hid.stall = True
+        while z.tstates < 16_000_000:
+            z.run(5000)
+        z.hid.stall = False
+        z.run(40_000_000)
+        z.hid.hid_queue.extend(b"ab")
+        z.run(20_000_000)
+        self.assertEqual(0, len(z.hid.hid_queue))
 
     def test_empty_machine_to_desktop_image(self):
         r, z = self.board(self.loader)

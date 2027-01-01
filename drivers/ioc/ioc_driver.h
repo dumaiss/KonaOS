@@ -100,8 +100,8 @@ int16_t ioc_driver_dispatch(struct kos_request *r);
 int16_t ioc_driver_command(uint16_t type_length, const uint8_t *data);
 /**
  * Initialize stage/optional phase addresses, then attempt bounded LINK_SYNC.
- * Return 0 even when link unavailable; readiness snapshot reflects init
- * probe, not every subsequent recovery. No IRQ claim.
+ * Return 0 even when link unavailable: the next command recovers it. No IRQ
+ * claim.
  */
 uint8_t ioc_driver_init(const struct driver_boot *boot);
 
@@ -111,6 +111,8 @@ uint8_t ioc_driver_init(const struct driver_boot *boot);
  * are pinned below; no public wire layout.
  */
 extern struct ioc_state ioc_state;
+/** 1 when no recovery of the link is pending, else 0. No I/O. */
+uint8_t ioc_link_up(void);
 
 #if KOS_IOC_PHASES
 /*

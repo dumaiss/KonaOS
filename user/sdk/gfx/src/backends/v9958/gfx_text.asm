@@ -689,6 +689,10 @@ gfx_cell_r14:
 	out	(c),a
 	ld	a,#0x8E
 	out	(c),a
+	; Give the chip time after the register write. Back to back (1.2 us)
+	; the board's V9958 now and then takes the low address byte as a second
+	; register write: 85h lands in R#5 and the sprite table moves.
+	ld	a,(_gfx_v9958_port_cmd)
 	out	(c),e
 	ld	a,l
 	and	#0x3F

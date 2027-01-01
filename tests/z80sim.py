@@ -2006,6 +2006,7 @@ class V9958Peer:
         # the screen between two commands.
         self.snapshot_codes = ()
         self.protocol_errors = []  # (now, kind, value)
+        self.reg_selected_at = None
 
     # -- driver-visible port behaviour ---------------------------------
     def data_read(self):
@@ -2055,8 +2056,17 @@ class V9958Peer:
             return value
         return 0xFE  # S#0: no collision, vblank set
 
+    # The board's V9958 now and then takes a control byte that follows a
+    # register write back to back (12 T) as one more register write. All
+    # other code leaves 19 T or more and has not shown it.
+    REG_RECOVERY = 16
+
     def ctrl_write(self, value):
         value &= 0xFF
+        if self.reg_selected_at is not None and \
+                0 <= self.now - self.reg_selected_at < self.REG_RECOVERY:
+            self.protocol_errors.append((self.now, "no time after R#", value))
+        self.reg_selected_at = None
         if self.cmd_first:
             self.cmd_first = False
             self.cmd_latch = value
@@ -2064,6 +2074,7 @@ class V9958Peer:
         self.cmd_first = True
         if value & self.REG_SELECT:
             self._write_reg(value & 0x3F, self.cmd_latch)
+            self.reg_selected_at = self.now
         elif value & self.VRAM_FLAG:
             self.addr = (((self.regs[14] & 0x07) << 14) |
                          ((value & 0x3F) << 8) | self.cmd_latch) & 0x1FFFF

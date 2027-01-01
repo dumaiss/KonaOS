@@ -102,6 +102,9 @@ struct ioc_bulk_block {
 };
 
 extern void ioc_io_ctrl_write(uint8_t value);
+extern uint8_t ioc_io_tx_stuck(void);
+extern void ioc_io_lane_reset(void);
+extern void ioc_io_pause(void);
 extern uint8_t ioc_io_exchange(struct ioc_exchange *x);
 extern void ioc_io_bulk_init(void);
 extern uint8_t ioc_io_bulk_read(struct ioc_bulk_block *io);
@@ -457,12 +460,15 @@ static int ioc_command_inner(struct ioc_state *state,
  * Validate state/request/reply pointers, payload length and busy before
  * bounded whole-link recovery when recover set, then call inner exchange.
  * Return KIOC_* transport status; reply controller status is separate. Shared
- * exchange/state require serialized use; malformed input causes no I/O.
+ * exchange/state require serialized use; malformed input causes no I/O. A
+ * request that the controller never received is sent once more.
  */
 int ioc_command(void *vstate, const struct ioc_request *request,
 		struct kioc_frame *reply)
 {
 	struct ioc_state *state = (struct ioc_state *)vstate;
+	uint8_t idle;
+	int result;
 
 	if (state == (struct ioc_state *)0 ||
 	    request == (const struct ioc_request *)0 ||
@@ -486,7 +492,17 @@ int ioc_command(void *vstate, const struct ioc_request *request,
 			return KIOC_ETIMEDOUT;
 		}
 	}
-	return ioc_command_inner(state, request, reply);
+	idle = state->phase == IOC_PHASE_IDLE;
+	result = ioc_command_inner(state, request, reply);
+	/*
+	 * Still in the transmitter: the controller never had the whole request,
+	 * so sending it again cannot do anything twice.
+	 */
+	if (result == KIOC_ETIMEDOUT && idle && ioc_io_tx_stuck() &&
+	    ioc_link_bringup() == KIOC_OK) {
+		result = ioc_command_inner(state, request, reply);
+	}
+	return result;
 }
 
 /**
@@ -700,7 +716,7 @@ uint16_t ioc_status(void *vstate)
  * flags, admission and recover before each attempt, then inner exchange;
  * accept only expected successful sync reply. Return KIOC_OK or ETIMEDOUT and
  * leave recover set on exhaustion. Shared request/reply are local; no IRQ
- * claim or channel-reset initialization.
+ * claim. The command channel is reset only to free a stuck transmitter.
  *
  * Implementation walkthrough:
  * 1. Construct descriptor-less LINK_SYNC recovery request.
@@ -730,6 +746,16 @@ int ioc_link_bringup(void)
 	while (tries != 0u) {
 		--tries;
 		/*
+		 * A request that got no clocks leaves a byte in the transmitter. Only
+		 * clocks or a channel reset free it, and the next request waits for it
+		 * before it asks for clocks. LINK_SYNC establishes the boundary again.
+		 */
+		if (ioc_io_tx_stuck()) {
+			ioc_state.busy = 1u;
+			ioc_io_lane_reset();
+			ioc_state.busy = 0u;
+		}
+		/*
 		 * Re-arm BOTH lanes for every attempt: the MCU's LINK_SYNC handler
 		 * resynchronises command and bulk together, so the two ends must agree on
 		 * which boundaries are valid. A reply the host never completed must not
@@ -752,6 +778,11 @@ int ioc_link_bringup(void)
 		    reply.type == KOS_IOC_RSP_LINK_SYNC) {
 			return KIOC_OK;
 		}
+		/*
+		 * USB enumeration keeps the controller busy for up to some 100 ms
+		 * with READY asserted.
+		 */
+		if (tries != 0u) ioc_io_pause();
 	}
 	ioc_state.rx_synced = 0u;
 	ioc_state.bulk_synced = 0u;

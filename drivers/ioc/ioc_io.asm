@@ -83,6 +83,7 @@
 .endif
 
 	.globl _ioc_io_ctrl_write
+	.globl _ioc_io_tx_stuck, _ioc_io_lane_reset, _ioc_io_pause
 	.globl _ioc_io_ctrl_read
 	.globl _ioc_io_data_write
 	.globl _ioc_io_data_read
@@ -2408,6 +2409,62 @@ ioc_cr_refuse:
 	ld	de,#IOC_CR_EINVAL
 ioc_cr_out:
 	pop	ix
+	ret
+
+; ----------------------------------------------------------------------
+; Recovery of the command lane, for ioc_link_bringup(). The caller owns the
+; lane. All three clobber AF, pause also BC.
+
+; A = 1 while a byte waits in the transmitter, else 0. Call it between
+; transactions: then nothing clocks it out any more.
+_ioc_io_tx_stuck::
+	in	a,(KOS_SIO1B_CTRL)
+	cpl
+	and	#KOS_SIO_RR0_TX_EMPTY
+	rrca
+	rrca
+	ret
+
+; The programming of ioc_hw_init for this channel. Destroys the character
+; boundary, so LINK_SYNC with Hunt must follow.
+_ioc_io_lane_reset::
+	ld	a,#KOS_IOC_WR0_RESET_CHANNEL
+	out	(KOS_SIO1B_CTRL),a
+	ld	a,#KOS_SIO_WR_SELECT_WR1
+	out	(KOS_SIO1B_CTRL),a
+	ld	a,#KOS_IOC_WR1_INT_WAIT_OFF
+	out	(KOS_SIO1B_CTRL),a
+	ld	a,#KOS_SIO_WR_SELECT_WR4
+	out	(KOS_SIO1B_CTRL),a
+	ld	a,#KOS_IOC_WR4_EXTSYNC_X1
+	out	(KOS_SIO1B_CTRL),a
+	ld	a,#KOS_IOC_WR_SELECT_WR7
+	out	(KOS_SIO1B_CTRL),a
+	ld	a,#KOS_IOC_WR7_UNDERRUN_FILL
+	out	(KOS_SIO1B_CTRL),a
+	ld	a,#KOS_SIO_WR_SELECT_WR3
+	out	(KOS_SIO1B_CTRL),a
+	ld	a,#KOS_IOC_WR3_RX_OFF
+	out	(KOS_SIO1B_CTRL),a
+	ld	a,#KOS_SIO_WR_SELECT_WR5
+	out	(KOS_SIO1B_CTRL),a
+	ld	a,#KOS_IOC_WR5_TX_RTS_OFF
+	out	(KOS_SIO1B_CTRL),a
+	ret
+
+; About 0.2 s at 10 MHz: 615 times 256 * 13 T-states.
+_ioc_io_pause::
+	ld	bc,#615
+ioc_pause_outer:
+	push	bc
+	ld	b,#0
+ioc_pause_inner:
+	djnz	ioc_pause_inner
+	pop	bc
+	dec	bc
+	ld	a,b
+	or	c
+	jr	nz,ioc_pause_outer
 	ret
 
 ; ---------------------------------------------------------------------------

@@ -332,6 +332,25 @@ class BringUpTests(LoaderCase):
         r.run_to(z, "/> ")
         self.assertEqual(first, z.phys[r.nucleus_address(r.syms["_kos_image_first"])])
 
+    def test_link_survives_a_busy_ioc(self):
+        """A request that gets no clocks leaves a byte in the transmitter.
+        The link must not stay dead after that."""
+        for start, end in ((10_000_000, 16_000_000), (43_000_000, 54_000_000),
+                           (62_000_000, 68_000_000)):
+            with self.subTest(start=start):
+                r, z = self.board((BUILD / "konaos.bin").read_bytes())
+                while z.tstates < start:
+                    z.run(500)
+                z.hid.blocked = True
+                while z.tstates < end:
+                    z.run(500)
+                z.hid.blocked = False
+                z.run(20_000_000)
+                z.hid.hid_queue.extend(b"ab")
+                z.run(10_000_000)
+                self.assertEqual(0, len(z.hid.hid_queue))
+                self.assertFalse(z.hid.tx_full)
+
     def test_input_survives_a_busy_ioc(self):
         """USB enumeration can block the controller while KonaOS tests the
         link. The keyboard must work afterwards."""

@@ -165,7 +165,7 @@ class IocCommandPeer:
                  fs2_caps_fault=None, fs2_read_fault=None,
                  fs2_write_fault=None, fs2_generation=None,
                  fs2_stale_path=None, fs2_read_run=False,
-                 fs2_run_fault=None, fs2_file_slots=4):
+                 fs2_run_fault=None, fs2_file_slots=8):
         self.ptr = 0
         self.wr = {}
         self.rx = collections.deque()
@@ -294,7 +294,7 @@ class IocCommandPeer:
         self.fs2_resolver = []
         self.fs2_dirs = {()}
         self.fs2_files = {}
-        # Four FILE slots and one DIR; FS2 token/cookie model mirrors fs2.c.
+        # Eight FILE slots and one DIR; FS2 token/cookie model mirrors fs2.c.
         self.fs2_file_slots = fs2_file_slots
         self.fs2_slots = [None] * self.fs2_file_slots   # [path, writable, cookie]
         # A file open for writing keeps its directory entry's size until

@@ -228,7 +228,7 @@ def validation_store(test):
 
 
 class TestConcurrentLoads(ProductionShellCase):
-    """Run real START and WAIT calls through IOC-FAT and its four FILE slots."""
+    """Run real START and WAIT calls through IOC-FAT and its eight FILE slots."""
 
     def make_source(self):
         from tests.subsys.gen_exe_fixtures import container
@@ -244,7 +244,7 @@ class TestConcurrentLoads(ProductionShellCase):
         z.hid._fs2_close = observe_close
         # LD HL,0106h / XOR A / RST 30h exits with the word at 0106h.
         # More than one 512-byte transfer is required before entry.
-        for i in range(5):
+        for i in range(9):
             code = b"\x21\x06\x01\xaf\xf7\x76" + struct.pack("<H", 0x5100+i)
             z.hid.fs2_add("L%d.EXE" % i, container(code + bytes(4096)))
         return z
@@ -262,20 +262,20 @@ class TestConcurrentLoads(ProductionShellCase):
         hl, carry, _ = self.syscall(z, 0x16, 0x1d00)
         self.assertEqual((hl, carry, z.a), (status, bool(error), error))
 
-    def test_four_file_limit_and_exact_reuse(self):
+    def test_eight_file_limit_and_exact_reuse(self):
         z = self.make_source()
         free = self.free_pages(z)
-        tokens = [self.admit(z, i) for i in range(4)]
-        self.assertEqual(len(set(tokens)), 4)
+        tokens = [self.admit(z, i) for i in range(8)]
+        self.assertEqual(len(set(tokens)), 8)
         self.assertTrue(all(x is not None for x in z.hid.fs2_slots))
-        self.admit(z, 4, 0x17)  # EMFILE before any child is published
+        self.admit(z, 8, 0x17)  # EMFILE before any child is published
         for i, token in enumerate(tokens):
             self.collect(z, token, 0x5100+i)
-        self.assertEqual((self.free_pages(z), z.hid.fs2_slots), (free, [None]*4))
-        self.assertEqual((len(self.closes), len(set(self.closes))), (4, 4))
-        self.collect(z, self.admit(z, 4), 0x5104)
-        self.assertEqual(len(self.closes), 5)
-        self.assertEqual((self.free_pages(z), z.hid.fs2_slots), (free, [None]*4))
+        self.assertEqual((self.free_pages(z), z.hid.fs2_slots), (free, [None]*8))
+        self.assertEqual((len(self.closes), len(set(self.closes))), (8, 8))
+        self.collect(z, self.admit(z, 8), 0x5108)
+        self.assertEqual(len(self.closes), 9)
+        self.assertEqual((self.free_pages(z), z.hid.fs2_slots), (free, [None]*8))
 
     def test_parent_exit_orphans_an_admitted_load(self):
         z = self.make_source()
@@ -292,7 +292,7 @@ class TestConcurrentLoads(ProductionShellCase):
         self.assertEqual((z.phys[row+49], len(self.closes)), (0, 1))
         self.run_to(z, CARD_PROMPT, since=len(z.glyphs))
         self.assertIn(b"boot: /system/shell.exe exit 42", bytes(z.sio_tx))
-        self.assertEqual(z.hid.fs2_slots, [None]*4)
+        self.assertEqual(z.hid.fs2_slots, [None]*8)
 
     def test_late_root_read_error_reports_failure_then_recovers(self):
         z = self.make_cpu()
@@ -314,9 +314,9 @@ class TestConcurrentLoads(ProductionShellCase):
         z.hid.fs2_bump_generation()
         self.collect(z, token, 0, 0x1b)
         self.collect(z, token, 0, 0x15)
-        self.assertEqual((self.free_pages(z), z.hid.fs2_slots), (free, [None]*4))
+        self.assertEqual((self.free_pages(z), z.hid.fs2_slots), (free, [None]*8))
         self.collect(z, self.admit(z, 1), 0x5101)
-        self.assertEqual((self.free_pages(z), z.hid.fs2_slots), (free, [None]*4))
+        self.assertEqual((self.free_pages(z), z.hid.fs2_slots), (free, [None]*8))
 
 
 class TestBoot(ProductionShellCase):

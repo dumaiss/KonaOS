@@ -36,7 +36,7 @@
  *   * /fs on the simulator's card: NS_OP MKDIR, STAT, RENAME and RMDIR; a
  *     FILE instance closes on unbind, on the exit of a child that leaked
  *     its channel, and after an exec loads a program from /fs - each loop
- *     runs past IOC-FAT's four file instances;
+ *     runs past IOC-FAT's eight file instances;
  *   * `ns_enum` pages `/`, `/dev`, `/dev/input` and `/system`;
  *   * `chdir`/`getcwd` traverse the namespace through provider validation;
  *   * a child started with SYS_EXEC from /system gets its own standard
@@ -709,8 +709,8 @@ static void test_c_endpoint(void)
 
 /* --- /fs on the card ---------------------------------------------------------- */
 
-/* Past IOC-FAT's four file instances. */
-#define NS_FS_ROUNDS 6u
+/* Past IOC-FAT's eight file instances. */
+#define NS_FS_ROUNDS 10u
 #define NS_FS_FILE  "/fs/NS.DAT"
 #define NS_FS_CHILD "/fs/NSCHILD.EXE"
 

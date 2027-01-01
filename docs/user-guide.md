@@ -114,6 +114,6 @@ Programs on the card may need new versions too. The shell says so: "incompatible
 | A program hangs | **Stop a program** in the cup menu, or `kill` in the shell |
 | The whole machine hangs | reset. Files that were being written may be incomplete |
 | The desktop does not start | hold Escape through reset, and look at the card from the shell |
-| "Too many open files" | all programs together can have four files open. Close one |
+| "Too many open files" | all programs together can have eight files open (four with IOC firmware up to level 77). Close one |
 | Files are missing, but not those in `/system` | the card is not in, or cannot be read. Put it in and reset |
 | Nothing appears at all | connect a PC to the serial port, hold Escape there and reset. [The boot loader](loader.md#the-monitor) can check the installed KonaOS and load another |

@@ -41,7 +41,7 @@ The ordinary KRES header occupies record 0. The required `APPINFO` resource occu
 | `000h` | 4 | ASCII `KAPP` |
 | `004h` | 1 | Format version 1 |
 | `005h` | 3 | Flags and reserved bytes, zero |
-| `008h` | 32 | Display name |
+| `008h` | 32 | Display name, also shown in the Applications menu |
 | `028h` | 16 | Version text |
 | `038h` | 32 | Author |
 | `058h` | 128 | Description |

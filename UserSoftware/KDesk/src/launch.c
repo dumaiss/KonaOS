@@ -1,13 +1,10 @@
 /** Starting programs, and collecting them. */
 #include "desk.h"
 
-#define FOLDER "/fs/apps"
 #define SHELL "/system/shell.exe"
 #define BROWSER "/system/files.exe"
 #define SETTINGS "/system/settings.exe"
 
-char names[PROGRAMS][NAME_BYTES];
-uint8_t programs;
 char alert[64];
 static const char shell_name[]="Shell";
 char text_name[16];
@@ -22,29 +19,6 @@ struct started started[BESIDE+1];
 uint8_t stopping;
 char folder[KOS_PATH_MAX];
 uint8_t folder_due,launch_due;
-
-void launch_scan(void)
-{
-    static struct kos_ns_entry e;
-    static const char ends[]="appexettp";
-    unsigned int cookie=0;
-    const char *s;
-    uint8_t n,i;
-    programs=0;
-    while (programs<PROGRAMS && list(FOLDER,&cookie,&e,1)>0) {
-        n=e.name_length;
-        if ((e.flags & KOS_NS_ENTRY_CONTAINER) || n<6) continue;
-        s=&e.name[n-5];
-        if (s[0]!='.') continue;
-        for (i=0; i<9; i+=3)
-            if ((s[1]|32)==ends[i] && (s[2]|32)==ends[i+1] && (s[3]|32)==ends[i+2]) break;
-        if (i==9) continue;
-        /* Keep the names in order. */
-        for (i=programs++; i && strcmp(names[i-1],e.name)>0; --i)
-            memcpy(names[i],names[i-1],NAME_BYTES);
-        memcpy(names[i],e.name,NAME_BYTES);
-    }
-}
 
 /** Say in one line what went wrong. */
 static void complain(int rc)
@@ -138,7 +112,7 @@ int launch(uint8_t n)
         return LAUNCH;
     }
     (void)strlcpy(job.path,FOLDER "/",sizeof job.path);
-    (void)strlcpy(job.path+sizeof FOLDER,names[n-1],sizeof job.path-sizeof FOLDER);
+    (void)strlcpy(job.path+sizeof FOLDER,program[n-1].file,sizeof job.path-sizeof FOLDER);
     ask();
     return 0;
 }
@@ -231,16 +205,16 @@ uint8_t launch_below(void)
 
 int launch_text(struct kos_pid *id)
 {
-    static char line[KOS_STARTUP_TAIL_MAX+1];
+    char *line=(char *)block;
     int rc=enter();
     if (rc) return rc;
     launch_since();
     if (!in_shell) rc=begin(KOS_START_FOREGROUND,id);
     else {
-        (void)strlcpy(line,"./",sizeof line);
-        (void)strlcat(line,job.name,sizeof line);
-        (void)strlcat(line," ",sizeof line);
-        (void)strlcat(line,job.args,sizeof line);
+        (void)strlcpy(line,"./",KOS_STARTUP_TAIL_MAX+1);
+        (void)strlcat(line,job.name,KOS_STARTUP_TAIL_MAX+1);
+        (void)strlcat(line," ",KOS_STARTUP_TAIL_MAX+1);
+        (void)strlcat(line,job.args,KOS_STARTUP_TAIL_MAX+1);
         rc=kos_start(SHELL,line,KOS_START_FOREGROUND,0,0,id);
     }
     (void)chdir(job.cwd);

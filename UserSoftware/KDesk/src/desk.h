@@ -383,12 +383,21 @@ void text_drop(void);
 /* --- launch.c ------------------------------------------------------------- */
 
 #define PROGRAMS 16u
-#define NAME_BYTES sizeof(((struct kos_ns_entry *)0)->name)
 enum { LAUNCH=300 };
-extern char names[PROGRAMS][NAME_BYTES];
+#define FOLDER "/fs/apps"
+#define APP_NAME 32u /* width of the name in APPINFO */
+/** Programs of the menu: the file, and the name that is shown. programs.c */
+struct program {
+    char file[14];
+    char name[APP_NAME+1];
+};
+extern struct program program[PROGRAMS];
 extern uint8_t programs;
-/** Programs of the menu. */
+/** Find the files. Their names take longer, so the desktop asks for one after
+ * the other when there is nothing else to do. unnamed counts what is left. */
 void launch_scan(void);
+extern uint8_t unnamed;
+void launch_name(void);
 /** Start the shell, which returns LAUNCH, or have the browser look at a program
  * of the menu, which returns zero. */
 int launch(uint8_t n);

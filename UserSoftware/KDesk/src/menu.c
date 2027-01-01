@@ -260,7 +260,7 @@ static uint8_t entry(uint8_t head, uint8_t i)
         return i;
     }
     if (i>=programs+2) return 0;
-    if (i<programs) line(names[i],DO_START+1+i,0);
+    if (i<programs) line(program[i].name,DO_START+1+i,0);
     else if (i>programs) line("Read the folder again",DO_RESCAN,0);
     return 1;
 }

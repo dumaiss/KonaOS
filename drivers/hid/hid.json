@@ -1,39 +1,23 @@
 {
   "schema": "kos-driver-1",
   "name": "hid",
-  "objects": [
-    "hid.rel",
-    "sdcc_indirect_calls.rel"
-  ],
   "init": "hid_driver_init",
-  "segments": [
-    {
-      "role": "hot",
-      "image_areas": [
-        "_CODE"
-      ]
-    },
-    {
-      "role": "io",
-      "bss_areas": [
-        "_DRIVER_IO"
-      ]
-    }
-  ],
   "endpoints": [
     {
       "class": 4,
       "instance": 0,
       "version": 1,
       "dispatch": "hid_driver_dispatch",
-      "flags": 0
+      "flags": 0,
+      "abi": "c"
     },
     {
       "class": 11,
       "instance": 0,
       "version": 1,
       "dispatch": "hid_mouse_dispatch",
-      "flags": 0
+      "flags": 0,
+      "abi": "c"
     }
   ],
   "publishes": [

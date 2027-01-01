@@ -1,37 +1,24 @@
-/* KonaOS libkos: an input wait's pacing.
- *
- * The console poll behind an empty read is itself bus activity, a burst
- * at every wake - the timer tick, 156.25 Hz - squarely in the audio band
- * (the sound card picks it up).  While input is idle, idle_input() halts
- * through KOS_IDLE_INPUT_WAKES interrupts before the next poll, about 10
- * polls a second on the tick; within KOS_IDLE_INPUT_WINDOW wakes after
- * input (about a second) it halts once, so typing keeps the per-tick
- * response.  Keys wait in the IO controller's queue meanwhile and are
- * never lost.
- */
-
+/** Input waits share WAIT's notification race check and low-window scratch. */
 #include "kos.h"
 
-#define KOS_IDLE_INPUT_WAKES  16u
-#define KOS_IDLE_INPUT_WINDOW 156u
-
-static unsigned char idle_input_fast; /* wakes left at the per-tick rate */
-
-void idle_input(void)
+/** Hardware and driver buffers are level predicates. A key arriving before
+ * WATCH still survives until the locked recheck or a competing read. */
+int kos_input_wait(uint8_t keyboard, uint8_t pointer)
 {
-	unsigned char wakes;
-
-	if (idle_input_fast != 0u) {
-		--idle_input_fast;
-		idle();
-		return;
-	}
-	for (wakes = 0u; wakes < KOS_IDLE_INPUT_WAKES; ++wakes) {
-		idle();
-	}
+	struct kos_pid token;
+	int rc = kos_process_event(KOS_WAIT_WATCH_KEYS, &token);
+	if (rc < 0) return rc;
+	token.slot = keyboard;
+	return kos_process_event(pointer ? KOS_WAIT_POINTER : KOS_WAIT_KEYS, &token);
 }
 
+/** The standard route belongs to the current process. */
+void idle_input(void)
+{
+	(void)kos_input_wait(0, 0);
+}
+
+/** Readiness sampling is independent of prior keyboard traffic. */
 void idle_input_ready(void)
 {
-	idle_input_fast = KOS_IDLE_INPUT_WINDOW;
 }

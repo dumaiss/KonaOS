@@ -54,18 +54,13 @@ static int same(const char *a, const char *b)
 	return 0;
 }
 
-static int raw_call(int handle, uint8_t op, uint8_t pad,
-		    struct kos_ipc_request *req)
+static int raw_call(int handle, uint8_t op, uint8_t pad, struct kos_msg *msg)
 {
-	req->frame.op = op;
-	req->frame.flags = 0u;
-	req->frame.desc = KOS_IPC_DESC_NONE;
-	req->frame.arg0 = pad;
-	req->frame.arg1 = 0u;
-	req->buffer = (void *)0;
-	req->length = 0u;
-	req->direction = KOS_IPC_DESC_IN;
-	return call((unsigned char)handle, req);
+	msg->op = op;
+	msg->de = pad;
+	msg->hl = 0u;
+	msg->word = 0u;
+	return kos_call((unsigned char)handle, msg);
 }
 
 /* "URDLF" for the joystick reading, '-' where a bit is clear. */
@@ -109,7 +104,7 @@ static int open_pads(void)
 /* `joy stage`. */
 static int joy_stage(void)
 {
-	struct kos_ipc_request req;
+	struct kos_msg msg;
 	unsigned char type;
 	char dirs[2][6];
 	uint8_t direct[KJOY_PAD_MAX];
@@ -132,14 +127,15 @@ static int joy_stage(void)
 			return 1;
 		}
 		if (pad == 0u) {
-			result = raw_call(handle, KJOY_OP_INFO, 0u, &req);
+			/* INFO: E = the pad count, D = pad 0's port, C = pad
+			 * 1's port. */
+			result = raw_call(handle, KJOY_OP_INFO, 0u, &msg);
 			printf("joy: info %d count %u ports %02x %02x\r\n",
 			       result,
-			       (unsigned int)req.frame.payload[KJOY_INFO_COUNT],
-			       (unsigned int)req.frame.payload[KJOY_INFO_PORTS],
-			       (unsigned int)
-			       req.frame.payload[KJOY_INFO_PORTS + 1u]);
-			result = raw_call(handle, KJOY_OP_READ, 2u, &req);
+			       (unsigned int)(msg.reply_de & 0xFFu),
+			       (unsigned int)(msg.reply_de >> 8),
+			       (unsigned int)(msg.reply_bc & 0xFFu));
+			result = raw_call(handle, KJOY_OP_READ, 2u, &msg);
 			printf("joy: read pad 2 %d\r\n", result);
 		}
 		(void)unbind((unsigned char)handle);

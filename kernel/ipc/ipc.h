@@ -1,15 +1,9 @@
-/* KonaOS kernel-private IPC interface (kernel/ipc).
- *
- * The substrate itself is fixed-core code: the endpoint table, the call
- * machinery, the descriptor table, the copy resolvers and the IRQ
- * trampoline all execute, and are touched, while the window shows bank 6
- * (architecture 4.2).  This header declares only what the cold side
- * (the syscall bodies) and the fixed assembly primitives expose.
- *
- * Cold callers run with the P-normalizing syscall gate's saved latch in
- * kos_gate_saved_latch (read through ipc_gate_latch, kernel/ipc/ipc_asm.asm);
- * every descriptor is captured from that latch, so the caller's bank and
- * page survive the gate's normalization.
+/*
+ * KonaOS kernel-private driver interface (kernel/ipc): endpoint install,
+ * driver init and the fixed services behind drivers/include/driver.h.  The
+ * channel-call core itself is kernel/ipc/ipc_call.asm (kernel/ipc/
+ * ipc_core.h).  Everything here is fixed nucleus code and data, visible
+ * while driver CODE and DATA occupy windows 3-6.
  */
 
 #ifndef KONAOS_KERNEL_IPC_IPC_H
@@ -20,132 +14,83 @@
 #include "kos/types.h"
 
 #include "driver.h"
+#include "kernel/ipc/ipc_core.h"
 
-/* The syscall gate's saved caller latch (bank, mode and page), read from
- * common state (kernel/ipc/ipc_asm.asm).  The copy resolver and the
- * buffer-identity rule (kernel/syscall.c `kos_syscall_buffer_bank`) both
- * resolve caller addresses against it. */
-uint8_t ipc_gate_latch(void);
+/* Driver windows: CODE pairs and handlers lie in 6000h-9FFFh; hot driver
+ * memory (CODE and both DATA windows) in 6000h-DFFFh. */
+#define IPC_DRIVER_HOT_BASE 0x6000u
+#define IPC_DRIVER_CODE_END 0xA000u
+#define IPC_DRIVER_HOT_END  0xE000u
 
-/* One host-built endpoint record (architecture 5.3), read from a
- * resident driver container by the loader and installed verbatim.  The
- * nucleus validates the entry against the driver window and the number
- * against its table. */
+/**
+ * One checked MOD endpoint on its way to install: the endpoint fields and
+ * the image's binding (CODE view ID | IPC_DATA_* bits) and bulk extent.
+ */
 struct ipc_endpoint_record {
 	uint8_t class;
 	uint8_t instance;
 	uint8_t version;
 	uint8_t flags;
-	uint8_t number;    /* host-assigned endpoint number */
-	uint16_t entry;    /* absolute bank-6 dispatch address */
-	uint16_t bulk_base;
+	uint8_t number;
+	uint16_t entry;
+	uint16_t binding;
+	uint8_t bulk;
 	uint16_t bulk_size;
 };
 
-/* Install one endpoint record.  Returns 0, or -KOS_EINVAL/-KOS_ENOSPC.
- * Replaces runtime registration: the loader installs the host-built table
- * before any driver code runs. */
+/**
+ * What the nucleus keeps per installed driver endpoint besides its channel-
+ * call row: the dependency key (class, instance) and the image's binding
+ * and bulk extent, which the owner-scoped services (bulk, IRQ claim) read.  Indexed by endpoint number (1..MOD_MAX_IMAGES).
+ */
+struct ipc_ep_meta {
+	uint8_t class;
+	uint8_t instance;
+	uint8_t bulk;
+	uint16_t binding;
+	uint16_t bulk_size;
+};
+
+/* Endpoint numbers are 1..12 (MOD_MAX_IMAGES); row 0 is never installed. */
+#define IPC_EP_META_ROWS 13u
+extern struct ipc_ep_meta ipc_ep_meta[IPC_EP_META_ROWS];
+
+/**
+ * Install a checked register-ABI endpoint during boot: fill its metadata and
+ * publish its channel-call endpoint row.  Returns 0, -ENOSPC for a number
+ * out of range or already installed, -EINVAL for a record without
+ * MOD_EP_REGISTER, an invalid entry or binding, or an unbacked bulk extent.
+ */
 int8_t ipc_install_endpoint(const struct ipc_endpoint_record *record);
 
-/* The flags byte the endpoint `number` was installed with, or 0 when no
- * such endpoint exists.  The VFS reads the release declaration from it
- * before it tells an endpoint that one of its handles went away. */
+/**
+ * Return the MOD_EP_* flags of channel-call endpoint row number, or zero if
+ * the row is empty.
+ */
 uint8_t ipc_endpoint_flags(uint8_t number);
 
-/* The fixed-core dependency array the boot bundle names: the loader
- * installs the resolved endpoint numbers of the image whose init it is
- * about to run, one byte per declared dependency in manifest order, and
- * zeros the unused tail (architecture 5.3).  Fixed data, so the driver's
- * window always shows it. */
+/** Boot-owned resolved dependency numbers. Drivers copy retained numbers. */
 extern uint8_t kos_driver_deps[KOS_IPC_DRIVER_MAX_DEPS];
 
-/* The boot bundle the loader hands a driver's init entry in HL. */
-const struct driver_boot *driver_boot(void);
+/* The cache is copy-only. Bulk kind 2 is reserved. */
+#define IPC_BULK_NONE  0u
+#define IPC_BULK_CACHE 1u
+#define IPC_DATA_PRIMARY   0x0100u
+#define IPC_DATA_EXTENSION 0x0200u
 
-/* --- in-process (nucleus) endpoints ------------------------------------
- *
- * Architecture 4.10: a namespace provider the nucleus serves itself -
- * the ROMFS FILE provider - exports an endpoint like any other; its
- * dispatch entry is a bank-7 function address and the call runs in place.
- * The flag bit is nucleus-internal and never comes from a host record. */
-#define IPC_EP_NUCLEUS 0x80u
+/** Validate a prepared driver target and its required DATA apertures. */
+uint8_t ipc_driver_binding_valid(uint16_t entry, uint16_t binding);
 
-/* The reserved nucleus endpoint range: above every host-assigned driver
- * number (the loader numbers the driver records from 1, bounded by
- * IPC_ENDPOINT_MAX). */
-#define IPC_EP_NUCLEUS_BASE 0x80u
-
-int8_t ipc_install_nucleus_endpoint(uint8_t number, uint8_t flags,
-				    int16_t (*dispatch)(uint8_t handle,
-							uint8_t object,
-							struct kos_ipc_frame *frame));
-
-/* Dispatch one call to a bound instance: `endpoint` is the endpoint the
- * handle resolved to, `object` the provider identity from the publication
- * and `handle` the caller's handle number (an in-process provider reads
- * its instance from it). */
-int16_t ipc_call_object(uint8_t endpoint, uint8_t object, uint8_t handle,
-			struct kos_ipc_frame *frame);
-
-/* SYS_CALL body: validate and dispatch the caller's block.  The block is
- * in the caller window (visible while the gate dispatches with P = 0);
- * the reply frame, status and descriptor capture land back in it, and the
- * caller's bound handle resolved to `endpoint`/`object` by the syscall
- * body first (kernel/vfs/router.c).  The return value is the IPC status
- * (the
- * syscall publishes it in HL with carry clear). */
-int16_t ipc_syscall_call_object(struct kos_ipc_call_args *args,
-				uint8_t endpoint, uint8_t object);
-
-/* Descriptor capture and release for a nucleus caller that has a caller
- * buffer of its own to hand a driver (the FS provider's enumeration
- * forward, the cold loader's image stream).  `latch` is the buffer's
- * execution latch: the syscall gate's saved latch for a caller buffer,
- * or 0 when the address is in the common window, which every mapping
- * shows.  A returned id is valid for the call the nucleus makes next and
- * must be released afterwards. */
-int8_t ipc_desc_capture(uint8_t latch, uint16_t addr, uint16_t length,
-			uint8_t dir);
-void ipc_desc_release(void);
-
-/* --- nucleus-side calls -------------------------------------------------- */
-
-/* Synchronous call into a driver from nucleus code (bank 7, no process
- * and no syscall gate): the boot console probe.  No descriptor is issued -
- * only the syscall gate's latch names a caller buffer - so a caller that
- * has to move bytes uses ipc_nucleus_call_common() or the staged form
- * plus the common copy gate (architecture 4.9).  `frame` is the caller's
- * own 32-byte copy; the reply lands back in it. */
-int16_t ipc_nucleus_call(uint8_t handle, struct kos_ipc_frame *frame);
-
-/* Nucleus call with one caller buffer: the same dispatch, with a
- * descriptor captured for `addr`/`length` from the syscall gate's saved
- * latch (the FS provider's enumeration forward). */
-int16_t ipc_nucleus_call_gate(uint8_t handle, struct kos_ipc_frame *frame,
-			      uint16_t addr, uint16_t length, uint8_t dir);
-
-/* Nucleus call whose buffer is the common staging block, `length` bytes
- * (the cold loader's FILE reads, `length` at most
- * KOS_SYSCALL_STAGE_SIZE): path A in every mapping, so no bank-7 scratch
- * is ever named to a driver. */
-int16_t ipc_nucleus_call_common(uint8_t handle, struct kos_ipc_frame *frame,
-				uint16_t length, uint8_t dir);
-
-/* The same two forms for a bound instance: the object/handle pair is set
- * for an in-process provider that reads its instance from it (the cold
- * loader's reads on a ROMFS FILE handle). */
-int16_t ipc_nucleus_call_object(uint8_t endpoint, uint8_t object,
-				uint8_t handle, struct kos_ipc_frame *frame);
-int16_t ipc_nucleus_call_object_common(uint8_t endpoint, uint8_t object,
-				       uint8_t handle,
-				       struct kos_ipc_frame *frame,
-				       uint16_t length, uint8_t dir);
-
-/* Descriptor copy for an in-process provider: `length` requested bytes
- * move between the caller buffer of descriptor `desc` (at `offset`) and
- * the common staging block, through the same checked copy resolver a
- * bank-6 driver uses. */
-int16_t ipc_nucleus_copy_out(uint8_t desc, uint16_t offset, uint16_t length);
-int16_t ipc_nucleus_copy_in(uint8_t desc, uint16_t offset, uint16_t length);
+/**
+ * Run an image's optional boot and init entries with its CODE pair and
+ * declared DATA pages mapped at windows 3-6 (through the comparing writers)
+ * on the caller's stable boot stack; number is one of the image's installed
+ * endpoints, which owns the bulk and IRQ services meanwhile.  The boot
+ * entry runs with IRQs masked; init receives the fixed API/dependency
+ * bundle.  Windows 3-6 and IFF are restored on return.  FFFFh denotes an
+ * absent entry.  Returns 0, -EIO for an init that refused.
+ */
+int ipc_driver_initialize(uint8_t number, uint16_t boot_entry,
+			  uint16_t init_entry);
 
 #endif /* KONAOS_KERNEL_IPC_IPC_H */

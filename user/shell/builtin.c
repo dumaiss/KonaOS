@@ -1,6 +1,6 @@
-/* KonaOS native shell: the built-ins.
+/* KonaOS shell: the built-ins.
  *
- * `cd pwd echo path help exit` run in the shell's own process.  A
+ * `cd pwd echo path jobs kill help exit desktop` run in the shell's own process.  A
  * built-in returns 0 or a positive KOS_E* code and prints
  * `<builtin>: <path>: <message>` when it fails, and `usage: <synopsis>`
  * for a wrong argument count; `exit` leaves through exit() and never
@@ -83,7 +83,8 @@ static int builtin_echo(int argc, char **argv)
 
 /* The translated entries of a `path` edit, applied only when every one
  * of them fits. */
-static char builtin_path_table[SHELL_PATH_MAX][KOS_PATH_MAX];
+#define path_entry(i) ((char *)shell_buffer + (uint16_t)(i) * KOS_PATH_MAX)
+_Static_assert(SHELL_PATH_MAX * KOS_PATH_MAX <= SHELL_BUFFER, "path entries");
 
 static int builtin_path_show(void)
 {
@@ -108,7 +109,7 @@ static int builtin_path_set(int count, char **words)
 		return builtin_usage("path [dir ...]");
 	}
 	for (index = 0; index < count; ++index) {
-		if (shell_path_translate(words[index], builtin_path_table[index],
+		if (shell_path_translate(words[index], path_entry(index),
 					 KOS_PATH_MAX) < 0) {
 			printf("path: %s: %s\r\n", words[index],
 			       shell_strerror(KOS_EINVAL));
@@ -116,7 +117,7 @@ static int builtin_path_set(int count, char **words)
 		}
 	}
 	for (index = 0; index < count; ++index) {
-		(void)strlcpy(shell_path[index], builtin_path_table[index],
+		(void)strlcpy(shell_path[index], path_entry(index),
 			      KOS_PATH_MAX);
 	}
 	shell_path_count = (unsigned char)count;
@@ -131,6 +132,15 @@ static int builtin_path(int argc, char **argv)
 	return builtin_path_set(argc - 1, argv + 1);
 }
 
+static int builtin_jobs(int argc)
+{
+	if (argc > 1) {
+		return builtin_usage("jobs");
+	}
+	shell_jobs_list();
+	return 0;
+}
+
 static int builtin_help(int argc, char **argv)
 {
 	(void)argv;
@@ -138,7 +148,10 @@ static int builtin_help(int argc, char **argv)
 		return builtin_usage("help");
 	}
 	console_puts("built-ins: cd pwd echo path help exit reboot"
-		     " ls cat stat cp mv rm mkdir rmdir\r\n");
+		     " ls cat stat cp mv rm mkdir rmdir\r\n"
+		     "bg PROGRAM  start a job     exclusive PROGRAM  park other jobs\r\n"
+		     "jobs  list the jobs         kill JOB  end a job\r\n"
+		     "desktop  restart KView from the local root shell\r\n");
 	return 0;
 }
 
@@ -171,6 +184,22 @@ static unsigned char builtin_status_parse(const char *text,
 	return 1;
 }
 
+static int builtin_kill(int argc, char **argv)
+{
+	unsigned int slot;
+	int status;
+
+	if (argc != 2 || builtin_status_parse(argv[1], &slot) == 0) {
+		return builtin_usage("kill JOB");
+	}
+	status = shell_kill(slot);
+	if (status < 0) {
+		printf("kill: %s: %s\r\n", argv[1], shell_strerror(-status));
+		return -status;
+	}
+	return 0;
+}
+
 static int builtin_reboot(int argc, char **argv)
 {
 	(void)argv;
@@ -195,7 +224,35 @@ static int builtin_exit(int argc, char **argv)
 		       shell_strerror(KOS_EINVAL));
 		return KOS_EINVAL;
 	}
-	exit((int)status);
+	if (shell_jobs(0)) {
+		console_puts("exit: background jobs running, wait for them or use kill\r\n");
+		return KOS_EBUSY;
+	}
+	exit(shell_status((int)status));
+	return 0;
+}
+
+/** Request one fresh desktop only from the local recovery shell.
+ * A serial, nested or validation shell stays usable after refusal. */
+static int builtin_desktop(int argc)
+{
+	struct kfs_stat st;
+
+	if (argc != 1) return builtin_usage("desktop");
+	if (!shell_root ||
+	    channel_control(*(const unsigned char *)KOS_STARTUP_STDOUT,
+	                    KOS_CHANNEL_TYPE) != KOS_TYPE_VIDEO ||
+	    channel_control(*(const unsigned char *)KOS_STARTUP_STDIN,
+	                    KOS_CHANNEL_TYPE) != KOS_TYPE_INPUT ||
+	    stat("/system/kview.exe", &st) < 0) {
+		console_puts("desktop: requires the local recovery shell and KView\r\n");
+		return KOS_ENOTSUP;
+	}
+	if (shell_jobs(0)) {
+		console_puts("desktop: background jobs running\r\n");
+		return KOS_EBUSY;
+	}
+	exit(KOS_ROOT_DESKTOP);
 	return 0;
 }
 
@@ -213,11 +270,20 @@ int shell_builtin(int argc, char **argv)
 	if (strcmp(argv[0], "path") == 0) {
 		return builtin_path(argc, argv);
 	}
+	if (strcmp(argv[0], "jobs") == 0) {
+		return builtin_jobs(argc);
+	}
+	if (strcmp(argv[0], "kill") == 0) {
+		return builtin_kill(argc, argv);
+	}
 	if (strcmp(argv[0], "help") == 0) {
 		return builtin_help(argc, argv);
 	}
 	if (strcmp(argv[0], "reboot") == 0) {
 		return builtin_reboot(argc, argv);
+	}
+	if (strcmp(argv[0], "desktop") == 0) {
+		return builtin_desktop(argc);
 	}
 	if (strcmp(argv[0], "exit") == 0) {
 		return builtin_exit(argc, argv);

@@ -1,6 +1,6 @@
 /* KonaOS user runtime: hexadecimal parsing and formatting.
  *
- * Reusable support for native diagnostic programs.  Parsing mirrors the
+ * Reusable support for diagnostic programs.  Parsing mirrors the
  * familiar monitor behavior: leading spaces/tabs are skipped, at most
  * four hex digits are accepted for a word, malformed or oversized input
  * is rejected without partially updating the caller's cursor, and a

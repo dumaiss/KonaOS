@@ -73,35 +73,33 @@ static int same(const char *a, const char *b)
 	return 0;
 }
 
-static uint32_t reply_u32(const struct kos_ipc_frame *frame, unsigned char at)
+static uint32_t reply_u32(const unsigned char *record, unsigned char at)
 {
-	return (uint32_t)frame->payload[at] |
-	       ((uint32_t)frame->payload[at + 1u] << 8) |
-	       ((uint32_t)frame->payload[at + 2u] << 16) |
-	       ((uint32_t)frame->payload[at + 3u] << 24);
+	return (uint32_t)record[at] |
+	       ((uint32_t)record[at + 1u] << 8) |
+	       ((uint32_t)record[at + 2u] << 16) |
+	       ((uint32_t)record[at + 3u] << 24);
 }
 
-/* The descriptor-less INFO call; 0 and both constants out, or a negative
- * error. */
+/* The INFO call (an OUT buffer of KTIMER_INFO_SIZE bytes); 0 and both
+ * constants out, or a negative error. */
 static int timer_info(int handle, uint32_t *per_10s, uint32_t *per_tick)
 {
-	struct kos_ipc_request req;
+	unsigned char record[KTIMER_INFO_SIZE];
+	struct kos_msg msg;
 	int result;
 
-	req.frame.op = KTIMER_OP_INFO;
-	req.frame.flags = 0u;
-	req.frame.desc = KOS_IPC_DESC_NONE;
-	req.frame.arg0 = 0u;
-	req.frame.arg1 = 0u;
-	req.buffer = (void *)0;
-	req.length = 0u;
-	req.direction = KOS_IPC_DESC_IN;
-	result = call((unsigned char)handle, &req);
+	msg.op = KTIMER_OP_INFO;
+	msg.de = 0u;
+	msg.hl = 0u;
+	msg.buffer = record;
+	msg.word = KOS_IPC_BUF_WORD(KOS_IPC_DIR_OUT, sizeof(record));
+	result = kos_call((unsigned char)handle, &msg);
 	if (result < 0) {
 		return result;
 	}
-	*per_10s = reply_u32(&req.frame, 0u);
-	*per_tick = reply_u32(&req.frame, 4u);
+	*per_10s = reply_u32(record, 0u);
+	*per_tick = reply_u32(record, 4u);
 	return 0;
 }
 

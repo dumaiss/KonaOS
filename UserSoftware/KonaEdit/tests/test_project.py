@@ -41,15 +41,22 @@ class KonaEditProjectTest(unittest.TestCase):
 
     def test_the_mouse_member_stays_resident(self):
         # tui_shutdown reaches libtui's mouse member through a pointer
-        # the placer cannot follow: it must be resident, below 8000h,
-        # from wherever it runs.
+        # the placer cannot follow. Both permanent runs stay visible
+        # while UI, cold and terminal code share 6000h through BFFFh.
         if not REPORT.is_file():
             self.skipTest("build KonaEdit before checking its map")
         listing = (ROOT / "build/user/kedit/kedit.map").read_text()
-        address = re.search(r"^\s+([0-9A-F]{8})\s+_tui_mouse_enable\s",
-                            listing, re.M)
-        self.assertIsNotNone(address)
-        self.assertLess(int(address.group(1), 16), 0x8000)
+        report = json.loads(REPORT.read_text())
+        self.assertEqual(report["header"]["zones"], [0x9B, 0, 0, 0])
+        stack_base = report["stack"]["base"]
+        for symbol in ("_tui_mouse_enable", "_tui_mouse_disable", "_tui_mouse_get",
+                       "_tui_mouse_hit", "_tui_mouse_hook", "_mouse_open",
+                       "_mouse_read", "_mouse_init", "_mouse_track"):
+            address = re.search(r"^\s+([0-9A-F]{8})\s+" + symbol + r"\s", listing, re.M)
+            self.assertIsNotNone(address, symbol)
+            pc = int(address.group(1), 16)
+            self.assertTrue(0x0100 <= pc < 0x6000 or 0xC000 <= pc < stack_base,
+                            (symbol, hex(pc)))
 
     def test_required_operator_documents_exist(self):
         for name in ("README.md", "DESIGN.md"):

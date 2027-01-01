@@ -1,14 +1,13 @@
-/* KonaOS native monitor: the X (execute) command.
+/* KonaOS monitor: the X (execute) command.
  *
  * X <path> [tail] runs an ordinary EXE from the recovery store through
  * the SDK's synchronous SYS_EXEC wrapper, prints the child's exit status
  * and returns to the prompt.  This is the launcher's own execution path:
  * no new privilege, no kernel or driver state, and the monitor's
- * standard console handles pass to the child unchanged.
+ * child receives its own standard console handles.
  *
  * A card executable works because SYS_EXEC stages the caller's path in
- * the VFS workspace's path view in the fixed core: a path in the cold
- * half would be hidden behind the bank-6 window the `/fs` provider runs
+ * the VFS workspace's path view in the fixed core: a path in a cold set would be hidden behind the driver domain the `/fs` provider runs
  * in (the buffer rule, architecture 4.2).
  *
  * The tail travels to the child byte-exact (the child splits it; see
@@ -16,7 +15,7 @@
  * the outcome programs the exerciser starts.
  *
  * Argument problems report the monitor's ERR: ARG, a failed exec reports
- * the native code (e.g. ERR: 05 for an absent object), and a normal exit
+ * the code (e.g. ERR: 05 for an absent object), and a normal exit
  * prints the child's u16 status.
  */
 
@@ -41,6 +40,7 @@ void mon_cmd_exec(char *cursor)
 	char *tail;
 	unsigned int length;
 	int status;
+	int launch;
 
 	zrt_skip_spaces(&cursor);
 	path = cursor;
@@ -63,11 +63,15 @@ void mon_cmd_exec(char *cursor)
 		return;
 	}
 
-	status = run(path, tail);
-	if (status < 0) {
-		zrt_status_err_code(status);
+	launch = console_run(path, tail, &status);
+	if (launch < 0) {
+		zrt_status_err_code(launch);
 		return;
 	}
+	/* A completed command owns all sixteen status bits. Never retry. */
+	if (launch == CONSOLE_RESTART &&
+	    (console_close() < 0 || console_start() < 0)) launch = CONSOLE_LOST;
+	if (launch == CONSOLE_LOST) exit(status);
 	console_puts("exec: exit status 0x");
 	mon_put_hex16((unsigned int)status);
 	console_puts("\r\n");

@@ -1,12 +1,4 @@
-; -----------------------------------------------------------------------------
-; KonaOS klibc: the 16-bit unsigned division helpers SDCC calls for / and %
-; on unsigned int (__divuint, __moduint), and the same routines under the
-; names the signed helpers call (kos_divuint, kos_moduint).
-;
-; sdcccall(1): HL = dividend, DE = divisor, result in DE.  A zero divisor
-; returns 0, as the C version did.  A shift-subtract long division: 16
-; steps, about 1,100 T-states against the C loop's 3,400.
-; -----------------------------------------------------------------------------
+; sdcc_arith16.asm: SDK entry contracts and ordered implementation below.
 
 	.module kos_sdcc_arith16
 
@@ -14,11 +6,34 @@
 	.globl __moduint
 	.globl _kos_divuint
 	.globl _kos_moduint
+	.globl _kos_div_zero
 
 	.area _CODE
 
-; In: HL = dividend, DE = divisor (not zero).  Out: BC = quotient,
-; HL = remainder.  Clobbers AF.
+; ----------------------------------------------------------------------
+; Routine: kos_divmod16
+; Purpose:
+;   Divide nonzero unsigned16 operands into quotient and remainder.
+; Entry:
+;   HL=unsigned dividend, DE=NONZERO unsigned divisor.
+; Exit:
+;   BC=quotient,HL=remainder;DE=divisor preserved.
+; Clobbers:
+;   AF, BC, HL
+; Stack:
+;   Uses caller CALL/return stack; no local stack selection. Local pushes and
+;   callee cleanup are described in Entry/Exit and adjacent code.
+; Mapping:
+;   Code, referenced data and stack must be visible in current process
+;   mapping; no local DAT writes.
+; Interrupts:
+;   No local DI/EI or IM instruction; called target/service may have its own
+;   interrupt contract. Alternate registers are not locally touched.
+; Invariants:
+;   Sixteen shift/subtract bits; overflow carry handles17-bit partial
+;   remainder. Internal helper is distinct from format-conversion
+;   _kos_divmod16. No stack switch/IFF/DAT changes.
+; ----------------------------------------------------------------------
 kos_divmod16:
 	ld	b,h
 	ld	c,l
@@ -45,24 +60,68 @@ kos_divmod16_one:
 	ret
 
 __divuint::
+; ----------------------------------------------------------------------
+; Routine: _kos_divuint
+; Purpose:
+;   Return unsigned16 quotient; a zero divisor ends the program.
+; Entry:
+;   HL=unsigned16 dividend,DE=divisor; exported compiler aliases share
+;   address.
+; Exit:
+;   DE=quotient/remainder; no return for zero divisor.
+; Clobbers:
+;   AF, BC, DE, HL
+; Stack:
+;   Uses caller CALL/return stack; no local stack selection. Local pushes and
+;   callee cleanup are described in Entry/Exit and adjacent code.
+; Mapping:
+;   Code, referenced data and stack must be visible in current process
+;   mapping; no local DAT writes.
+; Interrupts:
+;   No local DI/EI or IM instruction; called target/service may have its own
+;   interrupt contract. Alternate registers are not locally touched.
+; Invariants:
+;   Validate divisor then call shared kos_divmod16; zero goes to
+;   _kos_div_zero, status 129. Normal call/return stack, no mapping/IFF change.
+; ----------------------------------------------------------------------
 _kos_divuint::
 	ld	a,d
 	or	e
-	jr	z,kos_div16_zero
+	jp	z,_kos_div_zero
 	call	kos_divmod16
 	ld	d,b
 	ld	e,c
 	ret
 
 __moduint::
+; ----------------------------------------------------------------------
+; Routine: _kos_moduint
+; Purpose:
+;   Return unsigned16 remainder; a zero divisor ends the program.
+; Entry:
+;   HL=unsigned16 dividend,DE=divisor; exported compiler aliases share
+;   address.
+; Exit:
+;   DE=quotient/remainder; no return for zero divisor.
+; Clobbers:
+;   AF, BC, DE, HL
+; Stack:
+;   Uses caller CALL/return stack; no local stack selection. Local pushes and
+;   callee cleanup are described in Entry/Exit and adjacent code.
+; Mapping:
+;   Code, referenced data and stack must be visible in current process
+;   mapping; no local DAT writes.
+; Interrupts:
+;   No local DI/EI or IM instruction; called target/service may have its own
+;   interrupt contract. Alternate registers are not locally touched.
+; Invariants:
+;   Validate divisor then call shared kos_divmod16; zero goes to
+;   _kos_div_zero, status 129. Normal call/return stack, no mapping/IFF change.
+; ----------------------------------------------------------------------
 _kos_moduint::
 	ld	a,d
 	or	e
-	jr	z,kos_div16_zero
+	jp	z,_kos_div_zero
 	call	kos_divmod16
 	ex	de,hl
-	ret
-
-kos_div16_zero:
-	ld	de,#0
 	ret

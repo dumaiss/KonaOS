@@ -1,8 +1,8 @@
 # SDBench for KonaOS
 
 This is a C port of the read-only parts of
-`Code/HOST/Utilities/src/ioc_sdbench.asm`. It uses the KonaOS 0.1.0
-application SDK supplied by ZephyrOS. Both normal FILE-API benchmarking and
+`Code/HOST/Utilities/src/ioc_sdbench.asm`. It uses the KonaOS
+application SDK supplied by KonaOS. Both normal FILE-API benchmarking and
 the original controller `/SHARED` benchmark are supported.
 
 The program reads one file in six forward passes, using logical request sizes
@@ -22,8 +22,8 @@ controller's read-only `/SHARED` file commands. It performs three passes using
 genuine 128, 256 and 512-byte IOC bulk transactions. `/P` brackets each `/S`
 pass with the controller's physical-SD profile page and reports physical read
 calls and ticks, cache misses, retries, reinits, and the physical/measured time
-ratio. `/P` requires the diagnostic/profile-enabled controller firmware, as it
-does in the CP/M original.
+ratio. `/P` required the diagnostic controller firmware, which was removed on
+2027-01-01, so current firmware refuses it.
 
 ## Build
 
@@ -33,9 +33,9 @@ From this directory:
 make
 ```
 
-The first build unpacks
-`../../../../ZephyrOS/build/kos-sdk-0.1.0.tar.gz` beneath the ignored local
-`build/` directory. The resulting application is:
+The first build unpacks the SDK of the selected board (``, the
+default; `../sdk.mk`) into the ignored local `build/`
+directory; `make clean` before changing board. The resulting application is:
 
 ```text
 build/user/sdbench.exe
@@ -43,6 +43,11 @@ build/user/sdbench.exe
 
 `KOS_SDK_ARCHIVE` and `KOS_SDK_ROOT` can be overridden for a different SDK
 location or an already unpacked SDK.
+
+`make test` launches the timed run and `-n` from the shell of the board's
+production image (`../../tests/test_app_launch.py`), so the OS images of the
+selected board must be built (`make ` and `make sdk ` in
+`../..`).
 
 ## Run
 

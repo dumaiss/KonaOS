@@ -1,11 +1,6 @@
-/* KonaOS native monitor: memory commands (D/DB/M/MB).
- *
- * Every access crosses SYS_DIAG_MEM_READ / SYS_DIAG_MEM_WRITE, so the
- * kernel re-validates the bank (0-6), the read range 0000h-DFFFh, the
- * write range 0100h-DFFFh (native page zero protected), and restores
- * the exact active latch.  The monitor rejects malformed, trailing,
- * out-of-range, and masked-out bank arguments itself with ERR: ARG
- * before the syscall, so operator mistakes never reach the kernel.
+/* Memory commands D/M access the monitor's current map through diagnostic
+ * syscalls. Reads accept 0000h-DFFFh; writes accept 0100h-DFFFh. The monitor
+ * rejects malformed arguments and ranges before submitting the request.
  */
 
 #include "monitor.h"
@@ -25,8 +20,8 @@ static void mon_mem_error(int result)
 	}
 }
 
-/* Dump `len` bytes from `bank` at `addr`, 16 bytes per row. */
-static void mon_dump(unsigned char bank, unsigned int addr,
+/* Dump `len` bytes at `addr`, 16 bytes per row. */
+static void mon_dump(unsigned int addr,
 		     unsigned int len)
 {
 	unsigned char row[16];
@@ -40,8 +35,7 @@ static void mon_dump(unsigned char bank, unsigned int addr,
 			struct kos_diag_mem_read_args req;
 			int value;
 
-			req.bank = bank;
-			req.reserved = 0;
+
 			req.address = (unsigned int)(addr + i);
 			value = diag_mem_read(&req);
 			if (value < 0) {
@@ -58,18 +52,13 @@ static void mon_dump(unsigned char bank, unsigned int addr,
 	}
 }
 
-void mon_cmd_mem(char *cursor, unsigned char with_bank,
-		 unsigned char modify)
+void mon_cmd_mem(char *cursor, unsigned char modify)
 {
-	unsigned char bank = mon_bank;
+
 	unsigned int addr;
 	unsigned int length;
 	unsigned int value;
 
-	if (with_bank && !mon_scan_bank(&cursor, &bank)) {
-		zrt_status_err_arg();
-		return;
-	}
 	if (!zrt_parse_hex(&cursor, &addr)) {
 		zrt_status_err_arg();
 		return;
@@ -88,7 +77,7 @@ void mon_cmd_mem(char *cursor, unsigned char with_bank,
 			zrt_status_err_arg();
 			return;
 		}
-		req.bank = bank;
+
 		req.value = (unsigned char)value;
 		req.address = addr;
 		result = diag_mem_write(&req);
@@ -109,5 +98,5 @@ void mon_cmd_mem(char *cursor, unsigned char with_bank,
 		zrt_status_err_arg();
 		return;
 	}
-	mon_dump(bank, addr, length);
+	mon_dump(addr, length);
 }

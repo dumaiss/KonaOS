@@ -52,6 +52,9 @@ int ke_history_copy(struct ke_history *history, struct ke_store *store,
 		    ke_pos_t position, ke_pos_t length);
 int ke_history_cut(struct ke_history *history, struct ke_store *store,
 		   ke_pos_t position, ke_pos_t length);
+/* Take over the text that another program has copied, if there is one. */
+void ke_history_fetch(struct ke_history *history);
+/* Insert the clipboard. Call ke_history_fetch first. */
 int ke_history_paste(struct ke_history *history, struct ke_store *store,
 		     ke_pos_t position);
 int ke_history_undo(struct ke_history *history, struct ke_store *store);

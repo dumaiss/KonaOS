@@ -21,9 +21,9 @@
  *                    land inside those calls are held (`missed` stays 0)
  *                    and delivered when the program runs again.
  *   `events run P`   run a child while the subscription is armed: the parent
- *                    is suspended for the whole run, so its events are
- *                    dropped (missed grows) and none is delivered inside the
- *                    child's own console output.
+ *                    may finish a pending delivery before WAIT. No handler
+ *                    runs while waiting on the child. The next owner post
+ *                    reports the misses accumulated while suspended.
  *   `events exit`    subscribe, arm and exit with the subscription active;
  *                    the release that follows must stop the source and free
  *                    the subscription, so a later program can subscribe.
@@ -277,6 +277,7 @@ static int mode_run(const char *path, const char *tail)
 	unsigned int missed_before;
 	unsigned int after;
 	unsigned int missed_after;
+	unsigned int guard = 0u;
 	int status;
 
 	if (bad != (const char *)0) {
@@ -286,6 +287,13 @@ static int mode_run(const char *path, const char *tail)
 	missed_before = event_missed;
 	printf("events: run before %u/%u\r\n", before, missed_before);
 	status = run(path, tail);
+	/* A callback between START and WAIT can already report misses.
+	 * Allow a fresh owner post after return so the handler can report
+	 * those incurred during WAIT. Bound the wait if the timer stalls. */
+	after = event_deliveries;
+	while (status >= 0 && event_deliveries == after && ++guard) {
+		/* The interrupt advances the volatile counters. */
+	}
 	after = event_deliveries;
 	missed_after = event_missed;
 	stop();

@@ -1,8 +1,7 @@
 # VGMPlayer for KonaOS.  Replacing the packaged SDK refreshes the private
 # extracted copy before the application is relinked.
 
-KOS_SDK_ARCHIVE ?= ../../build/kos-sdk-0.2.0.tar.gz
-KOS_SDK_ROOT ?= build/kos-sdk-0.2.0
+include ../sdk.mk
 KOS_SDK_HASH := $(shell sha256sum "$(KOS_SDK_ARCHIVE)" 2>/dev/null | cut -c1-64)
 KOS_SDK_STORED_HASH := $(shell sed -n '1p' build/.kos-sdk-sha256 2>/dev/null)
 KOS_SDK_READY := $(and $(wildcard $(KOS_SDK_ROOT)/mk/kos.mk),$(filter $(KOS_SDK_HASH),$(KOS_SDK_STORED_HASH)))
@@ -35,7 +34,13 @@ else
 
 include $(KOS_SDK_ROOT)/mk/kos.mk
 
-$(eval $(call exe_program,vgmplay,.,vgmplay.c,STACK=768,LIBS=snd))
+# Keep the event closure permanent. Drawing and terminal state share
+# one activation. The low-level port operations remain permanently visible.
+TERM_UNITS := $(foreach m,terminal session,libcon.lib($(m).rel)) \
+	$(foreach m,gfx_console gfx gfx_mode gfx_font gfx_emit,libgfx.lib($(m).rel))
+$(eval $(call exe_program,vgmplay,.,vgmplay.c tick.c,PERMANENT=tick.c,HEADROOM=768,ZONES=exec=4+2/code,OVERLAYS=ui@exec:term@exec,STACK=768,LIBS=snd))
+vgmplay_PRIVATE += $(TERM_UNITS)
+vgmplay_PINS += $(addsuffix =term,$(TERM_UNITS)) libgfx.lib(gfx_cmd.rel)=term libgfx.lib(v9958_io.rel)=permanent libgfx.lib(v9958_gfx.rel)=permanent
 
 .PHONY: all clean test
 .DEFAULT_GOAL := all

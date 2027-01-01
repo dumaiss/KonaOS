@@ -10,12 +10,14 @@
  * line whenever anything changes, so plugging and unplugging a device leaves a
  * trail.  Any key ends it.
  *
- * /M reads CMD_HID_MOUSE every 100 ms, the way the OS will: each read returns
+ * /M reads /dev/input/mouse every 100 ms: each read returns
  * and clears the motion and presses since the one before.
  */
 
 #include "kos.h"
 #include "kos/timer.h"
+#include "kos/key.h"
+#include "kos/mouse.h"
 
 /* KonaOS /dev/ioc operations; framing, sequencing and recovery stay in the
  * resident IOC driver. */
@@ -26,9 +28,6 @@
 #define IOC_CMD_HID_STATUS    0x0Du
 #define IOC_RSP_HID_STATUS    0x8Du
 #define IOC_RSP_UNKNOWN       0xFEu
-#define IOC_CMD_HID_MOUSE     0x12u
-#define IOC_RSP_HID_MOUSE     0x92u
-#define HID_MOUSE_LEN         9u
 #define MOUSE_PERIOD_US       100000ul
 #define HID_PAGE_STATUS       0x00u
 #define HID_PAGE_GAMEPAD      0x06u
@@ -100,40 +99,39 @@ static unsigned int le16(const unsigned char *data)
 }
 
 /* Submit one controller command through the resident IOC driver, then copy
- * its stored native reply into this process through the descriptor form. */
+ * its stored native reply into this process through an OUT buffer. */
 static int ioc_command(unsigned char command, const unsigned char *data,
 		       unsigned char length, unsigned char expected,
 		       unsigned char *reply_data, unsigned char reply_length)
 {
-	struct kos_ipc_request request;
+	struct kos_msg msg;
 	unsigned char native[KIOC_FRAME_SIZE];
 	int result;
 
-	memset(&request, 0, sizeof(request));
-	request.frame.op = KIOC_OP_COMMAND;
-	request.frame.arg0 = command;
-	request.frame.arg1 = length;
-	memcpy(request.frame.payload, data, length);
-	result = call(ioc_handle, &request);
+	msg.op = KIOC_OP_COMMAND;
+	msg.de = (unsigned int)command | ((unsigned int)length << 8);
+	msg.hl = 0u;
+	msg.buffer = (void *)data;
+	msg.word = length != 0u ?
+		   KOS_IPC_BUF_WORD(KOS_IPC_DIR_IN, length) : 0u;
+	result = kos_call(ioc_handle, &msg);
 	if (result < 0) {
 		return result;
 	}
-	if (request.frame.arg0 == IOC_RSP_UNKNOWN) {
+	/* reply BC = reply type | reply STATUS << 8 */
+	if ((unsigned char)msg.reply_bc == IOC_RSP_UNKNOWN) {
 		return -KOS_ENOSYS;
 	}
-	if (request.frame.arg0 != expected ||
-	    request.frame.arg1 != reply_length ||
-	    request.frame.payload[2] != 0u) {
+	if (msg.reply_bc != (unsigned int)expected) {
 		return -KOS_EIO;
 	}
 
-	memset(&request, 0, sizeof(request));
-	request.frame.op = KIOC_OP_REPLY;
-	request.frame.arg1 = KIOC_FRAME_SIZE;
-	request.buffer = native;
-	request.length = KIOC_FRAME_SIZE;
-	request.direction = KOS_IPC_DESC_OUT;
-	result = call(ioc_handle, &request);
+	msg.op = KIOC_OP_REPLY;
+	msg.de = 0u;
+	msg.hl = 0u;
+	msg.buffer = native;
+	msg.word = KOS_IPC_BUF_WORD(KOS_IPC_DIR_OUT, KIOC_FRAME_SIZE);
+	result = kos_call(ioc_handle, &msg);
 	if (result != KIOC_FRAME_SIZE || native[0] != expected ||
 	    native[1] != 0u || native[2] != reply_length) {
 		return result < 0 ? result : -KOS_EIO;
@@ -522,11 +520,12 @@ static int dump_page(unsigned char page)
 	return 0;
 }
 
-/* /M: CMD_HID_MOUSE as the OS will use it.  Prints every read that carries
+/* /M: typed mouse reports. Prints every read that carries
  * motion, a press or a button change, and keeps a position from the deltas. */
 static int mouse_watch(void)
 {
-	unsigned char m[HID_MOUSE_LEN];
+	struct mouse_report m;
+	int mouse;
 	unsigned char held = 0xFFu;
 	int timer = timer_open();
 	int result;
@@ -536,51 +535,57 @@ static int mouse_watch(void)
 	int dx;
 	int dy;
 	int dw;
-	char key;
 
 	if (timer < 0) {
 		printf("padstat: /dev/timer unavailable (%d)\r\n", timer);
 		return 2;
 	}
-	console_puts("Reading CMD_HID_MOUSE every 100 ms; any key stops.\r\n");
+	mouse = mouse_open();
+	if (mouse < 0) {
+		printf("padstat: /dev/input/mouse unavailable (%d)\r\n", mouse);
+		(void)unbind((unsigned char)timer);
+		return 2;
+	}
+	console_puts("Reading /dev/input/mouse every 100 ms. Any key stops.\r\n");
 	for (;;) {
-		result = ioc_command(IOC_CMD_HID_MOUSE, m, 0u, IOC_RSP_HID_MOUSE,
-				     m, HID_MOUSE_LEN);
-		if (result == -KOS_ENOSYS) {
-			console_puts("padstat: the controller has no HID_MOUSE (diagnostic or older firmware)\r\n");
-			return 2;
-		}
+		result = mouse_read(mouse, &m);
 		if (result < 0) {
-			printf("padstat: HID_MOUSE failed (%d)\r\n", result);
-			return 2;
+			printf("padstat: mouse read failed (%d)\r\n", result);
+			result = 2;
+			break;
 		}
-		dx = (int)le16(&m[3]);
-		dy = (int)le16(&m[5]);
-		dw = (int)le16(&m[7]);
-		if (dx != 0 || dy != 0 || dw != 0 || m[2] != 0u || m[1] != held) {
+		dx = m.dx;
+		dy = m.dy;
+		dw = m.wheel;
+		if (dx != 0 || dy != 0 || dw != 0 || m.pressed != 0u || m.buttons != held) {
 			x += dx;
 			y += dy;
 			wheel += dw;
 			printf("flags %02x buttons %02x pressed %02x  d %d,%d w %d  at %d,%d w %d\r\n",
-			       m[0], m[1], m[2], dx, dy, dw, x, y, wheel);
+			       m.flags, m.buttons, m.pressed, dx, dy, dw, x, y, wheel);
 			console_flush();
-			held = m[1];
+			held = m.buttons;
 		}
-		if (console_read(&key, 1u) > 0) {
-			return 0;
+		if (key_poll() != KEY_NONE) {
+			result = 0;
+			break;
 		}
 		if (timer_wait_us(timer, MOUSE_PERIOD_US) < 0) {
 			console_puts("padstat: /dev/timer stopped\r\n");
-			return 2;
+			result = 2;
+			break;
 		}
 	}
+	(void)unbind((unsigned char)mouse);
+	(void)unbind((unsigned char)timer);
+	return result;
 }
 
 static void usage(void)
 {
 	console_puts("usage: padstat [/w | /m | /p n]\r\n");
 	console_puts("  /w    watch: print a line on every USB/HID change\r\n");
-	console_puts("  /m    read the mouse through CMD_HID_MOUSE\r\n");
+	console_puts("  /m    read the mouse through /dev/input/mouse\r\n");
 	console_puts("  /p n  dump HID_STATUS page n (1-5 need the diagnostic firmware)\r\n");
 }
 
@@ -637,6 +642,7 @@ int main(int argc, char **argv)
 	}
 
 	console_puts("PadStat - passive USB/HID status (HID_STATUS pages 0 and 6)\r\n");
+	if (mousing != 0u) return mouse_watch();
 	result = open_ioc();
 	if (result < 0) {
 		printf("padstat: /dev/ioc unavailable (%d)\r\n", result);
@@ -645,8 +651,6 @@ int main(int argc, char **argv)
 
 	if (watching != 0u) {
 		status = watch();
-	} else if (mousing != 0u) {
-		status = mouse_watch();
 	} else if (page != 0xFFu) {
 		status = dump_page(page);
 	} else {

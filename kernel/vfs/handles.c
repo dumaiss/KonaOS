@@ -1,37 +1,53 @@
-/* KonaOS VFS part: the handle table. */
-/* Process filesystem state.
+/*
+ * KonaOS VFS part: channels and process namespace state.
  *
- * Owns the single global handle table and the per-process CWD pool that
- * expose the namespace to native programs (architecture 4.10).  Both are
- * `_DATA` state; the provider handles they hold never leave the kernel,
- * and the handle a process names is its own per-process number.
+ * A bound object is a channel row of the channel-call core
+ * (kernel/ipc/ipc_core.h): owner pid, endpoint, exclusive bit and object.
+ * The row's tag is the handle the process names. Bind publishes a row,
+ * release and the process-exit sweep retire it; the call itself never comes
+ * here, because RST 20h validates the row in the fixed dispatcher. The table
+ * belongs to one process. A loaned row retains its tag and last-user reference. The
+ * owner's temporary value 40h + borrower denies calls through that tag
+ * until the borrower retires or the lender exits.
  *
- * The table is global, not per-process: KonaOS is single-tasking, so a
- * suspended parent's handles stay allocated while its child runs.  A full
- * table is KOS_EMFILE; every handle-taking operation verifies range, owner
- * and the bound mark and reports KOS_EINVAL on any mismatch.
+ * Allocation follows the core's row rules: the cursor starts after the row
+ * last allocated and moves on allocation only, so an open/close loop walks
+ * every row before it reuses one; each bind of a row takes the next
+ * generation (1-7), so a stale handle aliases only after seven more binds
+ * of its row by the same owner.
  *
- * CWD slots are a static pool of KOS_EXEC_MAX_DEPTH canonical paths,
- * allocated at process start and released at exit.  The kernel launcher
- * has no slot and its CWD is the constant `/`.
- *
- * Everything here runs in bank 7; no function declares an automatic object
- * larger than 32 bytes (the gate stack is shared and small).
+ * VFS owns one CWD per process slot. Services owns origins. The kernel has
+ * no slot and its CWD is the constant `/`. These bodies run with the checked
+ * VFS selection. No function declares an automatic object larger than 32
+ * bytes (the gate stack is shared and small).
  */
 
 #include "kernel/event/event.h"
+#include "kernel/syscall/service.h"
 #include "kernel/vfs/vfs.h"
+#include "kernel/ipc/ipc.h"
+#include "kernel/memory/pages.h"
+#include "kernel/syscall/diag.h"
+#include "kos/syscall.h"
+#include "hardware.h"
+#include "kos/protocol.h"
+#include "kos/errno.h"
 #include "process.h"
 
 #include "mod.h"
 
-struct vfs_handle_entry vfs_handles[VFS_HANDLE_MAX];
+/* Distinct from processes (00h..1Fh), provider IDs (80h+) and free (FFh). */
+#define LENT 0x40u
 
-/* CWD pool: owner pid (or VFS_FD_NONE when free) plus the canonical path. */
-static uint8_t vfs_cwd_owner[KOS_EXEC_MAX_DEPTH];
-static char vfs_cwd_path[KOS_EXEC_MAX_DEPTH][KOS_PATH_MAX];
+/* Transient spelling for normalization or GETCWD only. Never used as
+ * authoritative state or retained across VFS calls. */
+static char cwd_spelling[KOS_PATH_MAX];
+extern uint16_t kos_syscall_args;
 
-/* NUL-terminate and never overflow. */
+/**
+ * Copy borrowed NUL-terminated src to dst, truncating at KOS_PATH_MAX-1 and
+ * always terminating. Caller owns nonoverlapping storage; no normalization.
+ */
 static void vfs_path_copy(char *dst, const char *src)
 {
 	uint16_t i = 0;
@@ -43,288 +59,272 @@ static void vfs_path_copy(char *dst, const char *src)
 	dst[i] = '\0';
 }
 
-void vfs_fs_state_init(void)
+int vfs_channel_conflict(uint8_t endpoint, uint8_t object, uint8_t exclusive)
 {
-	uint8_t i;
-
-	for (i = 0; i < VFS_HANDLE_MAX; ++i) {
-		vfs_handles[i].owner = VFS_FD_NONE;
-		vfs_handles[i].type = VFS_DESC_FREE;
-		vfs_handles[i].number = 0;
-		vfs_handles[i].endpoint = 0;
-		vfs_handles[i].object = 0;
-		vfs_handles[i].flags = 0;
-		vfs_handles[i].u.ns.romfs.offset = 0;
-		vfs_handles[i].u.ns.romfs.size = 0;
-		vfs_handles[i].u.ns.romfs.flags = 0;
-		vfs_handles[i].u.ns.offset = 0;
-		vfs_handles[i].u.ns.flags = 0;
-	}
-	for (i = 0; i < KOS_EXEC_MAX_DEPTH; ++i) {
-		vfs_cwd_owner[i] = VFS_FD_NONE;
-		vfs_cwd_path[i][0] = '\0';
-	}
+	return exclusive && (ipc_reference(endpoint, object, IPC_REF_CHECK) & 0x8000u)
+		? -KOS_EBUSY : 0;
 }
 
-/* --- the handle table ------------------------------------------------- */
-
-static void vfs_handle_clear(struct vfs_handle_entry *entry)
+struct ipc_chan_row *vfs_channel_find(uint8_t pid, uint8_t handle)
 {
-	entry->owner = VFS_FD_NONE;
-	entry->type = VFS_DESC_FREE;
-	entry->number = 0;
-	entry->endpoint = 0;
-	entry->object = 0;
-	entry->flags = 0;
+	uint8_t index = (uint8_t)(handle & IPC_CH_ROW_MASK);
+
+	if (pid >= PROCESS_TABLE_SIZE || index >= IPC_CH_ROWS || IPC_CHANNELS(pid)[index].tag != handle ||
+	    IPC_CHANNELS(pid)[index].owner != pid) {
+		return (struct ipc_chan_row *)0;
+	}
+	return &IPC_CHANNELS(pid)[index];
 }
 
-struct vfs_handle_entry *vfs_handle_alloc(uint8_t pid, uint8_t first)
+/**
+ * Send one KOS_OP_RELEASE when the endpoint declares release. DE carries the
+ * exclusive flag so a device restores what an exclusive holder changed.
+ */
+static int vfs_release_call(uint8_t endpoint, uint8_t object, uint8_t exclusive)
 {
-	struct vfs_handle_entry *entry;
-	uint8_t slot;
-	uint8_t number;
-	uint8_t i;
+	struct kos_ipc_msg msg;
 
-	for (slot = 0; slot < VFS_HANDLE_MAX; ++slot) {
-		if (vfs_handles[slot].owner == VFS_FD_NONE) {
-			break;
-		}
+	if ((ipc_endpoint_flags(endpoint) & MOD_EP_RELEASE) == 0u) {
+		return 0;
 	}
-	if (slot >= VFS_HANDLE_MAX) {
-		return (struct vfs_handle_entry *)0;
-	}
-	/* The lowest handle number this process does not already name. */
-	for (number = first; number != 0u; ++number) {
-		uint8_t taken = 0u;
-
-		for (i = 0; i < VFS_HANDLE_MAX; ++i) {
-			if (vfs_handles[i].owner == pid &&
-			    vfs_handles[i].endpoint != 0u &&
-			    vfs_handles[i].number == number) {
-				taken = 1u;
-				break;
-			}
-		}
-		if (!taken) {
-			break;
-		}
-	}
-	if (number == 0u) {
-		return (struct vfs_handle_entry *)0;
-	}
-	entry = &vfs_handles[slot];
-	vfs_handle_clear(entry);
-	entry->owner = pid;
-	entry->number = number;
-	return entry;
+	msg.op = KOS_OP_RELEASE;
+	msg.object = object;
+	msg.de = exclusive;
+	msg.hl = 0u;
+	msg.buffer = 0u;
+	msg.word = 0u;
+	return kos_ipc_call(endpoint, &msg);
 }
 
-uint8_t vfs_owner_current(void)
+void vfs_object_release(uint8_t endpoint, uint8_t object)
 {
-	uint8_t pid = process_current_pid();
-
-	return (pid == PROCESS_NO_PROCESS) ? VFS_OWNER_KERNEL : pid;
+	vfs_release_call(endpoint, object, 0u);
 }
 
-/* The entry the last lookup of each handle number found (by the number's
- * low bits): one call resolves its handle more than once (the router, then
- * the provider path) and a program alternates a few handles, so most
- * lookups are a check of the remembered entry, not a scan.  The entry is
- * re-validated on every use, so a release or a reuse of the slot is never
- * trusted. */
-#define VFS_HANDLE_MEMO 8u
-static struct vfs_handle_entry *vfs_handle_memo[VFS_HANDLE_MEMO];
-
-struct vfs_handle_entry *vfs_handle_find(uint8_t pid, uint8_t number)
+void vfs_channel_withdraw(uint8_t pid, uint8_t handle)
 {
-	struct vfs_handle_entry **memo =
-		&vfs_handle_memo[number & (VFS_HANDLE_MEMO - 1u)];
-	struct vfs_handle_entry *entry = *memo;
-	uint8_t i;
-
-	if (number == 0u || pid == VFS_FD_NONE) {
-		return (struct vfs_handle_entry *)0;
-	}
-	if (entry != (struct vfs_handle_entry *)0 && entry->owner == pid &&
-	    entry->endpoint != 0u && entry->number == number) {
-		return entry;
-	}
-	entry = vfs_handles;
-	for (i = 0; i < VFS_HANDLE_MAX; ++i, ++entry) {
-		if (entry->owner == pid && entry->endpoint != 0u &&
-		    entry->number == number) {
-			*memo = entry;
-			return entry;
-		}
-	}
-	return (struct vfs_handle_entry *)0;
+	struct ipc_chan_row *row = &IPC_CHANNELS(pid)[handle & IPC_CH_ROW_MASK];
+	input_release(pid, handle);
+	ipc_reference(row->endpoint, row->object, IPC_REF_DROP);
+	row->owner = IPC_CH_FREE;
 }
 
-void vfs_handle_release(struct vfs_handle_entry *entry)
+/**
+ * Implementation walkthrough:
+ * 1. Retire the row and its counted claim. Keep its tag for reuse.
+ * 2. Drop the event registrations keyed by (owner, handle); when there were
+ *    any, tell the endpoint to unsubscribe the object (SUBSCRIBE, DE = 0),
+ *    whether or not other rows still name it.
+ * 3. Send RELEASE when the row held the object exclusively (DE = 1, the
+ *    device restores what the holder changed) or when no other live row
+ *    names the object (DE = 0, the last user is gone).
+ */
+int vfs_channel_release(struct ipc_chan_row *row, uint8_t preserve)
 {
-	if (entry != (struct vfs_handle_entry *)0 &&
-	    entry->owner != VFS_FD_NONE) {
-		vfs_handle_clear(entry);
+	uint8_t owner = row->owner;
+	uint8_t endpoint = (uint8_t)(row->endpoint & IPC_CH_ENDPOINT_MASK);
+	uint8_t exclusive = (uint8_t)((row->endpoint & IPC_CH_EXCLUSIVE) != 0u ? 1u : 0u);
+	uint16_t remaining;
+
+	/* Phase 1: the row goes; its tag stays for the next generation. */
+	input_release(owner, row->tag);
+	remaining = ipc_reference(row->endpoint, row->object, IPC_REF_DROP);
+	row->owner = IPC_CH_FREE;
+	/* A recycled generation must never revive a closed standard slot. */
+	if (owner < PROCESS_TABLE_SIZE) {
+		if (PROCESS(owner).standard[0] == row->tag) PROCESS(owner).standard[0] = 0u;
+		if (PROCESS(owner).standard[1] == row->tag) PROCESS(owner).standard[1] = 0u;
 	}
-}
+	/* Phase 2: subscriptions made through this handle. */
+	if (kos_event_handle_release(owner, row->tag) != 0u &&
+	    (ipc_endpoint_flags(endpoint) & MOD_EP_EVENTS) != 0u) {
+		struct kos_ipc_msg msg;
 
-uint8_t vfs_handle_active_count(void)
-{
-	uint8_t fd;
-	uint8_t count = 0;
-
-	for (fd = 0; fd < VFS_HANDLE_MAX; ++fd) {
-		if (vfs_handles[fd].owner != VFS_FD_NONE) {
-			++count;
-		}
+		msg.op = KOS_OP_SUBSCRIBE;
+		msg.object = row->object;
+		msg.de = 0u;
+		msg.hl = 0u;
+		msg.buffer = 0u;
+		msg.word = 0u;
+		(void)kos_ipc_call(endpoint, &msg);
 	}
-	return count;
+	/* Phase 3: an exclusive hold ends, or the last row naming the object. */
+	if (!exclusive && remaining) return 0;
+	return vfs_release_call(endpoint, row->object, preserve ? KVIDEO_RELEASE_YIELD : exclusive);
 }
-
-/* --- CWD pool and process lifecycle ----------------------------------- */
 
 const char *vfs_cwd_for(uint8_t pid)
 {
-	uint8_t i;
+	uint8_t page;
+	if (pid >= PROCESS_TABLE_SIZE) return "/";
+	page = process_namespace_open();
+	vfs_path_copy(cwd_spelling, PROCESS_NS(pid));
+	kos_map_data6(page);
+	return cwd_spelling[0] ? (const char *)cwd_spelling : "/";
+}
 
-	if (pid != PROCESS_NO_PROCESS) {
-		for (i = 0; i < KOS_EXEC_MAX_DEPTH; ++i) {
-			if (vfs_cwd_owner[i] == pid) {
-				return vfs_cwd_path[i];
+/**
+ * Bind pid's standard channel slot (0 output, 1 input) to the parent's
+ * standard object, or to the selected root publication at kernel launch.
+ * Closed inherited slots and absent root publications stay zero.
+ */
+static int vfs_standard_handle(uint8_t pid, uint8_t parent_pid, uint8_t slot)
+{
+	struct ipc_chan_row *from = 0;
+	uint8_t endpoint;
+	uint8_t object;
+	int handle;
+
+	if (parent_pid < PROCESS_TABLE_SIZE) {
+		uint8_t handle = PROCESS(parent_pid).standard[slot];
+		if (process_start_flags & KOS_START_HANDLES) {
+			const struct kos_start_args *options = (const struct kos_start_args *)kos_syscall_args;
+			handle = slot ? options->input : options->output;
+			if (!handle) return 0;
+			from = vfs_channel_find(parent_pid, handle);
+			if (!from || (from->endpoint & IPC_CH_EXCLUSIVE)) return -KOS_EBUSY;
+			/* A second tag for the parent's live terminal is still
+			 * the same transaction. Reject both aliases and a device
+			 * whose operation set does not support the requested use. */
+			{
+				uint8_t i, kind;
+				for (i = 0; i != 2; ++i) {
+					uint8_t tag = PROCESS(parent_pid).standard[i];
+					struct ipc_chan_row *std = &IPC_CHANNELS(parent_pid)[tag & IPC_CH_ROW_MASK];
+					if (tag && std->tag == tag &&
+					    (std->endpoint & IPC_CH_ENDPOINT_MASK) == from->endpoint &&
+					    std->object == from->object) return -KOS_EBUSY;
+				}
+				if (!slot && from->endpoint == IPC_EP_ROMFS) return -KOS_EINVAL;
+				kind = vfs_channel_type(from->endpoint, from->object);
+				if (kind != KOS_TYPE_SERIAL && kind != KOS_TYPE_FILE &&
+				    kind != (slot ? KOS_TYPE_INPUT : KOS_TYPE_VIDEO)) return -KOS_EINVAL;
 			}
+		} else {
+			if (!(process_start_flags & KOS_START_FOREGROUND)) return 0;
+			from = vfs_channel_find(parent_pid, handle);
+			if (handle && !from) return -KOS_EBUSY;
 		}
 	}
-	return "/";
-}
+	if (from != (const struct ipc_chan_row *)0) {
+		endpoint = (uint8_t)(from->endpoint & IPC_CH_ENDPOINT_MASK);
+		object = from->object;
+	} else if (parent_pid < PROCESS_TABLE_SIZE) {
+		return 0; /* Each closed standard slot stays absent. */
+	} else {
+#if defined(KOS_SERIAL_STDIO) && KOS_SERIAL_STDIO
+		const struct vfs_ns_publication *pub = vfs_pub_find("/serial/0");
+#else
+		const struct vfs_ns_publication *pub =
+			vfs_pub_find(slot ? "/input/keyboard" : "/video");
+#endif
 
-static int vfs_cwd_alloc(uint8_t pid)
-{
-	uint8_t i;
-
-	for (i = 0; i < KOS_EXEC_MAX_DEPTH; ++i) {
-		if (vfs_cwd_owner[i] == VFS_FD_NONE) {
-			vfs_cwd_owner[i] = pid;
-			return (int)i;
+		if (pub == (const struct vfs_ns_publication *)0) {
+			return 0;
 		}
+		endpoint = pub->number;
+		object = pub->object;
 	}
-	return -KOS_ENOSPC;
+	handle = vfs_channel_bind(pid, endpoint, object, 0u);
+	if (handle > 0) {
+		PROCESS(pid).standard[slot] = (uint8_t)handle;
+		if (from) from->owner = LENT + pid;
+	}
+	return handle < 0 ? handle : 0;
 }
 
-int vfs_process_start(uint8_t pid, uint8_t parent_pid)
+/**
+ * Implementation walkthrough:
+ * 1. Stage the borrowed spelling before switching CODE pairs. EXEC owns
+ *    PATH slots A and uses the otherwise idle rename input slot for this copy.
+ * 2. Refresh origin, including an empty one. Admission refusal has no effect.
+ * 3. Inherit only on first start. Repeats keep CWD and standard bindings.
+ */
+int vfs_process_start(uint8_t pid, uint8_t parent_pid, uint8_t *std,
+		      const char *origin)
 {
-	int slot;
+	int result;
 
-	if (pid >= PROCESS_TABLE_SIZE) {
-		return -KOS_EINVAL;
-	}
-	/* A slot already owned by the pid is a repeat start: keep it. */
+	if (pid >= PROCESS_TABLE_SIZE) return -KOS_EINVAL;
+	/* Phase 1: consume the spelling while VFS is still visible. */
+	if (origin) vfs_path_copy(VFS_WS_IN_B, origin);
+	else VFS_WS_IN_B[0] = 0;
+	/* Phase 2: fixed scratch survives the nested services visit. */
+	result = kos_service_invoke(KOS_SERVICE_ORIGIN_SET, pid);
+	if (result) return result;
+	/* Phase 3: duplicate only requested compatible routes. A refusal
+	 * rolls back already-bound rows through the loader release sweep. */
 	{
-		uint8_t i;
-
-		for (i = 0; i < KOS_EXEC_MAX_DEPTH; ++i) {
-			if (vfs_cwd_owner[i] == pid) {
-				return 0;
-			}
-		}
+		uint8_t page = process_namespace_open();
+		char *cwd = PROCESS_NS(pid);
+		if (!cwd[0]) {
+			const char *base = parent_pid < PROCESS_TABLE_SIZE ? (const char *)PROCESS_NS(parent_pid) : "/";
+			vfs_path_copy(cwd, base[0] ? base : "/");
+			kos_map_data6(page);
+			/* Rollback must identify the lender even before page allocation. */
+			PROCESS(pid).parent = parent_pid;
+			if (parent_pid < PROCESS_TABLE_SIZE)
+				PROCESS(pid).parent_gen = PROCESS(parent_pid).generation;
+			result = vfs_standard_handle(pid, parent_pid, 0u);
+			if (!result) result = vfs_standard_handle(pid, parent_pid, 1u);
+			if (result) return result;
+		} else kos_map_data6(page);
 	}
-	slot = vfs_cwd_alloc(pid);
-	if (slot < 0) {
-		return slot;
-	}
-	vfs_path_copy(vfs_cwd_path[slot], vfs_cwd_for(parent_pid));
-	/* Every process starts with the two console handles already bound
-	 * (architecture 4.10): the standard numbers are never returned by
-	 * `bind` and no program has to discover the console. */
-	vfs_ns_standard_handles(pid);
+	std[0] = PROCESS(pid).standard[0];
+	std[1] = PROCESS(pid).standard[1];
 	return 0;
 }
 
+/**
+ * Implementation walkthrough:
+ * 1. Release every row the pid owns, standard ones included.
+ * 2. Drop the pid's remaining event rows and its handler flag.
+ * 3. Clear the CWD. The subsequent RT release visit clears service state.
+ */
 void vfs_process_exit(uint8_t pid)
 {
-	uint8_t fd;
-	uint8_t i;
-
-	/* Every descriptor the pid owned goes, the standard handles
-	 * included: `unbind` refuses those for a live caller, but a dying
-	 * process must not keep table slots (the launcher relaunches the
-	 * boot program, and the table is only VFS_HANDLE_MAX entries). */
-	for (fd = 0; fd < VFS_HANDLE_MAX; ++fd) {
-		if (vfs_handles[fd].owner == pid) {
-			vfs_ns_release_entry(&vfs_handles[fd]);
-		}
+	struct ipc_chan_row *row;
+	uint8_t i, parent;
+	if (pid >= PROCESS_TABLE_SIZE) return;
+	process_load_close(pid);
+	/* Restore loans only to this exact parent lifetime, including when
+	 * a prepared child fails after its first successful lend. */
+	parent = PROCESS(pid).parent;
+	if (parent < PROCESS_TABLE_SIZE && PROCESS(parent).generation == PROCESS(pid).parent_gen) {
+		row = IPC_CHANNELS(parent);
+		for (i = 0; i < IPC_CH_ROWS; ++i, ++row)
+			if (row->owner == LENT + pid) row->owner = parent;
 	}
-	/* Device-event subscriptions die with their process as well: the
-	 * per-handle release above already told the drivers, and this frees
-	 * any row a handle-less path could have left and clears the
-	 * handler-running flag. */
+	/* A departing lender releases every row in its own slice, including
+	 * any suspended tag. A child retains its separate counted reference. */
+	row = IPC_CHANNELS(pid);
+	for (i = 0; i < IPC_CH_ROWS; ++i, ++row) {
+		if (row->owner == IPC_CH_FREE) continue;
+		row->owner = pid;
+		(void)vfs_channel_release(row, 0u);
+	}
+	/* Phase 2: events left by handle-less paths. */
 	kos_event_process_exit(pid);
-	for (i = 0; i < KOS_EXEC_MAX_DEPTH; ++i) {
-		if (vfs_cwd_owner[i] == pid) {
-			vfs_cwd_owner[i] = VFS_FD_NONE;
-			vfs_cwd_path[i][0] = '\0';
-		}
+	/* Phase 3: the process's namespace state. */
+	{
+		uint8_t page = process_namespace_open();
+		PROCESS(pid).standard[0] = PROCESS(pid).standard[1] = 0u;
+		PROCESS_NS(pid)[0] = 0;
+		kos_map_data6(page);
 	}
 }
 
 int vfs_cwd_store(const char *norm)
 {
-	uint8_t i;
-
-	for (i = 0; i < KOS_EXEC_MAX_DEPTH; ++i) {
-		if (vfs_cwd_owner[i] == process_running_pid) {
-			vfs_path_copy(vfs_cwd_path[i], norm);
-			return 0;
-		}
+	uint8_t pid = process_running_pid;
+	uint8_t page;
+	if (pid >= PROCESS_TABLE_SIZE) return -KOS_EINVAL;
+	page = process_namespace_open();
+	if (!PROCESS_NS(pid)[0]) {
+		kos_map_data6(page);
+		return -KOS_EINVAL;
 	}
-	return -KOS_EINVAL; /* no CWD slot: chdir from an unowned context */
-}
-
-void vfs_ns_release_entry(struct vfs_handle_entry *entry)
-{
-	/* The provider release: a bound ROMFS FILE instance is the entry
-	 * itself, a `/fs` FILE instance is the driver's, and a DEVICE
-	 * handle is a notification - the driver keeps the object and
-	 * restores the device the handle took over.  An endpoint only
-	 * hears about the release when its image declared it
-	 * (MOD_EP_RELEASE), so an ordinary device bind costs no call. */
-	if (entry->endpoint == VFS_NS_FS_ENDPOINT) {
-		vfs_ns_fs_release(entry->type, entry->object);
-	} else if ((ipc_endpoint_flags(entry->endpoint) &
-		    MOD_EP_RELEASE) != 0u) {
-		vfs_device_notify_release(
-			entry->endpoint, entry->object,
-			(uint8_t)((entry->flags & VFS_HANDLE_EXCLUSIVE) != 0u
-					  ? 1u : 0u));
-	}
-	/* The binding the handle carried is what a device event was
-	 * subscribed through: the subscription goes with the handle.  The
-	 * driver was told through KOS_OP_RELEASE just above (when its image
-	 * declared MOD_EP_RELEASE), which is what stops an event source;
-	 * here the nucleus drops its own row. */
-	kos_event_handle_release(entry->owner, entry->number);
-	vfs_handle_release(entry);
-}
-
-/* --- standard handles ---------------------------------------------------- */
-
-void vfs_ns_standard_handles(uint8_t pid)
-{
-	const struct vfs_ns_publication *pub = vfs_pub_find("/console");
-	uint8_t number;
-
-	if (pub == (const struct vfs_ns_publication *)0) {
-		return; /* no console driver in this build */
-	}
-	for (number = KOS_HANDLE_STDOUT; number <= KOS_HANDLE_STDIN;
-	     ++number) {
-		struct vfs_handle_entry *entry = vfs_handle_alloc(pid, number);
-
-		if (entry == (struct vfs_handle_entry *)0) {
-			return;
-		}
-		entry->type = KOS_TYPE_CONSOLE;
-		entry->endpoint = pub->number;
-		entry->object = pub->object;
-		entry->flags = 0u;
-	}
+	vfs_path_copy(PROCESS_NS(pid), norm);
+	kos_map_data6(page);
+	return 0;
 }

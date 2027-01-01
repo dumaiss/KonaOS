@@ -17,6 +17,7 @@
 #include <errno.h>
 
 #include "kos/kres.h"
+#include "kos/app.h"
 #include "kos/errno.h"
 
 #include <sys/stat.h>
@@ -961,18 +962,11 @@ static int pack_add(const struct pack_file *file)
 	return result;
 }
 
-static int cmd_pack(int argc, char **argv)
+/** Sort ordinary keys and reject duplicates before beginning a sealed write. */
+static int pack_sort(void)
 {
 	size_t i;
-	int result;
 
-	if (argc != 2) {
-		return 1;
-	}
-	if (pack_walk_files(argv[0], "") != 0) {
-		fprintf(stderr, "kres: cannot scan %s\n", argv[0]);
-		return 1;
-	}
 	if (pack_count > KRES_RESOURCE_MAX) {
 		fprintf(stderr, "kres: more than %u resources\n",
 			(unsigned int)KRES_RESOURCE_MAX);
@@ -981,28 +975,70 @@ static int cmd_pack(int argc, char **argv)
 	qsort(pack_files, pack_count, sizeof(*pack_files), pack_order);
 	for (i = 1u; i < pack_count; ++i) {
 		if (pack_order(&pack_files[i - 1u], &pack_files[i]) == 0) {
-			fprintf(stderr, "kres: duplicate resource name %s\n",
-				pack_files[i].host_path);
+			fprintf(stderr, "kres: duplicate resource name %s\n", pack_files[i].name);
 			return 1;
 		}
 	}
-	result = kres_build_begin(argv[1]);
+	return 0;
+}
+
+/** Build the sealed file in payload order, independent of catalog order. */
+static int pack_write(const char *output, const struct pack_file *first)
+{
+	size_t i;
+	int result = kres_build_begin(output);
+
 	if (result < 0) {
 		fprintf(stderr, "kres: build begin failed (%d)\n", result);
 		return 1;
 	}
-	for (i = 0u; i < pack_count; ++i) {
-		result = pack_add(&pack_files[i]);
-		if (result < 0) {
-			(void)kres_build_abort();
-			fprintf(stderr, "kres: pack failed at %s (%d)\n",
-				pack_files[i].host_path, result);
-			return 1;
-		}
+	if (first) result = pack_add(first);
+	for (i = 0u; result >= 0 && i < pack_count; ++i) {
+		if (&pack_files[i] != first) result = pack_add(&pack_files[i]);
 	}
-	result = kres_build_end();
+	if (result >= 0) result = kres_build_end();
 	if (result < 0) {
+		(void)kres_build_abort();
 		fprintf(stderr, "kres: pack failed (%d)\n", result);
+		return 1;
+	}
+	return 0;
+}
+
+/** Check directory resources and copy them into an ordinary sealed archive. */
+static int cmd_pack(int argc, char **argv)
+{
+	if (argc != 2) return 1;
+	if (pack_walk_files(argv[0], "") != 0) {
+		fprintf(stderr, "kres: cannot scan %s\n", argv[0]);
+		return 1;
+	}
+	if (pack_sort()) return 1;
+	return pack_write(argv[1], NULL);
+}
+
+/**
+ * Internal apppack.py builder. Its output is staged by its caller.
+ * Supply the author tool's validated metadata and native image snapshots,
+ * a resource directory (or empty string), and a scratch destination.
+ */
+static int cmd_app_build(int argc, char **argv)
+{
+	const struct pack_file *first = NULL;
+	struct app_extent extent;
+	size_t i;
+	int rc;
+
+	if (argc != 4) return 1;
+	if (pack_note(argv[0], "APPINFO") || pack_note(argv[1], "EXEC.Z80") ||
+	    (*argv[2] && pack_walk_files(argv[2], "")) || pack_sort()) return 1;
+	for (i = 0; i < pack_count; ++i) {
+		if (strcmp(pack_files[i].name, "APPINFO") == 0) first = &pack_files[i];
+	}
+	if (!first || pack_write(argv[3], first)) return 1;
+	rc = app_resolve(argv[3], &extent);
+	if (rc < 0) {
+		fprintf(stderr, "kres: APP verification failed (%d)\n", rc);
 		return 1;
 	}
 	return 0;
@@ -1053,6 +1089,9 @@ int main(int argc, char **argv)
 	}
 	if (strcmp(argv[1], "pack") == 0) {
 		return cmd_pack(argc - 2, argv + 2);
+	}
+	if (strcmp(argv[1], "_app-build") == 0) {
+		return cmd_app_build(argc - 2, argv + 2);
 	}
 	if (strcmp(argv[1], "verify") == 0) {
 		return cmd_verify(argc - 2, argv + 2);

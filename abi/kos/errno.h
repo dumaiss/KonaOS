@@ -1,9 +1,8 @@
-/* KonaOS native error codes (syscall-visible native ABI).
+/* KonaOS error codes (syscall-visible ABI).
  *
- * This is the single source of every error value a native syscall can
+ * This is the single source of every error value a syscall can
  * return in A.  The kernel includes it as "kos/errno.h"; user programs
  * include it through the SDK (docs/sdk.md).  Errors that are never
- * syscall-visible (the IOC transport-class codes) live in the
  * syscall-visible (the IOC transport-class codes) live in the IOC class
  * header drivers/include/ioc.h.
  *
@@ -44,5 +43,14 @@
 #define KOS_ESTALE    0x15 /* stale/removed object identity       */
 #define KOS_EXDEV     0x16 /* cross-filesystem operation          */
 #define KOS_EMFILE    0x17 /* descriptor/handle table exhausted   */
+
+/* START of a program built for another CPU board (the EXE header's
+ * board field, docs/exe-format.md). */
+#define KOS_EBOARD    0x18 /* program built for another board     */
+
+#define KOS_EHELD     0x19 /* exclusive parent must wait before this child can run */
+#define KOS_EABI      0x1A /* incompatible EXE ABI, rebuild with the matching SDK */
+
+#define KOS_ELOAD     0x1B /* WAIT consumed a child that failed before entry */
 
 #endif /* KOS_ERRNO_H */

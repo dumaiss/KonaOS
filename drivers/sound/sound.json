@@ -1,25 +1,7 @@
 {
   "schema": "kos-driver-1",
   "name": "sound",
-  "objects": [
-    "sound_io.rel",
-    "sound_driver.rel"
-  ],
   "init": "sound_driver_init",
-  "segments": [
-    {
-      "role": "hot",
-      "image_areas": [
-        "_CODE"
-      ]
-    },
-    {
-      "role": "io",
-      "bss_areas": [
-        "_DRIVER_IO"
-      ]
-    }
-  ],
   "endpoints": [
     {
       "class": 9,
@@ -27,7 +9,8 @@
       "version": 1,
       "dispatch": "sound_driver_dispatch",
       "flags": 0,
-      "release": true
+      "release": true,
+      "abi": "c"
     }
   ],
   "publishes": [

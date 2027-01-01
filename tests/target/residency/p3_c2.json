@@ -1,0 +1,15 @@
+{
+  "cases": [
+    "boot-establishment",
+    "working-gate",
+    "bootstrap",
+    "ready-refusal",
+    "code-data-nesting",
+    "manager-evicted",
+    "object-replacement",
+    "copy-restoration",
+    "irq-forced",
+    "nmi-unmapped",
+    "working-public-view"
+  ]
+}

@@ -1,24 +1,14 @@
 {
   "schema": "kos-driver-1",
   "name": "joy",
-  "objects": [
-    "joy_io.rel"
-  ],
-  "segments": [
-    {
-      "role": "hot",
-      "image_areas": [
-        "_CODE"
-      ]
-    }
-  ],
   "endpoints": [
     {
       "class": 12,
       "instance": 0,
       "version": 1,
       "dispatch": "joy_driver_dispatch",
-      "flags": 0
+      "flags": 0,
+      "abi": "register"
     }
   ],
   "publishes": [

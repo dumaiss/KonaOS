@@ -1,407 +1,340 @@
-/* KonaOS process lifecycle (bank-7 kernel code).
- *
- * Owns the fixed seven-entry process table, the deterministic
- * lowest-free-bank allocator (including test/acceptance reservations),
- * and the teardown path that resumes the suspended launcher.
- *
- * The table is process metadata only: the child's memory lives in its
- * application bank and its saved launcher context lives in common state
- * (kernel/process/launch.asm).  A failed load never leaves a slot or a
- * bank reserved; process_prepare() in exec.c performs the loading and
- * rolls back through process_slot_release() below.
- *
- * Single-tasking contract: at most one process is RUNNING, and one
- * synchronous exec chain of at most KOS_EXEC_MAX_DEPTH processes may be
- * suspended at once.
- */
-
-#include "kernel/syscall/rt.h"
+/* Serialized loader ownership, process backing and terminal retirement. */
+#include "kernel/syscall/service.h"
 #include "process.h"
+#include "kernel/ipc/ipc.h"
+#include "kos/errno.h"
 #include "kernel.h"
 #include "kernel/vfs/vfs.h"
+#include "kernel/vfs/nucleus_policy.h"
 #include "kernel/syscall/xmem.h"
+#include "kernel/memory/pages.h"
+#include "kernel/memory/view.h"
 
-/* Common-resident gates (kernel/process/launch.asm). */
-void kos_process_launch(const struct kos_process_launch_req *req);
-void kos_process_resume(const struct kos_process_resume_req *req);
+#include "kernel/irq/irq_private.h"
 
-struct process process_table[PROCESS_TABLE_SIZE];
-uint16_t process_last_status;
-uint8_t process_running_pid = PROCESS_NO_PROCESS;
+#include "kernel/event/event.h"
 
-static uint8_t process_bank_reserved; /* bit N set = bank N reserved */
+extern void kos_map_data5(uint8_t page);
+extern uint8_t sr_home[4];
+extern uint8_t kos_proc_page0;
+extern uint16_t kos_proc_entry, kos_proc_stack_top;
 
-static int process_bank_in_use(uint8_t bank)
+uint8_t process_namespace_page, process_start_flags, kos_view_page, ipc_refs_page;
+/** Earliest retry in saturating process_age ticks. */
+uint8_t process_limit;
+
+/* One generation-bearing channel plus its live caller identity. Retain
+ * the installed endpoint through release for a failed disable retry. */
+uint8_t input_mouse_tag, input_mouse_owner, input_mouse_parked;
+uint8_t input_work, input_delay, input_legacy, input_visited;
+uint8_t input_mouse_endpoint;
+
+/** Called only for a live ordinary mouse row belonging to this process. */
+int input_claim(uint8_t tag, uint8_t endpoint)
 {
-	uint8_t i;
-
-	for (i = 0; i < PROCESS_TABLE_SIZE; ++i) {
-		if (process_table[i].state != PROCESS_FREE &&
-		    process_table[i].bank == bank) {
-			return 1;
-		}
-	}
+	if (input_mouse_tag)
+		return input_mouse_owner == process_running_pid + 1u && input_mouse_tag == tag ? 0 : -KOS_EBUSY;
+	input_mouse_tag = tag;
+	input_mouse_owner = process_running_pid + 1u;
+	input_mouse_endpoint = endpoint;
+	input_work = 2;
+	process_forced = 1;
 	return 0;
 }
 
-/* --- auxiliary bank slots (architecture 4.8) -------
- *
- * One owner byte per slot (pid + 1, 0 = free); the bank states of 4.8
- * are derived: PRIMARY while a table entry owns the bank, AUXILIARY while
- * any slot is owned, FREE otherwise.  A bank reservation also excludes
- * auxiliary use: it is held for a primary allocation. */
-static uint8_t aux_owner[PROCESS_BANK_COUNT][KOS_AUX_SLOT_COUNT];
-
-uint8_t process_aux_live(uint8_t bank)
+/** Exact row retirement precedes publishing the free slot. The running
+ * pid is already detached during exit. Never transfer the claim. */
+void input_release(uint8_t pid, uint8_t tag)
 {
-	uint8_t slot;
-
-	if (bank >= PROCESS_BANK_COUNT) {
-		return 0u;
-	}
-	for (slot = 0u; slot < KOS_AUX_SLOT_COUNT; ++slot) {
-		if (aux_owner[bank][slot] != 0u) {
-			return 1u;
-		}
-	}
-	return 0u;
+	if (!tag || tag != input_mouse_tag || input_mouse_owner != pid + 1u) return;
+	input_mouse_tag = input_mouse_owner = input_mouse_parked = 0;
+	input_work = 2;
+	process_forced = 1;
 }
 
-/* A bank the auxiliary allocator may touch at all: neither reserved for a
- * primary allocation nor held by a live table entry. */
-static uint8_t aux_bank_open(uint8_t bank)
+/** One interruptible foreground visit from the detached selector. No
+ * user frame, provider or mapping is live. A failed mask write leaves
+ * short recovery debt even when the last mouse owner has departed. */
+void input_visit(void)
 {
-	if (bank >= PROCESS_BANK_COUNT) {
-		return 0u;
-	}
-	if ((process_bank_reserved & (uint8_t)(1u << bank)) != 0u) {
-		return 0u;
-	}
-	return (uint8_t)(process_bank_in_use(bank) ? 0u : 1u);
+	struct kos_ipc_msg msg;
+	int16_t rc;
+	msg.op = KMOUSE_OP_SERVICE;
+	msg.object = 0;
+	msg.de = input_work == 2;
+	msg.hl = msg.buffer = msg.word = 0;
+	input_work = 0;
+	rc = kos_ipc_call(input_mouse_endpoint, &msg);
+	/* The mouse reads move the interval afterwards (hid.c). */
+	if (rc != 1) input_legacy = 0;
+	else if (!input_legacy) input_legacy = INPUT_LEGACY_FAST;
+	input_visited = rc < 0 ? 2 : 1;
 }
 
-static uint8_t aux_run_free(uint8_t bank, uint8_t first, uint8_t slots)
+/** Test only at a completed, masked return or detached idle boundary.
+ * A route hint, subscription wake or expired retry admits policy. Passing
+ * the same sample on avoids a second status read and a lost edge. */
+uint8_t process_poll(void)
 {
-	uint8_t i;
+	uint8_t hint;
+	if (!process_input) return kos_event_wake | input_work | input_visited;
+	hint = input_sample(process_input);
+	/* Rebase a long HID retry once if another reader encounters a fault. */
+	return (hint & INPUT_READY) || input_work || input_visited ||
+		kos_event_wake || process_age >= process_limit ||
+		((hint & INPUT_SHORT) && (process_input & INPUT_LONG)) ?
+		(hint | INPUT_RETRY) : 0;
+}
+static uint8_t free_head;
 
-	for (i = 0u; i < slots; ++i) {
-		if (aux_owner[bank][(uint8_t)(first + i)] != 0u) {
-			return 0u;
-		}
-	}
-	return 1u;
+/** Borrow only the namespace window. The preserving IRQ mapper restores
+ * the exact predecessor, including a mirror-before-OUT interruption. */
+uint8_t process_namespace_open(void)
+{
+	uint8_t page = *(volatile uint8_t *)(KOS_DAT_SYSTEM + 6u);
+	kos_map_data6(process_namespace_page);
+	return page;
 }
 
-static void aux_run_take(uint8_t pid, uint8_t bank, uint8_t first,
-			 uint8_t slots)
+/** Allocate the four kernel-owned movable pages while boot IRQs are masked.
+ * First bind DATA5 as the system predecessor. Clear all four pages, build the
+ * slot list, then restore metadata before admitting any runtime provider. */
+int process_init(void)
 {
-	uint8_t i;
-
-	for (i = 0u; i < slots; ++i) {
-		aux_owner[bank][(uint8_t)(first + i)] = (uint8_t)(pid + 1u);
+	uint8_t pages[4], old, i;
+	if (kos_pages_alloc(KOS_PAGE_PID_NUCLEUS, 4u, pages)) return -KOS_ENOSPC;
+	/* Phase 1: no data scopes exist at startup. */
+	sr_home[2] = pages[0];
+	kos_map_data5(pages[0]);
+	process_namespace_page = pages[1];
+	kos_view_page = pages[2];
+	ipc_refs_page = pages[3];
+	old = process_namespace_open();
+	/* Phase 2: include all reserved fields, including the final byte. */
+	__asm
+	ld hl,#0xa000
+	ld de,#0xa001
+	ld bc,#0x3fff
+	ld (hl),#0
+	ldir
+	__endasm;
+	for (i = 2u; i < 4u; ++i) {
+		kos_map_data6(pages[i]);
+		__builtin_memset((void *)0xC000u, 0, KOS_DAT_PAGE_SIZE);
 	}
+	for (i = 0u; i < PROCESS_TABLE_SIZE; ++i) {
+		uint8_t j;
+		PROCESS(i).next = i + 1u;
+		for (j = 0; j < IPC_CH_ROWS; ++j) {
+			IPC_CHANNELS(i)[j].tag = j;
+			IPC_CHANNELS(i)[j].owner = IPC_CH_FREE;
+		}
+	}
+	PROCESS(PROCESS_TABLE_SIZE - 1u).next = PROCESS_NO_PROCESS;
+	free_head = 0u;
+	/* Phase 3: restore metadata and start with no active session. */
+	kos_map_data6(old);
+	process_running_pid = PROCESS_NO_PROCESS;
+	process_clock = 0;
+	process_forced = process_due = process_input = process_peers = 0;
+	return 0;
 }
 
-/* The candidate runs for one allocation, as first-slot values in
- * preference order (architecture 4.8): a far-code segment - or a
- * mappable DATA segment - is linked at 8000h so it takes slot 4
- * (slots 4-5 when it is over 8 KiB), which is what keeps one of them per
- * auxiliary bank; a mappable object lives in the aperture slice, slots
- * 4-5; a non-mappable object prefers the window-speed slots 3 and 6, then
- * slots 0-2.  Returns the candidate count, 0 when the size cannot be
- * placed at all. */
-static uint8_t aux_candidates(uint8_t place, uint8_t slots,
-			      uint8_t *firsts)
+/** Boot caller result. User results go directly to the waiting gate. */
+uint16_t process_last_status;
+/** Boot completion has a separate load outcome from its 16-bit status. */
+uint8_t process_last_load_failed;
+/**
+ * Current pid, initialized to FFh sentinel; lifecycle clears it during
+ * teardown and publishes parent/child before rebinding home pointers.
+ */
+uint8_t process_running_pid = PROCESS_NO_PROCESS;
+
+/** Return a detached descriptor to the free list. Generation survives. */
+void process_recycle(uint8_t pid)
 {
-	if (place == KOS_AUX_PLACE_FAR) {
-		if (slots == 1u || slots == 2u) {
-			firsts[0] = 4u;
-			return 1u;
-		}
-		return 0u;
-	}
-	if (place == KOS_AUX_PLACE_MAPPABLE) {
-		if (slots == 1u) {
-			firsts[0] = 4u;
-			firsts[1] = 5u;
-			return 2u;
-		}
-		if (slots == 2u) {
-			firsts[0] = 4u;
-			return 1u;
-		}
-		return 0u;
-	}
-	switch (slots) {
-	case 1u:
-		firsts[0] = 3u;
-		firsts[1] = 6u;
-		firsts[2] = 0u;
-		firsts[3] = 1u;
-		firsts[4] = 2u;
-		return 5u;
-	case 2u:
-		firsts[0] = 2u; /* slots 2-3: the run with slot 3 */
-		firsts[1] = 0u;
-		firsts[2] = 1u;
-		return 3u;
-	case 3u:
-		firsts[0] = 1u; /* slots 1-3: the run with slot 3 */
-		firsts[1] = 0u;
-		return 2u;
-	case 4u:
-		firsts[0] = 0u; /* slots 0-3 */
-		return 1u;
-	default:
-		return 0u;
-	}
+	PROCESS(pid).state = PROCESS_FREE;
+	PROCESS(pid).next = free_head;
+	free_head = pid;
 }
 
-/* The preferred free run of this class and size in `bank`, if any. */
-static uint8_t aux_bank_run(uint8_t bank, uint8_t place, uint8_t slots,
-			    uint8_t *first)
-{
-	uint8_t firsts[5];
-	uint8_t count;
-	uint8_t i;
-
-	count = aux_candidates(place, slots, firsts);
-	for (i = 0u; i < count; ++i) {
-		if (aux_run_free(bank, firsts[i], slots) != 0u) {
-			*first = firsts[i];
-			return 1u;
-		}
-	}
-	return 0u;
-}
-
-int process_aux_alloc(uint8_t pid, uint8_t slots, uint8_t place,
-		      uint8_t *bank, uint8_t *slot)
-{
-	uint8_t b;
-	uint8_t first;
-
-	if (pid >= PROCESS_TABLE_SIZE || bank == (uint8_t *)0 ||
-	    slot == (uint8_t *)0 || slots == 0u ||
-	    slots > KOS_AUX_SLOT_COUNT ||
-	    place > KOS_AUX_PLACE_FAR) {
-		return -KOS_EINVAL;
-	}
-	/* Pack an existing auxiliary bank first (4.8), highest first. */
-	for (b = PROCESS_BANK_COUNT; b-- > 0;) {
-		if (!aux_bank_open(b) || !process_aux_live(b)) {
-			continue;
-		}
-		if (aux_bank_run(b, place, slots, &first) != 0u) {
-			aux_run_take(pid, b, first, slots);
-			*bank = b;
-			*slot = first;
-			return 0;
-		}
-	}
-	/* Otherwise open the highest completely free bank. */
-	for (b = PROCESS_BANK_COUNT; b-- > 0;) {
-		if (!aux_bank_open(b) || process_aux_live(b)) {
-			continue;
-		}
-		if (aux_bank_run(b, place, slots, &first) != 0u) {
-			aux_run_take(pid, b, first, slots);
-			*bank = b;
-			*slot = first;
-			return 0;
-		}
-	}
-	return -KOS_ENOSPC;
-}
-
-void process_aux_free(uint8_t pid, uint8_t bank, uint8_t slot, uint8_t slots)
-{
-	uint8_t i;
-	uint8_t owner = (uint8_t)(pid + 1u);
-
-	if (bank >= PROCESS_BANK_COUNT || slots == 0u ||
-	    slot >= KOS_AUX_SLOT_COUNT) {
-		return;
-	}
-	for (i = 0u; i < slots && (uint8_t)(slot + i) < KOS_AUX_SLOT_COUNT;
-	     ++i) {
-		if (aux_owner[bank][(uint8_t)(slot + i)] == owner) {
-			aux_owner[bank][(uint8_t)(slot + i)] = 0u;
-		}
-	}
-}
-
-/* Lowest bank 0-5 that is neither reserved, held by a table entry, nor
- * auxiliary (architecture 4.8: a bank with any live slot cannot become
- * a primary bank). */
-int process_alloc_bank(void)
-{
-	uint8_t bank;
-
-	for (bank = 0; bank < PROCESS_BANK_COUNT; ++bank) {
-		if ((process_bank_reserved & (uint8_t)(1u << bank)) != 0) {
-			continue;
-		}
-		if (process_bank_in_use(bank)) {
-			continue;
-		}
-		if (process_aux_live(bank)) {
-			continue;
-		}
-		return (int)bank;
-	}
-	return -KOS_ENOSPC;
-}
-
-int process_bank_reserve(void)
-{
-	int bank = process_alloc_bank();
-
-	if (bank < 0) {
-		return bank;
-	}
-	process_bank_reserved |= (uint8_t)(1u << (uint8_t)bank);
-	return bank;
-}
-
-void process_bank_release(uint8_t bank)
-{
-	if (bank >= PROCESS_BANK_COUNT) {
-		return; /* bank 7 is never reservable */
-	}
-	process_bank_reserved &= (uint8_t)~(uint8_t)(1u << bank);
-}
-
-/* Reserve a table slot for a load in progress (state SUSPENDED).  The
- * bank field is invalidated so bank_in_use() cannot mistake this
- * half-built entry for an owner of application bank 0. */
+/** Claim and zero a private descriptor. The free link is consumed before
+ * clearing it. No consumer can observe the new identity until publication. */
 int process_slot_alloc(void)
 {
-	uint8_t pid;
-
-	for (pid = 0; pid < PROCESS_TABLE_SIZE; ++pid) {
-		if (process_table[pid].state == PROCESS_FREE) {
-			process_table[pid].state = PROCESS_SUSPENDED;
-			process_table[pid].pid = pid;
-			process_table[pid].bank = PROCESS_NO_PROCESS;
-			process_table[pid].parent = PROCESS_KERNEL_PARENT;
-			process_table[pid].exit_status = 0;
-			process_table[pid].flags = 0;
-			return (int)pid;
-		}
-	}
-	return -KOS_ENOSPC;
+	uint8_t pid = free_head, i = 0;
+	struct process *p;
+	uint32_t generation;
+	if (pid >= PROCESS_TABLE_SIZE) return -KOS_ENOSPC;
+	p = &PROCESS(pid);
+	free_head = p->next;
+	generation = p->generation + 1u;
+	/* Retain local channel tags and cursor across PID recycling. */
+	do { ((uint8_t *)p)[i] = 0; } while (++i < __builtin_offsetof(struct process, channels));
+	for (i = __builtin_offsetof(struct process, load_base);
+	     i < __builtin_offsetof(struct process, channel_cursor); ++i) ((uint8_t *)p)[i] = 0;
+	p->generation = generation ? generation : 1u;
+	p->parent = p->leader = PROCESS_NO_PROCESS;
+	p->state = PROCESS_PREPARED;
+	return pid;
 }
 
-void process_slot_release(uint8_t pid)
+/**
+ * Release process views and objects under the same manager activation.
+ * The release operation invalidates views before releasing backing.
+ */
+static void release_managed_state(uint8_t pid)
 {
+	struct kos_xmem_system_request request;
+
+	request.op = KOS_XMEM_MANAGER_PROCESS_RELEASE;
+	request.view = pid;
+	if (kos_xmem_system_invoke(&request) != 0) {
+		panic("process could not release mapped state");
+	}
+}
+
+/**
+ * Enforce the shared transition precondition before publishing a new
+ * running process or abandoning the exiting one.
+ */
+static void process_require_system_home(void)
+{
+	if (kos_system_scopes_active() != 0u) {
+		panic("process retained a system scope");
+	}
+}
+
+/**
+ * Roll back a valid prepared slot; out-of-range pid is ignored. Close VFS
+ * state, invalidate activations/views before object pages, release RT
+ * ownership and remaining pages, then mark FREE with invalid page0. No parent
+ * continuation is resumed. Caller must not release the executing process
+ * through this helper.
+ *
+ * Implementation walkthrough:
+ * 1. Ignore invalid index before touching owner state.
+ * 2. Close VFS, invalidate views/activations, then free objects, RT and remaining
+ * pages.
+ * 3. Publish reusable slot only after owned resources are released.
+ */
+static void process_retire(uint8_t pid)
+{
+	/* Phase 1: Ignore invalid index before touching owner state. */
 	if (pid >= PROCESS_TABLE_SIZE) {
 		return;
 	}
-	/* Failed-load rollback also discards the child's filesystem state
-	 * (descriptors and CWD) and any extended-memory objects already
-	 * allocated for it.  Idempotent. */
-	vfs_process_exit(pid);
-	kos_xmem_release_process(pid);
-	kos_rt_release_process(pid);
-	process_table[pid].state = PROCESS_FREE;
-	process_table[pid].bank = PROCESS_NO_PROCESS;
-	process_table[pid].exit_status = 0;
-}
-
-uint8_t process_active_count(void)
-{
-	uint8_t i;
-	uint8_t count = 0;
-
-	for (i = 0; i < PROCESS_TABLE_SIZE; ++i) {
-		if (process_table[i].state != PROCESS_FREE) {
-			++count;
-		}
+	/* Phase 2: Close VFS, invalidate views/activations, then free objects, RT and
+	 * remaining pages.
+	 */
+	if (kos_vfs_invoke(KOS_VFS_POLICY_PROCESS_EXIT, pid) != 0) {
+		panic("process VFS release admission refused");
 	}
-	return count;
-}
-
-/* Banks in the FREE state of architecture 4.8: neither held by a table
- * entry (primary) nor carrying a live auxiliary slot.  A reservation
- * (`process_bank_reserve`) is a hold for a future primary allocation, not
- * a bank state, so it does not subtract here.  The subsystem acceptance
- * test reads it after every lifecycle case. */
-uint8_t process_free_banks(void)
-{
-	uint8_t bank;
-	uint8_t count = 0;
-
-	for (bank = 0; bank < PROCESS_BANK_COUNT; ++bank) {
-		if (process_bank_in_use(bank)) {
-			continue;
-		}
-		if (process_aux_live(bank)) {
-			continue;
-		}
-		++count;
+	release_managed_state(pid);
+	if (kos_service_invoke(KOS_SERVICE_RT_RELEASE_PROCESS, pid) != 0) {
+		panic("process real-time release admission refused");
 	}
-	return count;
+	(void)kos_pages_release(pid);
 }
 
+/** Release a failed load before it can acquire queue membership. */
+void process_slot_release(uint8_t pid)
+{
+	if (pid >= PROCESS_TABLE_SIZE) return;
+	process_retire(pid);
+	process_recycle(pid);
+}
+
+/**
+ * Return the lifecycle-owned RUNNING identity or PROCESS_NO_PROCESS; no table
+ * scan or validity check is performed.
+ */
 uint8_t process_current_pid(void)
 {
 	return process_running_pid;
 }
 
-uint8_t process_current_bank(void)
+/**
+ * Return the current slot page-zero identity, or FFh when there is no valid
+ * current pid. This is a physical page identity, not an aperture or complete
+ * mapping.
+ */
+uint8_t process_current_page0(void)
 {
 	if (process_running_pid >= PROCESS_TABLE_SIZE) {
 		return 0xFF; /* no RUNNING process */
 	}
-	return process_table[process_running_pid].bank;
+	return process_home[0];
 }
 
-/* Mark the loaded child RUNNING, suspend the launcher, and enter it
- * through the common gate.  Returns only after the child exited and the
- * launcher context was restored exactly. */
-void process_launch(const struct process_child *child)
+/** Commit a prepared descriptor only after the loader's scopes close.
+ * The policy service writes eligibility last. The boot caller alone retains
+ * its C continuation, applications return through a completed RST gate. */
+int process_launch(const struct process_child *child)
 {
-	struct kos_process_launch_req req;
-	uint8_t index = (uint8_t)(process_active_count() - 1u);
-
-	/* The launching process (when any) is suspended at this depth; the
-	 * continuation index is its depth.  The kernel launcher runs at
-	 * depth 0 on the boot stack and needs no gate frame. */
-	if (process_running_pid < PROCESS_TABLE_SIZE) {
-		process_table[process_running_pid].state = PROCESS_SUSPENDED;
+	int result;
+	process_require_system_home();
+	result = kos_service_invoke(KOS_SERVICE_PUBLISH, (uint16_t)child);
+	if (result) {
+		process_slot_release(child->pid);
+		return result;
 	}
-	process_table[child->pid].state = PROCESS_RUNNING;
-	process_running_pid = child->pid;
-
-	req.bank = child->bank;
-	req.entry = child->entry;
-	req.index = index;
-	/* Suspension point.  Everything the launcher can still need is either
-	 * its own stack frame on the common gate stack (which the gate saves
-	 * per depth) or common state: the child's SYS_EXEC path went through
-	 * the common path scratch, process_prepare() returned its loader and
-	 * provider state to the callers, the executable source is closed and
-	 * no borrowed VFS workspace view outlives the call.  The child is
-	 * free to reuse all of it; restoring the saved frame restores only
-	 * the launcher's own continuation. */
-	kos_process_launch(&req);
+	if (process_running_pid == PROCESS_NO_PROCESS) kos_process_boot();
+	return 0;
 }
 
-/* Kernel-launcher convenience wrapper: prepare a depth-0 child, then run
- * it.  The child/parent linkage, the loader path and the exit path are
- * shared with SYS_EXEC; only the returned error space differs (the
- * EXE_EXEC_ERR_* codes, which the boot launcher and its acceptance tests
- * report). */
+/**
+ * Kernel-launcher depth-zero composition of process_prepare and
+ * process_launch. path is a borrowed NUL-terminated VFS path, absolute or
+ * relative to root; path and status must be nonnull, readable/writable in
+ * stable system storage. On success write the child exit status after
+ * resumption and return EXE_EXEC_OK. Translate prepare errors to
+ * EXE_EXEC_ERR_ROMFS/TYPE/NOSPACE/READ, preserving granular validation codes;
+ * failed preparation does not write status. The caller's system windows
+ * 3-4 (its CODE pair) are the same on return as on entry.
+ *
+ * Implementation walkthrough:
+ * 1. Validate borrowed path/status pointers then prepare kernel-parent child.
+ * 2. Translate preparation refusal without launching or writing status.
+ * 3. Save the caller's CODE pair, run the child synchronously, map the pair
+ * back and publish exit status after continuation restoration.
+ */
 int process_exec(const char *path, uint16_t *status)
 {
 	struct process_child child;
+	struct kos_vfs_prepare_request request;
+	uint16_t length = 0u;
+	uint16_t code;
 	int result;
 
+	/* Phase 1: Validate borrowed path/status pointers then prepare kernel-parent
+	 * child.
+	 */
 	if (path == (const char *)0 || status == (uint16_t *)0) {
 		return EXE_EXEC_ERR_ARG;
 	}
-	result = process_prepare(path, PROCESS_KERNEL_PARENT, 0, 0, &child);
+	if (kos_system_scopes_active() != 0u) {
+		return EXE_EXEC_ERR_NOSPACE;
+	}
+	/* Copy the launcher spelling while its CODE/const backing is still visible. */
+	vfs_ws_enter(VFS_WS_VIEW_PATH);
+	do {
+		if (length >= VFS_PATH_SLOT_SIZE) {
+			vfs_ws_leave(VFS_WS_VIEW_PATH);
+			return EXE_EXEC_ERR_ARG;
+		}
+		VFS_WS_IN_A[length] = path[length];
+	} while (path[length++] != '\0');
+	request.child = &child;
+	request.path = VFS_WS_IN_A;
+	request.parent = PROCESS_KERNEL_PARENT;
+	request.args = 0u;
+	request.args_length = 0u;
+	request.bounded = 0u;
+	process_start_flags = KOS_START_FOREGROUND;
+	result = kos_vfs_invoke(KOS_VFS_POLICY_PREPARE, (uint16_t)&request);
+	vfs_ws_leave(VFS_WS_VIEW_PATH);
+	/* Phase 2: Translate preparation refusal without launching or writing status. */
 	if (result != 0) {
 		if (result == -KOS_ENOENT) {
 			return EXE_EXEC_ERR_ROMFS;
@@ -418,55 +351,167 @@ int process_exec(const char *path, uint16_t *status)
 		}
 		return EXE_EXEC_ERR_READ; /* provider read error */
 	}
-	process_launch(&child);
+	/* Phase 3: Run child synchronously and publish exit status after continuation
+	 * restoration. The child, or a provider it called, may leave another
+	 * CODE pair in system windows 3-4; the caller's pair is saved from the
+	 * mirror and mapped back before returning to it.
+	 */
+	code = *(const volatile uint16_t *)(KOS_DAT_SYSTEM + 3u);
+	result = process_launch(&child);
+	kos_map_code(code);
+	if (result) return EXE_EXEC_ERR_NOSPACE;
+	if (process_last_load_failed) return EXE_EXEC_ERR_READ;
 	*status = process_last_status;
 	return EXE_EXEC_OK;
 }
 
-/* Teardown: release the running child's resources, then resume the
- * suspended parent through the common gate.  Never returns to its caller
- * (the caller runs on a stack that is abandoned with the child).  The
- * child's status becomes the resumed SYS_EXEC's result; a kernel-parent
- * child resumes the boot launcher instead. */
+/**
+ * Run one step from the admitted child. Never dispatch an ordinary request
+ * as a load. No caller address or selector determines the destination.
+ *
+ * Implementation walkthrough:
+ * 1. The gate lends page zero and switches to common SP before this check.
+ * 2. Return only while the bootstrap remains intact. On any late fault
+ *    retire normally, including release of the child-owned source.
+ * 3. Once all scopes are closed, consume real entry operands under DI.
+ *    The launch tail abandons the obsolete RST word and preserves tick debt.
+ */
+void process_load(void)
+{
+	uint8_t pid = process_running_pid;
+	struct process *p = &PROCESS(pid);
+	int result;
+
+	/* Phase 1. The dispatcher has already published ENOSYS. */
+	if (pid >= PROCESS_TABLE_SIZE || !p->load_owned) return;
+	/* Phase 2. A terminal operation may already have overwritten the loop. */
+	result = kos_vfs_invoke(PROCESS_LOAD_STEP, 0);
+	if (!result) return;
+	if (result < 0) {
+		p->load_failed = 1;
+		process_exit(0);
+	}
+	/* Phase 3. No view, FILE or gate return is retained by the program. */
+	process_require_system_home();
+	(void)irq_arch_lock();
+	kos_proc_entry = p->load_entry;
+	kos_proc_stack_top = p->load_stack;
+	kos_process_load_finish();
+}
+
+/** Detach before releasing channels, views and pages. Policy keeps an
+ * unreaped completion or recycles the slot. Never-run exclusive descendants
+ * have no descendants of their own and use the same rollback operation.
+ * Only the empty gate stack may resume another application or boot. */
 void process_exit(uint16_t status)
 {
-	struct kos_process_resume_req req;
 	uint8_t pid = process_running_pid;
-	uint8_t parent;
-
-	process_last_status = status;
-	if (pid >= PROCESS_TABLE_SIZE) {
-		panic("process exit without a running process");
-	}
-	process_table[pid].exit_status = status;
-	parent = process_table[pid].parent;
-	process_table[pid].state = PROCESS_FREE;
+	int result;
+	process_require_system_home();
+	if (pid >= PROCESS_TABLE_SIZE) panic("exit without process");
+	/* Phase 1: stop attributing IRQs to the retiring application. */
+	kos_event_owner = 0u;
 	process_running_pid = PROCESS_NO_PROCESS;
-	/* Close every descriptor the pid owned (with close semantics) and
-	 * release its CWD slot before the parent resumes; then release its
-	 * extended-memory objects (4.10/4.8: exit frees every object
-	 * after the handles are unbound). */
-	vfs_process_exit(pid);
-	kos_xmem_release_process(pid);
-	kos_rt_release_process(pid);
-	/* After the child is released the active count is the parent's
-	 * depth, which is also the continuation index saved at its launch. */
-	req.status = status;
-	req.index = process_active_count();
-	if (parent < PROCESS_TABLE_SIZE) {
-		process_table[parent].state = PROCESS_RUNNING;
-		process_running_pid = parent;
-	}
-	kos_process_resume(&req);
-	for (;;) {
-		/* kos_process_resume never returns. */
-	}
+	PROCESS(pid).status = status;
+	/* The raw RET trap entered under DI. The system mapping, gate SP
+	 * and detached attribution are stable now. No caller will return,
+	 * and an IRQ can service hardware but cannot dispatch a process. */
+	irq_arch_unlock(1u);
+	process_retire(pid);
+	/* Phase 2: release held children outside the service CODE scope. */
+	do {
+		result = kos_service_invoke(KOS_SERVICE_FINISH, pid);
+		if (result < 0) panic("invalid process retirement");
+		if (result < PROCESS_TABLE_SIZE) process_slot_release((uint8_t)result);
+	} while (result < PROCESS_TABLE_SIZE);
+	/* Phase 3: no activation or provider stack crosses dispatch. */
+	(void)irq_arch_lock();
+	kos_process_resume(PROCESS_NO_PROCESS);
+	for (;;) {}
 }
 
-/* Common return trap continuation: a process entry returned without
- * calling SYS_EXIT.  The child is torn down with KOS_EFAULT; all other
- * exit rules are unchanged. */
+/**
+ * Raw entry-return trap target: delegate to process_exit with KOS_EFAULT,
+ * or KOS_STATUS_KILLED for a process ended by KILL.
+ * This path never returns and owns no independent cleanup algorithm.
+ */
 void process_abort(void)
 {
-	process_exit(KOS_EFAULT);
+	process_exit(PROCESS(process_running_pid).flags & PROCESS_FLAG_KILLED ?
+		     KOS_STATUS_KILLED : KOS_EFAULT);
 }
+
+_Static_assert(IPC_EP_ROWS * 256u * sizeof(uint16_t) == KOS_DAT_PAGE_SIZE &&
+	       IPC_CH_ROWS * IPC_CH_SIZE == sizeof(PROCESS(0).channels),
+	       "one full-width reference page and one private channel slice");
+
+/**
+ * Account for one endpoint and its full provider object byte. Foreground
+ * bind and release serialize these transactions. No service or IRQ borrows
+ * the word pointer. The high bit tracks the independent exclusive claim,
+ * the low bits count at most 32 * 16 live rows including suspended loans.
+ * Return the updated word, restoring DATA6 before a provider can run.
+ */
+uint16_t ipc_reference(uint8_t endpoint, uint8_t object, uint8_t op)
+{
+	uint8_t old = *(volatile uint8_t *)(KOS_DAT_SYSTEM + 6u);
+	uint16_t *word = (uint16_t *)0xC000u +
+		((uint16_t)(endpoint & IPC_CH_ENDPOINT_MASK) << 8) + object;
+	uint16_t value;
+	kos_map_data6(ipc_refs_page);
+	value = *word;
+	if (op) {
+		if (op == IPC_REF_ADD) ++value;
+		else --value;
+		if (endpoint & IPC_CH_EXCLUSIVE) value ^= 0x8000u;
+		*word = value;
+	}
+	kos_map_data6(old);
+	return value;
+}
+
+/**
+ * Implementation walkthrough:
+ * 1. Scan from the cursor, wrapping, for a free row.
+ * 2. Move the cursor past it and take the next generation, 1-7.
+ * 3. Publish endpoint and object before the owner: a row is live only once
+ *    its owner is a pid.
+ */
+int vfs_channel_bind(uint8_t pid, uint8_t endpoint, uint8_t object,
+		     uint8_t exclusive)
+{
+	struct ipc_chan_row *row;
+	uint8_t index;
+	uint8_t left;
+	uint8_t generation;
+
+	if (pid >= PROCESS_TABLE_SIZE || endpoint >= IPC_EP_ROWS) return -KOS_EINVAL;
+	index = PROCESS(pid).channel_cursor;
+	/* Phase 1: the first free row at or after the cursor. */
+	for (left = IPC_CH_ROWS; left != 0u; --left) {
+		if (IPC_CHANNELS(pid)[index].owner == IPC_CH_FREE) {
+			break;
+		}
+		if (++index == IPC_CH_ROWS) {
+			index = 0u;
+		}
+	}
+	if (left == 0u) {
+		return -KOS_EMFILE;
+	}
+	/* Phase 2: cursor and generation. */
+	PROCESS(pid).channel_cursor = (uint8_t)(index + 1u == IPC_CH_ROWS ? 0u : index + 1u);
+	row = &IPC_CHANNELS(pid)[index];
+	generation = (uint8_t)((row->tag >> IPC_CH_GEN_SHIFT) + 1u);
+	if (generation > 7u) {
+		generation = 1u;
+	}
+	/* Phase 3: contents, then the owner. */
+	row->tag = (uint8_t)((generation << IPC_CH_GEN_SHIFT) | index);
+	row->endpoint = (uint8_t)((endpoint & IPC_CH_ENDPOINT_MASK) | exclusive);
+	row->object = object;
+	ipc_reference(row->endpoint, object, IPC_REF_ADD);
+	row->owner = pid;
+	return (int)row->tag;
+}
+

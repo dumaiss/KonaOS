@@ -16,8 +16,8 @@
 #define VIEW_HISTORY   16u
 #define HISTORY_DEPTH  12u
 #define LOCAL_PATH_MAX 126u
-#define MENU_POPUP_WIDTH 20u
-#define MENU_POPUP_MAX_HEIGHT 6u
+/* The largest pull-down of the bar, "Refresh  R" and the like. */
+#define MENU_CELLS (16u * 7u)
 
 #define BUTTON_ROW      24u
 #define PANE_SEPARATOR  42u
@@ -33,7 +33,6 @@
 
 
 enum ui_focus {
-	FOCUS_MENU,
 	FOCUS_LEFT,
 	FOCUS_RIGHT,
 	FOCUS_HELP,
@@ -43,13 +42,6 @@ enum ui_focus {
 	FOCUS_REFRESH,
 	FOCUS_QUIT,
 	FOCUS_COUNT
-};
-
-enum menu_id {
-	MENU_FILE = 10u,
-	MENU_EDIT,
-	MENU_VIEW,
-	MENU_HELP
 };
 
 enum action_id {
@@ -63,37 +55,29 @@ enum action_id {
 	ACTION_QUIT
 };
 
-struct action_item {
-	const char *label;
-	unsigned char action;
+/* The menus, which the desktop shows if it runs. An action is the ID of its
+ * item. */
+static const struct tui_bar_item file_menu[] = {
+	{"Open", TUI_KEY_NONE, ACTION_OPEN},
+	{"Copy", TUI_KEY_F5, ACTION_COPY},
+	{"Refresh", TUI_KEY_NONE, ACTION_REFRESH},
+	{0},
+	{"Quit", 'Q' - '@', ACTION_QUIT}
 };
-
-static const struct tui_menu_item main_menu[] = {
-	{"File", 'f', MENU_FILE},
-	{"Edit", 'e', MENU_EDIT},
-	{"View", 'v', MENU_VIEW},
-	{"Help", 'h', MENU_HELP}
+static const struct tui_bar_item view_menu[] = {
+	{"View text", TUI_KEY_F3, ACTION_TEXT_VIEW},
+	{"View hex", TUI_KEY_F4, ACTION_HEX_VIEW}
 };
-
-static const struct action_item file_actions[] = {
-	{"Open", ACTION_OPEN},
-	{"Copy", ACTION_COPY},
-	{"Refresh", ACTION_REFRESH},
-	{"Quit", ACTION_QUIT}
+static const struct tui_bar_item help_menu[] = {
+	{"Keys", TUI_KEY_F1, ACTION_HELP}
 };
-
-static const struct action_item edit_actions[] = {
-	{"Copy", ACTION_COPY}
+#define MENU(title, items) {title, items, sizeof(items) / sizeof(items[0])}
+static const struct tui_bar_menu menus[] = {
+	MENU("File", file_menu), MENU("View", view_menu), MENU("Help", help_menu)
 };
-
-static const struct action_item view_actions[] = {
-	{"View text", ACTION_TEXT_VIEW},
-	{"View hex", ACTION_HEX_VIEW},
-	{"Refresh", ACTION_REFRESH}
-};
-
-static const struct action_item help_actions[] = {
-	{"Help", ACTION_HELP}
+static struct tui_cell menu_background[MENU_CELLS];
+static const struct tui_bar bar = {
+	"Commander", ACTION_QUIT, menus, 3u, menu_background, sizeof menu_background
 };
 
 /* The button row, in focus order from FOCUS_HELP. */
@@ -126,18 +110,19 @@ static unsigned char active_panel;
 static unsigned char ui_focus;
 static unsigned char remote_online;
 static unsigned char remote_capabilities;
-static tui_id_t menu_selected;
 static char server_name[64];
 static char status_text[SCREEN_COLUMNS + 1u];
-static unsigned char view_data[VIEW_BUFFER];
+/* local_list copies each entry into its panel before returning. The
+ * modal viewer and copy loops finish with their bytes before refreshing
+ * either panel. Neither path retains a pointer into this shared storage. */
+static union {
+	unsigned char bytes[VIEW_BUFFER];
+	struct kos_ns_entry entries[PANEL_ROWS];
+} transfer;
 static char copy_source[KC_MAX_PATH + 1u];
 static char copy_destination[KC_MAX_PATH + 1u];
 static char copy_temporary[KC_MAX_PATH + 1u];
-static struct kos_ns_entry local_entries[PANEL_ROWS];
 static struct kos_ns_entry local_probe;
-static struct tui_cell menu_background[MENU_POPUP_WIDTH *
-				       MENU_POPUP_MAX_HEIGHT];
-static unsigned char focus_before_menu;
 /* Wheel notches still to apply as Up/Down, and the last pane click. */
 static unsigned char wheel_left;
 static unsigned char click_valid;
@@ -237,7 +222,7 @@ static void screen_start(void)
 	(void)tui_reset_window();
 	(void)tui_cursor_hide();
 	(void)tui_set_style(TUI_STYLE_NORMAL);
-	(void)tui_gotoxy(0u, 0u);
+	(void)tui_gotoxy(0u, 1u); /* row 0 is the bar */
 }
 
 static void out_cursor(unsigned char row, unsigned char column)
@@ -380,16 +365,6 @@ static void make_detail(const struct panel *panel, char *detail)
 	}
 }
 
-static void render_menu_bar(void)
-{
-	tui_id_t shown_menu =
-		ui_focus == FOCUS_MENU ? menu_selected : TUI_ID_NONE;
-
-	(void)tui_menubar(main_menu,
-		(uint8_t)(sizeof(main_menu) / sizeof(main_menu[0])),
-		&shown_menu);
-}
-
 static void render_detail_row(void)
 {
 	char detail[SCREEN_COLUMNS + 1u];
@@ -427,7 +402,7 @@ static void render_buttons(void)
 	for (focus = FOCUS_HELP; focus <= FOCUS_QUIT; ++focus) {
 		render_button_focus(focus);
 	}
-	(void)tui_label(63u, 24u, "F1 Menu  Tab Next");
+	(void)tui_label(63u, 24u, "F10 Menu  Tab Next");
 }
 
 static void render_focus_change(unsigned char old_focus,
@@ -437,11 +412,7 @@ static void render_focus_change(unsigned char old_focus,
 	unsigned char pane;
 
 	tui_begin();
-	if (old_focus == FOCUS_MENU || ui_focus == FOCUS_MENU) {
-		render_menu_bar();
-	}
-	if ((old_focus >= FOCUS_LEFT && old_focus <= FOCUS_RIGHT) ||
-	    (ui_focus >= FOCUS_LEFT && ui_focus <= FOCUS_RIGHT)) {
+	if (old_focus <= FOCUS_RIGHT || ui_focus <= FOCUS_RIGHT) {
 		for (pane = 0u; pane < 2u; ++pane) {
 			render_pane_path(pane);
 			if (panels[pane].page.count != 0u) {
@@ -478,7 +449,6 @@ static void render_commander(void)
 	unsigned char row;
 
 	screen_start();
-	render_menu_bar();
 	render_pane_path(0u);
 	(void)tui_gotoxy(42u, 1u);
 	out_char('|');
@@ -513,7 +483,7 @@ static int local_list(const char *path, unsigned long cursor,
 	int index;
 
 	if (cursor > 0xfffful) return -KOS_EINVAL;
-	count = list(path, &cookie, local_entries, PANEL_ROWS);
+	count = list(path, &cookie, transfer.entries, PANEL_ROWS);
 	if (count < 0) return count;
 	page->cursor = cursor;
 	page->count = (unsigned char)count;
@@ -521,10 +491,10 @@ static int local_list(const char *path, unsigned long cursor,
 		struct kc_entry *target = &page->entries[index];
 
 		target->flags = ENTRY_SIZE_UNKNOWN;
-		if ((local_entries[index].flags & KOS_NS_ENTRY_CONTAINER) != 0u)
+		if ((transfer.entries[index].flags & KOS_NS_ENTRY_CONTAINER) != 0u)
 			target->flags |= KC_ENTRY_DIRECTORY;
 		target->size = 0ul;
-		copy_text(target->name, local_entries[index].name,
+		copy_text(target->name, transfer.entries[index].name,
 			  sizeof(target->name));
 	}
 	page->next_cursor = 0ul;
@@ -665,8 +635,8 @@ static void wait_any(void)
 static void render_help(void)
 {
 	static const char * const lines[] = {
-		"KonaCommander help", "", "F1                focus the menu bar",
-		"Left/Right       choose a menu; Enter opens it",
+		"KonaCommander help", "", "F10               menus",
+		"F1 or H           this help",
 		"Tab              move to the next pane or button",
 		"Arrow Up/Down    move the focused pane selection",
 		"PageUp/PageDown  previous/next directory page",
@@ -674,7 +644,7 @@ static void render_help(void)
 		"Backspace         parent directory", "F3 or V           view file",
 		"F4 or X           toggle text/hex while viewing",
 		"F5                copy file to opposite pane",
-		"R                 refresh/reconnect", "F10 or Q          quit",
+		"R                 refresh/reconnect", "Q or Ctrl+Q       quit",
 		"", "Only the focused control is highlighted.",
 		"PC upload requires host option --write. Transfers ask first.",
 		"Host paths stay sandboxed below the directory selected by --root.", "",
@@ -683,13 +653,13 @@ static void render_help(void)
 	unsigned int row;
 
 	screen_start();
-	for (row = 0u; row < 26u; ++row) {
+	for (row = 0u; row < 25u; ++row) {
 		if (row < sizeof(lines) / sizeof(lines[0])) {
 			out_fixed(lines[row], SCREEN_COLUMNS);
 		} else {
 			out_repeat(' ', SCREEN_COLUMNS);
 		}
-		line_end((unsigned char)(row == 25u));
+		line_end((unsigned char)(row == 24u));
 	}
 	screen_finish();
 	wait_any();
@@ -734,7 +704,7 @@ static unsigned int render_viewer(const char *path, unsigned long offset,
 			out_text("  ");
 			for (column = 0u; column < 16u; ++column) {
 				if (index < count) {
-					unsigned char value = view_data[index++];
+					unsigned char value = transfer.bytes[index++];
 					out_char(hex_digit((unsigned char)(value >> 4)));
 					out_char(hex_digit((unsigned char)(value & 15u)));
 				} else out_text("  ");
@@ -743,7 +713,7 @@ static unsigned int render_viewer(const char *path, unsigned long offset,
 			out_char(' ');
 			for (column = 0u; column < 16u; ++column) {
 				if (begin + column < count) {
-					unsigned char value = view_data[begin + column];
+					unsigned char value = transfer.bytes[begin + column];
 					out_char(value >= 32u && value != 127u ? (char)value : '.');
 				} else out_char(' ');
 			}
@@ -755,7 +725,7 @@ static unsigned int render_viewer(const char *path, unsigned long offset,
 			unsigned int column = 0u;
 
 			while (column < SCREEN_COLUMNS && index < count) {
-				unsigned char value = view_data[index++];
+				unsigned char value = transfer.bytes[index++];
 
 				if (value == '\r') continue;
 				if (value == '\n') break;
@@ -773,7 +743,6 @@ static unsigned int render_viewer(const char *path, unsigned long offset,
 			line_end(0u);
 		}
 	}
-	out_repeat(' ', SCREEN_COLUMNS); line_end(0u);
 	(void)tui_set_style(TUI_STYLE_STATUS);
 	out_fixed(hex_mode != 0u ? " HEX viewer" : " TEXT viewer", 14u);
 	out_text(" offset "); out_hex32(offset);
@@ -798,7 +767,7 @@ static int read_view_page(unsigned char source, int handle,
 		int count;
 
 		if (position < 0L) return (int)position;
-		count = read((unsigned int)handle, view_data, VIEW_BUFFER);
+		count = read((unsigned int)handle, transfer.bytes, VIEW_BUFFER);
 		if (count < 0) return count;
 		*received = (unsigned int)count;
 		return 0;
@@ -811,7 +780,7 @@ static int read_view_page(unsigned char source, int handle,
 
 		if (wanted > VIEW_CHUNK) wanted = VIEW_CHUNK;
 		result = kc_remote_read((unsigned char)handle, offset + total,
-					view_data + total,
+					transfer.bytes + total,
 					wanted, &count);
 		if (result < 0) return result;
 		total = (unsigned int)(total + count);
@@ -883,7 +852,7 @@ static void view_file(unsigned char source, const char *path,
 		}
 		return;
 	}
-	hex_mode = force_hex != 0u ? 1u : looks_binary(view_data, received);
+	hex_mode = force_hex != 0u ? 1u : looks_binary(transfer.bytes, received);
 	for (;;) {
 		int key;
 
@@ -1058,11 +1027,11 @@ static int copy_local_to_pc(const struct panel *source,
 		return result;
 	}
 	for (;;) {
-		int count = read((unsigned int)local_handle, view_data, COPY_CHUNK);
+		int count = read((unsigned int)local_handle, transfer.bytes, COPY_CHUNK);
 
 		if (count < 0) { result = count; break; }
 		if (count == 0) { result = 0; break; }
-		result = kc_remote_write(remote_handle, offset, view_data,
+		result = kc_remote_write(remote_handle, offset, transfer.bytes,
 					 (unsigned int)count);
 		if (result < 0) break;
 		offset += (unsigned int)count;
@@ -1112,11 +1081,11 @@ static int copy_pc_to_local(const struct panel *source,
 	for (;;) {
 		unsigned int count;
 
-		result = kc_remote_read(remote_handle, offset, view_data,
+		result = kc_remote_read(remote_handle, offset, transfer.bytes,
 					COPY_CHUNK, &count);
 		if (result < 0) break;
 		if (count == 0u) { result = 0; break; }
-		result = write_all_local(local_handle, view_data, count);
+		result = write_all_local(local_handle, transfer.bytes, count);
 		if (result < 0) break;
 		offset += count;
 		set_copy_progress(offset, size);
@@ -1175,7 +1144,7 @@ static void copy_selected(struct panel *source)
 static void focus_set(unsigned char focus)
 {
 	if (focus >= FOCUS_COUNT) {
-		focus = FOCUS_MENU;
+		focus = FOCUS_LEFT;
 	}
 	ui_focus = focus;
 	if (focus == FOCUS_LEFT) {
@@ -1190,199 +1159,9 @@ static void focus_next(void)
 	unsigned char next = (unsigned char)(ui_focus + 1u);
 
 	if (next >= FOCUS_COUNT) {
-		next = FOCUS_MENU;
+		next = FOCUS_LEFT;
 	}
 	focus_set(next);
-}
-
-static void menu_move(int direction)
-{
-	if (direction < 0) {
-		if (menu_selected == MENU_FILE) menu_selected = MENU_HELP;
-		else --menu_selected;
-	} else {
-		if (menu_selected == MENU_HELP) menu_selected = MENU_FILE;
-		else ++menu_selected;
-	}
-}
-
-static const struct action_item *menu_actions(tui_id_t menu,
-					       unsigned char *count,
-					       const char **title,
-					       unsigned char *x)
-{
-	switch (menu) {
-	case MENU_FILE:
-		*count = (unsigned char)(sizeof(file_actions) /
-					 sizeof(file_actions[0]));
-		*title = "File";
-		*x = 0u;
-		return file_actions;
-	case MENU_EDIT:
-		*count = (unsigned char)(sizeof(edit_actions) /
-					 sizeof(edit_actions[0]));
-		*title = "Edit";
-		*x = 5u;
-		return edit_actions;
-	case MENU_VIEW:
-		*count = (unsigned char)(sizeof(view_actions) /
-					 sizeof(view_actions[0]));
-		*title = "View";
-		*x = 10u;
-		return view_actions;
-	default:
-		*count = (unsigned char)(sizeof(help_actions) /
-					 sizeof(help_actions[0]));
-		*title = "Help";
-		*x = 15u;
-		return help_actions;
-	}
-}
-
-static void menu_popup_rect(struct tui_rect *box, unsigned char count,
-			    unsigned char x)
-{
-	box->x = x;
-	box->y = 1u;
-	box->w = MENU_POPUP_WIDTH;
-	box->h = (uint8_t)(count + 2u);
-}
-
-static void render_popup_item(const struct action_item *items,
-			      unsigned char item, unsigned char selected,
-			      const struct tui_rect *box)
-{
-	struct tui_rect line;
-
-	line.x = (uint8_t)(box->x + 1u);
-	line.y = (uint8_t)(box->y + 1u + item);
-	line.w = (uint8_t)(box->w - 2u);
-	line.h = 1u;
-	(void)tui_fill(&line, ' ', item == selected ?
-			   TUI_STYLE_SELECTED : TUI_STYLE_NORMAL);
-	(void)tui_set_style(item == selected ? TUI_STYLE_SELECTED :
-			    TUI_STYLE_NORMAL);
-	(void)tui_puts_xy((uint8_t)(line.x + 1u), line.y,
-			 items[item].label);
-}
-
-static void draw_popup(const struct action_item *items,
-		       unsigned char count, unsigned char selected,
-		       const char *title, const struct tui_rect *box)
-{
-	unsigned char i;
-
-	(void)tui_fill(box, ' ', TUI_STYLE_NORMAL);
-	(void)tui_frame_title(box, TUI_FRAME_SINGLE, TUI_STYLE_TITLE, title);
-	for (i = 0u; i < count; ++i) {
-		render_popup_item(items, i, selected, box);
-	}
-	(void)tui_set_style(TUI_STYLE_NORMAL);
-}
-
-static void open_popup(const struct action_item *items,
-		       unsigned char count, unsigned char selected,
-		       const char *title, struct tui_rect *box,
-		       unsigned char x)
-{
-	menu_popup_rect(box, count, x);
-	tui_begin();
-	(void)tui_save(box, menu_background,
-		       (uint16_t)sizeof(menu_background));
-	draw_popup(items, count, selected, title, box);
-	(void)tui_end();
-}
-
-static void close_popup(const struct tui_rect *box)
-{
-	tui_begin();
-	(void)tui_restore(box, menu_background,
-			  (uint16_t)sizeof(menu_background));
-	(void)tui_end();
-}
-
-static void render_popup_selection(const struct action_item *items,
-				   unsigned char old_selected,
-				   unsigned char selected,
-				   const struct tui_rect *box)
-{
-	tui_begin();
-	render_popup_item(items, old_selected, selected, box);
-	if (selected != old_selected) {
-		render_popup_item(items, selected, selected, box);
-	}
-	(void)tui_set_style(TUI_STYLE_NORMAL);
-	(void)tui_end();
-}
-
-static unsigned char run_menu(void)
-{
-	unsigned char selected = 0u;
-	const struct action_item *items;
-	const char *title;
-	unsigned char count;
-	unsigned char x;
-	struct tui_rect box;
-
-	items = menu_actions(menu_selected, &count, &title, &x);
-	open_popup(items, count, selected, title, &box, x);
-	for (;;) {
-		int key;
-		unsigned char old_selected;
-
-		key = read_key();
-		if (key == TUI_KEY_MOUSE) {
-			struct tui_mouse ev;
-
-			if (tui_mouse_get(&ev) < 0) continue;
-			if (ev.kind == TUI_MOUSE_WHEEL) {
-				key = ev.wheel > 0 ? TUI_KEY_UP : TUI_KEY_DOWN;
-			} else if ((ev.pressed & TUI_MOUSE_LEFT) != 0u) {
-				close_popup(&box);
-				if (ev.col > box.x && ev.col < box.x + box.w - 1u &&
-				    ev.row > box.y && ev.row < box.y + box.h - 1u)
-					return items[ev.row - box.y - 1u].action;
-				return ACTION_NONE;
-			} else continue;
-		}
-		if (key == '\t') {
-			close_popup(&box);
-			focus_next();
-			return ACTION_NONE;
-		}
-		if (key == TUI_KEY_ESC || key == TUI_KEY_F1) {
-			close_popup(&box);
-			return ACTION_NONE;
-		}
-		if (key == TUI_KEY_LEFT) {
-			close_popup(&box);
-			menu_move(-1);
-			selected = 0u;
-			items = menu_actions(menu_selected, &count, &title, &x);
-			render_menu_bar();
-			open_popup(items, count, selected, title, &box, x);
-		} else if (key == TUI_KEY_RIGHT) {
-			close_popup(&box);
-			menu_move(1);
-			selected = 0u;
-			items = menu_actions(menu_selected, &count, &title, &x);
-			render_menu_bar();
-			open_popup(items, count, selected, title, &box, x);
-		} else if (key == TUI_KEY_UP) {
-			old_selected = selected;
-			if (selected == 0u) selected = (unsigned char)(count - 1u);
-			else --selected;
-			render_popup_selection(items, old_selected, selected, &box);
-		} else if (key == TUI_KEY_DOWN) {
-			old_selected = selected;
-			++selected;
-			if (selected >= count) selected = 0u;
-			render_popup_selection(items, old_selected, selected, &box);
-		} else if (key == '\r' || key == '\n') {
-			close_popup(&box);
-			return items[selected].action;
-		}
-	}
 }
 
 static unsigned char focused_action(void)
@@ -1468,9 +1247,7 @@ static void focus_to(unsigned char focus)
 	unsigned char old_focus = ui_focus;
 	unsigned char old_active = active_panel;
 
-	if (focus == ui_focus && focus != FOCUS_MENU) return;
-	if (focus == FOCUS_MENU && ui_focus != FOCUS_MENU)
-		focus_before_menu = ui_focus;
+	if (focus == ui_focus) return;
 	focus_set(focus);
 	render_focus_change(old_focus, old_active, 0u);
 }
@@ -1490,23 +1267,6 @@ static unsigned char double_click(unsigned char pane, unsigned char row)
 	click_row = row;
 	click_time = now;
 	return twice;
-}
-
-/* The menu whose title lies under `column` of the bar, or TUI_ID_NONE.
- * The titles are laid out as tui_menubar does: one blank between. */
-static tui_id_t menu_title_at(unsigned char column)
-{
-	unsigned char x = 0u;
-	unsigned char i;
-
-	for (i = 0u; i < sizeof(main_menu) / sizeof(main_menu[0]); ++i) {
-		unsigned char end = (unsigned char)(x +
-			bounded_length(main_menu[i].label, 8u));
-
-		if (column >= x && column < end) return main_menu[i].id;
-		x = (unsigned char)(end + 1u);
-	}
-	return TUI_ID_NONE;
 }
 
 /* A mouse event as the key that does the same.  TUI_KEY_NONE: nothing
@@ -1544,15 +1304,7 @@ static int mouse_key(void)
 			}
 		}
 	} else if ((ev.pressed & TUI_MOUSE_LEFT) != 0u) {
-		if (ev.row == 0u) {
-			tui_id_t id = menu_title_at(ev.col);
-
-			if (id != TUI_ID_NONE) {
-				menu_selected = id;
-				focus_to(FOCUS_MENU);
-				return '\r';
-			}
-		} else if (ev.row == BUTTON_ROW) {
+		if (ev.row == BUTTON_ROW) {
 			for (i = 0u; i < sizeof(buttons) / sizeof(buttons[0]); ++i) {
 				if (ev.col >= buttons[i].x &&
 				    ev.col < buttons[i].x +
@@ -1578,7 +1330,8 @@ int kc_ui_run(void)
 		printf("kc: TUI initialization failed %d\r\n", result);
 		return 1;
 	}
-	result = tui_get_size(&size);
+	result = tui_bar_open(&bar); /* adds a row below the desktop's bar */
+	if (result >= 0) result = tui_get_size(&size);
 	if (result < 0 || size.cols < SCREEN_COLUMNS || size.rows < 26u) {
 		tui_shutdown();
 		printf("kc: an 85x26 console is required\r\n");
@@ -1604,8 +1357,6 @@ int kc_ui_run(void)
 	panels[1].selected = 0u;
 	active_panel = 0u;
 	ui_focus = FOCUS_LEFT;
-	focus_before_menu = FOCUS_LEFT;
-	menu_selected = MENU_FILE;
 	remote_online = 0u;
 	remote_capabilities = 0u;
 	(void)panel_load(&panels[0], 0ul, 1u);
@@ -1615,6 +1366,8 @@ int kc_ui_run(void)
 	render_commander();
 	for (;;) {
 		unsigned char action = ACTION_NONE;
+		unsigned char on_bar;
+		struct tui_mouse ev;
 		unsigned char old_focus;
 		unsigned char old_active;
 
@@ -1622,47 +1375,24 @@ int kc_ui_run(void)
 			--wheel_left;
 		} else {
 			key = read_key();
-			if (key == TUI_KEY_MOUSE) {
+			/* A click that only closes a menu does nothing else. */
+			on_bar = (unsigned char)(key == TUI_KEY_MOUSE &&
+				tui_mouse_get(&ev) >= 0 && ev.row == 0u);
+			action = (unsigned char)tui_bar_key((tui_key_t)key);
+			if (action == ACTION_NONE && on_bar != 0u) continue;
+			if (action == ACTION_NONE && key == TUI_KEY_MOUSE) {
 				key = mouse_key();
 				if (key == TUI_KEY_NONE) continue;
 			}
 		}
 		panel = &panels[active_panel];
-		if (key == TUI_KEY_F10 || key == 'q' || key == 'Q') break;
-		if (key == TUI_KEY_F1) {
-			old_focus = ui_focus;
-			old_active = active_panel;
-			if (ui_focus != FOCUS_MENU) focus_before_menu = ui_focus;
-			focus_set(FOCUS_MENU);
-			render_focus_change(old_focus, old_active, 0u);
-			continue;
-		}
+		if (action != ACTION_NONE) key = TUI_KEY_NONE;
+		if (key == 'q' || key == 'Q' || key == 'Q' - '@') break;
 		if (key == '\t') {
 			old_focus = ui_focus;
 			old_active = active_panel;
 			focus_next();
 			render_focus_change(old_focus, old_active, 0u);
-			continue;
-		}
-		if (ui_focus == FOCUS_MENU) {
-			old_focus = ui_focus;
-			old_active = active_panel;
-			if (key == TUI_KEY_LEFT || key == TUI_KEY_RIGHT) {
-				menu_move(key == TUI_KEY_LEFT ? -1 : 1);
-				tui_begin();
-				render_menu_bar();
-				(void)tui_end();
-				continue;
-			}
-			else if (key == '\r' || key == '\n' || key == TUI_KEY_DOWN)
-				action = run_menu();
-			else if (key == TUI_KEY_ESC) {
-				focus_set(focus_before_menu);
-				render_focus_change(old_focus, old_active, 0u);
-				continue;
-			}
-			if (perform_action(action) != 0u) break;
-			render_commander();
 			continue;
 		}
 		if (key == TUI_KEY_F3 || key == 'v' || key == 'V') {
@@ -1671,7 +1401,7 @@ int kc_ui_run(void)
 			action = ACTION_HEX_VIEW;
 		} else if (key == TUI_KEY_F5) {
 			action = ACTION_COPY;
-		} else if (key == 'h' || key == 'H') {
+		} else if (key == 'h' || key == 'H' || key == TUI_KEY_F1) {
 			action = ACTION_HELP;
 		} else if (key == 'r' || key == 'R') {
 			action = ACTION_REFRESH;
@@ -1680,7 +1410,12 @@ int kc_ui_run(void)
 			action = focused_action();
 		}
 		if (action != ACTION_NONE) {
-			if (perform_action(action) != 0u) break;
+			unsigned char end;
+
+			tui_bar_pause(1u);
+			end = perform_action(action);
+			tui_bar_pause(0u);
+			if (end != 0u) break;
 			render_commander();
 			continue;
 		}

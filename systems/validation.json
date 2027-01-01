@@ -1,0 +1,30 @@
+{
+  "schema": "kos-system-1",
+  "name": "validation",
+  "drivers": [
+    "sio",
+    "ioc",
+    "hid",
+    "v9958",
+    "timer",
+    "sound",
+    "joy",
+    "iocfat"
+  ],
+  "boot": "/system/shell.exe",
+  "after_exit": "relaunch",
+  "store": [
+    "shell.exe",
+    "monitor.exe",
+    "hwtest.exe",
+    "timer.exe",
+    "mouse.exe",
+    "joy.exe",
+    "xmem_selftest.exe",
+    "xmem_child.exe",
+    "xmem_far.exe",
+    "fs_selftest.exe",
+    "fs_child.exe"
+  ],
+  "cflags": []
+}

@@ -1,45 +1,93 @@
-; -----------------------------------------------------------------------------
-; KonaOS libkos: IPC gate stub.
-;
-; Sibling of console.asm, fsgate.asm and diaggate.asm.  The IPC wrappers
-; build their packed argument block (and the caller's frame) in the
-; program's low window and call this stub with a {number, block, error}
-; request; the stub converts the private SDCC convention to the native
-; register ABI, runs RST 30h, records whether the nucleus returned a
-; carry-set error (so the caller can tell a structural refusal from an
-; IPC status carried in HL) and maps that error to -errno through
-; runtime.asm.
-; -----------------------------------------------------------------------------
+; ipcgate.asm: the SDK's channel-call adapter (kos_call).
 
 	.module kos_ipcgate
 
-	.globl _kos_ipc_raw_call
-	.globl _exe_runtime_error
+	.globl _kos_call
 
 	.area _CODE
 
-; int kos_ipc_raw_call(struct kos_ipc_call_req *req);  HL = req.
-; Request layout (packed): +0 number, +1..+2 block pointer, +3 error flag.
-; Returns the primary result in DE (the gate publishes it in HL) or, with
-; the carried error recorded in the request, -errno.
-_kos_ipc_raw_call::
-	ld	a,(hl)			; syscall number
+; ----------------------------------------------------------------------
+; Routine: _kos_call
+; Purpose:
+;   int kos_call(unsigned char handle, struct kos_msg *msg): one channel
+;   call (RST 20h, abi/kos/ipc.h) built from msg, with the provider's reply
+;   words stored back into msg.  The C side of the register ABI: SDCC's
+;   arguments in, the call's registers out, the reply's registers back.
+; Entry:
+;   A = channel handle, DE = msg (sdcccall(1)).  msg (user/sdk/include/
+;   kos/ipc.h): +0 op, +1 refused (out), +2 DE, +4 HL, +6 buffer, +8 buffer
+;   word, +10 reply DE (out), +12 reply BC (out).
+; Exit:
+;   Replied (RST 20h carry clear): DE = the provider's HL (signed result),
+;   msg refused = 0, reply DE/BC = the provider's DE and BC.
+;   Refused (carry set): DE = -errno from A, msg refused = 1, reply words
+;   unchanged.
+; Clobbers:
+;   AF, BC, HL.  IX and IY are preserved for the C caller (SDCC keeps its
+;   frame in IX; IY is saved because SDCC code may hold it across a call
+;   site the register ABI does not see).
+; Stack:
+;   Caller stack: up to 14 bytes during register setup. Six bytes of
+;   saves remain when RST pushes its return address. The gate switches
+;   stacks itself and returns on this one.
+; Mapping:
+;   msg and the buffer must lie in the caller's mapping (the buffer inside
+;   0100h..DFFFh, which the nucleus checks); no DAT write here.
+; Interrupts:
+;   No DI/EI here; the gate keeps the caller's IFF.
+; Invariants:
+;   The message is read before RST 20h and the reply written after it, so
+;   msg may live on the caller's stack.  No SDK state is shared between
+;   calls.
+; ----------------------------------------------------------------------
+_kos_call::
+	push	ix
+	push	iy
+	push	de			; msg, for the reply
+	ex	de,hl
+	ld	b,(hl)			; B = op
+	inc	hl
 	inc	hl
 	ld	e,(hl)
 	inc	hl
 	ld	d,(hl)
-	inc	hl			; HL -> error flag
-	ld	(hl),#0
-	push	hl			; keep &error across the syscall
-	ex	de,hl			; HL = argument block
-	rst	0x30
-	jp	nc,001$
-	; Carry set: the request never reached the IPC layer.  Record it and
-	; return -errno (the ABI error code is in A).
+	inc	hl
+	push	de			; DE argument
+	ld	e,(hl)
+	inc	hl
+	ld	d,(hl)
+	inc	hl
+	push	de			; HL argument
+	ld	e,(hl)
+	inc	hl
+	ld	d,(hl)
+	inc	hl
+	push	de			; buffer
+	ld	e,(hl)
+	inc	hl
+	ld	d,(hl)
+	push	de
+	pop	iy			; IY = buffer word
+	pop	ix			; IX = buffer
 	pop	hl
-	ld	(hl),#1
-	jp	_exe_runtime_error
+	pop	de
+	rst	0x20			; A = handle
+	pop	ix			; IX = msg (flags kept: carry = refusal)
+	jr	c,001$
+	ld	1(ix),#0
+	ld	10(ix),e
+	ld	11(ix),d
+	ld	12(ix),c
+	ld	13(ix),b
+	ex	de,hl			; DE = the provider's result
+	pop	iy
+	pop	ix
+	ret
 001$:
-	pop	de			; discard &error (DE = &error)
-	ex	de,hl			; DE = primary result, HL = &error
+	ld	1(ix),#1		; a structural refusal: A = errno
+	neg
+	ld	e,a
+	ld	d,#0xFF
+	pop	iy
+	pop	ix
 	ret

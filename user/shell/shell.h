@@ -1,4 +1,4 @@
-/* KonaOS native shell: the program's own interfaces.
+/* KonaOS shell: the program's own interfaces.
  *
  * The shell is an ordinary SDK application: it includes only "kos.h" and
  * its own headers, and every namespace call it makes is a public SDK
@@ -20,6 +20,15 @@
 
 extern char shell_path[SHELL_PATH_MAX][KOS_PATH_MAX];
 extern unsigned char shell_path_count;
+
+/* For one built-in at a time: data of cat and cp, new entries of path. A
+ * second buffer would push the shell into overlays. */
+#define SHELL_BUFFER 512u
+extern uint8_t shell_buffer[SHELL_BUFFER];
+
+/** Root identity and ordinary exit policy established in main.c. */
+extern unsigned char shell_root;
+int shell_status(int status);
 
 /* lookup.c: install the default command path. */
 void shell_path_default(void);
@@ -51,7 +60,7 @@ int shell_fscmd_target(const char *src, const char *dst, int directory,
  * and returns the positive status. */
 int shell_run_command(int argc, char **argv);
 
-/* lookup.c: the native error table (a message per KOS_E* code).  The
+/* lookup.c: the error table (a message per KOS_E* code).  The
  * returned text lives in one static buffer, so print one message per
  * call. */
 const char *shell_strerror(int code);
@@ -72,5 +81,16 @@ const char *shell_path_root(const char *path);
  * length, or -KOS_EINVAL when the tail would exceed KOS_STARTUP_TAIL_MAX
  * or `cap`. */
 int shell_serialize(char **argv, int argc, char *out, unsigned int cap);
+
+/** Poll and retire finished jobs, returning the active count.
+ * While editing, pass a flag to receive whether any notices were printed.
+ * A null pointer means no input line needs restoring. */
+unsigned char shell_jobs(unsigned char *reported);
+
+/** Print each outstanding job's number, state and program name. */
+void shell_jobs_list(void);
+
+/** End the numbered job and the programs below it. Zero or -KOS_E*. */
+int shell_kill(unsigned int slot);
 
 #endif /* SHELL_H */

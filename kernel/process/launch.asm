@@ -1,542 +1,394 @@
-; -----------------------------------------------------------------------------
-; KonaOS process launch/resume gates (common-resident).
-;
-; The kernel-side lifecycle (kernel/process/process.c, exec.c) runs in mode
-; 11; entering the child and coming back both change the memory mapping, so
-; every instruction here is permanent common memory.
-;
-; The state in _COMMON_DATA below is permanent common memory for the same
-; reason: the resume gate copies the saved gate frame back and restores
-; SP/latch/IFF *while* it is switching the mapping, so it must reach that
-; state from whatever mapping is live at each step.  Common memory is not
-; isolated from mode 10 (there is no protection; an application bank sees
-; it), so this is reachability, not safety: state that is only touched in
-; mode 11 belongs in bank 7 (the SYS_EXEC path now travels in the VFS
-; workspace's fixed-core path view, so the cold half holds no buffer a
-; bank-6 provider could be handed).
-;
-; The launcher keeps a bounded continuation stack indexed by nesting
-; depth (KOS_EXEC_MAX_DEPTH levels):
-;
-;   index 0        kernel launcher on the boot stack (no gate frame)
-;   index 1..3     a user parent suspended in its SYS_EXEC handler; the
-;                  parent's gate-stack frame is copied to frame save
-;                  (index - 1) at launch and restored at resume
-;
-; The common launch gate saves the launcher's SP/latch/IFF into
-; kos_proc_cont/kos_proc_latch/kos_proc_iff[index], copies the gate frame
-; ([SP, kos_gate_stack_top)) into kos_proc_frames[index-1] when the parent
-; is a user process, switches to mode 10 over the child bank and RETs into
-; the child entry with the common return trap beneath it.
-;
-; The syscall gate's transition state (kos_gate_saved_sp/latch/iff) is
-; single-depth: every syscall of the running process overwrites it.  A
-; nested exec therefore shadows the launcher's copy at the same depth
-; (kos_proc_gate_*) on launch and puts it back on resume, so the resuming
-; process returns through the gate with its own stack pointer, bank and
-; interrupt state instead of the child's.  Depth 0 is the kernel launcher,
-; which never returns through the gate and needs no shadow.
-;
-; Launch:
-;   kos_process_launch(req)   HL = const struct kos_process_launch_req *
-;     layout (packed): +0 bank (0-6), +1..2 entry, +3 index
-;
-; Resume:
-;   kos_process_resume(req)   HL = const struct kos_process_resume_req *
-;     layout (packed): +0..1 child exit status, +2 index
-;     Called from bank-7 teardown code with interrupts disabled.  Discards
-;     its own return address: the restored SP points at the launch call
-;     site's return address, and the RET below resumes the launcher there.
-;
-; The whole resume path from the start of the LDIR until SP is restored
-; performs no CALL, PUSH, POP or interrupt enable: every value it needs
-; (saved SP, saved latch, saved IFF, frame source and the child's exit
-; status) is already in registers or common state before the copy begins.
-; -----------------------------------------------------------------------------
-
+; Boot owns SP/IX/IFF. Applications retain no kernel stack across EXEC.
 	.module process_launch
 	.include "hardware.inc"
 	.include "memory.inc"
+	.include "map_ops.inc"
 
-	.globl _kos_process_launch
-	.globl _kos_process_resume
-	.globl _kos_process_continuation_size
-	.globl kos_proc_gate_sp
-	.globl kos_proc_gate_latch
-	.globl kos_proc_gate_iff
-	.globl kos_process_return_trap
-	.globl _kos_process_page_zero_vector
-	.globl kos_proc_cont
-	.globl kos_proc_ix
-	.globl kos_proc_latch
-	.globl kos_proc_iff
-	.globl kos_proc_frames
-	.globl kos_proc_frames_end
-	.globl kos_gate_saved_sp
-	.globl kos_gate_saved_latch
-	.globl kos_gate_saved_iff
-	.globl kos_proc_index
-	.globl kos_proc_status
-	.globl kos_proc_bank
-	.globl kos_proc_entry
-	.globl kos_syscall_entry
-	.globl kos_gate_stack_top
-	.globl __kos_mode_fault
-	.globl _process_abort
+	.globl _kernel_syscall_body, _process_abort, __kos_mode_fault
+	.globl kos_call_entry, kos_syscall_entry, kos_rt_vector_entry
+	.globl kos_gate_stack_top, kos_gate_saved_context, kos_gate_exit_tail
+	.globl kos_gate_result_a, kos_gate_result_c
+
+	.include "view_layout.inc"
+	.globl _process_running_pid, _process_home, _kos_dat_running
+	.globl _kos_event_owner, _kos_event_in_handler, _kos_view_home
+	.globl _kos_service_invoke, irq_saved_sp, irq_saved_context, irq_common_sp
+	.globl irq_transition_stack_top, irq_resume_context
+	.globl _process_poll, _input_work, _input_visit
+	.globl _process_due, _process_forced, _process_peers, _process_input
+	.globl process_ticks, process_kind
+	.area _CODE
+
+; Routine: _kernel_syscall_dispatch
+; Purpose: the serialized C body owns request validation and gate results.
+; Entry: system selected, RST30 gate stack, caller IFF.
+; Exit: usual C result in memory. Clobbers SDCC caller scratch.
+_kernel_syscall_dispatch::
+	jp	_kernel_syscall_body
 
 	.area _COMMON
-
-; ---------------------------------------------------------------------------
-; _kos_process_launch - enter one child process (C name kos_process_launch).
-;
-; Entry: mode 11 (kernel context), HL = launch request.
-; ---------------------------------------------------------------------------
-_kos_process_launch::
-	; Read the request before any state change.  Bank 7 is not a
-	; process bank.
-	ld	a,(hl)
-	cp	#KOS_BANK_MASK
-	jp	nc,__kos_mode_fault
-	ld	(kos_proc_bank),a
-	inc	hl
-	ld	e,(hl)
-	inc	hl
-	ld	d,(hl)
-	ld	(kos_proc_entry),de
-	inc	hl
-	ld	a,(hl)
-	ld	(kos_proc_index),a
-
-	; Snapshot IFF2 before DI clears it, then mask IRQs.
-	; IFF2 is read up to three times: on the board an interrupt
-	; accepted right after LD A,I makes that read report 0 (the
-	; documented LD A,I behaviour), and the interrupt's own EI/RETI
-	; makes the next read true.
+; Routine: _kos_process_boot
+; Purpose: retain the unique system launcher's C continuation.
+; Entry: boot stack, system selected, root home and operands committed.
+; Exit: returns after root exit with boot SP, IX and sampled IFF restored.
+; Clobbers: main caller-scratch, alternate sets and IY across user execution.
+; Stack: retain original CALL word. No user return occupies boot storage.
+; Implementation walkthrough: repeat LD A,I across the IRQ race, mask, save
+; the continuation before any push, then share the fresh-entry transition.
+_kos_process_boot::
 	ld	a,i
-	jp	pe,launch_iff1
+	jp	pe,boot_iff
 	ld	a,i
-	jp	pe,launch_iff1
+	jp	pe,boot_iff
 	ld	a,i
-launch_iff1:
+boot_iff:
 	di
 	ld	a,#0
-	jp	po,001$
+	jp	po,boot_save
 	inc	a
-001$:
-	ld	(kos_proc_iff_tmp),a
+boot_save:
+	ld	(boot_enabled),a
+	ld	(boot_sp),sp
+	ld	(boot_ix),ix
+	jr	_kos_process_resume
 
-	; Capture the launch call site's SP before any push.  This is the
-	; continuation resume point (it points at the return address into
-	; the C launch wrapper).
-	ld	hl,#0
-	add	hl,sp
-	ld	(kos_proc_sp_tmp),hl
-
-	; Save the launcher latch; reject a caller that is not in OS mode.
-	in	a,(KOS_MEMCTL_PORT)
-	ld	(kos_proc_latch_tmp),a
-	and	#KOS_MODE_MASK
-	cp	#KOS_MODE_OS
+; Routine: _kos_process_launch
+; Purpose: consume fresh child operands from common storage.
+; Entry: DI, system selected, boot saved or C dispatch fully unwound.
+; Exit: child HL=0080h, SP=top-2, IFF enabled and trap below entry.
+; An entry of zero enters the return trap directly with SP=top.
+; Clobbers: AF, BC, DE, HL, SP. No register inheritance contract.
+; Mapping: common execution across working selection. NMI never remaps.
+; Implementation walkthrough:
+;   1. Retire any page-zero loan on common SP. Check the program identity.
+;   2. Select working before claiming the private stack and pushing words.
+_kos_process_launch::
+	; Phase 1: retire the old gate before child reuse.
+	ld	sp,#kos_gate_stack_top
+	KOS_MAP_CURRENT
+	KOS_MAP_IS_SYSTEM
 	jp	nz,__kos_mode_fault
-
-	; saved_latch[index] = latch
-	ld	hl,#kos_proc_latch
-	ld	a,(kos_proc_index)
-	ld	e,a
-	ld	d,#0
-	add	hl,de
-	ld	a,(kos_proc_latch_tmp)
-	ld	(hl),a
-
-	; saved_iff[index] = iff
-	ld	hl,#kos_proc_iff
-	ld	a,(kos_proc_index)
-	ld	e,a
-	ld	d,#0
-	add	hl,de
-	ld	a,(kos_proc_iff_tmp)
-	ld	(hl),a
-
-	; Shadow the single-depth syscall-gate transition state.  The
-	; child's syscalls overwrite kos_gate_saved_*, so a user launcher
-	; keeps its own copy at the depth of its continuation.  Depth 0 is
-	; the kernel launcher: it has no gate state and no child of its own
-	; to shadow against.
-	ld	a,(kos_proc_index)
-	or	a
-	jr	z,002$
-
-	; gate_latch[index] = kos_gate_saved_latch
-	ld	hl,#kos_proc_gate_latch
-	ld	a,(kos_proc_index)
-	ld	e,a
-	ld	d,#0
-	add	hl,de
-	ld	a,(kos_gate_saved_latch)
-	ld	(hl),a
-
-	; gate_iff[index] = kos_gate_saved_iff
-	ld	hl,#kos_proc_gate_iff
-	ld	a,(kos_proc_index)
-	ld	e,a
-	ld	d,#0
-	add	hl,de
-	ld	a,(kos_gate_saved_iff)
-	ld	(hl),a
-
-	; gate_sp[index] = kos_gate_saved_sp
-	ld	hl,(kos_gate_saved_sp)
-	ld	(kos_proc_gate_tmp),hl
-	ld	hl,#kos_proc_gate_sp
-	ld	a,(kos_proc_index)
-	add	a,a			; 2 * index
-	ld	e,a
-	ld	d,#0
-	add	hl,de
-	ld	a,(kos_proc_gate_tmp)
-	ld	(hl),a
-	inc	hl
-	ld	a,(kos_proc_gate_tmp+1)
-	ld	(hl),a
-002$:
-
-	; saved_sp[index] = captured SP
-	ld	hl,#kos_proc_cont
-	ld	a,(kos_proc_index)
-	add	a,a			; 2 * index
-	ld	e,a
-	ld	d,#0
-	add	hl,de
-	ld	a,(kos_proc_sp_tmp)
-	ld	(hl),a
-	inc	hl
-	ld	a,(kos_proc_sp_tmp+1)
-	ld	(hl),a
-
-	; saved_ix[index] = IX.  IX is the C launcher's frame pointer and is
-	; callee-saved; the child clobbers it, so the resume must restore it
-	; before RET or the C epilogue's SP=IX would use a stale value.
-	ld	hl,#kos_proc_ix
-	ld	a,(kos_proc_index)
-	add	a,a
-	ld	e,a
-	ld	d,#0
-	add	hl,de
-	push	ix
-	pop	de
-	ld	(hl),e
-	inc	hl
-	ld	(hl),d
-
-	; Depth 0 (the kernel launcher) needs no frame copy: its stack is the
-	; boot stack, which the child never touches.  A user parent's gate
-	; frame is copied to kos_proc_frames[index-1].
-	ld	a,(kos_proc_index)
-	or	a
-	jr	z,003$
-	dec	a			; frame area 0..KOS_EXEC_MAX_DEPTH - 2
-	; HL = a * KOS_EXEC_FRAME_SAVE.  The factor is a shift chain
-	; (a + 2a = 3a, then four doublings = 48a) because the Z80 has no
-	; multiply; KOS_EXEC_FRAME_SAVE in kernel/include/process.h is
-	; pinned against this chain by kernel/include/process.h.
-	ld	l,a
-	ld	h,#0
-	ld	d,h
-	ld	e,l			; DE = a
-	add	hl,hl			; 2a
-	add	hl,de			; 3a
-	add	hl,hl			; 6a
-	add	hl,hl			; 12a
-	add	hl,hl			; 24a
-	add	hl,hl			; 48a = a * KOS_EXEC_FRAME_SAVE
-	ld	de,#kos_proc_frames
-	add	hl,de			; HL = frame destination
-	push	hl			; save destination
-	ld	hl,#kos_proc_cont
-	ld	a,(kos_proc_index)
-	add	a,a
-	ld	e,a
-	ld	d,#0
-	add	hl,de
-	ld	e,(hl)
-	inc	hl
-	ld	d,(hl)			; DE = saved SP
-	push	de			; save source
-	ld	hl,#kos_gate_stack_top
-	or	a
-	sbc	hl,de			; HL = gate stack bytes in use
-	ld	b,h
-	ld	c,l			; BC = length
-	pop	hl			; HL = source
-	pop	de			; DE = destination
-	ldir
-003$:
-	; Enter mode 10 over the child bank; everything after this OUT is
-	; fetched from common memory.
-	ld	a,(kos_proc_bank)
-	or	#KOS_MODE_APPLICATION
-	out	(KOS_MEMCTL_PORT),a
-
-	; Build the child stack: SP = E000h, trap below it, entry on top.
-	; The first push lands at DFFEh-DFFFh inside the child bank, so the
-	; reserved stack is [E000h-stack_size, E000h).
-	ld	sp,#KOS_COMMON_BASE
+	call	kos_dat_gate_close
+	ld	a,(kos_proc_page0)
+	KOS_MAP_PROGRAM_CHECK __kos_mode_fault
+	; Phase 2: an NMI always sees a stack in the selected bank.
+	KOS_MAP_APP
+	ld	sp,(kos_proc_stack_top)
 	ld	hl,#kos_process_return_trap
 	push	hl
 	ld	hl,(kos_proc_entry)
+	ld	a,h			; zero: a killed process, RET to the trap
+	or	l
+	jr	z,1$
 	push	hl
-
-	; The startup block (v1) lives at 0080h in the child page zero;
-	; the program is entered with HL = 0080h.  A program that ignores
-	; HL is unaffected.  The RET enters the child with interrupts
-	; enabled; the trap address stays on the stack.
+1$:
 	ld	hl,#0x0080
 	ei
 	ret
 
-; ---------------------------------------------------------------------------
-; kos_process_return_trap - a process entry returned instead of exiting.
-;
-; Entered via RET on the child stack in mode 10.  A raw entry return is
-; a process fault: exit through the kernel teardown path with
-; KOS_EFAULT.  The switch to the common gate stack happens before the
-; mapping change, and the bank-7 continuation is called only in mode 11.
-; ---------------------------------------------------------------------------
+; ----------------------------------------------------------------------
+; Routine: kos_process_return_trap
+; Purpose:
+;   Convert raw program RET into process_exit(KOS_EFAULT).
+; Entry:
+;   Working child mapping, trap entered by RET on child stack (SP=top).
+; Exit:
+;   No return; teardown resumes parent or fatal mode fault handles anomaly.
+; Clobbers:
+;   AF/BC/HL/DE and child SP may be destroyed by teardown; no register
+;   restoration contract to abandoned child, alternates/IY untouched locally.
+; Stack:
+;   DI then switch to common gate stack before selecting system or CALL.
+; Mapping:
+;   Common code/state execute across working-to-system selection.
+; Interrupts:
+;   DI masks IRQs; NMI remains possible and needs current common stack.
+; Errors:
+;   Unexpected process_abort return jumps to fatal mode fault.
+; Callers:
+;   Child entry RET through stack word installed by launch.
+; Implementation walkthrough:
+;   1. Mask IRQs and abandon child SP for common gate stack.
+;   2. Select system and call fixed process-abort teardown; no child return.
+; ----------------------------------------------------------------------
 kos_process_return_trap::
+	; Phase 1: mask and move to common stack before system selection.
 	di
-	ld	a,(kos_proc_bank)
-	or	#KOS_MODE_OS
+	ld	a,(kos_proc_page0)
 	ld	sp,#kos_gate_stack_top
-	out	(KOS_MEMCTL_PORT),a
+	KOS_MAP_SYSTEM
+	; Phase 2: system teardown abandons this trap continuation.
 	call	_process_abort
 	jp	__kos_mode_fault	; process_abort does not return
-
-; ---------------------------------------------------------------------------
-; _kos_process_resume - restore the suspended launcher exactly (C name
-; kos_process_resume).
-;
-; Entry: mode 11 (bank-7 teardown), interrupts disabled, HL = resume
-; request.  Never returns to its caller.
-; ---------------------------------------------------------------------------
+; ----------------------------------------------------------------------
+; Routine: _kos_process_resume
+; Purpose: detach boot or a retired process, then select an eligible row.
+; Entry: system bank, DI. No retained application gate or provider scope.
+; Exit: dispatch user or boot. All registers scratch. NMI uses common SP.
+; Walkthrough: discard the completed C stack before returning page zero.
+; The fixed selector can borrow services only after the loan has closed.
 _kos_process_resume::
 	di
-	ld	e,(hl)
-	inc	hl
-	ld	d,(hl)
-	inc	hl
-	ld	a,(hl)
-	ld	(kos_proc_index),a
-	ld	(kos_proc_status),de
-
-	; IX = saved_sp[index]
-	ld	hl,#kos_proc_cont
-	ld	a,(kos_proc_index)
-	add	a,a
-	ld	e,a
-	ld	d,#0
-	add	hl,de
-	ld	a,(hl)
-	inc	hl
-	ld	h,(hl)
-	ld	l,a
-	push	hl
-	pop	ix
-
-	; Restore the gate frame for a user parent (index >= 1).  The LDIR
-	; begins the stackless window: nothing below touches the stack until
-	; SP is restored.  SP moves to the frame's base first: an NMI (the
-	; real-time interrupt, 4.12) is not masked and pushes wherever SP
-	; points, so it must point below the bytes being restored - into the
-	; gate stack's free part - never inside them.
-	ld	a,(kos_proc_index)
+	ld	sp,#kos_gate_stack_top
+	call	kos_dat_gate_close
+	jp	process_choose
+boot_return:
+	; Phase 3: NMI can still use free space below the saved boot CALL.
+	ld	ix,(boot_ix)
+	ld	sp,(boot_sp)
+	ld	a,(boot_enabled)
 	or	a
-	jr	z,004$
-	dec	a			; frame area 0..KOS_EXEC_MAX_DEPTH - 2
-	; HL = a * KOS_EXEC_FRAME_SAVE.  The factor is a shift chain
-	; (a + 2a = 3a, then four doublings = 48a) because the Z80 has no
-	; multiply; KOS_EXEC_FRAME_SAVE in kernel/include/process.h is
-	; pinned against this chain by kernel/include/process.h.
-	ld	l,a
-	ld	h,#0
-	ld	d,h
-	ld	e,l			; DE = a
-	add	hl,hl			; 2a
-	add	hl,de			; 3a
-	add	hl,hl			; 6a
-	add	hl,hl			; 12a
-	add	hl,hl			; 24a
-	add	hl,hl			; 48a = a * KOS_EXEC_FRAME_SAVE
-	ld	de,#kos_proc_frames
-	add	hl,de			; HL = frame source
-	push	hl			; save source
-	push	ix
-	pop	bc			; BC = saved SP
-	ld	hl,#kos_gate_stack_top
-	or	a
-	sbc	hl,bc			; HL = bytes to restore
-	ld	b,h
-	ld	c,l			; BC = length
-	pop	hl			; HL = source
-	push	ix
-	pop	de			; DE = destination (saved SP)
-	ld	sp,ix			; below the frame (see above)
-	ldir
-
-004$:
-	; Restore the launcher latch (no stack access).
-	ld	hl,#kos_proc_latch
-	ld	a,(kos_proc_index)
-	ld	e,a
-	ld	d,#0
-	add	hl,de
-	ld	a,(hl)
-	out	(KOS_MEMCTL_PORT),a
-
-	; Put the resumed process's own syscall-gate transition state back;
-	; the child's last syscalls left theirs in the common single-depth
-	; copy.  Still inside the stackless window (plain loads and stores).
-	ld	a,(kos_proc_index)
-	or	a
-	jr	z,006$
-
-	; kos_gate_saved_latch = gate_latch[index]
-	ld	hl,#kos_proc_gate_latch
-	ld	a,(kos_proc_index)
-	ld	e,a
-	ld	d,#0
-	add	hl,de
-	ld	a,(hl)
-	ld	(kos_gate_saved_latch),a
-
-	; kos_gate_saved_iff = gate_iff[index]
-	ld	hl,#kos_proc_gate_iff
-	ld	a,(kos_proc_index)
-	ld	e,a
-	ld	d,#0
-	add	hl,de
-	ld	a,(hl)
-	ld	(kos_gate_saved_iff),a
-
-	; kos_gate_saved_sp = gate_sp[index]
-	ld	hl,#kos_proc_gate_sp
-	ld	a,(kos_proc_index)
-	add	a,a			; 2 * index
-	ld	e,a
-	ld	d,#0
-	add	hl,de
-	ld	e,(hl)
-	inc	hl
-	ld	d,(hl)
-	ld	(kos_gate_saved_sp),de
-006$:
-
-	; Restore the launcher SP; the next RET returns to the launch call
-	; site.  From here to RET there is no stack access.
-	ld	sp,ix
-
-	; Restore IX to the C launcher's frame pointer so its epilogue is
-	; valid.  LD IX,(nn) needs the value in common memory first.
-	ld	hl,#kos_proc_ix
-	ld	a,(kos_proc_index)
-	add	a,a
-	ld	e,a
-	ld	d,#0
-	add	hl,de
-	ld	e,(hl)
-	inc	hl
-	ld	d,(hl)
-	ld	(kos_proc_ix_tmp),de
-	ld	ix,(kos_proc_ix_tmp)
-
-	ld	hl,(kos_proc_status)
-	or	a			; carry clear: SYS_EXEC success
-
-	; Restore the launcher IFF exactly.  User parents were suspended by
-	; the syscall gate with interrupts masked, so this is only set for
-	; the kernel launcher.
-	ld	a,(kos_proc_index)
-	ld	e,a
-	ld	d,#0
-	ld	hl,#kos_proc_iff
-	add	hl,de
-	ld	a,(hl)
-	or	a
-	jr	z,005$
+	ret	z
 	ei
-005$:
-	ld	hl,(kos_proc_status)
-	or	a
 	ret
+kos_process_resume_end::
 
-; ---------------------------------------------------------------------------
-; _kos_process_continuation_size - gate-stack bytes in use by the caller.
-;
-; C name kos_process_continuation_size.  Returns HL = kos_gate_stack_top
-; minus the caller's SP (the caller's frame on the gate stack).  Called
-; from the same SYS_EXEC frame for the preflight and immediately before
-; the launch, so the two measurements must match.
-; ---------------------------------------------------------------------------
-_kos_process_continuation_size::
-	ld	hl,#0
-	add	hl,sp
-	inc	hl
-	inc	hl			; caller SP (undo the call's push)
-	ex	de,hl			; DE = caller SP
-	ld	hl,#kos_gate_stack_top
-	or	a
-	sbc	hl,de			; HL = gate_top - caller SP
-	ex	de,hl			; SDCC 16-bit return is in DE
-	ret
+; Linked jump templates copied into each child page zero. They execute
+; only in the child's vector slots, under the bank active at interruption.
+_kos_process_page_zero_vector::
+	.db	0xC3
+	.dw	kos_syscall_entry
+_kos_process_nmi_vector::
+	.db	0xC3
+	.dw	kos_rt_vector_entry
+
+	.area _CODE
+
+; The RST 20h channel-call template copied into each child's 0020h, kept
+; in the nucleus so common does not grow. Only the copy executes.
+_kos_process_rst20_vector::
+	.db	0xC3
+	.dw	kos_call_entry
 
 	.area _COMMON_DATA
 
-; The three bytes every process page zero carries at 0030h.  Emitted as
-; data so the loader can copy one deterministic vector into any bank
-; (C name kos_process_page_zero_vector).
-_kos_process_page_zero_vector::
-	.db	0xC3			; JP kos_syscall_entry
-	.dw	kos_syscall_entry
+; Boot continuation and common cells shared across bank selection.
+boot_sp:	.ds	2
+boot_ix:	.ds	2
+boot_enabled:	.ds	1
+_kos_proc_stack_top::
+kos_proc_stack_top::	.ds	2
+_kos_proc_page0::
+kos_proc_page0::	.ds	1
+_kos_proc_entry::
+kos_proc_entry::	.ds	2
 
-; Continuation state (common RAM, kernel-lifetime).  The C side selects a
-; depth and reads/writes only through these arrays.  All of it is read by
-; the resume gate inside the stackless window, between the frame LDIR and
-; the latch restore, while the mapping is still the child's.
-kos_proc_cont::
-	.ds	8			; saved SP per depth (2 * KOS_EXEC_MAX_DEPTH)
-kos_proc_ix::
-	.ds	8			; saved IX (C frame pointer) per depth
-kos_proc_latch::
-	.ds	4			; saved latch per depth
-kos_proc_iff::
-	.ds	4			; saved IFF2 per depth
-kos_proc_index::
-	.ds	1			; active depth for the primitive
-kos_proc_status::
-	.ds	2			; child status carried into resume
-kos_proc_gate_sp::
-	.ds	8			; shadowed gate caller SP per depth
-kos_proc_gate_latch::
-	.ds	4			; shadowed gate caller latch per depth
-kos_proc_gate_iff::
-	.ds	4			; shadowed gate caller IFF per depth
-kos_proc_gate_tmp::
-	.ds	2
-kos_proc_iff_tmp::
-	.ds	1
-kos_proc_latch_tmp::
-	.ds	1
-kos_proc_sp_tmp::
-	.ds	2
-kos_proc_ix_tmp::
-	.ds	2
-kos_proc_bank::
-	.ds	1
-kos_proc_entry::
-	.ds	2
-; KOS_EXEC_MAX_DEPTH - 1 gate-frame save areas of KOS_EXEC_FRAME_SAVE
-; bytes each (index i + 1 uses area i).  kos_proc_frames_end pins the
-; exact size for mapcheck; KOS_EXEC_FRAME_SAVE is owned by
-; kernel/include/process.h.
-kos_proc_frames::
-	.ds	144
-kos_proc_frames_end::
+
+	.area _CODE
+
+; Routine: process_switch
+; Purpose: switch from a completed return or acknowledged application IRQ.
+; Entry: DI, system DATA5 home, empty gate SP, original AF/PC on private
+; stack and the other 18 bytes on the IRQ transition stack.
+; Exit: never returns here. Both register sets scratch after capture.
+; Walkthrough: service the input latch before deciding whether to detach.
+; A wake cannot shorten the current quantum. Copy registers directly, then
+; actual mapping and active handler, before allowing policy to reuse the CPU.
+process_switch::
+	; Phase 1: no provider is active. Never enter policy on the ISR stack.
+	call	process_probe
+	ld	a,(_process_forced)
+	or	a
+	jr	nz,process_save
+	ld	a,(process_ticks)
+	cp	#3
+	jp	c,irq_resume_context
+	ld	hl,#_input_work
+	ld	a,(_process_peers)
+	or	(hl)
+	jp	z,process_continue
+process_save:
+	; Phase 2: no intermediate register or whole-process copy.
+	ld	a,(_process_running_pid)
+	add	a,#0xa0
+	ld	d,a
+	ld	e,#PROC_REGS
+	ld	hl,(irq_common_sp)
+	ld	bc,#18
+	ldir
+	ld	hl,#irq_saved_sp
+	ld	bc,#2
+	ldir
+	ld	a,(process_kind)
+	ld	(de),a
+	ld	e,#PROC_ACTUAL
+	ld	hl,#KOS_DAT_WORKING
+	ld	bc,#8
+	ldir
+	ld	e,#PROC_EVENT
+	ld	hl,#_kos_event_in_handler
+	ld	bc,#4
+	ldir
+
+; Routine: process_choose
+; Purpose: dispatch from a complete save, boot or terminal boundary.
+; Entry: system home, gate stack empty, DI. No provider or mapper calls live.
+; Exit: fresh, resumed or boot continuation. All registers volatile locally.
+; Walkthrough: consume the prior turn, then use service policy to choose
+; a queue head. Recheck the tick latch under DI before interruptible idle.
+; Bind the owner, home map, zone tops and active handler before exposing
+; any working instruction. The running home copy survives DATA5 borrowers.
+process_choose:
+	; Phase 1: invalidate attribution before idle or a new owner.
+	xor	a
+	ld	(_kos_event_owner),a
+	ld	(_process_forced),a
+	ld	(process_ticks),a
+process_select:
+	ld	a,#0xfa
+	call	_kos_service_invoke
+	ld	a,d
+	or	a
+	jp	nz,__kos_mode_fault
+	ld	a,e
+	cp	#253
+	jr	nz,process_selected
+	; The prior register image and subscriptions are now stable.
+	; Reuse the empty gate stack. IRQs charge age and record posts,
+	; but cannot attribute a callback or dispatch a nested process.
+	ld	a,#255
+	ld	(_process_running_pid),a
+	ei
+	call	_input_visit
+	di
+	ld	a,#1
+	ld	(_process_due),a
+	call	process_probe
+	jr	process_choose	; discard only the unowned quantum
+process_selected:
+	ld	(_process_running_pid),a
+	cp	#254
+	jp	z,process_drain
+	cp	#255
+	jr	nz,process_install
+	; Phase 2: idle with a stable system mapping and no interrupted owner.
+process_idle:
+	ld	a,(_process_due)
+	or	a
+	jr	nz,process_awake
+	ei
+	halt
+	di
+process_awake:
+	call	process_probe
+	jr	z,process_idle
+	jr	process_select
+process_install:
+	; Phase 3: record address A000h + 256 * slot. The previous cache
+	; identity cannot remain valid while the running map is overwritten.
+	inc	a
+	ld	(_kos_event_owner),a
+	xor	a
+	ld	(KOS_DAT_CACHED+1),a
+	call	_kos_view_home
+	ld	a,(_process_running_pid)
+	add	a,#0xa0
+	ld	h,a
+	ld	l,#PROC_HOME
+	ld	de,#_process_home
+	ld	(_kos_dat_running),de
+	ld	bc,#8
+	ldir
+	ld	a,(_process_home)
+	ld	(kos_proc_page0),a
+	ld	(irq_saved_context),a
+	ld	(kos_gate_saved_context),a
+	ld	l,#PROC_EVENT
+	ld	de,#_kos_event_in_handler
+	ld	bc,#4
+	ldir
+	ld	l,#PROC_SP
+	ld	e,(hl)
+	inc	l
+	ld	d,(hl)
+	inc	l
+	ld	a,(hl)
+	or	a
+	jr	nz,process_restore
+	ld	(kos_proc_stack_top),de
+	ld	l,#PROC_STATUS
+	ld	e,(hl)
+	inc	l
+	ld	d,(hl)
+	ld	(kos_proc_entry),de
+	jp	_kos_process_launch
+process_restore:
+	; Phase 4: restore both banks and the exact foreground DAT. The common
+	; gate scratch is stable through all future DATA5 copy-window loans.
+	ld	(process_kind),a
+	ld	(irq_saved_sp),de
+	ld	l,#PROC_REGS
+	ld	de,#irq_transition_stack_top-18
+	ld	(irq_common_sp),de
+	ld	bc,#18
+	ldir
+	ld	l,#PROC_ACTUAL
+	ld	de,#kos_gate_image
+	ld	bc,#8
+	ldir
+	; Recover the resident home identity only when all eight entries
+	; agree. An open view or a borrowed DATA page must stay distinct.
+	ld	hl,#kos_gate_image
+	ld	de,#_process_home
+	ld	b,#8
+process_compare:
+	ld	a,(de)
+	cp	(hl)
+	jr	nz,process_overlaid
+	inc	hl
+	inc	de
+	djnz	process_compare
+	ld	hl,#_process_home
+	jr	process_load
+process_overlaid:
+	ld	hl,#kos_gate_image
+process_load:
+	KOS_DAT_LOAD_WORKING
+	jp	irq_resume_context
+process_drain:
+	ld	a,#255
+	ld	(_process_running_pid),a
+	ld	hl,#0
+	ld	(_kos_dat_running),hl
+	ld	(KOS_DAT_CACHED),hl
+	jp	boot_return
+process_continue:
+	xor	a
+	ld	(process_ticks),a
+	jp	irq_resume_context
+
+; Routine: process_probe
+; Purpose: consume a latched timer request at a safe service boundary.
+; Entry: system mapping, gate SP, DI. Exit: unchanged SP, DAT, IFF. Z unless policy ran.
+; Clobbers: caller scratch. No nested scheduler selection during the visit.
+process_probe:
+	ld	a,(_process_due)
+	or	a
+	ret	z
+	xor	a
+	ld	(_process_due),a
+	; All provider and mapper stacks have unwound. The pending request
+	; survives unsafe IRQs until here. An empty sample skips services.
+	call	_process_poll
+	or	a
+	ret	z
+	ld	e,a
+	ld	d,#0
+	ld	a,#0xf9
+	call	_kos_service_invoke
+	ld	a,d
+	or	a
+	jp	nz,__kos_mode_fault
+	inc	a
+	ret
+
+; Routine: _kos_process_load_finish
+; Purpose: abandon the completed load syscall before entering the launcher.
+; Entry: DI, system selected, no outstanding scopes, real operands staged.
+; Exit: no return. The common launcher retires the page-zero loan.
+; Stack: discard the dispatcher return and saved ABI words. An NMI finds
+; common writable stack space on either side of the reset.
+; Mapping: no change before the jump. Clobbers SP only.
+_kos_process_load_finish::
+	ld	sp,#kos_gate_stack_top
+	jp	_kos_process_launch

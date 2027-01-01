@@ -2,6 +2,13 @@
   "schema": "kos-system-1",
   "name": "console-init-fail",
   "drivers": [
+    "sio",
+    "ioc",
+    "hid",
+    "v9958",
+    "timer",
+    "joy",
+    "iocfat",
     "tests/console/manifests/init_fail"
   ],
   "boot": "/system/monitor.exe",
@@ -10,6 +17,7 @@
     "monitor.exe"
   ],
   "cflags": [
-    "-DKOS_SMOKE_HOST_SYNC=1"
+    "-DKOS_SMOKE_HOST_SYNC=1",
+    "-DKOS_SERIAL_STDIO=1"
   ]
 }

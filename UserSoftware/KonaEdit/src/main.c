@@ -1,6 +1,10 @@
 #include "kos.h"
 
 #include "ke_ui.h"
+#include "zones.h"
+
+/** Permanent bounds used before a private terminal call. */
+const uint16_t console_window[2] = {ZONE_EXEC_BASE, ZONE_EXEC_BASE + ZONE_EXEC_SIZE};
 
 int main(int argc, char **argv)
 {

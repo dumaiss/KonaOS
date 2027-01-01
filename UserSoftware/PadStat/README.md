@@ -19,7 +19,7 @@ make
 ```
 
 The Makefile extracts and links against
-`ZephyrOS/build/kos-sdk-0.2.0.tar.gz`. The executable is
+`KonaOS/build/sys/kos-sdk-1.0.1.tar.gz`. The executable is
 `build/user/padstat.exe`.
 
 ## Run
@@ -54,7 +54,7 @@ Fields, in order: devices, mounts, unmounts, last device address and
 VID:PID, last HID address and protocol, keyboard address and speed, then
 each pad's address and report count.
 
-`/m` reads the mouse the way KonaOS will, through `CMD_HID_MOUSE` every
+`/m` uses mouse_read on /dev/input/mouse every
 100 ms. Each read returns and clears the motion, wheel and button presses
 since the one before, so a line appears only when something happened; it
 shows the flags (bit 0 a second HID interface is mounted, bit 1 its reports
@@ -67,8 +67,8 @@ milestones: attach, device descriptor, configuration descriptor,
 enumeration state and failures, last HRSL) and page 4 (the behind-hub
 enumeration entry and endpoint-table use) and page 5 (the HID driver's
 set-config chain: SET_IDLE, SET_PROTOCOL, report descriptor, mount).
-Pages 1-5 exist only in the
-diagnostic firmware (`make IOC_PROFILE=diagnostic`); the normal build
+Pages 1-5 existed only in the
+diagnostic firmware, which was removed on 2027-01-01. Current firmware
 answers them with page 0, and PadStat says so.
 
 Exit status is 0 on success, 1 for a usage error, and 2 when `/dev/ioc`,

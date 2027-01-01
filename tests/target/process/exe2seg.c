@@ -1,7 +1,7 @@
 /* KonaOS EXE v2 DATA-segment outcome program (test only).
  *
  * Run by the process selftest after it has dirtied the
- * auxiliary bank's BSS area.  The program proves the container's segment
+ * auxiliary page0's BSS area.  The program proves the container's segment
  * wiring from inside the child:
  *
  *   - SYS_SEG_INFO(1) reports the declared logical size, the DATA kind
@@ -12,9 +12,9 @@
  *   - SYS_XMEM_WRITE reaches the object and reads back;
  *   - SYS_XMEM_FREE refuses the loader-created segment;
  *   - an id outside the container and a stale report are refused;
- *   - its own primary BSS is zero and its bank was not cleared.
+ *   - its own primary BSS is zero and its page0 was not cleared.
  *
- * The exit status (PASS | bank) is what the selftest asserts.
+ * The exit status (PASS | page0) is what the selftest asserts.
  */
 
 #include "kos.h"
@@ -130,6 +130,6 @@ int main(void)
 	}
 
 	(void)console_write(ok_line, (unsigned int)(sizeof(ok_line) - 1u));
-	exit(KOS_PCST_EXE2_PASS | pinfo.bank);
+	exit(KOS_PCST_EXE2_PASS | pinfo.page0);
 	return 0; /* unreachable */
 }

@@ -1,8 +1,8 @@
-/* KonaOS public fixed-width integer types (native ABI).
+/* KonaOS public fixed-width integer types (ABI).
  *
  * Freestanding: these do not depend on any hosted header.  They are defined
  * in terms of the C types the SDCC Z80 compiler provides.  This is the one
- * definition shared by the kernel, modules and native user programs; the
+ * definition shared by the kernel, modules and user programs; the
  * kernel includes it as "kos/types.h" (see docs/sdk.md).
  */
 

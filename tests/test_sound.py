@@ -4,8 +4,10 @@ The production replay boots the shell with the emulated Afternoon Blend
 card attached, runs the card program `tests/sound/sound.c` and asserts
 both the program's report and the card's exact write log: the init's
 silence, a batched sequence in order, an unknown target and an odd byte
-count writing nothing, a sequence longer than one descriptor landing
-whole, the exclusive hold's reset and refusal, a direct write reaching
+count writing nothing, an unknown target in the first or the last
+chunk of a sequence writing nothing, a sequence longer than one
+descriptor landing whole, the exclusive hold's reset and refusal, a
+direct write reaching
 the port, and the reset a close and an exit without one both perform.
 
 The static half pins the manifest, the system file and the image's place
@@ -16,6 +18,7 @@ import json
 import os
 import sys
 import unittest
+from tests.required import require
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
@@ -24,14 +27,14 @@ from test_hwtest_sim import HwtestReplay  # noqa: E402
 from replay import SHELL_PROMPT  # noqa: E402
 from z80sim import Ctc, IocCommandPeer, SoundPeer  # noqa: E402
 
-SOUND_EXE = os.path.join(ROOT, "build", "user", "sound.exe")
+SOUND_EXE = os.path.join(ROOT, "build", "sys", "user", "sound.exe")
 MANIFEST = os.path.join(ROOT, "drivers", "sound", "sound.json")
 SOUND_IO = os.path.join(ROOT, "drivers", "sound", "sound_io.asm")
 SOUND_PROTO = os.path.join(ROOT, "drivers", "sound", "sound_proto.c")
 SOUND_SDK = os.path.join(ROOT, "user", "sdk", "src", "sound.c")
 PRODUCTION = os.path.join(ROOT, "systems", "production.json")
-DRIVER_PLAN = os.path.join(ROOT, "build", "modules", "drivers.plan.json")
-SOUND_REPORT = os.path.join(ROOT, "build", "modules", "sound.report.json")
+DRIVER_PLAN = os.path.join(ROOT, "build", "placement.json")
+SOUND_REPORT = os.path.join(ROOT, "build", "konaos.checked.json")
 
 # The INFO record: version 1, direct I/O + batched write + DAC, four PSGs
 # at E0h-E3h, the DAC at E4h, 3,579,545 Hz little-endian, 12 zero bytes.
@@ -75,13 +78,9 @@ class TestSoundContract(unittest.TestCase):
         self.assertEqual(manifest["schema"], "kos-driver-1")
         self.assertEqual(manifest["name"], "sound")
         self.assertEqual(manifest["init"], "sound_driver_init")
-        self.assertIn("sound_io.rel", manifest["objects"])
-        self.assertIn("sound_driver.rel", manifest["objects"])
-        self.assertEqual([segment["role"] for segment in manifest["segments"]],
-                         ["hot", "io"])
-        hot, io = manifest["segments"]
-        self.assertEqual(hot["image_areas"], ["_CODE"])
-        self.assertEqual(io["bss_areas"], ["_DRIVER_IO"])
+        placement = json.loads(read(os.path.join(ROOT, "config", "residency.json")))["kernel"]
+        self.assertEqual(placement["driver_objects"]["sound"], ["drv_sound_io", "drv_sound_driver"])
+        self.assertEqual(placement["objects"]["drv_sound_driver"]["data"], ["driver_state"])
         endpoint = manifest["endpoints"][0]
         self.assertEqual((endpoint["class"], endpoint["instance"]), (9, 0))
         self.assertEqual(endpoint["version"], 1)
@@ -105,7 +104,7 @@ class TestSoundContract(unittest.TestCase):
         self.assertIn("KOS_SOUND_PSG2_PORT", source)
         self.assertIn("KOS_SOUND_PSG3_PORT", source)
         self.assertIn("KOS_SOUND_PSG_CLOCK_HZ", source)
-        self.assertIn("KOS_IPC_PAYLOAD_SIZE", source)
+        self.assertIn("sizeof(struct ksound_info)", source)
 
     def test_every_port_access_is_in_the_one_assembly_file(self):
         source = read(SOUND_IO)
@@ -114,7 +113,7 @@ class TestSoundContract(unittest.TestCase):
         self.assertIn("KOS_SOUND_PSG0_PORT", source)
         self.assertIn("KOS_SOUND_DAC_PORT", source)
         self.assertIn("sound_io_write_sequence", source)
-        self.assertIn("sound_io_call_hl", source)
+        self.assertIn("sound_batch", source)
         # The C half never names a port.
         for text in (read(SOUND_PROTO),):
             self.assertNotIn("0xE0", text)
@@ -132,9 +131,9 @@ class TestSoundContract(unittest.TestCase):
         self.assertIn("KOS_SOUND_TARGET_MAX = KOS_SOUND_DAC_PORT - "
                       "KOS_SOUND_PSG0_PORT", source)
 
-    def test_the_sdk_splits_a_long_sequence_at_the_descriptor_limit(self):
+    def test_the_sdk_splits_a_long_sequence_at_the_buffer_limit(self):
         source = read(SOUND_SDK)
-        self.assertIn("KOS_IPC_DESC_MAX / sizeof(struct ksound_write)",
+        self.assertIn("KOS_IPC_BUF_MAX / sizeof(struct ksound_write)",
                       source)
 
     def test_production_loads_it_before_the_filesystem_provider(self):
@@ -144,28 +143,27 @@ class TestSoundContract(unittest.TestCase):
         self.assertLess(system["drivers"].index("sound"),
                         system["drivers"].index("iocfat"))
 
-    def test_the_driver_tier_keeps_its_reserve(self):
-        if not os.path.exists(DRIVER_PLAN):
-            self.skipTest("build/modules/drivers.plan.json missing; run make")
-        plan = json.loads(read(DRIVER_PLAN))["nucleus"]
-        free = (int(plan["driver_hot_capacity_bytes"]) -
-                int(plan["driver_hot_bytes"]))
-        self.assertGreaterEqual(free, 512,
-                                "driver hot tier has only %d bytes free"
-                                % free)
+    def test_sound_uses_checked_small_code_and_primary_state(self):
+        if not os.path.exists(SOUND_REPORT) or not os.path.exists(DRIVER_PLAN):
+            self.fail("build a checked production image")
+        plan = json.loads(read(DRIVER_PLAN))
+        link = json.loads(read(SOUND_REPORT))
+        contributions = [(start, size, zone) for name, (start, size, zone, _role) in
+                         link["areas"].items() if name.startswith(("drv_sound_io:", "drv_sound_driver:"))]
+        self.assertTrue(contributions)
+        self.assertEqual({zone for _start, _size, zone in contributions},
+                         {"driver_small", "driver_state"})
+        for start, size, zone in contributions:
+            low, high = plan["zones"][zone]["range"]
+            self.assertLessEqual(low, start)
+            self.assertLessEqual(start + size, high)
+        # 513 B through IPCS-P0; the channel handler (IPCS-P4: the C body
+        # copies the write pairs in through the request token and
+        # batches them) is 611 B.
+        self.assertLessEqual(sum(size for _start, size, _zone in contributions), 611)
 
-    def test_the_sound_image_fits_its_share(self):
-        if not os.path.exists(SOUND_REPORT):
-            self.skipTest("build/modules/sound.report.json missing; run make")
-        report = json.loads(read(SOUND_REPORT))
-        segments = {segment["role"]: segment for segment in report["segments"]}
-        hot = segments["hot"]["image_size"] + segments["hot"]["bss_size"]
-        io = segments["io"]["image_size"] + segments["io"]["bss_size"]
-        self.assertLessEqual(hot + io, 513,
-                             "sound image hot %d + io %d" % (hot, io))
 
-
-@unittest.skipUnless(os.path.exists(SOUND_EXE), "run make")
+@require(os.path.exists(SOUND_EXE), "run make")
 class TestSoundReplay(HwtestReplay):
     """The production image and the emulated card it drives."""
 
@@ -199,6 +197,8 @@ class TestSoundReplay(HwtestReplay):
         self.assertIn("sound: unknown -2", trace)
         self.assertIn("sound: odd -2", trace)
         self.assertIn("sound: big %d" % BIG_COUNT, trace)
+        self.assertIn("sound: late -2", trace)
+        self.assertIn("sound: early -2", trace)
         self.assertIn("sound: close 0", trace)
         self.assertIn("sound: exclusive ok", trace)
         self.assertIn("sound: busy -4", trace)

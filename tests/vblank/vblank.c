@@ -11,6 +11,8 @@
 
 #include "kos.h"
 #include "kos/event.h"
+#include "kos/gfx.h"
+#include "../../user/sdk/gfx/src/gfx_internal.h"
 
 #define VBLANK_FRAMES 5u
 #define VBLANK_SPIN   60000u
@@ -40,20 +42,21 @@ static void vblank_r1(unsigned char value)
 
 int main(void)
 {
-	unsigned char type = 0u;
 	unsigned int spin = 0u;
 	unsigned int frames;
 	int video;
 	int result;
 
-	video = bind("/dev/video", KOS_BIND_EXCLUSIVE, &type);
+	/* A managed release permits reporting after the exclusive hold. */
+	video = gfx_open();
 	if (video < 0) {
 		printf("vblank: FAIL bind %d\r\n", video);
 		return 1;
 	}
+	video = gfx_state.video_handle;
 	result = notify((unsigned int)video, vblank_handler);
 	if (result < 0) {
-		(void)unbind((unsigned char)video);
+		gfx_close();
 		printf("vblank: FAIL notify %d\r\n", result);
 		return 1;
 	}
@@ -64,7 +67,7 @@ int main(void)
 	vblank_r1(0x40u); /* frame interrupt off */
 	frames = vblank_frames;
 	(void)notify((unsigned int)video, (kos_event_handler_t)0);
-	(void)unbind((unsigned char)video);
+	gfx_close();
 	printf("vblank: %u frames in %u calls\r\n", frames, vblank_calls);
 	if (frames < VBLANK_FRAMES) {
 		printf("vblank: FAIL frames\r\n");

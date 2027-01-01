@@ -1,7 +1,6 @@
-"""Focused KonaCommander TUI/navigation smoke on the accepted KonaOS image."""
+"""Focused KonaCommander TUI replay on the production image."""
 
 import importlib.util
-import json
 import os
 import shutil
 import sys
@@ -15,17 +14,17 @@ OS_ROOT = ROOT.parents[1]
 sys.path.insert(0, str(OS_ROOT / "tests"))
 sys.path.insert(0, str(OS_ROOT / "tools"))
 
-import pack_image  # noqa: E402
-import romfspack  # noqa: E402
-from replay import ConsoleReplay, v9958_screen  # noqa: E402
+from replay import (IMAGE_PATHS, board_replay,  # noqa: E402
+                    process_here, shell_process, v9958_screen)
 from z80sim import Ctc, SerialLink, read_symbols  # noqa: E402
 
 
-BUILD = OS_ROOT / "build"
-IMAGE = BUILD / "konaos.bin"
-MAP = BUILD / "konaos.map"
-STORE = BUILD / "store.json"
-MODULES = BUILD / "modules"
+BOARD = "zephyr80"
+BUILD = OS_ROOT / IMAGE_PATHS["subdir"]
+IMAGE = BUILD / IMAGE_PATHS["image"]
+MAP = BUILD / IMAGE_PATHS["map"]
+STORE = BUILD / IMAGE_PATHS["store"]
+MODULES = BUILD / IMAGE_PATHS["modules"]
 PROGRAM = ROOT / "build/user/kc.exe"
 PROGRAM_MAP = ROOT / "build/user/kc/kc.map"
 
@@ -106,34 +105,6 @@ class HostBridge:
             self.link.send(host.cobs_encode(answer) + b"\0", z.tstates)
 
 
-def splice_store(image, stream):
-    data = bytearray(image)
-    window = pack_image.ROMFS_WINDOW_SIZE
-    for page in range(pack_image.ROMFS_FIRST_PAGE,
-                      pack_image.ROMFS_FIRST_PAGE +
-                      pack_image.ROMFS_PAGE_COUNT):
-        base = page * pack_image.PAGE_SIZE
-        data[base:base + window] = bytes([pack_image.FILL]) * window
-    logical = 0
-    while logical < len(stream):
-        page = pack_image.ROMFS_FIRST_PAGE + logical // window
-        offset = logical % window
-        chunk = min(window - offset, len(stream) - logical)
-        base = page * pack_image.PAGE_SIZE + offset
-        data[base:base + chunk] = stream[logical:logical + chunk]
-        logical += chunk
-    return bytes(data)
-
-
-class CommanderReplay(ConsoleReplay):
-    def __init__(self, image):
-        self.root = str(OS_ROOT)
-        self.subdir = "build"
-        self.image_name = "konaos.bin"
-        self.image = image
-        self.syms = read_symbols(str(MAP))
-
-
 class CommanderTuiSmoke(unittest.TestCase):
     def setUp(self):
         for path in (IMAGE, MAP, STORE, PROGRAM, PROGRAM_MAP):
@@ -145,20 +116,7 @@ class CommanderTuiSmoke(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def make_replay(self, clock=False):
-        manifest = json.loads(STORE.read_text())
-        manifest["files"] = [
-            item for item in manifest["files"]
-            if item["name"].lower() != "kc.exe"
-        ]
-        manifest["files"].append({
-            "name": "kc.exe", "type": "EXE", "path": str(PROGRAM)
-        })
-        manifest_path = self.tmp / "store.json"
-        manifest_path.write_text(json.dumps(manifest))
-        stream, _report = romfspack.pack(
-            str(manifest_path), str(self.tmp / "store.romfs"),
-            objdir=str(MODULES))
-        replay = CommanderReplay(splice_store(IMAGE.read_bytes(), stream))
+        replay = board_replay({"kc.exe": str(PROGRAM)}, str(self.tmp), boot_only=True)
         z = replay.make_cpu()
         if clock:
             Ctc().attach(z)
@@ -166,37 +124,19 @@ class CommanderTuiSmoke(unittest.TestCase):
         z.hid.fs2_add("BETA.TXT", b"beta\n")
         replay.boot_to_shell(z)
         # The program's addresses are fixed, so a stop on one also checks
-        # the bank: the nucleus (7), the drivers (6), bank 0 and the
-        # shell's bank run other code at the same addresses.
-        self.shell_bank = z.bank_of(0x0100)
+        # the process: the OS (the nucleus, the drivers) and the shell run
+        # other code at the same addresses.
+        self.shell = shell_process(replay, z)
         return replay, z
 
-    def in_program(self, z):
-        return z.bank_of(z.pc) not in (0, 6, 7, self.shell_bank)
-
-    @staticmethod
-    def console_dispatch():
-        plan = json.loads((MODULES / "drivers.plan.json").read_text())
-        for driver in plan["drivers"]:
-            if driver["name"].startswith("console"):
-                return driver["endpoints"][0]["dispatch"]
-        raise AssertionError("production plan carries no console driver")
-
-    @staticmethod
-    def write_length(z, dispatch):
-        if z.pc != dispatch or z.bank_of(z.pc) != 6 or z.rd(z.hl) != 0:
-            return None
-        return z.rd16((z.hl + 4) & 0xFFFF)
-
-    @staticmethod
-    def render_length(z, dispatch):
-        if z.pc != dispatch or z.bank_of(z.pc) != 6 or z.rd(z.hl) != 6:
-            return None
-        return z.rd16((z.hl + 4) & 0xFFFF)
+    def in_program(self, replay, z):
+        here = process_here(replay, z)
+        return here is not None and here != self.shell
 
     def press_and_measure(self, replay, z, key):
-        dispatch = self.console_dispatch()
+        render = read_symbols(str(PROGRAM_MAP))["_console_render"]
         getkey = read_symbols(str(PROGRAM_MAP))["_tui_getkey"]
+        write = read_symbols(str(PROGRAM_MAP))["_console_write"]
         writes = []
         renders = []
         command_start = len(z.vdp.commands)
@@ -208,29 +148,33 @@ class CommanderTuiSmoke(unittest.TestCase):
         hits = {"n": 0}
 
         def hook(step):
-            length = self.write_length(z, dispatch)
-            if length is not None:
-                writes.append(length)
-            length = self.render_length(z, dispatch)
-            if length is not None:
-                renders.append(length)
-            if z.pc == getkey and step >= 1 and self.in_program(z):
+            if self.in_program(replay, z):
+                if z.pc == write:
+                    writes.append(z.de)
+                elif z.pc == render:
+                    renders.append(z.de)
+            if z.pc == getkey and step >= 1 and self.in_program(replay, z):
                 if step - 1 > hits["n"]:
                     return True
                 hits["n"] += 1
             return None
 
-        if replay.drive(z, 8_000_000, {dispatch, getkey}, hook) \
+        if replay.drive(z, 8_000_000, {render, write, getkey}, hook) \
                 is not None:
             commands = z.vdp.commands[command_start:]
-            glyphs = sum(
+            # A direct 6x8 G6 glyph writes three bytes on each scanline.
+            writes_to_page = sum(address < 0x10000 for address, _ in
+                                 z.vdp.vram_writes[vram_write_start:])
+            self.assertEqual(writes_to_page % 24, 0)
+            direct = writes_to_page // 24
+            glyphs = direct + sum(
                 1 for command in commands
                 if command.get("code") == 0xD0 and command.get("block")
                 and (command["block"][8] |
                      (command["block"][9] << 8)) == 6
                 and (command["block"][10] |
                      (command["block"][11] << 8)) == 8)
-            cells = sum(
+            cells = direct + sum(
                 (command["block"][8] |
                  (command["block"][9] << 8)) // 6
                 for command in commands
@@ -251,7 +195,7 @@ class CommanderTuiSmoke(unittest.TestCase):
                 "sat_writes": sum(
                     1 for address, _value
                     in z.vdp.vram_writes[vram_write_start:]
-                    if 0xF200 <= address < 0xF208),
+                    if 0x1F200 <= address < 0x1F208),
                 "cycles": z.cycles - cycle_start,
             }
         self.fail("Commander did not return to its input loop")
@@ -263,7 +207,7 @@ class CommanderTuiSmoke(unittest.TestCase):
         entered = {"yes": False}
 
         def hook(_step):
-            if not self.in_program(z):
+            if not self.in_program(replay, z):
                 return None
             if z.pc == ui_run:
                 entered["yes"] = True
@@ -296,32 +240,21 @@ class CommanderTuiSmoke(unittest.TestCase):
         self.assertEqual(move["sat_writes"], 0, move)
         self.assertEqual(focus["sat_writes"], 0, focus)
 
-        # F1, Right twice (View), Down (open), Down (move its selection),
-        # Tab (close and focus left), then quit.  Moving inside an open popup
-        # changes only the old and new 18-cell item rows.
-        menu_focus = self.press_and_measure(replay, z, b"\x1bOP")
-        menu_switch = self.press_and_measure(replay, z, b"\x1b[C")
-        menu_switch_view = self.press_and_measure(replay, z, b"\x1b[C")
-        menu_open = self.press_and_measure(replay, z, b"\x1b[B")
+        # F10, Down opens File, Right and Down go on to View, Down moves,
+        # Escape twice leaves. Moving changes only two lines of the menu.
+        self.press_and_measure(replay, z, b"\x1b[21~")
+        self.press_and_measure(replay, z, b"\x1b[B")
+        self.assertIn("Open", self.screen_text(z)[2])
+        self.press_and_measure(replay, z, b"\x1b[C")
+        self.press_and_measure(replay, z, b"\x1b[B")
+        self.assertIn("View text", self.screen_text(z)[2])
         menu_move = self.press_and_measure(replay, z, b"\x1b[B")
-        menu_close = self.press_and_measure(replay, z, b"\t")
-        if os.environ.get("KC_REPORT_TRAFFIC"):
-            print("Menu focus traffic:", menu_focus)
-            print("Menu switch traffic:", menu_switch)
-            print("Menu View traffic:", menu_switch_view)
-            print("Menu open traffic:", menu_open)
-            print("Menu move traffic:", menu_move)
-            print("Menu close traffic:", menu_close)
         self.assertLessEqual(menu_move["cells"], 36, menu_move)
-        self.assertEqual(len(menu_switch["renders"]), 1, menu_switch)
-        self.assertEqual(menu_switch["inversions"], 2, menu_switch)
-        self.assertEqual(menu_switch["cells"], 0, menu_switch)
-        self.assertEqual(len(menu_switch_view["renders"]), 1,
-                         menu_switch_view)
-        self.assertEqual(menu_switch_view["inversions"], 2,
-                         menu_switch_view)
-        self.assertEqual(menu_switch_view["cells"], 0,
-                         menu_switch_view)
+        z.hid.hid_queue.extend(b"\x1b")
+        replay.drive(z, 2_000_000, set(), lambda _step: None)
+        z.hid.hid_queue.extend(b"\x1b")
+        replay.drive(z, 2_000_000, set(), lambda _step: None)
+        self.assertNotIn("View text", self.screen_text(z)[2])
 
         keys = b"q"
         start = len(z.glyphs)
@@ -453,15 +386,15 @@ class CommanderTuiSmoke(unittest.TestCase):
         text = self.screen_text(z)
         self.assertIn("TEXT viewer", text[24])
         self.assertIn("offset 00000000", text[24])
-        self.assertEqual(text[1].rstrip(), "line00")
+        self.assertEqual(text[2].rstrip(), "line00")
         self.mouse(replay, z, ptr.wheel(40, 12, -1))
         text = self.screen_text(z)
         self.assertNotIn("offset 00000000", text[24])
-        self.assertEqual(text[1].rstrip(), "line22")
+        self.assertEqual(text[2].rstrip(), "line22")
         self.mouse(replay, z, ptr.wheel(40, 12, 1))
         text = self.screen_text(z)
         self.assertIn("offset 00000000", text[24])
-        self.assertEqual(text[1].rstrip(), "line00")
+        self.assertEqual(text[2].rstrip(), "line00")
         self.mouse(replay, z, ptr.right_click(40, 12))
         text = self.screen_text(z)
         self.assertNotIn("viewer", text[24])
@@ -470,11 +403,39 @@ class CommanderTuiSmoke(unittest.TestCase):
         # A click on the Help button shows the help; the button's release
         # does not dismiss it, a later press does.
         self.mouse(replay, z, ptr.click(2, 24))
-        self.assertIn("KonaCommander help", self.screen_text(z)[0])
+        self.assertIn("KonaCommander help", self.screen_text(z)[1])
         self.mouse(replay, z, ptr.click(20, 10))
         text = self.screen_text(z)
-        self.assertNotIn("KonaCommander help", text[0])
+        self.assertNotIn("KonaCommander help", text[1])
         self.assertIn("ALPHA.TXT", text[alpha])
+
+    def test_local_list_view_refresh_across_sessions(self):
+        """Fresh listing after a full viewer buffer, twice on the same boot."""
+        page = b"first line\n" + b"x" * 2037
+        replay, z = self.start_with_host(local_files=(("FULL.TXT", page),))
+        for session in range(2):
+            if session:
+                self.bridge = HostBridge(self.root, z)
+                self.pointer = Pointer()
+                z.hid.hid_queue.extend(b"/system/kc.exe\r")
+                self.wait_for_input_loop(replay, z, self.bridge)
+            ptr = self.pointer
+            row = self.row_of(z, "FULL.TXT", 0)
+            self.mouse(replay, z, ptr.click(5, row) + ptr.click(5, row))
+            text = self.screen_text(z)
+            self.assertIn("TEXT viewer", text[24])
+            self.assertEqual(text[2].rstrip(), "first line")
+            self.mouse(replay, z, ptr.right_click(40, 12))
+            self.assertEqual(self.row_of(z, "FULL.TXT", 0), row)
+            name = "NEW%d.TXT" % session
+            z.hid.fs2_add(name, b"new\n")
+            self.mouse(replay, z, ptr.click(41, 24))
+            for expected in (name, "ALPHA.TXT", "FULL.TXT", "ZDIR"):
+                self.row_of(z, expected, 0)
+            start = len(z.glyphs)
+            z.hid.hid_queue.extend(b"q")
+            replay.run_to_pattern(z, r"/\n?> ", since=start)
+            self.assertEqual(self.pointer_entry(z), POINTER_HIDDEN)
 
     def test_mouse_in_the_menus_and_the_buttons(self):
         replay, z = self.start_with_host()
@@ -483,14 +444,14 @@ class CommanderTuiSmoke(unittest.TestCase):
 
         # A click on a title opens its pop-up, a click on an item runs it
         # (View > View hex), a click outside the pop-up closes it.
-        self.mouse(replay, z, ptr.click(11, 0))
+        self.mouse(replay, z, ptr.click(6, 0))
         text = self.screen_text(z)
         self.assertIn("View text", text[2])
         self.assertIn("View hex", text[3])
-        self.mouse(replay, z, ptr.click(13, 3))
+        self.mouse(replay, z, ptr.click(9, 3))
         text = self.screen_text(z)
         self.assertIn("HEX viewer", text[24])
-        self.assertIn("616C7068610A", text[1].replace(" ", ""))
+        self.assertIn("616C7068610A", text[2].replace(" ", ""))
         self.mouse(replay, z, ptr.right_click(40, 12))
         self.assertNotIn("viewer", self.screen_text(z)[24])
         self.mouse(replay, z, ptr.click(2, 0))
@@ -507,6 +468,10 @@ class CommanderTuiSmoke(unittest.TestCase):
         self.mouse(replay, z, ptr.right_click(40, 12))
         start = len(z.glyphs)
         self.mouse(replay, z, ptr.move(55, 24) + ptr.press(), extra=0)
+        # The panes that lose the focus look like a prompt, too.
+        self.assertIsNotNone(replay.drive(
+            z, 8_000_000, every=0x3FF,
+            tick=lambda _s: self.pointer_entry(z) == POINTER_HIDDEN))
         replay.run_to_pattern(z, r"/\n?> ", since=start)
         self.assertEqual(self.pointer_entry(z), POINTER_HIDDEN)
 

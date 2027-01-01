@@ -15,18 +15,19 @@
  */
 
 #include "kos.h"
+#include "kos/key.h"
 #include "kos/event.h"
 #include "kos/reader.h"
 #include "kos/snd.h"
 #include "kos/timer.h"
 
 static int timer_handle;
-static FILE *file_stream;
+static kos_handle_source_t file_stream;
 static kos_reader_t reader;
-static volatile unsigned char playing;
+extern volatile unsigned char playing;
 static volatile unsigned char aborted;
-static volatile unsigned int base_event_count;
-static volatile unsigned int missed_event_count;
+extern volatile unsigned int base_event_count;
+extern volatile unsigned int missed_event_count;
 
 static unsigned char same(const char *left, const char *right)
 {
@@ -47,14 +48,7 @@ static void usage(void)
 		     "Press any key to stop playback.\r\n");
 }
 
-static void on_timer_event(unsigned int count, unsigned int missed)
-{
-	missed_event_count = (unsigned int)(missed_event_count + missed);
-	if (count != 0u && playing != 0u) {
-		(void)snd_tick((uint16_t)count);
-		base_event_count = (unsigned int)(base_event_count + count);
-	}
-}
+extern void on_timer_event(unsigned int count, unsigned int missed);
 
 static int start_timer(void)
 {
@@ -124,12 +118,13 @@ int main(int argc, char **argv)
 		console_puts("vgmplay: file is too short for a ZVGC header\r\n");
 		return 2;
 	}
-	file_stream = fopen(path, "rb");
-	if (file_stream == (FILE *)0) {
+	result = open(path, KFS_O_READ);
+	if (result < 0) {
 		printf("vgmplay: cannot open stream %s\r\n", path);
 		return 2;
 	}
-	result = kos_reader_from_stdio(&reader, file_stream);
+	file_stream.handle = (unsigned int)result;
+	result = kos_reader_from_handle(&reader, &file_stream);
 	if (result < 0) {
 		printf("vgmplay: cannot size the stream (%d)\r\n", result);
 		rc = 3;
@@ -182,7 +177,6 @@ int main(int argc, char **argv)
 	}
 
 	while (playing != 0u) {
-		char key;
 
 		(void)snd_service();
 		(void)snd_zvg_get_status(&status);
@@ -191,8 +185,7 @@ int main(int argc, char **argv)
 			playing = 0u;
 			break;
 		}
-		if (console_poll() > 0) {
-			(void)console_read(&key, 1u);
+		if (key_poll() != KEY_NONE) {
 			aborted = 1u;
 			playing = 0u;
 		} else {
@@ -207,14 +200,14 @@ cleanup:
 	stop_timer();
 	snd_zvg_close();
 	snd_close();
-	if (file_stream != (FILE *)0) {
-		int close_result = fclose(file_stream);
+	if (file_stream.handle) {
+		int close_result = close(file_stream.handle);
 
 		if (close_result < 0 && rc == 0) {
 			printf("vgmplay: close failed (%d)\r\n", close_result);
 			rc = 3;
 		}
-		file_stream = (FILE *)0;
+		file_stream.handle = 0;
 	}
 
 	if (aborted != 0u) {

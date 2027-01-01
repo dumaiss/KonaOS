@@ -1,51 +1,25 @@
-/* libtui keyboard: the SDK key decoder (kos/key.h) with the TUI's gate
- * and mouse events.
- *
- * The decoding is libkos's key_poll(); TUI_KEY_* are its KEY_* codes.
- * This member adds what the TUI owns:
- *
- * - the gate: the calls answer only between tui_init() and tui_shutdown();
- * - the reset: tui_init() advances a generation counter in the shared TUI
- *   state, and the next key call resets the decoder (so the lifecycle
- *   references neither this member nor the decoder, and a screen-only
- *   program links neither);
- * - the mouse: with the mouse enabled, a poll that finds no key reads the
- *   mouse once through the hook tui_mouse_enable() installs; a read that
- *   made an event returns TUI_KEY_MOUSE, keys already pending first.  A
- *   read costs several milliseconds, so tui_getkey() polls keys on every
- *   idle() wake but reads the mouse on its first poll and then on every
- *   TUI_KEY_MOUSE_WAKES-th wake; tui_pollkey() reads on every call that
- *   found no key.
- */
-
+/** Keyboard decoding belongs to the foreground console session. The TUI
+ * gates access and polls an optional mouse only after an empty key poll. */
 #include "tui_internal.h"
 #include "kos/key.h"
 #include "kos.h"
+#include "kos/below.h"
 
-/* tui_getkey() reads the mouse on one of this many wakes (about 52 Hz). */
-#define TUI_KEY_MOUSE_WAKES 3u
-
-static uint16_t tui_key_generation;
-/* Set by tui_getkey() around a poll that must not read the mouse. */
-static uint8_t tui_key_mouse_idle;
-
-static void tui_key_sync(void)
-{
-	if (tui_key_generation != tui_state.key_generation) {
-		tui_key_generation = tui_state.key_generation;
-		key_reset();
-	}
-}
-
+/** Only a live TUI may stage keys. Never clear the shared decoder on
+ * first use, since it can already own a key or an incomplete sequence. */
 int tui_key_pending(void)
 {
 	if (tui_state.initialized == 0u) {
 		return -KOS_EINVAL;
 	}
-	tui_key_sync();
 	return key_pending();
 }
 
+/**
+ * @brief Return SDK key first, else poll enabled mouse once.
+ * Uninitialized/no key/read error returns NONE; mouse event returns MOUSE. Shared
+ * decoder/hook state is nonreentrant.
+ */
 tui_key_t tui_pollkey(void)
 {
 	tui_key_t key;
@@ -53,9 +27,15 @@ tui_key_t tui_pollkey(void)
 	if (tui_state.initialized == 0u) {
 		return TUI_KEY_NONE;
 	}
-	tui_key_sync();
 	key = key_poll();
-	if (key == TUI_KEY_NONE && tui_key_mouse_idle == 0u &&
+	if (key == TUI_KEY_NONE && con_below &&
+	    KOS_SCREEN->event == KOS_APP_COMMAND) {
+		tui_state.chosen = KOS_SCREEN->col |
+				   (uint16_t)KOS_SCREEN->row << 8;
+		KOS_SCREEN->event = 0u;
+		return TUI_KEY_BAR;
+	}
+	if (key == TUI_KEY_NONE &&
 	    tui_mouse_hook != (const struct tui_mouse_hook *)0 &&
 	    tui_mouse_hook->poll() > 0) {
 		return TUI_KEY_MOUSE;
@@ -63,26 +43,24 @@ tui_key_t tui_pollkey(void)
 	return key;
 }
 
+/** The locked wait never consumes a device sample. Poll again on any
+ * wake, including timer delivery and the periodic mouse retry. Below the
+ * bar the mouse belongs to the desktop, whose events are no device: one
+ * that comes before the wait is seen, one that comes later ends it. */
 tui_key_t tui_getkey(void)
 {
 	tui_key_t key;
-	uint8_t wake = 0u;
+	if (!tui_state.initialized) return TUI_KEY_NONE;
+	while ((key = tui_pollkey()) == TUI_KEY_NONE) {
+		if (con_below) {
+			struct kos_wait_token token;
 
-	if (tui_state.initialized == 0u) {
-		return TUI_KEY_NONE;
-	}
-	for (;;) {
-		/* Only the first poll and every TUI_KEY_MOUSE_WAKES-th wake
-		 * after it may read the mouse. */
-		tui_key_mouse_idle = (uint8_t)(wake != 0u);
-		key = tui_pollkey();
-		tui_key_mouse_idle = 0u;
-		if (key != TUI_KEY_NONE) {
-			return key;
+			if (kos_observe_keys(&token) < 0) return TUI_KEY_NONE;
+			if (KOS_SCREEN->event == 0u &&
+			    kos_wait_keys(&token, 0u) < 0) return TUI_KEY_NONE;
+			continue;
 		}
-		idle();
-		if (++wake >= TUI_KEY_MOUSE_WAKES) {
-			wake = 0u;
-		}
+		if (kos_input_wait(0, tui_mouse_hook != 0) < 0) return TUI_KEY_NONE;
 	}
+	return key;
 }

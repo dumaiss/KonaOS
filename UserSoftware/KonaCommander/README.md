@@ -20,7 +20,7 @@ make
 ```
 
 The Makefile hashes and unpacks the current SDK at
-`../../build/kos-sdk-0.2.0.tar.gz`. The target is:
+`../../build/sys/kos-sdk-1.0.1.tar.gz`. The target is:
 
 ```text
 build/user/kc.exe
@@ -38,8 +38,16 @@ The host opens the port with RTS/CTS flow control and sends each response
 at full speed.  `kc` holds SIO0/B for its whole session and moves the bytes
 itself (`kos/serial.h`): it raises RTS only from the end of a request until
 its response's last byte and drops it around every file, display or other
-slow operation, so the PC holds its output while the Z80 is busy and the
-SIO's three-byte receive FIFO never overruns.  For an adapter without
+slow operation, so the PC holds its output while the Z80 is busy.
+
+At 115200 8N1 the three-byte FIFO gives the receiver 2,604 CPU clocks
+from the completion of the oldest unread byte until a fourth byte arrives.
+That budget includes the timer interrupt, any remaining poll and the
+data-port read. Run from the local shell with only the system tick active.
+The receive timing does not cover a launcher that leaves event timers,
+frame interrupts or real-time audio running.
+
+For an adapter without
 RTS/CTS, `--pace-ms N` turns flow control off and sends one byte every N ms
 instead (4 ms is safe).  Use `--trace` when diagnosing a link.  A successful
 connection prints `KCP1 RX HELLO` followed by `KCP1 TX HELLO`.
@@ -58,10 +66,9 @@ pane remains usable while the PC pane is empty; start the server/connect the
 cable and press `r` to connect.  A failed reconnect leaves the UI
 running.
 
-Navigation follows one focus model. F1 focuses the menu bar; Left/Right chooses
-File, Edit, View, or Help, Down/Enter opens the selected menu, and Escape
-returns to the previous control. Tab cycles through the menu, both file panes,
-and the Help, View, Hex, Copy, Refresh, and Quit buttons. Only the focused
+F10 opens the menus. On the desktop they are in its menu bar, and the program
+fills the screen below it; elsewhere it draws them itself in the first row.
+Tab cycles through both file panes and the Help, View, Hex, Copy, Refresh, and Quit buttons. Only the focused
 control is highlighted; a button is never lit merely because it is available.
 The reversed `L` or `R` path prefix identifies the focused pane, while each
 pane keeps a plain `>` beside its selected entry.
@@ -69,7 +76,7 @@ pane keeps a plain `>` beside its selected entry.
 Within a focused pane, arrows move, PageUp/PageDown change directory pages,
 Enter descends or opens a file, and Backspace goes to the parent. F3 or `v`
 views, F4 or `x` selects hex viewing, F5 copies to the opposite pane, `r`
-refreshes or reconnects, `h` shows help, and F10 or `q` exits. Escape returns
+refreshes or reconnects, F1 or `h` shows help, and `q` or Ctrl+Q exits. Escape returns
 from the viewer. Copy uses a TUI confirmation dialog because an existing
 destination file will be replaced.
 
@@ -104,14 +111,20 @@ without first clearing it, so the TUI flush transmits only cells whose final
 value or focus style changed. Directory changes and returning from the viewer
 may change the whole screen; ordinary selection and focus traversal do not.
 
+The local directory reader and the viewer and copy commands share one
+2,048-byte scratch buffer. The reader copies up to 20 entries into the
+panel before returning. The viewer is modal, and each copy finishes
+using the buffer before the destination panel refreshes. Panel selections
+and names stay in the panels throughout.
+
 ## Hardware smoke test
 
 1. Start the host service with a root containing subdirectories, a text file,
    a binary file, and a file larger than 64 KiB.
 2. Connect the PC adapter to the SIO0/B serial channel at 115200 8N1.
 3. Run `kc`; confirm the left pane lists KonaOS `/fs`, the right pane
-   lists the PC's virtual `/`, and no host absolute path is shown. Press F1,
-   navigate all four menus with Left/Right, and open each with Enter.
+   lists the PC's virtual `/`, and no host absolute path is shown. Press F10,
+   navigate all three menus with Left/Right, and open each with Enter.
 4. Press Tab repeatedly through both panes and every bottom-row button.
    Confirm exactly the focused control is highlighted and Enter activates each
    button.

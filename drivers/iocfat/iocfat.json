@@ -1,42 +1,16 @@
 {
   "schema": "kos-driver-1",
   "name": "iocfat",
-  "objects": [
-    "iocfat.rel",
-    "iocfat_cache.rel",
-    "iocfat_memo.rel",
-    "iocfat_cfile.rel",
-    "iocfat_trunc.rel",
-    "sdcc_indirect_calls.rel"
-  ],
   "init": "iocfat_init",
-  "segments": [
-    {
-      "role": "hot",
-      "image_areas": [
-        "_CODE"
-      ]
-    },
-    {
-      "role": "io",
-      "bss_areas": [
-        "_DRIVER_IO"
-      ]
-    },
-    {
-      "role": "bulk",
-      "bss_areas": [
-        "_FSCACHE"
-      ]
-    }
-  ],
   "endpoints": [
     {
       "class": 7,
       "instance": 0,
       "version": 1,
       "dispatch": "iocfat_dispatch",
-      "flags": 0
+      "flags": 0,
+      "release": true,
+      "abi": "c"
     }
   ],
   "publishes": [

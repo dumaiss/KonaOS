@@ -44,7 +44,6 @@
 		       KCONSOLE_RENDER_STATE_SIZE)
 
 static struct mouse pointer;
-static int video;
 static uint8_t stream[RENDER_LENGTH];
 
 /* The replay's checkpoints: it stops at stage_mark's entry and reads
@@ -86,11 +85,7 @@ static int open_pointer(void)
 {
 	int handle;
 
-	video = pointer_open();
-	if (video < 0) {
-		printf("mouse: pointer open failed %d\r\n", video);
-		return video;
-	}
+	if (console_start() < 0) return -KOS_EIO;
 	handle = mouse_open();
 	if (handle < 0) {
 		printf("mouse: open failed %d\r\n", handle);
@@ -135,21 +130,6 @@ static void build_render(char fill)
 	*at = 1u;
 }
 
-static int video_reset(void)
-{
-	struct kos_ipc_request req;
-
-	req.frame.op = KVIDEO_OP_RESET;
-	req.frame.flags = 0u;
-	req.frame.desc = KOS_IPC_DESC_NONE;
-	req.frame.arg0 = 0u;
-	req.frame.arg1 = 0u;
-	req.buffer = (void *)0;
-	req.length = 0u;
-	req.direction = KOS_IPC_DESC_IN;
-	return call((unsigned char)video, &req);
-}
-
 /* The pointer checks after the reads; the pointer starts where the
  * last read left it. */
 static void pointer_stage(void)
@@ -166,17 +146,17 @@ static void pointer_stage(void)
 
 	mark(1);
 	for (y = 0; y < POINTER_HEIGHT; ++y) {
-		if (pointer_move(video, y * 2, y) != 0) {
+		if (console_pointer(y * 2, y) != 0) {
 			++failures;
 		}
 	}
 	mark(2);
 	printf("mouse: pointer sweep %u\r\n", failures);
-	a = pointer_move(video, POINTER_WIDTH, 0);
-	b = pointer_move(video, 0, POINTER_HEIGHT);
-	c = pointer_move(video, -1, 0);
+	a = console_pointer(POINTER_WIDTH, 0);
+	b = console_pointer(0, POINTER_HEIGHT);
+	c = console_pointer(0, -1);
 	printf("mouse: pointer range %d %d %d\r\n", a, b, c);
-	(void)pointer_move(video, 100, 50);
+	(void)console_pointer(100, 50);
 	mark(3);
 	console_puts("\033[?25l");
 	mark(4);
@@ -188,17 +168,17 @@ static void pointer_stage(void)
 	build_render('#');
 	a = console_render(stream, RENDER_LENGTH);
 	mark(6);
-	b = pointer_hide(video);
+	b = console_pointer(-1, 0);
 	mark(7);
 	build_render('.');
 	c = console_render(stream, RENDER_LENGTH);
 	mark(8);
 	printf("mouse: pointer render %d hide %d render %d\r\n", a, b, c);
 
-	(void)pointer_move(video, 30, 40);
+	(void)console_pointer(30, 40);
 	held = bind("/dev/video", KOS_BIND_EXCLUSIVE, &type);
 	mark(9);
-	busy = pointer_move(video, 60, 60);
+	busy = console_pointer(60, 60);
 	mark(10);
 	if (held >= 0) {
 		(void)unbind((unsigned char)held);
@@ -206,11 +186,11 @@ static void pointer_stage(void)
 	mark(11);
 	printf("mouse: pointer held %d busy %d\r\n", held >= 0 ? 0 : held,
 	       busy);
-	(void)pointer_move(video, 30, 40);
+	(void)console_pointer(30, 40);
 	mark(12);
-	a = video_reset();
+	a = console_pointer(-1, 0);
 	mark(13);
-	printf("mouse: pointer reset %d\r\n", a);
+	printf("mouse: pointer hidden %d\r\n", a);
 }
 
 /* `mouse stage`: the scripted reads, one line each, then the pointer. */
@@ -240,7 +220,7 @@ static int mouse_stage(void)
 			printf("mouse: read %u failed %d\r\n", read, result);
 			return 1;
 		}
-		moved = pointer_move(video, pointer.x, pointer.y);
+		moved = console_pointer(pointer.x, pointer.y);
 		if (moved != 0) {
 			printf("mouse: pointer %u failed %d\r\n", read, moved);
 			return 1;
@@ -267,16 +247,16 @@ static int mouse_watch(void)
 		return 1;
 	}
 	console_puts("mouse: move and click; any key ends\r\n");
-	(void)pointer_move(video, pointer.x, pointer.y);
+	(void)console_pointer(pointer.x, pointer.y);
 	for (;;) {
 		result = mouse_track(&pointer);
 		if (result < 0) {
 			printf("mouse: read failed %d\r\n", result);
-			(void)pointer_hide(video);
+			(void)console_pointer(-1, 0);
 			return 1;
 		}
 		if (result != 0) {
-			(void)pointer_move(video, pointer.x, pointer.y);
+			(void)console_pointer(pointer.x, pointer.y);
 			if (pointer.present != present) {
 				present = pointer.present;
 				printf("mouse: present %u\r\n",
@@ -290,7 +270,7 @@ static int mouse_watch(void)
 			}
 		}
 		if (console_read(&key, 1u) > 0) {
-			(void)pointer_hide(video);
+			(void)console_pointer(-1, 0);
 			return 0;
 		}
 	}

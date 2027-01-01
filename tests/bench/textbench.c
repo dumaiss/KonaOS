@@ -23,7 +23,7 @@
  *
  * The direct rows own the text model (CR, LF, wrap at 85, circular
  * R#23 scrolling with the exposed-row HMMV) and live in textbench.asm.
- * They bind `/dev/video` exclusively around the measured render and
+ * They acquire the V9958 through gfx_open before terminal output and
  * release it before the row line prints; on a console without a video
  * driver they print `SKIP no video`.  The expand table and the
  * pre-coloured font are built at run time, outside the measured batch.
@@ -36,6 +36,7 @@
 
 #include "kos.h"
 #include "kos/timer.h"
+#include "kos/gfx.h"
 
 /* The pinned CP850 6x8 font (textbench_render.asm includes the asset):
  * 8 bytes per glyph, bits 7..2 of a row byte are the six pixels. */
@@ -403,23 +404,25 @@ static void run_console_render(void)
 	batch_end(WRITE_CALLS);
 }
 
+/* A direct measurement must run before this process starts a terminal. */
 static int hold_video(void)
 {
-	unsigned char type = 0u;
+	int rc = gfx_open();
 
-	return bind("/dev/video", KOS_BIND_EXCLUSIVE, &type);
+	if (rc < 0) return rc;
+	rc = gfx_set_mode(GFX_MODE_512x212_16);
+	if (rc < 0) gfx_close();
+	return rc;
 }
 
 /* One direct row's render, still held on return (the replay snapshots
  * the clean screen during the wait that follows): bind, tables, clear
- * and the measured renderer.  Returns the handle, or the negated error
- * (already reported as SKIP). */
+ * and the measured renderer. Return zero or the admission error. */
 static int run_direct_render(const char *name, void (*renderer)(void))
 {
 	int video = hold_video();
 
 	if (video < 0) {
-		row_skip_video(name, video);
 		return video;
 	}
 	build_expand_table();
@@ -463,37 +466,53 @@ static int run_one_row(const char *name)
 		}
 		idle();
 	}
-	if (video >= 0) {
-		(void)unbind((unsigned char)video);
+	if (video >= 0) gfx_close();
+	printf("textbench: begin\r\n");
+	if (video < 0 && strcmp(name, "txt.console") != 0) {
+		row_skip_video(name, video);
+		return 1;
 	}
 	row_report();
 	return 0;
 }
 
+/* Keep results, never the video hold, across the first terminal write.
+ * The transcript keeps the console row first. */
 static void run_all_rows(void)
 {
-	int video;
+	static const char *const names[] = {
+		"txt.glyph1", "txt.glyph6", "txt.run1", "txt.run6"
+	};
+	static void (*const draw[])(void) = {
+		textbench_render_glyph1, textbench_render_glyph6,
+		textbench_render_run1, textbench_render_run6
+	};
+	static struct sample {
+		int rc;
+		unsigned long total, min, max;
+	} results[4];
+	unsigned int i;
 
+	for (i = 0; i < 4; ++i) {
+		results[i].rc = run_direct_render(names[i], draw[i]);
+		if (results[i].rc < 0) continue;
+		gfx_close();
+		results[i].total = row_total;
+		results[i].min = row_min;
+		results[i].max = row_max;
+	}
+	printf("textbench: begin\r\n");
 	run_console_render();
 	row_report();
-	video = run_direct_render("txt.glyph1", textbench_render_glyph1);
-	if (video >= 0) {
-		(void)unbind((unsigned char)video);
-		row_report();
-	}
-	video = run_direct_render("txt.glyph6", textbench_render_glyph6);
-	if (video >= 0) {
-		(void)unbind((unsigned char)video);
-		row_report();
-	}
-	video = run_direct_render("txt.run1", textbench_render_run1);
-	if (video >= 0) {
-		(void)unbind((unsigned char)video);
-		row_report();
-	}
-	video = run_direct_render("txt.run6", textbench_render_run6);
-	if (video >= 0) {
-		(void)unbind((unsigned char)video);
+	for (i = 0; i < 4; ++i) {
+		if (results[i].rc < 0) {
+			row_skip_video(names[i], results[i].rc);
+			continue;
+		}
+		row_begin(names[i], TEXT_CHARS, TEXT_CHARS);
+		row_total = results[i].total;
+		row_min = results[i].min;
+		row_max = results[i].max;
 		row_report();
 	}
 }
@@ -513,8 +532,6 @@ int main(int argc, char **argv)
 		printf("textbench: SKIP clock frozen\r\n");
 		return 1;
 	}
-
-	printf("textbench: begin\r\n");
 
 	if (argc == 1) {
 		result = run_one_row(argv[0]);

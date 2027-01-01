@@ -1,4 +1,7 @@
 #include "kos.h"
+#include "zones.h"
+
+const uint16_t console_window[2] = {ZONE_EXEC_BASE, ZONE_EXEC_BASE + ZONE_EXEC_SIZE};
 
 #include "kc_remote.h"
 #include "kc_serial.h"

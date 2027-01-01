@@ -1,0 +1,27 @@
+{
+  "cases": [
+    "boot-establishment",
+    "working-gate",
+    "bootstrap",
+    "ready-refusal",
+    "code-data-nesting",
+    "manager-evicted",
+    "object-replacement",
+    "copy-restoration",
+    "irq-forced",
+    "nmi-unmapped",
+    "working-public-view",
+    "production-pre-service",
+    "manager-gate-stack",
+    "equivalent-code",
+    "negative-linked-layout",
+    "pre-service-binding-refusal",
+    "pre-service-map-refusal",
+    "reset-to-pre-service",
+    "diagnostic-and-rt",
+    "nucleus-service-routes",
+    "ipc-ingress-capture",
+    "romfs-exe-launch",
+    "production-link-refusals"
+  ]
+}

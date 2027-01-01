@@ -88,7 +88,7 @@ int ke_history_init(struct ke_history *history)
 	history->clipboard_length = 0ul;
 	for (i = 0u; i < 2u; ++i) {
 		handle = ke_xmem_alloc(KE_CLIPBOARD_OBJECT_SIZE,
-				       KE_XMEM_MAPPABLE);
+				       KE_XMEM_NONE);
 		if (handle < 0) goto fail;
 		history->clipboard_handle[i] = (uint16_t)handle;
 	}
@@ -369,6 +369,53 @@ int ke_history_edit_grouped(struct ke_history *history, struct ke_store *store,
 	return result;
 }
 
+/* Give a copied text to the other programs. One that is too long for them
+ * empties the shared text, so that a later paste here takes our own. */
+static void share(struct ke_history *history)
+{
+	uint16_t length = history->clipboard_length > KE_SHARED_MOST ? 0u :
+			  (uint16_t)history->clipboard_length;
+	uint16_t done = 0u;
+
+	do {
+		uint16_t chunk = (uint16_t)(length - done) > KE_TRANSFER_SIZE ?
+				 KE_TRANSFER_SIZE : (uint16_t)(length - done);
+		if (area_read(history->clipboard_handle, KE_CLIPBOARD_OBJECT_SHIFT,
+			      done, transfer, chunk) != KE_HISTORY_OK ||
+		    ke_shared_write(done, transfer, chunk) < 0) return;
+		done = (uint16_t)(done + chunk);
+	} while (done < length);
+}
+
+void ke_history_fetch(struct ke_history *history)
+{
+	uint16_t from = 0u, to = 0u;
+	uint8_t previous = 0u;
+	int got;
+
+	if (ke_shared_length() <= 0) return;
+	while ((got = ke_shared_read(from, transfer, KE_TRANSFER_SIZE)) > 0) {
+		uint16_t i, kept = 0u;
+
+		from = (uint16_t)(from + got);
+		/* As in a file: every line ends with LF, and neither NUL nor
+		 * the CP/M end mark gets into a document. */
+		for (i = 0u; i < (uint16_t)got; ++i) {
+			uint8_t byte = transfer[i];
+
+			if (byte == 13u) transfer[kept++] = 10u;
+			else if (byte != 0u && byte != 0x1Au &&
+				 !(byte == 10u && previous == 13u))
+				transfer[kept++] = byte;
+			previous = byte;
+		}
+		if (area_write(history->clipboard_handle, KE_CLIPBOARD_OBJECT_SHIFT,
+			       to, transfer, kept) != KE_HISTORY_OK) break;
+		to = (uint16_t)(to + kept);
+	}
+	history->clipboard_length = to;
+}
+
 int ke_history_copy(struct ke_history *history, struct ke_store *store,
 		    ke_pos_t position, ke_pos_t length)
 {
@@ -376,6 +423,7 @@ int ke_history_copy(struct ke_history *history, struct ke_store *store,
 	history->group = 0u;
 	if (flush_typing(history) != KE_HISTORY_OK) return KE_HISTORY_ERROR;
 
+	if (length == 0ul) return KE_HISTORY_EMPTY;
 	if (length > KE_CLIPBOARD_CAPACITY || position > ke_store_length(store) ||
 	    length > ke_store_length(store) - position) return KE_HISTORY_ERROR;
 	while (done < length) {
@@ -389,6 +437,7 @@ int ke_history_copy(struct ke_history *history, struct ke_store *store,
 		done += chunk;
 	}
 	history->clipboard_length = length;
+	share(history);
 	return KE_HISTORY_OK;
 }
 
@@ -412,6 +461,8 @@ int ke_history_paste(struct ke_history *history, struct ke_store *store,
 	if (flush_typing(history) != KE_HISTORY_OK) return KE_HISTORY_ERROR;
 
 	if (history->clipboard_length == 0ul) return KE_HISTORY_EMPTY;
+	if (position > ke_store_length(store) || history->clipboard_length >
+	    KE_DOCUMENT_CAPACITY - ke_store_length(store)) return KE_HISTORY_ERROR;
 	result = make_room(history, history->clipboard_length);
 	if (result != KE_HISTORY_OK) return result;
 	change = &history->changes[history->count];

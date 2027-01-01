@@ -13,7 +13,7 @@ test_header_layout_and_constants (test_kimg.KimgHostTests.test_header_layout_and
 test_default_output_matches_prechange (test_kimg.KimgQualityTests.test_default_output_matches_prechange) ... ok
 test_optimized_rgb_rounding_and_cli (test_kimg.KimgQualityTests.test_optimized_rgb_rounding_and_cli) ... ok
 test_representative_fixture_comparison (test_kimg.KimgQualityTests.test_representative_fixture_comparison) ... ok
-test_resampling_every_mode_and_native_size_bypass (test_kimg.KimgQualityTests.test_resampling_every_mode_and_native_size_bypass) ... ok
+test_resampling_every_mode_and_size_bypass (test_kimg.KimgQualityTests.test_resampling_every_mode_and_size_bypass) ... ok
 test_sharpen_after_resize_with_configured_values (test_kimg.KimgQualityTests.test_sharpen_after_resize_with_configured_values) ... ok
 test_pack_info_and_help_without_pillow (test_kimg.KimgRawTests.test_pack_info_and_help_without_pillow) ... ok
 test_pack_is_lossless_in_every_mode (test_kimg.KimgRawTests.test_pack_is_lossless_in_every_mode) ... ok

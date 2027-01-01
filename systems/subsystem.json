@@ -2,8 +2,7 @@
   "schema": "kos-system-1",
   "name": "subsystem",
   "drivers": [
-    "sio",
-    "console-serial"
+    "sio"
   ],
   "boot": "/system/monitor.exe",
   "after_exit": "monitor",
@@ -12,6 +11,7 @@
     "monitor.exe"
   ],
   "cflags": [
-    "-DKOS_SUBSYS_SELFTEST=1"
+    "-DKOS_SUBSYS_SELFTEST=1",
+    "-DKOS_SERIAL_STDIO=1"
   ]
 }

@@ -167,6 +167,23 @@ class Clip(widgets.Widgets):
         self.keys(COPY)
         self.assertEqual([w for w in self.log(p) if w[0] == MENU], [(MENU, 1, 3)])
 
+    def test_shortcuts(self):
+        """In a later menu, behind rules, and not in a gray line."""
+        p = self.begin()
+        self.assertEqual(self.do(p, "c", 1, 60, 30, 240, 80), OK)
+        self.do(p, "s", 1)
+        block = (b"\2File\0\4" + self.item(3, b"None") + b"\0\0" + self.item(4, b"Gray", flags=1, key=11) +
+                 self.item(5, b"Find", key=6) + b"Edit\0\3\0\0" + self.item(0x107, b"Same", key=11) +
+                 self.item(8, b"Help", key=289))
+        self.assertEqual(self.raw(p, 0x28, 1, 0xe0, len(block), data=block)[0], OK)
+        self.run_ms(100)
+        self.log(p)
+        for key, command in ((b"\6", 5), (b"\x0b", 0x107), (b"\x1bOP", 8)):
+            self.keys(key)
+            self.assertEqual(self.log(p), [(MENU, 1, command)])
+        self.keys(b"k")
+        self.assertEqual([w[0] for w in self.log(p)], [widgets.KEY])
+
     # --- programs
     def test_programs(self):
         p, q = self.begin(), self.begin()

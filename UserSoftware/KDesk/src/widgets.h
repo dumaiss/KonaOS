@@ -34,6 +34,9 @@ void draw_across(void);
 void draw_matrix(void);
 void grid_row(uint16_t row, uint8_t from);
 void grid_cursor(void);
+/** Bytes of the row that are not white on the display, the cursor included, or zero
+ * if that is not known. An empty one has 1. */
+extern uint8_t row_used;
 uint8_t cursor_shows(void);
 void image_rows(void);
 /** Measures of a matrix. */

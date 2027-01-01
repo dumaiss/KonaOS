@@ -127,7 +127,8 @@ void list_forget(uint8_t i, uint8_t n, uint16_t from)
     ls->asked_rows=0;
     forget(from,w->pos+ls->rows);
     window[i].want_rows=1;
-    show_rows(0,lp.rows,0);
+    from-=w->pos;
+    if (from<lp.rows) show_rows(from,lp.rows,0);
     show(PART_BAR);
     page_unmap();
 }
@@ -198,6 +199,10 @@ uint8_t list_rows(uint8_t i, uint8_t n, uint16_t first, uint8_t rows, uint16_t l
             while (d<m && d<*to && to[d+1]==p[d+1]) ++d;
             if (d==m && m==*to) continue;
         }
+        if (what->kind==KV_GRID) {
+            row_used=*to==MISSING ? 0 : *to|1;
+            if (first+k==what->text && row_used && row_used<((uint8_t)what->state+1)<<1) row_used=((uint8_t)what->state+1)<<1;
+        }
         *to=m;
         memcpy(to+1,p+1,m);
         if (what->kind==KV_IMAGE) {
@@ -205,6 +210,7 @@ uint8_t list_rows(uint8_t i, uint8_t n, uint16_t first, uint8_t rows, uint16_t l
             if (from==NONE) from=end_row;
             ++end_row;
         } else show_row(first+k,what->kind==KV_GRID ? d & ~1 : d);
+        row_used=0;
     }
     if (from!=NONE) show_rows(from,end_row,0);
     /* Phase 3. */
@@ -260,15 +266,6 @@ void list_asked(void)
     LIST(need_list)->asked=need_first;
     LIST(need_list)->asked_rows=need_rows;
     page_unmap();
-}
-
-uint8_t list_waits(uint8_t i)
-{
-    uint8_t n=window[i].focus,waits=0;
-    if (n==NONE || !window[i].records || !aim_list(i,n)) return 0;
-    if (what->kind==KV_LIST) waits=window[i].want_rows || ls->asked_rows ? 2 : 1;
-    page_unmap();
-    return waits;
 }
 
 /* --- Under the pointer ----------------------------------------------------- */

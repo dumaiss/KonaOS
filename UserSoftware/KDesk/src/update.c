@@ -30,7 +30,7 @@ static void store(uint8_t i, uint8_t n, const struct kv_widget *w)
  */
 uint8_t check_update(uint8_t i, const struct kv_packet *p)
 {
-    struct kv_widget w;
+    struct kv_widget w,before;
     uint8_t what=p->data.b[3],flags=p->data.b[10],n,was;
     uint16_t state=p->data.w[2],count=p->data.w[3],old;
     /* Phase 1. */
@@ -46,6 +46,7 @@ uint8_t check_update(uint8_t i, const struct kv_packet *p)
                ((what & KV_COUNT) && w.kind!=KV_PANEL && w.kind!=KV_SCROLLBAR)) return KV_BAD;
     if ((what & KV_FLAGS) && (flags & KV_FOCUSED) && !USED(w.kind)) return KV_BAD;
     result_value=0;
+    before=w;
     was=w.flags;
     old=w.count;
     /* Phase 2. The frame of a list decides how many rows it has. */
@@ -61,6 +62,8 @@ uint8_t check_update(uint8_t i, const struct kv_packet *p)
         }
         if (what & KV_POS) w.pos=p->data.w[4];
         correct(&w);
+        /* Nothing to draw again. */
+        if (!(what & KV_FLAGS) && !memcmp(&w,&before,sizeof w)) return KV_OK;
     }
     store(i,n,&w);
     if (w.kind==KV_INPUT && !page_map(i)) {
@@ -96,6 +99,10 @@ uint8_t check_text(uint8_t i, uint8_t id, uint16_t length)
     result_value=0;
     if (page_map(i)) return KV_NO_ROOM;
     to=(char *)(records+window[i].records)+w.text;
+    if (strlen(to)==length && !memcmp(to,block,length)) {
+        page_unmap();
+        return KV_OK;
+    }
     memcpy(to,block,length);
     to[length]=0;
     if (w.kind==KV_INPUT) {

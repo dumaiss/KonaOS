@@ -568,7 +568,8 @@ class TestSdkBoundary(unittest.TestCase):
         # (`tests/test_desktop_link.py`), `zmail` the pair that wakes each
         # other through notifications; `wild` runs into a closed zone;
         # `kflash` and `kboot` start another KonaOS (`tests/test_update.py`), `kset` shows
-        # the settings (`tests/test_setting.py`).
+        # the settings (`tests/test_setting.py`); `rs232`
+        # belongs to the example driver of the alteration guide.
         self.assertEqual(sorted(set(name for name, _d, _s, _o in programs)),
                          ["beat", "devtest", "drv", "events",
                           "exe2big", "exe2probe", "exe2seg", "exetest",
@@ -581,7 +582,7 @@ class TestSdkBoundary(unittest.TestCase):
                           "kresload", "kresread", "krestest", "kset", "monitor",
                           "mouse", "ns",
                           "nschild", "perf_printf", "perf_probe", "persona", "readermap", "readertest",
-                          "readphase", "rt", "serial",
+                          "readphase", "rs232", "rt", "serial",
                           "shell", "sndmanual", "sndmatrix", "sndparse", "sndpcm",
                           "sndprobe", "sndstress", "sndtest", "sound", "spin",
                           "textbench", "timer",

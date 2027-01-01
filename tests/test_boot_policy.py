@@ -100,7 +100,9 @@ class TestSystemFiles(unittest.TestCase):
     def test_every_acceptance_image_ends_at_the_monitor(self):
         systems = system_files()
         for name, document in systems.items():
-            if name in SHELL_BOOT_SYSTEMS or name == "production":
+            # rs232 is the production system with one more driver, the
+            # example of the alteration guide.
+            if name in SHELL_BOOT_SYSTEMS or name in ("production", "rs232"):
                 continue
             self.assertEqual(document["after_exit"], "monitor", name)
             self.assertIn(systemgen.MONITOR_NAME, document["store"], name)

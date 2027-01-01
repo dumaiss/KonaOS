@@ -55,6 +55,23 @@ int kv_text(uint16_t window, uint8_t id, const char *text)
 	return kv_command(&packet, KV_SET_TEXT, 8, window);
 }
 
+int kv_line(uint16_t window, uint8_t id, uint8_t room, uint16_t column, uint16_t line,
+	    const void *row)
+{
+	struct kv_packet packet;
+	uint16_t length = ((uint16_t)*(const uint8_t *)row << 1) + 1u;
+	int rc = kv_put(row, length);
+
+	if (rc) return rc;
+	packet.data.b[2] = id;
+	packet.data.b[3] = room;
+	packet.data.w[2] = column;
+	packet.data.w[3] = line;
+	packet.data.w[4] = length;
+	packet.data.b[10] = kv.keys;
+	return kv_command(&packet, KV_EDIT_LINE, 11, window);
+}
+
 int kv_rows(uint16_t window, uint8_t id, uint16_t first, uint8_t rows,
 	    const void *bytes, uint16_t length)
 {

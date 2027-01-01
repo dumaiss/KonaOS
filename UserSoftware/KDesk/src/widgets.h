@@ -40,6 +40,8 @@ void image_rows(void);
 extern struct cells { uint8_t cols,rows,w,h; } cells;
 void measure_cells(void);
 void invert_cell(uint16_t n);
+/* echo.c, for lists.c and line.c. */
+extern uint8_t echo_window,echo_record,echo_owed,echo_key;
 /* check.c, for update.c as well. */
 void correct(struct kv_widget *w);
 /** State of a field beside KV_SELECTED: only from anchor to the caret. */

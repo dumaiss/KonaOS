@@ -310,6 +310,7 @@ uint8_t check_widgets(uint8_t i, uint16_t length, uint8_t count);
 uint8_t check_update(uint8_t i, const struct kv_packet *p);
 uint8_t check_text(uint8_t i, uint8_t id, uint16_t length);
 uint8_t check_cursor(uint8_t i, const struct kv_packet *p);
+uint8_t check_line(uint8_t i, const struct kv_packet *p);
 uint8_t check_rows(uint8_t i, uint8_t id, uint8_t rows, uint16_t first, uint16_t length);
 uint8_t check_menus(uint8_t i, uint16_t length);
 uint8_t check_item(uint8_t i, uint16_t command, uint8_t flags);
@@ -339,12 +340,28 @@ extern uint8_t keys_wait;
 /** The window has new widgets or is gone. */
 void input_drop(uint8_t i);
 
+/* --- echo.c --------------------------------------------------------------- */
+
+/** Show a key at the cursor of a grid at once, if the program allowed that for
+ * room more letters. Return how many are left. The key is already noted. */
+uint8_t echo(uint8_t i, uint8_t n, int key, uint8_t room);
+extern uint8_t echo_room;
+/** Keys on the display that wait for a pause, or for the next other event. A
+ * program at work would keep the desktop from the next key for 19 ms. */
+extern uint8_t echo_hold;
+#define ECHO_PAUSE 16u /* ticks of 6.4 ms */
+#define ECHO_MOST 8u   /* keys */
+/** The cursor may be elsewhere for the next key. */
+void echo_stop(void);
+
 /* --- clients.c ------------------------------------------------------------ */
 
 /** Handle all noted work once. No menu, drag or panel may be open. */
 void clients_turn(void);
-/** Note the event of a widget for the program. */
-void client_note(uint8_t i, uint8_t op, uint8_t id, uint8_t reason, uint16_t a, uint16_t b);
+/** Note the event of a widget for the program. Return zero if it got lost. */
+uint8_t client_note(uint8_t i, uint8_t op, uint8_t id, uint8_t reason, uint16_t a, uint16_t b);
+/** Keys noted for each program, as it counts those that it has read. */
+extern uint8_t keyed[KV_CLIENTS];
 /** Forget the notes of a window. */
 void client_forget(uint8_t i);
 

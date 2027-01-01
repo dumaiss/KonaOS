@@ -11,6 +11,7 @@ struct note {
 };
 static struct note notes[KV_CLIENTS][NOTES];
 static uint8_t noted[KV_CLIENTS];
+uint8_t keyed[KV_CLIENTS];
 static uint16_t lost[KV_CLIENTS]; /* window whose input was dropped, or zero */
 
 static uint8_t find(uint8_t n, uint16_t id)
@@ -31,28 +32,34 @@ void client_forget(uint8_t i)
 {
     uint8_t n=window[i].owner-1,k;
     for (k=noted[n]; k--; )
-        if (notes[n][k].window==i) discard(n,k,1);
+        if (notes[n][k].window==i) {
+            if (notes[n][k].op==KV_KEY) --keyed[n];
+            discard(n,k,1);
+        }
 }
 
 /** A new selection or place replaces the last note if that was of the same
  * widget. */
-void client_note(uint8_t i, uint8_t op, uint8_t id, uint8_t reason, uint16_t a, uint16_t b)
+uint8_t client_note(uint8_t i, uint8_t op, uint8_t id, uint8_t reason, uint16_t a, uint16_t b)
 {
     uint8_t n=window[i].owner-1;
     struct note *t=notes[n]+noted[n];
     work|=WORK_EVENTS;
+    echo_room=echo_hold=0;
     if ((reason==KV_CHANGED || reason==KV_DRAG) && noted[n] && t[-1].reason==reason && t[-1].id==id &&
         t[-1].window==i && t[-1].op==op) --t;
     else if (noted[n]==NOTES) {
         if (!lost[n]) lost[n]=window[i].id;
-        return;
+        return 0;
     } else ++noted[n];
+    if (op==KV_KEY) ++keyed[n];
     t->window=i;
     t->op=op;
     t->id=id;
     t->reason=reason;
     t->a=a;
     t->b=b;
+    return 1;
 }
 
 static void destroy(uint8_t i)
@@ -77,6 +84,7 @@ void link_closed(uint8_t n)
     for (i=0; i<WINDOWS; ++i)
         if (window[i].owner==n+1) destroy(i);
     noted[n]=0;
+    keyed[n]=0;
     lost[n]=0;
 }
 
@@ -229,7 +237,8 @@ static uint8_t perform(uint8_t n, const struct kv_packet *p)
     static const uint8_t known[][2]={
         {KV_CREATE_WINDOW,12},{KV_SET_TITLE,4},{KV_SHOW,2},{KV_CLOSE,2},
         {KV_SET_WIDGETS,8},{KV_UPDATE,11},{KV_SET_TEXT,8},{KV_ROWS_COMMAND,10},
-        {KV_GET_TEXT,8},{KV_CURSOR,8},{KV_SET_MENU,6},{KV_SET_ITEM,5},{KV_START,4}
+        {KV_GET_TEXT,8},{KV_CURSOR,8},{KV_SET_MENU,6},{KV_SET_ITEM,5},{KV_START,4},
+        {KV_EDIT_LINE,11}
     };
     uint8_t i;
     for (i=0; known[i][0]!=p->op; )
@@ -254,7 +263,12 @@ static uint8_t perform(uint8_t n, const struct kv_packet *p)
     case KV_CLOSE: destroy(i); return KV_OK;
     case KV_SET_WIDGETS: return set_widgets(n,i,p);
     case KV_UPDATE: return check_update(i,p);
-    case KV_CURSOR: return check_cursor(i,p);
+    case KV_CURSOR:
+        echo_stop();
+        return check_cursor(i,p);
+    case KV_EDIT_LINE:
+        if (!fetch(n,KV_TEXT,p->data.w[4])) return KV_BAD;
+        return check_line(i,p);
     case KV_SET_MENU:
         if (!fetch(n,p->data.w[1],p->data.w[2])) return KV_BAD;
         return check_menus(i,p->data.w[2]);
@@ -363,6 +377,7 @@ static void deliver(uint8_t n)
 {
     struct note *t=notes[n];
     uint8_t used;
+    if (echo_hold && noted[n]<ECHO_MOST) return;
     while (noted[n]) {
         if ((t->reason==KV_CHANGED || t->reason==KV_DRAG) && !link_room(n,2)) return;
         out.data.b[2]=t->id;

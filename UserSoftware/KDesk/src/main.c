@@ -68,6 +68,14 @@ static void collect(void)
     if (more>0) work|=more;
 }
 
+/** The program gets the keys that were only shown. */
+static void echo_end(void)
+{
+    if (!echo_hold) return;
+    echo_hold=0;
+    work|=WORK_EVENTS;
+}
+
 /** Sleep until input, or until noted work may be done now. Programs wake
  * the desktop by the same call. Return one for an event, zero for work or
  * the next repeat, or a negative error. */
@@ -76,16 +84,18 @@ int desk_wait(int keys, uint8_t busy)
     int rc;
     for (;;) {
         rc=desk_look();
+        if (rc>0 && !e.key) echo_end();
         if (rc>0 && !busy) collect();
         if (rc || (work && !busy)) return rc;
         rc=kos_wait_any(keys,KOS_EV_INPUT|KOS_EV_CHILD|KOS_EV_DEATH|KV_REG|KV_MAIL|KV_SPACE,
-                        keys_wait ? 2u : busy ? KOS_FOREVER :
+                        keys_wait ? 2u : echo_hold ? ECHO_PAUSE : busy ? KOS_FOREVER :
                         starting && input_delay==KOS_FOREVER ? 160u : input_delay,KOS_WAIT_WITH_POINTER);
         if (rc<0) return rc;
         if (starting) launch_tick();
         if (keys_wait) rc&=~KOS_EV_TIMEOUT;
         work|=rc&~(KOS_EV_INPUT|KOS_EV_TIMEOUT);
         if (rc & KOS_EV_TIMEOUT) {
+            echo_end();
             input_repeat();
             return 0;
         }

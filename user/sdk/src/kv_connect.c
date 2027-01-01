@@ -79,7 +79,7 @@ int kv_connect(uint8_t zone)
 		return rc;
 	}
 	/* Phase 2. A fresh slot begins with both counts at zero. */
-	kv.sent = kv.taken = kv.reasons = kv.first = kv.kept = 0;
+	kv.sent = kv.taken = kv.reasons = kv.first = kv.kept = kv.keys = 0;
 	kv.request = 0;
 	rc = transact(KV_CONNECT);
 	if (rc >= 0 && rc < (int)KV_CLIENTS) {

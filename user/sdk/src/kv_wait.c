@@ -14,6 +14,7 @@ int kv_event(struct kv_packet *event)
 	*event = kv.event[kv.first];
 	kv.first = (kv.first + 1u) & (KV_KEPT - 1u);
 	--kv.kept;
+	if (event->op == KV_KEY) kv.keys += event->data.b[3];
 	return 1;
 }
 

@@ -86,10 +86,12 @@ void grid_move(uint8_t i, uint8_t n, uint16_t column, uint16_t line, uint8_t sho
     struct kv_widget *w;
     if (!aim_list(i,n)) return;
     w=(struct kv_widget *)what;
-    if (cursor_shows()) show(PART_CURSOR);
-    w->state=column;
-    w->text=line;
-    if (cursor_shows()) show(PART_CURSOR);
+    if (w->state!=column || w->text!=line) {
+        if (cursor_shows()) show(PART_CURSOR);
+        w->state=column;
+        w->text=line;
+        if (cursor_shows()) show(PART_CURSOR);
+    }
     if (show_it) reveal(line);
     page_unmap();
 }
@@ -186,6 +188,8 @@ uint8_t list_rows(uint8_t i, uint8_t n, uint16_t first, uint8_t rows, uint16_t l
     /* Phase 2. */
     for (k=0; k<rows; ++k,p+=row_bytes(*p)+1) {
         if (!kept(first+k)) continue;
+        /* This line has letters that the program does not know yet. */
+        if (echo_owed && first+k==what->text && i==echo_window && n==echo_record) continue;
         to=row_at(ls,first+k);
         m=row_bytes(*p);
         if (m>ls->cols) m=ls->cols;

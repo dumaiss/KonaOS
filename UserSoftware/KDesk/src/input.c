@@ -88,6 +88,7 @@ void input_drop(uint8_t i)
     if (pressed_window==i) pressed_window=NONE;
     if (input_held && in==i) input_held=0;
     if (!input_held) input_delay=KOS_FOREVER;
+    echo_stop();
 }
 
 /** Report a selection made by the user. */
@@ -364,7 +365,15 @@ void input_key(uint8_t i, int key)
 {
     uint8_t n=window[i].focus,id=0,k=kind(i,n,&id);
     clicked=0;
-    if (k==KV_GRID) goto program;
+    if (k==KV_GRID) {
+        uint8_t room=echo_room;
+        /* client_note ends the echo. */
+        if (client_note(i,KV_KEY,id,0,key,0) && room) {
+            room=echo(i,n,key,room);
+            echo_room=echo_hold=room;
+        }
+        return;
+    }
     if (k==KV_LIST && list_key(i,n,id,key)) return;
     if (k==KV_SCROLLBAR && slider_key(i,n,key)) return;
     if (k==KV_INPUT && more_key(i,n,key)) return;
@@ -396,6 +405,5 @@ void input_key(uint8_t i, int key)
         if (n!=NONE) press(i,n);
         return;
     }
-program:
     client_note(i,KV_KEY,id,0,key,0);
 }

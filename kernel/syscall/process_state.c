@@ -230,7 +230,8 @@ static void input_tick(uint8_t hints)
 				input_work = 2;
 				retry = 64u;
 			} else retry -= elapsed;
-			if ((route & INPUT_MOUSE) && input_legacy && retry > 3u) retry = 3u;
+			if ((route & INPUT_MOUSE) && input_legacy && retry > input_legacy)
+				retry = input_legacy;
 			if (retry > 16u && (route & (INPUT_HID | INPUT_CONSOLE | INPUT_MOUSE))) {
 				if (hints & INPUT_SHORT) retry = 16u;
 				else routes |= INPUT_LONG;
@@ -748,7 +749,7 @@ static void detach_wait(uint8_t pid)
 	}
 	process_input |= p->target;
 	hint = input_sample(process_input);
-	if ((p->target & INPUT_MOUSE) && input_legacy) retry = 3u;
+	if ((p->target & INPUT_MOUSE) && input_legacy) retry = input_legacy;
 	else if (p->target == INPUT_RETRY) retry = 16u;
 	else if (p->target == INPUT_SERIAL) retry = 64u;
 	else if (hint & INPUT_SHORT) retry = 16u;

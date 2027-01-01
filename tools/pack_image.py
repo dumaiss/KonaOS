@@ -30,7 +30,7 @@ HEADER_MAGIC = b"KonaOS"
 HEADER_FORMAT = 1
 HEADER_LABEL_SIZE = 16
 MAX_IMAGE_PAGES = 60
-IOC_LEVEL = 77  # IOC_HID_SERVICE_LEVEL, drivers/include/ioc_protocol.h
+IOC_LEVEL = 76  # CMD_RT_CLOCK; 77 only makes the mouse cheaper, drivers/hid/hid.c polls below it
 KONAOS_VERSION = tuple(map(int, re.search(  # three bytes, from abi/kos/version.h
     r'KOS_VERSION "(\d+)\.(\d+)\.(\d+)"',
     (Path(__file__).resolve().parents[1] / "abi/kos/version.h").read_text(encoding="ascii")).groups()))

@@ -152,9 +152,9 @@ class UpdateTests(LoaderCase):
         self.line(z, "n")
         self.assertEqual(0, z.flash.erases + z.flash.programs)
 
-        z = self.board(level=76)
+        z = self.board(level=75)
         self.r.run_to(z, "/> ")
-        self.assertIn("needs IOC firmware 77, this machine has 76",
+        self.assertIn("needs IOC firmware 76, this machine has 75",
                       self.line(z, "/fs/kflash.exe /fs/new.img"))
 
         # KonaOS from flash page 0, as konaos.bin has it: nothing to hand over to.

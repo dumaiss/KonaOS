@@ -16,7 +16,7 @@ The loader is a program of its own in flash page `00h`. It starts KonaOS, and it
 
 ## At a reset
 
-The loader shows its version and that of KonaOS on the serial port, 115,200 baud, 8N1. Then it waits 0.3 s and starts KonaOS.
+The loader shows its version and that of KonaOS on the serial port, 115,200 baud, 8N1. Then it waits 3 s and starts KonaOS. The wait is this long because on some boards a reset also resets the USB serial bridge, and the PC needs a moment to open the port again.
 
 **To get to the monitor, hold Escape in the terminal program and press reset.** Without a valid KonaOS in flash the loader goes there by itself.
 

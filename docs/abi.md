@@ -251,7 +251,7 @@ The SDK's additional waits use the same six-byte block in foreground and backgro
 |---|---|---|
 | OBSERVE (4) | SIGNAL (2), INPUT (3) | A notification or child completion advances the sequence. INPUT adds standard input and the keyboard retry. |
 | WATCH_KEYS (10) | KEYS (7) | Sum of notification sequence and delivered callback count. Also wakes on keyboard readiness or the keyboard retry. |
-| WATCH_KEYS (10) | POINTER (8) | KEYS plus the selected mouse. At level 77 an empty healthy retry restores the mask without returning to the caller. Earlier firmware polls every three ticks. |
+| WATCH_KEYS (10) | POINTER (8) | KEYS plus the selected mouse. At level 77 an empty healthy retry restores the mask without returning to the caller. Earlier firmware polls every three ticks while the mouse is in use, and every ten after about half a second without motion or a held button. |
 | WATCH_EVENTS (11) | EVENTS (9) | Delivered callback count alone. A live subscription is required. No channel or periodic wake. |
 
 INPUT and KEYS use a 64-tick retry on healthy keyboards. After a HID failure, during backoff or without a probeable route, they use 16 ticks. A ready level can wake a caller at the next safe 6.4 ms sample. The retry only makes it eligible to run. See [input buffering and polling policy](devices.md#input-buffering-and-polling-policy).

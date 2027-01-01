@@ -44,6 +44,22 @@ int desk_poll(void)
     return 1;
 }
 
+/** desk_poll before a wait. One report holds all motion since the last, and
+ * the wait sees what came after it. So do not ask again right after a mouse
+ * event: an old IOC takes 6 ms for it. A key can have more parts. */
+int desk_look(void)
+{
+    static uint8_t asked;
+    int rc;
+    if (asked && !stirred) {
+        asked=0;
+        return 0;
+    }
+    rc=desk_poll();
+    asked=rc>0 && !e.key;
+    return rc;
+}
+
 /** Look at what programs have sent, without sleeping. Input that never ends
  * must not hide it. */
 static void collect(void)
@@ -59,7 +75,7 @@ int desk_wait(int keys, uint8_t busy)
 {
     int rc;
     for (;;) {
-        rc=desk_poll();
+        rc=desk_look();
         if (rc>0 && !busy) collect();
         if (rc || (work && !busy)) return rc;
         rc=kos_wait_any(keys,KOS_EV_INPUT|KOS_EV_CHILD|KOS_EV_DEATH|KV_REG|KV_MAIL|KV_SPACE,

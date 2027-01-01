@@ -89,16 +89,16 @@
       "objects": ["drv_ioc", "drv_ioc_boot", "drv_ioc_driver", "drv_ioc_io", "drv_iocfat", "drv_iocfat_read"],
       "code_data": {
         "drv_ioc_driver:_DRIVER_FILE:0x598": {"kind": "jump-table", "identity": "a24a5e9432dfb2ce20e982cea1a92a1574fbae6da268f14a85e4c4201b1cee2c", "dispatch": 1431, "selector": "low"},
-        "drv_ioc_driver:_DRIVER_FILE:0x59a": {"kind": "jump-table", "identity": "7f35cb29c6e1fb9272d96d1c4358e297542052aa591c11f371973fd3de5f4f99", "dispatch": 1431, "selector": "low"},
-        "drv_ioc_driver:_DRIVER_FILE:0x59c": {"kind": "jump-table", "identity": "8fca476fe3d0bf556f1b00f2f3328d469df0586d4c1e4666ee35d767b24d096d", "dispatch": 1431, "selector": "low"},
-        "drv_ioc_driver:_DRIVER_FILE:0x59e": {"kind": "jump-table", "identity": "8b1a1fea95e93e0eb163ec5cb0167318300375ab8531243892f319182de80fbf", "dispatch": 1431, "selector": "low"},
-        "drv_ioc_driver:_DRIVER_FILE:0x5a0": {"kind": "jump-table", "identity": "651f23f6491d240c4acc44db663e2a5eda0f17cf0690254eb369116440a81d18", "dispatch": 1431, "selector": "low"},
-        "drv_ioc_driver:_DRIVER_FILE:0x5a2": {"kind": "jump-table", "identity": "2196d50cc90ce4b4442ebb631b9a8979a80d8b8e415c6473ac10dfc028b99486", "dispatch": 1431, "selector": "low"},
-        "drv_ioc_driver:_DRIVER_FILE:0x5a4": {"kind": "jump-table", "identity": "360856a14be522cfae50a6f77c707ffd744b41e9b90ce66239ce7bd7ff6ec8fc", "dispatch": 1431, "selector": "low"}
+        "drv_ioc_driver:_DRIVER_FILE:0x59a": {"kind": "jump-table", "identity": "4295ce921b5881cf92c7d333db4a78deb16ad4d29538a9164a2be888d4c05f47", "dispatch": 1431, "selector": "low"},
+        "drv_ioc_driver:_DRIVER_FILE:0x59c": {"kind": "jump-table", "identity": "bf3577d63754b5e285140ba87c6e001949f8aaca7a50f052ba3ee50b1a4028f1", "dispatch": 1431, "selector": "low"},
+        "drv_ioc_driver:_DRIVER_FILE:0x59e": {"kind": "jump-table", "identity": "d2893637b085c6555a08e7a689e2dcb4b11ff57958097efe8d515222c0163691", "dispatch": 1431, "selector": "low"},
+        "drv_ioc_driver:_DRIVER_FILE:0x5a0": {"kind": "jump-table", "identity": "1d32f4c93f8a3bf0f1cf66b01ced2af78f9731f87e8ee80a2258f6f8214b4627", "dispatch": 1431, "selector": "low"},
+        "drv_ioc_driver:_DRIVER_FILE:0x5a2": {"kind": "jump-table", "identity": "72119f7122a724422bccc97ed9859516b905efb8c24f23c935c8b4a0dca61321", "dispatch": 1431, "selector": "low"},
+        "drv_ioc_driver:_DRIVER_FILE:0x5a4": {"kind": "jump-table", "identity": "2e9632c084749a68c8d6766d8d18522e43f4c532f66cce13c05cceefaa6e307d", "dispatch": 1431, "selector": "low"}
       },
       "writers": {
-        "drv_ioc_io:_DRIVER_FILE:0x6e": {"identity": "f033e5f1666c60db47ab8e4246d2a61f5d7ff9b864729b49b9ba8bb60f055969", "form": "peripheral-c", "operand": -9, "peripheral": 50, "slots": [], "contract": "Paced output loop preserves C from its named SIO data port setup."},
-        "drv_ioc_io:_DRIVER_FILE:0x616": {"identity": "f033e5f1666c60db47ab8e4246d2a61f5d7ff9b864729b49b9ba8bb60f055969", "form": "peripheral-c", "operand": -43, "peripheral": 48, "slots": [], "contract": "Paced output loop preserves C from its named SIO data port setup."}
+        "drv_ioc_io:_DRIVER_FILE:0x6e": {"identity": "861c5eadf21a6fbb9dc85c71efd540e773b0362ec67f144bf313cb9a3881661b", "form": "peripheral-c", "operand": -9, "peripheral": 50, "slots": [], "contract": "Paced output loop preserves C from its named SIO data port setup."},
+        "drv_ioc_io:_DRIVER_FILE:0x616": {"identity": "861c5eadf21a6fbb9dc85c71efd540e773b0362ec67f144bf313cb9a3881661b", "form": "peripheral-c", "operand": -43, "peripheral": 48, "slots": [], "contract": "Paced output loop preserves C from its named SIO data port setup."}
       },
       "driver_callbacks": {
       }
@@ -683,12 +683,12 @@
           "drv_v9958:_DRIVER_UI:0x19a": {"kind": "jump-table", "identity": "e6d4d61eb528b484414a90071bfd3c4a31a6f5a000948195cc32e83b6c500c83", "dispatch": 397, "selector": "low"},
           "drv_v9958:_DRIVER_UI:0x19c": {"kind": "jump-table", "identity": "84f92a97f2a62124cf16cf518ec04ae67a351c409767c7ce406f4fbdec9a26ac", "dispatch": 397, "selector": "low"},
           "drv_ioc_driver:_DRIVER_FILE:0x598": {"kind": "jump-table", "identity": "a24a5e9432dfb2ce20e982cea1a92a1574fbae6da268f14a85e4c4201b1cee2c", "dispatch": 1431, "selector": "low"},
-          "drv_ioc_driver:_DRIVER_FILE:0x59a": {"kind": "jump-table", "identity": "7f35cb29c6e1fb9272d96d1c4358e297542052aa591c11f371973fd3de5f4f99", "dispatch": 1431, "selector": "low"},
-          "drv_ioc_driver:_DRIVER_FILE:0x59c": {"kind": "jump-table", "identity": "8fca476fe3d0bf556f1b00f2f3328d469df0586d4c1e4666ee35d767b24d096d", "dispatch": 1431, "selector": "low"},
-          "drv_ioc_driver:_DRIVER_FILE:0x59e": {"kind": "jump-table", "identity": "8b1a1fea95e93e0eb163ec5cb0167318300375ab8531243892f319182de80fbf", "dispatch": 1431, "selector": "low"},
-          "drv_ioc_driver:_DRIVER_FILE:0x5a0": {"kind": "jump-table", "identity": "651f23f6491d240c4acc44db663e2a5eda0f17cf0690254eb369116440a81d18", "dispatch": 1431, "selector": "low"},
-          "drv_ioc_driver:_DRIVER_FILE:0x5a2": {"kind": "jump-table", "identity": "2196d50cc90ce4b4442ebb631b9a8979a80d8b8e415c6473ac10dfc028b99486", "dispatch": 1431, "selector": "low"},
-          "drv_ioc_driver:_DRIVER_FILE:0x5a4": {"kind": "jump-table", "identity": "360856a14be522cfae50a6f77c707ffd744b41e9b90ce66239ce7bd7ff6ec8fc", "dispatch": 1431, "selector": "low"},
+          "drv_ioc_driver:_DRIVER_FILE:0x59a": {"kind": "jump-table", "identity": "4295ce921b5881cf92c7d333db4a78deb16ad4d29538a9164a2be888d4c05f47", "dispatch": 1431, "selector": "low"},
+          "drv_ioc_driver:_DRIVER_FILE:0x59c": {"kind": "jump-table", "identity": "bf3577d63754b5e285140ba87c6e001949f8aaca7a50f052ba3ee50b1a4028f1", "dispatch": 1431, "selector": "low"},
+          "drv_ioc_driver:_DRIVER_FILE:0x59e": {"kind": "jump-table", "identity": "d2893637b085c6555a08e7a689e2dcb4b11ff57958097efe8d515222c0163691", "dispatch": 1431, "selector": "low"},
+          "drv_ioc_driver:_DRIVER_FILE:0x5a0": {"kind": "jump-table", "identity": "1d32f4c93f8a3bf0f1cf66b01ced2af78f9731f87e8ee80a2258f6f8214b4627", "dispatch": 1431, "selector": "low"},
+          "drv_ioc_driver:_DRIVER_FILE:0x5a2": {"kind": "jump-table", "identity": "72119f7122a724422bccc97ed9859516b905efb8c24f23c935c8b4a0dca61321", "dispatch": 1431, "selector": "low"},
+          "drv_ioc_driver:_DRIVER_FILE:0x5a4": {"kind": "jump-table", "identity": "2e9632c084749a68c8d6766d8d18522e43f4c532f66cce13c05cceefaa6e307d", "dispatch": 1431, "selector": "low"},
           "drv_sound_io:_DRIVER_SMALL:0x14": {"kind": "literal", "identity": "70cb04e54ddb192258f9eef3e80cc3d82acc66410bfd4bbbf9d9c088daf5671b"},
           "drv_sound_io:_DRIVER_SMALL:0x16": {"kind": "literal", "identity": "4278e2555b7f9526c31fc0637cb0eea27f7136ce2f555af9b29646eca801b096"}
         },
@@ -793,8 +793,8 @@
           "ipc_asm:_CODE:0x8c": {"identity": "3e3aae7a75f315fbe0b751af4e338d8be49b387d467728f6f805ce75fef58c7f", "port": 5, "operand": -2, "slots": [5], "contract": "IRQ forces the claimed prepared backing and restores interrupted hardware under the stable ISR stack."},
           "ipc_asm:_CODE:0x95": {"identity": "3e3aae7a75f315fbe0b751af4e338d8be49b387d467728f6f805ce75fef58c7f", "port": 6, "operand": -2, "slots": [6], "contract": "IRQ forces the claimed prepared backing and restores interrupted hardware under the stable ISR stack."},
           "drv_sio_io:_DRIVER_SMALL:0x14": {"identity": "a2209b33b62058c521806407e60ddff61af9d3c8adfc0e18ea7e9e0548f655b7", "port": 2083, "operand": -2, "slots": [], "contract": "Send the bounded statically sized setup table to a peripheral control port."},
-          "drv_ioc_io:_DRIVER_FILE:0x6e": {"identity": "32423fdded80eb60302f0be4adf80e1d9d8b77a455327fc8752b1daa66d2305e", "form": "peripheral-c", "operand": -9, "peripheral": 50, "slots": [], "contract": "Paced output loop preserves C from its named SIO data port setup."},
-          "drv_ioc_io:_DRIVER_FILE:0x5e0": {"identity": "32423fdded80eb60302f0be4adf80e1d9d8b77a455327fc8752b1daa66d2305e", "form": "peripheral-c", "operand": -43, "peripheral": 48, "slots": [], "contract": "Paced output loop preserves C from its named SIO data port setup."},
+          "drv_ioc_io:_DRIVER_FILE:0x6e": {"identity": "fa82ed417ca33ff4cb6b8afdb54cd1a6f45eb01b827e6995969ee545e3ef3aa4", "form": "peripheral-c", "operand": -9, "peripheral": 50, "slots": [], "contract": "Paced output loop preserves C from its named SIO data port setup."},
+          "drv_ioc_io:_DRIVER_FILE:0x5e0": {"identity": "fa82ed417ca33ff4cb6b8afdb54cd1a6f45eb01b827e6995969ee545e3ef3aa4", "form": "peripheral-c", "operand": -43, "peripheral": 48, "slots": [], "contract": "Paced output loop preserves C from its named SIO data port setup."},
           "drv_sound_io:_DRIVER_SMALL:0x7": {"identity": "3dfeba40d7b41fef84cdff8e7362fa069adeee20e42cbd9f0436901ed3c042cf", "form": "sound-reset-loop", "slots": [], "contract": "Send four static initialization bytes to each PSG channel and stop before the DAC port."},
           "drv_sound_io:_DRIVER_SMALL:0x72": {"identity": "3dfeba40d7b41fef84cdff8e7362fa069adeee20e42cbd9f0436901ed3c042cf", "form": "indexed-sound-port", "peripheral": 224, "slots": [], "contract": "Descriptor pairs were bounded to PSG/DAC selector 0–4 before port byte construction."}
         },

@@ -334,6 +334,12 @@ class IocCommandPeer:
         self.hunt_writes = 0
         self.wr3_writes = []
         self.preload_present = False
+        # Set `blocked` while the controller does something else (USB
+        # enumeration). READY stays asserted, but no clock comes: a byte in
+        # the transmit buffer stays there, also after RTS is released and
+        # the transmitter disabled. Only clocks or a channel reset free it.
+        self.blocked = False
+        self.tx_full = False
         self.frame_start = None
         self.drain_data_reads = 0
         self.data_reads = 0
@@ -344,7 +350,9 @@ class IocCommandPeer:
     # -- driver-visible port behaviour ---------------------------------
     def ctrl_read(self):
         self._tick()
-        value = 0x04            # TX buffer empty
+        if self.rts and not self.blocked:
+            self.tx_full = False
+        value = 0 if self.tx_full else 0x04     # TX buffer empty
         if self.rx:
             value |= 0x01       # RX character available
         if self._ready():
@@ -363,6 +371,7 @@ class IocCommandPeer:
 
     def data_write(self, value):
         self.tx_window.append(value & 0xFF)
+        self.tx_full = self.blocked or not self.rts
 
     def ctrl_write(self, value):
         value &= 0xFF
@@ -379,6 +388,8 @@ class IocCommandPeer:
             self.channel_resets += 1
             self.wr.clear()
             self.rx.clear()
+            self.tx_window.clear()
+            self.tx_full = False
             self.rts = False
             self.tx_enabled = False
             self.reply_pending = None
@@ -390,6 +401,8 @@ class IocCommandPeer:
     def _ready(self):
         if self.never_ready:
             return False
+        if self.blocked:
+            return True
         if self.reply_grant and self.reply_pending is not None:
             return self.reply_countdown == 0 and not self.grant_active
         if self.rts or self.reply_pending is not None:
@@ -449,8 +462,11 @@ class IocCommandPeer:
     def _rts_release(self):
         self.rts = False
         self.rts_releases += 1
+        if self.blocked and self.tx_full:
+            return              # the controller never saw this request
         self.capture.extend(self.tx_window)
         self.tx_window.clear()
+        self.tx_full = False    # its receive window outlasts RTS
         self._schedule_reply(bytes(self.capture))
 
     def _schedule_reply(self, capture):
@@ -511,7 +527,8 @@ class IocCommandPeer:
         if rtype == self.CMD_HID_SERVICE and self.level >= 77:
             return self._build_service_reply(seq, data)
         if rtype == self.CMD_HID_MOUSE:
-            if self.level >= 77:
+            # A mounted mouse moves at any level, unless reports are scripted.
+            if self.level >= 77 or (self.mouse_flags and not self.mouse_reports):
                 self.mouse_commands += 1
                 return self._wrap(self.RSP_HID_MOUSE, seq, 0, self._mouse_take()[:9])
             return self._build_mouse_reply(seq)

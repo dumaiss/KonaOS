@@ -21,4 +21,5 @@ int session(int keys, uint8_t resume);
 int settle(int keys, uint8_t *wait_up);
 /** Take what mouse and keyboard have. Return one for a new event. */
 int desk_poll(void);
+int desk_look(void);
 #endif

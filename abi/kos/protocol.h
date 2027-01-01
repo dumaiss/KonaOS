@@ -123,8 +123,8 @@
  *   KHID_OP_POLL      (1)  returns 1 when a byte is buffered or a fetch
  *                          delivered one, else 0.
  *   KHID_OP_GETC      (2)  returns one byte (0..255) or -KOS_EAGAIN.
- *   KHID_OP_READY     (3)  returns 1 when the engine's IOC dependency is
- *                          present, else 0. It does not test the link.  It is a
+ *   KHID_OP_READY     (3)  returns KIOC_OP_READY of the IOC driver, without
+ *                          an exchange. 0 may become 1 later.  It is a
  *                          status report: the console is chosen by the
  *                          build and does not probe it.
  */
@@ -357,7 +357,8 @@
  *   KIOC_OP_READY       (5)  returns 1 when the link is brought up and
  *                            no recovery is pending, else 0.  The
  *                            driver's init runs the bounded LINK_SYNC
- *                            bring-up once; the HID driver reports this
+ *                            bring-up once, and the next command
+ *                            recovers the link; the HID driver reports this
  *                            through KHID_OP_READY.
  *   KIOC_OP_COMMAND_READ (6) direct form only (provider callers): a
  *                            COMMAND (E = type, D = DATA length 0..20, HL =

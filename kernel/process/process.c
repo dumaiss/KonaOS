@@ -65,7 +65,9 @@ void input_visit(void)
 	msg.hl = msg.buffer = msg.word = 0;
 	input_work = 0;
 	rc = kos_ipc_call(input_mouse_endpoint, &msg);
-	input_legacy = rc == 1;
+	/* The mouse reads move the interval afterwards (hid.c). */
+	if (rc != 1) input_legacy = 0;
+	else if (!input_legacy) input_legacy = INPUT_LEGACY_FAST;
 	input_visited = rc < 0 ? 2 : 1;
 }
 

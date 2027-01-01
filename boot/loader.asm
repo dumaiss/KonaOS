@@ -137,8 +137,10 @@ map_entries:
 	ld	hl,#text_escape
 	call	puts
 
-; About 0.3 s for Escape. Other bytes do not shorten it.
+; About 3 s for Escape: a reset can also reset the USB serial bridge, and the
+; PC must open the port again. Other bytes do not shorten it.
 	ld	de,#0
+	ld	b,#10
 wait_escape:
 	in	a,(KOS_SIO0B_CTRL)
 	rrca
@@ -151,6 +153,7 @@ no_byte:
 	ld	a,d
 	or	a,e
 	jr	nz,wait_escape
+	djnz	wait_escape
 	ld	a,#FLASH_IMAGE
 	jp	launch
 

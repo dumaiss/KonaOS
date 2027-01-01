@@ -173,6 +173,13 @@ from filling the three-byte FIFO before the marker is read. The short ACK
 and byte waits are bounded. Older hosts can still send STATUS zero to
 the updated controller. There is no automatic retry in legacy mode.
 
+The controller can also be late to take a request. It services USB between two
+commands, with `/DCDB` asserted. The driver waits about 1 ms with interrupts
+off for the first clock, then withdraws RTS, lets interrupts run and offers
+the same request again, up to 250 times. Its first byte stays in the
+transmitter. Only after that does the link count as lost, and recovery resets
+the lane and runs LINK_SYNC.
+
 The command and bulk loops also coexist with asynchronous hardware activity. Some port sequences must be protected from maskable IRQ interference, but NMI is not disabled by DI. The real-time clock and transport therefore have an explicit coexistence requirement; timing-sensitive data movement must respect the real-time path rather than assume that disabling maskable interrupts makes every interval uninterrupted. See the [audio chapter](snd-sdk.md) for the foreground and NMI split.
 
 ### Keyboard
@@ -184,7 +191,7 @@ The keyboard ring buffers bytes, including control and VT100 sequences. The driv
 | `KHID_OP_READ_TEXT` | 0 | OUT buffer, its length the maximum | bytes transferred (0 when empty) |
 | `KHID_OP_POLL` | 1 | — | 1 when a byte is buffered |
 | `KHID_OP_GETC` | 2 | — | byte, or `-KOS_EAGAIN` |
-| `KHID_OP_READY` | 3 | — | 1 when the initialization probe retained the IOC dependency |
+| `KHID_OP_READY` | 3 | — | 1 when the link to the IOC is up now; 0 may become 1 later |
 | `KHID_OP_HINT` | 4 | — | 1 for buffered text or a usable pending doorbell, without fetching |
 | `KHID_OP_TYPE` | 5 | IN buffer | bytes that had room in the ring behind the waiting keys, 0 if it is full |
 

@@ -446,7 +446,7 @@ class TestIocSourceDiscipline(unittest.TestCase):
         self.cmd_tx = self.asm.split("_ioc_io_tx::")[1].split(
             "_ioc_io_rx::")[0]
 
-    def test_one_channel_reset_per_lane_in_init_only(self):
+    def test_channel_resets_in_init_and_for_a_stuck_transmitter(self):
         # Command lane: exactly one reset, in the boot tier's ioc_hw_init
         # (the boot segment is where the one-shot lane programming runs,
         # through the syscall gate).
@@ -455,8 +455,11 @@ class TestIocSourceDiscipline(unittest.TestCase):
             "void ioc_boot_entry")[0]
         self.assertIn("KOS_IOC_WR0_RESET_CHANNEL", hw_init)
         # Bulk lane: exactly one reset, in the module-owned init routine.
-        self.assertEqual(self.asm.count("KOS_IOC_WR0_RESET_CHANNEL"), 1)
         self.assertIn("KOS_IOC_WR0_RESET_CHANNEL", self.bulk_init)
+        # The recovery frees a stuck transmitter with one more.
+        lane = self.asm.split("_ioc_io_lane_reset::")[1].split("_ioc_io_pause::")[0]
+        self.assertIn("KOS_IOC_WR0_RESET_CHANNEL", lane)
+        self.assertEqual(self.asm.count("KOS_IOC_WR0_RESET_CHANNEL"), 2)
 
     def test_command_tx_ordering_is_preload_then_grant(self):
         first_put = self.cmd_tx.index("out\t(KOS_SIO1B_DATA),a")

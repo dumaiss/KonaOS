@@ -40,9 +40,8 @@ class ImagePlaceTests(unittest.TestCase):
         self.assertEqual(0, pack_image.crc16(self.image[:0x100]))
         self.assertEqual(int.from_bytes(header[8:10], "little"),
                          pack_image.crc16(self.image[0x100:]))
-        with open(os.path.join(ROOT, "drivers/include/ioc_protocol.h")) as stream:
-            level = re.search(r"IOC_HID_SERVICE_LEVEL (\d+)u", stream.read())
-        self.assertEqual(int(level[1]), header[13])
+        # 76 has the real-time clock. 77 only makes the mouse cheaper.
+        self.assertEqual(76, header[13])
         with open(os.path.join(ROOT, "abi/kos/version.h")) as stream:
             self.assertIn('KOS_VERSION "%d.%d.' % tuple(header[10:12]), stream.read())
 

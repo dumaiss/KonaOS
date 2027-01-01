@@ -145,20 +145,31 @@ static uint8_t program_line(uint8_t m, uint8_t i)
     return ok;
 }
 
+/** Every key comes through here before the program gets it. Compare the
+ * numbers where they are, in one pass, and never copy the texts. */
 uint16_t menu_key(int key)
 {
     const uint8_t *p;
     uint8_t m,k;
     uint16_t found=0;
     if (shown==NONE || shown!=desk.front || page_map(shown)) return 0;
-    for (m=0; m<window[shown].menus && !found; ++m) {
-        p=menu_at(m);
+    p=(const uint8_t *)records+PAGE_MENUS+1;
+    for (m=window[shown].menus; m; --m) {
         while (*p++) ;
-        for (k=*p++; k && !found; --k) {
-            p=read_line(p);
-            if (it.command && it.key==key && !(it.flags & KV_GRAY)) found=it.command;
+        for (k=*p++; k; --k) {
+            if (!(p[0]|p[1])) {
+                p+=2;
+                continue;
+            }
+            if (p[3]==(uint8_t)key && p[4]==(uint8_t)((uint16_t)key>>8) && !(p[2] & KV_GRAY)) {
+                found=p[0]|p[1]<<8;
+                goto done;
+            }
+            p+=5;
+            while (*p++) ;
         }
     }
+done:
     page_unmap();
     return found;
 }

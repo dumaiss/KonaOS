@@ -527,7 +527,8 @@ class IocCommandPeer:
         if rtype == self.CMD_HID_SERVICE and self.level >= 77:
             return self._build_service_reply(seq, data)
         if rtype == self.CMD_HID_MOUSE:
-            if self.level >= 77:
+            # A mounted mouse moves at any level, unless reports are scripted.
+            if self.level >= 77 or (self.mouse_flags and not self.mouse_reports):
                 self.mouse_commands += 1
                 return self._wrap(self.RSP_HID_MOUSE, seq, 0, self._mouse_take()[:9])
             return self._build_mouse_reply(seq)

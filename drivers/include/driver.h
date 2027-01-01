@@ -288,6 +288,12 @@ extern struct khid_state *input_keyboard;
 /* Fixed scheduler ownership. Zero means unclaimed, otherwise pid + 1.
  * Parking keeps the claim but removes the physical mouse interest. */
 extern uint8_t input_mouse_owner, input_mouse_parked;
+/* input_legacy is 0 from IOC level 77 on. Older firmware reports no mouse
+ * activity, so it holds the ticks until the owner asks again: 19 ms while the
+ * mouse is in use, 64 ms after some 25 reads without any change. */
+extern uint8_t input_legacy;
+#define INPUT_LEGACY_FAST 3u
+#define INPUT_LEGACY_SLOW 10u
 #define KMOUSE_OP_SERVICE 0x7fu /* nucleus-only zero-take reconciliation */
 extern uint8_t *input_ioc_busy, *input_serial_hold;
 extern uint16_t *input_serial_rescue;

@@ -531,6 +531,10 @@ int16_t hid_driver_dispatch(struct kos_request *r)
 	}
 }
 
+/* Reads in a row without motion, wheel or button, up to the limit. */
+#define MOUSE_STILL_READS 25u
+static uint8_t mouse_still;
+
 /**
  * KMOUSE_OP_READ: copy the 9-byte report to an OUT buffer of at least
  * KMOUSE_REPORT_LEN bytes. An all-zero report answers 0 when the IOC handle is
@@ -605,6 +609,19 @@ static int16_t hid_mouse_read(struct kos_request *r)
 		 * state.
 		 */
 		report = reply->data;
+		/* Byte 0 only says that there is a mouse. */
+		for (level = 1u; level < KMOUSE_REPORT_LEN; ++level) {
+			if (report[level]) {
+				mouse_still = 0u;
+				break;
+			}
+		}
+		if (mouse_still < MOUSE_STILL_READS) {
+			++mouse_still;
+			input_legacy = INPUT_LEGACY_FAST;
+		} else {
+			input_legacy = INPUT_LEGACY_SLOW;
+		}
 	}
 copy:
 	copied = kos_copy_out(r->token, 0u, report, KMOUSE_REPORT_LEN);

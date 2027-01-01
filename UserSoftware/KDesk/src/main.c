@@ -157,6 +157,9 @@ int session(int keys, uint8_t resume)
             rc=draw_error();
             if (rc) break;
             rc=desk_poll();
+        } else if (unnamed && !shown && !menu_open() && !desk.tracking) {
+            launch_name();
+            rc=desk_poll();
         } else rc=desk_wait(keys,shown || menu_open() || desk.tracking);
         if (rc<0) return rc;
         if (!rc) continue;

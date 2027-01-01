@@ -13,7 +13,7 @@ make
 ```
 
 The first build unpacks
-`../../build/sys/kos-sdk-1.0.0.tar.gz` beneath the ignored local
+`../../build/sys/kos-sdk-1.0.1.tar.gz` beneath the ignored local
 `build/` directory. The packed application is:
 
 ```text

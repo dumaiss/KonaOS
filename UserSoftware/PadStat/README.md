@@ -19,7 +19,7 @@ make
 ```
 
 The Makefile extracts and links against
-`KonaOS/build/sys/kos-sdk-1.0.0.tar.gz`. The executable is
+`KonaOS/build/sys/kos-sdk-1.0.1.tar.gz`. The executable is
 `build/user/padstat.exe`.
 
 ## Run

@@ -18,7 +18,7 @@ make
 ```
 
 The Makefile extracts and links against
-`KonaOS/build/sys/kos-sdk-1.0.0.tar.gz`. The executable is
+`KonaOS/build/sys/kos-sdk-1.0.1.tar.gz`. The executable is
 `build/user/ztrcheck.exe`; `build/host/ztrcheck` is the host twin the test
 suites drive without the simulator. `make test` runs the host-twin checks
 and validates the packed executable.

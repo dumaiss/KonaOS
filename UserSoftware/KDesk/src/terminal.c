@@ -214,7 +214,7 @@ void terminal_run(int keys)
             waiting=0;
             rc=lend(&id);
             if (!rc) continue;
-        } else rc=desk_poll();
+        } else rc=desk_look();
         if (rc<0) {
             (void)kos_kill(&id);
             break;

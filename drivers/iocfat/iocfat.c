@@ -12,8 +12,8 @@
  * copy is in the driver state (A000h-BFFFh), and the transfer staging lives
  * there. Driver-to-driver data movement is direct: the IOC
  * driver's staged reply frame and bulk buffer are driver-domain memory, so one
- * same-domain copy reaches them (4.9). Ownership and limits: - four file
- * handles and one directory handle, matching the CAPS v1 slot counts, so
+ * same-domain copy reaches them (4.9). Ownership and limits: - eight file
+ * handles and one directory handle, at most what CAPS v1 reports, so
  * provider exhaustion is KOS_EMFILE; - paths are packed into 11-byte
  * upper-case 8.3 FCB names; a component FatFs cannot represent is rejected
  * with KOS_EINVAL before any IOC traffic (the firmware's own name rules are
@@ -162,7 +162,10 @@
 /* --- instance state --------------------------------------------------- */
 
 #define IOCFAT_NAME_LEN      11u
-#define IOCFAT_FILE_HANDLES  4u
+#define IOCFAT_FILE_HANDLES  8u
+/* The fewest an IOC may offer: firmware up to level 77 had four.  With such
+ * an IOC the fifth open ends in its NO_HANDLE, which is EMFILE here too. */
+#define IOCFAT_FILE_HANDLES_MIN 4u
 #define IOCFAT_DIR_HANDLES   1u
 #define IOCFAT_BLOCK_SIZE    512u
 #define IOCFAT_PUSH_MAX      16u
@@ -298,7 +301,7 @@ struct iocfat_cslot {
 };
 
 /**
- * Private permanent FS instance: mounted/read_only/generation plus four FILE
+ * Private permanent FS instance: mounted/read_only/generation plus eight FILE
  * and one directory slots. Init zeroes entire record; controller media
  * generation invalidates borrowed tokens/caches.
  */
@@ -900,7 +903,7 @@ static int iocfat_resolve(const char *path, uint8_t count, uint8_t leaf)
 /* --- handle pools ----------------------------------------------------- */
 
 /**
- * Reserve first unused of four FILE slots and return object 1..4, or 0 full.
+ * Reserve first unused of eight FILE slots and return object 1..8, or 0 full.
  * Caller fills token/generation/flags/position/cache key or clears used on
  * failure; no controller allocation here.
  */
@@ -917,7 +920,7 @@ static uint8_t iocfat_file_alloc(void)
 }
 
 /**
- * Return borrowed live FILE slot only for object 1..4 with used set, otherwise
+ * Return borrowed live FILE slot only for object 1..8 with used set, otherwise
  * NULL. Slot expires on close/reset; generation must be checked separately
  * before controller use.
  */
@@ -1264,12 +1267,12 @@ _Static_assert(sizeof(struct iocfat_file) == 21 &&
 	       __builtin_offsetof(struct iocfat_file, key) == 16 &&
 	       __builtin_offsetof(struct iocfat_file, next) == 17 &&
 	       __builtin_offsetof(struct iocfat_instance, files) == 0 &&
-	       __builtin_offsetof(struct iocfat_instance, read_only) == 96 &&
+	       __builtin_offsetof(struct iocfat_instance, read_only) == 180 &&
 	       sizeof(struct iocfat_cslot) == 9 &&
 	       __builtin_offsetof(struct iocfat_cslot, valid) == 1 &&
 	       __builtin_offsetof(struct iocfat_cslot, block) == 3 &&
 	       __builtin_offsetof(struct iocfat_cslot, stamp) == 7 &&
-	       IOCFAT_CACHE_SLOTS == 32u && IOCFAT_FILE_HANDLES == 4u &&
+	       IOCFAT_CACHE_SLOTS == 32u && IOCFAT_FILE_HANDLES == 8u &&
 	       __builtin_offsetof(struct kos_ipc_msg, de) == 2 &&
 	       __builtin_offsetof(struct kos_ipc_msg, hl) == 4 &&
 	       __builtin_offsetof(struct kos_ipc_msg, reply_de) == 10 &&
@@ -2508,7 +2511,7 @@ uint8_t iocfat_init(const struct driver_boot *boot)
 		    FS2_CAP_STATUS_VERSION ||
 	    iocfat_reply.data[FS2_OFF_CAP_TOKEN_BYTES] !=
 		    FS2_CAP_TOKEN_BYTES ||
-	    iocfat_reply.data[FS2_OFF_CAP_FILES] < IOCFAT_FILE_HANDLES ||
+	    iocfat_reply.data[FS2_OFF_CAP_FILES] < IOCFAT_FILE_HANDLES_MIN ||
 	    iocfat_reply.data[FS2_OFF_CAP_DIRS] < IOCFAT_DIR_HANDLES) {
 		return 0u;
 	}

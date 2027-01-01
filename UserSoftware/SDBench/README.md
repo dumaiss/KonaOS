@@ -22,8 +22,8 @@ controller's read-only `/SHARED` file commands. It performs three passes using
 genuine 128, 256 and 512-byte IOC bulk transactions. `/P` brackets each `/S`
 pass with the controller's physical-SD profile page and reports physical read
 calls and ticks, cache misses, retries, reinits, and the physical/measured time
-ratio. `/P` requires the diagnostic/profile-enabled controller firmware, as it
-does in the CP/M original.
+ratio. `/P` required the diagnostic controller firmware, which was removed on
+2027-01-01, so current firmware refuses it.
 
 ## Build
 

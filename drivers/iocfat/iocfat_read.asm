@@ -820,7 +820,7 @@ tk_stamp:
 ;
 ; ----------------------------------------------------------------------
 rg_select:
-	; Compute independent instance owner 0..3 from the packed FILE address.
+	; Compute independent instance owner 0..7 from the packed FILE address.
 	ld	de,#_iocfat
 	or	a
 	sbc	hl,de

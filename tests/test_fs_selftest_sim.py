@@ -161,14 +161,14 @@ class TestFsSelftestWritableCard(FsSelftestSimBase):
         self.assertIn(EXEC_STATUS, sio)
         self.assertNotIn(FAIL, sio)
 
-        # The driver's pools: four file slots and one directory slot, all
+        # The driver's pools: eight file slots and one directory slot, all
         # free once the child's leaked handles are gone.
         base = self.syms["_iocfat"]
         bank = lambda address: z.phys[self.driver_physical(z, address, "driver_state")]
-        for slot in range(4):
+        for slot in range(8):
             self.assertEqual(bank(base + FILE_SLOT_SIZE * slot), 0,
                              "driver file slot %d is still in use" % slot)
-        self.assertEqual(bank(base + 4 * FILE_SLOT_SIZE), 0,
+        self.assertEqual(bank(base + 8 * FILE_SLOT_SIZE), 0,
                          "the driver's directory slot is still in use")
 
         # The kernel's channel table: only the two standard channels the

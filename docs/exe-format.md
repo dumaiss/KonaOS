@@ -113,7 +113,7 @@ START checks the header, table and placement before reserving the slot, namespac
 
 The child begins in a temporary loop in its own first page. Each private call reads at most 512 bytes or clears at most 2 KiB of BSS. Changing file position takes a separate call. The child loads bytes above the temporary prefix, then segments. It finishes on the common gate stack by clearing the prefix and restoring up to 256 primary bytes, releasing the source and opening the reserved CODE descriptors. The normal entry transition then installs the trap and real stack. A descriptor pin does not activate its zone.
 
-A failed START publishes no identity. A later short read, EOF or I/O failure retires the child through ordinary cleanup. See [WAIT](abi.md#process-operations) for the consumed result. An IOC-FAT load occupies one of four open-file slots until completion or cleanup, including while held or parked. Other opens may return `KOS_EMFILE`. Boot uses a whole-file ROMFS entry and routes late read failure to recovery.
+A failed START publishes no identity. A later short read, EOF or I/O failure retires the child through ordinary cleanup. See [WAIT](abi.md#process-operations) for the consumed result. An IOC-FAT load occupies one of the eight open-file slots until completion or cleanup, including while held or parked. Other opens may return `KOS_EMFILE`. Boot uses a whole-file ROMFS entry and routes late read failure to recovery.
 
 ## Segment and residency rules
 

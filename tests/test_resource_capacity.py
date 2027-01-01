@@ -26,7 +26,7 @@ class TestSharedFour(rings.TestHandleRings):
             self.assertLessEqual(addr + 1024, state_base + 8192)
             if owner == 255:
                 self.assertEqual(rec[11], 0)
-            self.assertIn(owner, (0, 1, 2, 3, 255))
+            self.assertIn(owner, (*range(8), 255))
             self.assertLessEqual(rec[10], 2)
             if rec[11] & 128:
                 self.assertEqual(rec[11], 128 | owner)
@@ -42,13 +42,18 @@ class TestSharedFour(rings.TestHandleRings):
 
     def test_all_24_selection_orders_and_independent_cursors(self):
         hs = [self.open_ro('/fs/S.EXE') for _ in range(4)]
+        rest = [self.open_ro('/fs/S.EXE') for _ in range(4)]
         path = '/fs/S.EXE'
         self.put(self.z, 7552, path.encode() + b'\x00')
         self.put(self.z, 7424, struct.pack('<HHHBB', 7552, len(path), shell.KFS_O_READ, 0, 0))
         _, carry, _ = self.syscall(self.z, shell.SYS_BIND, 7424)
         self.assertEqual(carry, 1)
         self.assertEqual(self.z.a, 23)
-        self.assertEqual(len([s for s in self.z.hid.fs2_slots if s]), 4)
+        self.assertEqual(len([s for s in self.z.hid.fs2_slots if s]), 8)
+        for i, h in enumerate(rest, 4):
+            self.step_read(h, i * 512)
+        for h in rest:
+            self.close(h)
         for order in itertools.permutations(range(4)):
             for i in order:
                 self.step_read(hs[i], i * 4096)
@@ -158,7 +163,7 @@ class TestSharedFour(rings.TestHandleRings):
         for h in hs:
             self.close(h)
 
-    def test_three_retained_plus_fourth_loader_and_cleanup(self):
+    def test_three_retained_plus_loader_and_cleanup(self):
         from pathlib import Path
         self.close(self.joy)
         self.close(self.sound)
@@ -201,11 +206,19 @@ class TestSharedFour(rings.TestHandleRings):
         _, carry, _ = execute('/fs/BAD.EXE')
         self.assertEqual(carry, 1)
         self.assertEqual(sum((x is not None for x in self.z.hid.fs2_slots)), 3)
-        fourth = self.open_ro('/fs/S.EXE')
+        # Fill every slot: as many as this process has rows for, the others
+        # in the controller, as if another client held them.
+        rows = sum(row[1] == 255 for row in self.bound_rows())
+        rest = [self.open_ro('/fs/S.EXE') for _ in range(min(5, rows))]
+        for i, slot in enumerate(peer.fs2_slots):
+            if slot is None:
+                peer.fs2_slots[i] = 'other client'
         _, carry, _ = execute('/fs/CHILD.EXE')
         self.assertEqual(carry, 1)
-        self.assertEqual(sum((x is not None for x in self.z.hid.fs2_slots)), 4)
-        self.close(fourth)
+        self.assertEqual(sum((x is not None for x in self.z.hid.fs2_slots)), 8)
+        for h in rest:
+            self.close(h)
+        peer.fs2_slots = [None if slot == 'other client' else slot for slot in peer.fs2_slots]
         after = self.mapping()
         self.assertEqual(after[0][8:], self.before[0][8:])
         self.assertEqual(after[1], self.before[1])
@@ -225,7 +238,7 @@ class TestSharedFour(rings.TestHandleRings):
         return self.syscall(self.z, shell.SYS_BIND, 0x1d00)
 
     def test_global_24_rows_mixed_providers_exhaustion_reuse_and_failed_bind(self):
-        # ROMFS bindings let this reach VFS exhaustion independently of four FS2 slots.
+        # ROMFS bindings let this reach VFS exhaustion independently of the FS2 slots.
         original = [row for row in self.bound_rows() if row[1] != 255]
         self.assertEqual([(row[1], row[2], row[3]) for row in original],
                          [(0, 5, 0), (0, 3, 0), (0, 5, 1), (0, 0x85, 2),
@@ -266,7 +279,7 @@ class TestSharedFour(rings.TestHandleRings):
 
     def test_suspended_parent_retains_many_romfs_rows_through_fourth_slot_loader(self):
         retained = [self.open_ro('/system/shell.exe') for _ in range(5)]
-        self.test_three_retained_plus_fourth_loader_and_cleanup()
+        self.test_three_retained_plus_loader_and_cleanup()
         for handle in retained:
             self.seek(handle, 0)
             self.assertEqual(self.raw_call(handle, shell.KFILE_OP_READ, 0x2000, 16, shell.DESC_OUT), (16, 0))
@@ -279,14 +292,14 @@ class TestSharedFour(rings.TestHandleRings):
 
     def test_media_generation_and_all_slot_reopen_turnover(self):
         for _ in range(3):
-            handles = [self.open_ro('/fs/S.EXE') for _ in range(4)]
+            handles = [self.open_ro('/fs/S.EXE') for _ in range(8)]
             for i, handle in enumerate(handles):
-                self.step_read(handle, i * 4096)
+                self.step_read(handle, i * 512)
             self.z.hid.fs2_bump_generation()
             for handle in handles:
                 self.assertEqual(self.read(handle, 0, 0x2000, 16)[0], -21)
                 self.close(handle)
-            self.assertEqual(self.z.hid.fs2_slots, [None] * 4)
+            self.assertEqual(self.z.hid.fs2_slots, [None] * 8)
 
 
     def _check_truncate_with_third_slot(self, close_third):
@@ -340,8 +353,8 @@ class TestSharedFour(rings.TestHandleRings):
         data = bytes((offset * 17 + 3) & 255 for offset in range(1025))
         self.z.hid.fs2_add('WRITE.BIN', data)
         writer = self.bind(self.z, '/fs/WRITE.BIN', shell.KFS_O_READ | 0x02)
-        # Four FILE21 + DIR7 + generation4 + mounted1 place read_only at96.
-        physical = self.driver_physical(self.z, self.syms['_iocfat'] + 96, "driver_state")
+        # Eight FILE21 + DIR7 + generation4 + mounted1 place read_only at180.
+        physical = self.driver_physical(self.z, self.syms['_iocfat'] + 180, "driver_state")
         self.assertEqual(self.z.phys[physical], 0)
         before = self.z.hid.fs2_counts[self.z.hid.CMD_FS2_TRUNCATE]
         mapping = self.mapping()
@@ -375,7 +388,7 @@ class TestSharedFour(rings.TestHandleRings):
 
 
 class TestCapacityAdmission(shell.ProductionShellCase):
-    slots = 4
+    slots = 8
     fault = None
 
     def make_cpu(self, card=False, files=None):
@@ -412,9 +425,35 @@ class TestCapacityAdmission(shell.ProductionShellCase):
         self.assertIn(shell.NO_FILESYSTEM, self.trace(z))
 
     def test_higher_capacity_admits(self):
-        self.slots = 5
+        self.slots = 9
         z = self.start(True)
         self.assertNotIn(shell.NO_FILESYSTEM, self.trace(z))
+
+
+class TestFourSlotIoc(rings.TestHandleRings):
+    """An IOC up to level 77 has four slots: /fs works, the fifth open fails."""
+
+    def make_cpu(self, card=False, files=None):
+        z = super().make_cpu(card, files)
+        z.hid.fs2_file_slots = 4
+        z.hid.fs2_slots = [None] * 4
+        z.hid.fs2_cookies = [1] * 4
+        return z
+
+    def test_fifth_open_is_emfile_and_costs_nothing(self):
+        hs = [self.open_ro('/fs/S.EXE') for _ in range(4)]
+        path = b'/fs/S.EXE'
+        for _ in range(9):      # a leaked provider slot would show by now
+            self.put(self.z, 0x1d80, path + b'\0')
+            self.put(self.z, 0x1d00, struct.pack('<HHHBB', 0x1d80, len(path), shell.KFS_O_READ, 0, 0))
+            _, carry, _ = self.syscall(self.z, shell.SYS_BIND, 0x1d00)
+            self.assertEqual((carry, self.z.a), (1, 23))
+        self.close(hs.pop())
+        hs.append(self.open_ro('/fs/S.EXE'))
+        for i, h in enumerate(hs):
+            self.step_read(h, i * 4096)
+            self.close(h)
+
 
 class TestFaultFour(rings.TestHandleRings):
 
@@ -436,7 +475,7 @@ class TestFaultFour(rings.TestHandleRings):
         for h in hs:
             self.assertEqual(self.read(h, 0, 8192, 256)[0], -21)
             self.close(h)
-        self.assertEqual(self.z.hid.fs2_slots, [None] * 4)
+        self.assertEqual(self.z.hid.fs2_slots, [None] * 8)
 
     def test_fallback_second_block_failure_keeps_completed_bytes(self):
         hs = [self.open_ro('/fs/S.EXE') for _ in range(4)]

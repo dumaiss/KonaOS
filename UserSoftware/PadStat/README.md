@@ -67,8 +67,8 @@ milestones: attach, device descriptor, configuration descriptor,
 enumeration state and failures, last HRSL) and page 4 (the behind-hub
 enumeration entry and endpoint-table use) and page 5 (the HID driver's
 set-config chain: SET_IDLE, SET_PROTOCOL, report descriptor, mount).
-Pages 1-5 exist only in the
-diagnostic firmware (`make IOC_PROFILE=diagnostic`); the normal build
+Pages 1-5 existed only in the
+diagnostic firmware, which was removed on 2027-01-01. Current firmware
 answers them with page 0, and PadStat says so.
 
 Exit status is 0 on success, 1 for a usage error, and 2 when `/dev/ioc`,

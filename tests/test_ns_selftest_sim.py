@@ -42,8 +42,8 @@ containers, the IOC peer serving a card, and the client booting as
   kos_copy_in/out and kos_borrow move the client's INOUT buffer;
 * `/fs` on the IOC peer's card: NS_OP MKDIR, STAT, RENAME and RMDIR; a
   FILE instance closes on unbind, on the exit of a child that leaked its
-  channel and after exec loads a program from `/fs` (each loop runs six
-  rounds, past IOC-FAT's four file instances);
+  channel and after exec loads a program from `/fs` (each loop runs ten
+  rounds, past IOC-FAT's eight file instances);
 * the client's own verdict line reports every check, and the launcher
   reports a zero exit status.
 
@@ -127,10 +127,10 @@ TRANSCRIPT = [
     "ns: c endpoint borrow 44\r\n",
     "ns: c endpoint keep 60\r\n",
     "ns: c endpoint nest 60\r\n",
-    # /fs on the card peer: each loop runs past IOC-FAT's four instances.
-    "ns: fs unbind rounds 6\r\n",
-    "ns: fs exit rounds 6\r\n",
-    "ns: fs exec rounds 6\r\n",
+    # /fs on the card peer: each loop runs past IOC-FAT's eight instances.
+    "ns: fs unbind rounds 10\r\n",
+    "ns: fs exit rounds 10\r\n",
+    "ns: fs exec rounds 10\r\n",
 ]
 
 # The namespace owns `/` from the first instruction, so no boot line

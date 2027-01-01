@@ -45,6 +45,11 @@ int input_next(void)
         if (key<0) return key;
         if (!key) break;
         if (!keys_wait) {
+            if (echo_room) {
+                /* Typing into a grid. To count takes 4 ms. */
+                key_times=1;
+                return last_key=key;
+            }
             run_key=key;
             (void)timer_now(timer,&run_since);
         }
@@ -365,15 +370,7 @@ void input_key(uint8_t i, int key)
 {
     uint8_t n=window[i].focus,id=0,k=kind(i,n,&id);
     clicked=0;
-    if (k==KV_GRID) {
-        uint8_t room=echo_room;
-        /* client_note ends the echo. */
-        if (client_note(i,KV_KEY,id,0,key,0) && room) {
-            room=echo(i,n,key,room);
-            echo_room=echo_hold=room;
-        }
-        return;
-    }
+    if (k==KV_GRID) goto program;
     if (k==KV_LIST && list_key(i,n,id,key)) return;
     if (k==KV_SCROLLBAR && slider_key(i,n,key)) return;
     if (k==KV_INPUT && more_key(i,n,key)) return;
@@ -405,5 +402,6 @@ void input_key(uint8_t i, int key)
         if (n!=NONE) press(i,n);
         return;
     }
+program:
     client_note(i,KV_KEY,id,0,key,0);
 }

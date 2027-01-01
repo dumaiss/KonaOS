@@ -30,6 +30,7 @@ uint8_t check_line(uint8_t i, const struct kv_packet *p)
     if (!status && seen==keyed[window[i].owner-1]) {
         echo_window=i;
         echo_record=n;
+        echo_id=p->data.b[2];
         echo_room=p->data.b[3];
     }
     return status;

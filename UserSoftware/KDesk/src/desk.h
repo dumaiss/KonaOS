@@ -342,14 +342,15 @@ void input_drop(uint8_t i);
 
 /* --- echo.c --------------------------------------------------------------- */
 
-/** Show a key at the cursor of a grid at once, if the program allowed that for
- * room more letters. Return how many are left. The key is already noted. */
-uint8_t echo(uint8_t i, uint8_t n, int key, uint8_t room);
+/** Show a letter at the cursor of a grid at once, then note it for the program.
+ * Return zero if the program did not allow it here, and nothing is done. It is no
+ * shortcut of a menu then. echo_room counts the letters that are allowed. */
+uint8_t echo(int key);
 extern uint8_t echo_room;
 /** Keys on the display that wait for a pause, or for the next other event. A
  * program at work would keep the desktop from the next key for 19 ms. */
 extern uint8_t echo_hold;
-#define ECHO_PAUSE 16u /* ticks of 6.4 ms */
+#define ECHO_PAUSE 24u /* ticks of 6.4 ms */
 #define ECHO_MOST 8u   /* keys */
 /** The cursor may be elsewhere for the next key. */
 void echo_stop(void);

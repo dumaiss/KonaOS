@@ -18,15 +18,16 @@ void follow(void)
     (void)gfx_pointer_show(state.x,state.y);
 }
 
-/** Take what mouse and keyboard have, and what follow has seen. Return one
- * for a new event. */
+/** Take what keyboard and mouse have, and what follow has seen. Return one
+ * for a new event. A key does not wait for the mouse, which takes 9 ms. */
 int desk_poll(void)
 {
-    int x=e.x,y=e.y,key=0,changed=mouse_track(&state);
-    if (changed<0) return changed;
+    int x=e.x,y=e.y,key=0,changed=0;
     /* In a terminal the keys belong to the program, except for a menu. */
     if (!terminal || KOS_SCREEN->menu) key=input_next();
     if (key<0) return key;
+    if (!key) changed=mouse_track(&state);
+    if (changed<0) return changed;
     if (!key && !changed && !stirred) return 0;
     stirred=0;
     e.key=key;
@@ -85,7 +86,7 @@ int desk_wait(int keys, uint8_t busy)
     for (;;) {
         rc=desk_look();
         if (rc>0 && !e.key) echo_end();
-        if (rc>0 && !busy) collect();
+        if (rc>0 && !busy && !(e.key && echo_room)) collect();
         if (rc || (work && !busy)) return rc;
         rc=kos_wait_any(keys,KOS_EV_INPUT|KOS_EV_CHILD|KOS_EV_DEATH|KV_REG|KV_MAIL|KV_SPACE,
                         keys_wait ? 2u : echo_hold ? ECHO_PAUSE : busy ? KOS_FOREVER :
@@ -208,7 +209,8 @@ int session(int keys, uint8_t resume)
             if (cmd>=DO_START && rc!=LAUNCH) scene_pointer(starting);
         } else if (e.key) {
             desk.clicked=0;
-            if (e.key==KEY_F6) rc=act(DO_NEXT);
+            if (echo_room && echo(e.key)) ;
+            else if (e.key==KEY_F6) rc=act(DO_NEXT);
             else if (e.key==CTRL_W) rc=act(DO_CLOSE);
             else if (e.key==CTRL_R) rc=act(DO_FULL);
             else if (desk.count && e.key<27 && input_clip(desk.front,e.key)) ;

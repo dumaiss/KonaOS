@@ -3,7 +3,7 @@
  * it as always, and its next lines correct what was shown. */
 #include "widgets.h"
 
-uint8_t echo_window,echo_record;
+uint8_t echo_window,echo_record,echo_id;
 uint8_t echo_room;      /* letters that may still be shown */
 uint8_t echo_hold;
 uint8_t echo_owed;      /* the program has not answered the last one */
@@ -14,7 +14,7 @@ void echo_stop(void)
     echo_room=echo_owed=0;
 }
 
-/** The row has only this many bytes while one place is drawn. */
+/** Draw one place. The row ends behind it meanwhile. */
 static void cell(uint8_t *p, uint16_t line, uint8_t at, int x, int y)
 {
     struct ui_rect r;
@@ -24,7 +24,7 @@ static void cell(uint8_t *p, uint16_t line, uint8_t at, int x, int y)
     r.top=y;
     r.bottom=y+8;
     clip=&r;
-    *p=at+2;
+    if (n>at+2) *p=at+2;
     grid_row(line,at);
     *p=n;
     clip=&lp.r;
@@ -36,16 +36,18 @@ static void cell(uint8_t *p, uint16_t line, uint8_t at, int x, int y)
  * 2. The row in the page gets the letter, in the colours of the one before.
  * 3. Draw the letter first. Then the rest moves to the right as a picture,
  *    except for the letter under the old cursor, which was inverted.
+ * 4. The program gets the key later. A lost one ends this, and the next line
+ *    of the program corrects the display.
  */
-uint8_t echo(uint8_t i, uint8_t n, int key, uint8_t room)
+uint8_t echo(int key)
 {
     struct kv_widget *w;
-    uint8_t *p,at,length,cw;
+    uint8_t *p,at,length,cw,i=desk.front,room;
     uint16_t line;
     int x,y;
     /* Phase 1. */
-    if (!room || i!=echo_window || n!=echo_record || key<32 || key>255 || key==127 || page_map(i)) return 0;
-    aim(i,n);
+    if (i!=echo_window || !desk.count || key<32 || key>255 || key==127 || page_map(i)) return 0;
+    aim(i,echo_record);
     w=(struct kv_widget *)what;
     line=w->text;
     p=row_at(ls,line);
@@ -68,16 +70,22 @@ uint8_t echo(uint8_t i, uint8_t n, int key, uint8_t room)
     y=lp.r.top+((int)(line-w->pos)<<3);
     ++w->state;
     clip=&lp.r;
-    if (at==length) grid_row(line,at);
-    else {
-        cell(p,line,at,x,y);
-        x+=cw;
-        length=(uint8_t)(length-at-2)>>1;
-        if (length) copy(x,y,x+cw,y,length*cw,8);
-        cell(p,line,at+2,x,y);
-    }
+    if (cw==6) {
+        uint8_t colour=p[at+2];
+        char c=key;
+        if (!colour) colour=3;
+        text(x,y,&c,1,colour>>4,colour & 15,lp.font);
+    } else cell(p,line,at,x,y);
+    x+=cw;
+    if (length>at+2) copy(x,y,x+cw,y,((uint8_t)(length-at-2)>>1)*cw,8);
+    cell(p,line,at+2,x,y);
     page_unmap();
-    echo_owed=1;
-    echo_key=keyed[window[i].owner-1];
-    return room-1;
+    /* Phase 4. */
+    room=echo_room-1;
+    if (client_note(i,KV_KEY,echo_id,0,key,0)) {
+        echo_room=echo_hold=room;
+        echo_owed=1;
+        echo_key=keyed[window[i].owner-1];
+    } else echo_owed=0;
+    return 1;
 }

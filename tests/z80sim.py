@@ -388,6 +388,7 @@ class IocCommandPeer:
             self.channel_resets += 1
             self.wr.clear()
             self.rx.clear()
+            self.tx_window.clear()
             self.tx_full = False
             self.rts = False
             self.tx_enabled = False
@@ -461,10 +462,10 @@ class IocCommandPeer:
     def _rts_release(self):
         self.rts = False
         self.rts_releases += 1
+        if self.blocked and self.tx_full:
+            return              # the controller never saw this request
         self.capture.extend(self.tx_window)
         self.tx_window.clear()
-        if self.blocked:
-            return              # the controller never saw this request
         self.tx_full = False    # its receive window outlasts RTS
         self._schedule_reply(bytes(self.capture))
 

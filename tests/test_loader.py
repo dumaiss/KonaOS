@@ -351,6 +351,31 @@ class BringUpTests(LoaderCase):
                 self.assertEqual(0, len(z.hid.hid_queue))
                 self.assertFalse(z.hid.tx_full)
 
+    def test_short_usb_work_needs_no_recovery(self):
+        """The controller services USB for milliseconds with READY asserted. A
+        request waits for it: no reset of the lane, no LINK_SYNC."""
+        r, z = self.board((BUILD / "konaos.bin").read_bytes())
+        while z.tstates < 62_000_000:
+            z.run(5000)
+        resets, offers = z.hid.channel_resets, z.hid.rts_asserts
+        syncs = sum(q[0] == 0x0C for q in z.hid.requests)
+        commands = len(z.hid.requests)
+        for i in range(40):
+            z.hid.hid_queue.extend(b"a")
+            z.hid.blocked = True
+            end = z.tstates + 50_000 * (1 + i % 5)     # 5 to 25 ms
+            while z.tstates < end:
+                z.run(200)
+            z.hid.blocked = False
+            z.run(150_000)
+        z.run(5_000_000)
+        self.assertEqual(0, len(z.hid.hid_queue))
+        commands = len(z.hid.requests) - commands
+        self.assertGreater(commands, 39)
+        self.assertGreater(z.hid.rts_asserts - offers, commands + 40)
+        self.assertEqual(resets, z.hid.channel_resets)
+        self.assertEqual(syncs, sum(q[0] == 0x0C for q in z.hid.requests))
+
     def test_input_survives_a_busy_ioc(self):
         """USB enumeration can block the controller while KonaOS tests the
         link. The keyboard must work afterwards."""

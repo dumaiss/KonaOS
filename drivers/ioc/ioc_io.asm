@@ -108,6 +108,9 @@
 ; including the PCM NMI at the supported sample rates.
 IOC_BYTE_POLLS = 160
 IOC_ADMIT_POLLS = 240
+; Offers of one request, each about 1 ms: USB enumeration can keep the
+; controller for up to some 150 ms.
+IOC_OFFERS = 250
 
 	.area _DRIVER_FILE
 
@@ -383,6 +386,7 @@ ioc_tx_preload:
 ioc_tx_preloaded:
 	ld	a,(hl)
 	out	(KOS_SIO1B_DATA),a
+ioc_tx_offer:
 
 	; First byte is buffered: reset the Tx Underrun/EOM latch so the
 	; transmitter leaves idle marking and shifts the preloaded byte.
@@ -950,7 +954,7 @@ ioc_x_ready:
 	xor	a
 	ld	(_ioc_x_io + 4),a
 	ld	hl,#_ioc_x_io
-	call	_ioc_io_tx
+	call	ioc_tx_patient
 	or	a
 	jr	z,ioc_x_sent
 	ld	a,(_ioc_x_token)
@@ -2412,6 +2416,65 @@ ioc_cr_out:
 	ret
 
 ; ----------------------------------------------------------------------
+; Send the request of _ioc_x_io, for ioc_io_exchange(). Interrupts are off at
+; the entry and, after a success, at the exit.
+;
+; The controller services USB between two commands, for some milliseconds and
+; with READY asserted. _ioc_io_tx waits about 1 ms with interrupts off. If no
+; clock came by then, its first byte is still in the transmitter: withdraw the
+; request, let interrupts run, and offer the same request again.
+; A = 0 sent, 1 failed. Clobbers AF, BC, DE, HL.
+ioc_tx_patient:
+	ld	a,#IOC_OFFERS
+	ld	(_ioc_x_offers),a
+	call	_ioc_io_tx
+ioc_tx_outcome:
+	or	a
+	ret	z
+	; B counts the bytes not yet written. Only a request that stopped at
+	; its first byte may be offered again.
+	ld	a,(_ioc_x_io + 2)
+	dec	a
+	cp	b
+	jr	nz,ioc_tx_give_up
+	ld	hl,#_ioc_x_offers
+	dec	(hl)
+	jr	z,ioc_tx_give_up
+	ld	a,(_ioc_x_token)
+	call	_ioc_io_irq_restore
+	; Not ready: the controller took the withdrawn request after all. It
+	; finds no packet, drops it and is ready again.
+	call	_ioc_io_wait_ready
+	or	a
+	ret	nz
+	call	_ioc_io_irq_save_disable
+	ld	hl,#_ioc_x_io
+	in	a,(KOS_SIO1B_CTRL)
+	and	#KOS_SIO_RR0_TX_EMPTY
+	jr	z,ioc_tx_again
+	call	_ioc_io_tx
+	jr	ioc_tx_outcome
+ioc_tx_again:
+	call	ioc_tx_reoffer
+	jr	ioc_tx_outcome
+ioc_tx_give_up:
+	ld	a,#1
+	ret
+
+; _ioc_io_tx behind its preload: the first byte is in the transmitter.
+ioc_tx_reoffer:
+	ld	a,(_ioc_x_io + 2)
+	ld	b,a
+	ld	hl,#_ioc_x_io + 3
+	push	hl			; io->hunt
+	ld	hl,#_ioc_x_packet
+	ld	a,#0x05
+	out	(KOS_SIO1B_CTRL),a
+	ld	a,#KOS_IOC_WR5_TX_RTS_OFF
+	out	(KOS_SIO1B_CTRL),a
+	jp	ioc_tx_offer
+
+; ----------------------------------------------------------------------
 ; Recovery of the command lane, for ioc_link_bringup(). The caller owns the
 ; lane. All three clobber AF, pause also BC.
 
@@ -2480,6 +2543,7 @@ ioc_pause_inner:
 _ioc_x_block:		.ds 2
 _ioc_x_length:		.ds 1
 _ioc_x_token:		.ds 1
+_ioc_x_offers:		.ds 1
 _ioc_x_io:		.ds 5
 _ioc_x_packet:		.ds 2 + 2 + KOS_IOC_PACKET_FIXED_LEN + KOS_IOC_CMD_MAX_DATA + KOS_IOC_PACKET_CRC_BYTES
 _ioc_x_raw:		.ds 2 + KOS_IOC_PACKET_FIXED_LEN + KOS_IOC_CMD_MAX_DATA + KOS_IOC_PACKET_CRC_BYTES

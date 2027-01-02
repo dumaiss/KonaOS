@@ -115,6 +115,11 @@ extern uint8_t menu_suppress;
 /** Show alert, what this is, or the question before Stop. stopping can be
  * SILENT for a text program that does not take a command. */
 #define SILENT (BESIDE+2u)
+/** And the question before Return to Shell. */
+#define LEAVING (BESIDE+3u)
+/** logo.g6 in ROM, from tools/g6pack.py. */
+#define LOGO_WIDTH 56u
+#define LOGO_HEIGHT 46u
 void panel(void);
 enum { PANEL_GONE, PANEL_STAYS, PANEL_STOP };
 uint8_t panel_event(const struct ui_event *e);

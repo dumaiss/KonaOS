@@ -34,6 +34,6 @@ $(eval $(call exe_program,kview,src,$(SOURCES),STACK=1024,LIBS=ui:gfx,\
     ZONES=paint=5+1/code:page=4+1/data,OVERLAYS=widgets@paint:lists@paint:menu@paint:input@paint:frames@paint:clients@paint:glyphs@paint:package@paint,PLACE=$(PINS)))
 $(addprefix $(kview_OBJDIR)/,$(patsubst %.c,%.rel,$(filter %.c,$(SOURCES)))): $(KOS_BUILD)/.sdk src/desk.h src/widgets.h src/link.h src/act.h
 # These must be smaller. It takes the compiler several times as long.
-$(addprefix $(kview_OBJDIR)/,lists.rel check.rel echo.rel widgets.rel draw.rel place.rel thumb.rel): ALLOCS := 300000
+$(addprefix $(kview_OBJDIR)/,lists.rel check.rel echo.rel widgets.rel draw.rel place.rel thumb.rel menu.rel): ALLOCS := 300000
 all: kview
 endif

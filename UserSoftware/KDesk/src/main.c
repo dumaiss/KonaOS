@@ -187,7 +187,10 @@ int session(int keys, uint8_t resume)
         /* Phase 3. */
         if (shown) {
             shown=panel_event(&e);
-            if (shown==PANEL_STOP) launch_stop();
+            if (shown==PANEL_STOP) {
+                if (stopping==LEAVING) break;
+                launch_stop();
+            }
             if (shown!=PANEL_STAYS) shown=stopping=0;
             continue;
         }
@@ -202,8 +205,9 @@ int session(int keys, uint8_t resume)
         }
         cmd=menu_event(&e);
         if (cmd==MENU_CONSUMED) continue;
-        if (cmd==DO_QUIT) break;
-        if (cmd) {
+        if (cmd==DO_QUIT || (cmd==MENU_PASS && e.key==KEY_ESC && !desk.count)) {
+            if (may_leave()) break;
+        } else if (cmd) {
             if (cmd>=DO_START) scene_pointer(1);
             rc=act(cmd);
             if (cmd>=DO_START && rc!=LAUNCH) scene_pointer(starting);
@@ -216,7 +220,6 @@ int session(int keys, uint8_t resume)
             else if (desk.count && e.key<27 && input_clip(desk.front,e.key)) ;
             else if ((cmd=menu_key(e.key))!=0) rc=act(cmd);
             else if (desk.count) input_key(desk.front,e.key);
-            else if (e.key==KEY_ESC) break;
         } else if (e.present && (e.pressed || e.wheel)) rc=pointer();
     }
     return rc;

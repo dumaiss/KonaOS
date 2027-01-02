@@ -133,3 +133,11 @@ int pointer(void)
     desk.clicked=0;
     return 0;
 }
+
+uint8_t may_leave(void)
+{
+    uint8_t k=BESIDE;
+    while (k--) if (started[k].name[0]) { stopping=LEAVING; return 0; }
+    return 1;
+}
+

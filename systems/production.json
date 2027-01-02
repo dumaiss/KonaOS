@@ -18,7 +18,8 @@
     "monitor.exe",
     "kview.exe",
     "files.exe",
-    "settings.exe"
+    "settings.exe",
+    "logo.g6"
   ],
   "cflags": []
 }

@@ -37,6 +37,10 @@ void grid_cursor(void);
 /** Bytes of the row that are not white on the display, the cursor included, or zero
  * if that is not known. An empty one has 1. */
 extern uint8_t row_used;
+/** How much of the rows a picture must contain to move them, before they change.
+ * The widget had this many. */
+extern int wide;
+void measure_rows(uint16_t count);
 uint8_t cursor_shows(void);
 void image_rows(void);
 /** Measures of a matrix. */

@@ -19,7 +19,7 @@ static uint8_t uncovered(void)
 static void slide(int from, int to, int h)
 {
     clip=&lp.r;
-    copy(lp.r.left,lp.r.top+from,lp.r.left,lp.r.top+to,lp.r.right-lp.r.left,h);
+    copy(lp.r.left,lp.r.top+from,lp.r.left,lp.r.top+to,wide,h);
 }
 
 /**
@@ -47,6 +47,7 @@ static uint8_t scroll_to(int32_t to)
     }
     window[window_of].want_rows=1;
     work|=WORK_EVENTS;
+    measure_rows(what->count);
     /* Phase 1. */
     up=pos>old;
     d=up ? pos-old : old-pos;
@@ -186,6 +187,7 @@ void list_shift(uint8_t i, uint8_t n, uint16_t first, uint16_t old)
     show(PART_BAR);
     if (row<end) {
         /* Phase 2. */
+        measure_rows(old);
         ls->asked_rows=0;
         column=what->state;
         cursor=what->text>=row && cursor_shows();

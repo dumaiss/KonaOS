@@ -11,7 +11,7 @@ Switch it on, or press reset. After a moment the desktop, **KView**, appears, wi
 | start with the shell instead of the desktop | hold **Escape** through reset, and let go at the prompt |
 | always start with the shell | `kset root shell`, see [settings](settings.md) |
 | go from the shell to the desktop | `desktop` |
-| go from the desktop to the shell | **Return to Shell** in the cup menu. With programs open it asks first, because they end |
+| go from the desktop to the shell | **Return to Shell** in the cup menu. With programs open it asks first, because they end. Folders alone do not count |
 
 Switch off only when no program is writing to the card. There is no command for it.
 

@@ -6,13 +6,21 @@ desktop [KView](UserSoftware/KDesk/README.md) or from a shell. Drivers, desktop
 and shell are in ROM, so it starts with or without a card. Programs are trusted:
 nothing protects one from another.
 
+![A tour of the desktop: a folder, a program in Modula-2 that is corrected, built and started, and the game West of House](docs/images/readme/tour.gif)
+
+*Recorded in the emulator; waiting times are cut out. The editor is M2 Studio, part of the Modula-2 system KonaM2, which is not published yet. The game is [West of House](https://github.com/dumaiss/WestOfHouse).*
+
+| Files | Shell |
+|---|---|
+| ![A window of the file browser with the contents of the card](docs/images/readme/files.png) | ![The shell below the menu bar of the desktop](docs/images/readme/shell.png) |
+
 **[Using KonaOS](docs/user-guide.md)** explains the desktop, the files and the shell.
 
 ## Online documentation
 
-- **[KonaOS Developers Manual](https://dumaiss.github.io/KonaOS/Sites/KonaOS-Developers-Manual/index.html)**
-- **[KonaOS Developers Workshop](https://dumaiss.github.io/KonaOS/Sites/KonaOS-Developers-Workshop/index.html)**
-- **[KonaOS SDK Reference](https://dumaiss.github.io/KonaOS/Sites/KonaOS-SDK-Reference/index.html)**
+- **[KonaOS Developer's Guide](https://dumaiss.github.io/KonaOS/KonaOS%20Developer's%20Guide.html)**
+- **[KonaOS Developer's Workshop](https://dumaiss.github.io/KonaOS/KonaOS%20Developer's%20Workshop.html)**
+- **[KonaOS SDK Reference](https://dumaiss.github.io/KonaOS/KonaOS%20SDK%20Reference.html)**
 
 ## Start writing an application with VS Code
 
@@ -105,8 +113,9 @@ The flash chip gets KonaOS and its [boot loader](docs/loader.md) once with an
 external programmer: `make flash-image` writes `build/konaos-flash.bin`, 512 KiB.
 After that the machine updates itself, from the card with `kflash` or from a PC
 over the serial port. [Board bring-up](docs/development.md#board-bring-up) has the
-checks for the first start. This version has run in the simulator and in MAME;
-its validation on the physical board is **PENDING**. The production image uses
+checks for the first start. KonaOS runs on the Mk2 board since January 2027, with
+I/O Controller firmware 78: display, keyboard, mouse, card, desktop and programs.
+The full test suites run in the simulator and in MAME. The production image uses
 screen and keyboard, and the serial port for the loader and for diagnostics.
 
 ## Tree

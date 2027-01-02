@@ -197,6 +197,10 @@ struct kv_widget {
 #define KV_POS 0x04u
 #define KV_FLAGS 0x08u
 #define KV_FORGET 0x10u /* all rows of a list have new contents */
+/** With KV_COUNT, for a grid: lines came or went. pos is the old number of the
+ * first line behind them. It and all after it keep their contents, the new ones
+ * are sent next. */
+#define KV_MOVE 0x20u
 
 /** Reasons of KV_WIDGET. */
 #define KV_PRESSED 1u /* a button, or value is the cell of a matrix */

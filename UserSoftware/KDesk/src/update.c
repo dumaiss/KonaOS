@@ -14,6 +14,14 @@ uint8_t widget_find(uint8_t i, uint8_t id, struct kv_widget *w)
     return n;
 }
 
+/** Caret and first character of a field after its text has changed. */
+void field_ends(const struct program_window *w, struct kv_widget *r)
+{
+    uint8_t n=strlen((char *)(records+w->records)+r->text);
+    if (r->pos>n) r->pos=n;
+    r->state=r->state & PARTLY ? 0 : r->state & KV_SELECTED;
+}
+
 static void store(uint8_t i, uint8_t n, const struct kv_widget *w)
 {
     if (page_map(i)) return;
@@ -37,7 +45,8 @@ uint8_t check_update(uint8_t i, const struct kv_packet *p)
     n=widget_find(i,p->data.b[2],&w);
     if (n==NONE) return KV_BAD;
     result_value=n;
-    if (what & 0xe0) return KV_BAD;
+    if (what & 0xc0) return KV_BAD;
+    if ((what & KV_MOVE) && (w.kind!=KV_GRID || (what & (KV_MOVE|KV_COUNT|KV_POS|KV_FORGET))!=(KV_MOVE|KV_COUNT))) return KV_BAD;
     if ((what & KV_FLAGS) && (flags & 0x10)) return KV_BAD;
     if (ROWED(w.kind)) {
         if ((what & KV_COUNT) && count>0xff00u) return KV_BAD;
@@ -75,7 +84,9 @@ uint8_t check_update(uint8_t i, const struct kv_packet *p)
     if (ROWED(w.kind)) {
         if (was!=w.flags && (w.flags & KV_VISIBLE)) widget_draw(i,n);
         if (what & KV_FORGET) list_forget(i,n,0);
-        else if ((what & KV_COUNT) && count!=old) list_forget(i,n,old<count ? old : count);
+        else if (!(what & KV_COUNT) || count==old) ;
+        else if (what & KV_MOVE) list_shift(i,n,p->data.w[4],old);
+        else list_forget(i,n,old<count ? old : count);
         if (what & KV_POS) (void)list_scroll(i,n,p->data.w[4]);
         if (what & KV_STATE) {
             if (w.kind==KV_GRID) grid_move(i,n,state,w.text,0);

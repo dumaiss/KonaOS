@@ -51,6 +51,7 @@ uint8_t widget_find(uint8_t i, uint8_t id, struct kv_widget *w);
 void correct(struct kv_widget *w);
 /** State of a field beside KV_SELECTED: only from anchor to the caret. */
 #define PARTLY 0x4000u
+/* update.c */
 void field_ends(const struct program_window *w, struct kv_widget *r);
 /** A bar that lies across. */
 uint8_t across(void);

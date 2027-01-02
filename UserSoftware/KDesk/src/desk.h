@@ -274,6 +274,8 @@ uint8_t list_scroll(uint8_t i, uint8_t n, int32_t pos);
 /** Move the cursor of a grid. show scrolls until it is visible. */
 void grid_move(uint8_t i, uint8_t n, uint16_t column, uint16_t line, uint8_t show);
 void list_forget(uint8_t i, uint8_t n, uint16_t from);
+/** The lines of a grid from first on have moved by the change of its count. */
+void list_shift(uint8_t i, uint8_t n, uint16_t first, uint16_t old);
 /** The window has another size. Fill the lists up to their ends. */
 void list_resized(uint8_t i);
 /** Rows in block: length byte and characters. */

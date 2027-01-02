@@ -16,7 +16,8 @@ $(KOS_BUILD)/.sdk: $(KOS_SDK_ARCHIVE) Makefile ../sdk.mk
 	touch $@
 else
 include $(KOS_SDK_ROOT)/mk/kos.mk
-EXE_CFLAGS += --opt-code-size --max-allocs-per-node 50000
+EXE_CFLAGS += --opt-code-size --max-allocs-per-node $$(ALLOCS)
+ALLOCS := 50000
 # The loop, the pages and clipped drawing stay resident. Everything they
 # call lies in one window of code: a window or widget is drawn through the
 # letters of libgfx, which borrow text from the page that is mapped.
@@ -32,5 +33,7 @@ PINS += PLACE=libgfx.lib(gfx_palette.rel)=clients
 $(eval $(call exe_program,kview,src,$(SOURCES),STACK=1024,LIBS=ui:gfx,\
     ZONES=paint=5+1/code:page=4+1/data,OVERLAYS=widgets@paint:lists@paint:menu@paint:input@paint:frames@paint:clients@paint:glyphs@paint:package@paint,PLACE=$(PINS)))
 $(addprefix $(kview_OBJDIR)/,$(patsubst %.c,%.rel,$(filter %.c,$(SOURCES)))): $(KOS_BUILD)/.sdk src/desk.h src/widgets.h src/link.h src/act.h
+# These must be smaller. It takes the compiler several times as long.
+$(addprefix $(kview_OBJDIR)/,lists.rel check.rel echo.rel widgets.rel draw.rel place.rel thumb.rel): ALLOCS := 300000
 all: kview
 endif

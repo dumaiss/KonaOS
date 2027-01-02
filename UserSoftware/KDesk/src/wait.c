@@ -28,7 +28,7 @@ void launch_arrived(void)
 
 void launch_shown(uint8_t n)
 {
-    if (starting && !memcmp(&client[n].id,&started[starting-1].id,sizeof started->id)) launch_arrived();
+    if (starting && starting!=BUSY && !memcmp(&client[n].id,&started[starting-1].id,sizeof started->id)) launch_arrived();
 }
 
 uint8_t launch_late(void)
@@ -41,4 +41,14 @@ uint8_t launch_late(void)
 void launch_tick(void)
 {
     if (launch_late()) launch_arrived();
+}
+
+/** A program works for some time, or is done. Starting one comes first. */
+void launch_busy(uint8_t on)
+{
+    if (starting && starting!=BUSY) return;
+    if (on) {
+        launch_wait(BUSY);
+        scene_pointer(1);
+    } else if (starting) launch_arrived();
 }

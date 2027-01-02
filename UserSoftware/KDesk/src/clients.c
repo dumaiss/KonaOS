@@ -238,7 +238,7 @@ static uint8_t perform(uint8_t n, const struct kv_packet *p)
         {KV_CREATE_WINDOW,12},{KV_SET_TITLE,4},{KV_SHOW,2},{KV_CLOSE,2},
         {KV_SET_WIDGETS,8},{KV_UPDATE,11},{KV_SET_TEXT,8},{KV_ROWS_COMMAND,10},
         {KV_GET_TEXT,8},{KV_CURSOR,8},{KV_SET_MENU,6},{KV_SET_ITEM,5},{KV_START,4},
-        {KV_EDIT_LINE,11}
+        {KV_EDIT_LINE,11},{KV_BUSY,3}
     };
     uint8_t i;
     for (i=0; known[i][0]!=p->op; )
@@ -261,6 +261,7 @@ static uint8_t perform(uint8_t n, const struct kv_packet *p)
         launch_shown(n);
         return KV_OK;
     case KV_CLOSE: destroy(i); return KV_OK;
+    case KV_BUSY: launch_busy(p->data.b[2]); return KV_OK;
     case KV_SET_WIDGETS: return set_widgets(n,i,p);
     case KV_UPDATE: return check_update(i,p);
     case KV_CURSOR:

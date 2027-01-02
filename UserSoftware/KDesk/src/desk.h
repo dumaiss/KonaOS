@@ -450,6 +450,9 @@ extern uint8_t stopping;
  * ends with the first window of the program, with its end, or after a while.
  * The place of the browser means that it still looks into the file. */
 extern uint8_t starting;
+/** Instead of a place: a program has asked for it with KV_BUSY. */
+#define BUSY 255u
+void launch_busy(uint8_t on);
 extern int timer;
 /** Wait for this one, from now on. */
 void launch_wait(uint8_t place);

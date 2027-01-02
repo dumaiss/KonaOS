@@ -83,6 +83,7 @@ _Static_assert(KV_TEXT == KV_EVENTS + 16u + KV_EVENT_PLACES * 16u, "event ring")
 #define KV_SET_TITLE 0x11u     /* id, offset in the client slot or zero */
 #define KV_SHOW 0x12u          /* id */
 #define KV_CLOSE 0x13u         /* id */
+#define KV_BUSY 0x14u          /* id, on b[2] */
 #define KV_SET_WIDGETS 0x20u   /* window, offset, length, records b[6] */
 #define KV_UPDATE 0x21u        /* window, id b[2], what b[3], state, count, pos, flags b[10] */
 #define KV_SET_TEXT 0x22u      /* window, id b[2], offset, length */
@@ -297,6 +298,11 @@ int kv_create_flags(uint16_t id, uint16_t x, uint16_t y, uint16_t width, uint16_
 int kv_title(uint16_t id, const char *title);
 /** Show a window, or bring a visible one to the front. It gets the focus. */
 int kv_show(uint16_t id);
+/** The pointer is an hourglass from now on, or the arrow again. For work of
+ * about two seconds that leaves events waiting. It ends by itself after ten
+ * seconds. Longer work should rather say in the window what it does. An older
+ * desktop answers KV_UNSUPPORTED, which needs no handling. */
+int kv_busy(uint16_t id, uint8_t on);
 /** Destroy a window. This is also the answer that accepts KV_CLOSE_REQUEST. */
 int kv_close(uint16_t id);
 

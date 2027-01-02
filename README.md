@@ -23,6 +23,10 @@ nothing protects one from another.
 - **[KonaOS SDK Reference](https://dumaiss.github.io/KonaOS/KonaOS%20SDK%20Reference.html)**
 - **[KonaOS Alteration Guide](https://dumaiss.github.io/KonaOS/KonaOS%20Alteration%20Guide.html)**: changing KonaOS itself, drivers, ports
 
+Each manual is one HTML file that also works without a network. To print or read offline there are PDFs:
+[Developer's Guide](docs/KonaOS-Developers-Guide.pdf), [Workshop](docs/KonaOS-Developers-Workshop.pdf),
+[SDK Reference](docs/KonaOS-SDK-Reference.pdf) and [Alteration Guide](docs/KonaOS-Alteration-Guide.pdf).
+
 ## Start writing an application with VS Code
 
 Download the starter project, open its folder in VS Code, and reopen it in a

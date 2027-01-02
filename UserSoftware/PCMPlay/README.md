@@ -24,7 +24,7 @@ skipped without them.
 ## Convert
 
 ```sh
-T=build/sys/kos-sdk-1.0.1/tools
+T=build/sys/kos-sdk-1.0.0/tools
 python3 $T/pcmconv.py "West of House.wav" -o westhouse.pcm --title "West of House"
 python3 $T/pcmconv.py music.mp3 -o music.pcm --normalize --codec dpcm4
 python3 $T/pcmconv.py music.pcm -o music4.pcm --codec dpcm4   # exact re-encode

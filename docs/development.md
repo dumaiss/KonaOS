@@ -244,6 +244,9 @@ one boundary and follow its callers before editing:
 
 ### Plan a coherent change
 
+[free-pages.patch](examples/free-pages.patch) is a complete small system call with its
+client, its test and its line in the ABI. It is not part of KonaOS: apply it to a copy.
+
 For a syscall change, trace public declaration/record, SDK staging, assembly gate,
 dispatch, kernel service and callers; keep error representation and ownership
 consistent across them. For a handle limit, inspect tag/generation encoding,

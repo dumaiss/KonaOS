@@ -21,6 +21,7 @@ nothing protects one from another.
 - **[KonaOS Developer's Guide](https://dumaiss.github.io/KonaOS/KonaOS%20Developer's%20Guide.html)**
 - **[KonaOS Developer's Workshop](https://dumaiss.github.io/KonaOS/KonaOS%20Developer's%20Workshop.html)**
 - **[KonaOS SDK Reference](https://dumaiss.github.io/KonaOS/KonaOS%20SDK%20Reference.html)**
+- **[KonaOS Alteration Guide](https://dumaiss.github.io/KonaOS/KonaOS%20Alteration%20Guide.html)**: changing KonaOS itself, drivers, ports
 
 ## Start writing an application with VS Code
 

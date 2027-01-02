@@ -78,7 +78,7 @@ static int16_t hello_stat(struct kos_request *r, uint8_t file)
 	return result < 0 ? result : 0;
 }
 
-/** KFS_OP_OPEN: refuse what we cannot do, then find a row, then the file. */
+/** KFS_OP_OPEN: first refuse, then find a row, then the file. */
 static int16_t hello_open(const char *path, uint16_t flags)
 {
 	uint8_t object, file;
@@ -195,7 +195,8 @@ static int16_t hello_enum(struct kos_request *r)
 				entry.name_length = (uint8_t)(i + 2u);
 			}
 		}
-		result = kos_copy_out(r->token, done, &entry, sizeof(entry));
+		result = kos_copy_out(r->token, done, &entry,
+				      sizeof(entry));
 		if (result < 0) {
 			return result;
 		}

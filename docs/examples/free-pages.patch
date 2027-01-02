@@ -1,0 +1,182 @@
+diff --git a/Makefile b/Makefile
+index 7f074ee..3ff6ba7 100644
+--- a/Makefile
++++ b/Makefile
+@@ -479,6 +479,12 @@ $(eval $(call exe_program,rs232,tests/rs232,\
+ 
+ all: $(EXE_USER_ROOT)/rs232.exe
+ 
++# The client of the system-call example.
++$(eval $(call exe_program,pages,tests/pages,\
++	pages.c,STACK=384,STAGE=1))
++
++all: $(EXE_USER_ROOT)/pages.exe
++
+ # The sound-series harness self-test (tests/snd): writes marker ticks
+ # through sound_out that tests/snd_harness.py splits and times.
+ $(eval $(call exe_program,sndprobe,tests/snd,\
+diff --git a/abi/kos/syscall.h b/abi/kos/syscall.h
+index 32c5ece..f269909 100644
+--- a/abi/kos/syscall.h
++++ b/abi/kos/syscall.h
+@@ -51,6 +51,11 @@
+  * carry/primary-result rules are documented in this header. This is the current selector; it allocates no storage.
+  */
+ #define KOS_SYSCALL_EVENT_RETURN  0x0Eu
++/**
++ * RST30 selector: how many RAM pages of 8 KiB are free, in HL. No argument
++ * block. The count can change as soon as another program runs.
++ */
++#define KOS_SYSCALL_FREE_PAGES    0x2Cu
+ 
+ /**
+  * Inclusive low-window start0100h for argument blocks; syscall input/output
+diff --git a/docs/abi.md b/docs/abi.md
+index 0afecad..5229192 100644
+--- a/docs/abi.md
++++ b/docs/abi.md
+@@ -177,9 +177,10 @@ Diagnostic memory access uses the caller's current logical map, including active
+ | 29h MEM_WRITE | address:u16, value:u8 | Write one byte, addresses 0100h–DFFFh | [Memory inspection](monitor.md#inspection-ranges) |
+ | 2Ah IO_IN | port:u8 | Byte in HL, ports 10h–FFh | [I/O checks and effects](monitor.md#command-refusals-and-port-effects) |
+ | 2Bh IO_OUT | port:u8, value:u8 | Write one byte to an admitted port | [I/O checks and effects](monitor.md#command-refusals-and-port-effects) |
++| 2Ch FREE_PAGES | none | Free RAM pages of 8 KiB in HL | The count can change as soon as another program runs |
+ | 2Dh SYSTEM_INFO | Writable 9-byte record | size:u8, abi:u8, common_base:u16, irq_unexpected:u16, irq_unclaimed:u16, irq_last_source:u8 | [Monitor information](monitor.md#command-reference), [record meaning](#diagnostic-records) |
+ 
+-Memory addresses resolve through the caller’s current map, including active DATA views. Selector `2Ch` is unassigned and returns `ENOSYS`.
++Memory addresses resolve through the caller’s current map, including active DATA views.
+ 
+ SYSTEM_INFO returns size 9 and the EXE ABI that the loader accepts. It reports the common base and an atomic snapshot of IRQ counters and the last source.
+ 
+diff --git a/kernel/syscall.c b/kernel/syscall.c
+index 643cf1c..b3f6514 100644
+--- a/kernel/syscall.c
++++ b/kernel/syscall.c
+@@ -462,6 +462,9 @@ void kernel_syscall_body(void)
+ 	case KOS_SYSCALL_REBOOT:
+ 		syscall_reboot();
+ 		break;
++	case KOS_SYSCALL_FREE_PAGES:
++		syscall_success(kos_page_free);
++		break;
+ 	case KOS_SYSCALL_EVENT_RETURN:
+ 		kos_event_return();
+ 		break;
+diff --git a/tests/pages/pages.c b/tests/pages/pages.c
+new file mode 100644
+index 0000000..2908845
+--- /dev/null
++++ b/tests/pages/pages.c
+@@ -0,0 +1,33 @@
++/* How many pages of RAM are free? The client of the system-call example. */
++
++#include "kos.h"
++#include "kos/xmem.h"
++#include "kos/syscall.h"
++
++_Static_assert(KOS_SYSCALL_FREE_PAGES == 0x2Cu, "the gate below");
++
++/* The gate by hand: no argument block, and the count comes back in HL. SDCC
++ * wants it in DE. An older KonaOS sets carry, with KOS_ENOSYS in A. */
++static int free_pages(void) __naked
++{
++	__asm
++	ld	a, #0x2C		; KOS_SYSCALL_FREE_PAGES
++	rst	0x30
++	ex	de, hl
++	ret	nc
++	ld	de, #-1
++	ret
++	__endasm;
++}
++
++int main(void)
++{
++	int handle;
++
++	printf("pages: %d free\n", free_pages());
++	handle = xalloc(3u * 8192u, 0u);
++	printf("pages: %d after an object of 24 KiB\n", free_pages());
++	(void)xfree(handle);
++	printf("pages: %d after its release\n", free_pages());
++	return 0;
++}
+diff --git a/tests/test_diagnostics.py b/tests/test_diagnostics.py
+index 460a789..28d0ee6 100644
+--- a/tests/test_diagnostics.py
++++ b/tests/test_diagnostics.py
+@@ -26,7 +26,7 @@ class TestDiagnostics(ProductionShellCase):
+             self.assertEqual(self.invoke(z, selector, struct.pack("<HB", address, 0x55)), (0, 1, 2))
+         for selector, block in ((0x28, 0x1FFF), (0x29, 0x1FFE), (0x2D, 0x1FF8), (0x28, 0x00FF)):
+             self.assertEqual(self.invoke(z, selector, block=block), (0, 1, 2))
+-        for selector in (0x27, 0x2C):
++        for selector in (0x27,):
+             self.assertEqual(self.invoke(z, selector), (0, 1, 1))
+         self.put(z, self.BLOCK - 1, bytes([0xA5]) * 11)
+         self.assertEqual(self.invoke(z, 0x2D)[:2], (9, 0))
+diff --git a/tests/test_pages.py b/tests/test_pages.py
+new file mode 100644
+index 0000000..82009a4
+--- /dev/null
++++ b/tests/test_pages.py
+@@ -0,0 +1,48 @@
++"""The system-call example of the Alteration Guide, run from the card."""
++
++import os
++import sys
++import unittest
++
++ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
++sys.path.insert(0, os.path.join(ROOT, "tests"))
++
++from tests.required import require  # noqa: E402
++from test_hwtest_sim import HwtestReplay  # noqa: E402
++
++PROGRAM = os.path.join(ROOT, "build", "sys", "user", "pages.exe")
++
++
++@require(os.path.exists(PROGRAM), "run make all image")
++class TestPages(HwtestReplay):
++    def request_shell(self, z):
++        """The image starts the desktop; Escape at reset gives the shell."""
++        z.hid.hid_queue.appendleft(0x1b)
++
++    def test_the_count_follows_an_object(self):
++        with open(PROGRAM, "rb") as handle:
++            program = handle.read()
++        machine = self.start(card=True, extra_files={"PAGES.EXE": program})
++        start = len(machine.glyphs)
++        machine.sio_rx.extend(b"\x1b\x1b\x1b/fs/pages.exe\r")
++
++        def tick(_step):
++            self.pump(machine)
++            return "its release" in "".join(machine.glyphs[start:])
++
++        done = self.drive(machine, 60_000_000, set(), lambda _: None,
++                          tick=tick, every=0x1FF)
++        self.pump(machine)
++        text = self.trace(machine, start)
++        self.assertIsNotNone(done, text[-600:])
++        counts = [int(line.split()[1]) for line in
++                  text.replace("\r", "\n").split("\n")
++                  if line.strip().startswith("pages:")]
++        self.assertEqual(len(counts), 3)
++        self.assertGreater(counts[1], 0)
++        self.assertEqual(counts[1], counts[0] - 3)
++        self.assertEqual(counts[2], counts[0])
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/tests/test_sdk.py b/tests/test_sdk.py
+index ccb228b..165e8a6 100644
+--- a/tests/test_sdk.py
++++ b/tests/test_sdk.py
+@@ -581,7 +581,7 @@ class TestSdkBoundary(unittest.TestCase):
+                           "iostream", "joy", "kboot", "kflash",
+                           "kresload", "kresread", "krestest", "kset", "monitor",
+                           "mouse", "ns",
+-                          "nschild", "perf_printf", "perf_probe", "persona", "readermap", "readertest",
++                          "nschild", "pages", "perf_printf", "perf_probe", "persona", "readermap", "readertest",
+                           "readphase", "rs232", "rt", "serial",
+                           "shell", "sndmanual", "sndmatrix", "sndparse", "sndpcm",
+                           "sndprobe", "sndstress", "sndtest", "sound", "spin",

@@ -8,7 +8,10 @@ separate boundary. Drivers import the bootstrap API and resolved dependencies,
 not nucleus symbols or application syscall wrappers.
 
 For a complete small driver, built in three steps from an empty folder, see
-[a driver for the second serial port](driver-example.md).
+[a driver for the second serial port](driver-example.md). A small file provider for
+`/fs` is in [drivers/hellofs](../drivers/hellofs/hellofs.c); `make hellofs-image` builds
+an image with it. The [Alteration Guide](https://dumaiss.github.io/KonaOS/KonaOS%20Alteration%20Guide.html)
+explains both, and the rules behind them.
 
 ## Start from a provider
 

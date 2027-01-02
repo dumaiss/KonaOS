@@ -14,8 +14,8 @@
 
 /* The command path: at most SHELL_PATH_MAX entries of at most
  * KOS_PATH_MAX bytes, stored translated, i.e. in the VFS syntax the
- * namespace takes.  `.` (the current directory), `/fs/BIN` and
- * `/system` are the default. */
+ * namespace takes.  `.` (the current directory), `/fs/BIN`, `/system` and
+ * `/fs/APPS`, the folder of the Applications menu, are the default. */
 #define SHELL_PATH_MAX 4
 
 extern char shell_path[SHELL_PATH_MAX][KOS_PATH_MAX];

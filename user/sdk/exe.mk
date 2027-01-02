@@ -251,7 +251,7 @@ $(EXE_LIBGFX): $(EXE_GFX_OBJS) $(KOS_RULES)
 
 # APP archive members stay optional for ordinary SDK clients.
 KOS_APP_SRC := $(KOS_SDK_ROOT)/app
-EXE_APP_OBJS := $(addprefix $(EXE_SDK_BUILD)/app/,preview.rel icon.rel container.rel origin.rel con_extent.rel)
+EXE_APP_OBJS := $(addprefix $(EXE_SDK_BUILD)/app/,preview.rel icon.rel container.rel desktop.rel origin.rel con_extent.rel)
 EXE_LIBAPP := $(EXE_SDK_BUILD)/libapp.lib
 
 $(EXE_SDK_BUILD)/app/%.rel: $(KOS_APP_SRC)/%.c $(EXE_HEADERS) \

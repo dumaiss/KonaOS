@@ -62,6 +62,13 @@ uint8_t app_icon_check(const uint8_t *pixels, uint16_t bytes);
 int app_resolve(const char *path, struct app_extent *result);
 
 /**
+ * The same for the desktop. An APP can have a second program, KVIEW.Z80, with
+ * windows. Then this is the one that the desktop starts, and the type is
+ * APP_KVIEW. The shell runs EXEC.Z80 in any case.
+ */
+int app_resolve_desktop(const char *path, struct app_extent *result);
+
+/**
  * Open the running process's canonical origin as a verified sealed APP.
  * Install the KRES adapter before this call. Container storage is caller
  * owned, stable at one address and must not already hold an open descriptor.

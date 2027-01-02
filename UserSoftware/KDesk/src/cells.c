@@ -114,6 +114,30 @@ void grid_cursor(void)
         invert(lp.text+what->state*cw,lp.r.top+((int)row<<3),cw,8);
 }
 
+uint8_t row_used;
+int wide;
+
+/** The chip moves a picture slowly, and most lines are short. So only as much
+ * of a grid moves as its longest visible line needs, with one place for the
+ * cursor. Rows that have not arrived are grey in their whole width. */
+void measure_rows(uint16_t count)
+{
+    uint16_t row=what->pos;
+    uint8_t k,m,most=0;
+    int w;
+    wide=lp.r.right-lp.r.left;
+    if (what->kind!=KV_GRID) return;
+    for (k=lp.rows; k && row<count; --k,++row) {
+        m=*row_at(ls,row);
+        if (m==MISSING) return;
+        if (m>most) most=m;
+    }
+    k=most>>1;
+    if (what->state<128 && what->state>k) k=what->state;
+    w=lp.text-lp.r.left+(k+1)*char_width(lp.font);
+    if (w<wide) wide=w;
+}
+
 /** from counts bytes. Neighbours of the same colours are one text. */
 void grid_row(uint16_t row, uint8_t from)
 {
@@ -149,7 +173,10 @@ void grid_row(uint16_t row, uint8_t from)
         text(x,y+(cw==4),run,k,ink(colour>>4),colour & 15,lp.font);
         x+=k*cw;
     }
-    fill(x,y,lp.r.right-x,8,bg);
+    {
+        int end=!row_used ? lp.r.right : lp.text+(row_used>>1)*cw;
+        if (x<end) fill(x,y,end-x,8,bg);
+    }
     /* The cursor may stand before from, where nothing was drawn. */
     if (row==what->text && cursor_shows() && what->state>=from>>1) grid_cursor();
 }

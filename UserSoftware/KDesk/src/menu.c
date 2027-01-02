@@ -289,14 +289,14 @@ static const struct ui_rect screen={0,0,UI_WIDTH,UI_HEIGHT};
 /** Packed cup. One byte holds a pair of equal pixels. */
 static const uint8_t cup[]={
     0x33,0x33,0x33,0x00,0x33,0x33,0x00,0x33,0x33,0x33,0x33,0x33,
-    0x33,0x33,0x00,0x33,0x33,0x33,0x33,0x00,0x33,0x33,0x33,0x33,
+    0x33,0x33,0x00,0x33,0x33,0x00,0x33,0x33,0x33,0x33,0x33,0x33,
     0x33,0x33,0x33,0x00,0x33,0x33,0x00,0x33,0x33,0x33,0x33,0x33,
     0x33,0x33,0x33,0x33,0x33,0x33,0x33,0x33,0x33,0x33,0x33,0x33,
-    0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x33,
-    0x00,0x33,0x33,0x33,0x33,0x33,0x33,0x00,0x33,0x33,0x00,0x33,
-    0x00,0x33,0x33,0x33,0x33,0x33,0x33,0x00,0x00,0x00,0x00,0x33,
+    0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x33,0x33,0x33,0x33,
+    0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x33,0x33,
+    0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x33,0x00,0x33,0x33,
+    0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x33,0x33,
     0x33,0x00,0x00,0x00,0x00,0x00,0x00,0x33,0x33,0x33,0x33,0x33,
-    0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
 };
 
 /** The title of a maximized window stands at the right end of the bar, as far
@@ -735,35 +735,58 @@ static void panel_box(uint8_t i, const char *s)
     centred(button_x[i]+32,119,s);
 }
 
+_Static_assert(sizeof it.text>=LOGO_WIDTH/2,"a row of the logo");
+
+/** From ROM, a row at a time: there is no room for it here. */
+static void logo(void)
+{
+    uint8_t n=LOGO_HEIGHT;
+    int fd=open("/system/logo.g6",KFS_O_READ);
+    (void)gfx_upload_begin(114,85,LOGO_WIDTH,LOGO_HEIGHT);
+    do {
+        (void)read(fd,it.text,LOGO_WIDTH/2);
+        (void)gfx_upload_write(it.text,LOGO_WIDTH/2);
+    } while (--n);
+    (void)gfx_upload_end();
+    (void)close(fd);
+}
+
 /** Two lines and one or two buttons. The covered pixels wait beside the
  * screen. */
 void panel(void)
 {
     const char *first="KView, the KonaOS desktop",*second="Files, windows and programs";
     uint8_t n;
+    int x;
     if (alert[0]) {
         first=alert;
         second="";
+        stopping=0; /* it is cleared after the panel in any case */
     } else if (stopping==SILENT) {
         first="The program does not answer. Stop it?";
-        second="Its unsaved work will be lost.";
+        second="Unsaved work will be lost.";
+    } else if (stopping==LEAVING) {
+        first="Programs are still open. Leave?";
+        second="Unsaved work will be lost.";
     } else if (stopping) {
         n=strlcpy(it.text,"Stop ",sizeof it.text);
         n+=strlcpy(it.text+n,started[stopping-1].name,sizeof started->name);
         (void)strlcpy(it.text+n,"?",2);
         first=it.text;
-        second="Its unsaved work will be lost.";
+        second="Unsaved work will be lost.";
     }
     armed=lit=chosen=0;
     clip=&screen;
     copy_raw(100,76,100,256,312,64);
     fill(100,76,312,64,UI_WHITE);
     frame(100,76,312,64,2,UI_BLACK);
-    centred(256,86,first);
-    centred(256,98,second);
-    if (!alert[0] && stopping) {
+    x=256;
+    if (!alert[0] && !stopping) { logo(); x=292; }
+    centred(x,86,first);
+    centred(x,98,second);
+    if (stopping) {
         panel_box(1,"Cancel");
-        panel_box(2,"Stop");
+        panel_box(2,stopping==LEAVING ? "Leave" : "Stop");
         chosen=1;
         panel_chosen(UI_BLACK);
     } else panel_box(0,"OK");

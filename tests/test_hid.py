@@ -151,7 +151,7 @@ class TestHidDriverArtifact(unittest.TestCase):
                           "timer", "sound", "joy", "iocfat"])
         self.assertEqual(system["store"],
                          ["shell.exe", "monitor.exe",
-                          "kview.exe", "files.exe", "settings.exe"])
+                          "kview.exe", "files.exe", "settings.exe", "logo.g6"])
         # The boot manifest orders the drivers; HID's declared dependency
         # on the IOC class is what makes the loader place IOC first.
         manifest_name = _read(os.path.join(ROOT, "abi", "kos",

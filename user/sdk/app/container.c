@@ -33,6 +33,26 @@ static int required(kres_container *c, const char *name, uint8_t length,
 	return 0;
 }
 
+/** The checked range of a program in the payload area of this container. */
+int app_range(kres_container *c, const char *name, uint8_t length, struct app_extent *extent)
+{
+	const uint8_t *entry;
+	uint32_t start, allocated, used, limit = c->catalog_start[0];
+	int rc = required(c, name, length, &entry);
+
+	if (rc < 0) return rc;
+	start = kres_get32(entry + KRES_ENT_START);
+	allocated = kres_get32(entry + KRES_ENT_ALLOCATED);
+	used = kres_get32(entry + KRES_ENT_USED);
+	if (start < 2u || allocated == 0u || start > limit ||
+	    allocated > limit - start || used == 0u ||
+	    used > allocated * KRES_RECORD_SIZE)
+		return -KRES_E_BAD;
+	extent->length = used;
+	extent->base = kres_record_offset(start);
+	return 0;
+}
+
 /**
  * Validate the already open APP and collect geometry in private storage.
  * Bounds APPINFO and EXEC.Z80 against header, preview and catalog records.
@@ -40,12 +60,10 @@ static int required(kres_container *c, const char *name, uint8_t length,
 static int check(kres_container *c, struct app_extent *extent)
 {
 	const uint8_t *entry;
-	uint32_t start, allocated, used, limit;
 	int rc;
 
 	if (!c->sealed || c->file_size != kres_record_offset(c->next_record))
 		return -KRES_E_BAD;
-	limit = c->catalog_start[0];
 	rc = required(c, "APPINFO", 7u, &entry);
 	if (rc < 0) return rc;
 	if (kres_get32(entry + KRES_ENT_START) != APP_INFO_RECORD ||
@@ -58,18 +76,7 @@ static int check(kres_container *c, struct app_extent *extent)
 	rc = app_preview_check(kres_shared);
 	if (rc < 0) return rc;
 	extent->type = kres_shared[APP_INFO_TYPE];
-	rc = required(c, "EXEC.Z80", 8u, &entry);
-	if (rc < 0) return rc;
-	start = kres_get32(entry + KRES_ENT_START);
-	allocated = kres_get32(entry + KRES_ENT_ALLOCATED);
-	used = kres_get32(entry + KRES_ENT_USED);
-	if (start < 2u || allocated == 0u || start > limit ||
-	    allocated > limit - start || used == 0u ||
-	    used > allocated * KRES_RECORD_SIZE)
-		return -KRES_E_BAD;
-	extent->length = used;
-	extent->base = kres_record_offset(start);
-	return 0;
+	return app_range(c, "EXEC.Z80", 8u, extent);
 }
 
 /**

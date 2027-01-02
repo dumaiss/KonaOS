@@ -18,15 +18,16 @@ void follow(void)
     (void)gfx_pointer_show(state.x,state.y);
 }
 
-/** Take what mouse and keyboard have, and what follow has seen. Return one
- * for a new event. */
+/** Take what keyboard and mouse have, and what follow has seen. Return one
+ * for a new event. A key does not wait for the mouse, which takes 9 ms. */
 int desk_poll(void)
 {
-    int x=e.x,y=e.y,key=0,changed=mouse_track(&state);
-    if (changed<0) return changed;
+    int x=e.x,y=e.y,key=0,changed=0;
     /* In a terminal the keys belong to the program, except for a menu. */
     if (!terminal || KOS_SCREEN->menu) key=input_next();
     if (key<0) return key;
+    if (!key) changed=mouse_track(&state);
+    if (changed<0) return changed;
     if (!key && !changed && !stirred) return 0;
     stirred=0;
     e.key=key;
@@ -68,6 +69,14 @@ static void collect(void)
     if (more>0) work|=more;
 }
 
+/** The program gets the keys that were only shown. */
+static void echo_end(void)
+{
+    if (!echo_hold) return;
+    echo_hold=0;
+    work|=WORK_EVENTS;
+}
+
 /** Sleep until input, or until noted work may be done now. Programs wake
  * the desktop by the same call. Return one for an event, zero for work or
  * the next repeat, or a negative error. */
@@ -76,16 +85,18 @@ int desk_wait(int keys, uint8_t busy)
     int rc;
     for (;;) {
         rc=desk_look();
-        if (rc>0 && !busy) collect();
+        if (rc>0 && !e.key) echo_end();
+        if (rc>0 && !busy && !(e.key && echo_room)) collect();
         if (rc || (work && !busy)) return rc;
         rc=kos_wait_any(keys,KOS_EV_INPUT|KOS_EV_CHILD|KOS_EV_DEATH|KV_REG|KV_MAIL|KV_SPACE,
-                        keys_wait ? 2u : busy ? KOS_FOREVER :
+                        keys_wait ? 2u : echo_hold ? ECHO_PAUSE : busy ? KOS_FOREVER :
                         starting && input_delay==KOS_FOREVER ? 160u : input_delay,KOS_WAIT_WITH_POINTER);
         if (rc<0) return rc;
         if (starting) launch_tick();
         if (keys_wait) rc&=~KOS_EV_TIMEOUT;
         work|=rc&~(KOS_EV_INPUT|KOS_EV_TIMEOUT);
         if (rc & KOS_EV_TIMEOUT) {
+            echo_end();
             input_repeat();
             return 0;
         }
@@ -176,7 +187,10 @@ int session(int keys, uint8_t resume)
         /* Phase 3. */
         if (shown) {
             shown=panel_event(&e);
-            if (shown==PANEL_STOP) launch_stop();
+            if (shown==PANEL_STOP) {
+                if (stopping==LEAVING) break;
+                launch_stop();
+            }
             if (shown!=PANEL_STAYS) shown=stopping=0;
             continue;
         }
@@ -191,20 +205,21 @@ int session(int keys, uint8_t resume)
         }
         cmd=menu_event(&e);
         if (cmd==MENU_CONSUMED) continue;
-        if (cmd==DO_QUIT) break;
-        if (cmd) {
+        if (cmd==DO_QUIT || (cmd==MENU_PASS && e.key==KEY_ESC && !desk.count)) {
+            if (may_leave()) break;
+        } else if (cmd) {
             if (cmd>=DO_START) scene_pointer(1);
             rc=act(cmd);
             if (cmd>=DO_START && rc!=LAUNCH) scene_pointer(starting);
         } else if (e.key) {
             desk.clicked=0;
-            if (e.key==KEY_F6) rc=act(DO_NEXT);
+            if (echo_room && echo(e.key)) ;
+            else if (e.key==KEY_F6) rc=act(DO_NEXT);
             else if (e.key==CTRL_W) rc=act(DO_CLOSE);
             else if (e.key==CTRL_R) rc=act(DO_FULL);
             else if (desk.count && e.key<27 && input_clip(desk.front,e.key)) ;
             else if ((cmd=menu_key(e.key))!=0) rc=act(cmd);
             else if (desk.count) input_key(desk.front,e.key);
-            else if (e.key==KEY_ESC) break;
         } else if (e.present && (e.pressed || e.wheel)) rc=pointer();
     }
     return rc;

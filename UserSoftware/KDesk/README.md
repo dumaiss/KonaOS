@@ -11,7 +11,7 @@ The desktop of the local image, `/system/kview.exe`. It has the screen, keyboard
 - **F10** opens the menu, **F6** goes to the next window, **Ctrl+W** asks a window to close, **Ctrl+R** maximizes or restores it. The Window menu also minimizes, moves and sizes, and lists all windows. Tab, arrows, Enter and the space bar belong to the widgets, all other keys to the program in front.
 - **The right button** opens the menu of what is under the pointer: the first menu of the program for its window, in a list after selecting the row; Cut, Copy, Paste and Select All in a text field; the Window menu on a title; the cup menu on the background. Click an item, or keep the button down and release it there. A window behind comes forward first. In a grid the right button belongs to the program. **The middle button** goes to the next window, like F6.
 - **Text fields:** select with the mouse, or everything with **Ctrl+A**. **Ctrl+C**, **Ctrl+X** and **Ctrl+V** copy, cut and paste. KView keeps the text for all programs in the page `KVCLIP`, see [clip.h](../../user/sdk/include/kos/clip.h).
-- Escape leaves the desktop, but only when no window is open. Programs that still run have five seconds to end, then KonaOS stops them.
+- Escape leaves the desktop, but only when no window is open; **Return to Shell** in the cup menu always does. If programs still run that KView has started, it asks first. They have five seconds to end, then KonaOS stops them.
 
 | File | |
 |---|---|

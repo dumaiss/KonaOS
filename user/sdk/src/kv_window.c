@@ -67,6 +67,14 @@ int kv_show(uint16_t id)
 	return kv_command(&packet, KV_SHOW, 2, id);
 }
 
+int kv_busy(uint16_t id, uint8_t on)
+{
+	struct kv_packet packet;
+
+	packet.data.b[2] = on;
+	return kv_command(&packet, KV_BUSY, 3, id);
+}
+
 int kv_close(uint16_t id)
 {
 	struct kv_packet packet;

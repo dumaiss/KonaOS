@@ -13,6 +13,7 @@ struct kv_state {
 	uint8_t on, slot;
 	uint8_t sent, taken;       /* own counts, never read back */
 	uint8_t reasons;           /* the program's, met inside a call */
+	uint8_t keys;              /* read by the program, for kv_line */
 	uint8_t first, kept;       /* events saved while waiting for a reply */
 	uint16_t request;
 	struct kv_packet event[KV_KEPT];

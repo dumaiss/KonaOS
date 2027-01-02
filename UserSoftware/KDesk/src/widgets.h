@@ -34,16 +34,28 @@ void draw_across(void);
 void draw_matrix(void);
 void grid_row(uint16_t row, uint8_t from);
 void grid_cursor(void);
+/** Bytes of the row that are not white on the display, the cursor included, or zero
+ * if that is not known. An empty one has 1. */
+extern uint8_t row_used;
+/** How much of the rows a picture must contain to move them, before they change.
+ * The widget had this many. */
+extern int wide;
+void measure_rows(uint16_t count);
 uint8_t cursor_shows(void);
 void image_rows(void);
 /** Measures of a matrix. */
 extern struct cells { uint8_t cols,rows,w,h; } cells;
 void measure_cells(void);
 void invert_cell(uint16_t n);
+/* echo.c, for lists.c and line.c. */
+extern uint8_t echo_window,echo_record,echo_id,echo_owed,echo_key;
+/* update.c: copy the record of this id. Return its index or NONE. */
+uint8_t widget_find(uint8_t i, uint8_t id, struct kv_widget *w);
 /* check.c, for update.c as well. */
 void correct(struct kv_widget *w);
 /** State of a field beside KV_SELECTED: only from anchor to the caret. */
 #define PARTLY 0x4000u
+/* update.c */
 void field_ends(const struct program_window *w, struct kv_widget *r);
 /** A bar that lies across. */
 uint8_t across(void);

@@ -83,12 +83,14 @@ _Static_assert(KV_TEXT == KV_EVENTS + 16u + KV_EVENT_PLACES * 16u, "event ring")
 #define KV_SET_TITLE 0x11u     /* id, offset in the client slot or zero */
 #define KV_SHOW 0x12u          /* id */
 #define KV_CLOSE 0x13u         /* id */
+#define KV_BUSY 0x14u          /* id, on b[2] */
 #define KV_SET_WIDGETS 0x20u   /* window, offset, length, records b[6] */
 #define KV_UPDATE 0x21u        /* window, id b[2], what b[3], state, count, pos, flags b[10] */
 #define KV_SET_TEXT 0x22u      /* window, id b[2], offset, length */
 #define KV_GET_TEXT 0x23u      /* window, id b[2], offset, room; value is the length */
 #define KV_ROWS_COMMAND 0x24u  /* window, id b[2], rows b[3], first, offset, length */
 #define KV_CURSOR 0x25u        /* window, id b[2], show b[3], column, line */
+#define KV_EDIT_LINE 0x26u     /* window, id b[2], room b[3], column, line, length, keys b[10] */
 #define KV_SET_MENU 0x28u      /* window, offset, length */
 #define KV_SET_ITEM 0x29u      /* window, command, flags b[4] */
 #define KV_START 0x2Au         /* offset, length */
@@ -196,6 +198,10 @@ struct kv_widget {
 #define KV_POS 0x04u
 #define KV_FLAGS 0x08u
 #define KV_FORGET 0x10u /* all rows of a list have new contents */
+/** With KV_COUNT, for a grid: lines came or went. pos is the old number of the
+ * first line behind them. It and all after it keep their contents, the new ones
+ * are sent next. */
+#define KV_MOVE 0x20u
 
 /** Reasons of KV_WIDGET. */
 #define KV_PRESSED 1u /* a button, or value is the cell of a matrix */
@@ -292,6 +298,11 @@ int kv_create_flags(uint16_t id, uint16_t x, uint16_t y, uint16_t width, uint16_
 int kv_title(uint16_t id, const char *title);
 /** Show a window, or bring a visible one to the front. It gets the focus. */
 int kv_show(uint16_t id);
+/** The pointer is an hourglass from now on, or the arrow again. For work of
+ * about two seconds that leaves events waiting. It ends by itself after ten
+ * seconds. Longer work should rather say in the window what it does. An older
+ * desktop answers KV_UNSUPPORTED, which needs no handling. */
+int kv_busy(uint16_t id, uint8_t on);
 /** Destroy a window. This is also the answer that accepts KV_CLOSE_REQUEST. */
 int kv_close(uint16_t id);
 
@@ -317,6 +328,20 @@ int kv_rows(uint16_t window, uint8_t id, uint16_t first, uint8_t rows,
  * has the focus. show scrolls until it is visible. A grid with the focus hands
  * every key to the program as KV_KEY. */
 int kv_cursor(uint16_t window, uint8_t id, uint8_t show, uint16_t column, uint16_t line);
+
+/** Show a line of a grid and the cursor in it with one command, as kv_rows and
+ * kv_cursor do. row is the number of its characters, then each with its
+ * colours.
+ *
+ * With room the grid also shows letters before your program has them: that
+ * many more, at the cursor, as if they were inserted there. Each still
+ * comes as KV_KEY. Call this after all changes for the keys that you have read,
+ * and it corrects what was shown. Give zero if a letter would do anything
+ * else, as with a selection, or if the text has no room. Any other key and any
+ * other event end it until the next call. KV_UNSUPPORTED from an older desktop:
+ * use kv_rows and kv_cursor there. */
+int kv_line(uint16_t window, uint8_t id, uint8_t room, uint16_t column, uint16_t line,
+	    const void *row);
 
 /** Read an input. Copies at most room - 1 characters and a zero byte. */
 int kv_get_text(uint16_t window, uint8_t id, char *text, uint16_t room);

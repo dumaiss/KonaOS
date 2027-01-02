@@ -8,6 +8,20 @@ static void forget(uint16_t first, uint16_t end)
     for (; first<end; ++first) *row_at(ls,first)=MISSING;
 }
 
+/** Nothing covers the rows, so they may move as a picture. */
+static uint8_t uncovered(void)
+{
+    return in_front() && here.seen.bottom==here.r.bottom && here.seen.top==here.r.top &&
+           here.seen.left<=lp.r.left && here.seen.right>=lp.r.right;
+}
+
+/** h lines of the picture from this distance below the top go to another one. */
+static void slide(int from, int to, int h)
+{
+    clip=&lp.r;
+    copy(lp.r.left,lp.r.top+from,lp.r.left,lp.r.top+to,wide,h);
+}
+
 /**
  * The page is mapped and the list aimed.
  *
@@ -33,6 +47,7 @@ static uint8_t scroll_to(int32_t to)
     }
     window[window_of].want_rows=1;
     work|=WORK_EVENTS;
+    measure_rows(what->count);
     /* Phase 1. */
     up=pos>old;
     d=up ? pos-old : old-pos;
@@ -41,15 +56,13 @@ static uint8_t scroll_to(int32_t to)
     else forget(pos,old);
     /* Phase 2. */
     h=lp.r.bottom-lp.r.top;
-    if (d<lp.whole && in_front() && here.seen.bottom==here.r.bottom &&
-        here.seen.top==here.r.top && here.seen.left<=lp.r.left && here.seen.right>=lp.r.right) {
+    if (d<lp.whole && uncovered()) {
         int by=(int)d*lp.height;
-        clip=&lp.r;
         if (up) {
-            copy(lp.r.left,lp.r.top+by,lp.r.left,lp.r.top,lp.r.right-lp.r.left,h-by);
+            slide(by,0,h-by);
             show_rows(lp.whole-(uint8_t)d,most,0);
         } else {
-            copy(lp.r.left,lp.r.top,lp.r.left,lp.r.top+by,lp.r.right-lp.r.left,h-by);
+            slide(0,by,h-by);
             show_rows(0,d,0);
         }
     } else show_rows(0,most,0);
@@ -86,10 +99,12 @@ void grid_move(uint8_t i, uint8_t n, uint16_t column, uint16_t line, uint8_t sho
     struct kv_widget *w;
     if (!aim_list(i,n)) return;
     w=(struct kv_widget *)what;
-    if (cursor_shows()) show(PART_CURSOR);
-    w->state=column;
-    w->text=line;
-    if (cursor_shows()) show(PART_CURSOR);
+    if (w->state!=column || w->text!=line) {
+        if (cursor_shows()) show(PART_CURSOR);
+        w->state=column;
+        w->text=line;
+        if (cursor_shows()) show(PART_CURSOR);
+    }
     if (show_it) reveal(line);
     page_unmap();
 }
@@ -125,24 +140,82 @@ void list_forget(uint8_t i, uint8_t n, uint16_t from)
     ls->asked_rows=0;
     forget(from,w->pos+ls->rows);
     window[i].want_rows=1;
-    show_rows(0,lp.rows,0);
+    from-=w->pos;
+    if (from<lp.rows) show_rows(from,lp.rows,0);
     show(PART_BAR);
     page_unmap();
 }
 
-void list_resized(uint8_t i)
+static void carry(uint16_t to, uint16_t from)
 {
-    uint8_t k;
-    uint16_t old;
-    if (!window[i].records || page_map(i)) return;
-    for (k=0; k<LISTS; ++k) {
-        if (!LIST(k)->at) continue;
-        aim(i,LIST(k)->record);
-        old=what->pos;
-        if (old<=last_top()) continue;
-        ((struct kv_widget *)what)->pos=last_top();
-        forget(what->pos,old-what->pos<ls->rows ? old : what->pos+ls->rows);
-        window[i].want_rows=1;
+    memcpy(row_at(ls,to),row_at(ls,from),ls->cols+1);
+}
+
+/**
+ * The count of a grid has changed because lines came or went before this
+ * one. It and all after it keep their contents under new numbers.
+ *
+ * Implementation walkthrough:
+ * 1. Only if all of this happens below the first visible line, and nothing
+ *    covers the rows. Otherwise the program is asked for them.
+ * 2. Move the rows in the page. Lines that come into view are missing. New
+ *    ones are too, but the program sends them next, so they are not asked
+ *    for and the display keeps what it shows there.
+ * 3. Move the picture. Meanwhile there is no cursor. The display chip needs
+ *    up to 0.15 s for it, so after new lines this is the last thing: the
+ *    program prepares its next row in that time.
+ */
+void list_shift(uint8_t i, uint8_t n, uint16_t first, uint16_t old)
+{
+    uint16_t to,end,row,column,d;
+    uint8_t a,b,last,cursor;
+    if (!aim_list(i,n)) return;
+    /* Phase 1. */
+    to=first+what->count-old;
+    end=what->pos+ls->rows;
+    row=first;
+    d=to-first;
+    if (to<first) {
+        row=to;
+        d=first-to;
+    }
+    if (row<what->pos || what->pos>last_top() || d>=lp.whole || !uncovered()) {
+        page_unmap();
+        list_forget(i,n,0);
+        return;
+    }
+    show(PART_BAR);
+    if (row<end) {
+        /* Phase 2. */
+        measure_rows(old);
+        ls->asked_rows=0;
+        column=what->state;
+        cursor=what->text>=row && cursor_shows();
+        if (cursor) {
+            show(PART_CURSOR);
+            ((struct kv_widget *)what)->state=KV_NO_ROW;
+        }
+        a=first-what->pos;
+        b=to-what->pos;
+        last=a;
+        if (to!=row) {
+            for (row=end; row-->to; ) carry(row,row-d);
+            forget(first,to<end ? to : end);
+            last=b;
+            d=0;
+            show_rows(lp.whole,lp.rows,0);
+        } else {
+            for (; row+d<end; ++row) carry(row,row+d);
+            forget(row,end);
+            window[i].want_rows=1;
+        }
+        /* Phase 3. */
+        if (last<lp.whole) slide((int)a<<3,(int)b<<3,(int)(lp.whole-last)<<3);
+        if (d) show_rows(lp.whole-(uint8_t)d,lp.rows,0);
+        if (cursor) {
+            ((struct kv_widget *)what)->state=column;
+            show(PART_CURSOR);
+        }
     }
     page_unmap();
 }
@@ -186,6 +259,8 @@ uint8_t list_rows(uint8_t i, uint8_t n, uint16_t first, uint8_t rows, uint16_t l
     /* Phase 2. */
     for (k=0; k<rows; ++k,p+=row_bytes(*p)+1) {
         if (!kept(first+k)) continue;
+        /* This line has letters that the program does not know yet. */
+        if (echo_owed && first+k==what->text && i==echo_window && n==echo_record) continue;
         to=row_at(ls,first+k);
         m=row_bytes(*p);
         if (m>ls->cols) m=ls->cols;
@@ -194,6 +269,10 @@ uint8_t list_rows(uint8_t i, uint8_t n, uint16_t first, uint8_t rows, uint16_t l
             while (d<m && d<*to && to[d+1]==p[d+1]) ++d;
             if (d==m && m==*to) continue;
         }
+        if (what->kind==KV_GRID) {
+            row_used=*to==MISSING ? 0 : *to|1;
+            if (first+k==what->text && row_used && row_used<((uint8_t)what->state+1)<<1) row_used=((uint8_t)what->state+1)<<1;
+        }
         *to=m;
         memcpy(to+1,p+1,m);
         if (what->kind==KV_IMAGE) {
@@ -201,6 +280,7 @@ uint8_t list_rows(uint8_t i, uint8_t n, uint16_t first, uint8_t rows, uint16_t l
             if (from==NONE) from=end_row;
             ++end_row;
         } else show_row(first+k,what->kind==KV_GRID ? d & ~1 : d);
+        row_used=0;
     }
     if (from!=NONE) show_rows(from,end_row,0);
     /* Phase 3. */
@@ -256,15 +336,6 @@ void list_asked(void)
     LIST(need_list)->asked=need_first;
     LIST(need_list)->asked_rows=need_rows;
     page_unmap();
-}
-
-uint8_t list_waits(uint8_t i)
-{
-    uint8_t n=window[i].focus,waits=0;
-    if (n==NONE || !window[i].records || !aim_list(i,n)) return 0;
-    if (what->kind==KV_LIST) waits=window[i].want_rows || ls->asked_rows ? 2 : 1;
-    page_unmap();
-    return waits;
 }
 
 /* --- Under the pointer ----------------------------------------------------- */
@@ -323,27 +394,4 @@ void list_hit(uint8_t i, uint8_t n, int x, int y, struct list_hit *h)
         if (h->row<what->count) h->part=LIST_ROW;
     }
     page_unmap();
-}
-
-uint16_t list_drag(uint8_t i, uint8_t n, int x, int y, int grab)
-{
-    int top;
-    uint16_t room,was=0;
-    if (!aim_list(i,n)) return 0;
-    measure_track(what->pos);
-    if (track.size) {
-        room=track.bottom-track.top-track.size;
-        top=(across() ? x : y)-grab-track.top;
-        if (top<0) top=0;
-        if ((uint16_t)top>room) top=room;
-        was=drag_pos;
-        drag_pos=room ? scale(top,track.most,room) : 0;
-        dragging=1;
-        /* The value of a scrollbar changes at once. */
-        if (was!=drag_pos && what->kind!=KV_SCROLLBAR) show(PART_BAR);
-        dragging=0;
-        was=drag_pos;
-    }
-    page_unmap();
-    return was;
 }

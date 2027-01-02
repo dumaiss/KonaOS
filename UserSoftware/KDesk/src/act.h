@@ -7,6 +7,8 @@ extern struct ui_event e;   /* the one being handled */
 extern struct mouse state;  /* what the next event is made of */
 extern uint8_t held;        /* its buttons in the last one */
 extern uint8_t about;       /* show the panel without an alert */
+/** Return to Shell: with programs that run, the panel asks first. */
+uint8_t may_leave(void);
 
 /** Follow an outline. */
 void tracking(void);

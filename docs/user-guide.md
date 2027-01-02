@@ -11,7 +11,7 @@ Switch it on, or press reset. After a moment the desktop, **KView**, appears, wi
 | start with the shell instead of the desktop | hold **Escape** through reset, and let go at the prompt |
 | always start with the shell | `kset root shell`, see [settings](settings.md) |
 | go from the shell to the desktop | `desktop` |
-| go from the desktop to the shell | **Return to Shell** in the cup menu |
+| go from the desktop to the shell | **Return to Shell** in the cup menu. With programs open it asks first, because they end |
 
 Switch off only when no program is writing to the card. There is no command for it.
 
@@ -71,7 +71,7 @@ In the shell, and in text programs that do not use the mouse themselves, select 
 
 **Shell** in the cup menu is a command line. `exit` returns to the desktop. Up and Down bring back the last five lines, **Ctrl+L** clears the screen.
 
-Type the name of a program to start it, with its arguments after it. The shell looks in the current folder, in `/fs/BIN` and in `/system`, and you can leave out `.exe` or `.app`. Put quotation marks around an argument with blanks.
+Type the name of a program to start it, with its arguments after it. The shell looks in the current folder, in `/fs/BIN`, in `/system` and in `/fs/APPS`, and you can leave out `.exe` or `.app`. Put quotation marks around an argument with blanks.
 
 | Command | |
 |---|---|

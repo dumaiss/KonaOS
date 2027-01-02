@@ -42,7 +42,7 @@ class ProjectTests(unittest.TestCase):
         self.assertIn('#include "tui.h"', source)
         self.assertIn('#include "tui_widgets.h"', source)
         self.assertIn("LIBS=tui_widgets:tui", makefile)
-        self.assertIn("kos-sdk-1.0.1", sdk_mk)
+        self.assertIn("kos-sdk-1.0.0", sdk_mk)
         self.assertNotIn("\\033", source)
         self.assertNotIn("console_write", source)
         self.assertNotIn("getchar()", source)

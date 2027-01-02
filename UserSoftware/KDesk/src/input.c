@@ -45,6 +45,11 @@ int input_next(void)
         if (key<0) return key;
         if (!key) break;
         if (!keys_wait) {
+            if (echo_room) {
+                /* Typing into a grid. To count takes 4 ms. */
+                key_times=1;
+                return last_key=key;
+            }
             run_key=key;
             (void)timer_now(timer,&run_since);
         }
@@ -88,6 +93,7 @@ void input_drop(uint8_t i)
     if (pressed_window==i) pressed_window=NONE;
     if (input_held && in==i) input_held=0;
     if (!input_held) input_delay=KOS_FOREVER;
+    echo_stop();
 }
 
 /** Report a selection made by the user. */

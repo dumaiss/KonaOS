@@ -15,6 +15,8 @@ primary image:
 
     g6pack.py <source.lmmc> <logo.h> <logo.c>   pack + verify
     g6pack.py verify <source.lmmc>              parse + verify only
+    g6pack.py --desktop <source.lmmc> <logo.g6> the middle 56 columns, in
+                                                the greys of KView
 
 The emitted logo.c defines `konaos_logo`, and logo.h declares it beside
 the width, height, row and byte counts.  The pinned SHA-256 of the 3680-byte
@@ -132,6 +134,17 @@ def render_source(data):
     return SOURCE % (PINNED_SHA256, ",\n".join(rows))
 
 
+# The shell's colours, and those of the desktop: ground, edge, letter.
+GREYS = {4: 1, 14: 2, 15: 3}
+
+
+def desktop(data):
+    """Return 1288 packed bytes: columns 13 to 68 of each row, in greys."""
+    rows = [data[i + 13:i + 69] for i in range(0, BYTES, WIDTH)]
+    return bytes(GREYS[row[i]] << 4 | GREYS[row[i + 1]]
+                 for row in rows for i in range(0, 56, 2))
+
+
 def main(argv):
     """Run verify or pack for argv including program name; return 0 or arity 2.
 
@@ -150,6 +163,11 @@ def main(argv):
         data = parse_g6(argv[2])
         verify(data, argv[2])
         print("%s: %d bytes, SHA-256 verified" % (argv[2], len(data)))
+        return 0
+    if command == "--desktop" and len(argv) == 4:
+        data = parse_g6(argv[2])
+        verify(data, argv[2])
+        Path(argv[3]).write_bytes(desktop(data))
         return 0
     if command == "pack":
         if len(argv) != 5:

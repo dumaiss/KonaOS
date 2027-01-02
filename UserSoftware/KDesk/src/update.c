@@ -3,7 +3,7 @@
 #include "widgets.h"
 
 /** Copy the record of this id. Return its index or NONE. */
-static uint8_t find(uint8_t i, uint8_t id, struct kv_widget *w)
+uint8_t widget_find(uint8_t i, uint8_t id, struct kv_widget *w)
 {
     uint8_t n;
     if (!id || !window[i].records || page_map(i)) return NONE;
@@ -12,6 +12,14 @@ static uint8_t find(uint8_t i, uint8_t id, struct kv_widget *w)
     else n=NONE;
     page_unmap();
     return n;
+}
+
+/** Caret and first character of a field after its text has changed. */
+void field_ends(const struct program_window *w, struct kv_widget *r)
+{
+    uint8_t n=strlen((char *)(records+w->records)+r->text);
+    if (r->pos>n) r->pos=n;
+    r->state=r->state & PARTLY ? 0 : r->state & KV_SELECTED;
 }
 
 static void store(uint8_t i, uint8_t n, const struct kv_widget *w)
@@ -30,14 +38,15 @@ static void store(uint8_t i, uint8_t n, const struct kv_widget *w)
  */
 uint8_t check_update(uint8_t i, const struct kv_packet *p)
 {
-    struct kv_widget w;
+    struct kv_widget w,before;
     uint8_t what=p->data.b[3],flags=p->data.b[10],n,was;
     uint16_t state=p->data.w[2],count=p->data.w[3],old;
     /* Phase 1. */
-    n=find(i,p->data.b[2],&w);
+    n=widget_find(i,p->data.b[2],&w);
     if (n==NONE) return KV_BAD;
     result_value=n;
-    if (what & 0xe0) return KV_BAD;
+    if (what & 0xc0) return KV_BAD;
+    if ((what & KV_MOVE) && (w.kind!=KV_GRID || (what & (KV_MOVE|KV_COUNT|KV_POS|KV_FORGET))!=(KV_MOVE|KV_COUNT))) return KV_BAD;
     if ((what & KV_FLAGS) && (flags & 0x10)) return KV_BAD;
     if (ROWED(w.kind)) {
         if ((what & KV_COUNT) && count>0xff00u) return KV_BAD;
@@ -46,6 +55,7 @@ uint8_t check_update(uint8_t i, const struct kv_packet *p)
                ((what & KV_COUNT) && w.kind!=KV_PANEL && w.kind!=KV_SCROLLBAR)) return KV_BAD;
     if ((what & KV_FLAGS) && (flags & KV_FOCUSED) && !USED(w.kind)) return KV_BAD;
     result_value=0;
+    before=w;
     was=w.flags;
     old=w.count;
     /* Phase 2. The frame of a list decides how many rows it has. */
@@ -61,6 +71,8 @@ uint8_t check_update(uint8_t i, const struct kv_packet *p)
         }
         if (what & KV_POS) w.pos=p->data.w[4];
         correct(&w);
+        /* Nothing to draw again. */
+        if (!(what & KV_FLAGS) && !memcmp(&w,&before,sizeof w)) return KV_OK;
     }
     store(i,n,&w);
     if (w.kind==KV_INPUT && !page_map(i)) {
@@ -72,7 +84,9 @@ uint8_t check_update(uint8_t i, const struct kv_packet *p)
     if (ROWED(w.kind)) {
         if (was!=w.flags && (w.flags & KV_VISIBLE)) widget_draw(i,n);
         if (what & KV_FORGET) list_forget(i,n,0);
-        else if ((what & KV_COUNT) && count!=old) list_forget(i,n,old<count ? old : count);
+        else if (!(what & KV_COUNT) || count==old) ;
+        else if (what & KV_MOVE) list_shift(i,n,p->data.w[4],old);
+        else list_forget(i,n,old<count ? old : count);
         if (what & KV_POS) (void)list_scroll(i,n,p->data.w[4]);
         if (what & KV_STATE) {
             if (w.kind==KV_GRID) grid_move(i,n,state,w.text,0);
@@ -88,7 +102,7 @@ uint8_t check_update(uint8_t i, const struct kv_packet *p)
 uint8_t check_text(uint8_t i, uint8_t id, uint16_t length)
 {
     struct kv_widget w;
-    uint8_t n=find(i,id,&w);
+    uint8_t n=widget_find(i,id,&w);
     char *to;
     if (n==NONE) return KV_BAD;
     result_value=n;
@@ -96,6 +110,10 @@ uint8_t check_text(uint8_t i, uint8_t id, uint16_t length)
     result_value=0;
     if (page_map(i)) return KV_NO_ROOM;
     to=(char *)(records+window[i].records)+w.text;
+    if (strlen(to)==length && !memcmp(to,block,length)) {
+        page_unmap();
+        return KV_OK;
+    }
     memcpy(to,block,length);
     to[length]=0;
     if (w.kind==KV_INPUT) {
@@ -107,30 +125,10 @@ uint8_t check_text(uint8_t i, uint8_t id, uint16_t length)
     return KV_OK;
 }
 
-uint8_t check_field(uint8_t i, uint8_t id, uint16_t *length)
-{
-    struct kv_widget w;
-    uint8_t n=find(i,id,&w);
-    if (n==NONE || w.kind!=KV_INPUT || page_map(i)) return KV_BAD;
-    *length=strlen((char *)(records+window[i].records)+w.text);
-    memcpy(block,(char *)(records+window[i].records)+w.text,*length);
-    page_unmap();
-    return KV_OK;
-}
-
-uint8_t check_cursor(uint8_t i, const struct kv_packet *p)
-{
-    struct kv_widget w;
-    uint8_t n=find(i,p->data.b[2],&w);
-    if (n==NONE || w.kind!=KV_GRID || p->data.b[3]>1) return KV_BAD;
-    grid_move(i,n,p->data.w[2],p->data.w[3],p->data.b[3]);
-    return KV_OK;
-}
-
 uint8_t check_rows(uint8_t i, uint8_t id, uint8_t rows, uint16_t first, uint16_t length)
 {
     struct kv_widget w;
-    uint8_t n=find(i,id,&w);
+    uint8_t n=widget_find(i,id,&w);
     if (n==NONE || !ROWED(w.kind)) return KV_BAD;
     return list_rows(i,n,first,rows,length);
 }
@@ -181,27 +179,4 @@ uint8_t check_menus(uint8_t i, uint16_t length)
     if (!menus && !window[i].records) page_free(i);
     if (desk.count && desk.front==i) bar_stale=2;
     return KV_OK;
-}
-
-uint8_t check_item(uint8_t i, uint16_t command, uint8_t flags)
-{
-    uint8_t *p,m,k,found=0;
-    if (flags>3 || !command || !window[i].menus || page_map(i)) return KV_BAD;
-    p=(uint8_t *)records+PAGE_MENUS+1;
-    for (m=window[i].menus; m; --m) {
-        while (*p++) ;
-        for (k=*p++; k; --k) {
-            uint16_t c=p[0]|p[1]<<8;
-            p+=2;
-            if (!c) continue;
-            if (c==command) {
-                *p=flags;
-                found=1;
-            }
-            p+=3;
-            while (*p++) ;
-        }
-    }
-    page_unmap();
-    return found ? KV_OK : KV_BAD;
 }

@@ -119,14 +119,6 @@ uint8_t check_widgets(uint8_t i, uint16_t length, uint8_t count)
     return KV_OK;
 }
 
-/** Caret and first character of a field after its text has changed. */
-void field_ends(const struct program_window *w, struct kv_widget *r)
-{
-    uint8_t n=strlen((char *)(records+w->records)+r->text);
-    if (r->pos>n) r->pos=n;
-    r->state=r->state & PARTLY ? 0 : r->state & KV_SELECTED;
-}
-
 /** A selection or value that does not exist becomes one that does. */
 void correct(struct kv_widget *w)
 {

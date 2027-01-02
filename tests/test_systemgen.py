@@ -406,7 +406,7 @@ class TestTheRealSystems(unittest.TestCase):
         self.assertEqual([entry["name"] for entry in self.store()["files"]],
                          [driver + ".mod" for driver in PRODUCTION_DRIVERS] +
                          ["drivers.man", "shell.exe", "monitor.exe",
-                          "kview.exe", "files.exe", "settings.exe"])
+                          "kview.exe", "files.exe", "settings.exe", "logo.g6"])
 
     def test_production_routes_are_independent_publications(self):
         self.assertEqual(self.generate("production"), 0)

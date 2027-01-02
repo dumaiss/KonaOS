@@ -218,7 +218,15 @@ class Clip(widgets.Widgets):
         self.assertEqual(self.do(p, "w", 0, 4, text=b"Text"), OK)
         self.poke(p, "late", (156).to_bytes(2, "little"))
         self.poke(p, "a", bytes(14) + b"\x63\0")
+        # With a program open the desktop asks. Enter is Cancel.
+        for keys in (b"\x1b", b"\r"):
+            self.z.hid.hid_queue.extend(keys)
+            self.run_ms(700)
+        self.assertNotIn(b"kview.exe exit", bytes(self.z.sio_tx))
         self.z.hid.hid_queue.extend(b"\x1b")
+        self.run_ms(700)
+        self.assertNotIn(b"kview.exe exit", bytes(self.z.sio_tx))
+        self.z.hid.hid_queue.extend(b"\t\r")
         self.until(lambda: self.peek(p, "value", 2), 3000)
         self.assertEqual(self.peek(p, "value", 2) - 65536, NOENT)
 

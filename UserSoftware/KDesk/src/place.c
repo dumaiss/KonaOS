@@ -105,8 +105,14 @@ void list_measure(uint8_t n, const struct ui_rect *r, struct list_place *l)
     cols=l->r.right-l->text;
     if (rows<0) rows=0;
     if (cols<0) cols=0;
-    l->whole=rows/l->height;
-    l->rows=(rows+l->height-1)/l->height;
+    if (l->height==8) {
+        /* Without a division, for the sake of typing. */
+        l->whole=(uint16_t)rows>>3;
+        l->rows=(uint16_t)(rows+7)>>3;
+    } else {
+        l->whole=rows/l->height;
+        l->rows=(rows+l->height-1)/l->height;
+    }
     if (w->kind==KV_IMAGE) {
         cols>>=w->state & KV_DEEP ? 1 : 2;
         l->cols=cols>254 ? 254 : cols;

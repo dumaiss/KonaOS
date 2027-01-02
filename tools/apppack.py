@@ -3,6 +3,7 @@
 
 import argparse
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -44,6 +45,9 @@ def make_app(args):
         raise ValueError("write the APP outside its resources directory")
     native = args.executable.read_bytes()
     validate_image(native)
+    windows = args.kview.read_bytes() if args.kview else None
+    if windows:
+        validate_image(windows)
     preview = (b"KAPP\x01" + bytes([TYPES.index(args.type), 0, 0]) + field(args.name, 32) + field(args.version, 16) +
                field(args.author, 32) + field(args.description, 128) +
                bytes(10) + icons(args.icons))
@@ -51,6 +55,15 @@ def make_app(args):
         root = Path(staging)
         (root / "APPINFO").write_bytes(preview)
         (root / "EXEC.Z80").write_bytes(native)
+        if windows:
+            if resources:
+                shutil.copytree(resources, root / "resources")
+            else:
+                (root / "resources").mkdir()
+            resources = root / "resources"
+            if (resources / "KVIEW.Z80").exists():
+                raise ValueError("duplicate resource KVIEW.Z80")
+            (resources / "KVIEW.Z80").write_bytes(windows)
         subprocess.run([str(args.kres.resolve()), "_app-build", "APPINFO",
                         "EXEC.Z80", str(resources) if resources else "", "bundle.app"],
                        cwd=root, check=True)
@@ -65,6 +78,8 @@ def main():
     parser.add_argument("--name", required=True)
     parser.add_argument("--type", choices=TYPES, default="none",
                         help="how the program runs on the desktop")
+    parser.add_argument("--kview", type=Path, metavar="EXE",
+                        help="a second program with windows, which the desktop starts instead")
     parser.add_argument("--version", default="")
     parser.add_argument("--author", default="")
     parser.add_argument("--description", default="")

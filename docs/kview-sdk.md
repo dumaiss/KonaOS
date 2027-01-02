@@ -599,7 +599,34 @@ static void grid_event(const struct kv_packet *e)
 
 A line is 8 pixels high. Colours 0 mean black on white.
 
-After a change send the lines that look different with `kv_rows`, and move the cursor with `kv_cursor`. Its third value scrolls until the cursor is visible. Send only lines that can be seen, because KView keeps no others.
+After a change send the lines that look different with `kv_rows`, and move the cursor with `kv_cursor`. It scrolls until the cursor is visible. Send only lines that can be seen, because KView keeps no others.
+
+**Typing at once.** `kv_line` sends the line with the cursor and the place of the cursor together. With `room` above zero KView also shows that many of the next letters itself, before your program has read them. Each still comes as `KV_KEY`, and your next `kv_line` corrects what was shown:
+
+```c
+case KV_KEY:
+	for (i = 0; i < e->data.b[3]; ++i) key(e->data.w[2 + i]);
+	make_row(block, line); /* the number of characters, then each with its colours */
+	if (kv_line(WINDOW, TEXT, selected ? 0 : free_places, column, line, block) == KV_UNSUPPORTED) {
+		/* a desktop from before this SDK: kv_rows and kv_cursor */
+	}
+```
+
+`room` is how many letters the line can still take. Give zero if a letter would do something else than go in at the cursor, as with a selection. Any other key, and any other event, ends it until the next call.
+
+**Lines that come or go.** Tell KView with one `kv_update`, and it moves the lines below as a picture:
+
+```c
+static void inserted(uint16_t line, uint16_t lines_now) /* one new line before this one */
+{
+	change.count = lines_now;
+	change.pos = line; /* the old number of the first line that only moves */
+	(void)kv_update(WINDOW, TEXT, KV_COUNT | KV_MOVE, &change);
+	send_lines(line, 1);
+}
+```
+
+`pos` is the old number of the first line behind the change, and the new `count` says how far the lines move. Send only the lines that are new or look different. KV_MOVE goes with `KV_COUNT`, not with `KV_POS` or `KV_FORGET`.
 
 **Events:** all have the column as value `w[2]` and the line as second value `w[3]`.
 
@@ -848,6 +875,10 @@ static void copy_all(void)
 	kv_progress_close();
 }
 ```
+
+### The hourglass
+
+`kv_busy(WINDOW, 1)` makes the pointer an hourglass, and `kv_busy(WINDOW, 0)` an arrow again. Use it for work of about two seconds that leaves events waiting. It ends by itself after ten seconds. A rule that works well: below half a second nothing, up to two or three seconds the hourglass, and for longer work a text in the window that says what happens, or a progress dialog.
 
 ### Your other windows meanwhile
 

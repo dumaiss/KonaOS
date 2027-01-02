@@ -115,6 +115,11 @@ extern uint8_t menu_suppress;
 /** Show alert, what this is, or the question before Stop. stopping can be
  * SILENT for a text program that does not take a command. */
 #define SILENT (BESIDE+2u)
+/** And the question before Return to Shell. */
+#define LEAVING (BESIDE+3u)
+/** logo.g6 in ROM, from tools/g6pack.py. */
+#define LOGO_WIDTH 56u
+#define LOGO_HEIGHT 46u
 void panel(void);
 enum { PANEL_GONE, PANEL_STAYS, PANEL_STOP };
 uint8_t panel_event(const struct ui_event *e);
@@ -274,6 +279,8 @@ uint8_t list_scroll(uint8_t i, uint8_t n, int32_t pos);
 /** Move the cursor of a grid. show scrolls until it is visible. */
 void grid_move(uint8_t i, uint8_t n, uint16_t column, uint16_t line, uint8_t show);
 void list_forget(uint8_t i, uint8_t n, uint16_t from);
+/** The lines of a grid from first on have moved by the change of its count. */
+void list_shift(uint8_t i, uint8_t n, uint16_t first, uint16_t old);
 /** The window has another size. Fill the lists up to their ends. */
 void list_resized(uint8_t i);
 /** Rows in block: length byte and characters. */
@@ -310,6 +317,7 @@ uint8_t check_widgets(uint8_t i, uint16_t length, uint8_t count);
 uint8_t check_update(uint8_t i, const struct kv_packet *p);
 uint8_t check_text(uint8_t i, uint8_t id, uint16_t length);
 uint8_t check_cursor(uint8_t i, const struct kv_packet *p);
+uint8_t check_line(uint8_t i, const struct kv_packet *p);
 uint8_t check_rows(uint8_t i, uint8_t id, uint8_t rows, uint16_t first, uint16_t length);
 uint8_t check_menus(uint8_t i, uint16_t length);
 uint8_t check_item(uint8_t i, uint16_t command, uint8_t flags);
@@ -339,12 +347,29 @@ extern uint8_t keys_wait;
 /** The window has new widgets or is gone. */
 void input_drop(uint8_t i);
 
+/* --- echo.c --------------------------------------------------------------- */
+
+/** Show a letter at the cursor of a grid at once, then note it for the program.
+ * Return zero if the program did not allow it here, and nothing is done. It is no
+ * shortcut of a menu then. echo_room counts the letters that are allowed. */
+uint8_t echo(int key);
+extern uint8_t echo_room;
+/** Keys on the display that wait for a pause, or for the next other event. A
+ * program at work would keep the desktop from the next key for 19 ms. */
+extern uint8_t echo_hold;
+#define ECHO_PAUSE 24u /* ticks of 6.4 ms */
+#define ECHO_MOST 8u   /* keys */
+/** The cursor may be elsewhere for the next key. */
+void echo_stop(void);
+
 /* --- clients.c ------------------------------------------------------------ */
 
 /** Handle all noted work once. No menu, drag or panel may be open. */
 void clients_turn(void);
-/** Note the event of a widget for the program. */
-void client_note(uint8_t i, uint8_t op, uint8_t id, uint8_t reason, uint16_t a, uint16_t b);
+/** Note the event of a widget for the program. Return zero if it got lost. */
+uint8_t client_note(uint8_t i, uint8_t op, uint8_t id, uint8_t reason, uint16_t a, uint16_t b);
+/** Keys noted for each program, as it counts those that it has read. */
+extern uint8_t keyed[KV_CLIENTS];
 /** Forget the notes of a window. */
 void client_forget(uint8_t i);
 
@@ -430,6 +455,9 @@ extern uint8_t stopping;
  * ends with the first window of the program, with its end, or after a while.
  * The place of the browser means that it still looks into the file. */
 extern uint8_t starting;
+/** Instead of a place: a program has asked for it with KV_BUSY. */
+#define BUSY 255u
+void launch_busy(uint8_t on);
 extern int timer;
 /** Wait for this one, from now on. */
 void launch_wait(uint8_t place);

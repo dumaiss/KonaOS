@@ -22,7 +22,7 @@ int look(const char *path, struct kv_start_as *as)
 
 	memset(&image, 0, sizeof image);
 	if ((path[strlen(path) - 3] | 32) == 'a') {
-		n = app_resolve(path, &image);
+		n = app_resolve_desktop(path, &image);
 		if (n) return n;
 	}
 	as->base = image.base;

@@ -81,7 +81,8 @@ void shell_path_default(void)
 	(void)strlcpy(shell_path[0], ".", KOS_PATH_MAX);
 	(void)strlcpy(shell_path[1], "/fs/BIN", KOS_PATH_MAX);
 	(void)strlcpy(shell_path[2], "/system", KOS_PATH_MAX);
-	shell_path_count = 3u;
+	(void)strlcpy(shell_path[3], "/fs/APPS", KOS_PATH_MAX);
+	shell_path_count = 4u;
 	kres_install(&kres_io_konaos_read, 0);
 }
 

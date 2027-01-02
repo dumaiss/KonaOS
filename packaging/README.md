@@ -1,12 +1,12 @@
 # Prebuilt KonaOS SDK
 
 `packaging/sdk-starter` is the three-file template repository payload. The release
-workflow also attaches it as `konaos-starter-1.0.1.tar.gz`. Copy its two hidden
+workflow also attaches it as `konaos-starter-1.0.0.tar.gz`. Copy its two hidden
 folders into a new repository (and enable **Template repository** in GitHub's
 repository settings), or extract the archive into an empty project directory.
 Open that directory in VS Code and choose **Reopen in Container**.
 
-The starter pulls `ghcr.io/dumaiss/konaos-sdk:1.0.1`; it does not build a
+The starter pulls `ghcr.io/dumaiss/konaos-sdk:1.0.0`; it does not build a
 Dockerfile or download a second emulator bundle. The image includes the official
 `ghcr.io/devcontainers/features/desktop-lite:1` feature and its startup metadata.
 Do not add the feature again to the starter: that would install it on each host.
@@ -52,7 +52,7 @@ The workflow is ready to publish, but no image or starter repository is publishe
 by merely adding these files. Prepare a GitHub release at a commit containing
 this workflow and the matching `config/sdk.mk` version. Attach:
 
-- `kos-sdk-1.0.1.tar.gz` from `make sdk`;
+- `kos-sdk-1.0.0.tar.gz` from `make sdk`;
 - `zephyr80-mame-linux-x86_64.tar.xz` from the emulator's bundle tool, including
   the shell-first `konaos.bin` and production `konaos-desktop.bin` with their
   maps, plugins and bundled runtime libraries. Build both images first with

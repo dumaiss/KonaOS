@@ -867,6 +867,10 @@ $(MODULES)/settings.exe: $(KOS_SDK_TARBALL) UserSoftware/sdk.mk \
 		KOS_SDK_ARCHIVE="$(abspath $<)" KOS_SDK_ROOT="$(KSETTINGS_BUILD)/$(KOS_SDK_NAME)" all
 	cp "$(KSETTINGS_BUILD)/user/settings.exe" $@
 
+# The logo in About KView, in the greys of the desktop.
+$(MODULES)/logo.g6: user/shell/konaos-logo-80x46.lmmc tools/g6pack.py | $(MODULES)
+	$(PYTHON) tools/g6pack.py --desktop $< $@
+
 # --- ROMFS recovery store (ROM pages 08h-2Bh) ------------------------------------
 # Every image packs the store tools/systemgen.py wrote for its system file:
 # the driver images in load order, drivers.man, then the image's own files.

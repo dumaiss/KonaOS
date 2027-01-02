@@ -34,6 +34,7 @@ static uint8_t column, line;
 static uint8_t from_column, from_line; /* the other end of the selection */
 static uint8_t seen;                   /* lines of a page */
 static uint8_t quiet;                  /* a paste shows its result at the end */
+static uint8_t typed;                  /* the line with the cursor is not up to date */
 
 static const char *const sample[] = {
 	"MODULE Kona;", "", "IMPORT InOut;", "", "VAR cups : CARDINAL;", "", "BEGIN",
@@ -225,8 +226,23 @@ static void type(char c)
 	n -= column;
 	memmove(s + 1, s, n + 1u);
 	*s = c;
-	show(line, 1);
-	move(line, column + 1u, 0);
+	from_line = line;
+	from_column = ++column;
+	if (!quiet) typed = 1;
+}
+
+/** The line with the cursor, after all keys that have come. As long as letters
+ * only go in here, the desktop shows the next ones itself, at once. */
+static void show_typed(void)
+{
+	uint8_t room = COLUMNS - strlen(lines[line]);
+
+	typed = 0;
+	if (line != from_line || column != from_column) room = 0;
+	(void)grid_row(block, line);
+	if (kv_line(EDITOR, GRID, room, column, line, block) != KV_UNSUPPORTED) return;
+	show(line, 1); /* an older desktop */
+	(void)kv_cursor(EDITOR, GRID, 1, column, line);
 }
 
 /** Split a line, or join it with the one above. The last line gets lost. */
@@ -358,7 +374,12 @@ void editor_event(const struct kv_packet *e)
 	case KV_SIZE: seen = (e->data.w[2] - 16u) >> 3; return;
 	case KV_MENU: edit(e->data.b[2]); break;
 	case KV_KEY:
-		for (i = 0; i < e->data.b[3]; ++i) key(e->data.w[2 + i]);
+		for (i = 0; i < e->data.b[3]; ++i) {
+			/* Any other key may leave the line. */
+			if (typed && (e->data.w[2 + i] < 32u || e->data.w[2 + i] > 255u)) show_typed();
+			key(e->data.w[2 + i]);
+		}
+		show_typed();
 		break;
 	case KV_WIDGET:
 		if (e->data.b[2] != GRID) return;

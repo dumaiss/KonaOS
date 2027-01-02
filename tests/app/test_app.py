@@ -103,6 +103,16 @@ class AppKit(unittest.TestCase):
             subprocess.run([tool, *args], check=True, capture_output=True)
         self.assertEqual(extracted.read_bytes(), self.native)
 
+    def test_second_program_for_the_desktop(self):
+        both = self.root / "both.app"
+        self.pack(both, "--kview", str(self.example / "build/user/signal.exe"))
+        data = both.read_bytes()
+        keys = catalog(data)
+        self.assertEqual(list(keys), [b"A", b"APPINFO", b"EXEC.Z80", b"KVIEW.Z80", b"Z"])
+        for name, want in ((b"EXEC.Z80", self.native), (b"KVIEW.Z80", (self.example / "build/user/signal.exe").read_bytes())):
+            start = SIZE * le(data, keys[name] + 48)
+            self.assertEqual(data[start:start + le(data, keys[name] + 56)], want)
+
     def test_invalid_inputs_preserve_existing_output(self):
         wrong = self.root / "wrong.exe"
         wrong.write_bytes(self.native[:-1])

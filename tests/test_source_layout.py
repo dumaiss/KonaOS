@@ -826,6 +826,9 @@ class TestProductionTestSeparation(unittest.TestCase):
             sorted(os.listdir(os.path.join(ROOT, "drivers", "rs232"))),
             ["rs232.c", "rs232.json"])
         self.assertEqual(
+            sorted(os.listdir(os.path.join(ROOT, "drivers", "hellofs"))),
+            ["hellofs.c", "hellofs.json"])
+        self.assertEqual(
             sorted(os.listdir(os.path.join(ROOT, "drivers", "iocfat"))),
             ["iocfat.c", "iocfat.json", "iocfat_cache.asm",
              "iocfat_cfile.asm", "iocfat_memo.asm", "iocfat_read.asm",
@@ -841,6 +844,7 @@ class TestProductionTestSeparation(unittest.TestCase):
         for path in _walk("drivers", (".json",)):
             shipped.append(os.path.relpath(path, ROOT).replace(os.sep, "/"))
         self.assertEqual(sorted(shipped), [
+            "drivers/hellofs/hellofs.json",
             "drivers/hid/hid.json",
             "drivers/ioc/ioc.json",
             "drivers/iocfat/iocfat.json",

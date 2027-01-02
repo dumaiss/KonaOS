@@ -1,0 +1,27 @@
+{
+  "schema": "kos-driver-1",
+  "name": "hellofs",
+  "endpoints": [
+    {
+      "class": 7,
+      "instance": 0,
+      "version": 1,
+      "dispatch": "hellofs_dispatch",
+      "flags": 0,
+      "release": true,
+      "abi": "c"
+    }
+  ],
+  "publishes": [
+    {
+      "path": "/fs",
+      "type": "FS",
+      "endpoint": {
+        "class": 7,
+        "instance": 0
+      },
+      "object": 0
+    }
+  ],
+  "depends": []
+}

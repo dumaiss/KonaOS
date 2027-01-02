@@ -6,6 +6,7 @@ The production compile and placement declarations live in [config/residency.json
 
 | Manifest | Endpoint dispatch / publications | Required dependencies | Additional placement and lifecycle |
 |---|---|---|---|
+| [hellofs](hellofs/hellofs.json) | FS `hellofs_dispatch`, `/fs` object0 | None | The worked example of the Alteration Guide, in no production image, in place of iocfat. CODE and primary DATA; no init; release notification declared |
 | [hid](hid/hid.json) | INPUT `hid_driver_dispatch` at `/dev/input/keyboard`, MOUSE `hid_mouse_dispatch` at `/dev/input/mouse`, both object0 | IOC | CODE and primary DATA; one shared `hid_driver_init`; no IRQ/event declaration |
 | [ioc](ioc/ioc.json) | IOC `ioc_driver_dispatch`, `/dev/ioc` object0 and `/dev/rtclock` object1 | None | CODE and primary DATA, boot `ioc_boot_entry`; init `ioc_driver_init`; release notification declared |
 | [iocfat](iocfat/iocfat.json) | FS `iocfat_dispatch`, `/fs` object0 | IOC | FILE CODE, primary and extension DATA, cache extent; init `iocfat_init`; cache extent is owned by dispatched endpoint |

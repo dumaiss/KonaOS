@@ -1,0 +1,21 @@
+{
+  "schema": "kos-system-1",
+  "name": "hellofs",
+  "drivers": [
+    "sio",
+    "ioc",
+    "hid",
+    "v9958",
+    "timer",
+    "sound",
+    "joy",
+    "hellofs"
+  ],
+  "boot": "/system/shell.exe",
+  "after_exit": "relaunch",
+  "store": [
+    "shell.exe",
+    "monitor.exe"
+  ],
+  "cflags": []
+}

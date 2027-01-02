@@ -82,6 +82,7 @@
       "iocfat": ["drv_iocfat", "drv_iocfat_cache", "drv_iocfat_memo", "drv_iocfat_cfile", "drv_iocfat_trunc", "drv_iocfat_read"],
       "init_fail": ["drv_init_fail"],
       "rs232": ["drv_rs232"],
+      "hellofs": ["drv_hellofs"],
       "nsdev": ["drv_nsdev", "drv_nsdev_boot", "drv_nsdev_c"],
       "c7-probe": ["drv_c7_probe"]
     },
@@ -186,6 +187,7 @@
       "drv_sound_io": {"source": "drivers/sound/sound_io.asm", "place": "driver_small", "sections": ["_DRIVER_SMALL", "_DRIVER_STATE"], "data": ["driver_state"]},
       "drv_sound_driver": {"source": "drivers/sound/sound_proto.c", "place": "driver_small", "sections": ["_DRIVER_SMALL", "_DRIVER_STATE", "_DRIVER_SMALL_CONST"], "data": ["driver_state"], "compile": {"data": "_DRIVER_STATE", "const": "_DRIVER_SMALL_CONST"}},
       "drv_rs232": {"source": "drivers/rs232/rs232.c", "place": "driver_small", "sections": ["_DRIVER_SMALL", "_DRIVER_STATE", "_DRIVER_SMALL_CONST"], "data": ["driver_state"], "compile": {"data": "_DRIVER_STATE", "const": "_DRIVER_SMALL_CONST"}},
+      "drv_hellofs": {"source": "drivers/hellofs/hellofs.c", "place": "driver_small", "sections": ["_DRIVER_SMALL", "_DRIVER_STATE", "_DRIVER_SMALL_CONST"], "data": ["driver_state"], "compile": {"data": "_DRIVER_STATE", "const": "_DRIVER_SMALL_CONST"}},
       "drv_joy_io": {"source": "drivers/joy/joy_io.asm", "place": "driver_small", "sections": ["_DRIVER_SMALL"], "data": []},
       "drv_iocfat": {"source": "drivers/iocfat/iocfat.c", "place": "driver_file", "sections": ["_DRIVER_FILE", "_DRIVER_STATE", "_DRIVER_FILE_CONST"], "data": ["driver_state", "driver_extension"], "compile": {"data": "_DRIVER_STATE", "const": "_DRIVER_FILE_CONST"}},
       "drv_iocfat_cache": {"source": "drivers/iocfat/iocfat_cache.asm", "place": "driver_cache", "sections": ["_DRIVER_CACHE"], "data": []},

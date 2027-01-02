@@ -32,7 +32,8 @@ FS_IMAGE = "konaos-fs-selftest.bin"
 
 # Serial and validation images select shell directly. Local production
 # boots KView. The remaining fixtures stop at the monitor.
-SHELL_BOOT_SYSTEMS = ("serial", "validation", "console-serial", "residency-growth")
+SHELL_BOOT_SYSTEMS = ("serial", "validation", "console-serial", "residency-growth",
+                      "hellofs")
 SHELL_BOOT = "/system/shell.exe"
 
 # The shell's displayed prompt on a card (its CWD is /fs) and the state a
